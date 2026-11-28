@@ -45,7 +45,8 @@ version (npm picks the one whose `os`, `cpu` and `libc` match):
 
 The modules are built with the cargo feature `query` (the operation `query`, Cypher over the session's graph); each
 package carries its third-party notices (`THIRD_PARTY_NOTICES.md`). On any other platform (musl Linux such as Alpine,
-Intel macOS, other architectures), or when optional dependencies are switched off, `loadEngine({engine: 'auto'})` falls
+Intel macOS, other architectures, and Linux with a glibc older than 2.35: the Linux modules are built on Ubuntu 24.04 and
+need symbols up to `GLIBC_2.35`, checked on both CI builds), or when optional dependencies are switched off, `loadEngine({engine: 'auto'})` falls
 back to the WASM engine and sets `run.fallbackReason`; `loadEngine({engine: 'native'})` throws. Build the module for such
 a machine from source if you need it.
 

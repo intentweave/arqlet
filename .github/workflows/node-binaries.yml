@@ -4,7 +4,7 @@ name: Node binaries
 #   - a pull request that touches the node packages runs it as a dry run (nothing is published): build, parity check,
 #     pack, install the packed packages into an empty project and load the module natively;
 #   - the release workflow (release.yml) calls it, then publishes the packages it uploads (artifacts `node-package-<key>`,
-#     one tarball of the platform package each, and `node-package-node`, the tarball of @arqlet/node).
+#     one tarball of the platform package each; @arqlet/node itself is packed by the release job).
 # The platforms and runners are those of tools/node-platforms.mjs (the runners of platforms.yml).
 on:
   pull_request:
@@ -12,6 +12,9 @@ on:
       - 'packages/node/**'
       - 'packages/node-*/**'
       - 'packages/engine-client/**'
+      - 'packages/contracts/**'
+      - 'pnpm-lock.yaml'
+      - 'Cargo.toml'
       - 'crates/node/**'
       - 'tools/node-platforms.mjs'
       - 'tools/npm-prepack.mjs'

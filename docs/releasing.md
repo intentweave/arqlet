@@ -126,12 +126,14 @@ in `setup-node` (it writes a token into `.npmrc`, which keeps npm from using OID
 
 ## First publication of the native Node packages
 
-Trusted publishing needs each package to exist on npm already, so the first release of `@arqlet/node` and its four
+The first release that contains these packages is a new version (0.11.0, not 0.10.0). Trusted publishing needs each package to exist on npm already, so the first release of `@arqlet/node` and its four
 platform packages is published by hand, from the artifacts of a workflow run of that version (the platform modules can
 only be built on their own platforms; the artifacts are what the runners built and checked):
 
 1. Prepare the version as usual and merge it. Run `release.yml` by hand (`workflow_dispatch` with the version; it builds
-   the modules and publishes nothing) or take the `node-binaries` run of the tag. Wait until it is green.
+   the modules and publishes nothing) or take the `node-binaries` run of the tag. Wait until it is green. A manual run's
+   artifacts are only the release's if the run built the tag's commit: compare `gh run view "$run" --repo
+   intentweave/arqlet --json headSha -q .headSha` with `git rev-parse "v$v^{commit}"`; they must be equal.
 2. Download the four tarballs (use an empty folder of its own, the artifacts are untrusted until checked):
 
    ```sh
@@ -148,7 +150,8 @@ only be built on their own platforms; the artifacts are what the runners built a
    ```sh
    npm login                                    # the account that owns the @arqlet organisation
    for t in */arqlet-node-*-$v.tgz; do npm publish "$t" --access public; done
-   (cd <checkout of the tag>/packages/node && pnpm pack --pack-destination /tmp/arqlet-node-release/node)
+   cd <checkout of the tag> && pnpm install --frozen-lockfile --ignore-scripts
+   (cd packages/node && pnpm pack --pack-destination /tmp/arqlet-node-release/node)
    npm publish /tmp/arqlet-node-release/node/arqlet-node-$v.tgz --access public
    ```
 
@@ -160,6 +163,11 @@ only be built on their own platforms; the artifacts are what the runners built a
 5. Check it: `for p in node node-darwin-arm64 node-linux-x64-gnu node-linux-arm64-gnu node-win32-x64-msvc; do npm view
    "@arqlet/$p@$v" version; done`, then install `@arqlet/node@$v` into an empty project and load it with `loadEngine({engine:
    'native'})`.
+
+A tag pushed before the new packages exist runs `verify`, `node-binaries` and `crates`, then the `npm` job publishes
+the existing packages, fails at the first new platform package (trusted publishing is not set up for it yet), and
+`github-release` is skipped. After the manual publication and the trusted-publisher setup, re-run the failed jobs of that
+run: published versions are skipped and the GitHub release is created.
 
 From the next release on, the tag publishes everything, skipping what is on npm already.
 

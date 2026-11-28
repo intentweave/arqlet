@@ -56,7 +56,7 @@ The same Rust dispatcher answers every request in three places. A `run` is the f
 | The page | `await loadEngine()` | simplest; long computations block the page |
 | A worker | `workerRun(createEngineWorker())` | the page stays responsive; the usual choice in a browser |
 | A backend | `httpRun('/api')` | the backend runs `layout-command --sessions` (one long-running process, one message per line) or links the Rust crate |
-| A Node server, natively | `loadEngine()` of `@arqlet/node` | provisional: the engine in the Node process, every call on libuv's thread pool, sessions in parallel; the recommended engine for large graphs on a server (below) |
+| A Node server, natively | `loadEngine()` of `@arqlet/node` | provisional: the engine in the Node process, every call on libuv's thread pool, sessions in parallel; for a server that wants the event loop free and sessions in parallel (below) |
 
 Sessions keep their snapshot inside the engine where the engine offers it (`resident: 'auto'`): a request then names the
 change, not the whole state. Without a resident session the snapshot travels with each request.
@@ -92,16 +92,20 @@ await session.toggle('payments');
 run.kind;                                    // 'native' or 'wasm'
 ```
 
-- **Which engine where.** On a server, native is the recommended engine for large graphs: it computes on libuv's
-  threads next to the event loop, and its memory goes back to the system. In a browser the engine is WASM, with bounded
+- **Which engine where.** On a server, native computes on libuv's threads next to the event loop, and its memory goes
+  back to the system. What was measured ([results](../benchmarks/results/node-adapter-20261127.md), up to 3000 nodes in
+  the view on a loaded machine): single calls on a session are within noise of WASM, whole snapshots crossing the boundary
+  (`dispatch import`) are 1.4× to 2.2× faster natively, and four sessions at once take about half the time of
+  four in series; a single 3000-node import peaks at about 1.7–1.8× the resident memory of WASM, so admit by memory
+  (section 10, #246). Nothing larger was measured. In a browser the engine is WASM, with bounded
   views (an import `limit`, the cluster overview for the whole graph) and, in split mode, the layout precomputed by the
   backend. WASM on a server is supported for robustness (it is the fallback of `loadEngine({engine: 'auto'})` and
-  needs no binary), including graphs of about a million nodes; it is slower and holds the calling thread, and no speed
-  is claimed for it here.
+  needs no binary), including graphs of about a million nodes; there it runs on the calling thread unless you give it
+  a worker, and no speed is claimed for it.
 - **The prebuilt module has the `query` feature on.** `session.run({op: 'query', query, view: true})` runs Cypher over
   the session's graph and maps hits onto the view, as the optional browser module of `@arqlet/engine-client` does
   (`loadEngine({query: true})`); its notices (`decypher` and the other crates) are in `THIRD_PARTY_NOTICES.md` of each
-  platform package. The native module is larger as a result (about 20 MB per platform).
+  platform package. The native module is larger as a result: 19.8 MB on macOS arm64, unstripped (ADR 0030); the other platforms are not measured.
 - **When no module loads**, `'auto'` falls back to WASM and `run.fallbackReason` says why (an unsupported platform such
   as musl Linux or Intel macOS, or an install with `--no-optional`); `'native'` throws instead.
 - **Sessions in parallel, each in order.** Different sessions run at the same time on the pool's threads; the requests of
