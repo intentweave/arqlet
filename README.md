@@ -92,49 +92,15 @@ playground's overview page draws them (`apps/playground/overview.html`).
 
 ### New in 0.11
 
-All of this is provisional; the default layout and the default answers do not change.
-Details are in [CHANGELOG.md](CHANGELOG.md) and the [integration guide](docs/integration-guide.md).
+All provisional; the default layout and answers do not change. Numbers and details: [CHANGELOG.md](CHANGELOG.md).
 
-- **Native Node.js adapter, `@arqlet/node`:** the engine as a Node-API module (napi-rs) with
-  prebuilt binaries for macOS arm64, Linux x64 and arm64 (glibc) and Windows x64. Computation
-  runs on libuv's thread pool, sessions run in parallel, and the answers are byte-identical to WASM.
-  Where no binary loads, `loadEngine({engine: 'auto'})` falls back to WASM and says why. The
-  `query` operation is built in. On generated graphs of 3 000 nodes, four sessions sent at once took
-  9 775 ms against 19 908 ms one after the other (median of 3, one loaded Apple M3;
-  [results](benchmarks/results/node-adapter-20261127.md)).
-- **Memory estimate and admission:** `{op: 'estimate', request}` answers the peak heap a request will
-  need before it runs, so a worker pool can admit by memory. It is calibrated, not a guarantee: on the
-  calibration rows it was at or above every measured peak with a margin of 1.15, and it can fall below
-  on shapes left out of the fit ([results](benchmarks/results/memory-estimate-20261127.md),
-  [guide, section 10](docs/integration-guide.md)).
-- **Cluster overview as a server result:** `edgeIds` and `edgeData` in the answer, continuation by
-  id, a deterministic `workBudget`, filling given clusters later (`start.fill`), per-container
-  statistics and modularity (`containerStats`), the host's own partition through `groups`, a calmer
-  partition switch (`start.carry`), and `communityAlgorithm: "leiden"` beside Louvain (default
-  unchanged). See [the guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional).
-- **Cypher over the current view in the browser:** `loadEngine({query: true})` loads a second WASM
-  module with the `query` operation; `session.query(text, {view: true})` maps hits onto the drawn boxes
-  and lines ([guide](docs/integration-guide.md#querying-the-current-view-in-the-browser-provisional);
-  sizes in [engine-query-wasm-20261128.md](benchmarks/results/engine-query-wasm-20261128.md)). The
-  query front end uses decypher 0.4.1.
-- **Metro style and octilinear refinement:** stations drawn as ticks and interchanges as pills
-  (`glyph: 'tick'` and `'pill'`, the `metro` preset); `octilinearRefine` (off) makes the links outside the
-  spanning tree octilinear too.
-- **Incremental patch (option `incrementalPatch`, off):** a `patch` keeps what it does not touch and
-  routes only what changed. On generated views a small patch took 0.11 to 0.35 of a fresh import on some
-  and more than one on others, and on organic bus meshes it has more line-node hits than today's patch,
-  so it stays off ([results](benchmarks/results/incremental-patch-20261128.md)).
-- **Large graphs, speed and memory (one machine, Apple M3, loaded; code-index graphs, seed 1):**
-  - at 1M nodes a native session imports the first view (10 000 nodes) in a median of 10.25 s
-    ([throughput-1m-20261128.md](benchmarks/results/throughput-1m-20261128.md));
-  - a reveal no longer rebuilds the structure of the whole graph: 7.94 to 3.33 s at 1M nodes (median of
-    three, answers byte-identical; [reveal-structure-20261128.md](benchmarks/results/reveal-structure-20261128.md));
-  - at 1M nodes the heap a session keeps after the import goes from 765 to 516 MB, the peak of the
-    import from 3 111 to 1 147 MB and of the first overview from 6 331 to 1 707 MB (counted heap); the
-    WASM overview after a 1M import, which ran out of the 4 GiB before, now completes with 2 081 MiB of
-    linear memory ([memory-1m-20261128.md](benchmarks/results/memory-1m-20261128.md));
-  - the second routing pass of a dense organic bus view takes 3 938 ms instead of 15 871 ms (4.03 times
-    faster, median of 5), output byte-identical ([overlap-index-20261127.md](benchmarks/results/overlap-index-20261127.md)).
+- **Native Node.js adapter** `@arqlet/node`: prebuilt binaries, parallel sessions, WASM fallback ([guide](docs/integration-guide.md#a-node-server-the-native-module-provisional)).
+- **Memory estimate** (`estimate`) and admission by memory for worker pools ([guide, section 10](docs/integration-guide.md)).
+- **Cluster overview as a server result:** edge data, continuation by id, work budget, filling later, container statistics, `start.carry`, Leiden ([guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional)).
+- **Cypher over the current view in the browser** (`loadEngine({query: true})`; decypher 0.4.1) ([guide](docs/integration-guide.md#querying-the-current-view-in-the-browser-provisional)).
+- **Metro style** (ticks and pills) and `octilinearRefine`.
+- **Incremental patch** option `incrementalPatch` (off) ([results](benchmarks/results/incremental-patch-20261128.md)).
+- **Large-graph speed and memory** up to 1M nodes, measured on one machine ([throughput](benchmarks/results/throughput-1m-20261128.md), [reveal](benchmarks/results/reveal-structure-20261128.md), [memory](benchmarks/results/memory-1m-20261128.md)), and a faster second routing pass ([results](benchmarks/results/overlap-index-20261127.md)).
 
 Not yet: full crossing minimization, guaranteed obstacle-free routes in every
 case, a stable API (the native Node.js adapter `@arqlet/node` exists, provisional; no musl Linux or Intel macOS binaries). See
@@ -153,6 +119,44 @@ python3 apps/playground/server.py      # http://127.0.0.1:8765
 `build.sh` builds the WASM engine and runs the demo's tests. Pass any other
 `graph.json`, for example an Intentweave export. See the
 [playground README](apps/playground/README.md).
+
+## Running Arqlet: browser, server or both
+
+One dispatcher serves three deployment modes; pick by where the large source graph lives
+([guide, sections 2 and 4](docs/integration-guide.md)). All pieces below are provisional.
+
+**Browser only.** The engine is WASM in a worker; nothing leaves the page. It fits bounded views (an import
+`limit`, the cluster overview for the whole graph). Graphs of about a million nodes work for robustness, but are not the target.
+
+| Piece | Use |
+|---|---|
+| `createEngineWorker()`, `workerRun` | the engine off the page's thread |
+| `createSession`, the view controller | resident snapshot, edits, drill-down, bookmarks |
+| `loadEngine({query: true})` | optional second module with Cypher `query` |
+
+**Server (backend only, or the server half of split).** The backend holds the source graph and runs every operation
+the client asks for.
+
+| Piece | Use |
+|---|---|
+| `@arqlet/node` (native, or WASM as fallback) | `loadEngine({engine})`, `openSession()`, sessions in parallel; the shared session store has a byte limit that never drops a running session |
+| `estimate`, [`examples/worker-pool`](examples/worker-pool/README.md) | admit requests by memory, not by core count ([section 10](docs/integration-guide.md)) |
+| `overview` with `workBudget` | the whole-graph overview, bounded deterministically |
+| `omitSource` on `import` | lean snapshots; the host keeps the source |
+| `layout-command --sessions` | the same for hosts that are not Node (one message per line; time limit and restart) |
+
+**Split.** The server precomputes; the browser renders and continues locally.
+
+| Step | Where | Piece |
+|---|---|---|
+| Import and layout, or the overview (`edgeData`, `edgeIds`) | server | native engine, lean snapshots |
+| Render, edit, trace, filter | browser | `controller.adopt(snapshot)`, WASM on the received snapshot |
+| Drill-down into a cluster | browser | `structuredExcerptOf(model, id)` from the overview answer alone |
+| Continue a layout | browser or server | `start.nodes`, `start.fill` |
+
+Every result carries a revision and a stale one is refused, never applied. Native and WASM give identical
+responses (`tools/platform-parity.mjs`), so work can move from one side to the other. Performance:
+only what the linked results files record, see *New in 0.11*.
 
 ## Using the engine
 
