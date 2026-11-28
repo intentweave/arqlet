@@ -1021,6 +1021,49 @@ mod tests {
         both(&s, json!({"removeNodes": ["d1/f3/s1"]})).unwrap();
     }
 
+    /// The lookup made from the old one equals the one built from the new graph, also where an id comes back (a removed
+    /// node added again) and where an old node and a new one share an id (the first, by position, is kept).
+    #[test]
+    fn a_lookup_made_from_the_old_one_is_the_lookup_of_the_new_graph() {
+        let node = |id: &str| Node {
+            id: id.into(),
+            kind: "k".into(),
+            label: id.into(),
+            parent_id: None,
+            shape: Default::default(),
+        };
+        let graph = |ids: &[&str]| -> Arc<Graph> {
+            let mut g: Graph = serde_json::from_value(json!({"nodes": [], "edges": []})).unwrap();
+            g.nodes = ids.iter().map(|i| node(i)).collect();
+            Arc::new(g)
+        };
+        let old = graph(&["a", "b", "c", "community:x"]);
+        let index = GraphIndex::of_shared(old.clone());
+        // "b" goes and comes back; "d" is new.
+        let new = graph(&["a", "c", "community:x", "b", "d"]);
+        let remap = |o: usize| match o {
+            0 => Some(0),
+            2 => Some(1),
+            3 => Some(2),
+            _ => None,
+        };
+        let made = crate::lookup_after(&index.node, &old, &new, &remap, 3);
+        let built = GraphIndex::of_shared(new.clone()).node;
+        assert_eq!(
+            made.values().collect::<Vec<_>>(),
+            built.values().collect::<Vec<_>>()
+        );
+        // An old node that stays and a new one of its id: the old one is the node of that id.
+        let twice = graph(&["a", "b", "c", "community:x", "c"]);
+        let made = crate::lookup_after(&index.node, &old, &twice, &Some, 4);
+        let built = GraphIndex::of_shared(twice.clone()).node;
+        assert_eq!(
+            made.values().collect::<Vec<_>>(),
+            built.values().collect::<Vec<_>>()
+        );
+        assert_eq!(made.get("c"), Some(&2));
+    }
+
     /// With `incrementalPatch` (#267) on, a view that does not abstract still keeps its structure through the patches, and
     /// each answer equals the one of the whole-graph path with the same option.
     #[test]

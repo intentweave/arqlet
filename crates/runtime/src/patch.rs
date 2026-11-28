@@ -6,7 +6,7 @@
 //! requests are refused.
 mod incremental;
 
-use crate::{abstracts, project_view_on, structure_of, view_options, View};
+use crate::{abstracts, project_view_on, view_options, View};
 use arqlet_model::{
     validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot, ViewStructure,
 };
@@ -166,14 +166,8 @@ fn patch_with(
     options.hidden.nodes.retain(|id| !removed.contains(id));
     // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
-    let carried = Snapshot {
-        source_graph: Some(source.clone()),
-        structure,
-        options: options.clone(),
-        ..snapshot.clone()
-    };
-    let (structured, kept, validated) = structure_of(&carried, &options)?;
-    drop(carried);
+    let (structured, kept, validated) =
+        crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)?;
     // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed.
     let containers: BTreeSet<&str> = structured
         .nodes

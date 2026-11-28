@@ -507,9 +507,10 @@ pub(crate) fn lookup_after(
     let mut from = 0;
     for &f in &fresh {
         let id = new_view.nodes[f].id.as_str();
-        let at = from + before[from..].partition_point(|&o| old_view.nodes[o].id.as_str() < id);
+        let at = from + before[from..].partition_point(|&o| old_view.nodes[o].id.as_str() <= id);
         order.extend(before[from..at].iter().filter_map(|&o| remap(o)));
-        // An old node of the same id (it goes, or it is the one `first` keeps) stays before the new one.
+        // An old node of the same id (one that goes, or a source node the new one repeats) stays before the new one, as the
+        // first node of an id is the one an index keeps.
         order.push(f);
         from = at;
     }
@@ -613,8 +614,31 @@ pub(crate) fn structure_of(
     ),
     String,
 > {
-    let Some(source) = snapshot.source_graph.as_ref() else {
-        let view = structured(&snapshot.graph, options)?.into_owned();
+    structure_of_parts(
+        snapshot.source_graph.as_ref(),
+        &snapshot.graph,
+        snapshot.structure.as_ref(),
+        options,
+    )
+}
+
+/// `structure_of` from the parts of a snapshot it reads (its shared source graph, its graph, its kept structure), for a
+/// caller that has them without a snapshot (a patch has the new source and the structure it made, not a copy of the view).
+pub(crate) fn structure_of_parts(
+    source: Option<&std::sync::Arc<Graph>>,
+    graph: &Graph,
+    kept_structure: Option<&std::sync::Arc<ViewStructure>>,
+    options: &LayoutOptions,
+) -> Result<
+    (
+        std::sync::Arc<Graph>,
+        Option<std::sync::Arc<ViewStructure>>,
+        bool,
+    ),
+    String,
+> {
+    let Some(source) = source else {
+        let view = structured(graph, options)?.into_owned();
         return Ok((std::sync::Arc::new(view), None, false));
     };
     let key = structure_key(options);
@@ -623,9 +647,7 @@ pub(crate) fn structure_of(
     let none = BTreeMap::new();
     let wanted = if derive { &options.partial } else { &none };
     let mut base = None;
-    if let Some(kept) = snapshot
-        .structure
-        .as_ref()
+    if let Some(kept) = kept_structure
         .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, source) && kept.key == key)
     {
         if kept.partial == *wanted {
@@ -658,7 +680,7 @@ pub(crate) fn structure_of(
                 index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
                 view,
                 validated: false,
-                source_validated: snapshot.structure.as_ref().is_some_and(|kept| {
+                source_validated: kept_structure.is_some_and(|kept| {
                     std::sync::Arc::ptr_eq(&kept.source, source) && kept.source_validated
                 }),
                 partial: BTreeMap::new(),
