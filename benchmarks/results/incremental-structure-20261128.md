@@ -52,6 +52,39 @@ from 1.45 to 0.64 s. A toggle of the same view costs 2.4 s at 1M, so the target 
 A reveal gains too (3.0 to 2.4 s at 1M) because the rests' index is derived from the structure's index now. Toggles are
 unchanged within noise. A patch costs the same for 5 and for 2 000 nodes, as before.
 
+## After merging #268 (memory) into main: measured again
+
+The first measurement above is against 8a0a1c3. After #268 (shared edges, `NodeLookup`, the session releasing its structure
+before a patch) was merged, the change was merged with it: the index's node lookup is derived from the old lookup's order
+by id (`lookup_after`) instead of a map, and a session keeps its structure through a patch it can build on (it still
+releases it before an import, and before a patch it cannot build on). Measured again, same driver and graphs, three
+repetitions: *before* is a release build of origin/main 801f11c, *after* the merged branch (`32b18cf`, clean tree). Raw
+rows: `incremental-structure-20261128-merged-{main3,after3}.jsonl`. Machine and load as above (load 2.5 to 4.2).
+
+| nodes | message | before: s (min-max) · load | after: s (min-max) · load | after / before |
+|---|---|---|---|---|
+| 100,000 | toggle-open | 0.64 (0.63-0.64) · 3.9-4.2 | 0.55 (0.55-0.55) · 3.0-3.1 | 0.86 |
+| 100,000 | toggle-close | 0.58 (0.57-0.61) · 3.9-4.2 | 0.51 (0.51-0.52) · 2.9-3.1 | 0.88 |
+| 100,000 | reveal | 0.72 (0.68-0.74) · 3.9-4.2 | 0.57 (0.56-0.76) · 2.9-3.1 | 0.79 |
+| 100,000 | patch-small | 1.21 (1.13-1.22) · 3.9-4.2 | 0.60 (0.60-0.60) · 2.9-3.1 | 0.50 |
+| 100,000 | patch-large | 1.43 (1.33-1.43) · 4.1-4.2 | 0.79 (0.78-0.79) · 2.9-3.1 | 0.55 |
+| 300,000 | toggle-open | 1.16 (1.16-1.18) · 2.8-3.7 | 1.17 (1.17-1.18) · 2.9-3.2 | 1.01 |
+| 300,000 | toggle-close | 1.00 (1.00-1.01) · 2.8-3.5 | 1.01 (1.00-1.01) · 2.8-3.2 | 1.01 |
+| 300,000 | reveal | 1.34 (1.33-1.34) · 2.8-3.5 | 1.11 (1.11-1.12) · 2.8-3.2 | 0.83 |
+| 300,000 | patch-small | 2.69 (2.69-2.73) · 2.8-3.5 | 1.21 (1.21-1.24) · 2.8-3.2 | 0.45 |
+| 300,000 | patch-large | 2.72 (2.72-2.73) · 2.8-3.4 | 1.23 (1.23-1.25) · 2.8-3.2 | 0.45 |
+| 1,000,000 | toggle-open | 2.41 (2.40-2.78) · 2.6-3.7 | 2.37 (2.37-2.40) · 2.6-3.0 | 0.99 |
+| 1,000,000 | toggle-close | 1.90 (1.88-1.90) · 2.6-3.7 | 1.90 (1.89-2.29) · 2.5-3.0 | 1.00 |
+| 1,000,000 | reveal | 3.32 (3.23-3.38) · 2.5-3.5 | 2.37 (2.24-2.79) · 2.5-3.0 | 0.71 |
+| 1,000,000 | patch-small | 8.29 (8.23-8.30) · 2.6-3.5 | 2.82 (2.76-2.87) · 2.9-3.2 | 0.34 |
+| 1,000,000 | patch-large | 8.37 (8.33-9.53) · 2.6-3.6 | 2.65 (2.62-2.79) · 2.9-3.3 | 0.32 |
+
+A small patch at 1M nodes goes from 8.3 s (main now, after #268) to 2.8 s, a large one from 8.4 to 2.65 s; the target of the
+issue (a small patch near toggle cost, 2 to 3 s) is met on this machine (a toggle: 2.4 s). Peak resident memory of a session
+(`ps`, polled every 0.1 s, median of three): small patch at 1M 2 644 MB against 2 615 MB; large patch 3 147 MB against
+2 868 MB (+10 %): holding the structure through the patch costs what the new one adds beside it (the new view's nodes). The
+memory work of #268 (releasing the structure before a patch) saved that; it is kept only where the incremental path uses it.
+
 ## What was done
 
 - *Validation.* The structure says that its source passed `validate` (`ViewStructure::source_validated`: set by the import,
