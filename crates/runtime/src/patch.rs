@@ -44,6 +44,11 @@ pub(crate) fn patch_snapshot_whole(
     )
 }
 
+/// Whether a patch on this snapshot updates the structure it keeps (#260), so that a session holds it through the patch.
+pub(crate) fn builds_on_structure(snapshot: &Snapshot) -> bool {
+    incremental::base_of(snapshot).is_some()
+}
+
 /// `structure` marked as one of a validated source and a validated view, with its base.
 fn trusted(structure: &Arc<ViewStructure>) -> Arc<ViewStructure> {
     Arc::new(ViewStructure {
@@ -240,86 +245,120 @@ fn patched_whole(
         .as_deref()
         .unwrap_or(&snapshot.graph)
         .clone();
-    // Removals: the named nodes with everything below them, the edges at them, and the named edges.
-    let known_nodes: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
-    if let Some(id) = patch
-        .remove_nodes
-        .iter()
-        .find(|id| !known_nodes.contains(id.as_str()))
+    // Removals: the named nodes with everything below them, the edges at them, and the named edges. The sets of ids a
+    // removal needs are built only for one, and dropped before the graph is structured again (#263: sets of every id of a
+    // million-node graph are some 100 MB each).
+    let removed: BTreeSet<String> = if patch.remove_nodes.is_empty()
+        && patch.remove_edges.is_empty()
     {
-        return Err(format!("Unknown node: {id}"));
-    }
-    let known_edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
-    if let Some(id) = patch
-        .remove_edges
-        .iter()
-        .find(|id| !known_edges.contains(id.as_str()))
-    {
-        return Err(format!("Unknown edge: {id}"));
-    }
-    let parent: BTreeMap<String, Option<String>> = graph
-        .nodes
-        .iter()
-        .map(|n| (n.id.clone(), n.parent_id.clone()))
-        .collect();
-    let named: BTreeSet<&str> = patch.remove_nodes.iter().map(String::as_str).collect();
-    let removed: BTreeSet<String> = graph
-        .nodes
-        .iter()
-        .filter(|n| {
-            let mut at = Some(n.id.as_str());
-            while let Some(x) = at {
-                if named.contains(x) {
-                    return true;
+        BTreeSet::new()
+    } else {
+        let known_nodes: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        if let Some(id) = patch
+            .remove_nodes
+            .iter()
+            .find(|id| !known_nodes.contains(id.as_str()))
+        {
+            return Err(format!("Unknown node: {id}"));
+        }
+        let known_edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+        if let Some(id) = patch
+            .remove_edges
+            .iter()
+            .find(|id| !known_edges.contains(id.as_str()))
+        {
+            return Err(format!("Unknown edge: {id}"));
+        }
+        let parent: BTreeMap<&str, Option<&str>> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+            .collect();
+        let named: BTreeSet<&str> = patch.remove_nodes.iter().map(String::as_str).collect();
+        let removed: BTreeSet<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                let mut at = Some(n.id.as_str());
+                while let Some(x) = at {
+                    if named.contains(x) {
+                        return true;
+                    }
+                    at = parent.get(x).copied().flatten();
                 }
-                at = parent.get(x).and_then(|p| p.as_deref());
-            }
-            false
-        })
-        .map(|n| n.id.clone())
-        .collect();
-    let removed_edges: BTreeSet<&str> = patch.remove_edges.iter().map(String::as_str).collect();
-    graph.nodes.retain(|n| !removed.contains(&n.id));
-    graph.edges.retain(|e| {
-        !removed_edges.contains(e.id.as_str())
-            && !removed.contains(&e.source)
-            && e.target.as_ref().is_none_or(|t| !removed.contains(t))
-    });
-    // Additions: new ids only; an edge without a target is left out, as at an import.
+                false
+            })
+            .map(|n| n.id.clone())
+            .collect();
+        let removed_edges: BTreeSet<&str> = patch.remove_edges.iter().map(String::as_str).collect();
+        graph.nodes.retain(|n| !removed.contains(&n.id));
+        graph.edges.retain(|e| {
+            !removed_edges.contains(e.id.as_str())
+                && !removed.contains(&e.source)
+                && e.target.as_ref().is_none_or(|t| !removed.contains(t))
+        });
+        removed
+    };
+    // Additions: new ids only; an edge without a target is left out, as at an import. The ids that exist are looked for
+    // by the patch's own ids (the first of them in the patch's order is the one named), not by a copy of every id.
     let mut omitted = snapshot.omitted_unresolved_edges;
-    let ids: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
-    for node in &patch.nodes {
-        if ids.contains(&node.id) {
-            return Err(format!("Node exists: {}", node.id));
+    if !patch.nodes.is_empty() {
+        let mut first: BTreeMap<&str, usize> = BTreeMap::new();
+        for (at, node) in patch.nodes.iter().enumerate() {
+            first.entry(node.id.as_str()).or_insert(at);
         }
-        graph.nodes.push(node.clone());
+        if let Some(at) = graph
+            .nodes
+            .iter()
+            .filter_map(|n| first.get(n.id.as_str()))
+            .min()
+        {
+            return Err(format!("Node exists: {}", patch.nodes[*at].id));
+        }
     }
-    let edge_ids: BTreeSet<String> = graph.edges.iter().map(|e| e.id.clone()).collect();
-    for edge in &patch.edges {
-        if edge_ids.contains(&edge.id) {
-            return Err(format!("Edge exists: {}", edge.id));
+    graph.nodes.extend(patch.nodes.iter().cloned());
+    if !patch.edges.is_empty() {
+        let mut first: BTreeMap<&str, usize> = BTreeMap::new();
+        for (at, edge) in patch.edges.iter().enumerate() {
+            first.entry(edge.id.as_str()).or_insert(at);
         }
+        if let Some(at) = graph
+            .edges
+            .iter()
+            .filter_map(|e| first.get(e.id.as_str()))
+            .min()
+        {
+            return Err(format!("Edge exists: {}", patch.edges[*at].id));
+        }
+    }
+    for edge in &patch.edges {
         if edge.target.is_none() {
             omitted += 1;
             continue;
         }
         graph.edges.push(edge.clone());
     }
-    let kept_edges: BTreeSet<String> = graph.edges.iter().map(|e| e.id.clone()).collect();
     graph.ports.retain(|p| !removed.contains(&p.node_id));
-    graph.edge_ports.retain(|b| kept_edges.contains(&b.edge_id));
-    let kept_nodes: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
-    for bus in &mut graph.buses {
-        bus.edges.retain(|e| kept_edges.contains(e));
-        // A bus given as data (#145, #149) keeps the taps of the nodes that stay.
-        bus.taps.retain(|t| kept_nodes.contains(t.node.as_str()));
+    if !graph.edge_ports.is_empty() || !graph.buses.is_empty() {
+        let kept_edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+        graph
+            .edge_ports
+            .retain(|b| kept_edges.contains(b.edge_id.as_str()));
+        let kept_nodes: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        for bus in &mut graph.buses {
+            bus.edges.retain(|e| kept_edges.contains(e.as_str()));
+            // A bus given as data (#145, #149) keeps the taps of the nodes that stay.
+            bus.taps.retain(|t| kept_nodes.contains(t.node.as_str()));
+        }
+        graph
+            .buses
+            .retain(|b| !b.edges.is_empty() || !b.taps.is_empty());
     }
-    graph
-        .buses
-        .retain(|b| !b.edges.is_empty() || !b.taps.is_empty());
     // Provisional (ADR 0022 §5b): the memberships changed by dimension and group; validated with the graph below.
     graph.memberships = patched_memberships(&graph.memberships, patch)?;
     validate(&graph)?;
+    // The lists grew by pushes and extensions: trimmed, as the import trims the source graph it keeps (#263).
+    graph.shrink_to_fit();
     Ok((graph, omitted, removed))
 }
 

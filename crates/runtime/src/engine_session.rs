@@ -62,6 +62,31 @@ impl EngineSession {
         Self::default()
     }
 
+    /// Lets go of what the snapshot keeps to avoid deriving its structure again (`Snapshot::structure`: the structured view of
+    /// the source graph and its index, about as large as the graph itself), before a request that replaces the source graph
+    /// and derives its own (an import, a patch). The snapshot and its answers stay the same; the next view that needs the
+    /// structure derives it again, as after a `load`. Held through such a request, it would sit beside the new graph's
+    /// at the peak (#248).
+    fn release_structure(&mut self) {
+        self.release_structure_unless_patchable(false);
+    }
+
+    /// `release_structure`, except that with `patching` a structure the incremental patch builds on (#260: it updates
+    /// the structure and its index instead of deriving them from the whole graph) is kept.
+    fn release_structure_unless_patchable(&mut self, patching: bool) {
+        if patching
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(crate::patch::builds_on_structure)
+        {
+            return;
+        }
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.structure = None;
+        }
+    }
+
     /// The session's snapshot, if it has one.
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
@@ -139,13 +164,28 @@ impl EngineSession {
 
     /// Runs one request given as JSON text and answers as JSON text.
     pub fn run(&mut self, input: &str) -> String {
+        // Provisional (phase timings): a request with `timings: true` is run as if it had no such field, and its answer
+        // gets the timings. Not through a JSON value of the request and its copy: with a graph in it (an import, an
+        // overview) they would take several times its size (#247, #263).
+        if crate::asks_for_timings(input) && !crate::estimate::is_estimate(input) {
+            return crate::timed(|| self.run_text(input, true));
+        }
+        self.run_text(input, false)
+    }
+
+    /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
+    fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
         // An import read in one pass, without a JSON value of the whole graph (which takes several times the graph's own
         // memory and, in WASM, stays as the high-water mark of the linear memory). The same request as the general way;
         // anything the one-pass reading refuses goes the general way, with the errors it has always given.
-        if let Some(answer) = self.import_text(input) {
+        if let Some(answer) = self.import_text(input, strip_timings) {
             return answer.to_string();
         }
         if let Some(answer) = self.load_text(input) {
+            return answer.to_string();
+        }
+        // The first overview carries the whole graph: read into its type apart from the rest of the request (#263).
+        if let Some(answer) = self.overview_text(input, strip_timings) {
             return answer.to_string();
         }
         // Provisional (ADR 0024, C3): an estimate read in one pass too (it may carry an import's graph).
@@ -153,9 +193,44 @@ impl EngineSession {
             return crate::estimate::estimate_in_session(input, self.snapshot.as_ref()).to_string();
         }
         match serde_json::from_str::<Value>(input) {
-            Ok(v) => self.run_value(&v).to_string(),
+            Ok(mut v) => {
+                if strip_timings {
+                    if let Some(map) = v.as_object_mut() {
+                        map.remove("timings");
+                    }
+                }
+                self.run_value(&v).to_string()
+            }
             Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
         }
+    }
+
+    /// `run` for a well-formed `overview`: its `graph` read straight into its type, the rest as a value. The same answer
+    /// as the general way; anything this reading refuses goes the general way.
+    fn overview_text(&mut self, input: &str, strip_timings: bool) -> Option<Value> {
+        #[derive(serde::Deserialize)]
+        struct Head {
+            op: Option<String>,
+        }
+        if !input.contains("\"overview\"")
+            || !crate::protocol::is_object_text(input)
+            || !serde_json::from_str::<Head>(input)
+                .is_ok_and(|h| h.op.as_deref() == Some("overview"))
+        {
+            return None;
+        }
+        let (mut rest, graph) =
+            crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
+        if strip_timings {
+            rest.remove("timings");
+        }
+        // A `graph` that is there but not a graph (null, a number) goes the general way, which answers the error.
+        let rest = Value::Object(rest);
+        let threads = rest["threads"]
+            .as_u64()
+            .unwrap_or(1)
+            .clamp(1, crate::MAX_THREADS as u64) as usize;
+        Some(self.overview.run_with(&rest, graph, threads))
     }
 
     /// `run` for a well-formed `load`: the snapshot read straight into its type, without a JSON value of it (a recycled
@@ -171,7 +246,7 @@ impl EngineSession {
             scene: Option<Value>,
             keep: Option<bool>,
         }
-        if !input.contains("\"load\"") {
+        if !input.contains("\"load\"") || !crate::protocol::is_object_text(input) {
             return None;
         }
         let mut load: LoadText = serde_json::from_str(input).ok()?;
@@ -211,7 +286,7 @@ impl EngineSession {
     }
 
     /// `run` for a well-formed `import` without `timings`: the request read straight into its types.
-    fn import_text(&mut self, input: &str) -> Option<Value> {
+    fn import_text(&mut self, input: &str, strip_timings: bool) -> Option<Value> {
         // The fields this reading needs besides the import's own; everything else (the graph too) is skipped unparsed.
         #[derive(serde::Deserialize)]
         struct Head {
@@ -219,19 +294,22 @@ impl EngineSession {
             scene: Option<Value>,
             timings: Option<Value>,
         }
-        if !input.contains("\"import\"") {
+        if !input.contains("\"import\"") || !crate::protocol::is_object_text(input) {
             return None;
         }
         let head: Head = serde_json::from_str(input).ok()?;
-        if head.op.as_deref() != Some("import") || head.timings.is_some() {
+        if head.op.as_deref() != Some("import") || (head.timings.is_some() && !strip_timings) {
             return None;
         }
+        self.release_structure();
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
         let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
         Some(match self.apply(handle(request), with_scene) {
             Ok(answer) => {
                 self.content = Default::default();
                 self.log.clear();
+                // As the general `import`: the kept snapshots (#148) belong to the graph that was replaced.
+                self.kept.clear();
                 answer
             }
             Err(error) => json!({"ok": false, "error": error}),
@@ -260,6 +338,7 @@ impl EngineSession {
         let with_scene = v["scene"].as_bool() != Some(false);
         match v["op"].as_str() {
             Some("import") => {
+                self.release_structure();
                 let request = Request::from_value(v)?;
                 let answer = self.apply(handle(request), with_scene)?;
                 self.content = Default::default();
@@ -409,7 +488,7 @@ impl EngineSession {
                     .as_ref()
                     .is_some_and(|src| std::sync::Arc::ptr_eq(src, &structure.view));
                 if !shared {
-                    total += memory::graph(&structure.view);
+                    total += memory::graph_beside(&structure.view, Some(source));
                 }
                 total += memory::index(&structure.index);
                 if let Some(base) = &structure.base {
@@ -418,7 +497,7 @@ impl EngineSession {
                         .as_ref()
                         .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view))
                     {
-                        total += memory::graph(&base.view);
+                        total += memory::graph_beside(&base.view, Some(source));
                     }
                     total += memory::index(&base.index);
                 }
@@ -448,7 +527,7 @@ impl EngineSession {
                 if !shared {
                     parts.insert(
                         "structureView".into(),
-                        json!(memory::graph(&structure.view)),
+                        json!(memory::graph_beside(&structure.view, Some(source))),
                     );
                 }
                 parts.insert(
@@ -460,7 +539,11 @@ impl EngineSession {
                         .source_graph
                         .as_ref()
                         .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view));
-                    let view = if shared { 0 } else { memory::graph(&base.view) };
+                    let view = if shared {
+                        0
+                    } else {
+                        memory::graph_beside(&base.view, Some(source))
+                    };
                     parts.insert(
                         "structureBase".into(),
                         json!(view + memory::index(&base.index)),
@@ -565,6 +648,10 @@ impl EngineSession {
     /// An operation on the session's snapshot, with the session's versions unless the request names its own (then a stale
     /// request is refused as always).
     fn edit(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        // A patch derives the structure of the changed graph itself (`patch_snapshot`): the earlier one is not held beside it.
+        if v["op"].as_str() == Some("patch") && self.snapshot.is_some() {
+            self.release_structure_unless_patchable(true);
+        }
         let current = self.current()?;
         let mut v = v.clone();
         if v["expectedRevision"].is_null() {
@@ -594,6 +681,9 @@ impl EngineSession {
             .any(|k| v.get("payload").and_then(|p| p.get(k)).is_some());
         if !has_patch && !has_payload {
             return Err("A change needs a patch, a payload or both".into());
+        }
+        if has_patch {
+            self.release_structure_unless_patchable(true);
         }
         let (snapshot, columns, content) = (
             self.snapshot.clone(),

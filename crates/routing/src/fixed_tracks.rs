@@ -650,7 +650,8 @@ mod tests {
                     target: Some(target.into()),
                     weight: None,
                 })
-                .to_vec(),
+                .to_vec()
+                .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

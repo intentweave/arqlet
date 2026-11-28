@@ -299,7 +299,7 @@ mod tests {
             default_routing: Default::default(),
             container_routing: Default::default(),
             nodes,
-            edges,
+            edges: edges.into(),
             ports: vec![],
             edge_ports: vec![],
             buses: Vec::new(),

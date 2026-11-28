@@ -2413,7 +2413,7 @@ mod tests {
             ports: vec![],
             edge_ports: vec![],
             nodes: vec![],
-            edges: vec![],
+            edges: vec![].into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -2660,7 +2660,8 @@ mod tests {
             assert_eq!(route.points.len(), 2, "{}", route.id);
         }
         let mut parallel = asymmetric();
-        parallel.edges.push(parallel.edges[0].clone());
+        let first = parallel.edges[0].clone();
+        parallel.edges.push(first);
         parallel.edges.last_mut().unwrap().id = "dup".into();
         parallel.default_direction = arqlet_model::DirectionConstraint::Free;
         parallel.default_strategy =

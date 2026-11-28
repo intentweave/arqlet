@@ -484,13 +484,51 @@ fn structure_key(options: &LayoutOptions) -> String {
     .expect("options serialize")
 }
 
+/// Provisional (#260): the lookup of a view derived from another by dropping and renumbering some nodes (`remap`: the new
+/// index of an old node, `None` for one that goes) and adding the nodes from `fresh_from` on, made from the old lookup's
+/// order by id instead of by sorting every id again: the new nodes are sorted and placed by binary search in the old order,
+/// whose own entries keep their relative order. The same lookup `GraphIndex::of_shared(new_view)` builds.
+pub(crate) fn lookup_after(
+    old: &arqlet_model::NodeLookup,
+    old_view: &Graph,
+    new_view: &std::sync::Arc<Graph>,
+    remap: &dyn Fn(usize) -> Option<usize>,
+    fresh_from: usize,
+) -> arqlet_model::NodeLookup {
+    let before: Vec<usize> = old.values().copied().collect();
+    let mut fresh: Vec<usize> = (fresh_from..new_view.nodes.len()).collect();
+    fresh.sort_unstable_by(|&a, &b| {
+        new_view.nodes[a]
+            .id
+            .cmp(&new_view.nodes[b].id)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut order = Vec::with_capacity(new_view.nodes.len());
+    let mut from = 0;
+    for &f in &fresh {
+        let id = new_view.nodes[f].id.as_str();
+        let at = from + before[from..].partition_point(|&o| old_view.nodes[o].id.as_str() < id);
+        order.extend(before[from..at].iter().filter_map(|&o| remap(o)));
+        // An old node of the same id (it goes, or it is the one `first` keeps) stays before the new one.
+        order.push(f);
+        from = at;
+    }
+    order.extend(before[from..].iter().filter_map(|&o| remap(o)));
+    // Equal ids: the first node of an id only (a valid graph has none).
+    order.dedup_by(|b, a| new_view.nodes[*a].id == new_view.nodes[*b].id);
+    arqlet_model::NodeLookup::Shared {
+        graph: new_view.clone(),
+        order,
+    }
+}
+
 /// Provisional (#260): the structure's view with the rests of `partial` made (`arqlet_layout::communities::with_partial`),
 /// and the index of that view, made from the structure's index instead of by walking the whole view: the children not
 /// shown move into a node `rest:<container>`, which comes after the others.
 fn with_rests(
     base: &ViewStructure,
     partial: &BTreeMap<String, Vec<String>>,
-) -> Result<(Graph, GraphIndex), String> {
+) -> Result<(std::sync::Arc<Graph>, GraphIndex), String> {
     use arqlet_layout::communities::{REST_KIND, REST_PREFIX};
     let view = &base.view;
     let index = &base.index;
@@ -542,18 +580,17 @@ fn with_rests(
         });
         parent.push(Some(at));
     }
-    let mut map = index.node.clone();
     let mut container = index.container.clone();
-    for (k, rest) in added.iter().enumerate() {
-        map.entry(rest.id.clone()).or_insert(n + k);
+    for _ in &added {
         container.push(true);
     }
     nodes.extend(added);
-    let graph = view.clone_with_nodes(nodes);
+    let graph = std::sync::Arc::new(view.clone_with_nodes(nodes));
+    let node = lookup_after(&index.node, view, &graph, &Some, n);
     Ok((
         graph,
         GraphIndex {
-            node: map,
+            node,
             parent,
             container,
             ends: index.ends.clone(),
@@ -618,7 +655,7 @@ pub(crate) fn structure_of(
             std::sync::Arc::new(ViewStructure {
                 source: source.clone(),
                 key,
-                index: std::sync::Arc::new(GraphIndex::of(&view)),
+                index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
                 view,
                 validated: false,
                 source_validated: snapshot.structure.as_ref().is_some_and(|kept| {
@@ -634,7 +671,6 @@ pub(crate) fn structure_of(
     }
     // The rests are made on the structure's view: the same graph `structured` makes with `partial`, and its index.
     let (view, index) = with_rests(&base, &options.partial)?;
-    let view = std::sync::Arc::new(view);
     let kept = std::sync::Arc::new(ViewStructure {
         source: source.clone(),
         key: base.key.clone(),
@@ -987,9 +1023,13 @@ pub(crate) fn prepare_import(
     }
     graph.nodes.retain(|n| selected.contains(&n.id));
     graph.ports.retain(|port| selected.contains(&port.node_id));
-    graph
-        .edges
-        .retain(|e| selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap()));
+    // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
+    let selected_edge = |e: &arqlet_model::Edge| {
+        selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap())
+    };
+    if !graph.edges.iter().all(selected_edge) {
+        graph.edges.retain(selected_edge);
+    }
     let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
     graph
         .edge_ports
@@ -1015,8 +1055,15 @@ pub(crate) fn prepare_import(
             },
         };
         let (index, first_collapsed) = match first {
-            Some((index, collapsed)) => (std::sync::Arc::new(index), Some(collapsed)),
-            None => (std::sync::Arc::new(GraphIndex::of(&shared)), None),
+            // The ids the selection's index kept are dropped for the graph itself (#263).
+            Some((index, collapsed)) => (
+                std::sync::Arc::new(index.into_shared(shared.clone())),
+                Some(collapsed),
+            ),
+            None => (
+                std::sync::Arc::new(GraphIndex::of_shared(shared.clone())),
+                None,
+            ),
         };
         let view = shared.as_ref();
         // The first view: within a node budget, the outermost containers collapsed; and those `initially_collapsed` names.
@@ -1078,6 +1125,10 @@ fn layout_prepared(
         } => {
             let (mut snapshot, stages) =
                 arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
+            // The view's lists keep the room the projection grew them to (a third of a 300 000-node graph's edge list
+            // for a view of 3 000 edges): trimmed, as the source graph is (#263).
+            snapshot.graph.shrink_to_fit();
+            snapshot.graph.edges.trim();
             snapshot.source_graph = Some(source.clone());
             // An import that already shows containers in part made `shared` with their rests; the kept structure is the one
             // without them (`structure_of`), so it is made at the first view that needs it.
@@ -1414,6 +1465,8 @@ fn relayout_collapsed(
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
+    result.graph.shrink_to_fit();
+    result.graph.edges.trim();
     // The same source graph, shared: the view changed, not the graph.
     result.source_graph = Some(
         snapshot
@@ -4544,17 +4597,18 @@ pub fn resolved_source(graph: &mut Graph) {
 
 pub fn dispatch(input: &str) -> String {
     // Provisional (phase timings): `timings: true` on a request adds where its time went to the answer.
-    if input.contains("\"timings\"") {
-        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) {
-            if v.get("timings").and_then(|t| t.as_bool()) == Some(true) {
-                if let Some(map) = v.as_object_mut() {
-                    map.remove("timings");
-                }
-                return timed(|| dispatch_untimed(&v.to_string()));
-            }
-        }
+    if asks_for_timings(input) {
+        // The request is read as if it had no `timings` field, without writing it out again: a whole JSON value of it
+        // and its text again would take several times its size at the peak (#247).
+        return timed(|| dispatch_untimed(input, true));
     }
-    dispatch_untimed(input)
+    dispatch_untimed(input, false)
+}
+
+/// Whether a request text has a top-level `timings` field that is `true` (read without building a value of the rest).
+pub(crate) fn asks_for_timings(input: &str) -> bool {
+    input.contains("\"timings\"")
+        && protocol::peek_field(input, "timings").and_then(|t| t.as_bool()) == Some(true)
 }
 
 /// Runs `run` (one request) and adds `timings` to its answer when a host installed a clock (`arqlet_model::clock`): the
@@ -4597,12 +4651,21 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
     v.to_string()
 }
 
-fn dispatch_untimed(input: &str) -> String {
+fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
     // Provisional (ADR 0024, C3): the estimate reads the request it estimates in one pass, beside the protocol.
     if estimate::is_estimate(input) {
+        if strip_timings {
+            // The estimate measures its request's text: without the `timings` field, as it always did.
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) {
+                if let Some(map) = v.as_object_mut() {
+                    map.remove("timings");
+                }
+                return estimate::estimate_response(&v.to_string());
+            }
+        }
         return estimate::estimate_response(input);
     }
-    match protocol::Request::from_json_delivered(input) {
+    match protocol::Request::from_json_delivered_with(input, strip_timings) {
         Ok((request, delivery)) => delivery.deliver(protocol::handle(request)).to_json(),
         Err(error) => protocol::Response::Error(error).to_json(),
     }
@@ -7687,7 +7750,8 @@ mod tests {
                     target: Some("c".into()),
                     weight: None,
                 },
-            ],
+            ]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

@@ -70,7 +70,7 @@ pub fn project_indexed(
             .filter(|(i, _)| visible(*i))
             .map(|(_, node)| node.clone())
             .collect(),
-        edges: Vec::new(),
+        edges: Vec::new().into(),
         buses: source.buses.clone(),
         // Carried unchanged: a membership names nodes of the source graph, and a member the view does not show is
         // resolved to the box that stands for it when the hulls are built (ADR 0022 §3).

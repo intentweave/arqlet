@@ -306,6 +306,7 @@ pub fn is_estimate(input: &str) -> bool {
         op: Option<String>,
     }
     input.contains("\"estimate\"")
+        && crate::protocol::is_object_text(input)
         && serde_json::from_str::<Head>(input).is_ok_and(|h| h.op.as_deref() == Some("estimate"))
 }
 

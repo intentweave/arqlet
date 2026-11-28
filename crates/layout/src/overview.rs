@@ -2400,7 +2400,7 @@ mod tests {
     fn graph(nodes: Vec<Node>, edges: Vec<Edge>) -> Graph {
         let mut g: Graph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
         g.nodes = nodes;
-        g.edges = edges;
+        g.edges = edges.into();
         g
     }
 

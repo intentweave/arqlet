@@ -593,6 +593,9 @@ fn restructure(
     }
 
     // The new nodes: the source's own, then the communities, container by container in the order of the containers.
+    // The lists grew by pushes and extensions: trimmed, as the import trims the source graph it keeps (#263).
+    let mut g = g;
+    g.shrink_to_fit();
     let source = Arc::new(g);
     let mut nodes: Vec<Node> = source.nodes.clone();
     let clusters_old = real_old..idx.parent.len();
@@ -755,29 +758,19 @@ fn restructure(
         nodes.extend(cluster_nodes);
         Arc::new(source.clone_with_nodes(nodes))
     };
-    let mut map = idx.node.clone();
-    for c in real_old..idx.parent.len() {
-        map.remove(base.view.nodes[c].id.as_str());
-    }
-    if any_gone {
-        for i in 0..real_old {
-            if gone[i] {
-                map.remove(s.nodes[i].id.as_str());
-            }
-        }
-        for v in map.values_mut() {
-            *v = renumber[*v];
-        }
-    }
-    for (i, n) in view.nodes.iter().enumerate().skip(real_new - added) {
-        map.entry(n.id.clone()).or_insert(i);
-    }
+    let node = crate::lookup_after(
+        &idx.node,
+        &base.view,
+        &view,
+        &|o| (o < real_old && !gone[o]).then(|| place(o)),
+        real_new - added,
+    );
     let mut container = vec![false; view.nodes.len()];
     for p in parent.iter().flatten() {
         container[*p] = true;
     }
     let index = GraphIndex {
-        node: map,
+        node,
         parent,
         container,
         ends: new_ends,
@@ -878,6 +871,21 @@ mod tests {
         json!({"nodes": nodes, "edges": edges})
     }
 
+    fn assert_node_lookups(
+        a: &arqlet_model::NodeLookup,
+        b: &arqlet_model::NodeLookup,
+        view: &Graph,
+    ) {
+        assert_eq!(
+            a.values().collect::<Vec<_>>(),
+            b.values().collect::<Vec<_>>(),
+            "index: nodes"
+        );
+        for (i, n) in view.nodes.iter().enumerate() {
+            assert_eq!(a.get(&n.id), Some(&i));
+        }
+    }
+
     /// The structure the incremental path keeps is the one the whole graph gives, with the index of it.
     fn assert_structure_is_whole(s: &arqlet_model::Snapshot) {
         let kept = s.structure.as_ref().expect("a structure is kept");
@@ -893,7 +901,7 @@ mod tests {
         );
         assert_eq!(a, b, "the view");
         let index = GraphIndex::of(&base.view);
-        assert_eq!(base.index.node, index.node, "index: nodes");
+        assert_node_lookups(&base.index.node, &index.node, &base.view);
         assert_eq!(base.index.parent, index.parent, "index: parents");
         assert_eq!(base.index.container, index.container, "index: containers");
         assert_eq!(base.index.ends, index.ends, "index: ends");
@@ -907,7 +915,7 @@ mod tests {
             "the view with rests"
         );
         let index = GraphIndex::of(&kept.view);
-        assert_eq!(kept.index.node, index.node, "rests index: nodes");
+        assert_node_lookups(&kept.index.node, &index.node, &kept.view);
         assert_eq!(kept.index.parent, index.parent, "rests index: parents");
         assert_eq!(
             kept.index.container, index.container,
