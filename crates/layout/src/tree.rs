@@ -1790,7 +1790,8 @@ mod tests {
             .unwrap_err()
             .contains("two parents"));
         let mut parallel = fixture("tree.json");
-        parallel.edges.push(parallel.edges[0].clone());
+        let first = parallel.edges[0].clone();
+        parallel.edges.push(first);
         parallel.edges.last_mut().unwrap().id = "dup".into();
         assert!(check_tree_areas(&parallel)
             .unwrap_err()

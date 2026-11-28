@@ -19,29 +19,44 @@ fn graph(n: usize) -> Value {
 /// The messages of a session, as lines, in the order a host sends them.
 fn lines() -> Vec<String> {
     let import = json!({"op": "import", "graph": graph(60), "limit": 100, "options": {"levelOfDetail": {"depth": 0}}});
-    let line = |session: Value, request: Value| json!({"session": session, "request": request}).to_string();
+    let line = |session: Value, request: Value| {
+        json!({"session": session, "request": request}).to_string()
+    };
     vec![
         json!({"session": "open"}).to_string(),
         line(json!(1), import),
         line(json!(1), json!({"op": "toggle", "nodeId": "pkg"})),
         line(json!(1), json!({"op": "columns"})),
         line(json!(1), json!({"op": "overview", "graph": graph(60)})),
-        line(json!(1), json!({"op": "overview", "workBudget": 1000000, "start": {}})),
-        line(json!(1), json!({"op": "estimate", "request": {"op": "toggle", "nodeId": "pkg"}})),
+        line(
+            json!(1),
+            json!({"op": "overview", "workBudget": 1000000, "start": {}}),
+        ),
+        line(
+            json!(1),
+            json!({"op": "estimate", "request": {"op": "toggle", "nodeId": "pkg"}}),
+        ),
         // Spaces and another order of the keys, as a host may write them.
         "{ \"request\" : { \"op\" : \"scene\" } , \"session\" : 1 }".to_string(),
         line(json!(1), json!({"op": "nothing"})),
         line(json!(2), json!({"op": "scene"})),
         // Without a session: the request alone.
         line(Value::Null, json!({"op": "optionDefaults"})),
-        line(Value::Null, json!({"op": "import", "graph": graph(10), "limit": 20})),
-        line(Value::Null, json!({"op": "estimate", "request": {"op": "overview", "graph": graph(5)}})),
+        line(
+            Value::Null,
+            json!({"op": "import", "graph": graph(10), "limit": 20}),
+        ),
+        line(
+            Value::Null,
+            json!({"op": "estimate", "request": {"op": "overview", "graph": graph(5)}}),
+        ),
         json!({"request": {"op": "optionDefaults"}}).to_string(),
         json!({"sessions": "list"}).to_string(),
         // What no object reading accepts: the errors are those of the value route.
         "[1, 2]".to_string(),
         "not json".to_string(),
-        "{\"session\": 1, \"request\": {\"op\": \"scene\"}, \"request\": {\"op\": \"export\"}}".to_string(),
+        "{\"session\": 1, \"request\": {\"op\": \"scene\"}, \"request\": {\"op\": \"export\"}}"
+            .to_string(),
         "{\"session\": 1, \"request\": }".to_string(),
         json!({"session": 1}).to_string(),
         json!({"session": 1, "request": null}).to_string(),
@@ -53,9 +68,12 @@ fn lines() -> Vec<String> {
 
 #[test]
 fn a_line_is_answered_as_its_value_is() {
-    let (mut by_line, mut by_value) = (SessionStore::with_limit(None), SessionStore::with_limit(None));
+    let (mut by_line, mut by_value) = (
+        SessionStore::with_limit(None),
+        SessionStore::with_limit(None),
+    );
     for line in lines() {
-        let value = match serde_json::from_str::<Value>(&line) {
+        let mut value = match serde_json::from_str::<Value>(&line) {
             Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
             Ok(message) => by_value.handle(&message),
         };
@@ -88,7 +106,10 @@ fn the_limit_drops_sessions_the_same_way_for_a_line() {
                 store.handle(&message)
             }
         };
-        let mut answers = vec![ask(json!({"session": "open"})), ask(json!({"session": "open"}))];
+        let mut answers = vec![
+            ask(json!({"session": "open"})),
+            ask(json!({"session": "open"})),
+        ];
         for id in 1..=2 {
             answers.push(ask(json!({"session": id, "request": {"op": "import", "graph": graph(30), "limit": 50}})));
         }
@@ -96,7 +117,10 @@ fn the_limit_drops_sessions_the_same_way_for_a_line() {
     };
     let answers = run(true);
     assert_eq!(answers, run(false));
-    assert!(answers.iter().any(|a| a.contains("evictedSessions")), "{answers:?}");
+    assert!(
+        answers.iter().any(|a| a.contains("evictedSessions")),
+        "{answers:?}"
+    );
 }
 
 /// The same request, as text in a session and as a value in another: the same answers, with `timings` asked or not.
@@ -123,7 +147,12 @@ fn a_session_reads_text_and_value_alike() {
     for request in requests {
         let by_text = text.run(&request.to_string());
         let by_value = value.run_value(&request).to_string();
-        assert_eq!(by_text, by_value, "request: {}", &request.to_string()[..request.to_string().len().min(120)]);
+        assert_eq!(
+            by_text,
+            by_value,
+            "request: {}",
+            &request.to_string()[..request.to_string().len().min(120)]
+        );
     }
 }
 
@@ -136,7 +165,10 @@ fn an_import_from_text_drops_the_kept_snapshots() {
     let kept: Value = serde_json::from_str(&session.run("{\"op\":\"keep\"}")).unwrap();
     assert_eq!(kept["ok"], json!(true), "{kept}");
     session.run(&import);
-    let recalled: Value = serde_json::from_str(&session.run(&json!({"op": "recall", "mark": kept["mark"]}).to_string())).unwrap();
+    let recalled: Value = serde_json::from_str(
+        &session.run(&json!({"op": "recall", "mark": kept["mark"]}).to_string()),
+    )
+    .unwrap();
     assert_eq!(recalled["evicted"], json!(true), "{recalled}");
 }
 
@@ -161,7 +193,9 @@ fn an_edit_with_its_snapshot_is_answered_as_ever() {
         with(json!({"op": "toggle", "nodeId": "pkg"})),
         with(json!({"op": "toggle", "nodeId": "missing"})),
         with(json!({"op": "direction", "direction": "tb"})),
-        with(json!({"op": "patch", "patch": {"nodes": [{"id": "new", "kind": "fn", "label": "new", "parentId": "pkg"}]}})),
+        with(
+            json!({"op": "patch", "patch": {"nodes": [{"id": "new", "kind": "fn", "label": "new", "parentId": "pkg"}]}}),
+        ),
         with(json!({"op": "toggle", "nodeId": "pkg", "timings": true})),
         with(json!({"op": "toggle", "nodeId": "pkg", "timings": false})),
         with(json!({"op": "toggle"})),
@@ -177,9 +211,11 @@ fn an_edit_with_its_snapshot_is_answered_as_ever() {
         with(json!({"op": "trace", "from": "n1", "to": "n2"})),
     ];
     // The answers themselves, not only their agreement: an edit changed the view, a stale one was refused.
-    let toggled: Value = serde_json::from_str(&arqlet_runtime::dispatch(&requests[0].to_string())).unwrap();
+    let toggled: Value =
+        serde_json::from_str(&arqlet_runtime::dispatch(&requests[0].to_string())).unwrap();
     assert_eq!(toggled["ok"], json!(true), "{toggled}");
-    let stale: Value = serde_json::from_str(&arqlet_runtime::dispatch(&requests[7].to_string())).unwrap();
+    let stale: Value =
+        serde_json::from_str(&arqlet_runtime::dispatch(&requests[7].to_string())).unwrap();
     assert_eq!(stale["ok"], json!(false), "{stale}");
     for request in requests {
         let text = request.to_string();

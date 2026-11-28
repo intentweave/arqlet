@@ -443,7 +443,10 @@ pub(crate) fn split_typed<T: serde::de::DeserializeOwned>(
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("a JSON object")
         }
-        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
             let mut rest = Map::new();
             let mut typed: Option<T> = None;
             while let Some(key) = map.next_key::<String>()? {
@@ -466,8 +469,11 @@ pub(crate) fn split_typed<T: serde::de::DeserializeOwned>(
         }
     }
     let mut de = serde_json::Deserializer::from_str(input);
-    let split = serde::de::DeserializeSeed::deserialize(Seed::<T>(field, std::marker::PhantomData), &mut de)
-        .map_err(|e| e.to_string())?;
+    let split = serde::de::DeserializeSeed::deserialize(
+        Seed::<T>(field, std::marker::PhantomData),
+        &mut de,
+    )
+    .map_err(|e| e.to_string())?;
     de.end().map_err(|e| e.to_string())?;
     Ok(split)
 }
@@ -644,7 +650,12 @@ impl Request {
                 rest.remove("timings");
             }
             let left_out = snapshot.source_digest.is_some() && snapshot.source_graph.is_none();
-            if !left_out && rest.get("op").and_then(Value::as_str).is_some_and(is_snapshot_edit) {
+            if !left_out
+                && rest
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_snapshot_edit)
+            {
                 let v = Value::Object(rest);
                 if let Ok(request) = Request::edit_on(&v, Box::new(snapshot)) {
                     let delivery = Delivery {

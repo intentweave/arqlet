@@ -541,7 +541,7 @@ pub(crate) fn structure_of(
             std::sync::Arc::new(ViewStructure {
                 source: source.clone(),
                 key,
-                index: std::sync::Arc::new(GraphIndex::of(&view)),
+                index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
                 view,
                 validated: false,
                 partial: BTreeMap::new(),
@@ -560,7 +560,7 @@ pub(crate) fn structure_of(
     let kept = std::sync::Arc::new(ViewStructure {
         source: source.clone(),
         key: base.key.clone(),
-        index: std::sync::Arc::new(GraphIndex::of(&view)),
+        index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
         view: view.clone(),
         // A view made of a valid one by rests (unique ids checked) is valid.
         validated: base.validated,
@@ -908,9 +908,13 @@ pub(crate) fn prepare_import(
     }
     graph.nodes.retain(|n| selected.contains(&n.id));
     graph.ports.retain(|port| selected.contains(&port.node_id));
-    graph
-        .edges
-        .retain(|e| selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap()));
+    // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
+    let selected_edge = |e: &arqlet_model::Edge| {
+        selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap())
+    };
+    if !graph.edges.iter().all(selected_edge) {
+        graph.edges.retain(selected_edge);
+    }
     let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
     graph
         .edge_ports
@@ -936,8 +940,15 @@ pub(crate) fn prepare_import(
             },
         };
         let (index, first_collapsed) = match first {
-            Some((index, collapsed)) => (std::sync::Arc::new(index), Some(collapsed)),
-            None => (std::sync::Arc::new(GraphIndex::of(&shared)), None),
+            // The ids the selection's index kept are dropped for the graph itself (#263).
+            Some((index, collapsed)) => (
+                std::sync::Arc::new(index.into_shared(shared.clone())),
+                Some(collapsed),
+            ),
+            None => (
+                std::sync::Arc::new(GraphIndex::of_shared(shared.clone())),
+                None,
+            ),
         };
         let view = shared.as_ref();
         // The first view: within a node budget, the outermost containers collapsed; and those `initially_collapsed` names.
@@ -999,6 +1010,10 @@ fn layout_prepared(
         } => {
             let (mut snapshot, stages) =
                 arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
+            // The view's lists keep the room the projection grew them to (a third of a 300 000-node graph's edge list
+            // for a view of 3 000 edges): trimmed, as the source graph is (#263).
+            snapshot.graph.shrink_to_fit();
+            snapshot.graph.edges.trim();
             snapshot.source_graph = Some(source.clone());
             // An import that already shows containers in part made `shared` with their rests; the kept structure is the one
             // without them (`structure_of`), so it is made at the first view that needs it.
@@ -1333,6 +1348,8 @@ fn relayout_collapsed(
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
+    result.graph.shrink_to_fit();
+    result.graph.edges.trim();
     // The same source graph, shared: the view changed, not the graph.
     result.source_graph = Some(
         snapshot
@@ -7621,7 +7638,8 @@ mod tests {
                     target: Some("c".into()),
                     weight: None,
                 },
-            ],
+            ]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

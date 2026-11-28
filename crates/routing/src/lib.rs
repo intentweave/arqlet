@@ -3339,7 +3339,7 @@ mod tests {
                 default_routing: Default::default(),
                 container_routing: Default::default(),
                 nodes: vec![],
-                edges,
+                edges: edges.into(),
                 ports: vec![],
                 edge_ports: vec![],
                 buses: Vec::new(),
@@ -3395,7 +3395,8 @@ mod tests {
                 source: "a".into(),
                 target: Some("a".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -3840,7 +3841,8 @@ mod tests {
                 source: "a".into(),
                 target: Some("b".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -3922,7 +3924,7 @@ mod tests {
             default_routing: Default::default(),
             container_routing: Default::default(),
             nodes: vec![],
-            edges,
+            edges: edges.into(),
             ports: vec![],
             edge_ports: vec![],
             buses: Vec::new(),
@@ -3998,7 +4000,8 @@ mod tests {
                 source: "a".into(),
                 target: Some("b".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -4140,7 +4143,7 @@ mod channel_tests {
             ports: vec![],
             edge_ports: vec![],
             nodes,
-            edges,
+            edges: edges.into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -4269,7 +4272,8 @@ mod contour_acceptance {
                 source: "a".into(),
                 target: Some("b".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -4425,7 +4429,8 @@ mod contour_acceptance {
                 source: "c".into(),
                 target: Some("d".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -4557,7 +4562,8 @@ mod contour_acceptance {
                 source: "a".into(),
                 target: Some("b".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -4659,7 +4665,8 @@ mod search_corner_tests {
                 source: "a".into(),
                 target: Some("b".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

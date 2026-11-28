@@ -638,7 +638,8 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
 /// The graph of a request, checked.
 pub(crate) fn graph_of(v: &Value) -> Result<Graph, String> {
     // Read from the value in place: a clone of it first would hold the graph's JSON twice (#263).
-    let graph = <Graph as serde::Deserialize>::deserialize(&v["graph"]).map_err(|e| e.to_string())?;
+    let graph =
+        <Graph as serde::Deserialize>::deserialize(&v["graph"]).map_err(|e| e.to_string())?;
     checked_graph(graph)
 }
 

@@ -171,9 +171,7 @@ impl SessionStore {
                     };
                     let answer = match request {
                         Body::Value(v) => Answer::Value(kept.session.run_value(v)),
-                        Body::Text(text) => {
-                            Answer::Text(kept.session.run(&text_of(text)))
-                        }
+                        Body::Text(text) => Answer::Text(kept.session.run(&text_of(text))),
                     };
                     kept.bytes = kept.session.heap_estimate();
                     kept.used = self.clock;

@@ -169,7 +169,10 @@ fn main() {
     if std::env::var_os("SESSION_MEMORY_PARTS").is_some() {
         if let Some(st) = structure {
             let i = &st.index;
-            let keys: usize = i.node.keys().map(|k| k.capacity()).sum();
+            let keys: usize = match &i.node {
+                arqlet_model::NodeLookup::Owned(map) => map.keys().map(|k| k.capacity()).sum(),
+                arqlet_model::NodeLookup::Shared { .. } => 0,
+            };
             println!(
                 "index: {} ids (key bytes {}), parent cap {}, container cap {}, ends cap {} (len {})",
                 i.node.len(), keys, i.parent.capacity(), i.container.capacity(), i.ends.capacity(), i.ends.len()
@@ -195,7 +198,7 @@ fn main() {
         copy.source_graph = None;
         copy.structure = None;
         copy.graph.nodes = Vec::new();
-        copy.graph.edges = Vec::new();
+        copy.graph.edges = Vec::new().into();
         copy.graph.buses = Vec::new();
         copy.boxes = Default::default();
         copy.routes = Default::default();

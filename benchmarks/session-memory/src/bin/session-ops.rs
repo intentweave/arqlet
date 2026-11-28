@@ -1,8 +1,9 @@
 //! Counted heap of a resident session through the #249 message sequence (`benchmarks/scaling/throughput.py`): import,
 //! toggle open and close, reveal, columns, a small and a large patch, an overview from the graph and one by places,
 //! and the import again with `timings`. For every message: the heap the session keeps afterwards (the live heap of the
-//! process above the start, the request line not counted), and the peak during it above the line (counted allocator,
-//! not resident memory). One JSON line per message on stdout.
+//! process above the start, the request text and the answer's own value not counted), and the peak during it above the
+//! live heap before the request (the request text, built before the call, is in that; copies of it are not). Counted allocator,
+//! not resident memory. One JSON line per message on stdout.
 //!
 //! Usage: `session-ops GRAPH.json VIA [--no-overview]`, VIA one of
 //! - `value`: a store line read into a `serde_json::Value` and given to `SessionStore::handle` (what `layout-command
@@ -141,7 +142,8 @@ fn load_average() -> f64 {
         .and_then(|t| t.split_whitespace().next().and_then(|x| x.parse().ok()))
         .or_else(|| {
             let out = std::process::Command::new("sysctl").args(["-n", "vm.loadavg"]).output().ok()?;
-            String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1)?.parse().ok()
+            // "{ 1.25 1.40 1.52 }", with a decimal comma in some locales.
+            String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1)?.replace(',', ".").parse().ok()
         })
         .unwrap_or(f64::NAN)
 }
@@ -198,15 +200,19 @@ fn main() {
         let peak = PEAK.load(Relaxed);
         let request_bytes = request.len();
         let answer_bytes = answer.len();
+        // The answer as a value is the tool's, not the session's: what it takes is taken off the kept heap.
+        let parsed = live();
         let value: Value = serde_json::from_str(&answer).expect("answer JSON");
+        let value_bytes = live().saturating_sub(parsed);
         drop(answer);
         drop(request);
-        let kept = live().saturating_sub(start);
+        let kept = live().saturating_sub(start).saturating_sub(value_bytes);
         let ok = value["ok"].as_bool() == Some(true);
         let row = json!({"via": via_name, "nodes": node_count, "message": name, "ok": ok,
             "error": if ok { Value::Null } else { value["error"].clone() },
-            "keptMB": mb(kept), "peakAboveRequestMB": mb(peak.saturating_sub(before).saturating_sub(request_bytes)),
-            "requestMB": mb(request_bytes), "answerMB": mb(answer_bytes), "seconds": (seconds * 100.0).round() / 100.0, "load1": load});
+            "keptMB": mb(kept), "peakAboveRequestMB": mb(peak.saturating_sub(before)),
+            "requestMB": mb(request_bytes), "answerMB": mb(answer_bytes), "seconds": (seconds * 100.0).round() / 100.0, "load1": load,
+            "parts": if name.starts_with("memory") { value["parts"].clone() } else { Value::Null }});
         println!("{row}");
         value
     };
@@ -216,9 +222,14 @@ fn main() {
         .as_array()
         .map(|c| c.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default();
-    let shown: BTreeSet<&str> =
-        first["scene"]["nodes"].as_array().map(|n| n.iter().filter_map(|x| x["id"].as_str()).collect()).unwrap_or_default();
+    let shown: BTreeSet<String> = first["scene"]["nodes"]
+        .as_array()
+        .map(|n| n.iter().filter_map(|x| x["id"].as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    // The import's answer is not kept beside the session: a host that holds on to the scene is not what is measured.
+    drop(first);
     let target = collapsed.iter().find(|c| shown.contains(c.as_str())).cloned();
+    drop(shown);
     if let Some(target) = &target {
         step(&mut host, "toggle-open", json!({"op": "toggle", "nodeId": target, "timings": true}).to_string());
         step(&mut host, "toggle-close", json!({"op": "toggle", "nodeId": target, "scene": false, "timings": true}).to_string());
@@ -237,7 +248,6 @@ fn main() {
     if let Some(symbol) = symbols.iter().find(|s| under(s)) {
         step(&mut host, "reveal", json!({"op": "reveal", "nodeIds": [symbol], "timings": true}).to_string());
     }
-    drop(first);
     step(&mut host, "columns", json!({"op": "columns", "timings": true}).to_string());
     step(&mut host, "patch-small", json!({"op": "patch", "patch": small, "timings": true}).to_string());
     step(&mut host, "patch-large", json!({"op": "patch", "patch": large, "timings": true}).to_string());
@@ -249,21 +259,23 @@ fn main() {
         );
         let o = step(&mut host, "overview-first", request);
         if o["ok"].as_bool() == Some(true) {
-            let ov = &o["overview"];
-            let ids = ov["ids"].as_array().cloned().unwrap_or_default();
-            let mut places = serde_json::Map::new();
-            for (k, id) in ids.iter().enumerate() {
-                places.insert(id.as_str().unwrap().to_string(), json!({"x": ov["x"][k], "y": ov["y"][k], "r": ov["r"][k]}));
-            }
-            drop(o);
-            step(
-                &mut host,
-                "overview-byid",
+            // The request is built in a block: the places and the answer they come from are the tool's, and gone before
+            // the message is sent.
+            let request = {
+                let ov = &o["overview"];
+                let ids = ov["ids"].as_array().cloned().unwrap_or_default();
+                let mut places = serde_json::Map::new();
+                for (k, id) in ids.iter().enumerate() {
+                    places.insert(id.as_str().unwrap().to_string(), json!({"x": ov["x"][k], "y": ov["y"][k], "r": ov["r"][k]}));
+                }
                 json!({"op": "overview", "threads": 1, "workBudget": 1_000_000_000u64, "start": {"nodes": places}, "timings": true})
-                    .to_string(),
-            );
+                    .to_string()
+            };
+            drop(o);
+            step(&mut host, "overview-byid", request);
         }
     }
+    step(&mut host, "memory-end", json!({"op": "memory"}).to_string());
     let timed = format!(
         "{{\"op\":\"import\",\"limit\":10000,\"options\":{options},\"timings\":true,\"graph\":{}}}",
         text.trim()

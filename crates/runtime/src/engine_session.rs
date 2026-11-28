@@ -62,6 +62,17 @@ impl EngineSession {
         Self::default()
     }
 
+    /// Lets go of what the snapshot keeps to avoid deriving its structure again (`Snapshot::structure`: the structured view of
+    /// the source graph and its index, about as large as the graph itself), before a request that replaces the source graph
+    /// and derives its own (an import, a patch). The snapshot and its answers stay the same; the next view that needs the
+    /// structure derives it again, as after a `load`. Held through such a request, it would sit beside the new graph's
+    /// at the peak (#248).
+    fn release_structure(&mut self) {
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.structure = None;
+        }
+    }
+
     /// The session's snapshot, if it has one.
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
@@ -188,11 +199,13 @@ impl EngineSession {
             op: Option<String>,
         }
         if !input.contains("\"overview\"")
-            || !serde_json::from_str::<Head>(input).is_ok_and(|h| h.op.as_deref() == Some("overview"))
+            || !serde_json::from_str::<Head>(input)
+                .is_ok_and(|h| h.op.as_deref() == Some("overview"))
         {
             return None;
         }
-        let (mut rest, graph) = crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
+        let (mut rest, graph) =
+            crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
         if strip_timings {
             rest.remove("timings");
         }
@@ -273,6 +286,7 @@ impl EngineSession {
         if head.op.as_deref() != Some("import") || (head.timings.is_some() && !strip_timings) {
             return None;
         }
+        self.release_structure();
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
         let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
         Some(match self.apply(handle(request), with_scene) {
@@ -309,6 +323,7 @@ impl EngineSession {
         let with_scene = v["scene"].as_bool() != Some(false);
         match v["op"].as_str() {
             Some("import") => {
+                self.release_structure();
                 let request = Request::from_value(v)?;
                 let answer = self.apply(handle(request), with_scene)?;
                 self.content = Default::default();
@@ -458,7 +473,7 @@ impl EngineSession {
                     .as_ref()
                     .is_some_and(|src| std::sync::Arc::ptr_eq(src, &structure.view));
                 if !shared {
-                    total += memory::graph(&structure.view);
+                    total += memory::graph_beside(&structure.view, Some(source));
                 }
                 total += memory::index(&structure.index);
                 if let Some(base) = &structure.base {
@@ -467,7 +482,7 @@ impl EngineSession {
                         .as_ref()
                         .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view))
                     {
-                        total += memory::graph(&base.view);
+                        total += memory::graph_beside(&base.view, Some(source));
                     }
                     total += memory::index(&base.index);
                 }
@@ -497,7 +512,7 @@ impl EngineSession {
                 if !shared {
                     parts.insert(
                         "structureView".into(),
-                        json!(memory::graph(&structure.view)),
+                        json!(memory::graph_beside(&structure.view, Some(source))),
                     );
                 }
                 parts.insert(
@@ -509,7 +524,11 @@ impl EngineSession {
                         .source_graph
                         .as_ref()
                         .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view));
-                    let view = if shared { 0 } else { memory::graph(&base.view) };
+                    let view = if shared {
+                        0
+                    } else {
+                        memory::graph_beside(&base.view, Some(source))
+                    };
                     parts.insert(
                         "structureBase".into(),
                         json!(view + memory::index(&base.index)),
@@ -614,6 +633,10 @@ impl EngineSession {
     /// An operation on the session's snapshot, with the session's versions unless the request names its own (then a stale
     /// request is refused as always).
     fn edit(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        // A patch derives the structure of the changed graph itself (`patch_snapshot`): the earlier one is not held beside it.
+        if v["op"].as_str() == Some("patch") && self.snapshot.is_some() {
+            self.release_structure();
+        }
         let current = self.current()?;
         let mut v = v.clone();
         if v["expectedRevision"].is_null() {
@@ -643,6 +666,9 @@ impl EngineSession {
             .any(|k| v.get("payload").and_then(|p| p.get(k)).is_some());
         if !has_patch && !has_payload {
             return Err("A change needs a patch, a payload or both".into());
+        }
+        if has_patch {
+            self.release_structure();
         }
         let (snapshot, columns, content) = (
             self.snapshot.clone(),

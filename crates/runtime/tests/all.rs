@@ -146,6 +146,8 @@ mod session_store;
 mod shape_change;
 #[path = "shape_geometry.rs"]
 mod shape_geometry;
+#[path = "shared_structure.rs"]
+mod shared_structure;
 #[path = "single_pass.rs"]
 mod single_pass;
 #[path = "single_pass_reversed.rs"]
@@ -160,7 +162,7 @@ mod stacked_containers;
 mod straight_detours;
 #[path = "structure_cache.rs"]
 mod structure_cache;
-#[path = "text_requests.rs"]
-mod text_requests;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "text_requests.rs"]
+mod text_requests;
