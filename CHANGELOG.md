@@ -15,6 +15,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   views and more than a fresh import on others, and line-node hits are not always below a fresh import's, so it stays off
   (`benchmarks/results/incremental-patch-20261128.md`). Abstracting views (levelOfDetail) are not covered. New layout
   option `incrementalPatch`; `arqlet-layout` has `leaf_hits`, `routes_into_nodes` and `sibling_overlaps`.
+- **The overview as a server result: leftovers** (#241, provisional; ADR 0018 addendum): `edgeIds: true` adds `edgeIds`,
+  each resolved edge's input id indexed as `edges`, so a host without the graph maps `overviewTrace` answers onto the
+  edges (`overviewModel` takes them; `structuredExcerptOf` then names its edges by them instead of `edge:k`, and
+  `excerpt.edgeIds` says so). A session given a new graph with `start: {}` continues from its own last places by id
+  instead of refusing. After a continuation by id, `start: {x, y, r}` by index belongs to that answer's clusters: the
+  resident session uses its hierarchy, `createOverviewSession` without one converts the arrays to places by id (or
+  refuses arrays of another length with the engine's error), so both agree. Entries of `start.nodes` now refuse unknown
+  keys, as the typed `OverviewPlace` does (a misspelt key was ignored before). `structuredExcerptOf` equals
+  `structuredExcerpt` up to `weight: 1` and `shape` (the wording of the #209 entry below says "the same graph" for what
+  the answer carries); it recognises added clusters by `stats.communities` where that is a number that fits, else by
+  their id prefix; `structuredExcerpt(graph, …, {bundle: true})` throws instead of ignoring `bundle`. Requests without
+  the new field are answered byte for byte as before.
 - **An estimate of a request's peak memory before it runs** (#224, provisional; ADR 0024 step C3): `{op: "estimate",
   request}` through `dispatch` and in a resident session (`session.estimate(request)` in `engine-client`) answers the
   heap an import, an edit (toggle, reveal, filter, configure, restore, direction and the other edits that keep the view,
@@ -137,7 +149,23 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 - Every npm package (`arqlet`, `@arqlet/contracts`, `@arqlet/engine-client`, `@arqlet/viewer`, `@arqlet/query`) ships
   `CHANGELOG.md`, copied by `prepack` (`tools/npm-prepack.mjs`) as the licenses are.
 
+### Changed
+
+- **Overview: `start.nodes` entries refuse unknown keys** (#241, behaviour change): an entry accepts `x`, `y`, `r` and
+  `parent` only (as the typed `OverviewPlace`); a request that sent another key (a misspelling, say) was answered before
+  with the key ignored and is now refused (`Overview start nodes <id> has an unknown key: …`). A session given a new
+  graph with `start: {}` used to be refused (`No overview to continue from`) and now continues by id from its own last
+  places.
+
 ### Fixed
+
+- **A reveal no longer structures the whole source graph again** (#261, pure speedup, answers byte-identical): `partial`
+  (the containers shown in part) was part of the key of the kept structure, so every reveal rebuilt communities, index
+  and validation of the source graph. The structure is kept under what is shown in part (`ViewStructure::base`), and a
+  reveal derives only the rests and their index. Native session, generated code-index graphs, medians of three on a
+  loaded machine: reveal 7.9 → 3.3 s at 1M nodes, 2.5 → 1.3 s at 300k, 1.0 → 0.6 s at 100k; toggles unchanged
+  ([results](benchmarks/results/reveal-structure-20261128.md)). A view shown in part holds the structure's view and index
+  twice. Under a compacting filter the key still holds `partial`.
 
 - **The WASM engine read every request as a JSON value before dispatching it** (`dispatch_streaming`, used by `lw_run`),
   only to find out whether it was a progressive refinement: an import's graph as a value takes several times its typed
