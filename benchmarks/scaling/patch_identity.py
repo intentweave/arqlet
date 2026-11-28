@@ -81,6 +81,11 @@ def main():
         {"op": "patch", "patch": {"nodes": symbols_into(f[3], "pe", 4, 1)[0]}},
         {"op": "filter", "hide": {}},
         {"op": "patch", "patch": {"removeNodes": ["nope"]}},
+        {"op": "patch", "patch": {"removeEdges": ["nope"]}},
+        {"op": "patch", "patch": {"edges": [{"id": graph["edges"][5]["id"], "kind": "call", "source": pick[0], "target": None}]}},
+        {"op": "patch", "patch": {"nodes": [{"id": "cyc1", "kind": "symbol", "label": "a", "parentId": "cyc2"},
+                                            {"id": "cyc2", "kind": "symbol", "label": "b", "parentId": "cyc1"}]}},
+        {"op": "patch", "patch": {"nodes": [{"id": "orph", "kind": "symbol", "label": "a", "parentId": "missing"}]}},
         {"op": "patch", "patch": {"nodes": [{"id": pick[7], "kind": "symbol", "label": "x", "parentId": f[4]}]}},
         {"op": "patch", "patch": {"nodes": symbols_into(f[4], "pf", 3, 1)[0], "removeNodes": [pick[7]]}},
     ]
@@ -97,7 +102,7 @@ def main():
         oks = [bool(json.loads(l).get("ok")) for l in after]
         errors = [json.loads(l).get("error") for l in after if not json.loads(l).get("ok")]
         print(f"{name}: {len(after)} answers ({sum(oks)} ok, {len(errors)} refused), {'identical' if same else 'DIFFERENT'}", flush=True)
-        if not oks[0] or sum(oks) < len(lines) - 4:
+        if not oks[0] or sum(oks) < len(lines) - 8:
             print(f"    too few answers ok: {errors}")
             bad = 1
         if not same:

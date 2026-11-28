@@ -282,7 +282,7 @@ pub fn with_community_containers(graph: &Graph, threshold: usize) -> Result<Grap
 /// gathers children without links is named for what it is) and the name of a graph node (its label, else its id). A
 /// cluster is named after the best connected node below it (ties to the earlier node) with the number of the others:
 /// `parse +11`.
-pub fn cluster_labels(
+pub fn community_cluster_labels(
     real: usize,
     parent: &[Option<usize>],
     degree: &[usize],
@@ -367,7 +367,7 @@ pub fn with_community_containers_except(
         node.parent_id = h.parent[i].map(|p| h.ids[p].clone());
     }
     let cluster_ids: Vec<&str> = h.ids[h.real..].iter().map(String::as_str).collect();
-    let labels = cluster_labels(h.real, &h.parent, &degree, &cluster_ids, &|b| {
+    let labels = community_cluster_labels(h.real, &h.parent, &degree, &cluster_ids, &|b| {
         let node = &graph.nodes[b];
         if node.label.is_empty() {
             node.id.clone()

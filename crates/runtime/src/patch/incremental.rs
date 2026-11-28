@@ -8,14 +8,14 @@
 //!   finds nodes by id);
 //! - it keeps the communities of every container whose members and links are the same, and computes those of the others
 //!   with the function the whole graph uses (`arqlet_layout::overview::container_clusters`), then names every cluster with
-//!   the same code (`arqlet_layout::communities::cluster_labels`), so the view is the one `structured` makes of the new
+//!   the same code (`arqlet_layout::communities::community_cluster_labels`), so the view is the one `structured` makes of the new
 //!   source;
 //! - it updates the index of the view in place of building it.
 //!
 //! The answer is the one the whole-graph path gives (tests compare them). A case that this module does not cover (ports,
 //! bus data, grouping options, a patch node whose id looks like a community) returns `None`, and so does any refusal:
 //! the caller then runs the whole-graph path, which says why.
-use arqlet_layout::communities::{cluster_labels, COMMUNITY_KIND};
+use arqlet_layout::communities::{community_cluster_labels, COMMUNITY_KIND};
 use arqlet_layout::overview::{
     container_clusters, Budget, Container, ContainerClusters, ContainerOutcome, COMMUNITY_PREFIX,
 };
@@ -218,8 +218,9 @@ pub(crate) fn apply(
             e.target.is_some()
         })
         .collect();
-    if !new_edges.is_empty() {
-        let fresh: Set = new_edges.iter().map(|e| e.id.as_str()).collect();
+    // Every id the patch names counts, an edge left out for want of a target too (the whole path refuses it likewise).
+    if !patch.edges.is_empty() {
+        let fresh: Set = patch.edges.iter().map(|e| e.id.as_str()).collect();
         for (e, edge) in s.edges.iter().enumerate() {
             if fresh.contains(edge.id.as_str()) && !dropped.get(e).copied().unwrap_or(false) {
                 return Err(format!("Edge exists: {}", edge.id));
@@ -735,7 +736,7 @@ fn restructure(
         }
     }
     let cluster_ids: Vec<&str> = cluster_nodes.iter().map(|n| n.id.as_str()).collect();
-    let labels = cluster_labels(real_new, &parent, &degree, &cluster_ids, &|b| {
+    let labels = community_cluster_labels(real_new, &parent, &degree, &cluster_ids, &|b| {
         let node = &nodes[b];
         if node.label.is_empty() {
             node.id.clone()
@@ -1036,6 +1037,8 @@ mod tests {
             json!({"nodes": [{"id": "community:d0/f0:1.0", "kind": "symbol", "label": "x", "parentId": "d0/f0"}]}),
             json!({"removeEdges": ["e1"], "edges": [{"id": "e1", "kind": "call", "source": "d0/f0/s1", "target": "d0/f0/s2"}]}),
             json!({"removeMemberships": [{"dimension": "none"}]}),
+            json!({"edges": [{"id": "e1", "kind": "call", "source": "d0/f0/s1", "target": null}]}),
+            json!({"edges": [{"id": "e1", "kind": "call", "source": "d0/f0/s1", "target": null}], "removeEdges": ["e1"]}),
         ];
         for case in cases {
             let patch = patch_of(case.clone());

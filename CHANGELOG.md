@@ -152,7 +152,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 ### Fixed
 
 - **A patch updates the structure instead of building it again** (#260, pure speedup, answers byte-identical; provisional):
-  the kept structure says that its source passed `validate` (`ViewStructure::source_validated`), so a patch validates only
+  the kept structure says that its source passed `validate` (new public field `ViewStructure::source_validated`: Rust code that builds a `ViewStructure` sets it; `GraphIndex` is unchanged), so a patch validates only
   what it adds; it makes the new source graph and the index of the view from the old ones (no string sets over the whole
   graph), keeps the communities of every container whose members and links did not change and computes the others with
   the function the whole graph uses (`arqlet_layout::overview::container_clusters`, `communities::cluster_labels`), and
