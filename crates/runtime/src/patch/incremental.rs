@@ -1021,6 +1021,27 @@ mod tests {
         both(&s, json!({"removeNodes": ["d1/f3/s1"]})).unwrap();
     }
 
+    /// With `incrementalPatch` (#267) on, a view that does not abstract still keeps its structure through the patches, and
+    /// each answer equals the one of the whole-graph path with the same option.
+    #[test]
+    fn the_incremental_layout_option_keeps_the_incremental_structure() {
+        let graph = serde_json::from_value(code_graph()).unwrap();
+        let options: LayoutOptions =
+            serde_json::from_value(json!({"incrementalPatch": true})).unwrap();
+        let mut s = import_graph_with(graph, 10_000, &options).unwrap();
+        // The first patch has no structure to build on (a plain import keeps none) and leaves one.
+        s = patch_snapshot(
+            &s,
+            s.revision,
+            s.layout_version,
+            &patch_of(symbols("d0/f0", "pa", 3, 1)),
+        )
+        .unwrap();
+        assert!(s.structure.as_ref().is_some_and(|k| k.source_validated));
+        s = both(&s, symbols("d0/f1", "pb", 3, 1)).unwrap();
+        both(&s, json!({"removeNodes": ["d0/f1/pb0"]})).unwrap();
+    }
+
     #[test]
     fn refusals_are_the_same() {
         let s = start();

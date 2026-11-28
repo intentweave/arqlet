@@ -21,6 +21,8 @@ VIEWS = {
     "leiden": {"communities": 40, "communityAlgorithm": "leiden", "levelOfDetail": {"depth": 0}},
     "import-with-partial": {"levelOfDetail": {"depth": 0}, "partial": "PARTIAL"},
     "plain": {},
+    "incremental-patch": {"incrementalPatch": True},
+    "incremental-patch-budget": {"levelOfDetail": {"nodes": 1000, "edges": 3000}, "incrementalPatch": True},
 }
 
 
