@@ -397,9 +397,16 @@ fn incremental_patch(
     }
     let local = arqlet_layout::compute(view, Some(snapshot), &dirty, options)
         .map_err(|e| format!("the local layout failed: {e}"))?;
+    worse_than_before(snapshot, &local)?;
+    Ok(local)
+}
+
+/// The checks after a local layout: `Err(reason)` when the result has more geometry issues, more overlapping sibling boxes,
+/// or more routes and bus taps through nodes than the drawing before the patch.
+fn worse_than_before(snapshot: &Snapshot, local: &Snapshot) -> Result<(), String> {
     let (overlaps_before, overlaps_now) = (
         arqlet_layout::sibling_overlaps(snapshot),
-        arqlet_layout::sibling_overlaps(&local),
+        arqlet_layout::sibling_overlaps(local),
     );
     if local.geometry_issues.len() > snapshot.geometry_issues.len() {
         return Err(format!(
@@ -417,13 +424,13 @@ fn incremental_patch(
     let line_hits = |s: &Snapshot| arqlet_layout::leaf_hits(s) + tap_hits(s);
     let before_hits = line_hits(snapshot);
     let allowed = before_hits;
-    let now = line_hits(&local);
+    let now = line_hits(local);
     if now > allowed {
         return Err(format!(
             "the local result runs {now} routes and bus taps through nodes (before the patch: {allowed})"
         ));
     }
-    Ok(local)
+    Ok(())
 }
 
 /// The bus taps that run into a box other than their own node's (or a container of it) by more than half a unit: the cheap
@@ -550,4 +557,45 @@ fn patched_memberships(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arqlet_model::GeometryIssue;
+
+    fn drawing() -> Snapshot {
+        let graph: Graph = serde_json::from_value(serde_json::json!({
+            "nodes": [{"id": "a", "kind": "n", "label": "a"}, {"id": "b", "kind": "n", "label": "b"}],
+            "edges": []
+        }))
+        .unwrap();
+        arqlet_layout::compute(
+            &graph,
+            None,
+            &BTreeSet::new(),
+            &arqlet_model::LayoutOptions::default(),
+        )
+        .unwrap()
+    }
+
+    /// No real patch has been found that makes the geometry rules fail (a new node keeps a gap to its siblings, pushed boxes
+    /// keep theirs), so the check is tested on a local result that has an issue the drawing before did not.
+    #[test]
+    fn a_local_result_with_more_geometry_issues_than_before_is_refused() {
+        let before = drawing();
+        let mut local = before.clone();
+        assert!(worse_than_before(&before, &local).is_ok());
+        local.geometry_issues.push(GeometryIssue {
+            kind: "overlap".into(),
+            node_ids: vec!["a".into(), "b".into()],
+            message: "test".into(),
+        });
+        let reason = worse_than_before(&before, &local).unwrap_err();
+        assert!(reason.contains("geometry issues"), "{reason}");
+        // An issue the drawing before had too is not worse.
+        let mut had = before.clone();
+        had.geometry_issues = local.geometry_issues.clone();
+        assert!(worse_than_before(&had, &local).is_ok());
+    }
 }

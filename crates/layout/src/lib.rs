@@ -1112,10 +1112,16 @@ fn compute_counted_inner(
         && snapshot.route_conflicts.len() <= engine_choice::MAX_REROUTED_ROUTES
         && snapshot.options.hierarchical_ordering
     {
-        let mut routed = match previous.filter(|_| options.continue_patch && used_local) {
-            Some(earlier) => reroute_touching(&snapshot, &touched_routes(&snapshot, earlier)),
-            None => reroute(&snapshot),
-        };
+        // Not after the complete layout took the place of the local result: that drawing is routed as a whole.
+        let kept_local = !snapshot
+            .edit_report
+            .as_ref()
+            .is_some_and(|r| r.complete_fallback);
+        let mut routed =
+            match previous.filter(|_| options.continue_patch && used_local && kept_local) {
+                Some(earlier) => reroute_touching(&snapshot, &touched_routes(&snapshot, earlier)),
+                None => reroute(&snapshot),
+            };
         labels::decorate(&mut routed);
         let mut repaired = finish(routed)?;
         labels::decorate(&mut repaired);
