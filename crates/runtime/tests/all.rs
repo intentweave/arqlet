@@ -160,5 +160,7 @@ mod stacked_containers;
 mod straight_detours;
 #[path = "structure_cache.rs"]
 mod structure_cache;
+#[path = "text_requests.rs"]
+mod text_requests;
 #[path = "structured_communities.rs"]
 mod structured_communities;

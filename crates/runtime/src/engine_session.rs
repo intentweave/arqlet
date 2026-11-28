@@ -139,13 +139,28 @@ impl EngineSession {
 
     /// Runs one request given as JSON text and answers as JSON text.
     pub fn run(&mut self, input: &str) -> String {
+        // Provisional (phase timings): a request with `timings: true` is run as if it had no such field, and its answer
+        // gets the timings. Not through a JSON value of the request and its copy: with a graph in it (an import, an
+        // overview) they would take several times its size (#247, #263).
+        if crate::asks_for_timings(input) && !crate::estimate::is_estimate(input) {
+            return crate::timed(|| self.run_text(input, true));
+        }
+        self.run_text(input, false)
+    }
+
+    /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
+    fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
         // An import read in one pass, without a JSON value of the whole graph (which takes several times the graph's own
         // memory and, in WASM, stays as the high-water mark of the linear memory). The same request as the general way;
         // anything the one-pass reading refuses goes the general way, with the errors it has always given.
-        if let Some(answer) = self.import_text(input) {
+        if let Some(answer) = self.import_text(input, strip_timings) {
             return answer.to_string();
         }
         if let Some(answer) = self.load_text(input) {
+            return answer.to_string();
+        }
+        // The first overview carries the whole graph: read into its type apart from the rest of the request (#263).
+        if let Some(answer) = self.overview_text(input, strip_timings) {
             return answer.to_string();
         }
         // Provisional (ADR 0024, C3): an estimate read in one pass too (it may carry an import's graph).
@@ -153,9 +168,41 @@ impl EngineSession {
             return crate::estimate::estimate_in_session(input, self.snapshot.as_ref()).to_string();
         }
         match serde_json::from_str::<Value>(input) {
-            Ok(v) => self.run_value(&v).to_string(),
+            Ok(mut v) => {
+                if strip_timings {
+                    if let Some(map) = v.as_object_mut() {
+                        map.remove("timings");
+                    }
+                }
+                self.run_value(&v).to_string()
+            }
             Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
         }
+    }
+
+    /// `run` for a well-formed `overview`: its `graph` read straight into its type, the rest as a value. The same answer
+    /// as the general way; anything this reading refuses goes the general way.
+    fn overview_text(&mut self, input: &str, strip_timings: bool) -> Option<Value> {
+        #[derive(serde::Deserialize)]
+        struct Head {
+            op: Option<String>,
+        }
+        if !input.contains("\"overview\"")
+            || !serde_json::from_str::<Head>(input).is_ok_and(|h| h.op.as_deref() == Some("overview"))
+        {
+            return None;
+        }
+        let (mut rest, graph) = crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
+        if strip_timings {
+            rest.remove("timings");
+        }
+        // A `graph` that is there but not a graph (null, a number) goes the general way, which answers the error.
+        let rest = Value::Object(rest);
+        let threads = rest["threads"]
+            .as_u64()
+            .unwrap_or(1)
+            .clamp(1, crate::MAX_THREADS as u64) as usize;
+        Some(self.overview.run_with(&rest, graph, threads))
     }
 
     /// `run` for a well-formed `load`: the snapshot read straight into its type, without a JSON value of it (a recycled
@@ -211,7 +258,7 @@ impl EngineSession {
     }
 
     /// `run` for a well-formed `import` without `timings`: the request read straight into its types.
-    fn import_text(&mut self, input: &str) -> Option<Value> {
+    fn import_text(&mut self, input: &str, strip_timings: bool) -> Option<Value> {
         // The fields this reading needs besides the import's own; everything else (the graph too) is skipped unparsed.
         #[derive(serde::Deserialize)]
         struct Head {
@@ -223,7 +270,7 @@ impl EngineSession {
             return None;
         }
         let head: Head = serde_json::from_str(input).ok()?;
-        if head.op.as_deref() != Some("import") || head.timings.is_some() {
+        if head.op.as_deref() != Some("import") || (head.timings.is_some() && !strip_timings) {
             return None;
         }
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
@@ -232,6 +279,8 @@ impl EngineSession {
             Ok(answer) => {
                 self.content = Default::default();
                 self.log.clear();
+                // As the general `import`: the kept snapshots (#148) belong to the graph that was replaced.
+                self.kept.clear();
                 answer
             }
             Err(error) => json!({"ok": false, "error": error}),

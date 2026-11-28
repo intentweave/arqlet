@@ -4400,17 +4400,23 @@ pub fn resolved_source(graph: &mut Graph) {
 
 pub fn dispatch(input: &str) -> String {
     // Provisional (phase timings): `timings: true` on a request adds where its time went to the answer.
-    if input.contains("\"timings\"") {
-        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) {
-            if v.get("timings").and_then(|t| t.as_bool()) == Some(true) {
-                if let Some(map) = v.as_object_mut() {
-                    map.remove("timings");
-                }
-                return timed(|| dispatch_untimed(&v.to_string()));
-            }
-        }
+    if asks_for_timings(input) {
+        // The request is read as if it had no `timings` field, without writing it out again: a whole JSON value of it
+        // and its text again would take several times its size at the peak (#247).
+        return timed(|| dispatch_untimed(input, true));
     }
-    dispatch_untimed(input)
+    dispatch_untimed(input, false)
+}
+
+/// Whether a request text has a top-level `timings` field that is `true` (read without building a value of the rest).
+pub(crate) fn asks_for_timings(input: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        timings: Option<serde_json::Value>,
+    }
+    input.contains("\"timings\"")
+        && serde_json::from_str::<Head>(input)
+            .is_ok_and(|h| h.timings.and_then(|t| t.as_bool()) == Some(true))
 }
 
 /// Runs `run` (one request) and adds `timings` to its answer when a host installed a clock (`arqlet_model::clock`): the
@@ -4453,12 +4459,21 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
     v.to_string()
 }
 
-fn dispatch_untimed(input: &str) -> String {
+fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
     // Provisional (ADR 0024, C3): the estimate reads the request it estimates in one pass, beside the protocol.
     if estimate::is_estimate(input) {
+        if strip_timings {
+            // The estimate measures its request's text: without the `timings` field, as it always did.
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) {
+                if let Some(map) = v.as_object_mut() {
+                    map.remove("timings");
+                }
+                return estimate::estimate_response(&v.to_string());
+            }
+        }
         return estimate::estimate_response(input);
     }
-    match protocol::Request::from_json_delivered(input) {
+    match protocol::Request::from_json_delivered_with(input, strip_timings) {
         Ok((request, delivery)) => delivery.deliver(protocol::handle(request)).to_json(),
         Err(error) => protocol::Response::Error(error).to_json(),
     }

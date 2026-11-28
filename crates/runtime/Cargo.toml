@@ -34,7 +34,7 @@ query = ["dep:arqlet-query", "dep:arqlet-query-model", "dep:arqlet-query-json"]
 arqlet-model = { workspace = true }
 arqlet-layout = { workspace = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 arqlet-scene = { workspace = true }
 arqlet-view = { workspace = true }
 arqlet-reference = { workspace = true }
