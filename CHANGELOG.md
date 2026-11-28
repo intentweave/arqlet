@@ -7,6 +7,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Added
 
+- **`incrementalPatch`** (provisional, off, #257; ADR 0029 B): a `patch` into a view that does not abstract keeps the places
+  of what it does not touch, places new nodes inside their container, lets grown containers push their neighbours, and
+  routes only new edges and the routes whose ends moved apart; a large patch, a layered area, a new container or a local
+  result that is worse than the drawing before takes today's layout, and `layoutDiagnostics` says which path ran.
+  Measured on generated organic views with and without buses: small patches take 0.1 to 0.35 of a fresh import on some
+  views and more than a fresh import on others; on organic bus meshes it has more line-node hits than today's patch (an
+  import there), so it stays off
+  (`benchmarks/results/incremental-patch-20261128.md`). Abstracting views (levelOfDetail) are not covered. New layout
+  option `incrementalPatch`; `arqlet-layout` has `leaf_hits`, `routes_into_nodes` and `sibling_overlaps`.
 - **The overview as a server result: leftovers** (#241, provisional; ADR 0018 addendum): `edgeIds: true` adds `edgeIds`,
   each resolved edge's input id indexed as `edges`, so a host without the graph maps `overviewTrace` answers onto the
   edges (`overviewModel` takes them; `structuredExcerptOf` then names its edges by them instead of `edge:k`, and

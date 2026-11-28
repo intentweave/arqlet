@@ -271,7 +271,14 @@ pub fn prepare<'a>(snapshot: &'a Snapshot, swap: &Swap) -> Result<Candidate<'a>,
                 })
                 .collect();
             sizes.insert(child, size);
-            size = crate::push_grown(parent, &children, &sizes, &mut input.boxes, &mut plans);
+            size = crate::push_grown(
+                parent,
+                &children,
+                &sizes,
+                &mut input.boxes,
+                &mut plans,
+                &Default::default(),
+            );
             propagated_areas.push(parent.unwrap_or("<root>").into());
             let Some(parent) = parent else { break };
             child = parent.into();

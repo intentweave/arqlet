@@ -200,7 +200,7 @@ fn a_resident_session_patches_too() {
 /// A bus view with buses as data, as `benchmarks/experiments/bus-mesh.mjs UNITS BUSES STRATEGY STYLE CHILDREN EDGES` builds
 /// it (seed 7): `units` units on 1 to 3 of `buses` buses each, and with `drill` the children under up to 11 members of the
 /// first bus and their edges to the other members. Returns the graph and the options of the import.
-fn bus_mesh(
+pub(crate) fn bus_mesh(
     units: usize,
     buses: usize,
     organic: bool,
