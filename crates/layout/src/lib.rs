@@ -1034,16 +1034,34 @@ fn compute_counted_inner(
             ));
         } else if now > then {
             let everything: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
-            let complete = uninterrupted(compute_mode(
+            // The complete layout is complete: an incremental patch (`continue_patch`) does not continue the earlier
+            // drawing there.
+            let plain;
+            let complete_options = if options.continue_patch {
+                plain = LayoutOptions {
+                    continue_patch: false,
+                    ..options.clone()
+                };
+                &plain
+            } else {
+                options
+            };
+            let mut complete = uninterrupted(compute_mode(
                 graph,
                 previous,
                 &everything,
                 0,
-                options,
+                complete_options,
                 &mut Run::new(&|| false),
             ))?;
             let fewer = hitting(&complete);
             if fewer < now {
+                if options.continue_patch {
+                    complete.options.continue_patch = true;
+                    complete.layout_diagnostics.push(format!(
+                        "Local result ran {now} routes through nodes (before: {then}); the complete layout ({fewer}) was taken"
+                    ));
+                }
                 snapshot = complete;
                 report.complete_fallback = true;
                 report.routes_through_nodes = fewer;
@@ -1094,7 +1112,7 @@ fn compute_counted_inner(
         && snapshot.route_conflicts.len() <= engine_choice::MAX_REROUTED_ROUTES
         && snapshot.options.hierarchical_ordering
     {
-        let mut routed = match previous.filter(|_| options.incremental_patch && used_local) {
+        let mut routed = match previous.filter(|_| options.continue_patch && used_local) {
             Some(earlier) => reroute_touching(&snapshot, &touched_routes(&snapshot, earlier)),
             None => reroute(&snapshot),
         };
@@ -1859,7 +1877,7 @@ fn free_place(
                     if !free(x, y) {
                         continue;
                     }
-                    let d = (x + w / 2. - mid.0).hypot(y + h / 2. - mid.1);
+                    let d = (x + w / 2. - mid.0).p_hypot(y + h / 2. - mid.1);
                     if best.as_ref().is_none_or(|(b, _)| d < *b - 1e-9) {
                         best = Some((d, (x, y)));
                     }
@@ -1883,7 +1901,7 @@ fn free_place(
             let mut x = origin.0;
             while x + w <= right + 1e-9 {
                 if free(x, y) {
-                    let d = (x + w / 2. - mid.0).hypot(y + h / 2. - mid.1);
+                    let d = (x + w / 2. - mid.0).p_hypot(y + h / 2. - mid.1);
                     if best.as_ref().is_none_or(|(b, _)| d < *b - 1e-9) {
                         best = Some((d, (x, y)));
                     }
@@ -4854,7 +4872,7 @@ fn local_routes(
     // Provisional (`incrementalPatch`): likewise in a view with bus lines, where the layout draws a bus bar as lines and the
     // earlier drawing names another end for the bus edges.
     let same_edges =
-        changed.is_empty() || options.visible_node_budget > 0 || options.incremental_patch;
+        changed.is_empty() || options.visible_node_budget > 0 || options.continue_patch;
     if !same_nodes || !same_edges {
         return None;
     }
@@ -6995,7 +7013,7 @@ fn place(
     // old, lets the grown ones push their neighbours, and puts the new next to the siblings they link to. A new container
     // (a new child with children of its own) and an area of constraints that fix the places (pins, rows, a flattened
     // area) are laid out as at an import.
-    if options.incremental_patch
+    if options.continue_patch
         && !full
         && flattening.is_empty()
         && !children.is_empty()

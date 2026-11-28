@@ -196,7 +196,7 @@ for (const c of cases) {
         ...kept(base.snapshot, m.snapshot),
         sameAsFresh: fresh ? describe(m.snapshot).geometry === describe(fresh.snapshot).geometry : null,
       } : {}),
-      ...(m && args.metrics && request !== 'import' ? await score(m.snapshot) : {}),
+      ...(m && args.metrics ? await score(m.snapshot) : {}),
       load: os.loadavg().map(l => Math.round(l * 100) / 100),
     };
     if (args.out) appendFileSync(args.out, `${JSON.stringify(row)}\n`);

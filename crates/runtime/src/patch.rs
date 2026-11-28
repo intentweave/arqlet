@@ -195,9 +195,24 @@ pub fn patch_snapshot(
     // a large patch, or a local result that fails the cheap checks, takes the path below (and says so).
     let mut note = None;
     let incremental = if layout_options.incremental_patch && !abstracts(&layout_options) {
-        match incremental_patch(snapshot, &graph, &projected, &layout_options) {
-            Ok(local) => {
-                note = Some(INCREMENTAL_LOCAL.to_string());
+        let continuing = LayoutOptions {
+            continue_patch: true,
+            ..layout_options.clone()
+        };
+        match incremental_patch(snapshot, &graph, &projected, &continuing) {
+            Ok(mut local) => {
+                local.options.continue_patch = false;
+                note = Some(
+                    if local
+                        .edit_report
+                        .as_ref()
+                        .is_some_and(|r| r.complete_fallback)
+                    {
+                        format!("{INCREMENTAL_FULL}: the local result ran more routes through nodes than before, the engine's check took the complete layout")
+                    } else {
+                        INCREMENTAL_LOCAL.to_string()
+                    },
+                );
                 Some(local)
             }
             Err(reason) => {
@@ -386,6 +401,13 @@ fn incremental_patch(
         arqlet_layout::sibling_overlaps(snapshot),
         arqlet_layout::sibling_overlaps(&local),
     );
+    if local.geometry_issues.len() > snapshot.geometry_issues.len() {
+        return Err(format!(
+            "the local result has {} geometry issues (before: {})",
+            local.geometry_issues.len(),
+            snapshot.geometry_issues.len()
+        ));
+    }
     if overlaps_now > overlaps_before {
         return Err(format!(
             "the local result overlaps {overlaps_now} pairs of boxes (before: {overlaps_before})"

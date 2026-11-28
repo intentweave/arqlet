@@ -27,7 +27,7 @@ def path(r):
     d = [x for x in (r or {}).get('diagnostics', []) if x.startswith('incrementalPatch')]
     return d[-1].replace('incrementalPatch: ', '')[:60] if d else '-'
 
-print('| patch | view (units/buses/strategy/style/children/edges) | nodes+edges | fresh ms | today ms | incr ms | incr/fresh | layout / rest, today (ms) | layout / rest, incr (ms) | path | hits fresh / today / incr | crossings fresh / incr | bends fresh / incr | area fresh / incr (M) | load |')
+print('| patch | view (units/buses/strategy/style/children/edges) | nodes+edges | fresh ms | today ms | incr ms | incr/fresh | layout / rest, today (ms) | layout / rest, incr (ms) | path | hits before / fresh / today / incr | crossings fresh / incr | bends fresh / incr | area fresh / incr (M) | load |')
 print('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
 for (mode, case), d in sorted(by.items(), key=lambda kv: (['small 4', 'small 12', 'partial', 'large'].index(kv[0][0]), kv[0][1])):
     fresh, today, inc = d.get(('on', 'fresh')), d.get(('off', 'patch')), d.get(('on', 'patch'))
@@ -36,4 +36,4 @@ for (mode, case), d in sorted(by.items(), key=lambda kv: (['small 4', 'small 12'
     area = lambda r: f"{mt(r, 'area') / 1e6:.1f}" if mt(r, 'area') else '-'
     load = (inc or {}).get('load', ['-'])[0]
     split = lambda r: '-' if not r or 'timingsMs' not in r else f"{round(r['timingsMs']['layout'])} / {round(r['timingsMs']['total'] - r['timingsMs']['layout'])}"
-    print(f"| {mode} | {case} | {(inc or {}).get('patchNodes')}+{(inc or {}).get('patchEdges')} | {f} | {t} | {i} | {ratio} | {split(today)} | {split(inc)} | {path(inc)} | {hits(fresh)} / {hits(today)} / {hits(inc)} | {mt(fresh, 'crossings')} / {mt(inc, 'crossings')} | {mt(fresh, 'bends')} / {mt(inc, 'bends')} | {area(fresh)} / {area(inc)} | {load} |")
+    print(f"| {mode} | {case} | {(inc or {}).get('patchNodes')}+{(inc or {}).get('patchEdges')} | {f} | {t} | {i} | {ratio} | {split(today)} | {split(inc)} | {path(inc)} | {hits(d.get(('on', 'import')))} / {hits(fresh)} / {hits(today)} / {hits(inc)} | {mt(fresh, 'crossings')} / {mt(inc, 'crossings')} | {mt(fresh, 'bends')} / {mt(inc, 'bends')} | {area(fresh)} / {area(inc)} | {load} |")

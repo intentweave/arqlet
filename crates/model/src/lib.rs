@@ -2429,6 +2429,12 @@ pub struct LayoutOptions {
     /// snapshot's `layoutDiagnostics` says which path ran). Omitted when off; a patch is then laid out as before.
     #[serde(default, skip_serializing_if = "is_false")]
     pub incremental_patch: bool,
+    /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
+    /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
+    /// it off, whatever `incrementalPatch` says.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub continue_patch: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -3032,6 +3038,7 @@ impl Default for LayoutOptions {
             organic_gap: None,
             sparse_repair_grid: false,
             incremental_patch: false,
+            continue_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,

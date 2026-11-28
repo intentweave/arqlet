@@ -221,8 +221,10 @@ fn without_the_option_a_patch_is_laid_out_as_before() {
     assert_eq!(after, ok(patch(&explicit, small(), json!({}))));
 }
 
+/// The layout of one view runs serially, so the answer cannot depend on `threads`; this only checks that the request's field
+/// does not leak into the local path.
 #[test]
-fn the_local_patch_is_identical_for_any_thread_count() {
+fn the_threads_of_the_request_do_not_reach_the_local_patch() {
     let before = import(json!({"incrementalPatch": true}));
     let one = ok(patch(&before, small(), json!({"threads": 1})));
     let four = ok(patch(&before, small(), json!({"threads": 4})));
@@ -274,3 +276,295 @@ fn a_patch_of_edges_only_keeps_every_box() {
         }
     }
 }
+
+/// Sibling boxes under one parent that overlap, over the whole view.
+fn overlaps(s: &Value) -> Vec<String> {
+    let mut by_parent: BTreeMap<String, Vec<(&str, [f64; 4])>> = BTreeMap::new();
+    for n in s["graph"]["nodes"].as_array().unwrap() {
+        let id = n["id"].as_str().unwrap();
+        by_parent
+            .entry(n["parentId"].as_str().unwrap_or("").to_string())
+            .or_default()
+            .push((id, rect(s, id)));
+    }
+    let mut out = Vec::new();
+    for list in by_parent.values() {
+        for (i, (a, p)) in list.iter().enumerate() {
+            for (b, q) in &list[i + 1..] {
+                let apart = p[0] + p[2] <= q[0] + 1e-6
+                    || q[0] + q[2] <= p[0] + 1e-6
+                    || p[1] + p[3] <= q[1] + 1e-6
+                    || q[1] + q[3] <= p[1] + 1e-6;
+                if !apart {
+                    out.push(format!("{a} {b}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Four groups, each of three subgroups of four files; every file calls the next one and one file of the next subgroup.
+fn nested() -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for g in 0..4 {
+        nodes.push(json!({"id": format!("g{g}"), "kind": "group", "label": format!("g{g}")}));
+        for s in 0..3 {
+            nodes.push(json!({"id": format!("g{g}s{s}"), "kind": "group", "label": format!("s{s}"), "parentId": format!("g{g}")}));
+            for f in 0..4 {
+                nodes.push(json!({"id": format!("g{g}s{s}f{f}"), "kind": "file", "label": format!("f{f}"), "parentId": format!("g{g}s{s}")}));
+                edges.push(json!({"id": format!("i{g}{s}{f}"), "kind": "calls", "source": format!("g{g}s{s}f{f}"), "target": format!("g{g}s{s}f{}", (f + 1) % 4)}));
+            }
+            edges.push(json!({"id": format!("x{g}{s}"), "kind": "calls", "source": format!("g{g}s{s}f0"), "target": format!("g{g}s{}f1", (s + 1) % 3)}));
+        }
+        edges.push(json!({"id": format!("y{g}"), "kind": "calls", "source": format!("g{g}s0f2"), "target": format!("g{}s1f3", (g + 1) % 4)}));
+    }
+    json!({"nodes": nodes, "edges": edges, "defaultStrategy": "organic"})
+}
+
+#[test]
+fn a_patch_into_a_nested_organic_area_pushes_through_the_chain_of_containers() {
+    let before = ok(call(
+        json!({"op": "import", "graph": nested(), "limit": 1000, "options": {"incrementalPatch": true}}),
+    ));
+    assert!(overlaps(&before).is_empty());
+    let nodes: Vec<Value> = (0..6)
+        .map(|k| json!({"id": format!("new{k}"), "kind": "file", "label": format!("new{k}"), "parentId": "g1s1"}))
+        .collect();
+    let edges: Vec<Value> = (0..6)
+        .map(|k| json!({"id": format!("ne{k}"), "kind": "calls", "source": format!("new{k}"), "target": format!("g1s1f{}", k % 4)}))
+        .collect();
+    let after = ok(patch(
+        &before,
+        json!({"nodes": nodes, "edges": edges}),
+        json!({}),
+    ));
+    assert!(took(&after, LOCAL), "{:?}", diagnostics(&after));
+    assert_eq!(overlaps(&after), Vec::<String>::new());
+    // The chain g1s1, g1 may grow; the other subgroups of g1 and the other groups keep their size, and what lies inside a
+    // container that was not placed again keeps its box bit for bit.
+    let chain = ["g1s1", "g1"];
+    for n in before["graph"]["nodes"].as_array().unwrap() {
+        let id = n["id"].as_str().unwrap();
+        let parent = n["parentId"].as_str();
+        if chain.contains(&id) {
+            let (b, a) = (rect(&before, id), rect(&after, id));
+            assert!(a[2] >= b[2] - 1e-9 && a[3] >= b[3] - 1e-9, "{id} shrank");
+        } else {
+            let (b, a) = (rect(&before, id), rect(&after, id));
+            assert_eq!(b[2..], a[2..], "{id} changed its size");
+            if parent.is_some_and(|p| !chain.contains(&p)) {
+                assert_eq!(
+                    before["boxes"][id], after["boxes"][id],
+                    "{id} moved inside its container"
+                );
+            }
+        }
+    }
+    // The new files lie inside g1s1, which lies inside g1.
+    let (s, g) = (rect(&after, "g1s1"), rect(&after, "g1"));
+    for k in 0..6 {
+        let r = rect(&after, &format!("new{k}"));
+        assert!(
+            r[0] + r[2] <= s[2] + 1e-9 && r[1] + r[3] <= s[3] + 1e-9,
+            "new{k} outside g1s1"
+        );
+    }
+    assert!(
+        s[0] + s[2] <= g[2] + 1e-9 && s[1] + s[3] <= g[3] + 1e-9,
+        "g1s1 outside g1"
+    );
+}
+
+#[test]
+fn add_and_other_edits_do_not_take_the_incremental_path_whatever_the_option_says() {
+    // A layered view (the root is ranked): `add` with the option in the snapshot lays out as without it.
+    let layered = {
+        let mut g = view();
+        g.as_object_mut().unwrap().remove("defaultStrategy");
+        g
+    };
+    for graph in [layered, view()] {
+        let with = ok(call(
+            json!({"op": "import", "graph": graph, "limit": 1000, "options": {"incrementalPatch": true}}),
+        ));
+        let without = ok(call(json!({"op": "import", "graph": graph, "limit": 1000})));
+        assert_eq!(with["boxes"], without["boxes"]);
+        let one = |s: &Value| {
+            ok(call(
+                json!({"op": "add", "snapshot": s, "expectedRevision": s["revision"], "sourceId": "c3f2", "label": "x"}),
+            ))
+        };
+        let (a, b) = (one(&with), one(&without));
+        assert_eq!(a["boxes"], b["boxes"], "add depends on the option");
+        assert_eq!(a["routes"], b["routes"], "add depends on the option");
+        assert!(diagnostics(&a)
+            .iter()
+            .all(|d| !d.starts_with("incrementalPatch")));
+    }
+}
+
+/// FNV-1a over the bytes of an answer, computed in `u64`.
+fn fingerprint(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The answers of origin/main at the merge (8a0a1c3, the option off) to these requests, recorded with its
+/// `layout-command`: a patch with the option off, or omitted, is the patch of main, byte for byte.
+#[test]
+fn without_the_option_the_answer_is_the_one_main_gives() {
+    let layered = {
+        let mut g = view();
+        g.as_object_mut().unwrap().remove("defaultStrategy");
+        g
+    };
+    let (mesh, mesh_options) = super::graph_patch::bus_mesh(20, 5, true, "lines", None);
+    let cases: Vec<(&str, Value, Value, Value, u64)> = vec![
+        ("organic", view(), json!({}), small(), GOLDEN[0]),
+        ("layered", layered, json!({}), small(), GOLDEN[1]),
+        (
+            "bus mesh",
+            mesh,
+            mesh_options,
+            json!({"edges": []}),
+            GOLDEN[2],
+        ),
+    ];
+    for (name, graph, options, change, golden) in cases {
+        let before = ok(call(
+            json!({"op": "import", "graph": graph, "limit": 1000, "options": options}),
+        ));
+        let change = if change["edges"] == json!([]) {
+            json!({"nodes": [{"id": "z", "kind": "unit", "label": "z"}], "edges": []})
+        } else {
+            change
+        };
+        let mut request = json!({"op": "patch", "snapshot": before, "patch": change,
+            "expectedRevision": before["revision"], "expectedLayoutVersion": before["layoutVersion"]});
+        let original = request.to_string();
+        let text = dispatch(&original);
+        // The same request with the option written out as off.
+        request["snapshot"]["options"]["incrementalPatch"] = json!(false);
+        assert_eq!(
+            text,
+            dispatch(&request.to_string()),
+            "{name}: off differs from omitted"
+        );
+        if golden != 0 {
+            assert_eq!(
+                fingerprint(&text),
+                golden,
+                "{name}: the answer differs from main's"
+            );
+        } else {
+            eprintln!("GOLDEN {name} {} {original}", fingerprint(&text));
+        }
+    }
+}
+
+/// A drill-down of two files into one container of an organic bus view whose local result runs routes through nodes (found by
+/// trying drill-downs of this generator: 60 units, 12 buses, 60 children, 250 edges, 4 files): the post-check
+/// refuses it, the answer is today's patch, and `layoutDiagnostics` says so.
+fn drill(
+    style: &str,
+    units: usize,
+    buses: usize,
+    children: usize,
+    edges: usize,
+    take: usize,
+    on: bool,
+) -> (Value, Value) {
+    let (full, options) =
+        super::graph_patch::bus_mesh(units, buses, true, style, Some((children, edges)));
+    let first = full["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n.get("parentId").is_some())
+        .unwrap()["parentId"]
+        .clone();
+    let added: Vec<Value> = full["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["parentId"] == first)
+        .take(take)
+        .cloned()
+        .collect();
+    let ids: Vec<&Value> = added.iter().map(|n| &n["id"]).collect();
+    let touches = |e: &Value| ids.contains(&&e["source"]) || ids.contains(&&e["target"]);
+    let mut overview = full.clone();
+    overview["nodes"] = json!(full["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| !ids.contains(&&n["id"]))
+        .cloned()
+        .collect::<Vec<_>>());
+    overview["edges"] = json!(full["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| !touches(e))
+        .cloned()
+        .collect::<Vec<_>>());
+    let mut options = options;
+    if on {
+        options["incrementalPatch"] = json!(true);
+    }
+    let before = ok(call(
+        json!({"op": "import", "graph": overview, "limit": 10000, "options": options}),
+    ));
+    let edges: Vec<Value> = full["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| touches(e))
+        .cloned()
+        .collect();
+    (before, json!({"nodes": added, "edges": edges}))
+}
+
+#[test]
+fn a_local_result_that_runs_routes_through_nodes_is_refused_and_the_answer_is_todays_patch() {
+    let (before, change) = drill("lines", 60, 12, 60, 250, 4, true);
+    let after = ok(patch(&before, change.clone(), json!({})));
+    let reason = diagnostics(&after)
+        .into_iter()
+        .find(|d| d.starts_with(FULL))
+        .unwrap_or_else(|| panic!("{:?}", diagnostics(&after)));
+    assert!(reason.contains("through nodes"), "{reason}");
+    assert!(!took(&after, LOCAL));
+    let (off, change_off) = drill("lines", 60, 12, 60, 250, 4, false);
+    let today = ok(patch(&off, change_off, json!({})));
+    assert_eq!(after["boxes"], today["boxes"]);
+    assert_eq!(after["routes"], today["routes"]);
+    assert_eq!(after["busLines"], today["busLines"]);
+    assert_eq!(after["options"]["incrementalPatch"], json!(true));
+}
+
+#[test]
+fn when_the_engines_own_check_takes_the_complete_layout_the_diagnostics_say_so() {
+    let (before, change) = drill("bar", 50, 10, 80, 300, 4, true);
+    let after = ok(patch(&before, change, json!({})));
+    let all = diagnostics(&after);
+    assert!(!all.iter().any(|d| d == LOCAL), "{all:?}");
+    assert!(
+        all.iter()
+            .any(|d| d.starts_with(FULL) && d.contains("complete layout")),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|d| d.starts_with("Local result ran")),
+        "{all:?}"
+    );
+}
+
+const GOLDEN: [u64; 3] = [
+    4435086535838722757,
+    16698919985871037738,
+    10545325387988978313,
+];
