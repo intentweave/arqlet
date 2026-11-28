@@ -12,7 +12,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   routes only new edges and the routes whose ends moved apart; a large patch, a layered area, a new container or a local
   result that is worse than the drawing before takes today's layout, and `layoutDiagnostics` says which path ran.
   Measured on generated organic views with and without buses: small patches take 0.1 to 0.35 of a fresh import on some
-  views and more than a fresh import on others, and line-node hits are not always below a fresh import's, so it stays off
+  views and more than a fresh import on others; on organic bus meshes it has more line-node hits than today's patch (an
+  import there), so it stays off
   (`benchmarks/results/incremental-patch-20261128.md`). Abstracting views (levelOfDetail) are not covered. New layout
   option `incrementalPatch`; `arqlet-layout` has `leaf_hits`, `routes_into_nodes` and `sibling_overlaps`.
 - **The overview as a server result: leftovers** (#241, provisional; ADR 0018 addendum): `edgeIds: true` adds `edgeIds`,
