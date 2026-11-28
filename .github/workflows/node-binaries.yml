@@ -92,7 +92,9 @@ jobs:
       - name: The packed platform package holds the module, the licenses and the notices
         run: |
           # No `grep -q` on a pipe: it ends early and the shell's pipefail then fails the step on tar's SIGPIPE.
-          tgz=$(ls "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz)
+          # Relative names: GNU tar on Windows reads `D:\...` as a remote host.
+          cd "$RUNNER_TEMP/pack"
+          tgz=$(ls arqlet-node-"$KEY"-*.tgz)
           list=$(tar -tzf "$tgz" | sort)
           echo "$list"
           for f in arqlet.node LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
