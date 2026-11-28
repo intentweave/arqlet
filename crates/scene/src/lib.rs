@@ -220,7 +220,7 @@ mod tests {
             ports: vec![],
             edge_ports: vec![],
             nodes: vec![node("root", None), node("child", Some("root"))],
-            edges: vec![],
+            edges: vec![].into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -247,7 +247,7 @@ mod tests {
                 node("x", Some("a")),
                 node("y", Some("b")),
             ],
-            edges: vec![],
+            edges: vec![].into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -277,7 +277,7 @@ mod tests {
                 node("a", Some("root")),
                 node("b", Some("root")),
             ],
-            edges: vec![],
+            edges: vec![].into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -302,7 +302,7 @@ mod tests {
             ports: vec![],
             edge_ports: vec![],
             nodes: vec![node("a", None), node("b", None)],
-            edges: vec![],
+            edges: vec![].into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -324,7 +324,7 @@ mod tests {
             ports: vec![],
             edge_ports: vec![],
             nodes: vec![node("a", None), node("b", None)],
-            edges: vec![],
+            edges: vec![].into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

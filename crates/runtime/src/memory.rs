@@ -44,6 +44,13 @@ pub fn value(v: &Value) -> usize {
 
 /// The heap of a graph: its lists and every string in them (ports, buses and memberships included, roughly).
 pub fn graph(g: &Graph) -> usize {
+    graph_beside(g, None)
+}
+
+/// The heap of a graph that may share its edges with `other` (a structure's view shares the source graph's list, #263):
+/// the shared list is counted with `other`, not again.
+pub fn graph_beside(g: &Graph, other: Option<&Graph>) -> usize {
+    let shared_edges = other.is_some_and(|o| o.edges.ptr_eq(&g.edges));
     let nodes = g.nodes.capacity() * size_of::<arqlet_model::Node>()
         + g.nodes
             .iter()
@@ -51,13 +58,20 @@ pub fn graph(g: &Graph) -> usize {
                 n.id.capacity() + n.kind.capacity() + n.label.capacity() + opt_string(&n.parent_id)
             })
             .sum::<usize>();
-    let edges = g.edges.capacity() * size_of::<arqlet_model::Edge>()
-        + g.edges
-            .iter()
-            .map(|e| {
-                e.id.capacity() + e.kind.capacity() + e.source.capacity() + opt_string(&e.target)
-            })
-            .sum::<usize>();
+    let edges = if shared_edges {
+        0
+    } else {
+        g.edges.capacity() * size_of::<arqlet_model::Edge>()
+            + g.edges
+                .iter()
+                .map(|e| {
+                    e.id.capacity()
+                        + e.kind.capacity()
+                        + e.source.capacity()
+                        + opt_string(&e.target)
+                })
+                .sum::<usize>()
+    };
     let ports = g.ports.capacity() * size_of::<arqlet_model::Port>()
         + g.ports
             .iter()
@@ -105,11 +119,17 @@ pub fn graph(g: &Graph) -> usize {
     nodes + edges + ports + edge_ports + buses + memberships
 }
 
-/// The heap of a graph's index: the id map (each id copied once more) and the per-node and per-edge vectors.
+/// The heap of a graph's index: the id map (each id copied once more, unless the index keeps the graph instead: then the
+/// node indices in id order) and the per-node and per-edge vectors.
 pub fn index(i: &GraphIndex) -> usize {
-    btree(i.node.len(), size_of::<String>() + size_of::<usize>())
-        + i.node.keys().map(|k| k.capacity()).sum::<usize>()
-        + i.parent.capacity() * size_of::<Option<usize>>()
+    let ids = match &i.node {
+        arqlet_model::NodeLookup::Owned(map) => {
+            btree(map.len(), size_of::<String>() + size_of::<usize>())
+                + map.keys().map(|k| k.capacity()).sum::<usize>()
+        }
+        arqlet_model::NodeLookup::Shared { order, .. } => order.capacity() * size_of::<usize>(),
+    };
+    ids + i.parent.capacity() * size_of::<Option<usize>>()
         + i.container.capacity()
         + i.ends.capacity() * size_of::<(Option<usize>, Option<usize>)>()
 }
@@ -190,4 +210,48 @@ pub fn columns(c: &crate::columns::SceneColumns) -> usize {
             + c.route_weight.capacity()
             + c.route_flags.capacity())
             * 4
+}
+
+/// The answer to a session's `memory` or `release` with what only an adapter knows: the live heap of the whole module it
+/// counts (every session and the answer being written) as `heapBytes`, and in WASM the size of the linear memory, which
+/// WebAssembly never gives back, as `linearMemoryBytes`. Any other answer is passed through unchanged.
+pub fn with_adapter_heap(
+    request: &str,
+    answer: String,
+    heap_bytes: usize,
+    linear_memory_bytes: Option<u64>,
+) -> String {
+    with_adapter_heap_peak(request, answer, heap_bytes, None, linear_memory_bytes)
+}
+
+/// Whether an answer is one that `with_adapter_heap` completes: a session's `memory` or `release`.
+pub fn is_memory_answer(request: &str, answer: &str) -> bool {
+    (request.contains("\"memory\"") || request.contains("\"release\""))
+        && answer.contains("\"estimated\":true")
+        && answer.ends_with('}')
+}
+
+/// `with_adapter_heap` that also reports the adapter's highest live heap since the previous such answer
+/// (`heapPeakBytes`, provisional, ADR 0024 C3), where the adapter counts it.
+pub fn with_adapter_heap_peak(
+    request: &str,
+    answer: String,
+    heap_bytes: usize,
+    heap_peak_bytes: Option<usize>,
+    linear_memory_bytes: Option<u64>,
+) -> String {
+    if !is_memory_answer(request, &answer) {
+        return answer;
+    }
+    let mut out = answer;
+    out.pop();
+    out.push_str(&format!(",\"heapBytes\":{heap_bytes}"));
+    if let Some(peak) = heap_peak_bytes {
+        out.push_str(&format!(",\"heapPeakBytes\":{peak}"));
+    }
+    if let Some(linear) = linear_memory_bytes {
+        out.push_str(&format!(",\"linearMemoryBytes\":{linear}"));
+    }
+    out.push('}');
+    out
 }

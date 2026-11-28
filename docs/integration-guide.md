@@ -56,6 +56,7 @@ The same Rust dispatcher answers every request in three places. A `run` is the f
 | The page | `await loadEngine()` | simplest; long computations block the page |
 | A worker | `workerRun(createEngineWorker())` | the page stays responsive; the usual choice in a browser |
 | A backend | `httpRun('/api')` | the backend runs `layout-command --sessions` (one long-running process, one message per line) or links the Rust crate |
+| A Node server, natively | `loadNativeEngine()` of `@arqlet/node` | provisional, unpublished: the engine in the Node process, every call on libuv's thread pool, sessions in parallel (below) |
 
 Sessions keep their snapshot inside the engine where the engine offers it (`resident: 'auto'`): a request then names the
 change, not the whole state. Without a resident session the snapshot travels with each request.
@@ -70,6 +71,42 @@ The product requirement is that all three **deployment modes** keep working:
 
 The playground (`apps/playground`) implements all three behind one switch; `app.js` routes every operation through one
 `execute()` by kind (edit, refine, import), and its UI tests run each mode.
+
+### A Node server: the native module (provisional)
+
+`@arqlet/node` (ADR 0030; unpublished for now, build the module with `node packages/node/build.mjs`) runs the engine in
+the Node process without WASM and without a child process. Every call that computes is an asynchronous task on libuv's
+thread pool, so the event loop keeps serving requests during a layout; the answers are the same bytes as the WASM
+engine's.
+
+```js
+import {loadEngine} from '@arqlet/node';
+import {createSession} from '@arqlet/engine-client/session.js';
+
+// 'native', 'wasm', or 'auto' (native where a module for this platform loads); default: ARQLET_ENGINE, else 'auto'.
+const run = await loadEngine({engine: 'auto', sessionBytes: 2 ** 30});
+const session = createSession(run);          // resident: the snapshot stays in the module
+await session.import(graph, {limit: 2000});
+await session.toggle('payments');
+run.kind;                                    // 'native' or 'wasm'
+```
+
+- **Sessions in parallel, each in order.** Different sessions run at the same time on the pool's threads; the requests of
+  one session run one after the other, in the order sent (the loader queues them). One `loadNativeEngine()` is one store
+  of sessions; open one per client view and close it when the view goes.
+- **The pool is shared.** libuv's pool has 4 threads unless `UV_THREADPOOL_SIZE` (set before the pool is first used)
+  says otherwise, and `fs`, `dns.lookup`, `crypto` and `zlib` use it too: a layout holds a thread for its duration. Admit
+  heavy operations (import, layout, refinement) by count and by their estimated memory
+  ([section 10](#10-a-worker-pool-with-admission-by-memory-provisional)), and raise the pool size to that count plus what
+  the rest of the server needs (ADR 0024, item 3).
+- **Memory.** `sessionBytes` limits the sessions' estimated weight together: the least recently used idle session is
+  dropped beyond it and answers `Unknown session` afterwards (a running one is never dropped, so the limit is soft while
+  several grow at once). `session.memory()` adds the module's live heap (`heapBytes`). Native memory goes back to the
+  system allocator, so recycling is not needed to shrink, but `session.recycle(otherEngine)` still moves a session to a
+  WASM engine and back.
+- **Not yet:** progressive publications (`refineProgressive` answers with its final result only), prebuilt binaries.
+  A crash in native code ends the process (panics are caught and answered as errors); a host that needs isolation keeps
+  `layout-command --sessions` processes.
 
 ## 3. Revisions: never apply a stale result
 
@@ -122,6 +159,15 @@ with weights too, on generated code graphs of 10 000 and 100 000 nodes
 kinds. With `columns: true`, `edgeKind` and `edgeWeight` are two more `u32` columns after `links`; `edgeKinds` stays in
 the JSON. A positions-only answer leaves them out with the edges: a session answers one only while `edgeData` is the same
 as in its last overview, and a whole overview when it changed.
+
+**Edge ids** (#241, provisional). `edgeIds: true` adds `edgeIds`: each resolved edge's input id, indexed as `edges`
+(entry `k` for the pair `edges[2k]`, `edges[2k + 1]`; unresolved edges are not in it, as they are not in `edges`).
+`overviewTrace` and `overviewNeighbourhood` answer edge ids, so a host without the graph maps them onto the answer's edges
+through it (`overviewModel(answer)` takes `answer.edgeIds` as `model.edgeIds`, which `pathOf` reads). Without the flag
+the answer is as before, byte for byte. With `columns: true` it stays in the JSON beside `ids` (a string table, not a
+column). The ids cost about the size of the `ids` of the edges' nodes again, so ask only when needed (no measurement
+claimed). A positions-only answer leaves it out: a session answers one only while `edgeIds` is the same as in its last
+overview.
 
 **Continuing a changed graph, without a session.** Keep the places of an answer by id and send them with the next graph:
 
@@ -185,6 +231,340 @@ the discs. A `parent` that is not a string is refused. Parents are taken at thei
 
 Limits: other cluster options do not regroup a container that keeps its clusters.
 
+**Opening a cluster in the browser, without the graph.** The drill-down into a cluster lays out a graph of that cluster:
+`structuredExcerpt(graph, model, id)` builds it from the input graph. A browser that has only the answer builds it with
+`structuredExcerptOf(model, id)` (or `structuredExcerpt(null, model, id)`), from `@arqlet/viewer/overview.js`:
+
+```js
+// Server: the overview with edge data; send the answer only.
+const answer = run({op: 'overview', graph, edgeData: true}).overview;
+
+// Browser: the model of the answer, the excerpt of a cluster, and a view controller on it.
+const model = overviewModel(answer);
+const direction = flowDirectionOf(model, model.index.get(id));   // border ports facing the neighbours
+const excerpt = structuredExcerptOf(model, id, {direction});
+await controller.import(excerpt.graph, {limit: excerpt.graph.nodes.length, options: excerpt.options});
+```
+
+It follows the rule of `structuredExcerpt`: the cluster is the one top-level container with everything below it (the
+overview's nesting, its added clusters as containers), with its inner edges; every edge that leaves it runs to or from
+one stand-in per neighbouring cluster (`border:` + its id: the outer end's ancestor that is a sibling of one of the
+cluster's ancestors), in its own direction. Where both can run they give the same graph, apart from what the answer does
+not carry (checked on generated graphs and on engine answers with communities, `packages/viewer/overview.test.mjs`):
+
+| | From the graph | From the answer alone |
+|---|---|---|
+| edge ids | the input ids | the input ids when the answer has `edgeIds` (request with `edgeIds: true`; `excerpt.edgeIds` is true); else `edge:k`, `k` the edge's index in the answer's `edges` (`EXCERPT_EDGE_PREFIX`) |
+| edge kinds and weights | the input edge's | `edgeKinds[edgeKind[k]]` and `edgeWeight[k]`; without `edgeData`, kind `''` and weight 1 for every edge, and `excerpt.edgeData` is false |
+| nodes | the input nodes, every field | `id`, `kind`, `label` (from `kinds`/`kind` and `labels`) and `parentId`; no `shape` or other field, so a graph that uses them lays out differently |
+
+`overviewTrace` and `overviewNeighbourhood` answer input edge ids. Ask the overview with `edgeIds: true` and the excerpt's
+edges carry those ids, so the answers map onto them; without them `edge:k` is mapped back through
+`resolvedEdgeIds(graph)[k]`. The equality with `structuredExcerpt` holds up to `weight: 1` (an edge that counts once has
+no `weight` in the excerpt of the answer; an input edge may carry `weight: 1`) and `shape` (see the table). Added
+clusters are recognised by `stats.communities` where it is a number that fits, else by their id prefix `community:`, so a
+hand-made answer works too. `structuredExcerpt(graph, …, {bundle: true})` throws: bundling belongs to the excerpt of the
+answer alone.
+
+`bundle: true` draws the leaving edges of one inner node to one stand-in, of one kind and direction, as one edge whose
+`weight` is the sum of theirs, for a cluster with many leaving edges: fewer routes, each weighted. The graph then differs
+from `structuredExcerpt`'s. Provisional, as the overview.
+
+### Choosing the community algorithm (provisional)
+
+The engine finds communities with Louvain by default. `communityAlgorithm: 'leiden'` finds them with Leiden (Traag,
+Waltman and van Eck 2019) instead, whose communities are always connected: Louvain can leave a community whose parts no
+link joins. `communityResolution` (a number > 0, default 1) is the resolution of modularity for both: larger values give
+smaller communities. The same two options exist in the overview's `options` and in the layout options (with
+`communities`, also for the `communities` operation):
+
+```js
+run({op: 'overview', graph, options: {communityAlgorithm: 'leiden'}});
+run({op: 'import', graph, options: {communities: 40, communityAlgorithm: 'leiden', communityResolution: 1.5}});
+```
+
+- Both are deterministic: the same answer for any thread count, natively and in WASM. Leiden here refines greedily
+  instead of at random, so it needs no seed.
+- Hubs, satellites, `groups`, labels, cluster ids (`community:<container>:<level>.<k>`) and the work budget work as with
+  Louvain; Leiden's work is counted in the same units. A session builds its hierarchy again when either option changes.
+- A continuation by id (`start.nodes`) keeps the earlier clusters whatever algorithm made them; only containers without
+  earlier clusters are clustered with the request's algorithm.
+- Defaults are omitted from snapshots and change no answer. ADR 0018 (addendum of 2026-11-28) has the design;
+  `benchmarks/results/communities-20261128.md` the measurements.
+
+### Showing your own partition (provisional)
+
+A host that computes communities itself (for example with Leiden on a server) gives the overview that partition as the
+option `groups`: node id → path of group names, outermost first. With `communities: 0` the overview shows exactly
+those groups and runs no Louvain:
+
+```js
+// Flat: one level of groups.
+run({op: 'overview', graph, options: {communities: 0, groups: {
+  'svc/a': ['billing'], 'svc/b': ['billing'], 'svc/c': ['search']}}});
+
+// Nested: package → community → module (the modules are nodes of the graph).
+const leiden = run({op: 'overview', graph, options: {communities: 0, groups: {
+  'mod/parse': ['core', 'c7'], 'mod/lex': ['core', 'c7'], 'mod/http': ['net', 'c2']}}});
+```
+
+- **Groups are nodes of kind `group`**, placed between a node and its container: the path is read inside the node's
+  container (its `parentId`), and a node without a path (or with `[]`) stays a direct child of its container. Each
+  group is **labelled with its name**, the last part of its path (`overview.labels`); there is no separate label.
+- **Ids are stable**: `group:<container>:<path joined by />`, with `#` for the top level (`group:#:core`,
+  `group:#:core/c7`; inside container `pkg`: `group:pkg:core`). The same path gives the same id in every request and
+  every revision of the graph, so `intent`, `radii` and `start` can name a group. Renaming a group changes its id. Ids in
+  `groups` the graph does not have are ignored; a group id that a node of the graph already has is refused.
+- **`communities` > 0** (default 120): Louvain also divides every container with more children than that, the groups
+  included, inside it: in a group of 500 modules the communities are clusters `community:group:#:core:<level>.<k>`
+  (kind `community`, labelled after their most connected member, `≈ <name>`). Groups with fewer children are shown as
+  given. Use `communities: 0` when the partition is to be shown as it is.
+- `edgeData`, `containerStats`, `columns`, `positionsOnly`, the work per container (`ticks`, the force steps of each container's
+  simulation), `radii`, `intent` and the level of detail of a `configSet` work as without `groups`. A session lays out
+  again on the clusters it has while `groups` (with `communities`, `satellites`, `hubs`) stays the same.
+
+**Switching between two partitions of the same nodes.** Send the other partition as `groups` and the places of the last
+answer, with their parents, as `start.nodes` (the `places` function above). A session needs `start.nodes` too: a
+`start` without positions after a change of `groups` is refused (`clusters changed`). What happens
+(`a_partition_of_the_host_is_shown_as_given_and_a_switch_keeps_the_groups_both_have` in
+`crates/runtime/tests/overview.rs`), without `carry`:
+
+- A group whose id is in both partitions (the same container and the same path) **continues with its inner
+  arrangement**: its members keep their places relative to it. The group itself may move, since its container changed
+  (another group gained or lost members, so its container is laid out again around it).
+- A node whose path changed has another parent and is **placed anew**, next to the nodes it is linked to, in its new
+  group; so is a group that is new. They count as `anew` in `continuation`; groups count like nodes.
+- The groups of the old partition that the new one lacks are **listed in `continuation.ignored`** (unlike the clusters
+  the overview adds itself, which are not listed).
+- Two partitions that share no path: every node is placed anew, and the answer is the same as without `start` (unless
+  `carry`, below).
+- The answer is valid in every case: no overlaps, every disc inside its parent.
+
+To switch back without moving anything, keep the places of each partition's last answer and send those: partition A
+with the places of A's answer continues all of it (`anew: 0`) and nothing moves. Sent with the places of B's answer
+instead, what B shares with A continues and the rest is placed anew again.
+
+**Switching from the old places** (`start.carry: true`, provisional, #239). For a switch the host animates, add
+`carry: true` to `start.nodes`: what both partitions share continues as above, and every node placed anew starts from
+its old absolute place instead of beside its linked nodes. A new group starts at the centre of its members' old places
+(weighted by the area of their discs), its members at their old places in it; then the forces gather them and the
+separation removes any overlap (`a_switch_of_partitions_with_carry_starts_from_the_old_places` in
+`crates/runtime/tests/overview.rs`):
+
+```js
+const b = run({op: 'overview', graph, options: {communities: 0, groups: byFeature},
+  start: {nodes: places(a), carry: true}}).overview;
+b.continuation;   // {continued, anew, ignored, carried}: carried of anew started from an old place
+b.movement;       // {nodes, median, max, medianShare, maxShare}
+// Animate when the change is small enough to follow, else draw the new overview at once.
+if (b.movement.maxShare < 0.5) morph(a, b); else show(b);
+```
+
+| Field | Meaning |
+|---|---|
+| `start.carry` | `true` with `start.nodes`; refused with `start.x`, `y`, `r`. Without it, nothing changes (byte-identical) |
+| `continuation.carried` | of `anew`, how many started from an old place (groups count like nodes); a new leaf without an entry is still placed anew |
+| `movement.nodes` | the graph's own nodes with an entry (not the groups, whose ids change with the partition, nor added clusters) |
+| `movement.median`, `max` | how far they moved from their entries, in the overview's units (hundredths) |
+| `movement.medianShare`, `maxShare` | the same divided by the answer's `rootRadius` |
+
+- A container that holds a carried node settles from those places (as with `settle`) and is centred again; what it
+  holds keeps its absolute place as far as the forces allow. Containers above it make room (or settle with `settle`).
+  A group both partitions have keeps its inner arrangement, as without `carry`.
+- With `communities` > 0 the clusters Louvain makes in a new group start from their members' old places too.
+- `workBudget`: a container with carried nodes has changed, so one the budget does not reach is packed, as always.
+  `start.fill` arranges a container as without a start, carried or not; `moved` naming a node placed anew is refused.
+- **Sessions:** `start: {carry: true}` without positions continues by id from the session's last overview, also after
+  `groups` or the graph changed, and gives what `dispatch` gives with that answer's places (and parents) as
+  `start.nodes`. `createOverviewSession(...).layOut({options: {groups: byFeature}, start: {carry: true}})` does the same.
+  A switch has other clusters, so `positionsOnly` answers the whole overview; `movement` comes with positions-only and
+  columnar answers too.
+- How far nodes move depends on how much the partitions share. On generated graphs carrying moved them less than the
+  continuation without it where files moved, were regrouped or merged; with Louvain dividing the new groups
+  (`communities` > 0) the largest moves and the root disc can grow beyond a fresh layout's, so prefer `communities: 0`
+  for a carried switch; and a partition with the same members under other names is drawn exactly as before by a fresh
+  layout, so keep the old answer there ([results](../benchmarks/results/overview-partition-switch-20261128.md)).
+
+### Marking weak containers (provisional)
+
+A container is weak when its children are not much more connected among themselves than to the outside: a group of
+your partition that holds little, or a community that is a remnant. Ask for `containerStats: true` and the answer holds,
+per container, how much of its edges it keeps inside and its term of the modularity at its depth (#236):
+
+```js
+const {overview: o} = run({op: 'overview', graph, containerStats: true,
+  options: {communities: 0, groups}});
+const s = o.containerStats;
+// Parallel arrays: s.container[k] is a node index (-1: the root), s.depth[k] its depth (0: top level).
+const weak = [];
+for (let k = 0; k < s.container.length; k++) {
+  if (s.container[k] < 0 || s.touching[k] === 0) continue;
+  // Less than half of the edges that touch it stay inside, or it adds nothing to the modularity of its depth.
+  if (s.share[k] < 0.5 || s.modularity[k] <= 0) weak.push(o.ids[s.container[k]]);
+}
+// The modularity of the partition at each depth: s.depthModularity[d].
+```
+
+| Field | Per container `B` (its node and everything below it) |
+| --- | --- |
+| `container`, `depth` | node index (-1 the root) and depth (-1 the root, 0 top level); the root first, then every node with children in index order |
+| `inner` | weight of the edges with both ends in `B` |
+| `touching` | weight of the edges with at least one end in `B` (`inner` plus those that leave it) |
+| `share` | `inner / touching`; 0 when nothing touches `B` |
+| `modularity` | `in(B)/m − (deg(B)/2m)²`, `B`'s term of the modularity at its depth; 0 for the root |
+| `depthModularity[d]` | `Q` of the partition at depth `d`: the blocks of the nodes at depth `d`, every node above as a block of its own |
+| `weight` | `m`, the weight of all resolved edges |
+
+How edges count: undirected; each with its `weight` (1 when left out), so parallel edges add up; unresolved edges are
+left out (as from `edges`). `deg(B)` adds each end in `B`, so a self-loop counts once in `in(B)` and twice in `deg(B)`.
+An edge between a container and a node below it lies inside the container (not inside the child holding the node); an
+edge of a container node to a node outside counts as touching it. The terms of a depth's containers need not add up to
+`depthModularity[d]`: leaves at that depth and the nodes above it are blocks too. With no edge every number is 0.
+
+- Without `containerStats` the answer is exactly as before. The stats depend only on the clusters and the edges, not on
+  the positions, and are the same for any thread count, natively and in WASM.
+- **Columns:** with `columns: true` the arrays come as typed columns `containerStats.container` and
+  `containerStats.depth` (`i32`) and `containerStats.inner`, `.touching`, `.share`, `.modularity`,
+  `.depthModularity` (`f64`); `weight` stays in the JSON. The engine client's `overview()` (and that of `@arqlet/node`) puts them back into
+  `overview.containerStats`, so the answer is shaped like the JSON one.
+- **Positions only:** a `positionsOnly` answer does not carry them. A session answers one only while `containerStats`
+  is the same as in its last answer (the host keeps the stats from there, as the engine client's overview session does);
+  otherwise it answers the whole overview.
+
+### Bounding an overview's work (provisional)
+
+A host that bounds the time of an `overview` request need not terminate its worker and load the engine again: give the
+request a **work budget** ([ADR 0018, addendum of 2026-11-27](adr/0018-cluster-overview.md)). It is deterministic: the
+same budget gives the same answer on every machine, natively and in WASM, for any `threads`. A wall-clock limit inside
+the engine does not exist on purpose.
+
+```js
+const answer = run({op: 'overview', graph, workBudget: 30_000_000});
+answer.overview.work;   // {budget, used, clustering, limited, unclustered, packed}
+```
+
+| Field | Meaning |
+|---|---|
+| `workBudget` | units of work for the iterative phases: clustering (Louvain) and arranging each container (forces, separation) |
+| `overBudget` | `"answer"` (default): answer what is ready; `"refuse"`: fail with an error starting `Overview work budget exhausted: ` |
+| `work.used` | units of the work the answer holds, never more than `budget` |
+| `work.clustering` | the part of `used` that went into communities |
+| `work.limited` | the budget ran out |
+| `work.unclustered` | containers left without their communities (node indices, -1: the top level) |
+| `work.packed` | containers whose children are packed in rows instead of arranged by forces |
+| `work.startIgnored` | only when true: a `start` by node index made for the complete clustering did not fit the cut one and was left out |
+| `work.radiiIgnored` | only when not empty: ids in `radii` of added clusters the cut clustering does not have, left out |
+
+When the budget runs out, the first container that does not fit ends the budgeted work: what is not split yet stays
+unsplit, what is not arranged yet is packed. The answer is valid all the same: every node has its disc, no discs of one
+container overlap, children lie inside their parent's disc, edges keep their direction. An unchanged container of a
+continuation keeps its arrangement within any budget. Without `workBudget` the answer is exactly as before and has no
+`work`. `work` also comes with `positionsOnly` and `columns` answers; `createOverviewSession` passes both fields on.
+
+Choose `"refuse"` when the host would rather show the last overview: a refused request changes nothing in a session.
+
+Know these limits:
+
+- **Clustering comes first.** A large clustering (a big flat graph split into communities) can use up the budget, and
+  then every container is packed.
+- **Packed stays packed.** A continuation (`start`) keeps an unchanged packed container as it is, like any unchanged
+  arrangement, until the host lays out without `start` or fills it (`start.fill`, below).
+- **Threads.** With threads a level may take up to about twice its remaining budget in wall time (a container stopped
+  by the shared counter is arranged again alone). On one thread and in WASM the work exceeds the budget by at most one
+  step (one tick, round or sweep of one container).
+- **Drags** (`start.moved`) are applied in a container kept as it was when the moved node overlaps nothing there;
+  otherwise that container is packed and listed.
+- A continuation by index made for the complete clustering does not fit an answer whose clustering the budget cut:
+  with `"answer"` the start is left out (`startIgnored`), as are `radii` of clusters that are missing (`radiiIgnored`);
+  with `"refuse"` the request is refused with the prefix above.
+An answer with `unclustered` containers has other nodes than the complete overview: continuing it by node index (and
+with `start: {}` in a session) is refused once the clustering completes (the number of values differs); lay out without
+`start` then. By id (`start.nodes`) it continues, and those containers are clustered as new ones.
+
+**A session given a new graph, and positions by index** (#241, provisional). In a session, a new `graph` with
+`start: {}` continues from the session's own last places by id, exactly as `start: {nodes}` with the places of its last
+answer (with their parents) does, and the answer reports `continuation`. Without a last overview it is refused
+(`No overview to continue from`). `start: {x, y, r}` without a graph, after a continuation by id, belongs to the clusters
+of that answer, which the session keeps: the arrays must have its length, and a different length is refused (`Overview
+start x has N values for M nodes; it must come from the same graph`). `createOverviewSession` without a resident session
+does the same: it converts them to places by id (and answers without `continuation`, as the resident session does) or
+refuses with that error. Other cluster options than the last answer's cluster again anew, in both. A plain `dispatch`
+request with a graph and `x`, `y`, `r` has no earlier clusters: they apply to the clustering of that graph. Entries of
+`start.nodes` accept `x`, `y`, `r` and `parent` only; any other key is refused (`Overview start nodes <id> has an unknown
+key`), as the typed `OverviewPlace` does.
+
+**Draw the top level first, fill the clusters later** (provisional, [#235](adr/0018-cluster-overview.md)). A
+continuation can arrange the interior of named containers anew inside their discs and keep every other place as it
+was, bit for bit:
+
+```js
+// 1. Something to show at once: a small budget packs what it does not reach. It must cover the clustering
+//    (work.unclustered empty), else continue by id (start.nodes), and the unsplit containers are clustered anew.
+let o = run({op: 'overview', graph, workBudget: 2_000_000}).overview;
+draw(o);
+// 2. Fill the packed containers one by one, the smallest first, or the one the user opens.
+const order = o.work.packed.filter(c => c >= 0).sort((a, b) => o.r[a] - o.r[b]);
+for (const c of order) {
+  o = run({op: 'overview', graph, start: {x: o.x, y: o.y, r: o.r, fill: [o.ids[c]]}}).overview;
+  morph(o);   // only what lies inside o.ids[c] moved
+}
+// The top level (-1 in work.packed) last: its children keep their discs and move with what they hold.
+o = run({op: 'overview', graph, start: {x: o.x, y: o.y, r: o.r, fillTop: true}}).overview;
+```
+
+| Field | Meaning |
+|---|---|
+| `start.fill` | container ids (added clusters included) whose children are arranged as a layout without `start` would arrange them, inside the container's disc |
+| `start.fillTop` | `true`: the top level too; it takes the radius its new arrangement needs |
+| `fill.filled` | containers filled (node indices, -1: the top level) |
+| `fill.unfit` | containers whose new arrangement reaches beyond their disc even without their padding: left as without `fill` |
+| `fill.needed` | the radius each of `unfit` needs; give it in `radii` together with `fill` and the disc grows, its neighbours make room |
+| `fill.overBudget` | named containers the work budget left out: they keep their places |
+| `fill.ignored` | only when not empty: ids that name no container (no node, or one without children), and every id when the start was left out (`work.startIgnored`) |
+
+- **Earlier places** come from `start.x`, `y`, `r`, from `start.nodes` (by id, also for a changed graph), or in a
+  session (and `createOverviewSession`) from the last overview: `layOut({start: {fill: ['src/app']}})`.
+- **The disc stays.** A filled container may keep free room, or its children may come closer to its border than the
+  padding (rows fill some small containers better than forces); lay out without `start` (with a budget large enough)
+  for the tight overview. Requests with `fill` keep that room; a later
+  continuation without `fill` measures the discs again, so a container with free room shrinks to its content (nothing
+  else moves, the gap stays open unless `settle`). Keep sending `fill: []` to keep every disc as it is.
+- **Not recursive.** Name nested containers too; one request with several gives what single requests one after another
+  give, from the inside out.
+- **With a work budget** the named containers are filled in a fixed order (from the leaves up, in index order) as long
+  as the budget lasts; those left out keep their places and are listed in `fill.overBudget`. Containers kept as they
+  were cost nothing in a fill request, so the budget goes to the fills. **Repeat with `fill.overBudget` while the last
+  round filled something**: each round fills at least the first one whose fill alone fits the budget, and a round that
+  fills nothing would give the same answer again, so stop there or raise the budget:
+
+  ```js
+  let left = ids;
+  while (left.length) {
+    const next = run({op: 'overview', graph, start: {x: o.x, y: o.y, r: o.r, fill: left}, workBudget}).overview;
+    if (!next.fill.filled.length) break;   // nothing fits this budget: stop, or raise it
+    o = next; left = next.fill.overBudget.map(c => o.ids[c]);
+  }
+  ```
+- `start.moved` of a node inside a filled container is refused; elsewhere it works as before. Places outside the filled
+  containers are answered as given only when nothing else changed (no `radii`, `moved` or changed graph in the same
+  request).
+
+**Choosing a budget.** The units are not time; calibrate them on your machine:
+
+1. Lay out graphs of the sizes you serve with `workBudget: Number.MAX_SAFE_INTEGER` and time each request:
+   `work.used` is the work of the whole overview.
+2. Time the same requests with `workBudget: 0`: this is the part the budget does not bound (reading the graph, the
+   hierarchy, packing, the answer); it grows with the graph's size.
+3. Units per second = `used / (time − time at budget 0)`. The budget for a time limit `T` is about
+   `(T − time at budget 0 − margin) × units per second`.
+
+On the generated code indexes of `benchmarks/overview/generate.py`, one Apple M3 under load, the native engine and the
+WASM engine in Node both spent about 60 million units per second on one thread (157 to 206 million with 4 native
+threads); the whole overview took about 4.4 million units per 1 000 nodes, and the unbudgeted part 52 to 64 ms at 10 000
+nodes and 0.5 to 0.7 s at 100 000 ([results](../benchmarks/results/overview-work-budget-20261127.md),
+`benchmarks/overview/work-rate.mjs`). These figures come from a **loaded** machine (load average 4.4 to 6.0 during the
+runs, recorded per row); other machines, loads and graphs differ: measure your own.
+
 ## 5. Offers from another engine: refinement
 
 A refinement improves a layout without changing the view's decisions. It can run anywhere and is applied only if the
@@ -225,6 +605,35 @@ A resident session can also keep them as **content** (provisional, ADR 0023 step
 {id: {owner: 'Ann'}}}})` (or `controller.payload`) stores properties beside the snapshot, never in it, with their own
 `contentRevision`; `details` then answers `properties`, and `find(query, {key: 'owner'})` searches one property. Layout
 never reads content, so it changes no drawing. The query layer of ADR 0021 will read the same content.
+
+### Querying the current view in the browser (provisional)
+
+`session.query(text, {view: true})` runs an openCypher query (ADR 0021) over the session's source graph and its content
+and answers which drawn boxes and lines carry the hits (`shown`). The operation is in a second build of the engine, so
+that the default download stays as it is: a host that wants it loads that module instead of the default one (it is the
+whole engine plus the operation, not an addition to the default module).
+
+```js
+import {loadEngine, createSession, createEngineWorker, workerRun} from 'arqlet';
+
+// In the page:
+const session = createSession(await loadEngine({query: true}));
+// Or in a worker: the worker loads the module its URL names.
+const viaWorker = createSession(workerRun(createEngineWorker({query: true})));
+
+await session.import(graph);
+const hits = await session.query('MATCH (a)-[r:calls]->(b) WHERE b.loc > $min RETURN a, r', {params: {min: 100}, view: true});
+// hits.rows: [[{node: 'a1'}, {edge: 'e7'}], ...]; hits.nodes and hits.edges list the ids once each.
+// hits.shown.nodes[id] is the id of the box that shows the node (a collapsed container's box when the node is inside it),
+// hits.shown.edges[id] the id of the drawn line that carries the edge; null where nothing is drawn.
+```
+
+`{query: true}` is the file `arqlet-engine-query.wasm` (`queryWasmUrl`) beside the default `arqlet.wasm`; `{url}` names a
+module of the host's own. With the default engine `session.query()` still answers `query is not built into this engine`.
+A query sees the source graph the engine kept (for a bounded import the selection, not the whole export). The package
+ships the notices of the query module in `THIRD_PARTY_NOTICES-query.md` (the parser `decypher` and its dependencies). Sizes of
+both modules: `benchmarks/results/engine-query-wasm-20261128.md`. For queries without a layout, `@arqlet/query` is much
+smaller but holds its own graph and does not map hits onto a view.
 
 Every change of the source in a resident session, structure (`patch`) or content (`payload`), is a numbered group in the
 session's change log (provisional, ADR 0023 step R2). `session.change({patch, payload})` applies both as one group, all
@@ -310,6 +719,8 @@ step each, in every mode.
   apart, and the interactive steps never wait behind a refinement.
 - The controller queues its steps in order; `cancel()` drops the ones not started yet. An engine call under way finishes
   (it cannot be interrupted from outside); its result is dropped if it no longer fits.
+- To bound an engine call without terminating the worker, give it a deterministic work budget: `workBudget` on
+  `refine` (jobs) and on `overview` (units, [above](#bounding-an-overviews-work-provisional)).
 - Output is identical for any thread count (`threads` on refinement) and on every platform.
 
 ## 9. Memory
@@ -327,7 +738,101 @@ await session.recycle(workerRun(next));   // the session now lives in `next`
 oldWorker.terminate();                    // its high-water mark goes with it
 ```
 
-## 10. Checklist
+## 10. A worker pool with admission by memory (provisional)
+
+A server that runs several engines at once (WASM workers, `layout-command --sessions` processes, later the native Node
+adapter) has to decide how many requests fit into memory together and when one waits. The number of cores is the wrong
+bound: the peak of one large layout is hundreds of megabytes ([ADR 0024](adr/0024-concurrent-sessions-in-a-backend.md),
+item 3). The engine estimates a request's peak before it runs:
+
+```js
+const answer = run({op: 'estimate', request: {op: 'import', graph, limit: 100, options}});
+answer.estimate;   // {op, kind, target, bytes, parts: {request, input, structure, layout, content, floor}, view, ...}
+await session.estimate({op: 'toggle', nodeId});   // a resident session estimates on its own view
+```
+
+`estimate` takes the request exactly as it would be sent (to `dispatch` with its snapshot, or to a session without it),
+reads it into its types, finds the view the operation will lay out the way the operation finds it (an import's selection
+and projection, the view after opening a container) and adds up the parts with coefficients calibrated per target, at
+least a structural floor for reading the request and handling the whole source graph. It lays nothing out and changes
+nothing; the same request gives the same answer. It does not validate the request: a stale revision or an unknown node
+is estimated all the same, and the operation refuses it afterwards.
+
+**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261127.md); one Apple M3,
+reference datasets and generated graphs up to 114k nodes):
+
+- On every calibration row the estimate came out at or above the measured peak (natively the counted heap, in WASM
+  the linear memory a fresh worker grew to). That includes a margin of 1.15.
+- Above 4 MB the median for imports, edits and overviews was 1.15 to 2.0 times the peak natively and 1.16 to 1.46
+  in WASM. The maximum was 3.8 to 10.7 natively and 1.5 to 3.2 in WASM. Refinements are estimated far higher, at
+  one layout per thread.
+- On graph shapes left out of the fit it can fall below the peak. With all code indexes left out, natively the
+  dispatch imports came to 0.89 of the peak. With the full layouts of 3 300 nodes left out, it came to 0.36
+  natively and 0.13 in WASM.
+- Natively the resident memory can be up to 3 times the counted heap it estimates (macOS's system allocator).
+- Check it against your own graphs before you rely on it. The WASM engine's `memory()` answers `heapPeakBytes`,
+  the counted peak since the previous `memory`.
+
+**Recalibrate whenever layout code changes.** The coefficients stand for the memory the layout code uses today. Any
+change to layout code can raise the peaks, even one that keeps the output the same. Measure again and refit with
+`benchmarks/memory-estimate/fit.py`; the steps are in
+[`benchmarks/memory-estimate/README.md`](../benchmarks/memory-estimate/README.md). Do the same when your graphs have a
+shape the calibration lacks.
+
+Know these limits:
+
+- **Per target.** Type sizes differ between 64-bit builds and wasm32, so each build estimates for itself (`target`).
+  Ask a WASM engine about a WASM worker. In WASM the estimate stands for the growth of a fresh worker's linear memory,
+  the memory a worker keeps since WebAssembly never gives it back. Natively it stands for the counted heap, and the
+  resident memory of the process is larger by the allocator's overhead (up to 3 times on macOS).
+- **Not a forecast.** An edit that continues the earlier layout (`direction`, a drag) usually needs less than the
+  from-scratch layout the estimate assumes. A refinement is counted as one layout per thread (`jobs`).
+- **What it refuses.** An operation the estimate does not know answers `{ok: false, heavy}`. With `heavy: true` it
+  lays out or refines (`elkLayout`, `structuredRefine`, `containerRefine`, `componentRefine`, the reference
+  operations, `load`, a session's later overview without its graph); run it alone. With `heavy: false` it is a read
+  (`scene`, `details`, `find`, `trace`, `query`, …), light enough to run beside the rest. Never treat a refusal as
+  0 bytes. A session's `change` is estimated like a `patch`, plus its payload's content.
+- **The estimate itself costs** one reading of the request:
+  - an import of a 114k-node graph: 1.8 to 2 s and 90 MB of its own, against 45 to 59 s and 554 MB for the import;
+  - a toggle through `dispatch` with a 38 MB snapshot: 0.7 s;
+  - an edit in a resident session: milliseconds;
+  - an import whose first view is small: almost as much as the import (code-100000: 1.0 s against 1.1 s).
+
+  Run it where the request would run, or in a light worker of its own, and count that worker's memory too.
+
+A pool built on it, in the order a request goes through it (a runnable Node example:
+[`examples/worker-pool`](../examples/worker-pool/README.md)):
+
+1. **Estimate, then queue.** Each request gets its estimate and waits, first come first served, until the sum of the
+   estimates of what runs plus its own fits the budget. A request larger than the whole budget runs alone when nothing
+   else runs, so it is never starved, and so does a request refused as `heavy`. Light requests (refused with `heavy:
+   false`: reads, `memory`, `changesSince`) bypass the budget. Cap the queue and answer "busy" beyond it
+   (backpressure). Keep headroom in the budget: the estimate is calibrated, not a guarantee.
+2. **Within a session, in order.** A session's requests run one after the other on the worker that holds it (ADR 0024
+   item 1); only a request that a newer one replaces completely (a drag position, a refinement) may be dropped from the
+   queue before it runs. Changes of the graph (`patch`, `change`, `payload`) are never dropped.
+3. **Stale answers are refused by revision** (section 3): an answer for a revision the view has moved past is
+   discarded, never applied; a queued edit that names an old `expectedRevision` is refused by the engine.
+4. **Overviews within a work budget.** Give `overview` a `workBudget` ([above](#bounding-an-overviews-work-provisional))
+   so its time is bounded without terminating the worker; its memory is estimated like any request.
+5. **Recycle a grown worker.** A WASM worker keeps its high-water mark. When its linear memory (`memory()` answers
+   `linearMemoryBytes`) is far above what its sessions hold, move them with `session.recycle(newEngine)` and end the old
+   worker; a stateless worker is simply replaced. `heapPeakBytes` in the same answer is the counted peak since the
+   previous `memory`, for checking the estimate against your own requests.
+6. **On a timeout, terminate.** The engine cannot be interrupted from outside. Terminate the worker (or the
+   `layout-command` process) that exceeded its time limit, answer the request as timed out, start a new worker, and let
+   the sessions it held reopen from their last snapshot. Prefer a work budget (`workBudget` on `overview` and `refine`)
+   where the operation has one: it ends in an answer, not in a lost worker.
+   Replace a worker after any request that threw (a trap) or when it dies: its memory may be in any state.
+
+**Native or WASM workers.** WASM workers are isolated (a worker that dies takes only its sessions), give identical
+answers on every platform, and keep their high-water mark until they end. Native engines (`layout-command`, the Rust
+crate, the [Node module](#a-node-server-the-native-module-provisional)) give freed memory back to the allocator and run
+sessions in parallel threads, but a crash takes the whole process, and their resident memory is larger than the counted
+heap the estimate stands for (up to 3 times on macOS's allocator in the measurement). Budget each kind with its own estimate:
+a native engine answers `native64`, a WASM engine `wasm32`.
+
+## 11. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
 - Every operation goes through the engine (`dispatch` or a session), so it runs in all three modes.

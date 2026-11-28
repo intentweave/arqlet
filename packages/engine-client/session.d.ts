@@ -55,8 +55,44 @@ export interface SessionMemory {
   perNode: number;
   /** From the WASM engine: the module's live heap, counted. */
   heapBytes?: number;
+  /** Provisional (ADR 0024, C3), from the WASM engine: the highest live heap since the previous `memory` or `release`. */
+  heapPeakBytes?: number;
   /** From the WASM engine: the size of its linear memory, which is never given back. */
   linearMemoryBytes?: number;
+}
+
+/**
+ * Provisional (ADR 0024, C3): the heap a request will need at its peak, estimated before it runs. A calibrated estimate,
+ * not a guarantee: measured at or above the peak on the calibration graphs with a margin of 1.15, it can fall below on
+ * graph shapes it was not calibrated on, and natively the resident memory can be up to 3 times the counted heap it
+ * estimates (macOS). It does not validate the request (a stale revision is estimated all the same). See
+ * `benchmarks/results/memory-estimate-20261127.md`.
+ */
+export interface MemoryEstimate {
+  ok: true;
+  estimate: {
+    /** The estimated operation. */
+    op: string;
+    /** The kind of its cost: `import`, `overview`, `open`, `keep`, `patch` or `refine`. */
+    kind: 'import' | 'overview' | 'open' | 'keep' | 'patch' | 'refine';
+    /** The engine's target: type sizes differ, so each build estimates for itself. */
+    target: 'native64' | 'wasm32';
+    /** The estimated peak in bytes (heap bytes; in WASM, linear memory of a fresh worker). */
+    bytes: number;
+    /**
+     * The parts it adds up: the request text, reading it and the answer, the source graph's structure, the layout, and
+     * the content a `change` brings, and what the structural floor (reading the request and handling the whole source)
+     * adds when it is above the rest.
+     */
+    parts: {request: number; input: number; structure: number; layout: number; content: number; floor: number};
+    /** The view the operation lays out (not for an overview). */
+    view?: {nodes: number; edges: number; open: number};
+    source: {nodes: number; edges: number; heap: number};
+    /** Layouts held at the same time (a refinement's threads). */
+    jobs: number;
+    /** The version of the model and its coefficients. */
+    model: number;
+  };
 }
 
 /** Provisional (ADR 0023, R2): one change group: a patch of the structure, a payload of the content, or both. */
@@ -222,6 +258,12 @@ export interface Session {
   recycle(newEngine: Run): Promise<{ok: true; unchanged: true; sequence: number; contentRevision: number} | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R7): what the session holds, part by part (estimated), and from WASM the module's heap. */
   memory(): Promise<SessionMemory | {ok: false; error?: string}>;
+  /**
+   * Provisional (ADR 0024, C3, read only): the heap `request` will need at its peak, estimated before it runs, on the
+   * current view; `request` as the session would send it (`{op: 'toggle', nodeId}`). Changes nothing. An operation it
+   * does not know is refused with `heavy: true` (it lays out or refines: run it alone) or `heavy: false` (a read).
+   */
+  estimate(request: {op: string; [field: string]: unknown}): Promise<MemoryEstimate | {ok: false; error?: string; heavy?: boolean}>;
   /** Provisional (ADR 0023, R7): gives parts back; the snapshot stays. */
   release(parts: Array<'content' | 'changeLog' | 'columns' | 'overview'>, init?: {keys?: string[]}): Promise<(SessionMemory & {released: number}) | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R2): the whole content and the log's sequence (for a resync). */
@@ -230,8 +272,8 @@ export interface Session {
   peek(nodeId: string, init?: {limit?: number}): Promise<ReadAnswer<PeekAnswer>>;
   /**
    * Provisional: changes the graph without a new import (removals first; a removed node takes what it holds and its
-   * edges along); the view keeps its state and is laid out as a toggle lays it out (abstracting views) or again from
-   * where it was.
+   * edges along); the view keeps its state and is laid out as a toggle lays it out (abstracting views and views with
+   * buses) or again from where it was.
    */
   patch(patch: GraphPatch): Promise<SessionResult>;
   /**
@@ -324,7 +366,10 @@ export function httpRun(
 /**
  * An overview request without `op` and `graph` (`OverviewRequest` in `@arqlet/contracts`): `start` without positions
  * continues from the last overview, `start.nodes` (places by node id) from the places given, also on a new graph, and
- * keeps their clusters.
+ * keeps their clusters. Provisional (#241): a new graph (`open`) with `start: {}` continues from the session's own last
+ * places by id; `start: {x, y, r}` by index after a continuation by id belongs to the clusters of that answer (the
+ * session converts it to places by id where it keeps no engine session, and refuses arrays of another length); with
+ * `edgeIds: true` the answer names its edges (`edgeIds`, aligned with `edges`; ask each time).
  */
 export type OverviewSessionRequest = Omit<OverviewRequest, 'graph'>;
 
@@ -342,7 +387,15 @@ export interface OverviewSession {
   /** Lays out `graph`; replaces the graph the session had. */
   open(graph: Graph, request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Lays out the graph again; `start` without positions continues from the last overview (same cluster options).
-   * With `edgeData: true` the answer has each edge's kind and weight (ask each time). */
+   * With `edgeData: true` the answer has each edge's kind and weight, with `edgeIds: true` each edge's id (ask each time). With `containerStats: true` it has
+   * each container's inner-edge share and modularity term and the modularity per depth (`containerStats`, ask each
+   * time). Provisional: `workBudget` bounds
+   * the work deterministically and the answer reports it (`work`); `overBudget: 'refuse'` refuses instead of packing
+   * what did not fit, and the session keeps its last overview (ask each time). Provisional (#235): `start: {fill: [id]}`
+   * arranges those containers anew inside their discs and keeps every other place (`fill` in the answer, ask each
+   * time). Provisional (#239): `start: {carry: true}` continues by id from the last overview, also after `groups` (or
+   * the graph, with `open`) changed: nodes whose container changed start from their earlier places, and the answer
+   * says how far the nodes moved (`movement`, ask each time). */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;
@@ -368,7 +421,7 @@ export function createOverviewSession(
     resident?: boolean | 'auto';
     /**
      * Provisional (ADR 0019, step 4): the overview's numbers (`parent`, `x`, `y`, `r`, `kind`, `edges`, `links`, and
-     * with `edgeData` `edgeKind` and `edgeWeight`) as typed arrays instead of JSON arrays, moved without JSON (copied once out of the engine's memory, transferred from a
+     * with `edgeData` `edgeKind` and `edgeWeight`, with `containerStats` its arrays, in `overview.containerStats`) as typed arrays instead of JSON arrays, moved without JSON (copied once out of the engine's memory, transferred from a
      * worker). Needs a resident session in an engine that offers `overview` (WASM, a worker); an answer says so
      * otherwise. Default false: the arrays are plain, as before. Typed arrays index like arrays; a `start` built from
      * them is sent as plain arrays.

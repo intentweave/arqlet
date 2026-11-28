@@ -3,6 +3,7 @@ import type { AggregateWeight } from "./AggregateWeight";
 import type { AppearanceConfig } from "./AppearanceConfig";
 import type { Bundling } from "./Bundling";
 import type { BusStyle } from "./BusStyle";
+import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { ContainerSizing } from "./ContainerSizing";
 import type { EdgeRouting } from "./EdgeRouting";
@@ -266,6 +267,14 @@ organicGap?: number | null,
  */
 sparseRepairGrid?: boolean,
 /**
+ * Provisional (#257, ADR 0029 B): a `patch` into a view that does not abstract keeps the places of what the patch does
+ * not touch, places the new nodes inside their containers, lets grown containers push their neighbours, and routes
+ * only the new edges and the routes whose obstacles moved; a large patch, or a local result that runs routes through
+ * nodes or overlaps boxes where a cheap check says an import would not, is laid out as an import (the patched
+ * snapshot's `layoutDiagnostics` says which path ran). Omitted when off; a patch is then laid out as before.
+ */
+incrementalPatch?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -318,6 +327,14 @@ scalableStress?: boolean,
  * children, so large nodes are kept apart by the stress itself. Off by default.
  */
 sizeAwareStress?: boolean,
+/**
+ * Provisional: after the octilinear star placement (strategy `octilinear`), a local search on its lattice moves nodes
+ * and branches so that the links outside the spanning tree are octilinear too and the lines run straighter and
+ * shorter, as a hand-drawn metro map (`tree::octilinear_arrange`). Its cost is bounded by a deterministic work
+ * budget per group; groups above 400 nodes are left as placed. Only the `octilinear` strategy reads it. Off by
+ * default and omitted when off.
+ */
+octilinearRefine?: boolean,
 /**
  * Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
  * layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.
@@ -399,6 +416,16 @@ hidden?: Hidden,
  * Provisional: the children `communities` leaves out of Louvain (hubs). Omitted when empty.
  */
 communityHubs?: CommunityHubs,
+/**
+ * Provisional (#237): the algorithm `communities` finds them with: `louvain` (the default, omitted) or `leiden`,
+ * whose communities are always connected.
+ */
+communityAlgorithm?: CommunityAlgorithm,
+/**
+ * Provisional (#237): the resolution γ of the modularity `communities` optimises, a number > 0: larger gives smaller
+ * communities. Unset (the default, omitted): 1. Another value is refused when the view is structured.
+ */
+communityResolution?: number,
 /**
  * Provisional (view state, set by `reveal`): containers shown in part. The children listed for a container are shown;
  * the others are gathered in a collapsed container `rest:<id>` of kind `rest` ("+N more"), which a `toggle` dissolves.

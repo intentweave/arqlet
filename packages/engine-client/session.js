@@ -330,6 +330,21 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     },
 
     /**
+     * Provisional (ADR 0024, C3, read only): the heap `request` will need at its peak, estimated before it runs, on the
+     * session's current view (`{op, kind, target, bytes, parts, view, source, jobs, model}`), for admitting work by
+     * memory: a calibrated estimate, not a guarantee. `request` is what the session would send (`{op: 'toggle', nodeId}`, `{op: 'import', graph, limit}`);
+     * nothing changes. The engine estimates for its own target (`native64` or `wasm32`).
+     */
+    async estimate(request) {
+      if (resident) return (await opened).run({op: 'estimate', request});
+      const needsView = !['import', 'overview'].includes(request?.op);
+      if (needsView && !snapshot) return {ok: false, error: 'Nothing imported yet.'};
+      return run({op: 'estimate', request: needsView
+        ? {...request, snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion}
+        : request});
+    },
+
+    /**
      * Provisional (ADR 0023, R7): gives parts back: `content` (all, or only `keys`), `changeLog` (a replica behind it then
      * resyncs), `columns`, `overview`. The snapshot stays; the answer is `memory` after it, with `released`.
      */
@@ -578,6 +593,19 @@ const plain = request => {
 const placesOf = o => Object.fromEntries(Array.from(o.ids, (id, i) => [id,
   {x: o.x[i], y: o.y[i], r: o.r[i], ...(o.parent[i] >= 0 ? {parent: o.ids[o.parent[i]]} : {})}]));
 
+// Positions by index (`start.x`, `y`, `r`) as places by id, for the clusters of the overview `o` they were given for: the
+// ids and parents are its own. Refused with the engine's error where the lengths do not fit (#241).
+function placesAtIndex(o, start) {
+  for (const k of ['x', 'y', 'r']) {
+    if (start[k] === undefined || start[k] === null) return {error: `Overview start needs ${k}`};
+    if (start[k].length !== o.ids.length) {
+      return {error: `Overview start ${k} has ${start[k].length} values for ${o.ids.length} nodes; it must come from the same graph`};
+    }
+  }
+  return {nodes: Object.fromEntries(Array.from(o.ids, (id, i) => [id,
+    {x: start.x[i], y: start.y[i], r: start.r[i], ...(o.parent[i] >= 0 ? {parent: o.ids[o.parent[i]]} : {})}]))};
+}
+
 // The options the overview's clusters depend on; a continuation needs the same ones (as the engine's session checks).
 // Defaults as the engine's (`communities` 120, `satellites` 0); `groups` and `hubs` compared as given.
 const clustersOf = options => JSON.stringify([options?.communities ?? 120, options?.satellites ?? 0, options?.groups ?? null, options?.hubs ?? null]);
@@ -587,6 +615,8 @@ const clustersOf = options => JSON.stringify([options?.communities ?? 120, optio
  * in the engine where it can keep a session (`run.openSession`). `open(graph, request)` lays out a graph; `layOut(request)`
  * lays it out again (other options, `radii`, `intent`, `configSet`); a `start` without positions (`{settle}` or `{}`)
  * continues from the last overview, and `{nodes}` (places by node id) from those places, also on a new graph (`open`).
+ * `{carry: true}` (#239) continues by id from the last overview, and nodes whose container changed (other `groups`)
+ * start from their earlier places.
  * Without a resident session the graph and the last positions stay here and are sent
  * along; the answers are the same. A new `open` overtakes what is still under way (`{ok: false, stale: true}`).
  */
@@ -612,8 +642,10 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       const answer = await (columns ? kept.overview(plain(asked), {copy: true}) : kept.run(asked));
       if (answer.ok && answer.overview?.positionsOnly) {
         const {positionsOnly: _moved, ...moved} = answer.overview;
-        // What became of places by id belongs to the answer that was asked with them.
-        const {continuation: _earlier, ...kept} = last;
+        // What became of places by id, the work report (`workBudget`) and the fill report (`start.fill`) belong to the answer
+        // that was asked with them.
+        // and so does the movement of a carried switch (`start.carry`).
+        const {continuation: _earlier, work: _work, fill: _fill, movement: _movement, ...kept} = last;
         return {...answer, overview: {...kept, ...moved}};
       }
       return answer;
@@ -621,7 +653,14 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
     const sent = {...request, graph: request.graph ?? graph};
     const start = request.start;
     if (start && start.x === undefined && start.nodes === undefined) {
-      if (!last || request.graph) return {ok: false, error: 'No overview to continue from: lay out without start first.'};
+      // `carry` (#239): continue by id from the last overview, also after the groups or the graph changed.
+      if (start.carry) {
+        if (!last) return {ok: false, error: 'No overview to continue from: lay out without start first.'};
+        return run({...sent, start: {...start, nodes: placesOf(last)}});
+      }
+      if (!last) return {ok: false, error: 'No overview to continue from: lay out without start first.'};
+      // A new graph with `start: {}` continues from the last places by id, as the engine's session does (#241).
+      if (request.graph) return run({...sent, start: {...start, nodes: placesOf(last)}});
       if (clustersOf(request.options) !== clusters) return {ok: false, error: 'The clusters changed since the last overview; lay out without start.'};
       if (byPlaces) {
         const answer = await run({...sent, start: {...start, nodes: placesOf(last)}});
@@ -630,6 +669,18 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
         return {...answer, overview};
       }
       sent.start = {...start, x: last.x, y: last.y, r: last.r};
+    } else if (start && start.x !== undefined && start.nodes === undefined && byPlaces && !request.graph && last &&
+        clustersOf(request.options) === clusters) {
+      // Positions by index after a continuation by id belong to the clusters of that answer (the engine's session lays
+      // out on the hierarchy it has); an engine given the graph again would cluster it anew and apply them to other
+      // clusters. They are sent as places by id, or refused where they do not fit, as the resident session does (#241).
+      const converted = placesAtIndex(last, start);
+      if (converted.error) return {ok: false, error: converted.error};
+      const {x: _x, y: _y, r: _r, ...rest} = start;
+      const answer = await run({...sent, start: {...rest, nodes: converted.nodes}});
+      if (!answer.ok) return answer;
+      const {continuation: _own, ...overview} = answer.overview;
+      return {...answer, overview};
     }
     return run(sent);
   };
@@ -653,8 +704,12 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       if (mine !== generation) return {ok: false, stale: true, error: 'A new graph overtook this overview.'};
       if (answer.ok) {
         last = answer.overview;
+        const sameClusters = clustersOf(request.options) === clusters;
         clusters = clustersOf(request.options);
-        byPlaces = !!request.start && (request.start.nodes !== undefined || (byPlaces && request.start.x === undefined));
+        // An explicit start by index after a continuation by id stays on those clusters (converted in `send`) while the
+        // graph stays; a new graph with `start: {}` continues by id.
+        const start = request.start;
+        byPlaces = !!start && (start.nodes !== undefined || (start.x === undefined ? (byPlaces || !!start.carry || !!request.graph) : byPlaces && !request.graph && sameClusters));
         if (fresh && !resident) graph = request.graph;
       }
       return answer;

@@ -7,6 +7,123 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Added
 
+- **`incrementalPatch`** (provisional, off, #257; ADR 0029 B): a `patch` into a view that does not abstract keeps the places
+  of what it does not touch, places new nodes inside their container, lets grown containers push their neighbours, and
+  routes only new edges and the routes whose ends moved apart; a large patch, a layered area, a new container or a local
+  result that is worse than the drawing before takes today's layout, and `layoutDiagnostics` says which path ran.
+  Measured on generated organic views with and without buses: small patches take 0.1 to 0.35 of a fresh import on some
+  views and more than a fresh import on others; on organic bus meshes it has more line-node hits than today's patch (an
+  import there), so it stays off
+  (`benchmarks/results/incremental-patch-20261128.md`). Abstracting views (levelOfDetail) are not covered. New layout
+  option `incrementalPatch`; `arqlet-layout` has `leaf_hits`, `routes_into_nodes` and `sibling_overlaps`.
+- **The overview as a server result: leftovers** (#241, provisional; ADR 0018 addendum): `edgeIds: true` adds `edgeIds`,
+  each resolved edge's input id indexed as `edges`, so a host without the graph maps `overviewTrace` answers onto the
+  edges (`overviewModel` takes them; `structuredExcerptOf` then names its edges by them instead of `edge:k`, and
+  `excerpt.edgeIds` says so). A session given a new graph with `start: {}` continues from its own last places by id
+  instead of refusing. After a continuation by id, `start: {x, y, r}` by index belongs to that answer's clusters: the
+  resident session uses its hierarchy, `createOverviewSession` without one converts the arrays to places by id (or
+  refuses arrays of another length with the engine's error), so both agree. Entries of `start.nodes` now refuse unknown
+  keys, as the typed `OverviewPlace` does (a misspelt key was ignored before). `structuredExcerptOf` equals
+  `structuredExcerpt` up to `weight: 1` and `shape` (the wording of the #209 entry below says "the same graph" for what
+  the answer carries); it recognises added clusters by `stats.communities` where that is a number that fits, else by
+  their id prefix; `structuredExcerpt(graph, …, {bundle: true})` throws instead of ignoring `bundle`. Requests without
+  the new field are answered byte for byte as before.
+- **An estimate of a request's peak memory before it runs** (#224, provisional; ADR 0024 step C3): `{op: "estimate",
+  request}` through `dispatch` and in a resident session (`session.estimate(request)` in `engine-client`) answers the
+  heap an import, an edit (toggle, reveal, filter, configure, restore, direction and the other edits that keep the view,
+  patch, add, a session's `change`), a refinement or an overview will need at its peak, with its parts (`request`,
+  `input`, `structure`, `layout`, `content`, `floor`), the view the operation lays out and the target (`native64` or
+  `wasm32`: each build estimates for itself). It reads the request and finds the view the way the operation does,
+  without laying out; a structural floor covers reading the request and handling the whole source graph. Operations it
+  does not know are refused with `heavy` (run alone) or as light reads. A calibrated estimate, not a guarantee: on the
+  calibration rows (reference datasets and generated graphs up to 114k nodes) it was at or above every measured peak,
+  with a margin of 1.15; above 4 MB its median for imports, edits and overviews was 1.15 to 2.0 times the peak natively
+  and 1.16 to 1.46 in WASM. On graph shapes left out of the fit it can fall below (0.89 natively with all code indexes
+  left out, 0.13 to 0.36 with the full layouts left out). Natively the resident memory can be up to 3 times the counted
+  heap it estimates (macOS). Recalibrate with `benchmarks/memory-estimate/fit.py` whenever layout code changes
+  ([results](benchmarks/results/memory-estimate-20261127.md), `benchmarks/memory-estimate/README.md`). The WASM
+  engine's `memory` answer adds `heapPeakBytes`, the counted peak since the previous `memory` or `release`. The
+  integration guide has a section on a worker pool with admission by memory, and `examples/worker-pool` a runnable Node
+  example.
+- **Engine package: a second WASM module with the operation `query`** (#210, provisional): `@arqlet/engine-client` (and
+  so `arqlet`) ships `arqlet-engine-query.wasm` beside `arqlet.wasm`: the same engine built with the runtime's cargo
+  feature `query`. `loadEngine({query: true})` and `createEngineWorker({query: true})` load it (new export `queryWasmUrl`;
+  `{url}` names a module of the host's own); then `session.query(text, {view: true})` answers in a resident session, a
+  plain one and through the worker, with hits mapped onto the drawn boxes and lines. The default module and the default
+  download are unchanged, and the default engine still refuses `query`. The package carries
+  `THIRD_PARTY_NOTICES-query.md` for the second module (the parser `decypher` and its dependencies) beside
+  `THIRD_PARTY_NOTICES.md`. Sizes of both modules: `benchmarks/results/engine-query-wasm-20261128.md`.
+- `octilinearRefine` (provisional, off by default; strategy `octilinear` only): after the octilinear star placement a
+  deterministic local search on its lattice moves stations and branches so that the links outside the spanning tree are
+  octilinear too, closer to a hand-drawn metro map. The cost is compared in rank order: line–node hits, crossings, links
+  that are not octilinear, bends where a line passes a station, then length. On the made-up city of the example *Metro
+  map* placed as an octilinear star (the example itself is laid out layered; the numbers are from the unit test): 1
+  skewed link, 3 crossings, 1 station on a link and 8 bends become 0, 0, 0 and 3, for 2 lattice steps more. Its cost is
+  bounded by a deterministic work budget per group (groups above 400 nodes are left as placed): about 0.1–0.25 s for
+  400 nodes on one line (indicative, loaded Apple M3, `benchmarks/results/octilinear-refine-20261128.md`).
+- **Leiden beside Louvain** (#237, provisional; ADR 0018 addendum of 2026-11-28): `communityAlgorithm: "leiden"`, in the
+  overview's options and in the layout options (with `communities`, and for the `communities` operation), finds
+  communities with Leiden (Traag, Waltman and van Eck 2019), implemented from the paper with a greedy refinement: every
+  community is connected, where Louvain can leave one whose parts no link joins. `communityResolution` (a number > 0,
+  default 1) sets the resolution of modularity for both algorithms. Deterministic for any thread count and the same in
+  WASM; the work budget counts Leiden in Louvain's units. Louvain stays the default, and requests without the options
+  answer as before. New contract type `CommunityAlgorithm`. Measurements: `benchmarks/results/communities-20261128.md`.
+- **Metro style: stations as ticks** (viewer, provisional): a style's new `glyph: 'tick'` draws a station on one line as a
+  short stub in the line's colour across the line, its name beyond the tip, as metro maps draw stations without changes;
+  `orientGlyphs` turns each tick from the station's routes (explicit buses first; to the right of the line, or up when it
+  runs across). `glyph: 'pill'` draws an interchange as a white pill across its lines (with more than two, across their
+  main axis), its name beyond its end. The `metro` preset: ticks for `leaf[bus]`, pills for `leaf[interchange]`, for a
+  station where its line branches (`leaf[branch]`, new derived field: one bus leads to three or more other nodes) and for
+  `leaf[bus][kind=gateway]`; a plain end station keeps its tick. A glyph and its name take the side where no line leaves
+  (at a crossing the name goes diagonally between the lines); a pill on three or more lines lies at a multiple of 45°.
+  SVG, GPU layer (pills as triangle fans, at any angle) and React Flow (looks `tick` and `pill`, drawn by the example)
+  draw them alike, and from afar the GPU view shows a tick's or pill's name beyond its end; `browser-checks/metro-glyphs.mjs`
+  compares them in Chrome over the canvas and per glyph, checks the names from afar and writes before/after pictures.
+- **Inner-edge share and modularity per container on request** (#236, provisional; ADR 0018 addendum of
+  2026-11-28): `containerStats: true` adds `containerStats` to the `overview` answer: per container (node index, -1 the
+  root) the weight of the edges inside it and of those touching it, their share, and its term of the modularity of the
+  partition at its depth, plus the modularity of each depth, so that a host can mark weak containers of its own
+  partition (`groups`) or of the communities. The same numbers for any thread count, natively and in WASM; typed
+  columns in the columnar answer (`containerStats.*`); not part of `positionsOnly` answers. Without the flag nothing
+  changes. New contract type `OverviewContainerStats`. Formula and usage:
+  [integration guide](docs/integration-guide.md#marking-weak-containers-provisional).
+- **A native Node.js adapter (provisional, unpublished; ADR 0030, #223).** `crates/node` wraps `dispatch` and the engine
+  sessions through Node-API (napi-rs 3.16.1); every call that computes runs as an asynchronous task on libuv's thread
+  pool, so the event loop stays free during a layout, and sessions run in parallel with each other and one at a time
+  each. `@arqlet/node` (`packages/node`, `private` until publishing is decided) loads it with the interface of the WASM
+  engine: `loadNativeEngine({sessionBytes})` answers an asynchronous `run` with `openSession()` (`run`, `close`,
+  `columns`, `overview`) that `createSession` takes, and `loadEngine({engine})` chooses native, WASM or the first that
+  loads (`ARQLET_ENGINE`). The answers are byte-identical to the WASM engine's (`tools/platform-parity.mjs --node`).
+  Build it with `node packages/node/build.mjs`. Accepted gaps (ADR 0030): no progressive publications, phase timings
+  unreliable under concurrent calls, no musl or Intel macOS binaries; prebuilt binaries and publishing are a separate step.
+- **Sessions usable from several threads (provisional; ADR 0024 C2):** `arqlet_runtime::shared_sessions::SharedSessionStore`,
+  the store of the native adapter: one short lock for its book, one lock per session, a byte limit that never drops a
+  running session.
+- **A work budget for the overview** (#211, provisional; ADR 0018 addendum of 2026-11-27): `workBudget` bounds the
+  `overview` operation deterministically, so a host can bound a request without terminating its worker. When it runs
+  out, the answer is valid with the rest packed in rows and says what was left out (`work`: `used`, `limited`,
+  `unclustered`, `packed`); `overBudget: "refuse"` fails cleanly instead. The same answer for any thread count, natively
+  and in WASM; without `workBudget` nothing changes. New contract types `OverviewWork` and `OverBudget`. How to choose
+  a budget: [integration guide](docs/integration-guide.md#bounding-an-overviews-work-provisional).
+- **Filling given clusters of an overview later** (#235, provisional; ADR 0018 addendum "filling given containers
+  later"): a continuation with `start.fill` (container ids) and `start.fillTop` arranges the interior of those containers
+  anew inside their discs, as a layout without `start` would, and keeps every other place as given, bit for bit. A host
+  draws the top level first (for example with a small `workBudget`) and fills the packed clusters one by one or on
+  demand. The container's padding gives way first; content that reaches beyond the disc is left as it was and reported with the radius it needs (`fill.unfit`,
+  `fill.needed`; give that in `radii` to let it grow); with a work budget the named containers are filled in a fixed
+  order as long as it lasts, the rest listed in `fill.overBudget` (a round that fills nothing would repeat unchanged: stop or raise the budget). Through `dispatch`, in sessions (`start: {fill}`) and
+  `createOverviewSession`, identical for any thread count and natively and in WASM; requests without the fields answer
+  as before. New contract type `OverviewFill`.
+- **Switching overview partitions from the old places** (#239, provisional; ADR 0018 addendum of 2026-11-28):
+  `start.carry: true` with `start.nodes` lets the nodes a switch between two partitions (`groups`) would place anew
+  start from their old absolute places instead: a new group at the centre of its members' old places, the members at
+  theirs, then the forces settle and the separation removes overlaps; what both partitions share continues as before.
+  The answer reports `continuation.carried` and `movement` (median and largest distance, absolute and as a share of
+  `rootRadius`), so a host can choose between animating and redrawing. On generated graphs the nodes moved less than
+  with the continuation without it where files moved, were regrouped or merged, every answer valid; with Louvain
+  dividing the new groups the largest moves can exceed today's ([results](benchmarks/results/overview-partition-switch-20261128.md)). In a session `start: {carry: true}` without
+  positions continues by id from the last overview, also after `groups` or the graph changed; `createOverviewSession`
+  does the same. Requests without it are answered as before (byte-identical). New contract type `OverviewMovement`.
 - Overview renderer: `pause()` and `resume()` (provisional, #221), for a host that hides the overview (for example under
   a drill-down) without destroying it. While paused the renderer draws no frame and requests no animation frame
   (breathing, morphs, blends, lens and orbit updates), keeps its GPU resources, model, view and state, and takes every
@@ -15,6 +132,90 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   which, and it is the same on WebGPU, WebGL 2 and WebGL 1. A `bindOverviewNavigation` binding takes no input while its
   renderer is paused (a node drag in progress ends at its last point) and holds its idle wait until `resume`. The
   overview page pauses the overview while the scene view of a cluster covers it.
+- **Opening a cluster of an overview without the graph** (#209 part 2, provisional): `structuredExcerptOf(model, id,
+  {direction, bundle})` in `@arqlet/viewer/overview.js` (also `structuredExcerpt(null, model, id)`, and from `arqlet`)
+  builds the excerpt a drill-down lays out from an overview answer alone, for a host that computes the overview on a
+  server. The same rule as `structuredExcerpt` and, where both run, the same graph (checked on generated graphs and
+  engine answers): the cluster as the one top-level container, its inner edges, and its leaving edges to one stand-in
+  per neighbouring cluster, direction kept. Edge kinds and weights come from the answer's `edgeData` (without it: kind
+  `''`, weight 1, and `edgeData: false` says so); edges are named `edge:k` after their index in the answer
+  (`EXCERPT_EDGE_PREFIX`), so `overviewTrace` answers cannot be mapped onto them without the input edge ids; nodes carry
+  only `id`, `kind`, `label` and `parentId`. `bundle: true` merges the leaving edges of a node to a stand-in per kind and
+  direction into one weighted edge. Flow: [integration guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional).
+- Integration guide: *Showing your own partition* (overview): a partition the host computed (for example with Leiden)
+  as `groups`, flat or nested, with `communities: 0` shown as given; what Louvain does inside large groups, labels, the
+  stable group ids, and switching between two partitions with `start.nodes` (a group both have keeps its inner
+  arrangement, nodes whose path changed are placed anew, groups that are gone are listed in `continuation.ignored`),
+  pinned by a test in `crates/runtime/tests/overview.rs`. Mentioned in the READMEs and ADR 0018.
+- Every npm package (`arqlet`, `@arqlet/contracts`, `@arqlet/engine-client`, `@arqlet/viewer`, `@arqlet/query`) ships
+  `CHANGELOG.md`, copied by `prepack` (`tools/npm-prepack.mjs`) as the licenses are.
+
+### Changed
+
+- **Memory at 1M nodes: one copy of the graph's edges, no whole JSON values for large requests, less held through an edit**
+  (#263, #247, #248; no change to any answer: the 48 requests of `tools/platform-parity.mjs` give the same SHA-256
+  digests as main, the default fingerprints are identical, `cargo test --workspace` passes). `Graph::edges` is a
+  `SharedVec<Edge>` (provisional, `arqlet_model`): a list that copies share until one changes it (reads see a
+  `Vec`, serialized as a list), so the view a structure derives from the source graph (communities as containers) shares
+  the source's edges instead of holding a second copy, and so does the view a `reveal` derives; `GraphIndex::of_shared`
+  keeps the graph instead of a copy of every id (`GraphIndex::node` is a `NodeLookup`: `get`, `contains_key`,
+  `values`, the same answers). A view's lists are trimmed to their length, and a patch builds no sets of every id.
+  `SessionStore::handle_line` reads a store line without a JSON value of it (`layout-command --sessions` uses it); a
+  session reads the request of an import, a timed request, an overview and a stateless edit straight into its types
+  (`split_typed`); `dispatch` reads an edit's snapshot into its type and does not write a request with `timings` out
+  again; the overview reads its graph in place. A session lets go of the earlier structure before an import or a patch
+  derives its own. Measured with `benchmarks/session-memory` (`session-ops`, counted heap, release build, the #249
+  messages): at 1M nodes the heap a session keeps after the import goes from 765 to 516 MB, the peak of the import
+  through the store from 3 111 to 1 147 MB (one-pass session: 1 256 to 802), of a small patch from 1 868 to 579 MB, of
+  the first overview from 6 331 to 1 707 MB. The WASM overview after an import at 1M, which ran out of the 4 GiB
+  before, is in the [results](benchmarks/results/memory-1m-20261128.md). One effect is not a memory change: an
+  `import` read from text in a session now also drops the snapshots `keep` holds, as the general way and the documentation
+  say. The estimate's tables (`estimate.rs`) are not recalibrated (see the results file).
+
+  **Breaking for Rust users of `arqlet-model`** (provisional API): `Graph::edges` is a `SharedVec<Edge>`, not a `Vec<Edge>`.
+  It dereferences to `Vec<Edge>` (reads, `push`, `retain`, indexing and iteration work; a change through `DerefMut`
+  copies the list first when another graph shares it), but it is not a `Vec`: a struct literal needs `.into()`, `.clone()`
+  gives a `SharedVec` (shared, not copied), it does not compare with a `Vec`, has no `Eq`, `Hash` or `Ord`, and owned
+  `into_iter` needs `Clone`. `GraphIndex::node` is a `NodeLookup`, not a `BTreeMap<String, usize>`: only `get`,
+  `contains_key`, `len`, `is_empty`, `values` and indexing by `&str` remain (`keys`, `iter` and the other map methods are
+  gone). JSON, snapshots and the protocol are unchanged.
+
+  Small behaviour changes: a failed or stale import or patch in a session drops the structure cache (answers stay correct;
+  the next view derives the structure again, and the session's `memory` and eviction weights differ after a refused
+  request); a store line is read as an object only (an array line goes the general way, as before); deeply nested requests
+  near the JSON recursion limit are read by the typed paths with their own limit, so a request nested that deep inside a
+  store line is now accepted where the value of the whole line was refused; the weight of a session read from text is lower
+  (its lists are trimmed), so a store with a byte limit evicts a little later.
+
+- **Overview: `start.nodes` entries refuse unknown keys** (#241, behaviour change): an entry accepts `x`, `y`, `r` and
+  `parent` only (as the typed `OverviewPlace`); a request that sent another key (a misspelling, say) was answered before
+  with the key ignored and is now refused (`Overview start nodes <id> has an unknown key: …`). A session given a new
+  graph with `start: {}` used to be refused (`No overview to continue from`) and now continues by id from its own last
+  places.
+
+### Fixed
+
+- **A reveal no longer structures the whole source graph again** (#261, pure speedup, answers byte-identical): `partial`
+  (the containers shown in part) was part of the key of the kept structure, so every reveal rebuilt communities, index
+  and validation of the source graph. The structure is kept under what is shown in part (`ViewStructure::base`), and a
+  reveal derives only the rests and their index. Native session, generated code-index graphs, medians of three on a
+  loaded machine: reveal 7.9 → 3.3 s at 1M nodes, 2.5 → 1.3 s at 300k, 1.0 → 0.6 s at 100k; toggles unchanged
+  ([results](benchmarks/results/reveal-structure-20261128.md)). A view shown in part holds the structure's view and index
+  twice. Under a compacting filter the key still holds `partial`.
+
+- **The WASM engine read every request as a JSON value before dispatching it** (`dispatch_streaming`, used by `lw_run`),
+  only to find out whether it was a progressive refinement: an import's graph as a value takes several times its typed
+  size, and in WASM that stays as the worker's linear memory. Only a request that names `refineProgressive` is read so
+  now; answers are unchanged. A WASM `dispatch` import of the 20k synthetic graph: 145.4 → 97.2 MB of linear memory.
+
+- **A `patch` into a view with buses draws what an import of the patched graph draws** (#228, ADR 0029 C). It started
+  from the earlier drawing and drew far worse in layered views with bus lines and organic views with bus bars: on the
+  generated bus meshes of #212, 1 043 and 2 091 routes through nodes where an import has none, and 1 374 where it has 36.
+  Organic views with bus lines already drew the import's drawing and are unchanged; views without buses still continue
+  their earlier drawing. Such a patch now takes an import's time: about the same in layered views, much longer in organic
+  views with bus bars where the import runs its second routing pass (the dense view of #212: 2.0 s before, 16.5 s now;
+  `benchmarks/results/patch-as-import-20261127.md`; measured before the faster second pass of #229). Revisions and stale
+  checks are unchanged.
 
 ### Changed
 
@@ -64,6 +265,11 @@ direction opens again on a new import.
   the graph; an expression that reads a variable without a value; a computed value beyond 16 MiB. A map in content or a
   parameter is a map now, and a map in a JSON answer is `{"map": {…}}`. An `overview` request with an `edgeData` that is
   not a boolean is refused (it was ignored).
+- **Overview texts on a light background:** the overview renderer (`createOverviewRenderer`) takes its tone from its
+  clear colour (`background`, `setBackground`): above one half relative luminance it is `light` (`renderer.tone`) and
+  draws the texts of its `labels` canvas dark itself (cluster and node names, the lens rim; galaxy name tags light with
+  dark text). In 0.9 they were always light. A host that inverted the label canvas for a light background (for example
+  with a CSS `filter: invert(1)`) must stop, or its texts turn light again.
 - **Rust hosts** that build these types field by field have new fields: `Snapshot`, `LayoutOptions`, `Scene`,
   `SceneMark`, `SceneMembershipReport` and `AreaPlan`; `Request` has new variants. In `arqlet-query`: `Value::Map`, the
   `plan::Expr` variants `Call`, `Map`, `Index`, `Slice` and `Comprehension`, `plan::Op::Union` and

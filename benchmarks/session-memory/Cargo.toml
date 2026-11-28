@@ -9,10 +9,13 @@ publish = false
 [dependencies]
 arqlet-model = { path = "../../crates/model" }
 arqlet-runtime = { path = "../../crates/runtime" }
+arqlet-layout = { path = "../../crates/layout" }
 serde_json = "1"
 dhat = { version = "=0.3.3", optional = true }
 
 [features]
+# `SessionStore::handle_line` (#263), for `session-ops line`; without it the tool builds against an engine before that.
+line = []
 # Heap profile of one import (dhat-heap.json): which allocation sites hold the peak. Measurement only.
 profile = ["dhat"]
 

@@ -114,6 +114,123 @@ impl Edge {
         self.weight.map_or(1, |w| w.max(1) as usize)
     }
 }
+/// Provisional (#263): a list that copies share until one of them changes. A clone of the list is a clone of a pointer; a
+/// change through `DerefMut` (or `Extend` and the like) copies the list first when another holds it. Reads see a
+/// `Vec<T>`. Serialized as a plain list, so documents do not change. Graph edges are kept in it, so that the view a
+/// structure derives from a source graph (communities as containers) shares the source's edges instead of copying them.
+pub struct SharedVec<T>(std::sync::Arc<Vec<T>>);
+
+impl<T> SharedVec<T> {
+    /// Whether both hold the same list in memory.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+    /// Trims the list's room to its length, unless another copy shares it (trimming would copy it for nothing).
+    pub fn shrink_to_fit_if_unshared(&mut self) {
+        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
+            list.shrink_to_fit();
+        }
+    }
+    /// Trims the list's room to its length. A list another copy holds is copied only when more than half of its room is
+    /// slack (a small view's edges, projected from a list that grew for a large graph); else it is left as it is.
+    pub fn trim(&mut self)
+    where
+        T: Clone,
+    {
+        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
+            list.shrink_to_fit();
+        } else if self.0.capacity() > 2 * self.0.len() {
+            let mut exact = Vec::with_capacity(self.0.len());
+            exact.extend_from_slice(&self.0);
+            self.0 = std::sync::Arc::new(exact);
+        }
+    }
+    /// The list itself, copied only if it is shared.
+    pub fn into_vec(self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        std::sync::Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
+    }
+}
+impl<T> Clone for SharedVec<T> {
+    fn clone(&self) -> Self {
+        SharedVec(self.0.clone())
+    }
+}
+impl<T> Default for SharedVec<T> {
+    fn default() -> Self {
+        SharedVec(std::sync::Arc::new(Vec::new()))
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for SharedVec<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: PartialEq> PartialEq for SharedVec<T> {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+impl<T> std::ops::Deref for SharedVec<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+impl<T> From<Vec<T>> for SharedVec<T> {
+    fn from(list: Vec<T>) -> Self {
+        SharedVec(std::sync::Arc::new(list))
+    }
+}
+impl<T> FromIterator<T> for SharedVec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        SharedVec(std::sync::Arc::new(iter.into_iter().collect()))
+    }
+}
+impl<T: Clone> IntoIterator for SharedVec<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+impl<'a, T> IntoIterator for &'a SharedVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+impl<'a, T: Clone> IntoIterator for &'a mut SharedVec<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+impl<T: Clone> Extend<T> for SharedVec<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        std::sync::Arc::make_mut(&mut self.0).extend(iter)
+    }
+}
+impl<T: Serialize> Serialize for SharedVec<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for SharedVec<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize(deserializer).map(Into::into)
+    }
+}
+
 /// A graph as it is read: the legacy strategy values in the direction slots are translated here, so that earlier graphs keep
 /// their meaning. Anything else is parsed as it is.
 #[derive(Deserialize)]
@@ -225,7 +342,7 @@ impl TryFrom<GraphWire> for Graph {
             ports: wire.ports,
             edge_ports: wire.edge_ports,
             nodes: wire.nodes,
-            edges: wire.edges,
+            edges: wire.edges.into(),
             buses: wire.buses,
             memberships: wire.memberships,
         })
@@ -299,7 +416,8 @@ pub struct Graph {
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<EdgePorts>>", optional))]
     pub edge_ports: Vec<EdgePorts>,
     pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
+    #[cfg_attr(feature = "ts", ts(as = "Vec<Edge>"))]
+    pub edges: SharedVec<Edge>,
     /// Provisional: explicit buses (ADR 0005): each groups edges drawn on one shared trunk with branches. Membership is never
     /// inferred. Omitted when empty, so earlier documents and drawings do not change.
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Bus>>", optional))]
@@ -1655,7 +1773,7 @@ impl Graph {
     /// Trims every list of the graph to its length (after reading it from text, where lists grow by doubling).
     pub fn shrink_to_fit(&mut self) {
         self.nodes.shrink_to_fit();
-        self.edges.shrink_to_fit();
+        self.edges.shrink_to_fit_if_unshared();
         self.ports.shrink_to_fit();
         self.edge_ports.shrink_to_fit();
         self.buses.shrink_to_fit();
@@ -1983,7 +2101,7 @@ pub fn source_digest(graph: &Graph) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct GraphIndex {
     /// Node id → index into `Graph::nodes` (the first node of an id).
-    pub node: BTreeMap<String, usize>,
+    pub node: NodeLookup,
     /// Each node's parent by index (`None` at the top level or for a parent the graph does not have).
     pub parent: Vec<Option<usize>>,
     /// Whether a node is a container (some node names it as its parent).
@@ -1992,12 +2110,125 @@ pub struct GraphIndex {
     pub ends: Vec<(Option<usize>, Option<usize>)>,
 }
 
+/// Provisional (#263): node id to index. Built from a graph held by an `Arc` (`GraphIndex::of_shared`), it keeps no copy
+/// of the ids: the indices in id order, searched by comparing with the graph's own ids (8 bytes a node against about 120
+/// with a copy of every id). Built from a borrowed graph (`GraphIndex::of`), it keeps the ids. The same answers either way:
+/// the first node of an id, ids in byte order.
+#[derive(Debug, Clone)]
+pub enum NodeLookup {
+    Owned(BTreeMap<String, usize>),
+    Shared {
+        graph: std::sync::Arc<Graph>,
+        /// Node indices ordered by id, the first of equal ids only.
+        order: Vec<usize>,
+    },
+}
+
+impl Default for NodeLookup {
+    fn default() -> Self {
+        NodeLookup::Owned(BTreeMap::new())
+    }
+}
+
+impl NodeLookup {
+    pub fn get(&self, id: &str) -> Option<&usize> {
+        match self {
+            NodeLookup::Owned(map) => map.get(id),
+            NodeLookup::Shared { graph, order } => order
+                .binary_search_by(|&i| graph.nodes[i].id.as_str().cmp(id))
+                .ok()
+                .map(|at| &order[at]),
+        }
+    }
+
+    pub fn contains_key(&self, id: &str) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            NodeLookup::Owned(map) => map.len(),
+            NodeLookup::Shared { order, .. } => order.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The node indices in the order of their ids.
+    pub fn values(&self) -> impl Iterator<Item = &usize> + '_ {
+        let (owned, shared) = match self {
+            NodeLookup::Owned(map) => (Some(map.values()), None),
+            NodeLookup::Shared { order, .. } => (None, Some(order.iter())),
+        };
+        owned
+            .into_iter()
+            .flatten()
+            .chain(shared.into_iter().flatten())
+    }
+}
+
+impl std::ops::Index<&str> for NodeLookup {
+    type Output = usize;
+    fn index(&self, id: &str) -> &usize {
+        self.get(id).expect("a node of the graph")
+    }
+}
+
 impl GraphIndex {
     pub fn of(graph: &Graph) -> Self {
         let mut node = BTreeMap::new();
         for (i, n) in graph.nodes.iter().enumerate() {
             node.entry(n.id.clone()).or_insert(i);
         }
+        Self::with_lookup(graph, NodeLookup::Owned(node))
+    }
+
+    /// `of` for a graph held by an `Arc`: the index keeps the graph, not a copy of its ids (see `NodeLookup`). The graph
+    /// must stay the one the index describes (it is never changed in place).
+    pub fn of_shared(graph: std::sync::Arc<Graph>) -> Self {
+        let mut order: Vec<usize> = (0..graph.nodes.len()).collect();
+        // By id, equal ids by position, so that the first of them is the one kept.
+        order.sort_unstable_by(|&a, &b| {
+            graph.nodes[a]
+                .id
+                .cmp(&graph.nodes[b].id)
+                .then_with(|| a.cmp(&b))
+        });
+        order.dedup_by(|b, a| graph.nodes[*a].id == graph.nodes[*b].id);
+        order.shrink_to_fit();
+        let lookup = NodeLookup::Shared {
+            graph: graph.clone(),
+            order,
+        };
+        Self::with_lookup(&graph, lookup)
+    }
+
+    /// The same index with its ids dropped for the graph, which must be the one it was built from.
+    pub fn into_shared(self, graph: std::sync::Arc<Graph>) -> Self {
+        let GraphIndex {
+            node,
+            parent,
+            container,
+            ends,
+        } = self;
+        let node = match node {
+            NodeLookup::Owned(map) => NodeLookup::Shared {
+                graph,
+                order: map.into_values().collect(),
+            },
+            shared => shared,
+        };
+        GraphIndex {
+            node,
+            parent,
+            container,
+            ends,
+        }
+    }
+
+    fn with_lookup(graph: &Graph, node: NodeLookup) -> Self {
         let parent: Vec<Option<usize>> = graph
             .nodes
             .iter()
@@ -2037,6 +2268,13 @@ pub struct ViewStructure {
     pub validated: bool,
     /// `view` by index, for its projections.
     pub index: std::sync::Arc<GraphIndex>,
+    /// The containers `view` shows in part (`LayoutOptions::partial`), which `key` leaves out: `view` is `base`'s view with
+    /// their rests made. Empty when `view` is the structure itself (and always with a compacting filter, whose key keeps
+    /// `partial`).
+    pub partial: BTreeMap<String, Vec<String>>,
+    /// With `partial` not empty: the structure without it (same source and key), kept across reveals so that a change of
+    /// `partial` derives a view from it and does not structure the source graph again.
+    pub base: Option<std::sync::Arc<ViewStructure>>,
 }
 
 /// The level of detail (provisional): which containers a view shows collapsed at first, by depth and by kind; opening
@@ -2128,6 +2366,26 @@ pub struct CommunityHubs {
 impl CommunityHubs {
     pub fn is_empty(&self) -> bool {
         self.min_links.is_none() && self.top.is_none() && self.nodes.is_empty()
+    }
+}
+
+/// Provisional (#237, ADR 0018 addendum of 2026-11-28): the algorithm that finds communities (`communities`, the
+/// overview's clusters). Louvain (the default) may leave a community whose parts no link joins; Leiden (Traag, Waltman
+/// and van Eck 2019) refines every community into well-connected parts, so every community is connected (where a
+/// refinement merges nothing, the last level is the moving partition split into connected parts: connected, not
+/// necessarily well connected).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum CommunityAlgorithm {
+    #[default]
+    Louvain,
+    Leiden,
+}
+
+impl CommunityAlgorithm {
+    pub fn is_louvain(&self) -> bool {
+        *self == Self::Louvain
     }
 }
 
@@ -2395,6 +2653,19 @@ pub struct LayoutOptions {
     /// boxes. Views within the bound are drawn as without the option. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub sparse_repair_grid: bool,
+    /// Provisional (#257, ADR 0029 B): a `patch` into a view that does not abstract keeps the places of what the patch does
+    /// not touch, places the new nodes inside their containers, lets grown containers push their neighbours, and routes
+    /// only the new edges and the routes whose obstacles moved; a large patch, or a local result that runs routes through
+    /// nodes or overlaps boxes where a cheap check says an import would not, is laid out as an import (the patched
+    /// snapshot's `layoutDiagnostics` says which path ran). Omitted when off; a patch is then laid out as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub incremental_patch: bool,
+    /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
+    /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
+    /// it off, whatever `incrementalPatch` says.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub continue_patch: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -2439,6 +2710,13 @@ pub struct LayoutOptions {
     /// children, so large nodes are kept apart by the stress itself. Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub size_aware_stress: bool,
+    /// Provisional: after the octilinear star placement (strategy `octilinear`), a local search on its lattice moves nodes
+    /// and branches so that the links outside the spanning tree are octilinear too and the lines run straighter and
+    /// shorter, as a hand-drawn metro map (`tree::octilinear_arrange`). Its cost is bounded by a deterministic work
+    /// budget per group; groups above 400 nodes are left as placed. Only the `octilinear` strategy reads it. Off by
+    /// default and omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub octilinear_refine: bool,
     /// Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
     /// layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -2511,6 +2789,16 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "CommunityHubs::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<CommunityHubs>"))]
     pub community_hubs: CommunityHubs,
+    /// Provisional (#237): the algorithm `communities` finds them with: `louvain` (the default, omitted) or `leiden`,
+    /// whose communities are always connected.
+    #[serde(default, skip_serializing_if = "CommunityAlgorithm::is_louvain")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<CommunityAlgorithm>"))]
+    pub community_algorithm: CommunityAlgorithm,
+    /// Provisional (#237): the resolution γ of the modularity `communities` optimises, a number > 0: larger gives smaller
+    /// communities. Unset (the default, omitted): 1. Another value is refused when the view is structured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub community_resolution: Option<f64>,
     /// The name before engine 0.4 (`initialCollapse`), refused with a message that names the new one.
     #[serde(
         default,
@@ -2980,6 +3268,8 @@ impl Default for LayoutOptions {
             organic_iterations: None,
             organic_gap: None,
             sparse_repair_grid: false,
+            incremental_patch: false,
+            continue_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,
@@ -2989,6 +3279,7 @@ impl Default for LayoutOptions {
             sparse_stress: false,
             scalable_stress: false,
             size_aware_stress: false,
+            octilinear_refine: false,
             layered_construction: true,
             abstract_routing: true,
             single_pass: true,
@@ -3001,6 +3292,8 @@ impl Default for LayoutOptions {
             lift_edges: None,
             hidden: Hidden::default(),
             community_hubs: CommunityHubs::default(),
+            community_algorithm: CommunityAlgorithm::Louvain,
+            community_resolution: None,
             renamed_initial_collapse: (),
             partial: BTreeMap::new(),
             global_layering: false,
@@ -3035,6 +3328,24 @@ impl Default for LayoutOptions {
 impl LayoutOptions {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Provisional (#237): an explicit `communityResolution` of 1 is the default and is not stored, so that the snapshot
+    /// is the same as without it (the overview treats it the same way).
+    pub fn normalize_communities(&mut self) {
+        if self.community_resolution == Some(1.) {
+            self.community_resolution = None;
+        }
+    }
+
+    /// Provisional (#237): `communityResolution` must be a finite number > 0, whether communities are found or not.
+    pub fn validate_communities(&self) -> Result<(), String> {
+        match self.community_resolution {
+            Some(x) if !(x.is_finite() && x > 0.) => {
+                Err("communityResolution must be a number > 0".into())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Drops container entries that follow their content, so that they are stored only when they differ from content.
@@ -3703,10 +4014,142 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number[]"))]
     pub edge_weight: Option<Vec<u32>>,
+    /// Provisional (#241), for a request with `edgeIds`: each edge's id, indexed as `edges` (entry `k` belongs to the edge
+    /// `edges[2k]` to `edges[2k + 1]`), so that a host without the graph can name an edge the engine's other answers
+    /// (`overviewTrace`) give by id. In a columnar answer it stays in the JSON beside `ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub edge_ids: Option<Vec<String>>,
+    /// Provisional (#236), for a request with `containerStats`: how well each container holds its edges, and the
+    /// modularity at each depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub container_stats: Option<OverviewContainerStats>,
     /// Provisional, for a request with `start.nodes`: what became of the earlier places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub continuation: Option<OverviewContinuation>,
+    /// Provisional (#211), for a request with `workBudget`: the work the overview used and what the budget left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub work: Option<OverviewWork>,
+    /// Provisional (#235), for a request with `start.fill` or `start.fillTop`: what became of those containers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fill: Option<OverviewFill>,
+    /// Provisional (#239), for a request with `start.carry`: how far the graph's nodes moved from their entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub movement: Option<OverviewMovement>,
+}
+
+/// Provisional (#239): how far the nodes of the graph moved from their entries in `start.nodes`, for a host that
+/// chooses between animating a change and drawing it anew. Measured are the graph's own nodes that have an entry and
+/// are in the overview (not the groups of `groups`, whose ids change with the partition, nor added clusters), between
+/// the entry's centre and the answered centre, in the frame both share.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewMovement {
+    /// How many nodes were measured.
+    pub nodes: u32,
+    /// The median and the largest distance (0 without nodes), rounded to hundredths.
+    pub median: f64,
+    pub max: f64,
+    /// `median` and `max` divided by the answer's `rootRadius`, rounded to ten-thousandths.
+    pub median_share: f64,
+    pub max_share: f64,
+}
+
+/// Provisional (#236, ADR 0018 addendum of 2026-11-28): per container (parallel arrays, the root first, then every node
+/// with children in index order) how well it holds its edges, and the modularity of the partition at each depth.
+///
+/// Edges are the resolved edges of the overview (`edges`; unresolved ones are left out), undirected, each counting its
+/// weight (`Edge::weight`, 1 when left out); parallel edges count each. A container's block is the container node and
+/// everything below it. The partition at depth `d` has the blocks of the nodes at depth `d` (0: top level) and every
+/// node above as a block of its own. With `m = weight`, `in(B)` the weight of the edges with both ends in `B` (a
+/// self-loop once) and `deg(B)` the weight of the edge ends in `B` (a self-loop twice):
+/// `inner = in(B)`, `touching = deg(B) - in(B)`, `share = inner / touching` (0 when `touching` is 0),
+/// `modularity = in(B)/m - (deg(B)/(2m))^2`; `depthModularity[d]` sums the terms of all blocks at depth `d` (leaves
+/// and the nodes above included, so the containers' terms alone need not add up to it). An edge between a container
+/// and a node below it lies inside the container's block. With `m = 0` every share and modularity is 0.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewContainerStats {
+    /// The sum of the weights of all resolved edges (`m`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub weight: u64,
+    /// The containers as node indices, -1 for the root (as `parent`).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub container: Vec<i64>,
+    /// Each container's depth: -1 for the root, 0 for a top-level node; the index into `depthModularity`.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub depth: Vec<i64>,
+    /// The weight of the edges with both ends in the container.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub inner: Vec<f64>,
+    /// The weight of the edges with at least one end in the container.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub touching: Vec<f64>,
+    /// `inner / touching`, 0 when no edge touches the container.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub share: Vec<f64>,
+    /// The container's term of the modularity at its depth (0 for the root).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub modularity: Vec<f64>,
+    /// The modularity of the partition at each depth, from 0 to the deepest container's.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub depth_modularity: Vec<f64>,
+}
+
+/// Provisional (#211, ADR 0018 addendum of 2026-11-27): the work of an overview with a work budget (`workBudget`).
+/// Units are deterministic counts of the iterative phases (clustering, arranging the containers), the same on every
+/// target and for any number of threads. Containers are node indices, -1 for the top level (as `parent`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewWork {
+    /// The budget of the request.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub budget: u64,
+    /// The units of the work the answer holds; never more than `budget`. When `limited`, the rest went into the piece
+    /// that did not fit, which was discarded.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub used: u64,
+    /// The share of `used` that went into clustering (communities).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub clustering: u64,
+    /// Whether the budget left anything out (the lists below say what).
+    pub limited: bool,
+    /// Containers that were not divided into communities although they would have been.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub unclustered: Vec<i64>,
+    /// Containers whose children were packed in rows instead of arranged (an unchanged container of a continuation keeps
+    /// its arrangement either way and is not listed).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub packed: Vec<i64>,
+    /// A `start` by node index that did not fit the hierarchy left by `unclustered` (it was made for the complete
+    /// clustering): the overview was laid out without it. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub start_ignored: bool,
+    /// Ids in `radii` of added clusters the hierarchy left by `unclustered` does not have, left out. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub radii_ignored: Vec<String>,
+}
+
+/// Provisional (#211): what an overview does when its work budget runs out (`overBudget`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OverBudget {
+    /// Answer what is ready, the rest packed or kept, with `work.limited`.
+    #[default]
+    Answer,
+    /// Refuse the request (`Overview work budget exhausted: …`); a session keeps its state.
+    Refuse,
 }
 
 /// Provisional: what became of the places given by node id (`OverviewStart::nodes`).
@@ -3722,6 +4165,11 @@ pub struct OverviewContinuation {
     /// Ids of entries that name no node of the overview (removed nodes), in id order. Ids of clusters the overview
     /// added (`community:…`) that are gone are not listed.
     pub ignored: Vec<String>,
+    /// Provisional (#239), for a request with `start.carry`: how many of `anew` started from an earlier place all the
+    /// same (their entry, or for a group without one the centre of what it holds). Omitted without `carry`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub carried: Option<u32>,
 }
 
 /// Provisional: a bus of the overview drawn as a line (`Overview::bus_lines`): the bus node's index, the line from
@@ -4002,8 +4450,9 @@ pub struct NeighbourhoodAnswer {
 }
 
 /// Provisional (sessions): the part of an overview that changes while the clusters stay the same, answered for a request
-/// with `positionsOnly` laid out on the clusters of the session's last overview, with the same `edgeData`. The host keeps
-/// ids, labels, parents, kinds, edges (with their data) and links from that answer.
+/// with `positionsOnly` laid out on the clusters of the session's last overview, with the same `edgeData` and
+/// `containerStats`. The host keeps ids, labels, parents, kinds, edges (with their data), links and the containers'
+/// stats from that answer.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -4025,6 +4474,18 @@ pub struct OverviewPositions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub continuation: Option<OverviewContinuation>,
+    /// For a request with `workBudget` (`Overview::work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub work: Option<OverviewWork>,
+    /// For a request with `start.fill` (`Overview::fill`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fill: Option<OverviewFill>,
+    /// For a request with `start.carry` (`Overview::movement`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub movement: Option<OverviewMovement>,
 }
 
 impl OverviewPositions {
@@ -4041,6 +4502,9 @@ impl OverviewPositions {
             bus_lines: overview.bus_lines,
             stats: overview.stats,
             continuation: overview.continuation,
+            work: overview.work,
+            fill: overview.fill,
+            movement: overview.movement,
         }
     }
 }
@@ -4127,7 +4591,7 @@ pub struct OverviewRequest {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub start: Option<OverviewStart>,
     /// Provisional (sessions): answer only what moves (`OverviewPositions`) when the clusters are those of the session's
-    /// last overview and `edgeData` is as it was there; otherwise the whole overview.
+    /// last overview and `edgeData`, `edgeIds` and `containerStats` are as they were there; otherwise the whole overview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub positions_only: Option<bool>,
@@ -4136,6 +4600,24 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub edge_data: Option<bool>,
+    /// Provisional (#241): answer each edge's id too (`Overview::edge_ids`), for a host that does not have the graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub edge_ids: Option<bool>,
+    /// Provisional (#236): answer per container its inner and touching edges, their share and its modularity term, and
+    /// the modularity at each depth (`Overview::container_stats`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub container_stats: Option<bool>,
+    /// Provisional (#211): a deterministic work budget in units (`Overview::work`); the answer reports the work. Without
+    /// it the overview runs to the end, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub work_budget: Option<u64>,
+    /// Provisional (#211): answer what is ready (`answer`, the default) or refuse when the work budget runs out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub over_budget: Option<OverBudget>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
@@ -4193,6 +4675,14 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hubs: Option<CommunityHubs>,
+    /// Provisional (#237): the algorithm that finds the communities (`louvain`), as `LayoutOptions::community_algorithm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub community_algorithm: Option<CommunityAlgorithm>,
+    /// Provisional (#237): the resolution of modularity (1; > 0), as `LayoutOptions::community_resolution`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub community_resolution: Option<f64>,
 }
 
 /// Provisional: where an overview continues from. Positions of a previous overview, either `x`, `y`, `r` by node index
@@ -4225,6 +4715,54 @@ pub struct OverviewStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub moved: Option<BTreeMap<String, Point>>,
+    /// Provisional (#235): containers, by id, whose interior is arranged anew inside their earlier disc, as a layout
+    /// without `start` would arrange it; everything else keeps its place (`Overview::fill` reports what became of
+    /// them). Needs earlier places, as `moved` does. Not recursive: name nested containers too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fill: Option<Vec<String>>,
+    /// Provisional (#235): arrange the top level anew as well (its children keep their discs and what they hold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fill_top: Option<bool>,
+    /// Provisional (#239): with `nodes`, nodes whose container changed (a switch between two partitions given as
+    /// `groups`) start from their earlier places instead of being placed anew: a new group from the centre of its
+    /// members' earlier places, the members at theirs, then the forces gather them (`continuation.carried`, and
+    /// `Overview::movement` says how far the nodes moved). In a session without positions it continues by id from the
+    /// last overview, also after the groups or the graph changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub carry: Option<bool>,
+}
+
+/// Provisional (#235): what became of the containers a request named in `start.fill` (and `start.fillTop`). Containers
+/// are node indices, -1 for the top level, in index order (the top level first). Every named container is in exactly
+/// one of `filled`, `unfit` and `overBudget`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewFill {
+    /// Arranged anew inside their disc, which kept its radius; their children may come closer to its border than the
+    /// padding (the top level takes the radius its arrangement needs).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub filled: Vec<i64>,
+    /// Their new arrangement reaches beyond their disc even without their padding: arranged as without `fill`
+    /// (unchanged, they keep their places).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub unfit: Vec<i64>,
+    /// The radius each of `unfit` needs, in the same order. Given in `radii` together with `fill`, the disc grows to it
+    /// and its neighbours make room.
+    pub needed: Vec<f64>,
+    /// Named containers the work budget left out: they keep their places (or are packed, and in `work.packed`, when
+    /// they changed too). Ask again with these; each round fills at least the first in the order whose fill alone fits
+    /// the budget, and a round that fills nothing would give the same answer again, so stop then or raise the budget.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub over_budget: Vec<i64>,
+    /// Ids in `fill` that name no container of the overview (no node, or one without children), in the order given.
+    /// Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub ignored: Vec<String>,
 }
 
 /// Provisional: the disc of a node in an earlier overview (its `x`, `y` and `r`), and what held it.
@@ -4680,6 +5218,19 @@ mod container_sizing_tests {
         assert!(options.size_aware_stress);
         assert_eq!(
             serde_json::to_value(options).unwrap()["sizeAwareStress"],
+            true
+        );
+    }
+
+    #[test]
+    fn octilinear_refine_is_opt_in_and_round_trips() {
+        let defaults = serde_json::to_value(LayoutOptions::default()).unwrap();
+        assert!(defaults.get("octilinearRefine").is_none(), "{defaults}");
+        let options: LayoutOptions =
+            serde_json::from_value(serde_json::json!({"octilinearRefine": true})).unwrap();
+        assert!(options.octilinear_refine);
+        assert_eq!(
+            serde_json::to_value(options).unwrap()["octilinearRefine"],
             true
         );
     }

@@ -3,7 +3,8 @@
  * indexed by node, in input order. A viewer also takes one without labels, kinds and representation (each node is then
  * named by its id; rules and the level of detail do not apply). A request with `edgeData: true` also answers each edge's
  * kind (`edgeKinds[edgeKind[k]]`) and weight (`edgeWeight?.[k] ?? 1`) for edge `k` (`edges[2k]` to `edges[2k + 1]`),
- * for a host without the graph.
+ * for a host without the graph. A request with `containerStats: true` also answers, per container, its inner-edge share
+ * and modularity term and the modularity per depth (`containerStats`); the viewer does not read them.
  */
 export type OverviewResult = Omit<import('@arqlet/contracts').Overview, 'labels' | 'kinds' | 'kind' | 'representation'>
   & Partial<Pick<import('@arqlet/contracts').Overview, 'labels' | 'kinds' | 'kind' | 'representation'>>;
@@ -23,7 +24,7 @@ export interface OverviewModel {
   /** The number of nodes below every node. */
   size: Int32Array;
   index: Map<string, number>;
-  /** The result's edge ids (see `resolvedEdgeIds`), or null. */
+  /** The result's edge ids (see `resolvedEdgeIds`, else the result's own `edgeIds` of a request with `edgeIds: true`), or null. */
   edgeIds: string[] | null;
   /** The outermost node of every node's chain: a node that is its parent's only child and has the same disc (overview
    * option `chains`) is drawn, named and picked with its parent. The node itself when it is in no chain. */
@@ -39,7 +40,8 @@ export interface OverviewView {
   scale: number;
 }
 
-/** `edgeIds` (from `resolvedEdgeIds`) lets edges that leave a structured cluster start at their border port. */
+/** `edgeIds` (from `resolvedEdgeIds`, else the result's own `edgeIds`, #241) lets edges that leave a structured cluster
+ * start at their border port, and names an excerpt's edges by their input ids. */
 export function overviewModel(overview: OverviewResult, edgeIds?: string[] | null): OverviewModel;
 /** The ids of a graph's resolved edges, in input order: the edges of its overview. */
 export function resolvedEdgeIds(graph: InputGraph): string[];
@@ -228,21 +230,82 @@ export interface InputGraph {
 /**
  * The excerpt a structured cluster lays out: the cluster as a top-level container with everything below it, its inner
  * edges, and its leaving edges (id and direction kept) to stand-ins for the clusters outside, so that they cross its box
- * at border ports.
+ * at border ports. With `graph` null, the excerpt from the overview alone (`structuredExcerptOf`). `bundle` is that
+ * excerpt's alone: an untyped caller passing `bundle: true` with a graph gets an error, not a silent no-op.
  */
 export function structuredExcerpt(
   graph: InputGraph,
   model: OverviewModel,
   id: string,
   options?: {direction?: FlowDirection | null},
-): {
+): StructuredExcerpt;
+export function structuredExcerpt(
+  graph: null | undefined,
+  model: OverviewModel,
+  id: string,
+  options?: ExcerptOfOptions,
+): StructuredExcerptOf;
+
+export interface StructuredExcerpt {
   graph: InputGraph;
   /** The layout options to import the excerpt with (`isolatedGrid`: unconnected children in a grid, not one row). */
   options: {isolatedGrid: boolean};
+  /** The edges that leave the cluster (before any bundling). */
   leaving: number;
+  /** The edges inside the cluster. */
   inner: number;
   standIns: number;
+}
+
+/** The id prefix of the edges of an excerpt from the overview alone: `edge:` + the edge's index `k` in `overview.edges`. */
+export const EXCERPT_EDGE_PREFIX: 'edge:';
+
+export interface ExcerptOfOptions {
+  direction?: FlowDirection | null;
+  /** One edge per inner node, stand-in, direction and kind, weighted by the edges it stands for. Default false. */
+  bundle?: boolean;
+}
+
+/** A node of an excerpt from the overview alone: only what the answer carries. */
+export type ExcerptNode = {
+  id: string;
+  /** From the answer's `kinds`/`kind` (`node` without them); `community` for a cluster the overview added, `border`
+   * for a stand-in. */
+  kind: string;
+  /** From the answer's `labels` (without them `displayName` of the id); for added clusters and stand-ins `displayName`
+   * of the id, as `structuredExcerpt` names them. */
+  label: string;
+  parentId: string | null;
 };
+
+/** An edge of an excerpt from the overview alone. */
+export type ExcerptEdge = {
+  /** The input id of the overview edge (of the first one, bundled) when the model has edge ids (`edgeIds: true` in the
+   * request, #241); else `EXCERPT_EDGE_PREFIX` + its index, which an `overviewTrace` answer cannot be mapped onto. */
+  id: string;
+  /** From the answer's edge data (`edgeKinds[edgeKind[k]]`); `''` without it. */
+  kind: string;
+  source: string;
+  target: string;
+  /** How many edges it stands for, when more than one (`edgeWeight`, summed when bundled). */
+  weight?: number;
+};
+
+export interface StructuredExcerptOf extends StructuredExcerpt {
+  graph: {nodes: ExcerptNode[]; edges: ExcerptEdge[]; defaultDirection?: FlowDirection};
+  /** Whether the answer had edge data (`edgeData: true`); without it every edge has the kind `''` and counts once. */
+  edgeData: boolean;
+  /** Whether the edges are named by their input ids (the model has `edgeIds`); else `EXCERPT_EDGE_PREFIX` + index. */
+  edgeIds: boolean;
+}
+
+/**
+ * Provisional (#209): the excerpt of `structuredExcerpt` from the overview answer alone, without the input graph (the
+ * overview computed on a server). The same rule and, where both run, the same graph up to `weight: 1` and `shape`,
+ * except: edges are named by their input ids when the model has them, else `EXCERPT_EDGE_PREFIX` + their overview index, their kinds and weights come from the answer's edge data, and nodes
+ * carry only `id`, `kind`, `label` and `parentId`.
+ */
+export function structuredExcerptOf(model: OverviewModel, id: string, options?: ExcerptOfOptions): StructuredExcerptOf;
 
 export type FlowDirection = 'lr' | 'rl' | 'tb' | 'bt';
 /** The flow for a structured cluster that faces its neighbours, or null when there is no clear side. */

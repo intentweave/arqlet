@@ -18,4 +18,22 @@ nodes?: { [key in string]: OverviewPlace }, settle?: boolean,
  * Provisional: nodes the user moved, by id, to their new centres: each one's container settles around it. Needs
  * earlier places (`x`, `y`, `r`, `nodes`, or a session's), and with `nodes` an earlier place of that node.
  */
-moved?: { [key in string]: Point }, };
+moved?: { [key in string]: Point },
+/**
+ * Provisional (#235): containers, by id, whose interior is arranged anew inside their earlier disc, as a layout
+ * without `start` would arrange it; everything else keeps its place (`Overview::fill` reports what became of
+ * them). Needs earlier places, as `moved` does. Not recursive: name nested containers too.
+ */
+fill?: Array<string>,
+/**
+ * Provisional (#235): arrange the top level anew as well (its children keep their discs and what they hold).
+ */
+fillTop?: boolean,
+/**
+ * Provisional (#239): with `nodes`, nodes whose container changed (a switch between two partitions given as
+ * `groups`) start from their earlier places instead of being placed anew: a new group from the centre of its
+ * members' earlier places, the members at theirs, then the forces gather them (`continuation.carried`, and
+ * `Overview::movement` says how far the nodes moved). In a session without positions it continues by id from the
+ * last overview, also after the groups or the graph changed.
+ */
+carry?: boolean, };

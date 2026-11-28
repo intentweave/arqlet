@@ -14,6 +14,8 @@ mod change_log;
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
 mod circle_containers;
+#[path = "community_algorithm.rs"]
+mod community_algorithm;
 #[path = "community_groups.rs"]
 mod community_groups;
 #[path = "community_hubs.rs"]
@@ -42,6 +44,8 @@ mod edge_weights;
 mod elk;
 #[path = "engine_choice.rs"]
 mod engine_choice;
+#[path = "estimate.rs"]
+mod estimate;
 #[path = "explicit_constraints.rs"]
 mod explicit_constraints;
 #[path = "filter.rs"]
@@ -60,6 +64,8 @@ mod graph_roundtrip;
 mod holding;
 #[path = "import_limit.rs"]
 mod import_limit;
+#[path = "incremental_patch.rs"]
+mod incremental_patch;
 #[path = "interactive_continuation.rs"]
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
@@ -96,6 +102,14 @@ mod organic_forces;
 mod overlaps;
 #[path = "overview.rs"]
 mod overview;
+#[path = "overview_budget.rs"]
+mod overview_budget;
+#[path = "overview_fill.rs"]
+mod overview_fill;
+#[path = "overview_leftovers.rs"]
+mod overview_leftovers;
+#[path = "overview_stats.rs"]
+mod overview_stats;
 #[path = "pack_components.rs"]
 mod pack_components;
 #[path = "paging.rs"]
@@ -134,6 +148,8 @@ mod session_store;
 mod shape_change;
 #[path = "shape_geometry.rs"]
 mod shape_geometry;
+#[path = "shared_structure.rs"]
+mod shared_structure;
 #[path = "single_pass.rs"]
 mod single_pass;
 #[path = "single_pass_reversed.rs"]
@@ -150,3 +166,5 @@ mod straight_detours;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "text_requests.rs"]
+mod text_requests;

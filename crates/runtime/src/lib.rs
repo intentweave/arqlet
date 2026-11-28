@@ -13,6 +13,7 @@ pub mod content;
 pub mod coordinator;
 pub mod details;
 pub mod engine_session;
+pub mod estimate;
 pub mod execution;
 pub mod filter;
 pub mod find;
@@ -28,6 +29,7 @@ pub mod query;
 pub mod session;
 pub mod session_store;
 pub mod settle;
+pub mod shared_sessions;
 pub mod trace;
 
 use execution::{
@@ -134,6 +136,8 @@ pub fn options_from_patch(patch: &serde_json::Value) -> Result<LayoutOptions, St
     options.normalize_container_sizing();
     options.validate_container_sizing()?;
     options.validate_grouping()?;
+    options.normalize_communities();
+    options.validate_communities()?;
     Ok(options)
 }
 
@@ -183,6 +187,7 @@ pub fn structured<'a>(
         &given,
         options.communities,
         &hubs_of(&options.community_hubs),
+        &detection_of(options.community_algorithm, options.community_resolution)?,
     )?;
     // Containers shown in part (`reveal`): the children not shown gathered in a rest.
     let view = arqlet_layout::communities::with_partial(&grouped, &options.partial)?;
@@ -209,6 +214,8 @@ pub fn community_groups(
         groups: options.groups.clone(),
         communities: options.communities,
         community_hubs: options.community_hubs.clone(),
+        community_algorithm: options.community_algorithm,
+        community_resolution: options.community_resolution,
         ..LayoutOptions::default()
     };
     let view = structured(graph, &structure_only)?;
@@ -254,6 +261,22 @@ pub fn community_groups(
         }
     }
     Ok(groups)
+}
+
+/// How `communities` finds them (#237): the algorithm and the resolution (1 when unset; else a finite number > 0), for
+/// the layout crate.
+pub(crate) fn detection_of(
+    algorithm: arqlet_model::CommunityAlgorithm,
+    resolution: Option<f64>,
+) -> Result<arqlet_layout::overview::Detection, String> {
+    let resolution = resolution.unwrap_or(1.);
+    if !(resolution.is_finite() && resolution > 0.) {
+        return Err("communityResolution must be a number > 0".into());
+    }
+    Ok(arqlet_layout::overview::Detection {
+        algorithm,
+        resolution,
+    })
 }
 
 /// The hubs `communities` leaves out (`LayoutOptions::community_hubs`), for the layout crate.
@@ -446,7 +469,15 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.groups,
         options.communities,
         &options.community_hubs,
-        &options.partial,
+        options.community_algorithm,
+        options.community_resolution,
+        // What is shown in part is derived from the structure (`structure_of`), except under a compacting filter, which
+        // removes nodes after the rests are made.
+        if options.hidden.compacts() {
+            Some(&options.partial)
+        } else {
+            None
+        },
         &options.hidden,
         &options.grouping_priority,
     ))
@@ -473,25 +504,71 @@ pub(crate) fn structure_of(
         return Ok((std::sync::Arc::new(view), None, false));
     };
     let key = structure_key(options);
+    // Shown in part: derived from the structure without it (a compacting filter keeps `partial` in the key instead).
+    let derive = !options.partial.is_empty() && !options.hidden.compacts();
+    let none = BTreeMap::new();
+    let wanted = if derive { &options.partial } else { &none };
+    let mut base = None;
     if let Some(kept) = snapshot
         .structure
         .as_ref()
         .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, source) && kept.key == key)
     {
-        return Ok((kept.view.clone(), Some(kept.clone()), kept.validated));
+        if kept.partial == *wanted {
+            return Ok((kept.view.clone(), Some(kept.clone()), kept.validated));
+        }
+        let under = kept.base.as_ref().unwrap_or(kept);
+        if !derive {
+            return Ok((under.view.clone(), Some(under.clone()), under.validated));
+        }
+        base = Some(under.clone());
     }
-    let view = match structured(source, options)? {
-        std::borrow::Cow::Borrowed(_) => source.clone(),
-        std::borrow::Cow::Owned(view) => std::sync::Arc::new(view),
+    let base = match base {
+        Some(base) => base,
+        None => {
+            let structure_options = LayoutOptions {
+                partial: if derive {
+                    BTreeMap::new()
+                } else {
+                    options.partial.clone()
+                },
+                ..options.clone()
+            };
+            let view = match structured(source, &structure_options)? {
+                std::borrow::Cow::Borrowed(_) => source.clone(),
+                std::borrow::Cow::Owned(view) => std::sync::Arc::new(view),
+            };
+            std::sync::Arc::new(ViewStructure {
+                source: source.clone(),
+                key,
+                index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
+                view,
+                validated: false,
+                partial: BTreeMap::new(),
+                base: None,
+            })
+        }
     };
+    if !derive {
+        return Ok((base.view.clone(), Some(base), false));
+    }
+    // The rests are made on the structure's view: the same graph `structured` makes with `partial`.
+    let view = std::sync::Arc::new(arqlet_layout::communities::with_partial(
+        &base.view,
+        &options.partial,
+    )?);
     let kept = std::sync::Arc::new(ViewStructure {
         source: source.clone(),
-        key,
-        index: std::sync::Arc::new(GraphIndex::of(&view)),
+        key: base.key.clone(),
+        index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
         view: view.clone(),
-        validated: false,
+        // A view made of a valid one by rests (unique ids checked) is valid.
+        validated: base.validated,
+        partial: options.partial.clone(),
+        base: Some(base.clone()),
     });
-    Ok((view, Some(kept), false))
+    let validated = kept.validated;
+    Ok((view, Some(kept), validated))
 }
 
 /// Provisional: with a node budget (`LevelOfDetail::nodes`) and no `communities` of its own, a container with more
@@ -739,10 +816,52 @@ fn select_visible(
 }
 
 pub fn import_graph_counted(
-    mut graph: Graph,
+    graph: Graph,
     limit: usize,
     options: &LayoutOptions,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
+    layout_prepared(prepare_import(graph, limit, options)?)
+}
+
+/// What an import lays out, prepared without laying it out: the selection, the structure and the projection of the first
+/// view (`prepare_import`). The memory estimate (`estimate`) reads the size of the view from it; `layout_prepared` lays it
+/// out. Split from `import_graph_counted` without a change of what it computes.
+pub(crate) enum PreparedImport {
+    /// A view that abstracts or aggregates: the projection of the structured graph with its first collapsed containers.
+    Projected {
+        source: std::sync::Arc<Graph>,
+        shared: std::sync::Arc<Graph>,
+        index: std::sync::Arc<GraphIndex>,
+        collapsed: BTreeSet<String>,
+        projected: Graph,
+        options: LayoutOptions,
+        key: String,
+        omitted: usize,
+    },
+    /// The selected graph, laid out as it is.
+    Plain {
+        graph: Graph,
+        options: LayoutOptions,
+        omitted: usize,
+    },
+}
+
+impl PreparedImport {
+    /// The graph the import lays out.
+    pub(crate) fn laid_out(&self) -> &Graph {
+        match self {
+            PreparedImport::Projected { projected, .. } => projected,
+            PreparedImport::Plain { graph, .. } => graph,
+        }
+    }
+}
+
+/// The import up to its layout: validation, selection within the limit, the structure and the first view's projection.
+pub(crate) fn prepare_import(
+    mut graph: Graph,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<PreparedImport, String> {
     if limit == 0 || limit > MAX_VIEW_LIMIT {
         return Err(format!("View limit must be between 1 and {MAX_VIEW_LIMIT}"));
     }
@@ -789,9 +908,13 @@ pub fn import_graph_counted(
     }
     graph.nodes.retain(|n| selected.contains(&n.id));
     graph.ports.retain(|port| selected.contains(&port.node_id));
-    graph
-        .edges
-        .retain(|e| selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap()));
+    // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
+    let selected_edge = |e: &arqlet_model::Edge| {
+        selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap())
+    };
+    if !graph.edges.iter().all(selected_edge) {
+        graph.edges.retain(selected_edge);
+    }
     let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
     graph
         .edge_ports
@@ -817,8 +940,15 @@ pub fn import_graph_counted(
             },
         };
         let (index, first_collapsed) = match first {
-            Some((index, collapsed)) => (std::sync::Arc::new(index), Some(collapsed)),
-            None => (std::sync::Arc::new(GraphIndex::of(&shared)), None),
+            // The ids the selection's index kept are dropped for the graph itself (#263).
+            Some((index, collapsed)) => (
+                std::sync::Arc::new(index.into_shared(shared.clone())),
+                Some(collapsed),
+            ),
+            None => (
+                std::sync::Arc::new(GraphIndex::of_shared(shared.clone())),
+                None,
+            ),
         };
         let view = shared.as_ref();
         // The first view: within a node budget, the outermost containers collapsed; and those `initially_collapsed` names.
@@ -845,51 +975,102 @@ pub fn import_graph_counted(
         );
         let key = structure_key(options);
         let options = view_options(view, &collapsed, options, &weights);
-        let (mut snapshot, stages) =
-            arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
-        snapshot.source_graph = Some(source.clone());
-        snapshot.structure = Some(std::sync::Arc::new(ViewStructure {
+        return Ok(PreparedImport::Projected {
             source,
-            key,
+            shared,
             index,
-            view: shared,
-            validated: true,
-        }));
-        snapshot.collapsed_ids = collapsed.into_iter().collect();
-        snapshot.omitted_unresolved_edges = omitted;
-        // A first view over its budget says by how much and why: everything is collapsed that can be, so the rest is
-        // the top level (and the edges between what it shows).
-        if let Some(level) = options.level_of_detail.as_ref().filter(|l| l.budgeted()) {
-            let boxes = snapshot.graph.nodes.len();
-            let top = snapshot
-                .graph
-                .nodes
-                .iter()
-                .filter(|n| n.parent_id.is_none())
-                .count();
-            if let Some(budget) = level.nodes.filter(|&b| boxes > b) {
-                snapshot.layout_diagnostics.push(format!(
-                    "First view: {boxes} boxes, {} over the node budget of {budget}: the top level alone has {top} \
-                     (set communities to divide it)",
-                    boxes - budget
-                ));
-            }
-            let edges = snapshot.graph.edges.len();
-            if let Some(budget) = level.edges.filter(|&b| edges > b) {
-                snapshot.layout_diagnostics.push(format!(
-                    "First view: {edges} edges, {} over the edge budget of {budget}: the edges between the top-level \
-                     boxes alone are that many",
-                    edges - budget
-                ));
-            }
-        }
-        return Ok((snapshot, stages));
+            collapsed,
+            projected,
+            options,
+            key,
+            omitted,
+        });
     }
-    let (mut snapshot, stages) =
-        arqlet_layout::compute_counted(&graph, None, &BTreeSet::new(), options)?;
-    snapshot.source_graph = Some(graph.into());
-    snapshot.omitted_unresolved_edges = omitted;
-    Ok((snapshot, stages))
+    Ok(PreparedImport::Plain {
+        graph,
+        options: options.clone(),
+        omitted,
+    })
+}
+
+/// Lays out a prepared import (`prepare_import`).
+fn layout_prepared(
+    prepared: PreparedImport,
+) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
+    match prepared {
+        PreparedImport::Projected {
+            source,
+            shared,
+            index,
+            collapsed,
+            projected,
+            options,
+            key,
+            omitted,
+        } => {
+            let (mut snapshot, stages) =
+                arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
+            // The view's lists keep the room the projection grew them to (a third of a 300 000-node graph's edge list
+            // for a view of 3 000 edges): trimmed, as the source graph is (#263).
+            snapshot.graph.shrink_to_fit();
+            snapshot.graph.edges.trim();
+            snapshot.source_graph = Some(source.clone());
+            // An import that already shows containers in part made `shared` with their rests; the kept structure is the one
+            // without them (`structure_of`), so it is made at the first view that needs it.
+            let shown_in_part = !options.partial.is_empty() && !options.hidden.compacts();
+            snapshot.structure = (!shown_in_part).then(|| {
+                std::sync::Arc::new(ViewStructure {
+                    source,
+                    key,
+                    index,
+                    view: shared,
+                    validated: true,
+                    partial: BTreeMap::new(),
+                    base: None,
+                })
+            });
+            snapshot.collapsed_ids = collapsed.into_iter().collect();
+            snapshot.omitted_unresolved_edges = omitted;
+            // A first view over its budget says by how much and why: everything is collapsed that can be, so the rest is
+            // the top level (and the edges between what it shows).
+            if let Some(level) = options.level_of_detail.as_ref().filter(|l| l.budgeted()) {
+                let boxes = snapshot.graph.nodes.len();
+                let top = snapshot
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|n| n.parent_id.is_none())
+                    .count();
+                if let Some(budget) = level.nodes.filter(|&b| boxes > b) {
+                    snapshot.layout_diagnostics.push(format!(
+                        "First view: {boxes} boxes, {} over the node budget of {budget}: the top level alone has {top} \
+                         (set communities to divide it)",
+                        boxes - budget
+                    ));
+                }
+                let edges = snapshot.graph.edges.len();
+                if let Some(budget) = level.edges.filter(|&b| edges > b) {
+                    snapshot.layout_diagnostics.push(format!(
+                        "First view: {edges} edges, {} over the edge budget of {budget}: the edges between the top-level \
+                         boxes alone are that many",
+                        edges - budget
+                    ));
+                }
+            }
+            Ok((snapshot, stages))
+        }
+        PreparedImport::Plain {
+            graph,
+            options,
+            omitted,
+        } => {
+            let (mut snapshot, stages) =
+                arqlet_layout::compute_counted(&graph, None, &BTreeSet::new(), &options)?;
+            snapshot.source_graph = Some(graph.into());
+            snapshot.omitted_unresolved_edges = omitted;
+            Ok((snapshot, stages))
+        }
+    }
 }
 pub fn add_node(
     snapshot: &Snapshot,
@@ -1099,6 +1280,22 @@ pub fn toggle_container(
     relayout_collapsed(snapshot, &options, collapsed, &opened)
 }
 
+/// `kept` marked as validated (with its base): a projection of it succeeded, so the next views skip its validation.
+fn validated_structure(kept: &std::sync::Arc<ViewStructure>) -> std::sync::Arc<ViewStructure> {
+    if kept.validated {
+        return kept.clone();
+    }
+    std::sync::Arc::new(ViewStructure {
+        source: kept.source.clone(),
+        key: kept.key.clone(),
+        view: kept.view.clone(),
+        validated: true,
+        index: kept.index.clone(),
+        partial: kept.partial.clone(),
+        base: kept.base.as_ref().map(validated_structure),
+    })
+}
+
 /// The view with `collapsed` as its collapsed containers, `opened` the ones that were expanded (`toggle`, `reveal`).
 fn relayout_collapsed(
     snapshot: &Snapshot,
@@ -1151,6 +1348,8 @@ fn relayout_collapsed(
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
+    result.graph.shrink_to_fit();
+    result.graph.edges.trim();
     // The same source graph, shared: the view changed, not the graph.
     result.source_graph = Some(
         snapshot
@@ -1159,19 +1358,7 @@ fn relayout_collapsed(
             .unwrap_or_else(|| std::sync::Arc::new(canonical.clone())),
     );
     // Projected once without error: the structured graph is valid, and the next views skip its validation.
-    result.structure = kept.map(|kept| {
-        if kept.validated {
-            kept
-        } else {
-            std::sync::Arc::new(ViewStructure {
-                source: kept.source.clone(),
-                key: kept.key.clone(),
-                view: kept.view.clone(),
-                validated: true,
-                index: kept.index.clone(),
-            })
-        }
-    });
+    result.structure = kept.map(|kept| validated_structure(&kept));
     result.collapsed_ids = collapsed.into_iter().collect();
     result.revision = snapshot.revision;
     result.base_revision = Some(snapshot.revision);
@@ -1204,7 +1391,8 @@ pub fn reveal_nodes(
     // The view without its rests: the way from each node up to the top.
     let mut options = snapshot.options.clone();
     let shown_in_part = std::mem::take(&mut options.partial);
-    let base = structured(canonical, &options)?;
+    // The snapshot's own structure when it has one (its base, when shown in part): not structured again.
+    let (base, _, _) = structure_of(snapshot, &options)?;
     let parent: BTreeMap<&str, Option<&str>> = base
         .nodes
         .iter()
@@ -1299,10 +1487,9 @@ pub fn reveal_more(
             ))
         }
     };
-    let canonical = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let mut base_options = snapshot.options.clone();
     base_options.partial.clear();
-    let base = structured(canonical, &base_options)?;
+    let (base, _, _) = structure_of(snapshot, &base_options)?;
     let next: Vec<String> = base
         .nodes
         .iter()
@@ -1874,6 +2061,8 @@ pub fn configure_snapshot(
     options.normalize_container_sizing();
     options.validate_container_sizing()?;
     options.validate_grouping()?;
+    options.normalize_communities();
+    options.validate_communities()?;
     arqlet_model::grouping::validate(
         &options.grouping_priority,
         &snapshot
@@ -4183,6 +4372,12 @@ fn refine_request(
 /// running: `{ok, publication: {jobId, sequence, strategy, key, candidatesEvaluated, input, snapshot}}`. The response
 /// is the final `{ok, jobId, snapshot}`. Every other operation behaves exactly like `dispatch`.
 pub fn dispatch_streaming(input: &str, publish: &mut dyn FnMut(&str)) -> String {
+    // Only a request that names the operation is read as a JSON value here: reading every request so (an import's graph
+    // as a value takes several times its typed size) raised the WASM engine's peak for nothing (ADR 0024, C3).
+    // A request whose key is written with JSON escapes (`"refine\u0050rogressive"`) is answered as a plain refinement.
+    if !input.contains("\"refineProgressive\"") {
+        return dispatch(input);
+    }
     let Ok(v) = serde_json::from_str::<serde_json::Value>(input) else {
         return dispatch(input);
     };
@@ -4285,17 +4480,18 @@ pub fn resolved_source(graph: &mut Graph) {
 
 pub fn dispatch(input: &str) -> String {
     // Provisional (phase timings): `timings: true` on a request adds where its time went to the answer.
-    if input.contains("\"timings\"") {
-        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) {
-            if v.get("timings").and_then(|t| t.as_bool()) == Some(true) {
-                if let Some(map) = v.as_object_mut() {
-                    map.remove("timings");
-                }
-                return timed(|| dispatch_untimed(&v.to_string()));
-            }
-        }
+    if asks_for_timings(input) {
+        // The request is read as if it had no `timings` field, without writing it out again: a whole JSON value of it
+        // and its text again would take several times its size at the peak (#247).
+        return timed(|| dispatch_untimed(input, true));
     }
-    dispatch_untimed(input)
+    dispatch_untimed(input, false)
+}
+
+/// Whether a request text has a top-level `timings` field that is `true` (read without building a value of the rest).
+pub(crate) fn asks_for_timings(input: &str) -> bool {
+    input.contains("\"timings\"")
+        && protocol::peek_field(input, "timings").and_then(|t| t.as_bool()) == Some(true)
 }
 
 /// Runs `run` (one request) and adds `timings` to its answer when a host installed a clock (`arqlet_model::clock`): the
@@ -4338,8 +4534,21 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
     v.to_string()
 }
 
-fn dispatch_untimed(input: &str) -> String {
-    match protocol::Request::from_json_delivered(input) {
+fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
+    // Provisional (ADR 0024, C3): the estimate reads the request it estimates in one pass, beside the protocol.
+    if estimate::is_estimate(input) {
+        if strip_timings {
+            // The estimate measures its request's text: without the `timings` field, as it always did.
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) {
+                if let Some(map) = v.as_object_mut() {
+                    map.remove("timings");
+                }
+                return estimate::estimate_response(&v.to_string());
+            }
+        }
+        return estimate::estimate_response(input);
+    }
+    match protocol::Request::from_json_delivered_with(input, strip_timings) {
         Ok((request, delivery)) => delivery.deliver(protocol::handle(request)).to_json(),
         Err(error) => protocol::Response::Error(error).to_json(),
     }
@@ -7424,7 +7633,8 @@ mod tests {
                     target: Some("c".into()),
                     weight: None,
                 },
-            ],
+            ]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

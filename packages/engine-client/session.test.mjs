@@ -9,6 +9,9 @@ const shipped = new URL('./arqlet.wasm', import.meta.url);
 const built = new URL('../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm', import.meta.url);
 const wasm = existsSync(shipped) ? shipped : built;
 const engine = existsSync(wasm) ? await createEngine(readFileSync(wasm)) : null;
+// The engine with the operation `query` (the second module of the package; `build.sh` and `pnpm pack` put it there).
+const queryWasm = new URL('./arqlet-engine-query.wasm', import.meta.url);
+const queryEngine = existsSync(queryWasm) ? await createEngine(readFileSync(queryWasm)) : null;
 const graph = JSON.parse(readFileSync(new URL('../../examples/fixtures/small.json', import.meta.url), 'utf8'));
 
 test('a session imports, collapses and expands a container, each time on the newest snapshot', {skip: !engine}, async () => {
@@ -322,6 +325,93 @@ test('an overview session passes edge data and places by id on, the same in both
   await kept.close();
 });
 
+test('an overview session passes a work budget on and reports the work only to the request that asked', {skip: !engine}, async () => {
+  const kept = createOverviewSession(engine);
+  const sent = createOverviewSession(engine, {resident: false});
+  const both = async step => {
+    const [a, b] = [await step(kept), await step(sent)];
+    assert.equal(a.ok, true, a.error);
+    assert.deepEqual(a, b);
+    return a.overview;
+  };
+  const options = {communities: 0};
+  const first = await both(s => s.open(graph, {options}));
+  assert.equal(first.work, undefined);
+  const counted = await both(s => s.layOut({options, start: {}, workBudget: Number.MAX_SAFE_INTEGER}));
+  assert.equal(counted.work.limited, false);
+  assert.ok(counted.work.used > 0);
+  // No work at all: valid discs, the containers packed; refusing instead leaves the session as it was.
+  const packed = await both(s => s.layOut({options, workBudget: 0}));
+  assert.equal(packed.work.limited, true);
+  assert.equal(packed.stats.overlaps, 0);
+  const refused = await kept.layOut({options, workBudget: 0, overBudget: 'refuse'});
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /^Overview work budget exhausted: /);
+  // A later request without a budget has no report, also when only the positions came back.
+  const plain = await both(s => s.layOut({options, start: {}}));
+  assert.equal(plain.work, undefined);
+  await kept.close();
+});
+
+test('an overview session fills packed containers one by one and reports the fill only to the request that asked', {skip: !engine}, async () => {
+  const kept = createOverviewSession(engine);
+  const sent = createOverviewSession(engine, {resident: false});
+  const both = async step => {
+    const [a, b] = [await step(kept), await step(sent)];
+    assert.equal(a.ok, true, a.error);
+    assert.deepEqual(a, b);
+    return a.overview;
+  };
+  const options = {communities: 0};
+  let o = await both(s => s.open(graph, {options, workBudget: 0}));
+  const packed = o.work.packed.filter(c => c >= 0);
+  assert.ok(packed.length > 0, JSON.stringify(o.work));
+  for (const c of packed) {
+    const next = await both(s => s.layOut({options, start: {fill: [o.ids[c]]}}));
+    assert.deepEqual(next.fill.filled, [c]);
+    assert.equal(next.stats.overlaps, 0);
+    // Nothing outside the filled container moved.
+    const inside = i => { for (let p = o.parent[i]; p >= 0; p = o.parent[p]) if (p === c) return true; return false; };
+    for (let i = 0; i < o.ids.length; i++) {
+      if (!inside(i)) assert.deepEqual([next.x[i], next.y[i], next.r[i]], [o.x[i], o.y[i], o.r[i]], o.ids[i]);
+    }
+    o = next;
+  }
+  const plain = await both(s => s.layOut({options, start: {}}));
+  assert.equal(plain.fill, undefined);
+  await kept.close();
+});
+
+test('an overview session switches partitions with carry, as a request with the places by id does', {skip: !engine}, async () => {
+  const ids = Array.from({length: 160}, (_, i) => `r${Math.floor(i / 40)}n${i % 40}`);
+  const rings = {nodes: ids.map(id => ({id, kind: 'fn', label: id})), edges: ids.flatMap((id, i) => [1, 2, 3].map(d => (
+    {id: `${id}-${d}`, kind: 'call', source: id, target: ids[i - i % 40 + (i + d) % 40]})))};
+  const by = path => Object.fromEntries(ids.map((id, i) => [id, path(Math.floor(i / 40), i % 40)]));
+  const a = {communities: 0, groups: by(r => [`p${r % 2}`, `ring${r}`])};
+  const c = {communities: 0, groups: by((_, i) => ['all', `mod${i % 4}`])};
+  const kept = createOverviewSession(engine);
+  const sent = createOverviewSession(engine, {resident: false});
+  const both = async step => {
+    const [x, y] = [await step(kept), await step(sent)];
+    assert.equal(x.ok, true, x.error);
+    assert.deepEqual(x, y);
+    return x.overview;
+  };
+  const first = await both(s => s.open(rings, {options: a}));
+  const switched = await both(s => s.layOut({options: c, start: {carry: true}}));
+  const places = Object.fromEntries(first.ids.map((id, i) => [id,
+    {x: first.x[i], y: first.y[i], r: first.r[i], ...(first.parent[i] >= 0 ? {parent: first.ids[first.parent[i]]} : {})}]));
+  const direct = engine({op: 'overview', graph: rings, options: c, start: {nodes: places, carry: true}});
+  assert.deepEqual(switched, direct.overview);
+  assert.equal(switched.continuation.carried, 165);
+  assert.equal(switched.movement.nodes, 160);
+  assert.equal(switched.stats.overlaps, 0);
+  // A later layout without carry has no movement report.
+  const plain = await both(s => s.layOut({options: c, start: {}}));
+  assert.equal(plain.movement, undefined);
+  await kept.close();
+});
+
 test('an overview continued by id keeps its clusters over later layouts, in both kinds of session', {skip: !engine}, async () => {
   // Four dense rings without containers: communities. With the first ring last, clustering anew names them otherwise.
   const ids = Array.from({length: 160}, (_, i) => `r${Math.floor(i / 40)}n${i % 40}`);
@@ -460,15 +550,14 @@ for (const resident of [false, true]) {
   });
 }
 
-test('query: rows over the source graph and the content, in a resident and a plain session', {skip: !engine}, async () => {
-  const resident = createSession(engine, {resident: engine.openSession ? true : false});
+test('query: rows over the source graph and the content, in a resident and a plain session', {skip: !queryEngine}, async () => {
+  const resident = createSession(queryEngine, {resident: true});
   await resident.import(graph);
   const first = await resident.query('MATCH (n) RETURN count(*)');
-  // An engine without the cargo feature `query` refuses it; an older shipped engine does not know the operation at all.
-  if (!first.ok && /not built into|expected struct Snapshot/.test(first.error)) return;
   assert.equal(first.ok, true, first.error);
   assert.equal(first.rows[0][0], first.graph.nodes);
-  if (engine.openSession) {
+  assert.equal(typeof queryEngine.openSession, 'function');
+  {
     assert.equal((await resident.payload({set: {nodes: {a: {loc: 5}}}})).ok, true);
     const q = await resident.query('MATCH (n) WHERE n.loc > $min RETURN n', {params: {min: 1}, view: true});
     assert.deepEqual(q.rows, [[{node: 'a'}]]);
@@ -478,5 +567,68 @@ test('query: rows over the source graph and the content, in a resident and a pla
   const bad = await resident.query('MATCH (n RETURN n');
   assert.equal(bad.ok, false);
   assert.match(bad.error, /^query syntax:/);
-  assert.equal((await createSession(engine).query('RETURN 1')).ok, false, 'nothing imported yet');
+  assert.equal((await createSession(queryEngine).query('RETURN 1')).ok, false, 'nothing imported yet');
+});
+
+test('a session estimates a request before it runs, on its current view, resident or not (ADR 0024, C3)', {skip: !engine}, async () => {
+  for (const resident of [true, false]) {
+    const session = createSession(engine, {resident});
+    const before = await session.estimate({op: 'import', graph, limit: 100});
+    assert.equal(before.ok, true, before.error);
+    assert.ok(before.estimate.bytes > 0);
+    assert.equal(before.estimate.target, 'wasm32');
+    assert.equal((await session.import(graph)).ok, true);
+    const collapse = await session.estimate({op: 'toggle', nodeId: 'root'});
+    assert.equal(collapse.ok, true, collapse.error);
+    assert.equal(collapse.estimate.kind, 'open');
+    assert.ok(collapse.estimate.view.nodes > 0);
+    const refine = await session.estimate({op: 'refine', threads: 4, workBudget: 8});
+    assert.equal(refine.estimate.jobs, 4);
+    // Nothing changed: the next edit applies to the same revision.
+    assert.equal((await session.collapse('root')).ok, true);
+  }
+});
+
+// #241: a session given a new graph with `start: {}`, and a start by index after a continuation by id.
+test('an overview session continues a new graph with an empty start by id, and a start by index after it, resident or not', {skip: !engine}, async () => {
+  const ids = Array.from({length: 160}, (_, i) => `r${Math.floor(i / 40)}n${i % 40}`);
+  const rings = {nodes: ids.map(id => ({id, kind: 'fn', label: id})), edges: ids.flatMap((id, i) => [1, 2, 3].map(d => (
+    {id: `${id}-${d}`, kind: 'call', source: id, target: ids[i - i % 40 + (i + d) % 40]})))};
+  const grown = {nodes: [...rings.nodes, {id: 'r0new', kind: 'fn', label: 'new'}],
+    edges: [...rings.edges, {id: 'new-edge', kind: 'call', source: 'r0new', target: 'r0n1'}]};
+  const kept = createOverviewSession(engine);
+  const sent = createOverviewSession(engine, {resident: false});
+  const both = async step => {
+    const [a, b] = [await step(kept), await step(sent)];
+    assert.equal(a.ok, true, a.error);
+    assert.deepEqual(a, b);
+    return a.overview;
+  };
+  const first = await both(s => s.open(rings, {edgeIds: true}));
+  assert.deepEqual(first.edgeIds, rings.edges.map(e => e.id));
+  // The same graph, then a changed one, with `start: {}`: by id, which reports what became of the places.
+  const second = await both(s => s.open(grown, {edgeIds: true, start: {}}));
+  assert.equal(second.continuation.anew, 1);
+  assert.equal(second.ids.length, first.ids.length + 1);
+  // As the engine without a session answers for the places by id.
+  const places = Object.fromEntries(first.ids.map((id, i) => [id, {x: first.x[i], y: first.y[i], r: first.r[i], ...(first.parent[i] >= 0 ? {parent: first.ids[first.parent[i]]} : {})}]));
+  const direct = engine({op: 'overview', graph: grown, edgeIds: true, start: {nodes: places}});
+  assert.deepEqual(direct.overview, second);
+  // After it, positions by index are those of that answer's clusters, not of a fresh clustering: converted or refused alike.
+  const same = await both(s => s.layOut({edgeIds: true, start: {x: second.x, y: second.y, r: second.r}}));
+  assert.deepEqual(same.ids, second.ids);
+  assert.deepEqual(same.x, second.x);
+  const wrong = [await kept.layOut({start: {x: first.x, y: first.y, r: first.r}}), await sent.layOut({start: {x: first.x, y: first.y, r: first.r}})];
+  assert.equal(wrong[0].ok, false);
+  assert.equal(wrong[0].error, wrong[1].error);
+  assert.match(wrong[0].error, /values for \d+ nodes; it must come from the same graph/);
+  // Without a last overview there is nothing to continue from.
+  for (const fresh of [createOverviewSession(engine), createOverviewSession(engine, {resident: false})]) {
+    const refused = await fresh.open(rings, {start: {}});
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /No overview to continue from/);
+    await fresh.close();
+  }
+  await kept.close();
+  await sent.close();
 });

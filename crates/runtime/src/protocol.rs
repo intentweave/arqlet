@@ -427,6 +427,152 @@ struct ImportText {
     omit_source: bool,
 }
 
+/// A request object read in one pass with one field typed and the rest as a JSON value (#247, #263): the typed field
+/// never exists as a `serde_json::Value`, which takes 15 to 18 times the size of its text. `Ok((rest, None))` when the
+/// field is absent; an error for anything else the one pass refuses (a duplicate field, a value that is not the type, a
+/// request that is not an object), where the caller reads the request the general way and gives the errors it has
+/// always given.
+pub(crate) fn split_typed<T: serde::de::DeserializeOwned>(
+    input: &str,
+    field: &'static str,
+) -> Result<(Map<String, Value>, Option<T>), String> {
+    struct Seed<T>(&'static str, std::marker::PhantomData<T>);
+    struct Visitor<T>(&'static str, std::marker::PhantomData<T>);
+    impl<'de, T: serde::de::DeserializeOwned> serde::de::Visitor<'de> for Visitor<T> {
+        type Value = (Map<String, Value>, Option<T>);
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut rest = Map::new();
+            let mut typed: Option<T> = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == self.0 {
+                    if typed.is_some() {
+                        return Err(serde::de::Error::duplicate_field(self.0));
+                    }
+                    typed = Some(map.next_value::<T>()?);
+                } else {
+                    rest.insert(key, map.next_value::<Value>()?);
+                }
+            }
+            Ok((rest, typed))
+        }
+    }
+    impl<'de, T: serde::de::DeserializeOwned> serde::de::DeserializeSeed<'de> for Seed<T> {
+        type Value = (Map<String, Value>, Option<T>);
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_map(Visitor(self.0, std::marker::PhantomData))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(input);
+    let split = serde::de::DeserializeSeed::deserialize(
+        Seed::<T>(field, std::marker::PhantomData),
+        &mut de,
+    )
+    .map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(split)
+}
+
+/// Whether a request text is a JSON object (its first character that is not white space is `{`). The one-pass readings
+/// below read a struct, which serde also reads from a JSON array (field by field); a request that is not an object must go
+/// the general way, where it is refused as it always was.
+pub(crate) fn is_object_text(input: &str) -> bool {
+    input.trim_start().starts_with('{')
+}
+
+/// A top-level field of a request object, read without a value of the rest: `None` when the text is not an object (or not
+/// JSON); when the key is there twice the last one counts, as in a JSON value.
+pub(crate) fn peek_field(input: &str, field: &'static str) -> Option<Value> {
+    struct Seed(&'static str);
+    struct Visitor(&'static str);
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Option<Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == self.0 {
+                    found = Some(map.next_value::<Value>()?);
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for Seed {
+        type Value = Option<Value>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_map(Visitor(self.0))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(input);
+    let found = serde::de::DeserializeSeed::deserialize(Seed(field), &mut de).ok()?;
+    de.end().ok()?;
+    found
+}
+
+#[cfg(test)]
+mod peek_tests {
+    use super::*;
+
+    #[test]
+    fn a_field_is_peeked_from_objects_only_and_the_last_one_counts() {
+        assert_eq!(
+            peek_field("{\"timings\": true}", "timings"),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            peek_field(
+                "{\"timings\": true, \"a\": [1], \"timings\": false}",
+                "timings"
+            ),
+            Some(Value::Bool(false)),
+            "as in a JSON value"
+        );
+        assert_eq!(peek_field("[true, \"timings\"]", "timings"), None);
+        assert_eq!(peek_field("{\"timings\": true} x", "timings"), None);
+        assert_eq!(peek_field("{\"a\": 1}", "timings"), None);
+        assert!(!is_object_text("[1]"));
+        assert!(is_object_text("  \n{}"));
+    }
+}
+
+/// Whether an operation changes the snapshot it is sent with (`Request::edit_on`).
+fn is_snapshot_edit(op: &str) -> bool {
+    matches!(
+        op,
+        "add"
+            | "direction"
+            | "strategy"
+            | "routing"
+            | "move"
+            | "toggle"
+            | "reveal"
+            | "filter"
+            | "patch"
+            | "configure"
+            | "port"
+            | "settle"
+            | "pin"
+            | "restore"
+            | "shape"
+            | "measure"
+            | "refine"
+            | "refineProgressive"
+    )
+}
+
 /// Provisional (ADR 0019): how the source graph travels with a request and its answer, beside the request itself
 /// (`Request::from_json_delivered`). The host keeps a large source graph and the snapshots leave it out.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -532,9 +678,18 @@ impl Request {
     /// `from_json`, with how the source graph travels (`Delivery`): `omitSource` on an import, and a snapshot whose source
     /// was left out gets it back from `source` (checked against its `sourceDigest`).
     pub fn from_json_delivered(input: &str) -> Result<(Request, Delivery), String> {
+        Request::from_json_delivered_with(input, false)
+    }
+
+    /// `from_json_delivered`; with `strip_timings` the request is read as if it had no top-level `timings` field (what
+    /// `dispatch` does for a request that asks for timings, without writing the request out again).
+    pub fn from_json_delivered_with(
+        input: &str,
+        strip_timings: bool,
+    ) -> Result<(Request, Delivery), String> {
         // An import, read in one pass when it is well formed; anything else (and any import the fast reading refuses) goes
         // the general way, which gives the errors the engine has always given.
-        if input.contains("\"import\"") {
+        if input.contains("\"import\"") && is_object_text(input) {
             if let Ok(mut fast) = serde_json::from_str::<ImportText>(input) {
                 // Read from text, a list grows by doubling and keeps up to twice the room it needs; the source graph is
                 // kept by the snapshot (and a session) for its lifetime, so it is trimmed to its length.
@@ -557,7 +712,37 @@ impl Request {
                 }
             }
         }
+        // An operation on a snapshot: the snapshot read straight into its type (#247), the rest of the request as a value.
+        // Only when the snapshot is whole; a snapshot that left its source out, and anything else the one pass refuses,
+        // goes the general way below, which gives the errors the engine has always given.
+        if let Ok((mut rest, Some(snapshot))) = split_typed::<Snapshot>(input, "snapshot") {
+            if strip_timings {
+                rest.remove("timings");
+            }
+            let left_out = snapshot.source_digest.is_some() && snapshot.source_graph.is_none();
+            if !left_out
+                && rest
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_snapshot_edit)
+            {
+                let v = Value::Object(rest);
+                if let Ok(request) = Request::edit_on(&v, Box::new(snapshot)) {
+                    let delivery = Delivery {
+                        omit_source: false,
+                        input_nodes: v["graph"]["nodes"].as_array().map_or(0, Vec::len),
+                        digest: None,
+                    };
+                    return Ok((request, delivery));
+                }
+            }
+        }
         let mut v: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        if strip_timings {
+            if let Some(map) = v.as_object_mut() {
+                map.remove("timings");
+            }
+        }
         let attached = attach_source(&mut v)?;
         // The source goes into a typed snapshot as it is; a request that keeps its snapshot as JSON gets it as JSON.
         let (digest, request) = match attached {
@@ -1136,6 +1321,7 @@ fn handle_request(request: Request) -> Response {
                 } else {
                     typed(&v["options"])?
                 };
+                options.validate_communities()?;
                 crate::community_groups(&graph, &options)
             });
             match answer {

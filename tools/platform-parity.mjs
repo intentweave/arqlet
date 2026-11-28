@@ -9,18 +9,52 @@
 //   python3 benchmarks/generate.py --no-manifest
 //   python3 benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/overview-10000.json
 //   node tools/platform-parity.mjs [--digest]
+//
+// With `--node` (ADR 0030) the native Node module (`crates/node`, built with
+//   cargo build --release -p arqlet-node --features query --locked
+// ) answers every request too, and its answer text must be the same bytes as the WASM engine's answer text (not only the
+// same JSON value); a sequence of session requests is compared the same way. The printed lines and digests do not change.
 import {readFileSync, existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {createEngine} from '../packages/engine-client/wasm-client.js';
+import {loadNativeEngine} from '../packages/node/index.js';
 
 const ROOT = new URL('../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const exe = process.platform === 'win32' ? '.exe' : '';
 const native = join(ROOT, `target/release/layout-command${exe}`);
 const wasm = join(ROOT, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm');
-for (const f of [native, wasm]) if (!existsSync(f)) { console.error(`Missing ${f}; build it first (see the header).`); process.exit(2); }
+const withNode = process.argv.includes('--node');
+const addon = join(ROOT, 'target/release', {darwin: 'libarqlet_node.dylib', win32: 'arqlet_node.dll'}[process.platform] ?? 'libarqlet_node.so');
+for (const f of [native, wasm, ...(withNode ? [addon] : [])]) if (!existsSync(f)) { console.error(`Missing ${f}; build it first (see the header).`); process.exit(2); }
 const run = await createEngine(readFileSync(wasm));
+const node = withNode ? loadNativeEngine({path: addon}) : null;
+
+// The WASM engine's answers as text, exactly as the module writes them (no JSON round trip), for the byte comparison with
+// the native Node module: `dispatch`, and sessions by handle.
+async function rawWasm(bytes) {
+  const {instance} = await WebAssembly.instantiate(bytes, {env: {lw_now: () => 0, lw_publish: () => {}}});
+  const api = instance.exports;
+  const exchange = (text, call) => {
+    const encoded = new TextEncoder().encode(text);
+    const ptr = api.lw_alloc(encoded.length);
+    new Uint8Array(api.memory.buffer, ptr, encoded.length).set(encoded);
+    const result = call(ptr, encoded.length);
+    const out = Number(result & 0xffffffffn), len = Number(result >> 32n);
+    const answer = new TextDecoder().decode(new Uint8Array(api.memory.buffer, out, len));
+    api.lw_free(ptr, encoded.length);
+    api.lw_free(out, len);
+    return answer;
+  };
+  return {
+    run: text => exchange(text, (p, l) => api.lw_run(p, l)),
+    open: () => api.lw_session_open(),
+    session: (id, text) => exchange(text, (p, l) => api.lw_session_run(id, p, l)),
+    close: id => api.lw_session_close(id),
+  };
+}
+const wasmText = withNode ? await rawWasm(readFileSync(wasm)) : null;
 const graph = f => JSON.parse(readFileSync(join(ROOT, f), 'utf8'));
 const elk = {id: 'root', layoutOptions: {'elk.direction': 'RIGHT'},
   children: Array.from({length: 60}, (_, i) => ({id: `n${i}`, width: 40, height: 30})),
@@ -32,13 +66,36 @@ const requests = [
   ['import organic-100', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200}],
   ['import tree-100', {op: 'import', graph: graph('benchmarks/datasets/tree-100.json'), limit: 200}],
   ['import mixed-layouts', {op: 'import', graph: graph('benchmarks/datasets/mixed-layouts.json'), limit: 200}],
+  // The octilinear star with its refinement (octilinearRefine): the made-up city's metro (cycles between its lines) placed
+  // as an octilinear area, and the vehicle's buses as metro lines.
+  ['import metro-map octilinear refined', {op: 'import', graph: {...graph('benchmarks/datasets/metro-map.json'), defaultDirection: 'auto', defaultStrategy: 'octilinear', defaultRouting: 'straight'}, limit: 100, options: {octilinearRefine: true}}],
+  ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],
   ['overview 10 000', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json')}],
+  // Leiden beside Louvain (#237): the overview and the layout's communities, at the default and another resolution.
+  ['overview 10 000, Leiden', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json'), options: {communityAlgorithm: 'leiden'}}],
+  ['overview 10 000, Leiden at resolution 2', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json'), options: {communityAlgorithm: 'leiden', communityResolution: 2}, threads: 4}],
+  ['import organic-100, Leiden communities', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {communities: 8, communityAlgorithm: 'leiden'}}],
 ];
 // A view whose repair grid is over its bound, with the sparse grid (#203).
 const mesh = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), '100', '0', 'organic', 'lines', '120', '500'], {maxBuffer: 1 << 30}).toString());
 requests.push(['import over the grid bound, sparse repair', {...mesh, options: {...mesh.options, sparseRepairGrid: true}}]);
+// A bus view whose first routing leaves conflicts, so the second routing pass and its overlap resolution run (#212, #229).
+requests.push(['import with the second routing pass', JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), '60', '12', 'organic', 'lines', '60', '250'], {maxBuffer: 1 << 30}).toString())]);
+// An incremental patch (#257, `incrementalPatch`): a few nodes and edges into one container of an organic view, with and
+// without buses; the local path and its checks must give the same answer natively and in WASM.
+for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus lines', 40, 6, 'lines'], ['bus bars', 40, 6, 'bar']]) {
+  const full = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), String(units), String(buses), 'organic', style, '24', '80'], {maxBuffer: 1 << 30}).toString());
+  full.options = {...full.options, incrementalPatch: true};
+  const parent = full.graph.nodes.find(n => n.parentId).parentId;
+  const added = new Set(full.graph.nodes.filter(n => n.parentId === parent).slice(0, 3).map(n => n.id));
+  const touches = e => added.has(e.source) || added.has(e.target);
+  const overview = {...full, graph: {...full.graph, nodes: full.graph.nodes.filter(n => !added.has(n.id)), edges: full.graph.edges.filter(e => !touches(e))}};
+  const base = JSON.parse(execFileSync(native, {input: JSON.stringify(overview), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push([`incremental patch, ${name}`, {op: 'patch', snapshot: base, expectedRevision: base.revision, expectedLayoutVersion: base.layoutVersion,
+    patch: {nodes: full.graph.nodes.filter(n => added.has(n.id)), edges: full.graph.edges.filter(touches)}}]);
+}
 // The operation `query` (ADR 0021, M5b) on a snapshot and its content, without a session: the rows must be the same
 // natively and in WASM. (Without the cargo feature both engines answer the same refusal, which also compares equal.)
 const imported = JSON.parse(execFileSync(native, {
@@ -86,6 +143,11 @@ const changed = {
   ],
 };
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
+// The edges' ids (#241), alone and with the edge data: strings in the answer, in the same order natively and in WASM.
+requests.push(['overview with edge ids', {op: 'overview', graph: changed, edgeIds: true}]);
+requests.push(['overview with edge ids and edge data, continued by id', {op: 'overview', graph: changed, edgeIds: true, edgeData: true, start: {nodes: places}, threads: 4}]);
+// The containers' inner-edge share and modularity (#236): sums of f64 in a fixed order, the same natively and in WASM.
+requests.push(['overview with container stats', {op: 'overview', graph: changed, containerStats: true}]);
 for (const settle of [false, true]) {
   requests.push([`overview continued by id${settle ? ', settling' : ''}`, {op: 'overview', graph: changed, edgeData: true, start: {nodes: places, settle}}]);
 }
@@ -95,6 +157,37 @@ const small = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'overv
   start: {x: before.overview.x, y: before.overview.y, r: before.overview.r}}), maxBuffer: 1 << 30}).toString()).overview;
 const parented = Object.fromEntries(small.ids.map((id, i) => [id, {x: small.x[i], y: small.y[i], r: small.r[i], parent: small.ids[small.parent[i]]}]));
 requests.push(['overview continued by id with parents', {op: 'overview', graph: changed, start: {nodes: parented}}]);
+// A work budget that runs out (#211): in the clustering, in the arrangement (natively on 4 threads, which must not
+// matter), and in a continuation; the work counts are part of the answer.
+requests.push(
+  ['overview over its budget in the clustering', {op: 'overview', graph: large, workBudget: 40000}],
+  ['overview over its budget in the arrangement, 4 threads', {op: 'overview', graph: large, workBudget: 20000000, threads: 4}],
+  ['overview continued by id over its budget', {op: 'overview', graph: changed, start: {nodes: places}, workBudget: 300000}],
+  ['overview over its budget, refused', {op: 'overview', graph: large, workBudget: 20000000, overBudget: 'refuse'}],
+);
+// Filling packed containers later (#235): one by one, all at once within a budget that runs out (4 threads), the top
+// level, and by id.
+const cut = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'overview', graph: large, workBudget: 20000000}), maxBuffer: 1 << 30}).toString()).overview;
+const cutStart = {x: cut.x, y: cut.y, r: cut.r};
+const packedIds = cut.work.packed.filter(c => c >= 0).map(c => cut.ids[c]);
+const cutPlaces = Object.fromEntries(cut.ids.map((id, i) => [id, {x: cut.x[i], y: cut.y[i], r: cut.r[i], parent: cut.ids[cut.parent[i]]}]));
+requests.push(
+  ['overview filling one container', {op: 'overview', graph: large, start: {...cutStart, fill: packedIds.slice(-1)}}],
+  ['overview filling all within a budget, 4 threads', {op: 'overview', graph: large, start: {...cutStart, fill: packedIds}, workBudget: 3000000, threads: 4}],
+  ['overview filling the top level', {op: 'overview', graph: large, start: {...cutStart, fillTop: true}}],
+  ['overview filling by id', {op: 'overview', graph: large, start: {nodes: cutPlaces, fill: packedIds.slice(0, 5)}}],
+);
+// Switching between two partitions from the old places (#239): the leaves of every container in groups of the host,
+// then dealt otherwise and carried (4 threads, and within a budget that runs out; Louvain divides the large groups).
+const leaves = large.nodes.filter(n => !containers.has(n.id));
+const dealt = k => Object.fromEntries(leaves.map((n, i) => [n.id, [`k${i % k}`]]));
+const partitionA = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'overview', graph: large, options: {groups: dealt(3)}}), maxBuffer: 1 << 30}).toString()).overview;
+const fromA = Object.fromEntries(partitionA.ids.map((id, i) => [id, {x: partitionA.x[i], y: partitionA.y[i], r: partitionA.r[i],
+  ...(partitionA.parent[i] >= 0 ? {parent: partitionA.ids[partitionA.parent[i]]} : {})}]));
+requests.push(
+  ['overview switching partitions, carried, 4 threads', {op: 'overview', graph: large, options: {groups: dealt(2)}, start: {nodes: fromA, carry: true}, threads: 4}],
+  ['overview switching partitions, carried over its budget', {op: 'overview', graph: large, options: {groups: dealt(2)}, start: {nodes: fromA, carry: true}, workBudget: 3000000}],
+);
 // The long form of a view that changed its source graph (#195), read against the view as imported: its digest is found
 // again by writing the bookmark's decisions into that graph, with the same answer natively and in WASM.
 const ask = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
@@ -104,16 +197,86 @@ const long = {version: 1, digest: ask({op: 'digest', snapshot: reshaped}).digest
 const reread = {op: 'readBookmark', snapshot: abstract, bookmark: long};
 if (ask(reread).sameSource !== true) { console.error('readBookmark: a changed view is not the same source'); process.exit(1); }
 requests.push(['readBookmark, long form of a changed view', reread]);
+// The memory estimate (ADR 0024, C3) is per target by design (type sizes differ between 64-bit builds and wasm32): native
+// and WASM must agree on what it measures (the operation, the view it lays out, the source, the jobs, the model), and
+// with `--digest` the native answer's hash compares the native platforms with each other.
+const sizesOnly = (answer) => {
+  if (!answer.ok) return answer;
+  const {bytes: _bytes, parts: _parts, target: _target, source: {heap: _heap, ...source}, ...rest} = answer.estimate;
+  return {ok: true, estimate: {...rest, source}};
+};
+const at = {snapshot: abstract, expectedRevision: abstract.revision, expectedLayoutVersion: abstract.layoutVersion};
+const container = abstract.collapsedIds.find((id) => abstract.graph.nodes.some((n) => n.id === id));
+requests.push(
+  ['estimate import', {op: 'estimate', request: {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}}, sizesOnly],
+  ['estimate toggle', {op: 'estimate', request: {op: 'toggle', nodeId: container, ...at}}, sizesOnly],
+  ['estimate refine, 4 threads', {op: 'estimate', request: {op: 'refine', threads: 4, workBudget: 8, ...at}}, sizesOnly],
+  ['estimate overview', {op: 'estimate', request: {op: 'overview', graph: large}}, sizesOnly],
+);
 const digest = process.argv.includes('--digest');
 let differ = 0;
-for (const [name, request] of requests) {
+for (const [name, request, perTarget] of requests) {
+  const compared = perTarget ?? ((answer) => answer);
   const body = JSON.stringify(request);
-  const a = JSON.stringify(JSON.parse(execFileSync(native, {input: body, maxBuffer: 1 << 30}).toString()));
-  const b = JSON.stringify(run(request));
-  const same = a === b;
+  const nativeText = execFileSync(native, {input: body, maxBuffer: 1 << 30}).toString().trim();
+  const nativeAnswer = JSON.parse(nativeText);
+  const a = JSON.stringify(nativeAnswer);
+  let same = JSON.stringify(compared(nativeAnswer)) === JSON.stringify(compared(run(request)));
+  if (node) {
+    // Byte for byte: the native Node module's text against the WASM module's text; a per-target answer (the estimate)
+    // against the native command's text, a 64-bit build like the module.
+    const n = await node.text(body);
+    const expected = perTarget ? nativeText : wasmText.run(body);
+    if (n !== expected) { same = false; console.error(`native Node module and ${perTarget ? 'native command' : 'WASM'} differ: ${name}`); }
+  }
   if (!same) differ++;
   const hash = createHash('sha256').update(a).digest('hex').slice(0, 16);
   console.log(`${same ? 'same     ' : 'DIFFERENT'} ${name}${digest ? `  ${hash}` : ''}`);
 }
+let nodeSessionsDiffer = 0;
+if (node) {
+  // Sessions (ADR 0019 step 3) in the native Node module and in WASM: the same requests, the same answer texts. `memory` is
+  // not among them: its estimate counts sizes of Rust types, which differ between 64-bit and 32-bit (WASM) targets; it is
+  // compared with the native `layout-command --sessions` below instead.
+  const session = await node.openSession();
+  const handle = wasmText.open();
+  const organic = graph('benchmarks/datasets/organic-100.json');
+  const mixed = graph('benchmarks/datasets/mixed-layouts.json');
+  const script = [
+    {op: 'import', graph: mixed, limit: 200},
+    {op: 'direction', direction: 'lr'},
+    {op: 'toggle', nodeId: mixed.nodes.find(n => mixed.nodes.some(m => m.parentId === n.id)).id},
+    {op: 'scene'},
+    {op: 'columns'},
+    {op: 'payload', set: {nodes: {[mixed.nodes[0].id]: {tag: 'x'}}}},
+    {op: 'details', nodeId: mixed.nodes[0].id},
+    {op: 'export'},
+    {op: 'overview', graph: organic},
+    // #241: a new graph with `start: {}` continues from the session's own places by id; edge ids in the answer.
+    {op: 'overview', graph: {...organic, nodes: [...organic.nodes, {id: 'extra', kind: organic.nodes[0].kind, label: 'extra', parentId: null}]}, start: {}, edgeIds: true},
+    {op: 'intent'},
+  ];
+  let sessionDiffer = 0;
+  for (const request of script) {
+    const body = JSON.stringify(request);
+    const mine = await session.text(body);
+    if (JSON.parse(mine).ok !== true) { sessionDiffer++; console.error(`session request failed: ${request.op}: ${mine.slice(0, 200)}`); }
+    if (mine !== wasmText.session(handle, body)) {
+      sessionDiffer++;
+      console.error(`native Node module and WASM differ in a session: ${request.op}`);
+    }
+  }
+  // The session's memory estimate, against the native binary's session of the same requests (the module's own heap count,
+  // `heapBytes`, is the adapter's and left out).
+  const memory = (await session.text('{"op":"memory"}')).replace(/,"heapBytes":\d+/, '');
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').at(-1);
+  if (memory !== binary) { sessionDiffer++; console.error('native Node module and layout-command differ in a session: memory'); }
+  await session.close();
+  wasmText.close(handle);
+  nodeSessionsDiffer = sessionDiffer;
+  console.error(`native Node module: ${requests.length} requests and ${script.length} session requests compared with WASM byte for byte (memory with layout-command), ${sessionDiffer ? 'DIFFERENT' : 'same'}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer ? 1 : 0);
