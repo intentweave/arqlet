@@ -22,7 +22,7 @@ export function platformKey(platform = process.platform, arch = process.arch) {
 }
 
 // Where the module is looked for, in order: the path given, `ARQLET_NODE_ADDON`, a local build beside this file
-// (`build.mjs`), the platform's package (`@arqlet/node-<key>`, an optional dependency once published).
+// (`build.mjs`), the platform's package (`@arqlet/node-<key>`, an optional dependency of this package).
 function candidates(path) {
   const list = [];
   // Absolute paths: `process.dlopen` would otherwise resolve a relative one against the process's working directory, or
@@ -55,7 +55,9 @@ export function nativeBinding({path} = {}) {
     }
     return loaded.get(file);
   }
-  throw Error(`No native Arqlet module for ${platformKey()}; looked for ${tried.join(', ')}`);
+  const key = platformKey();
+  throw Error(`No native Arqlet module for ${key}; looked for ${tried.join(', ')}` +
+    (path ? '' : `; the package @arqlet/node-${key} is not installed (prebuilt for darwin-arm64, linux-x64-gnu, linux-arm64-gnu and win32-x64-msvc, as an optional dependency of @arqlet/node), so build from source or use the WASM engine`));
 }
 
 /** Whether a native module can be loaded on this machine. */

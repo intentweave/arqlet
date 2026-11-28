@@ -8,8 +8,11 @@
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {NODE_PLATFORMS, platformFiles} from './node-platforms.mjs';
 
 export const NPM_PACKAGES = ['contracts', 'engine-client', 'viewer', 'arqlet', 'query'];
+/** `@arqlet/node` and its platform packages (ADR 0030): published last, from the binaries the release workflow builds. */
+export const NODE_PACKAGES = ['node', ...NODE_PLATFORMS.map(p => `node-${p.key}`)];
 
 /** The mismatches for `version` in the repository at `root` (empty when it is consistent), and the CHANGELOG section. */
 export function releaseCheck(root, version) {
@@ -26,6 +29,22 @@ export function releaseCheck(root, version) {
   for (const p of NPM_PACKAGES) {
     const json = JSON.parse(readFileSync(join(root, 'packages', p, 'package.json'), 'utf8'));
     if (json.version !== version) problems.push(`packages/${p}/package.json (${json.name}): ${json.version}, expected ${version}`);
+  }
+  for (const p of NODE_PACKAGES) {
+    const json = JSON.parse(readFileSync(join(root, 'packages', p, 'package.json'), 'utf8'));
+    if (json.version !== version) problems.push(`packages/${p}/package.json (${json.name}): ${json.version}, expected ${version}`);
+    if (json.private) problems.push(`packages/${p}/package.json (${json.name}): still private`);
+  }
+  const node = JSON.parse(readFileSync(join(root, 'packages/node/package.json'), 'utf8'));
+  for (const p of NODE_PLATFORMS) {
+    const spec = node.optionalDependencies?.[`@arqlet/node-${p.key}`];
+    if (spec !== 'workspace:*') problems.push(`packages/node/package.json: optionalDependencies @arqlet/node-${p.key} is ${spec}, expected workspace:* (pnpm pack makes it the exact version)`);
+  }
+  // Apart from the version (reported above), the platform packages are what tools/node-platforms.mjs generates.
+  for (const [path, content] of platformFiles(node.version)) {
+    let have = null;
+    try { have = readFileSync(join(root, path), 'utf8'); } catch { /* missing */ }
+    if (have !== content) problems.push(`${path} is missing or out of date (node tools/node-platforms.mjs --write)`);
   }
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
   const escaped = version.replace(/[.+]/g, '\\$&');
@@ -53,5 +72,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const at = process.argv.indexOf('--notes');
   if (at > 0) writeFileSync(process.argv[at + 1], notes);
-  console.log(`Release ${version}: Cargo.toml, the internal crate versions, ${NPM_PACKAGES.length} npm packages and CHANGELOG.md agree.`);
+  console.log(`Release ${version}: Cargo.toml, the internal crate versions, ${NPM_PACKAGES.length + NODE_PACKAGES.length} npm packages and CHANGELOG.md agree.`);
 }

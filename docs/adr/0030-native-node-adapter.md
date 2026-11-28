@@ -162,6 +162,13 @@ from the upstream repository at the recorded revisions (`tools/third-party-licen
 `tools/third-party-notices.mjs`), and `node tools/third-party-notices.mjs --package arqlet-node --target <triple> --check`
 passes for the four targets.
 
+Addendum 2026-11-28 (#242, built; not yet published): the packages and the job of section 3 exist. The platform packages are
+workspace members `packages/node-<key>` generated from `tools/node-platforms.mjs`; `@arqlet/node` lists them as
+`workspace:*` optional dependencies (pnpm packs the exact version) and is no longer `private`. The job is the workflow
+`node-binaries.yml` (called by `release.yml`, and run alone as a dry run on pull requests that touch the node packages), and
+the release publishes the four platform packages before `@arqlet/node`. The first release is published by hand
+(`docs/releasing.md`).
+
 ## Consequences
 
 - A Node backend runs sessions in parallel in one process, with one copy of the engine and without a child process; the

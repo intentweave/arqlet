@@ -7,6 +7,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Added
 
+- **`@arqlet/node` with prebuilt binaries** (#242, provisional; ADR 0030, sections 3 and 9): the native Node adapter is
+  no longer private. One package per platform holds the module (`@arqlet/node-darwin-arm64`,
+  `@arqlet/node-linux-x64-gnu`, `@arqlet/node-linux-arm64-gnu`, `@arqlet/node-win32-x64-msvc`), built with the cargo
+  feature `query` (the operation `query`, Cypher over a native session) and shipped with the third-party notices of the
+  crates linked into it, `decypher` among them. `@arqlet/node` lists them as optional dependencies at its own version,
+  and its loader finds the installed one; without one (musl Linux, Intel macOS, `--no-optional`) `loadEngine({engine:
+  'auto'})` falls back to WASM and says why in `fallbackReason`. The release workflow builds the modules on the runners
+  of `platforms.yml`, checks each against WASM there (`platform-parity.mjs --node`), and publishes the platform
+  packages and then `@arqlet/node` (workflow `node-binaries.yml`, which also dry-runs on pull requests that touch the
+  node packages). The platform packages are generated from `tools/node-platforms.mjs`; the release check covers all
+  five packages. The first publication is by hand (`docs/releasing.md`).
+
 - **`incrementalPatch`** (provisional, off, #257; ADR 0029 B): a `patch` into a view that does not abstract keeps the places
   of what it does not touch, places new nodes inside their container, lets grown containers push their neighbours, and
   routes only new edges and the routes whose ends moved apart; a large patch, a layered area, a new container or a local
@@ -228,6 +240,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   views with bus bars where the import runs its second routing pass (the dense view of #212: 2.0 s before, 16.5 s now;
   `benchmarks/results/patch-as-import-20261127.md`; measured before the faster second pass of #229). Revisions and stale
   checks are unchanged.
+
+### Changed
+
+- The Cypher front end uses decypher 0.4.1 (was 0.2.0). Since 0.3.0 it keeps inline `WHERE`, path selectors and quantified paths
+  in its HIR instead of dropping them (upstream #132 to #134). The guard now rejects these constructs from the HIR rather
+  than from the syntax tree, which also covers the GQL selectors 0.3.0 parses (`ANY`, `ANY SHORTEST`, `SHORTEST k`,
+  `SHORTEST k GROUPS`), and `MATCH ALL …` runs like a pattern without a selector. They are still unsupported. 0.4.0 gives
+  the column order in the HIR, so the lowering no longer reads the syntax tree; a column without `AS` keeps its written
+  name, which lets `` RETURN `my node`.`a b` `` run (it was refused), and `RETURN *` is rejected by name. With 0.4.1 a
+  column without `AS` is named by its expression without the whitespace and comments that follow it (`RETURN a.age + 1
+  LIMIT 1` names `a.age + 1`; 0.9.0 and 0.10.0 refused such a query), so two items that differ only in them are refused
+  as duplicate columns, and the `WHERE` of a `WITH` comes after its `ORDER BY`, `SKIP` and `LIMIT` in the HIR, so the
+  lowering no longer reorders them. `trim(… FROM …)` in any form (`LEADING`, `TRAILING`, `BOTH`, with or without a
+  character) is refused as `unsupported`, naming the form; `trim`, `ltrim` and `rtrim` with one argument are unchanged.
+  No other plan of a supported query changes (`crates/query-cypher/tests/grid.rs` pins the outcome of about 1 600 queries).
 
 ## 0.10.0 — 2026-11-27
 
