@@ -10,10 +10,11 @@ Arqlet is an incremental graph-layout engine in Rust. It lays out nested graphs
 with ports, routes their edges and keeps the layout up to date as the graph
 changes. The same engine runs natively and in the browser via WebAssembly.
 
-> **Status: prototype (engine `0.10.0`).** Arqlet works end to end and is
+> **Status: prototype (engine `0.11.0`).** Arqlet works end to end and is
 > tested, but every API, the JSON protocol and the snapshot format are
-> provisional and may change in any release. Version 0.10.0 is on
-> [crates.io](https://crates.io/crates/arqlet) and [npm](https://www.npmjs.com/package/arqlet). Large graphs (100K+ nodes) are a goal, not a measured result.
+> provisional and may change in any release. Version 0.11.0 is on
+> [crates.io](https://crates.io/crates/arqlet) and [npm](https://www.npmjs.com/package/arqlet). Large graphs (100K+ nodes) are a goal: a few
+> operations were measured up to 1M nodes on one machine (see *New in 0.11*), but there is no general scaling result.
 
 Arqlet was developed under the working name Layerweave. Measurement records in
 `benchmarks/results` from before 2026-11-09 and some dataset names (such as
@@ -89,8 +90,54 @@ playground's overview page draws them (`apps/playground/overview.html`).
   when zoomed in; a large graph can appear rough first and then bloom
   ([ADR 0018](docs/adr/0018-cluster-overview.md), `apps/playground/overview.html`).
 
+### New in 0.11
+
+All of this is provisional; the default layout and the default answers do not change.
+Details are in [CHANGELOG.md](CHANGELOG.md) and the [integration guide](docs/integration-guide.md).
+
+- **Native Node.js adapter, `@arqlet/node`:** the engine as a Node-API module (napi-rs) with
+  prebuilt binaries for macOS arm64, Linux x64 and arm64 (glibc) and Windows x64. Computation
+  runs on libuv's thread pool, sessions run in parallel, and the answers are byte-identical to WASM.
+  Where no binary loads, `loadEngine({engine: 'auto'})` falls back to WASM and says why. The
+  `query` operation is built in. On generated graphs of 3 000 nodes, four sessions sent at once took
+  9 775 ms against 19 908 ms one after the other (median of 3, one loaded Apple M3;
+  [results](benchmarks/results/node-adapter-20261127.md)).
+- **Memory estimate and admission:** `{op: 'estimate', request}` answers the peak heap a request will
+  need before it runs, so a worker pool can admit by memory. It is calibrated, not a guarantee: on the
+  calibration rows it was at or above every measured peak with a margin of 1.15, and it can fall below
+  on shapes left out of the fit ([results](benchmarks/results/memory-estimate-20261127.md),
+  [guide, section 10](docs/integration-guide.md)).
+- **Cluster overview as a server result:** `edgeIds` and `edgeData` in the answer, continuation by
+  id, a deterministic `workBudget`, filling given clusters later (`start.fill`), per-container
+  statistics and modularity (`containerStats`), the host's own partition through `groups`, a calmer
+  partition switch (`start.carry`), and `communityAlgorithm: "leiden"` beside Louvain (default
+  unchanged). See [the guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional).
+- **Cypher over the current view in the browser:** `loadEngine({query: true})` loads a second WASM
+  module with the `query` operation; `session.query(text, {view: true})` maps hits onto the drawn boxes
+  and lines ([guide](docs/integration-guide.md#querying-the-current-view-in-the-browser-provisional);
+  sizes in [engine-query-wasm-20261128.md](benchmarks/results/engine-query-wasm-20261128.md)). The
+  query front end uses decypher 0.4.1.
+- **Metro style and octilinear refinement:** stations drawn as ticks and interchanges as pills
+  (`glyph: 'tick'` and `'pill'`, the `metro` preset); `octilinearRefine` (off) makes the links outside the
+  spanning tree octilinear too.
+- **Incremental patch (option `incrementalPatch`, off):** a `patch` keeps what it does not touch and
+  routes only what changed. On generated views a small patch took 0.11 to 0.35 of a fresh import on some
+  and more than one on others, and on organic bus meshes it has more line-node hits than today's patch,
+  so it stays off ([results](benchmarks/results/incremental-patch-20261128.md)).
+- **Large graphs, speed and memory (one machine, Apple M3, loaded; code-index graphs, seed 1):**
+  - at 1M nodes a native session imports the first view (10 000 nodes) in a median of 10.25 s
+    ([throughput-1m-20261128.md](benchmarks/results/throughput-1m-20261128.md));
+  - a reveal no longer rebuilds the structure of the whole graph: 7.94 to 3.33 s at 1M nodes (median of
+    three, answers byte-identical; [reveal-structure-20261128.md](benchmarks/results/reveal-structure-20261128.md));
+  - at 1M nodes the heap a session keeps after the import goes from 765 to 516 MB, the peak of the
+    import from 3 111 to 1 147 MB and of the first overview from 6 331 to 1 707 MB (counted heap); the
+    WASM overview after a 1M import, which ran out of the 4 GiB before, now completes with 2 081 MiB of
+    linear memory ([memory-1m-20261128.md](benchmarks/results/memory-1m-20261128.md));
+  - the second routing pass of a dense organic bus view takes 3 938 ms instead of 15 871 ms (4.03 times
+    faster, median of 5), output byte-identical ([overlap-index-20261127.md](benchmarks/results/overlap-index-20261127.md)).
+
 Not yet: full crossing minimization, guaranteed obstacle-free routes in every
-case, a stable native Node.js adapter (`@arqlet/node` with prebuilt binaries exists, provisional), and a stable API. See
+case, a stable API (the native Node.js adapter `@arqlet/node` exists, provisional; no musl Linux or Intel macOS binaries). See
 [docs/specification.md](docs/specification.md) section 8 for the detailed status.
 
 ## Quick start: browser demo
@@ -115,7 +162,7 @@ depend on the Git repository instead):
 
 ```toml
 [dependencies]
-arqlet = "0.10"
+arqlet = "0.11"
 ```
 
 ```rust
@@ -147,6 +194,20 @@ const laidOut = await createElkLayout(run).layout(graph);   // an elk.layout(gra
 
 `createEngineWorker()` runs the engine in a worker; `renderSvg` and `toReactFlow` draw
 or map a scene.
+
+In a Node server, `@arqlet/node` (provisional) runs the same engine natively, off the event loop,
+with the same interface and a WASM fallback; `loadEngine({engine})` takes `'native'`, `'wasm'` or
+`'auto'` (default: `ARQLET_ENGINE`, else `'auto'`; `run.kind` says which one loaded):
+
+```js
+import {loadEngine} from '@arqlet/node';
+import {createSession} from '@arqlet/engine-client/session.js';
+
+const session = createSession(await loadEngine({engine: 'auto'}));
+```
+
+In a browser the engine is WASM; `loadEngine({query: true})` loads the build with the `query`
+operation. See the [integration guide](docs/integration-guide.md) (*A Node server: the native module*).
 
 ### Integrating: one-shot layout or a session
 
@@ -314,7 +375,8 @@ In the playground: section *Filter* (a box per node kind and edge kind, *Close u
 removeEdges}` (removals first; a removed node takes what it holds and its edges). The
 view keeps its state (collapsed containers, filter); a view with a level of detail,
 communities or groups, or with buses, is laid out as an import of the changed graph lays
-it out (the drawing depends only on the graph and the view). A host can start with aggregated edges between collapsed
+it out (the drawing depends only on the graph and the view; the layout option
+`incrementalPatch`, off and provisional, keeps untouched places instead, see *New in 0.11*). A host can start with aggregated edges between collapsed
 containers and load the member edges of a container when it is opened:
 
 ```js
@@ -392,6 +454,14 @@ against each other (instead of breathing; bounded, nothing drifts away), and the
 twinkle. For a graph that takes a while, the overview page shows a rough
 overview first (the coarse clusters with their strongest links) and lets the full one
 bloom out of it (`apps/playground/progressive.js`).
+
+A host that computes the overview on a server can bound it and continue it (all provisional,
+[integration guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional)):
+`workBudget` makes the answer valid when the budget runs out and says what was left out;
+`start.fill` arranges chosen clusters later; `start.carry: true` starts a switch between two
+partitions from the old places and reports the `movement`; `containerStats: true` adds the inner-edge
+share and modularity per container; `edgeIds: true` lets a host without the graph map traces onto
+edges; `communityAlgorithm: "leiden"` finds communities with Leiden instead of Louvain.
 
 See the [package README](packages/arqlet/README.md) and `apps/playground/overview.html`.
 
