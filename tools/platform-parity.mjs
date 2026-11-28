@@ -83,6 +83,19 @@ const mesh = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/e
 requests.push(['import over the grid bound, sparse repair', {...mesh, options: {...mesh.options, sparseRepairGrid: true}}]);
 // A bus view whose first routing leaves conflicts, so the second routing pass and its overlap resolution run (#212, #229).
 requests.push(['import with the second routing pass', JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), '60', '12', 'organic', 'lines', '60', '250'], {maxBuffer: 1 << 30}).toString())]);
+// An incremental patch (#257, `incrementalPatch`): a few nodes and edges into one container of an organic view, with and
+// without buses; the local path and its checks must give the same answer natively and in WASM.
+for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus lines', 40, 6, 'lines'], ['bus bars', 40, 6, 'bar']]) {
+  const full = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'benchmarks/experiments/bus-mesh.mjs'), String(units), String(buses), 'organic', style, '24', '80'], {maxBuffer: 1 << 30}).toString());
+  full.options = {...full.options, incrementalPatch: true};
+  const parent = full.graph.nodes.find(n => n.parentId).parentId;
+  const added = new Set(full.graph.nodes.filter(n => n.parentId === parent).slice(0, 3).map(n => n.id));
+  const touches = e => added.has(e.source) || added.has(e.target);
+  const overview = {...full, graph: {...full.graph, nodes: full.graph.nodes.filter(n => !added.has(n.id)), edges: full.graph.edges.filter(e => !touches(e))}};
+  const base = JSON.parse(execFileSync(native, {input: JSON.stringify(overview), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push([`incremental patch, ${name}`, {op: 'patch', snapshot: base, expectedRevision: base.revision, expectedLayoutVersion: base.layoutVersion,
+    patch: {nodes: full.graph.nodes.filter(n => added.has(n.id)), edges: full.graph.edges.filter(touches)}}]);
+}
 // The operation `query` (ADR 0021, M5b) on a snapshot and its content, without a session: the rows must be the same
 // natively and in WASM. (Without the cargo feature both engines answer the same refusal, which also compares equal.)
 const imported = JSON.parse(execFileSync(native, {
