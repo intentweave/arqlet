@@ -1,0 +1,129 @@
+name: Node binaries
+# The native module of @arqlet/node (ADR 0030) built for every platform it ships for, checked on that platform, and packed
+# as the npm packages. Two uses:
+#   - a pull request that touches the node packages runs it as a dry run (nothing is published): build, parity check,
+#     pack, install the packed packages into an empty project and load the module natively;
+#   - the release workflow (release.yml) calls it, then publishes the packages it uploads (artifacts `node-package-<key>`,
+#     one tarball of the platform package each, and `node-package-node`, the tarball of @arqlet/node).
+# The platforms and runners are those of tools/node-platforms.mjs (the runners of platforms.yml).
+on:
+  pull_request:
+    paths:
+      - 'packages/node/**'
+      - 'packages/node-*/**'
+      - 'packages/engine-client/**'
+      - 'crates/node/**'
+      - 'tools/node-platforms.mjs'
+      - 'tools/npm-prepack.mjs'
+      - 'tools/release-check.mjs'
+      - 'tools/third-party-notices.mjs'
+      - 'tools/platform-parity.mjs'
+      - 'Cargo.lock'
+      - '.github/workflows/node-binaries.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {key: darwin-arm64, os: macos-latest}
+          - {key: linux-x64-gnu, os: ubuntu-latest}
+          - {key: linux-arm64-gnu, os: ubuntu-24.04-arm}
+          - {key: win32-x64-msvc, os: windows-latest}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      KEY: ${{ matrix.key }}
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - name: The matrix agrees with tools/node-platforms.mjs
+        run: |
+          node tools/node-platforms.mjs --check
+          node --input-type=module -e "
+            const {NODE_PLATFORMS: P} = await import('./tools/node-platforms.mjs');
+            const p = P.find(p => p.key === process.env.KEY);
+            if (!p || p.runner !== process.argv[1]) throw Error('matrix entry ' + process.env.KEY + ' differs from tools/node-platforms.mjs');
+          " "${{ matrix.os }}"
+      - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
+      - uses: Swatinem/rust-cache@v2.7.3
+        with:
+          key: node-${{ matrix.key }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python benchmarks/generate.py --no-manifest
+      - run: python benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/overview-10000.json
+      - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
+      # The same builds as platforms.yml: the parity check compares the module with the native binary and the WASM engine.
+      - run: cargo build --release -p arqlet-runtime --bin layout-command --features query --locked
+      - run: cargo build -p arqlet-wasm --target wasm32-unknown-unknown --release --features query --locked
+      - run: cargo build --release -p arqlet-node --features query --locked
+      # A binary is published only if it answers byte for byte as WASM on its own platform.
+      - run: node tools/platform-parity.mjs --node
+      - run: cd packages/node && node --test
+        env:
+          ARQLET_REQUIRE_NATIVE: '1'
+          ARQLET_NODE_ADDON: ${{ github.workspace }}/target/release/${{ matrix.key == 'win32-x64-msvc' && 'arqlet_node.dll' || (matrix.key == 'darwin-arm64' && 'libarqlet_node.dylib' || 'libarqlet_node.so') }}
+      - name: The notices of the module
+        run: node tools/third-party-notices.mjs --check --package arqlet-node --features query
+      # pnpm pack runs prepack (licenses, the module, the notices) and replaces workspace:* by the exact version.
+      - name: Pack the platform package and @arqlet/node (and what @arqlet/node needs for its WASM fallback)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack" "$RUNNER_TEMP/out"
+          for p in contracts engine-client "node-$KEY" node; do
+            (cd "packages/$p" && pnpm pack --pack-destination "$RUNNER_TEMP/pack")
+          done
+          cp "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz "$RUNNER_TEMP/out/"
+          ls -l "$RUNNER_TEMP/pack"
+      - name: The packed platform package holds the module, the licenses and the notices
+        run: |
+          tar -tzf "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz | sort
+          for f in arqlet.node LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
+            tar -tzf "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz | grep -q "package/$f" || { echo "::error::$f is missing"; exit 1; }
+          done
+          tar -xzOf "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz package/THIRD_PARTY_NOTICES.md | grep -q '^## decypher ' || { echo "::error::no notices of decypher"; exit 1; }
+      - name: Install the packed packages into an empty project and load the module natively
+        run: |
+          mkdir -p "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try" && npm init -y >/dev/null
+          # The other platforms' packages are not on the registry yet in a dry run: npm skips an optional dependency it
+          # cannot fetch. Installing from tarballs only keeps the dry run independent of the registry for the rest.
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/pack/*.tgz
+          node --input-type=module -e "
+            const {loadEngine, nativeBinding} = await import('@arqlet/node');
+            const run = await loadEngine({engine: 'native'});
+            if (run.kind !== 'native') throw Error('not native: ' + run.kind);
+            const graph = {nodes: [{id: 'a', kind: 'k', label: 'a'}, {id: 'b', kind: 'k', label: 'b'}], edges: [{id: 'e', kind: 'k', source: 'a', target: 'b'}]};
+            const imported = await run({op: 'import', graph, limit: 10});
+            if (!imported.ok) throw Error(JSON.stringify(imported));
+            const session = await run.openSession();
+            await session.run({op: 'import', graph, limit: 10});
+            const q = await session.run({op: 'query', query: 'MATCH (n) RETURN count(*)'});
+            if (!q.ok || q.rows?.[0]?.[0] !== 2) throw Error('query: ' + JSON.stringify(q));
+            await session.close();
+            const auto = await loadEngine({engine: 'auto'});
+            if (auto.kind !== 'native') throw Error('auto did not choose native: ' + auto.fallbackReason);
+            const wasm = await loadEngine({engine: 'wasm'});
+            if (wasm.kind !== 'wasm') throw Error('no WASM fallback');
+            console.log('native ok, WASM fallback ok');
+          "
+          test -f "node_modules/@arqlet/node-$KEY/arqlet.node"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-package-${{ matrix.key }}
+          path: ${{ runner.temp }}/out/*.tgz
+          if-no-files-found: error
+          retention-days: 14

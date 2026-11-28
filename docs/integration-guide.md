@@ -56,7 +56,7 @@ The same Rust dispatcher answers every request in three places. A `run` is the f
 | The page | `await loadEngine()` | simplest; long computations block the page |
 | A worker | `workerRun(createEngineWorker())` | the page stays responsive; the usual choice in a browser |
 | A backend | `httpRun('/api')` | the backend runs `layout-command --sessions` (one long-running process, one message per line) or links the Rust crate |
-| A Node server, natively | `loadNativeEngine()` of `@arqlet/node` | provisional, unpublished: the engine in the Node process, every call on libuv's thread pool, sessions in parallel (below) |
+| A Node server, natively | `loadEngine()` of `@arqlet/node` | provisional: the engine in the Node process, every call on libuv's thread pool, sessions in parallel; the recommended engine for large graphs on a server (below) |
 
 Sessions keep their snapshot inside the engine where the engine offers it (`resident: 'auto'`): a request then names the
 change, not the whole state. Without a resident session the snapshot travels with each request.
@@ -74,8 +74,9 @@ The playground (`apps/playground`) implements all three behind one switch; `app.
 
 ### A Node server: the native module (provisional)
 
-`@arqlet/node` (ADR 0030; unpublished for now, build the module with `node packages/node/build.mjs`) runs the engine in
-the Node process without WASM and without a child process. Every call that computes is an asynchronous task on libuv's
+`@arqlet/node` (ADR 0030) runs the engine in the Node process without WASM and without a child process. `npm install
+@arqlet/node` brings the prebuilt module of the platform (macOS arm64, Linux x64 and arm64 with glibc, Windows x64) as
+an optional dependency; any other system builds it (`node packages/node/build.mjs`) or falls back to WASM. Every call that computes is an asynchronous task on libuv's
 thread pool, so the event loop keeps serving requests during a layout; the answers are the same bytes as the WASM
 engine's.
 
@@ -91,6 +92,18 @@ await session.toggle('payments');
 run.kind;                                    // 'native' or 'wasm'
 ```
 
+- **Which engine where.** On a server, native is the recommended engine for large graphs: it computes on libuv's
+  threads next to the event loop, and its memory goes back to the system. In a browser the engine is WASM, with bounded
+  views (an import `limit`, the cluster overview for the whole graph) and, in split mode, the layout precomputed by the
+  backend. WASM on a server is supported for robustness (it is the fallback of `loadEngine({engine: 'auto'})` and
+  needs no binary), including graphs of about a million nodes; it is slower and holds the calling thread, and no speed
+  is claimed for it here.
+- **The prebuilt module has the `query` feature on.** `session.run({op: 'query', query, view: true})` runs Cypher over
+  the session's graph and maps hits onto the view, as the optional browser module of `@arqlet/engine-client` does
+  (`loadEngine({query: true})`); its notices (`decypher` and the other crates) are in `THIRD_PARTY_NOTICES.md` of each
+  platform package. The native module is larger as a result (about 20 MB per platform).
+- **When no module loads**, `'auto'` falls back to WASM and `run.fallbackReason` says why (an unsupported platform such
+  as musl Linux or Intel macOS, or an install with `--no-optional`); `'native'` throws instead.
 - **Sessions in parallel, each in order.** Different sessions run at the same time on the pool's threads; the requests of
   one session run one after the other, in the order sent (the loader queues them). One `loadNativeEngine()` is one store
   of sessions; open one per client view and close it when the view goes.
@@ -104,7 +117,7 @@ run.kind;                                    // 'native' or 'wasm'
   several grow at once). `session.memory()` adds the module's live heap (`heapBytes`). Native memory goes back to the
   system allocator, so recycling is not needed to shrink, but `session.recycle(otherEngine)` still moves a session to a
   WASM engine and back.
-- **Not yet:** progressive publications (`refineProgressive` answers with its final result only), prebuilt binaries.
+- **Not yet:** progressive publications (`refineProgressive` answers with its final result only), binaries for musl Linux and Intel macOS.
   A crash in native code ends the process (panics are caught and answered as errors); a host that needs isolation keeps
   `layout-command --sessions` processes.
 

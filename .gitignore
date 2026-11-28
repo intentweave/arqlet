@@ -29,3 +29,6 @@ __pycache__/
 /packages/query/THIRD_PARTY_NOTICES.md
 # local builds of the native Node module (packages/node/build.mjs)
 /packages/node/*.node
+# the native module and notices of the platform packages of @arqlet/node (tools/npm-prepack.mjs --node-module)
+/packages/node-*/arqlet.node
+/packages/node-*/THIRD_PARTY_NOTICES.md

@@ -4,7 +4,9 @@
 // --release).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
 import {loadEngine, loadNativeEngine, nativeAvailable, nativeLoadError, platformKey} from './index.js';
 import {createEngine} from '../engine-client/wasm-client.js';
@@ -51,6 +53,31 @@ test('platform key names the prebuilt package', () => {
   assert.equal(platformKey('darwin', 'arm64'), 'darwin-arm64');
   assert.equal(platformKey('win32', 'x64'), 'win32-x64-msvc');
   assert.match(platformKey('linux', 'x64'), /^linux-x64-(gnu|musl)$/);
+});
+
+// The loader of an installed package finds the module in `@arqlet/node-<key>/arqlet.node` (a copy of the loader in an
+// empty folder with a fake platform package holding the local build; the packed packages are tested by the release
+// workflow's `node-binaries` job).
+test('the loader resolves the platform package', {skip: skipNative}, () => {
+  const local = process.env.ARQLET_NODE_ADDON || join(import.meta.dirname, `arqlet.${process.platform}-${process.arch}.node`);
+  if (!existsSync(local)) return;
+  const dir = mkdtempSync(join(tmpdir(), 'arqlet-node-loader-'));
+  try {
+    const pkg = join(dir, 'node_modules/@arqlet', `node-${platformKey()}`);
+    mkdirSync(pkg, {recursive: true});
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({name: `@arqlet/node-${platformKey()}`, version: '0.0.0'}));
+    copyFileSync(local, join(pkg, 'arqlet.node'));
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    copyFileSync(join(import.meta.dirname, 'index.js'), join(dir, 'index.js'));
+    const env = {...process.env};
+    delete env.ARQLET_NODE_ADDON;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e',
+      "const {loadEngine} = await import('./index.js'); const run = await loadEngine({engine: 'native'}); console.log(run.kind, (await run({op: 'estimate', request: {op: 'scene'}})).ok);"],
+    {cwd: dir, env, encoding: 'utf8', timeout: 60000});
+    assert.match(out, /^native /);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });
 
 test('an unknown engine choice is refused, a missing module is reported', async () => {

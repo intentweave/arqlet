@@ -13,18 +13,20 @@ Provisional. Arqlet is a prototype; releases are `0.x` and may break any API.
 | npm | `@arqlet/viewer` | SVG renderer, navigation, route helpers, React Flow mapping |
 | npm | `@arqlet/contracts` | bundled TypeScript types (`dist/index.d.ts`, built by `prepack`) |
 | npm | `@arqlet/query` (provisional) | `arqlet-query.wasm` (built by `prepack`), loader and types: queries without the layout engine |
+| npm | `@arqlet/node-darwin-arm64`, `@arqlet/node-linux-x64-gnu`, `@arqlet/node-linux-arm64-gnu`, `@arqlet/node-win32-x64-msvc` (provisional) | the native module of one platform each (`arqlet.node`, built with the feature `query` by the `node-binaries` job), licenses and `THIRD_PARTY_NOTICES.md` |
+| npm | `@arqlet/node` (provisional) | native Node adapter: loader and types, the four platform packages as exact-version optional dependencies, WASM fallback (ADR 0030) |
 
 Not published: `arqlet-wasm` (its output ships in `@arqlet/engine-client`), `arqlet-contracts` (tooling), `arqlet-node`
-(the native Node adapter; its module would ship in per-platform packages of `@arqlet/node`, ADR 0030), `@arqlet/node`
-(`private` until the owner decides to publish it; the plan for its binaries is in ADR 0030, section 3), `arqlet-query-cli` (provisional tool of the query layer), `arqlet-query-wasm` (its output ships in
+(the native Node adapter as a crate; its module ships in the platform packages of `@arqlet/node`, ADR 0030), `arqlet-query-cli` (provisional tool of the query layer), `arqlet-query-wasm` (its output ships in
 `@arqlet/query`), `@arqlet/containment-tree`, `@arqlet/playground`, the examples and the Intentweave exporter.
 
 ## Version bump
 
 1. Set `version` in `[workspace.package]` and every `=x.y.z` in `[workspace.dependencies]` of `Cargo.toml`.
-2. Set `version` in `packages/{arqlet,engine-client,viewer,contracts,query}/package.json` (and in the unpublished
-   `packages/node/package.json`, which keeps the workspace's version). Internal npm dependencies use
-   `workspace:^`; pnpm replaces them with the released version.
+2. Set `version` in `packages/{arqlet,engine-client,viewer,contracts,query,node}/package.json` and in the four
+   `packages/node-<platform>/package.json` (`node tools/node-platforms.mjs --write` writes the latter from
+   `packages/node/package.json`). Internal npm dependencies use `workspace:^` (the platform packages `workspace:*`);
+   pnpm replaces them with the released version.
 3. In `CHANGELOG.md`, move the entries under *Unreleased* to a section `## x.y.z — <date>` with a short summary and,
    when anything breaks, an *Upgrading from* section; keep an empty *Unreleased* above it. Update the version in
    `README.md` (status line and the `arqlet = "x.y"` dependency) and the packaging row of `docs/specification.md`.
@@ -43,6 +45,17 @@ and the WASM adapter with exactly that version. A change of edition is a separat
 cargo publish --dry-run --workspace --exclude arqlet-wasm --exclude arqlet-contracts --exclude arqlet-node \
   --exclude arqlet-query-cli --exclude arqlet-query-wasm
 for p in contracts engine-client viewer arqlet query; do (cd packages/$p && pnpm pack --pack-destination /tmp/arqlet-pack); done
+```
+
+The native Node packages are dry-run by the workflow `node-binaries.yml`, on every pull request that touches them and
+in a release: on each platform's runner it builds `arqlet-node --features query`, runs the parity check
+(`node tools/platform-parity.mjs --node`) and the package tests, packs the platform package with `pnpm pack`
+(`prepack --node-module` copies the module as `arqlet.node` and writes the notices of that platform's target), installs it with
+`@arqlet/node` into an empty project and loads the module natively. For one platform by hand (here the one you are on):
+
+```sh
+cargo build --release -p arqlet-node --features query --locked
+for p in node-darwin-arm64 node; do (cd packages/$p && pnpm pack --pack-destination /tmp/arqlet-pack); done   # your platform's package
 ```
 
 `prepack` (`tools/npm-prepack.mjs`) copies the license files and `CHANGELOG.md`, builds the WASM for `engine-client`
@@ -72,8 +85,12 @@ The workflow then runs, in this order:
    `pnpm pack`, installed into an empty project and imported.
 2. `crates`: the crates not yet on crates.io, with trusted publishing (`rust-lang/crates-io-auth-action`: a short-lived
    token from GitHub's OIDC token; no token is stored).
+   In parallel, `node-binaries` (the workflow `node-binaries.yml`, called from `release.yml`): the native Node modules,
+   built and checked on the four platforms' runners, uploaded as the artifacts `node-package-<key>`.
 3. `npm`: the packages not yet on npm, in dependency order: `pnpm pack` (it runs `prepack` and resolves `workspace:^`
    to the released version), then `npm publish` of the tarball with trusted publishing; npm adds provenance itself.
+   Last, the four platform packages of `@arqlet/node` from the `node-binaries` artifacts (the job fails if one
+   platform is missing: no partial set), then `@arqlet/node`, which needs them.
 4. `github-release`: the GitHub release of the tag, with the CHANGELOG section.
 
 The publishing jobs run in the GitHub environment `release`. Each skips versions the registry already has, so a run that
@@ -98,12 +115,53 @@ from the checked-out tag, which needs `--no-git-checks` (without it pnpm refuses
   `arqlet-scene`, `arqlet-view`, `arqlet-layout`, `arqlet-reference`, `arqlet-elk`, `arqlet-runtime`, `arqlet-query`,
   `arqlet-query-cypher`, `arqlet-query-model`, `arqlet-query-json`): Settings → Trusted Publishing → add GitHub, owner
   `intentweave`, repository `arqlet`, workflow `release.yml`, environment `release`.
-- **npm:** for `arqlet`, `@arqlet/contracts`, `@arqlet/engine-client`, `@arqlet/viewer` and `@arqlet/query`: Settings → Trusted
+- **npm:** for `arqlet`, `@arqlet/contracts`, `@arqlet/engine-client`, `@arqlet/viewer`, `@arqlet/query`, `@arqlet/node` and
+  the four `@arqlet/node-darwin-arm64`, `@arqlet/node-linux-x64-gnu`, `@arqlet/node-linux-arm64-gnu` and
+  `@arqlet/node-win32-x64-msvc` (nine packages; the five new ones are published once by hand first, below): Settings → Trusted
   publisher → GitHub Actions, organization `intentweave`, repository `arqlet`, workflow `release.yml`, environment
   `release`. Then the package can forbid token publishing (Settings → Publishing access).
 
 Requirements the workflow meets: `id-token: write` on the publishing jobs, npm 11.5.1 or later, and no `registry-url`
 in `setup-node` (it writes a token into `.npmrc`, which keeps npm from using OIDC).
+
+## First publication of the native Node packages
+
+Trusted publishing needs each package to exist on npm already, so the first release of `@arqlet/node` and its four
+platform packages is published by hand, from the artifacts of a workflow run of that version (the platform modules can
+only be built on their own platforms; the artifacts are what the runners built and checked):
+
+1. Prepare the version as usual and merge it. Run `release.yml` by hand (`workflow_dispatch` with the version; it builds
+   the modules and publishes nothing) or take the `node-binaries` run of the tag. Wait until it is green.
+2. Download the four tarballs (use an empty folder of its own, the artifacts are untrusted until checked):
+
+   ```sh
+   v=x.y.z; run=<run id of the workflow run>
+   mkdir -p /tmp/arqlet-node-release && cd /tmp/arqlet-node-release
+   gh run download "$run" --repo intentweave/arqlet --pattern 'node-package-*' --dir .
+   ls */*.tgz      # arqlet-node-{darwin-arm64,linux-x64-gnu,linux-arm64-gnu,win32-x64-msvc}-$v.tgz, one per folder
+   ```
+
+   Check that each contains `package/arqlet.node`, both license files and `package/THIRD_PARTY_NOTICES.md`
+   (`tar -tzf`), and that the version is the release's.
+3. Publish the four platform packages, then `@arqlet/node` (the platform packages must exist first):
+
+   ```sh
+   npm login                                    # the account that owns the @arqlet organisation
+   for t in */arqlet-node-*-$v.tgz; do npm publish "$t" --access public; done
+   (cd <checkout of the tag>/packages/node && pnpm pack --pack-destination /tmp/arqlet-node-release/node)
+   npm publish /tmp/arqlet-node-release/node/arqlet-node-$v.tgz --access public
+   ```
+
+   Without trusted publishing there is no provenance for these first versions.
+4. Set up trusted publishing for the five new packages (npm: package → Settings → Trusted publisher → GitHub Actions,
+   organization `intentweave`, repository `arqlet`, workflow `release.yml`, environment `release`). The workflow file is
+   `release.yml` for all of them, although the modules are built by the called `node-binaries.yml`: npm checks the
+   calling workflow of the run that publishes.
+5. Check it: `for p in node node-darwin-arm64 node-linux-x64-gnu node-linux-arm64-gnu node-win32-x64-msvc; do npm view
+   "@arqlet/$p@$v" version; done`, then install `@arqlet/node@$v` into an empty project and load it with `loadEngine({engine:
+   'native'})`.
+
+From the next release on, the tag publishes everything, skipping what is on npm already.
 
 ## Publish by hand (fallback)
 
@@ -131,7 +189,7 @@ missing after it, and a new version can take some minutes to appear.
 ```sh
 v=x.y.z
 # 1. Every npm package has the version.
-for p in arqlet @arqlet/engine-client @arqlet/viewer @arqlet/contracts @arqlet/query; do
+for p in arqlet @arqlet/engine-client @arqlet/viewer @arqlet/contracts @arqlet/query @arqlet/node @arqlet/node-darwin-arm64 @arqlet/node-linux-x64-gnu @arqlet/node-linux-arm64-gnu @arqlet/node-win32-x64-msvc; do
   npm view "$p@$v" version >/dev/null 2>&1 && echo "$p $v" || echo "$p MISSING"
 done
 # 2. The npm entry point installs into an empty project and imports.

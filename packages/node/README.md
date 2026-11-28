@@ -1,4 +1,4 @@
-# @arqlet/node (provisional, unpublished)
+# @arqlet/node (provisional)
 
 The Arqlet graph-layout engine as a native Node.js module (Node-API through napi-rs, `crates/node`), with the interface
 of the WASM engine of `@arqlet/engine-client` and a WASM fallback. Decided in
@@ -27,9 +27,31 @@ sent.
 `loadNativeEngine({sessionBytes})` caps the total estimated weight of the sessions. Over that cap, the least recently
 used idle session is dropped. `run.sessions()` lists the open sessions.
 
-## Build
+## Install and platforms
 
-No prebuilt binaries are published yet. To build the module for this machine, run:
+```sh
+npm install @arqlet/node
+```
+
+The native module comes in one package per platform, installed by npm as an optional dependency of the exact same
+version (npm picks the one whose `os`, `cpu` and `libc` match):
+
+| Platform | Package |
+|---|---|
+| macOS, Apple silicon | `@arqlet/node-darwin-arm64` |
+| Linux x64, glibc | `@arqlet/node-linux-x64-gnu` |
+| Linux arm64, glibc | `@arqlet/node-linux-arm64-gnu` |
+| Windows x64 | `@arqlet/node-win32-x64-msvc` |
+
+The modules are built with the cargo feature `query` (the operation `query`, Cypher over the session's graph); each
+package carries its third-party notices (`THIRD_PARTY_NOTICES.md`). On any other platform (musl Linux such as Alpine,
+Intel macOS, other architectures), or when optional dependencies are switched off, `loadEngine({engine: 'auto'})` falls
+back to the WASM engine and sets `run.fallbackReason`; `loadEngine({engine: 'native'})` throws. Build the module for such
+a machine from source if you need it.
+
+## Build from source
+
+To build the module for this machine, run:
 
 ```sh
 node packages/node/build.mjs            # release; --profile fast for tests; --features query for the query operation
@@ -41,18 +63,16 @@ The loader looks for the module in this order:
 1. the `path` given;
 2. `ARQLET_NODE_ADDON`;
 3. `arqlet.<platform>-<arch>.node` beside `index.js`;
-4. the platform package `@arqlet/node-<key>`, once that is published.
+4. the platform package `@arqlet/node-<key>`, installed with this package.
 
 ## Accepted gaps (ADR 0030, section 8)
 
-- **No prebuilt binaries yet.** Publishing is a separate step (ADR 0030, sections 3 and 9); until then the package is
-  `private`.
 - **Progressive publications are not delivered.** `refineProgressive` answers with its final result only, as the WASM
   engine does without `onPublish`.
 - **Phase timings are per process.** With `timings: true` on calls that run at the same time, one request's
   `timings` can include another's phases, or miss some of its own. The answers themselves are unaffected; measure
   phases one request at a time.
-- **No musl Linux or Intel macOS binaries are planned.** On those systems, build from source with `build.mjs`, or let
+- **No musl Linux or Intel macOS binaries.** On those systems, build from source with `build.mjs`, or let
   `loadEngine({engine: 'auto'})` fall back to WASM.
 
 License: MIT OR Apache-2.0.
