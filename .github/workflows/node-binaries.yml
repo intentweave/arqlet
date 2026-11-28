@@ -91,11 +91,15 @@ jobs:
           ls -l "$RUNNER_TEMP/pack"
       - name: The packed platform package holds the module, the licenses and the notices
         run: |
-          tar -tzf "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz | sort
+          # No `grep -q` on a pipe: it ends early and the shell's pipefail then fails the step on tar's SIGPIPE.
+          tgz=$(ls "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz)
+          list=$(tar -tzf "$tgz" | sort)
+          echo "$list"
           for f in arqlet.node LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
-            tar -tzf "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz | grep -q "package/$f" || { echo "::error::$f is missing"; exit 1; }
+            case "$list" in *"package/$f"*) ;; *) echo "::error::$f is missing"; exit 1;; esac
           done
-          tar -xzOf "$RUNNER_TEMP"/pack/arqlet-node-"$KEY"-*.tgz package/THIRD_PARTY_NOTICES.md | grep -q '^## decypher ' || { echo "::error::no notices of decypher"; exit 1; }
+          notices=$(tar -xzOf "$tgz" package/THIRD_PARTY_NOTICES.md)
+          case "$notices" in *"## decypher "*) ;; *) echo "::error::no notices of decypher"; exit 1;; esac
       - name: Install the packed packages into an empty project and load the module natively
         run: |
           mkdir -p "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try" && npm init -y >/dev/null
