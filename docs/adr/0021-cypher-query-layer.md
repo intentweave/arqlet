@@ -485,9 +485,11 @@ outcomes follow, both recorded in `tests/pinned.tsv`:
 - `RETURN *` would now lower as well. It stays out of scope (it was refused as a side effect of reading the tree), so the
   syntax-tree guard rejects it by name, like `=~`.
 
-The other changes of 0.4.0 need nothing here: `||` falls to the lowering's refusal of unknown operators (lowering it as
-`+` would add numbers that `||` refuses), `trim(… FROM …)` becomes a call of `btrim`, `ltrim` or `rtrim`, which the
-function table rejects, and the `SET` and `REMOVE` changes are behind the rejection of writes.
+Two more changes of 0.4.0 need handling. `||` falls to the lowering's refusal of unknown operators (lowering it as `+`
+would add numbers that `||` refuses). `trim(… FROM …)` is parsed as a call of `trim`, whose arguments the lowering would
+otherwise take for those of `ltrim` or `rtrim` (both are in the function table since 0.10.0) and answer wrongly or with a
+misleading syntax error; the guard refuses every form of it by name as `unsupported`, like `RETURN *`. Supporting the
+forms is possible later, with tests and oracle cases. The `SET` and `REMOVE` changes are behind the rejection of writes.
 
 decypher 0.4.1 (pinned since 2026-11-27) fixes three defects found in review of the upgrade (upstream #154 to #156):
 
