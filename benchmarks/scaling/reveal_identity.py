@@ -17,7 +17,11 @@ VIEWS = {
     "communities": {"communities": 40, "levelOfDetail": {"depth": 0}},
     "hubs": {"communities": 40, "communityHubs": {"top": 0.05}, "levelOfDetail": {"depth": 0}},
     "budget-communities": {"levelOfDetail": {"nodes": 300, "edges": 1000}},
+    "import-with-partial": {"levelOfDetail": {"depth": 0}, "partial": "PARTIAL"},
 }
+
+
+MIN_OK = 8  # of 13 messages: the import and at least seven steps must work in every view
 
 
 def session(binary, messages):
@@ -56,12 +60,20 @@ def main():
         steps.insert(3, {"op": "toggle", "nodeId": containers[len(containers) // 2]})
     bad = 0
     for name, view in VIEWS.items():
+        view = json.loads(json.dumps(view).replace('"PARTIAL"', json.dumps({parent[picks[2]]: [picks[2]]})))
         first = json.dumps({"op": "import", "limit": 10000, "options": view, "graph": graph})
         lines = [first] + [json.dumps(s) for s in steps]
         before, after = session(a.before, lines), session(a.after, lines)
         same = before == after
-        ok = sum(1 for l in after if json.loads(l).get("ok"))
-        print(f"{name}: {len(after)} answers ({ok} ok), {'identical' if same else 'DIFFERENT'}")
+        oks = [bool(json.loads(l).get("ok")) for l in after]
+        failed = [i for i, ok in enumerate(oks) if not ok]
+        names = [("import" if i == 0 else json.dumps(steps[i - 1])[:70]) for i in failed]
+        print(f"{name}: {len(after)} answers ({sum(oks)} ok), {'identical' if same else 'DIFFERENT'}")
+        for n in names:
+            print(f"    error: {n}")
+        if not oks[0] or sum(oks) < MIN_OK:
+            print(f"    too few answers ok (minimum {MIN_OK} with the import)")
+            bad = 1
         if not same:
             bad = 1
             for i, (x, y) in enumerate(zip(before, after)):

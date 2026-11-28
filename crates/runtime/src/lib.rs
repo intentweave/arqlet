@@ -1000,15 +1000,20 @@ fn layout_prepared(
             let (mut snapshot, stages) =
                 arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
             snapshot.source_graph = Some(source.clone());
-            snapshot.structure = Some(std::sync::Arc::new(ViewStructure {
-                source,
-                key,
-                index,
-                view: shared,
-                validated: true,
-                partial: BTreeMap::new(),
-                base: None,
-            }));
+            // An import that already shows containers in part made `shared` with their rests; the kept structure is the one
+            // without them (`structure_of`), so it is made at the first view that needs it.
+            let shown_in_part = !options.partial.is_empty() && !options.hidden.compacts();
+            snapshot.structure = (!shown_in_part).then(|| {
+                std::sync::Arc::new(ViewStructure {
+                    source,
+                    key,
+                    index,
+                    view: shared,
+                    validated: true,
+                    partial: BTreeMap::new(),
+                    base: None,
+                })
+            });
             snapshot.collapsed_ids = collapsed.into_iter().collect();
             snapshot.omitted_unresolved_edges = omitted;
             // A first view over its budget says by how much and why: everything is collapsed that can be, so the rest is
