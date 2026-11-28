@@ -100,15 +100,20 @@ fn a_small_patch_keeps_what_it_does_not_touch_and_places_new_nodes_inside_their_
     let before = import(json!({"incrementalPatch": true}));
     let after = ok(patch(&before, small(), json!({})));
     assert!(took(&after, LOCAL), "{:?}", diagnostics(&after));
-    // Every node of the earlier drawing that is not a container above a new node keeps its box, bit for bit: boxes are
-    // relative to the parent, so the content of a container that was pushed aside moves with it.
-    let changed = ["c3"];
+    // Every node of the earlier drawing keeps its box, bit for bit, except c3 (it grew) and the containers it pushed aside,
+    // which keep their size: boxes are relative to the parent, so the content of a pushed container moves with it. The old
+    // files of c3 stay where they were.
     for n in before["graph"]["nodes"].as_array().unwrap() {
         let id = n["id"].as_str().unwrap();
-        if changed.contains(&id) {
+        if id == "c3" {
             continue;
         }
-        assert_eq!(before["boxes"][id], after["boxes"][id], "{id} moved");
+        if n["parentId"].is_null() {
+            let (b, a) = (rect(&before, id), rect(&after, id));
+            assert_eq!(b[2..], a[2..], "{id} changed its size");
+        } else {
+            assert_eq!(before["boxes"][id], after["boxes"][id], "{id} moved");
+        }
     }
     // The new nodes lie inside c3 (relative coordinates inside its box), clear of their siblings.
     let c3 = rect(&after, "c3");

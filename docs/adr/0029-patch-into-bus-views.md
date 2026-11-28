@@ -1,7 +1,8 @@
 # ADR 0029: A patch into a bus view: lay it out as an import, make that faster, and keep an incremental patch for later
 
 Date: 2026-11-27.
-Status: accepted for C ([#228](https://github.com/intentweave/arqlet/issues/228)) and A1
+Status: option B built behind `incrementalPatch` (#257, 2026-11-28, provisional, off; gate not met, see
+[Option B built](#option-b-built-257)); accepted for C ([#228](https://github.com/intentweave/arqlet/issues/228)) and A1
 ([#229](https://github.com/intentweave/arqlet/issues/229)) on 2026-11-27; the rest proposed. See
 [Decisions of 2026-11-27](#decisions-of-2026-11-27).
 
@@ -182,3 +183,46 @@ The owner accepted the recommendations (comment on #212):
 
 elk-rs (no comparable task for bus views); WASM and other platforms (native probes only); repeated runs of the variants
 (one run each, under load 6 to 11); views larger than 280 units and real exports.
+
+## Option B built (#257)
+
+Built on 2026-11-28 behind `LayoutOptions::incrementalPatch` (provisional, off, omitted when off), for every view that does
+not abstract. Measurements: [incremental-patch-20261128.md](../../benchmarks/results/incremental-patch-20261128.md) (Apple M3,
+release, commit 71f813a, medians of three, load per row).
+
+**What runs.** `patch_snapshot` projects the patched view and, with the option, asks `incremental_patch` (`crates/runtime/src/patch.rs`):
+the containers above a new node and those that held a removed node are placed again (`dirty`), everything else keeps its
+box. In `place` (`crates/layout/src/lib.rs`) an area that has children from before (no pins, no order hints) is not
+arranged again: `push_grown` moves the siblings right of and below a grown child by its growth, and a new child gets a
+free slot next to the siblings it links to, else a free slot inside the content nearest to its middle (grid of 12 units),
+else a row below it (`free_place`). Routes: `local_routes` (ADR 0012) carries routes whose two ends moved alike, routes
+the rest (it now also accepts the bus views, where the earlier drawing names another end for the bus edges); the second
+routing pass routes again only new routes that share a segment or are in conflict, around all others
+(`reroute_touching`). The bus lines are drawn again by the existing `bus_line::collapse` for every bus (the draw is cheap
+next to routing in the measured views; a per-bus redraw was not built).
+
+**Fallback rule** (deterministic; the result's `layoutDiagnostics` has `incrementalPatch: local` or
+`incrementalPatch: full layout: REASON`; the full layout is today's patch, option off for it):
+
+1. more than 20 % of the nodes, or of the edges (source graphs), added or removed;
+2. the containers the patch changes hold more than half of the view's nodes;
+3. a node changes parent or shape, or the patch adds a container with content;
+4. a layered area (the root included) would be placed again;
+5. after the local layout: more sibling overlaps than before, a geometry issue the layout reports, or more (route, leaf)
+   hits plus bus taps through boxes than the drawing before.
+
+**Result against the gate** (hits not above a fresh import, time at most a third): not met as a whole. Small patches into
+organic bus views take 0.11 to 0.18 of a fresh import, but with more hits than the import (167 against 109, 136 against 48):
+the drawing before already had them. Views without buses: 0.34 and fewer hits than the import, more bends. Layered views and
+large patches take the full layout (no win, no loss beyond the checks). A failed local attempt costs up to twice an import.
+The first version, whose hits check was looser, also kept results with more hits (1 229 against 1 408 on the 280/107 mesh,
+fewer than the import there) and layered results five to fourteen times slower than an import.
+
+**Not covered.** Abstracting views (levelOfDetail, communities, groups) take today's path unchanged. A coordinator
+measurement at 1M nodes shows that a patch there costs about an import because the structure, validation and projection of
+the whole graph dominate (10.9 s of which 1.5 s layout); the incremental layout does not touch that, and an incremental
+structure and validation need their own issue. Option B at 100k to 1M nodes (the driver of #249) was not measured.
+
+**Decisions for the owner.** Whether the hits check should compare with a fresh import (an import per patch, which costs
+what the patch saves) or stay with the drawing before; whether views without buses (#234) should take the incremental path
+as a fix; the 20 % shares; per-bus redraw of bus lines.
