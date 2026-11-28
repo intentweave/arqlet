@@ -114,6 +114,123 @@ impl Edge {
         self.weight.map_or(1, |w| w.max(1) as usize)
     }
 }
+/// Provisional (#263): a list that copies share until one of them changes. A clone of the list is a clone of a pointer; a
+/// change through `DerefMut` (or `Extend` and the like) copies the list first when another holds it. Reads see a
+/// `Vec<T>`. Serialized as a plain list, so documents do not change. Graph edges are kept in it, so that the view a
+/// structure derives from a source graph (communities as containers) shares the source's edges instead of copying them.
+pub struct SharedVec<T>(std::sync::Arc<Vec<T>>);
+
+impl<T> SharedVec<T> {
+    /// Whether both hold the same list in memory.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+    /// Trims the list's room to its length, unless another copy shares it (trimming would copy it for nothing).
+    pub fn shrink_to_fit_if_unshared(&mut self) {
+        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
+            list.shrink_to_fit();
+        }
+    }
+    /// Trims the list's room to its length. A list another copy holds is copied only when more than half of its room is
+    /// slack (a small view's edges, projected from a list that grew for a large graph); else it is left as it is.
+    pub fn trim(&mut self)
+    where
+        T: Clone,
+    {
+        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
+            list.shrink_to_fit();
+        } else if self.0.capacity() > 2 * self.0.len() {
+            let mut exact = Vec::with_capacity(self.0.len());
+            exact.extend_from_slice(&self.0);
+            self.0 = std::sync::Arc::new(exact);
+        }
+    }
+    /// The list itself, copied only if it is shared.
+    pub fn into_vec(self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        std::sync::Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
+    }
+}
+impl<T> Clone for SharedVec<T> {
+    fn clone(&self) -> Self {
+        SharedVec(self.0.clone())
+    }
+}
+impl<T> Default for SharedVec<T> {
+    fn default() -> Self {
+        SharedVec(std::sync::Arc::new(Vec::new()))
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for SharedVec<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: PartialEq> PartialEq for SharedVec<T> {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+impl<T> std::ops::Deref for SharedVec<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+impl<T> From<Vec<T>> for SharedVec<T> {
+    fn from(list: Vec<T>) -> Self {
+        SharedVec(std::sync::Arc::new(list))
+    }
+}
+impl<T> FromIterator<T> for SharedVec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        SharedVec(std::sync::Arc::new(iter.into_iter().collect()))
+    }
+}
+impl<T: Clone> IntoIterator for SharedVec<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+impl<'a, T> IntoIterator for &'a SharedVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+impl<'a, T: Clone> IntoIterator for &'a mut SharedVec<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+impl<T: Clone> Extend<T> for SharedVec<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        std::sync::Arc::make_mut(&mut self.0).extend(iter)
+    }
+}
+impl<T: Serialize> Serialize for SharedVec<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for SharedVec<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize(deserializer).map(Into::into)
+    }
+}
+
 /// A graph as it is read: the legacy strategy values in the direction slots are translated here, so that earlier graphs keep
 /// their meaning. Anything else is parsed as it is.
 #[derive(Deserialize)]
@@ -225,7 +342,7 @@ impl TryFrom<GraphWire> for Graph {
             ports: wire.ports,
             edge_ports: wire.edge_ports,
             nodes: wire.nodes,
-            edges: wire.edges,
+            edges: wire.edges.into(),
             buses: wire.buses,
             memberships: wire.memberships,
         })
@@ -299,7 +416,8 @@ pub struct Graph {
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<EdgePorts>>", optional))]
     pub edge_ports: Vec<EdgePorts>,
     pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
+    #[cfg_attr(feature = "ts", ts(as = "Vec<Edge>"))]
+    pub edges: SharedVec<Edge>,
     /// Provisional: explicit buses (ADR 0005): each groups edges drawn on one shared trunk with branches. Membership is never
     /// inferred. Omitted when empty, so earlier documents and drawings do not change.
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Bus>>", optional))]
@@ -1655,7 +1773,7 @@ impl Graph {
     /// Trims every list of the graph to its length (after reading it from text, where lists grow by doubling).
     pub fn shrink_to_fit(&mut self) {
         self.nodes.shrink_to_fit();
-        self.edges.shrink_to_fit();
+        self.edges.shrink_to_fit_if_unshared();
         self.ports.shrink_to_fit();
         self.edge_ports.shrink_to_fit();
         self.buses.shrink_to_fit();
@@ -1983,7 +2101,7 @@ pub fn source_digest(graph: &Graph) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct GraphIndex {
     /// Node id → index into `Graph::nodes` (the first node of an id).
-    pub node: BTreeMap<String, usize>,
+    pub node: NodeLookup,
     /// Each node's parent by index (`None` at the top level or for a parent the graph does not have).
     pub parent: Vec<Option<usize>>,
     /// Whether a node is a container (some node names it as its parent).
@@ -1992,12 +2110,125 @@ pub struct GraphIndex {
     pub ends: Vec<(Option<usize>, Option<usize>)>,
 }
 
+/// Provisional (#263): node id to index. Built from a graph held by an `Arc` (`GraphIndex::of_shared`), it keeps no copy
+/// of the ids: the indices in id order, searched by comparing with the graph's own ids (8 bytes a node against about 120
+/// with a copy of every id). Built from a borrowed graph (`GraphIndex::of`), it keeps the ids. The same answers either way:
+/// the first node of an id, ids in byte order.
+#[derive(Debug, Clone)]
+pub enum NodeLookup {
+    Owned(BTreeMap<String, usize>),
+    Shared {
+        graph: std::sync::Arc<Graph>,
+        /// Node indices ordered by id, the first of equal ids only.
+        order: Vec<usize>,
+    },
+}
+
+impl Default for NodeLookup {
+    fn default() -> Self {
+        NodeLookup::Owned(BTreeMap::new())
+    }
+}
+
+impl NodeLookup {
+    pub fn get(&self, id: &str) -> Option<&usize> {
+        match self {
+            NodeLookup::Owned(map) => map.get(id),
+            NodeLookup::Shared { graph, order } => order
+                .binary_search_by(|&i| graph.nodes[i].id.as_str().cmp(id))
+                .ok()
+                .map(|at| &order[at]),
+        }
+    }
+
+    pub fn contains_key(&self, id: &str) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            NodeLookup::Owned(map) => map.len(),
+            NodeLookup::Shared { order, .. } => order.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The node indices in the order of their ids.
+    pub fn values(&self) -> impl Iterator<Item = &usize> + '_ {
+        let (owned, shared) = match self {
+            NodeLookup::Owned(map) => (Some(map.values()), None),
+            NodeLookup::Shared { order, .. } => (None, Some(order.iter())),
+        };
+        owned
+            .into_iter()
+            .flatten()
+            .chain(shared.into_iter().flatten())
+    }
+}
+
+impl std::ops::Index<&str> for NodeLookup {
+    type Output = usize;
+    fn index(&self, id: &str) -> &usize {
+        self.get(id).expect("a node of the graph")
+    }
+}
+
 impl GraphIndex {
     pub fn of(graph: &Graph) -> Self {
         let mut node = BTreeMap::new();
         for (i, n) in graph.nodes.iter().enumerate() {
             node.entry(n.id.clone()).or_insert(i);
         }
+        Self::with_lookup(graph, NodeLookup::Owned(node))
+    }
+
+    /// `of` for a graph held by an `Arc`: the index keeps the graph, not a copy of its ids (see `NodeLookup`). The graph
+    /// must stay the one the index describes (it is never changed in place).
+    pub fn of_shared(graph: std::sync::Arc<Graph>) -> Self {
+        let mut order: Vec<usize> = (0..graph.nodes.len()).collect();
+        // By id, equal ids by position, so that the first of them is the one kept.
+        order.sort_unstable_by(|&a, &b| {
+            graph.nodes[a]
+                .id
+                .cmp(&graph.nodes[b].id)
+                .then_with(|| a.cmp(&b))
+        });
+        order.dedup_by(|b, a| graph.nodes[*a].id == graph.nodes[*b].id);
+        order.shrink_to_fit();
+        let lookup = NodeLookup::Shared {
+            graph: graph.clone(),
+            order,
+        };
+        Self::with_lookup(&graph, lookup)
+    }
+
+    /// The same index with its ids dropped for the graph, which must be the one it was built from.
+    pub fn into_shared(self, graph: std::sync::Arc<Graph>) -> Self {
+        let GraphIndex {
+            node,
+            parent,
+            container,
+            ends,
+        } = self;
+        let node = match node {
+            NodeLookup::Owned(map) => NodeLookup::Shared {
+                graph,
+                order: map.into_values().collect(),
+            },
+            shared => shared,
+        };
+        GraphIndex {
+            node,
+            parent,
+            container,
+            ends,
+        }
+    }
+
+    fn with_lookup(graph: &Graph, node: NodeLookup) -> Self {
         let parent: Vec<Option<usize>> = graph
             .nodes
             .iter()

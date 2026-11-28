@@ -16,6 +16,47 @@ struct Kept {
     used: u64,
 }
 
+/// The request of a message: a value (`handle`) or its text as it came (`handle_line`; `None` when the message has none or
+/// it is `null`).
+enum Body<'a> {
+    Value(&'a Value),
+    Text(Option<&'a str>),
+}
+
+/// What a session answered, as a value or as text.
+enum Answer {
+    Value(Value),
+    Text(String),
+}
+
+impl Answer {
+    fn into_text(self) -> String {
+        match self {
+            Answer::Value(v) => v.to_string(),
+            Answer::Text(t) => t,
+        }
+    }
+
+    fn into_value(self) -> Value {
+        match self {
+            Answer::Value(v) => v,
+            Answer::Text(t) => serde_json::from_str(&t).unwrap_or(Value::Null),
+        }
+    }
+}
+
+/// The text of a request as the engine reads it. As the value route wrote it (`Value::to_string`) for an `estimate`,
+/// whose answer depends on the length of its request, and for no request at all (`null`); as it came otherwise.
+fn text_of(text: Option<&str>) -> std::borrow::Cow<'_, str> {
+    match text {
+        None => "null".into(),
+        Some(t) if crate::estimate::is_estimate(t) => serde_json::from_str::<Value>(t)
+            .map(|v| v.to_string())
+            .map_or(t.into(), Into::into),
+        Some(t) => t.into(),
+    }
+}
+
 /// The open sessions of a backend process.
 #[derive(Default)]
 pub struct SessionStore {
@@ -53,14 +94,66 @@ impl SessionStore {
     /// Answers one message of the line protocol (see `layout-command`): `{"session": "open"}`, `{"session": id, "request":
     /// …}`, `{"session": id, "close": true}`, `{"request": …}` without a session, `{"sessions": "list"}`.
     pub fn handle(&mut self, message: &Value) -> String {
+        self.handle_parts(
+            &message["session"],
+            &message["sessions"],
+            &message["close"],
+            Body::Value(&message["request"]),
+        )
+    }
+
+    /// `handle` for a line of text (provisional, #263): the message is read without a JSON value of the whole line, so the
+    /// request in it (an import carries a whole graph, which as a value takes 10 times its text) goes to its session as
+    /// text and is read straight into its types there. The same answers as `handle` on the line's value; a line this
+    /// reading refuses (not an object, a field twice) is read the general way, with the errors it has always given.
+    pub fn handle_line(&mut self, line: &str) -> String {
+        /// The fields of a message; the request stays text.
+        #[derive(serde::Deserialize)]
+        struct Message<'a> {
+            #[serde(default)]
+            session: Value,
+            #[serde(default)]
+            sessions: Value,
+            #[serde(default)]
+            close: Value,
+            #[serde(default, borrow)]
+            request: Option<&'a serde_json::value::RawValue>,
+        }
+        // Only an object: serde reads a struct from an array too, field by field, and `["open"]` would open a session.
+        let typed = if crate::protocol::is_object_text(line) {
+            serde_json::from_str::<Message>(line).ok()
+        } else {
+            None
+        };
+        match typed {
+            Some(message) => self.handle_parts(
+                &message.session,
+                &message.sessions,
+                &message.close,
+                Body::Text(message.request.map(|r| r.get())),
+            ),
+            None => match serde_json::from_str::<Value>(line) {
+                Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
+                Ok(message) => self.handle(&message),
+            },
+        }
+    }
+
+    fn handle_parts(
+        &mut self,
+        session: &Value,
+        sessions: &Value,
+        close: &Value,
+        request: Body<'_>,
+    ) -> String {
         self.clock += 1;
         // The ids of the open sessions (a host that keeps its own keys learns which ones the limit dropped).
-        if message["sessions"].as_str() == Some("list") {
+        if sessions.as_str() == Some("list") {
             let ids: Vec<u64> = self.open.keys().copied().collect();
             return json!({"ok": true, "sessions": ids, "bytes": self.bytes(), "evicted": self.evicted})
                 .to_string();
         }
-        match &message["session"] {
+        match session {
             Value::String(s) if s == "open" => {
                 self.next += 1;
                 self.open.insert(
@@ -73,7 +166,7 @@ impl SessionStore {
                 );
                 json!({"ok": true, "session": self.next}).to_string()
             }
-            Value::Number(n) => match (n.as_u64(), message["close"].as_bool()) {
+            Value::Number(n) => match (n.as_u64(), close.as_bool()) {
                 (Some(id), Some(true)) => {
                     self.open.remove(&id);
                     json!({"ok": true}).to_string()
@@ -82,20 +175,27 @@ impl SessionStore {
                     let Some(kept) = self.open.get_mut(&id) else {
                         return json!({"ok": false, "error": "Unknown session"}).to_string();
                     };
-                    let answer = kept.session.run_value(&message["request"]);
+                    let answer = match request {
+                        Body::Value(v) => Answer::Value(kept.session.run_value(v)),
+                        Body::Text(text) => Answer::Text(kept.session.run(&text_of(text))),
+                    };
                     kept.bytes = kept.session.heap_estimate();
                     kept.used = self.clock;
                     let dropped = self.keep_within_limit(id);
-                    let mut answer = answer;
-                    if dropped > 0 {
-                        // Says that other sessions were dropped for the limit (they answer as unknown from now on).
-                        answer["evictedSessions"] = json!(dropped);
+                    if dropped == 0 {
+                        return answer.into_text();
                     }
+                    // Says that other sessions were dropped for the limit (they answer as unknown from now on).
+                    let mut answer = answer.into_value();
+                    answer["evictedSessions"] = json!(dropped);
                     answer.to_string()
                 }
                 _ => json!({"ok": false, "error": "Invalid session"}).to_string(),
             },
-            Value::Null => crate::dispatch(&message["request"].to_string()),
+            Value::Null => match request {
+                Body::Value(v) => crate::dispatch(&v.to_string()),
+                Body::Text(text) => crate::dispatch(&text_of(text)),
+            },
             _ => json!({"ok": false, "error": "Invalid session"}).to_string(),
         }
     }

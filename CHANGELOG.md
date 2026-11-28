@@ -143,6 +143,41 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Changed
 
+- **Memory at 1M nodes: one copy of the graph's edges, no whole JSON values for large requests, less held through an edit**
+  (#263, #247, #248; no change to any answer: the 48 requests of `tools/platform-parity.mjs` give the same SHA-256
+  digests as main, the default fingerprints are identical, `cargo test --workspace` passes). `Graph::edges` is a
+  `SharedVec<Edge>` (provisional, `arqlet_model`): a list that copies share until one changes it (reads see a
+  `Vec`, serialized as a list), so the view a structure derives from the source graph (communities as containers) shares
+  the source's edges instead of holding a second copy, and so does the view a `reveal` derives; `GraphIndex::of_shared`
+  keeps the graph instead of a copy of every id (`GraphIndex::node` is a `NodeLookup`: `get`, `contains_key`,
+  `values`, the same answers). A view's lists are trimmed to their length, and a patch builds no sets of every id.
+  `SessionStore::handle_line` reads a store line without a JSON value of it (`layout-command --sessions` uses it); a
+  session reads the request of an import, a timed request, an overview and a stateless edit straight into its types
+  (`split_typed`); `dispatch` reads an edit's snapshot into its type and does not write a request with `timings` out
+  again; the overview reads its graph in place. A session lets go of the earlier structure before an import or a patch
+  derives its own. Measured with `benchmarks/session-memory` (`session-ops`, counted heap, release build, the #249
+  messages): at 1M nodes the heap a session keeps after the import goes from 765 to 516 MB, the peak of the import
+  through the store from 3 111 to 1 147 MB (one-pass session: 1 256 to 802), of a small patch from 1 868 to 579 MB, of
+  the first overview from 6 331 to 1 707 MB. The WASM overview after an import at 1M, which ran out of the 4 GiB
+  before, is in the [results](benchmarks/results/memory-1m-20261128.md). One effect is not a memory change: an
+  `import` read from text in a session now also drops the snapshots `keep` holds, as the general way and the documentation
+  say. The estimate's tables (`estimate.rs`) are not recalibrated (see the results file).
+
+  **Breaking for Rust users of `arqlet-model`** (provisional API): `Graph::edges` is a `SharedVec<Edge>`, not a `Vec<Edge>`.
+  It dereferences to `Vec<Edge>` (reads, `push`, `retain`, indexing and iteration work; a change through `DerefMut`
+  copies the list first when another graph shares it), but it is not a `Vec`: a struct literal needs `.into()`, `.clone()`
+  gives a `SharedVec` (shared, not copied), it does not compare with a `Vec`, has no `Eq`, `Hash` or `Ord`, and owned
+  `into_iter` needs `Clone`. `GraphIndex::node` is a `NodeLookup`, not a `BTreeMap<String, usize>`: only `get`,
+  `contains_key`, `len`, `is_empty`, `values` and indexing by `&str` remain (`keys`, `iter` and the other map methods are
+  gone). JSON, snapshots and the protocol are unchanged.
+
+  Small behaviour changes: a failed or stale import or patch in a session drops the structure cache (answers stay correct;
+  the next view derives the structure again, and the session's `memory` and eviction weights differ after a refused
+  request); a store line is read as an object only (an array line goes the general way, as before); deeply nested requests
+  near the JSON recursion limit are read by the typed paths with their own limit, so a request nested that deep inside a
+  store line is now accepted where the value of the whole line was refused; the weight of a session read from text is lower
+  (its lists are trimmed), so a store with a byte limit evicts a little later.
+
 - **Overview: `start.nodes` entries refuse unknown keys** (#241, behaviour change): an entry accepts `x`, `y`, `r` and
   `parent` only (as the typed `OverviewPlace`); a request that sent another key (a misspelling, say) was answered before
   with the key ignored and is now refused (`Overview start nodes <id> has an unknown key: …`). A session given a new

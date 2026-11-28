@@ -1667,7 +1667,8 @@ mod tests {
                 source: "a".into(),
                 target: Some("b".into()),
                 weight: None,
-            }],
+            }]
+            .into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

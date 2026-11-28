@@ -10,7 +10,6 @@
 //! The host serializes the messages, bounds their time and the number of sessions, and restarts the process if it has
 //! to (the sessions are lost then). With `--session-bytes N` the process drops the least recently used sessions while the
 //! sessions together weigh more than `N` bytes (estimated); a message to a dropped one is answered as an unknown session.
-use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
 fn main() {
@@ -46,10 +45,8 @@ fn sessions() {
         if line.trim().is_empty() {
             continue;
         }
-        let answer = match serde_json::from_str::<Value>(&line) {
-            Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
-            Ok(message) => store.handle(&message),
-        };
+        // The line is read as text and the request in it goes on as text (#263): no JSON value of a whole graph.
+        let answer = store.handle_line(&line);
         let mut out = stdout.lock();
         if writeln!(out, "{answer}").and_then(|_| out.flush()).is_err() {
             break;

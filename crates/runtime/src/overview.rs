@@ -637,7 +637,14 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
 
 /// The graph of a request, checked.
 pub(crate) fn graph_of(v: &Value) -> Result<Graph, String> {
-    let graph: Graph = serde_json::from_value(v["graph"].clone()).map_err(|e| e.to_string())?;
+    // Read from the value in place: a clone of it first would hold the graph's JSON twice (#263).
+    let graph =
+        <Graph as serde::Deserialize>::deserialize(&v["graph"]).map_err(|e| e.to_string())?;
+    checked_graph(graph)
+}
+
+/// A request's graph, checked (size and validity).
+pub(crate) fn checked_graph(graph: Graph) -> Result<Graph, String> {
     if graph.nodes.len() > MAX_OVERVIEW_NODES {
         return Err(format!(
             "An overview takes at most {MAX_OVERVIEW_NODES} nodes"
@@ -645,6 +652,20 @@ pub(crate) fn graph_of(v: &Value) -> Result<Graph, String> {
     }
     validate(&graph)?;
     Ok(graph)
+}
+
+/// The request without its `graph` (which nothing after the graph's reading looks at): a copy of the rest, not of the
+/// graph's JSON (#263).
+fn without_graph(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| key.as_str() != "graph")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// The options the cluster hierarchy depends on (and nothing else): a session lays out again on the hierarchy it has
@@ -1061,9 +1082,16 @@ impl OverviewSession {
     /// Answers one `overview` request (`{ok, overview}`, or `{ok: false, error}`); a refused request changes nothing.
     /// With `"columns": true` the numeric arrays stay in the session (`columns()`) and the answer's `overview` lists them.
     pub fn run(&mut self, v: &Value, threads: usize) -> Value {
+        self.run_with(v, None, threads)
+    }
+
+    /// `run` for a request whose `graph` was read into its type apart from the rest of the request (`graph`; `v` holds
+    /// everything else, #263): the answer is that of `run` on the request with the graph in it, without a JSON value of the
+    /// graph.
+    pub fn run_with(&mut self, v: &Value, graph: Option<Graph>, threads: usize) -> Value {
         self.columns = None;
         let columnar = v["columns"].as_bool() == Some(true);
-        match self.overview(v, threads) {
+        match self.overview(v, graph, threads) {
             Ok((overview, same)) if columnar => {
                 let columns = crate::columns::OverviewColumns::of(
                     overview,
@@ -1087,11 +1115,11 @@ impl OverviewSession {
     /// asks to `carry` (#239), or comes with a new graph (#241: a session given another graph with `start: {}` continues
     /// from its own last places by id, as the graph may differ from the one those places belong to); `None` for any other
     /// request.
-    fn places_to_carry(&self, v: &Value) -> Result<Option<Value>, String> {
+    fn places_to_carry(&self, v: &Value, has_graph: bool) -> Result<Option<Value>, String> {
         let Some(start) = v.get("start").filter(|s| s.is_object()) else {
             return Ok(None);
         };
-        let wanted = carry_of(start)? || v.get("graph").is_some();
+        let wanted = carry_of(start)? || has_graph;
         if !wanted || start.get("x").is_some() || start.get("nodes").is_some() {
             return Ok(None);
         }
@@ -1115,12 +1143,18 @@ impl OverviewSession {
 
     /// The overview, and whether it was laid out on the clusters of the session's last overview, with the same
     /// `edgeData` (so that a positions-only answer is enough).
-    fn overview(&mut self, v: &Value, threads: usize) -> Result<(Overview, bool), String> {
+    fn overview(
+        &mut self,
+        v: &Value,
+        graph: Option<Graph>,
+        threads: usize,
+    ) -> Result<(Overview, bool), String> {
         let options = options_of(v)?;
-        let new_graph = if v.get("graph").is_some() {
-            Some(graph_of(v)?)
-        } else {
-            None
+        let has_graph = graph.is_some() || v.get("graph").is_some();
+        let new_graph = match graph {
+            Some(graph) => Some(checked_graph(graph)?),
+            None if has_graph => Some(graph_of(v)?),
+            None => None,
         };
         let graph = match (&new_graph, &self.graph) {
             (Some(g), _) | (None, Some(g)) => g,
@@ -1134,9 +1168,9 @@ impl OverviewSession {
         // `start: {carry: true}` without positions (#239): continue by id from the last overview, with each node's
         // parent, as a host sends `start.nodes` from that answer; also after the groups or the graph changed.
         let carried;
-        let v = match self.places_to_carry(v)? {
+        let v = match self.places_to_carry(v, has_graph)? {
             Some(nodes) => {
-                let mut request = v.clone();
+                let mut request = without_graph(v);
                 request["start"]["nodes"] = nodes;
                 carried = request;
                 &carried
@@ -1174,7 +1208,7 @@ impl OverviewSession {
             (None, None) => return Err("The overview session lost its hierarchy".into()),
         };
         // A start without positions continues from the last layout of the same clusters.
-        let mut request = v.clone();
+        let mut request = without_graph(v);
         if let Some(start) = request.get_mut("start").and_then(Value::as_object_mut) {
             if !start.contains_key("x") && !start.contains_key("nodes") {
                 let last =
