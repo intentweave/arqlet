@@ -5,7 +5,7 @@
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
 use crate::{abstracts, project_view, view_options, View};
-use arqlet_model::{validate, Graph, GraphPatch, NodeShape, Snapshot};
+use arqlet_model::{validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn patch_snapshot(
@@ -191,12 +191,44 @@ pub fn patch_snapshot(
     // their earlier plans without the ordering an import rebuilds, and organic areas with bus bars started from the
     // earlier places: 1 043 to 2 091 routes through nodes where an import has none, 1 374 where it has 36
     // (benchmarks/results/bus-patch-20261127.md). Organic views with bus lines were already laid out as an import.
-    let mut result = if abstracts(&layout_options) || has_buses(&projected) {
-        arqlet_layout::compute(&projected, None, &BTreeSet::new(), &layout_options)?
+    // Provisional (`incrementalPatch`, #257, ADR 0029 B): a view that does not abstract keeps what the patch does not touch;
+    // a large patch, or a local result that fails the cheap checks, takes the path below (and says so).
+    let mut note = None;
+    let incremental = if layout_options.incremental_patch && !abstracts(&layout_options) {
+        match incremental_patch(snapshot, &graph, &projected, &layout_options) {
+            Ok(local) => {
+                note = Some(INCREMENTAL_LOCAL.to_string());
+                Some(local)
+            }
+            Err(reason) => {
+                note = Some(format!("{INCREMENTAL_FULL}: {reason}"));
+                None
+            }
+        }
     } else {
-        let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
-        arqlet_layout::compute(&projected, Some(snapshot), &dirty, &layout_options)?
+        if layout_options.incremental_patch {
+            note = Some(format!("{INCREMENTAL_FULL}: the view abstracts"));
+        }
+        None
     };
+    let mut result = if let Some(local) = incremental {
+        local
+    } else {
+        // The layout of a patch without the option, the option off for it (and on again in the snapshot).
+        let plain = LayoutOptions {
+            incremental_patch: false,
+            ..layout_options.clone()
+        };
+        let mut full = if abstracts(&layout_options) || has_buses(&projected) {
+            arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)?
+        } else {
+            let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
+            arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?
+        };
+        full.options.incremental_patch = layout_options.incremental_patch;
+        full
+    };
+    result.layout_diagnostics.extend(note);
     result.revision = snapshot.revision + 1;
     result.base_revision = Some(snapshot.revision);
     result.layout_version = snapshot
@@ -207,6 +239,218 @@ pub fn patch_snapshot(
     result.collapsed_ids = collapsed.into_iter().collect();
     result.omitted_unresolved_edges = omitted;
     Ok(result)
+}
+
+/// `layoutDiagnostics` of a patch laid out under `incrementalPatch`: the local path ran, or the full layout did (with the reason).
+pub const INCREMENTAL_LOCAL: &str = "incrementalPatch: local";
+pub const INCREMENTAL_FULL: &str = "incrementalPatch: full layout";
+
+/// Provisional (`incrementalPatch`): a patch that adds or removes more than this share of the view's nodes, or of its edges,
+/// is laid out in full: past it the untouched part is no longer most of the drawing, and a layout from the start is as
+/// cheap as repairing it (measured: benchmarks/results/incremental-patch-20261128.md).
+const MAX_CHANGED_SHARE: f64 = 0.2;
+/// The same for the nodes inside the containers the patch grows or shrinks (the root left out), as a share of all nodes.
+const MAX_AFFECTED_SHARE: f64 = 0.5;
+
+/// Provisional (`incrementalPatch`): the patched view laid out from the earlier drawing, placing again only the containers
+/// the patch changes (new nodes next to the nodes they link to, grown containers pushing their neighbours) and routing only
+/// the new edges and the routes whose obstacles moved. `Err(reason)` when the patch is large, cannot be continued, or the
+/// local result runs routes through nodes or overlaps boxes where the drawing before did not; the caller lays the view out
+/// as it does without the option. Pure function of the snapshot, the view and the options.
+fn incremental_patch(
+    snapshot: &Snapshot,
+    source: &Graph,
+    view: &Graph,
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
+    let before = &snapshot.graph;
+    if snapshot.boxes.is_empty() || before.nodes.is_empty() {
+        return Err("no earlier drawing".into());
+    }
+    let old_nodes: BTreeMap<&str, &arqlet_model::Node> =
+        before.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let new_nodes: BTreeMap<&str, &arqlet_model::Node> =
+        view.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let added: Vec<&str> = new_nodes
+        .keys()
+        .filter(|id| !old_nodes.contains_key(**id))
+        .copied()
+        .collect();
+    let removed: Vec<&str> = old_nodes
+        .keys()
+        .filter(|id| !new_nodes.contains_key(**id))
+        .copied()
+        .collect();
+    if old_nodes.iter().any(|(id, a)| {
+        new_nodes
+            .get(id)
+            .is_some_and(|b| a.parent_id != b.parent_id || a.shape != b.shape)
+    }) {
+        return Err("a node changed its parent or shape".into());
+    }
+    // The share of changed edges is read from the source graphs (the layout names other ends for bus edges).
+    let source_before = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let ids_before: BTreeSet<&str> = source_before.edges.iter().map(|e| e.id.as_str()).collect();
+    let ids_after: BTreeSet<&str> = source.edges.iter().map(|e| e.id.as_str()).collect();
+    let edges_changed = ids_before.symmetric_difference(&ids_after).count();
+    let nodes_changed = added.len() + removed.len();
+    let share = |changed: usize, total: usize| changed as f64 / total.max(1) as f64;
+    if share(nodes_changed, view.nodes.len().max(before.nodes.len())) > MAX_CHANGED_SHARE {
+        return Err(format!(
+            "the patch changes {nodes_changed} of {} nodes (limit {:.0} %)",
+            view.nodes.len(),
+            MAX_CHANGED_SHARE * 100.
+        ));
+    }
+    if share(edges_changed, ids_after.len().max(ids_before.len())) > MAX_CHANGED_SHARE {
+        return Err(format!(
+            "the patch changes {edges_changed} of {} edges (limit {:.0} %)",
+            ids_after.len(),
+            MAX_CHANGED_SHARE * 100.
+        ));
+    }
+    // A new container (a new node with children of its own) is arranged as at an import, which the local path does not do.
+    if view.nodes.iter().any(|n| {
+        n.parent_id
+            .as_deref()
+            .is_some_and(|p| !old_nodes.contains_key(p))
+    }) {
+        return Err("the patch adds a container with its content".into());
+    }
+    // The containers placed again: those above a new node, and those that held a removed node.
+    let mut dirty: BTreeSet<String> = BTreeSet::new();
+    let parent: BTreeMap<&str, Option<&str>> = new_nodes
+        .iter()
+        .map(|(id, n)| (*id, n.parent_id.as_deref()))
+        .collect();
+    let up = |start: Option<&str>, dirty: &mut BTreeSet<String>| {
+        let mut at = start;
+        while let Some(id) = at {
+            if !dirty.insert(id.to_string()) {
+                break;
+            }
+            at = parent.get(id).copied().flatten();
+        }
+    };
+    for id in &added {
+        up(Some(id), &mut dirty);
+    }
+    for id in &removed {
+        let former = old_nodes[id].parent_id.as_deref();
+        up(former.filter(|p| new_nodes.contains_key(p)), &mut dirty);
+    }
+    // A layered area placed again (the root included) is laid out as an import: its ranks come from the whole area, and
+    // continuing it took 5 to 14 times an import's time and drew more crossings and bends on the measured views
+    // (benchmarks/results/incremental-patch-20261128.md).
+    for area in std::iter::once(None).chain(dirty.iter().map(|d| Some(d.as_str()))) {
+        if matches!(
+            view.area_mode(area),
+            Ok(arqlet_model::Mode::Orientation(_) | arqlet_model::Mode::Chooser(_))
+        ) {
+            return Err(format!(
+                "the area {} is layered; an import is cheaper there",
+                area.unwrap_or("<root>")
+            ));
+        }
+    }
+    // Containers whose content grows or shrinks, and how much of the view lies inside them.
+    let affected: BTreeSet<&str> = dirty
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !added.contains(id))
+        .collect();
+    let inside = view
+        .nodes
+        .iter()
+        .filter(|n| {
+            let mut at = n.parent_id.as_deref();
+            while let Some(p) = at {
+                if affected.contains(p) {
+                    return true;
+                }
+                at = parent.get(p).copied().flatten();
+            }
+            false
+        })
+        .count();
+    if share(inside, view.nodes.len()) > MAX_AFFECTED_SHARE {
+        return Err(format!(
+            "the containers the patch changes hold {inside} of {} nodes (limit {:.0} %)",
+            view.nodes.len(),
+            MAX_AFFECTED_SHARE * 100.
+        ));
+    }
+    let local = arqlet_layout::compute(view, Some(snapshot), &dirty, options)
+        .map_err(|e| format!("the local layout failed: {e}"))?;
+    let (overlaps_before, overlaps_now) = (
+        arqlet_layout::sibling_overlaps(snapshot),
+        arqlet_layout::sibling_overlaps(&local),
+    );
+    if overlaps_now > overlaps_before {
+        return Err(format!(
+            "the local result overlaps {overlaps_now} pairs of boxes (before: {overlaps_before})"
+        ));
+    }
+    // Routes through nodes (the cheap count of the repair) and bus taps through boxes: not more than the drawing before had.
+    let line_hits = |s: &Snapshot| arqlet_layout::leaf_hits(s) + tap_hits(s);
+    let before_hits = line_hits(snapshot);
+    let allowed = before_hits;
+    let now = line_hits(&local);
+    if now > allowed {
+        return Err(format!(
+            "the local result runs {now} routes and bus taps through nodes (before the patch: {allowed})"
+        ));
+    }
+    Ok(local)
+}
+
+/// The bus taps that run into a box other than their own node's (or a container of it) by more than half a unit: the cheap
+/// count of what the bus lines draw through nodes (the routes of the taps are not drawn).
+fn tap_hits(snapshot: &Snapshot) -> usize {
+    if snapshot.bus_lines.is_empty() {
+        return 0;
+    }
+    let graph = &snapshot.graph;
+    let parent: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let boxes = arqlet_layout::absolute_all(graph, &snapshot.boxes);
+    let leaves: Vec<(&str, &arqlet_model::Rect)> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| boxes.get(&n.id).map(|r| (n.id.as_str(), r)))
+        .collect();
+    let node_of: BTreeMap<&str, &str> = graph
+        .buses
+        .iter()
+        .flat_map(|b| b.taps.iter().map(|t| (t.edge.as_str(), t.node.as_str())))
+        .collect();
+    let mut hits = 0;
+    for line in snapshot.bus_lines.values() {
+        for (edge, points) in &line.taps {
+            let mut own: BTreeSet<&str> = BTreeSet::new();
+            let mut at = node_of.get(edge.as_str()).copied();
+            while let Some(id) = at {
+                own.insert(id);
+                at = parent.get(id).copied().flatten();
+            }
+            let hit = leaves.iter().any(|(id, r)| {
+                !own.contains(id)
+                    && points.windows(2).any(|w| {
+                        let (x0, x1) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
+                        let (y0, y1) = (w[0].y.min(w[1].y), w[0].y.max(w[1].y));
+                        x1 > r.x + 0.5
+                            && x0 < r.x + r.width - 0.5
+                            && y1 > r.y + 0.5
+                            && y0 < r.y + r.height - 0.5
+                    })
+            });
+            hits += usize::from(hit);
+        }
+    }
+    hits
 }
 
 /// Whether the view the layout sees has buses: given as data or as edges (`Graph::buses`), or as nodes of shape `busLine`.

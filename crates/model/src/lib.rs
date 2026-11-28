@@ -2415,6 +2415,13 @@ pub struct LayoutOptions {
     /// boxes. Views within the bound are drawn as without the option. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub sparse_repair_grid: bool,
+    /// Provisional (#257, ADR 0029 B): a `patch` into a view that does not abstract keeps the places of what the patch does
+    /// not touch, places the new nodes inside their containers, lets grown containers push their neighbours, and routes
+    /// only the new edges and the routes whose obstacles moved; a large patch, or a local result that runs routes through
+    /// nodes or overlaps boxes where a cheap check says an import would not, is laid out as an import (the patched
+    /// snapshot's `layoutDiagnostics` says which path ran). Omitted when off; a patch is then laid out as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub incremental_patch: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -3017,6 +3024,7 @@ impl Default for LayoutOptions {
             organic_iterations: None,
             organic_gap: None,
             sparse_repair_grid: false,
+            incremental_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,

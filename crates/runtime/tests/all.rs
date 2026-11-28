@@ -64,6 +64,8 @@ mod graph_roundtrip;
 mod holding;
 #[path = "import_limit.rs"]
 mod import_limit;
+#[path = "incremental_patch.rs"]
+mod incremental_patch;
 #[path = "interactive_continuation.rs"]
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]

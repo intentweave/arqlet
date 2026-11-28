@@ -1094,7 +1094,10 @@ fn compute_counted_inner(
         && snapshot.route_conflicts.len() <= engine_choice::MAX_REROUTED_ROUTES
         && snapshot.options.hierarchical_ordering
     {
-        let mut routed = reroute(&snapshot);
+        let mut routed = match previous.filter(|_| options.incremental_patch && used_local) {
+            Some(earlier) => reroute_touching(&snapshot, &touched_routes(&snapshot, earlier)),
+            None => reroute(&snapshot),
+        };
         labels::decorate(&mut routed);
         let mut repaired = finish(routed)?;
         labels::decorate(&mut repaired);
@@ -1126,6 +1129,18 @@ fn compute_counted_inner(
         }
         (snapshot, stages)
     })
+}
+
+/// Provisional (`incrementalPatch`): the routes of `snapshot` the second pass may route again, by edge id: those the earlier
+/// drawing did not have. A route the edit only carried along or repaired keeps what the local routing gave it.
+fn touched_routes(snapshot: &Snapshot, earlier: &Snapshot) -> BTreeSet<String> {
+    let before: BTreeSet<&str> = earlier.routes.iter().map(|r| r.id.as_str()).collect();
+    snapshot
+        .routes
+        .iter()
+        .filter(|r| !before.contains(r.id.as_str()))
+        .map(|r| r.id.clone())
+        .collect()
 }
 
 /// Whether the routes in conflict are reported rather than answered by routing the whole drawing again with both engines:
@@ -1708,7 +1723,15 @@ fn push_grown(
     sizes: &BTreeMap<String, (f64, f64)>,
     boxes: &mut BTreeMap<String, Rect>,
     plans: &mut layered_plan::LayeredPlans,
+    fresh: &NewChildren,
 ) -> (f64, f64) {
+    // Provisional (`incrementalPatch`): children without an earlier box are new; they are placed after the others have
+    // been pushed, next to the children they link to.
+    let (old, new): (Vec<&Node>, Vec<&Node>) = children
+        .iter()
+        .copied()
+        .partition(|c| boxes.contains_key(&c.id));
+    let children = &old[..];
     let mut rects: BTreeMap<String, Rect> = children
         .iter()
         .map(|c| (c.id.clone(), boxes[&c.id].clone()))
@@ -1749,6 +1772,24 @@ fn push_grown(
         own.width = width;
         own.height = height;
     }
+    for child in &new {
+        let (width, height) = sizes[&child.id];
+        let at = free_place(
+            &rects,
+            (width, height),
+            fresh.anchors.get(&child.id),
+            fresh.gap,
+        );
+        rects.insert(
+            child.id.clone(),
+            Rect {
+                x: at.0,
+                y: at.1,
+                width,
+                height,
+            },
+        );
+    }
     let after = extent(&rects);
     let earlier = parent
         .and_then(|p| boxes.get(p))
@@ -1759,6 +1800,119 @@ fn push_grown(
         earlier.0 + (after.0 - before.0).max(0.),
         earlier.1 + (after.1 - before.1).max(0.),
     )
+}
+
+/// Provisional (`incrementalPatch`): what `push_grown` needs to place children that have no earlier box: for each, the
+/// siblings it links to (ids of children of the same area), and the clear gap to leave around a box.
+#[derive(Default)]
+struct NewChildren {
+    anchors: BTreeMap<String, Vec<String>>,
+    gap: f64,
+}
+
+/// Provisional (`incrementalPatch`): the place of a new child of size `size` among the boxes `rects` of its area: the free
+/// slot next to a box it links to that lies closest to the middle of those boxes (a gap clear on every side, along each
+/// side of each linked box and shifted along it by whole box sizes), else below the area's content. Deterministic: the
+/// candidates come in a fixed order and the first of the smallest distance wins. Never overlaps a box of `rects`.
+fn free_place(
+    rects: &BTreeMap<String, Rect>,
+    size: (f64, f64),
+    anchors: Option<&Vec<String>>,
+    gap: f64,
+) -> (f64, f64) {
+    let (w, h) = size;
+    let origin = rects
+        .values()
+        .fold((f64::MAX, f64::MAX), |(x, y), r| (x.min(r.x), y.min(r.y)));
+    let origin = if rects.is_empty() { (0., 0.) } else { origin };
+    let free = |x: f64, y: f64| {
+        x >= origin.0 - 1e-9
+            && y >= origin.1 - 1e-9
+            && rects.values().all(|r| {
+                x + w + gap <= r.x + 1e-9
+                    || r.x + r.width + gap <= x + 1e-9
+                    || y + h + gap <= r.y + 1e-9
+                    || r.y + r.height + gap <= y + 1e-9
+            })
+    };
+    let linked: Vec<&Rect> = anchors
+        .map(|a| a.iter().filter_map(|id| rects.get(id)).collect())
+        .unwrap_or_default();
+    if !linked.is_empty() {
+        let n = linked.len() as f64;
+        let mid = (
+            linked.iter().map(|r| r.x + r.width / 2.).sum::<f64>() / n,
+            linked.iter().map(|r| r.y + r.height / 2.).sum::<f64>() / n,
+        );
+        let mut best: Option<(f64, (f64, f64))> = None;
+        for a in &linked {
+            for k in [0i32, 1, -1, 2, -2, 3, -3] {
+                let along_x = a.x + k as f64 * (w + gap);
+                let along_y = a.y + k as f64 * (h + gap);
+                let slots = [
+                    (a.x + a.width + gap, along_y),
+                    (a.x - w - gap, along_y),
+                    (along_x, a.y + a.height + gap),
+                    (along_x, a.y - h - gap),
+                ];
+                for (x, y) in slots {
+                    if !free(x, y) {
+                        continue;
+                    }
+                    let d = (x + w / 2. - mid.0).hypot(y + h / 2. - mid.1);
+                    if best.as_ref().is_none_or(|(b, _)| d < *b - 1e-9) {
+                        best = Some((d, (x, y)));
+                    }
+                }
+            }
+        }
+        if let Some((_, at)) = best {
+            return at;
+        }
+    }
+    // No linked sibling (its links leave the area, or it has none): the free slot inside the content's extent that lies
+    // nearest to the content's middle, scanned on a grid of 12 units; a slot there keeps the area as it is.
+    if linked.is_empty() && !rects.is_empty() {
+        let (right, bottom) = rects.values().fold((origin.0, origin.1), |(x, y), r| {
+            (x.max(r.x + r.width), y.max(r.y + r.height))
+        });
+        let mid = ((origin.0 + right) / 2., (origin.1 + bottom) / 2.);
+        let mut best: Option<(f64, (f64, f64))> = None;
+        let mut y = origin.1;
+        while y + h <= bottom + 1e-9 {
+            let mut x = origin.0;
+            while x + w <= right + 1e-9 {
+                if free(x, y) {
+                    let d = (x + w / 2. - mid.0).hypot(y + h / 2. - mid.1);
+                    if best.as_ref().is_none_or(|(b, _)| d < *b - 1e-9) {
+                        best = Some((d, (x, y)));
+                    }
+                }
+                x += 12.;
+            }
+            y += 12.;
+        }
+        if let Some((_, at)) = best {
+            return at;
+        }
+    }
+    // Below the content, at the middle of what it links to when that is known.
+    let bottom = rects
+        .values()
+        .map(|r| r.y + r.height)
+        .fold(origin.1, f64::max);
+    let x = if linked.is_empty() {
+        origin.0
+    } else {
+        let mid = linked.iter().map(|r| r.x + r.width / 2.).sum::<f64>() / linked.len() as f64;
+        (mid - w / 2.).max(origin.0)
+    };
+    let mut at = (x, bottom + if rects.is_empty() { 0. } else { gap });
+    // Right of anything the slot meets (a wide box below the content cannot be met: nothing lies below `bottom`).
+    if !free(at.0, at.1) {
+        at = (origin.0, bottom + gap);
+    }
+    at
 }
 
 /// Experimental (plan section 4a, step 4): widens every channel between neighbouring ranks to the tracks of its lane
@@ -4697,7 +4851,10 @@ fn local_routes(
         })
         .map(|a| a.id.as_str())
         .collect();
-    let same_edges = changed.is_empty() || options.visible_node_budget > 0;
+    // Provisional (`incrementalPatch`): likewise in a view with bus lines, where the layout draws a bus bar as lines and the
+    // earlier drawing names another end for the bus edges.
+    let same_edges =
+        changed.is_empty() || options.visible_node_budget > 0 || options.incremental_patch;
     if !same_nodes || !same_edges {
         return None;
     }
@@ -6825,7 +6982,70 @@ fn place(
         && flattening.is_empty()
         && children.iter().all(|c| boxes.contains_key(&c.id))
     {
-        return push_grown(parent, &children, &sizes, boxes, plans);
+        return push_grown(
+            parent,
+            &children,
+            &sizes,
+            boxes,
+            plans,
+            &NewChildren::default(),
+        );
+    }
+    // Provisional (`incrementalPatch`, #257): an area that keeps some children (and may get new ones) keeps the places of the
+    // old, lets the grown ones push their neighbours, and puts the new next to the siblings they link to. A new container
+    // (a new child with children of its own) and an area of constraints that fix the places (pins, rows, a flattened
+    // area) are laid out as at an import.
+    if options.incremental_patch
+        && !full
+        && flattening.is_empty()
+        && !children.is_empty()
+        && children.iter().any(|c| boxes.contains_key(&c.id))
+        && children
+            .iter()
+            .all(|c| boxes.contains_key(&c.id) || index.children_of(Some(&c.id)).is_empty())
+        && children.iter().all(|c| !options.pins.contains_key(&c.id))
+        && options.order_hints.is_empty()
+    {
+        let area = parent.and_then(|p| index.index_of(p));
+        let new: BTreeSet<&str> = children
+            .iter()
+            .filter(|c| !boxes.contains_key(&c.id))
+            .map(|c| c.id.as_str())
+            .collect();
+        let lift = |mut at: usize| -> Option<&str> {
+            while index.parents[at] != area {
+                at = index.parents[at]?;
+            }
+            Some(index.nodes[at].id.as_str())
+        };
+        let mut anchors: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (a, b) in index
+            .edge_ends
+            .iter()
+            .filter_map(|(a, b)| Some(((*a)?, (*b)?)))
+        {
+            if let (Some(x), Some(y)) = (lift(a), lift(b)) {
+                if x == y {
+                    continue;
+                }
+                for (n, other) in [(x, y), (y, x)] {
+                    if new.contains(n) && !new.contains(other) {
+                        let list = anchors.entry(n.to_string()).or_default();
+                        if !list.iter().any(|o| o == other) {
+                            list.push(other.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let fresh = NewChildren {
+            anchors,
+            gap: options
+                .organic_gap
+                .unwrap_or(24.)
+                .max(routing_margin(options)),
+        };
+        return push_grown(parent, &children, &sizes, boxes, plans, &fresh);
     }
     let layered = matches!(
         direction_for(graph, parent),
@@ -9070,6 +9290,95 @@ pub fn absolute(graph: &Graph, boxes: &BTreeMap<String, Rect>, id: &str) -> Rect
 
 /// Absolute rectangles for all nodes in one pass. Accumulation order matches `absolute`,
 /// so the values are bit-identical; hot loops should use this instead of calling `absolute`.
+/// Provisional (`incrementalPatch`): how many of a snapshot's routes (those `only` accepts by edge id) run into a node they may not pass through, by the rules of
+/// the repair (the check a local edit makes before it keeps its result). Cheaper than the published metric: no crossings.
+pub fn routes_into_nodes(snapshot: &Snapshot, only: impl Fn(&str) -> bool) -> usize {
+    let routes: Vec<Route> = snapshot
+        .routes
+        .iter()
+        .filter(|r| only(&r.id))
+        .cloned()
+        .collect();
+    arqlet_routing::routes_hitting_nodes(
+        &snapshot.graph,
+        &absolute_all(&snapshot.graph, &snapshot.boxes),
+        &routes,
+        routing_params(&snapshot.options),
+    )
+}
+
+/// Provisional (`incrementalPatch`): the (route, leaf node) pairs where a segment passes through the node's box, the node a
+/// route starts or ends at included: the published metric's `lineNodeHits`, without the other counts (a circle counts as its
+/// box). A node the route's bounds do not meet is skipped, so the count costs little on a large view.
+pub fn leaf_hits(snapshot: &Snapshot) -> usize {
+    let graph = &snapshot.graph;
+    let parents: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let boxes = absolute_all(graph, &snapshot.boxes);
+    let leaves: Vec<&Rect> = graph
+        .nodes
+        .iter()
+        .filter(|n| !parents.contains(n.id.as_str()))
+        .filter_map(|n| boxes.get(&n.id))
+        .collect();
+    let eps = 1e-9;
+    let mut hits = 0;
+    for route in snapshot.routes.iter().filter(|r| r.bundle_of.is_none()) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in &route.points {
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+        for r in &leaves {
+            if x1 <= r.x + eps
+                || x0 >= r.x + r.width - eps
+                || y1 <= r.y + eps
+                || y0 >= r.y + r.height - eps
+            {
+                continue;
+            }
+            let enters = route.points.windows(2).any(|w| {
+                w[0].x.max(w[1].x) > r.x + eps
+                    && w[0].x.min(w[1].x) < r.x + r.width - eps
+                    && w[0].y.max(w[1].y) > r.y + eps
+                    && w[0].y.min(w[1].y) < r.y + r.height - eps
+            });
+            hits += usize::from(enters);
+        }
+    }
+    hits
+}
+
+/// Provisional (`incrementalPatch`): the pairs of boxes under one parent that overlap by more than a rounding error.
+pub fn sibling_overlaps(snapshot: &Snapshot) -> usize {
+    let mut by_parent: BTreeMap<Option<&str>, Vec<&Rect>> = BTreeMap::new();
+    for n in &snapshot.graph.nodes {
+        if let Some(r) = snapshot.boxes.get(&n.id) {
+            by_parent.entry(n.parent_id.as_deref()).or_default().push(r);
+        }
+    }
+    let mut pairs = 0;
+    for rects in by_parent.values_mut() {
+        rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                if b.x >= a.x + a.width - 1e-6 {
+                    break;
+                }
+                if b.y < a.y + a.height - 1e-6 && a.y < b.y + b.height - 1e-6 {
+                    pairs += 1;
+                }
+            }
+        }
+    }
+    pairs
+}
+
 pub fn absolute_all(graph: &Graph, boxes: &BTreeMap<String, Rect>) -> BTreeMap<String, Rect> {
     let parents: BTreeMap<&str, Option<&str>> = graph
         .nodes
@@ -9742,6 +10051,21 @@ pub fn reroute(snapshot: &Snapshot) -> Snapshot {
     result.expect("a search without a stop signal cannot be interrupted")
 }
 
+/// Provisional (`incrementalPatch`): `reroute` that routes again only the routes in `touched` that are in conflict, and those
+/// that share a segment with one of them; every other route stays as it is.
+fn reroute_touching(snapshot: &Snapshot, touched: &BTreeSet<String>) -> Snapshot {
+    let mut counters = arqlet_routing::channel::SearchCounters::default();
+    reroute_with(
+        snapshot,
+        true,
+        Selection::Shared,
+        &mut counters,
+        &|| false,
+        Some(touched),
+    )
+    .expect("a search without a stop signal cannot be interrupted")
+}
+
 /// The routing-only candidate with the last congestion round (channel views), the baseline for `reroute`.
 pub fn reroute_last_round(snapshot: &Snapshot) -> Snapshot {
     let (result, _) = reroute_counted(snapshot, false, &|| false);
@@ -9760,7 +10084,14 @@ pub fn reroute_counted(
     arqlet_routing::channel::SearchCounters,
 ) {
     let mut counters = arqlet_routing::channel::SearchCounters::default();
-    let result = reroute_with(snapshot, select, Selection::Shared, &mut counters, stop);
+    let result = reroute_with(
+        snapshot,
+        select,
+        Selection::Shared,
+        &mut counters,
+        stop,
+        None,
+    );
     (result, counters)
 }
 
@@ -9774,7 +10105,14 @@ pub fn reroute_extended_counted(
     arqlet_routing::channel::SearchCounters,
 ) {
     let mut counters = arqlet_routing::channel::SearchCounters::default();
-    let result = reroute_with(snapshot, true, Selection::Extended, &mut counters, stop);
+    let result = reroute_with(
+        snapshot,
+        true,
+        Selection::Extended,
+        &mut counters,
+        stop,
+        None,
+    );
     (result, counters)
 }
 
@@ -9784,6 +10122,7 @@ fn reroute_with(
     selection: Selection,
     counters: &mut arqlet_routing::channel::SearchCounters,
     stop: &dyn Fn() -> bool,
+    touched: Option<&BTreeSet<String>>,
 ) -> Result<Snapshot, arqlet_routing::channel::Stopped> {
     let mut result = snapshot.clone();
     let port_context = ports::PortContext::new(&snapshot.graph)
@@ -9858,14 +10197,26 @@ fn reroute_with(
         let prepared = arqlet_routing::PreparedRoutes::new(&refs);
         let prepared = &prepared;
         let drawn_ref = &drawn;
-        let shared: BTreeSet<&str> = (0..drawn.len())
-            .flat_map(|i| {
-                (i + 1..drawn.len())
-                    .filter(move |&j| prepared.shares_segment(i, j))
-                    .flat_map(move |j| [drawn_ref[i].id.as_str(), drawn_ref[j].id.as_str()])
-            })
-            .chain(conflicting)
-            .collect();
+        // Provisional (`incrementalPatch`): only the new routes that share a segment with another or are in conflict are
+        // routed again, around all others, which stay as they are.
+        let shared: BTreeSet<&str> = match touched {
+            None => (0..drawn.len())
+                .flat_map(|i| {
+                    (i + 1..drawn.len())
+                        .filter(move |&j| prepared.shares_segment(i, j))
+                        .flat_map(move |j| [drawn_ref[i].id.as_str(), drawn_ref[j].id.as_str()])
+                })
+                .chain(conflicting)
+                .collect(),
+            Some(touched) => (0..drawn.len())
+                .filter(|&i| touched.contains(drawn_ref[i].id.as_str()))
+                .filter(|&i| {
+                    (0..drawn.len()).any(|j| j != i && prepared.shares_segment(i.min(j), i.max(j)))
+                })
+                .map(|i| drawn_ref[i].id.as_str())
+                .chain(conflicting.filter(|id| touched.contains(*id)))
+                .collect(),
+        };
         let (moving, fixed): (Vec<Route>, Vec<Route>) = drawn
             .iter()
             .cloned()

@@ -18,6 +18,8 @@
 //                   checked here for boxes they run through, deeper than half a unit)
 //   --partial 1     the overview keeps every child but those of one container (the first child's parent), and the patch adds
 //                   those with their edges: one more drill-down into a view that already has most of its routes
+//   --small K       like --partial, but the patch adds only the first K children of that container with their edges: a few
+//                   nodes and edges into one container (#257)
 //   --env K=V       sets an environment variable for the patch requests only (a probe build reads it)
 import {spawnSync} from 'node:child_process';
 import {appendFileSync, existsSync, readFileSync} from 'node:fs';
@@ -146,19 +148,20 @@ const done = new Set(
         .split('\n')
         .filter(Boolean)
         .map(l => JSON.parse(l))
-        .map(r => `${r.label}|${r.case}|${r.request}|${r.reps}|${Boolean(r.partial)}`)
+        .map(r => `${r.label}|${r.case}|${r.request}|${r.reps}|${Boolean(r.partial)}|${r.small ?? ''}`)
     : [],
 );
 
 for (const c of cases) {
   const [units, buses, strategy, style, children, edges] = c.split('/');
-  if (['import', 'patch', 'fresh'].every(r => done.has(`${args.label}|${c}|${r}|${reps}|${Boolean(args.partial)}`))) {
+  if (['import', 'patch', 'fresh'].every(r => done.has(`${args.label}|${c}|${r}|${reps}|${Boolean(args.partial)}|${args.small ?? ''}`))) {
     console.log(`${c}: done`);
     continue;
   }
   const full = generated(units, buses, strategy, style, children, edges);
   const first = full.graph.nodes.find(n => n.parentId)?.parentId;
-  const added = new Set(full.graph.nodes.filter(n => n.parentId && (!args.partial || n.parentId === first)).map(n => n.id));
+  const inContainer = full.graph.nodes.filter(n => n.parentId && ((!args.partial && !args.small) || n.parentId === first));
+  const added = new Set((args.small ? inContainer.slice(0, Number(args.small)) : inContainer).map(n => n.id));
   const overview = structuredClone(full);
   overview.graph.nodes = overview.graph.nodes.filter(n => !added.has(n.id));
   const newEdge = e => added.has(e.source) || added.has(e.target);
@@ -180,7 +183,7 @@ for (const c of cases) {
   for (const request of ['import', 'patch', 'fresh']) {
     const {sorted, median: m} = median(runs[request]);
     const row = {
-      label: args.label, case: c, request, reps, partial: Boolean(args.partial), patchNodes: patch.nodes.length, patchEdges: patch.edges.length, units: Number(units), buses: Number(buses), strategy, style,
+      label: args.label, case: c, request, reps, partial: Boolean(args.partial), small: args.small ? Number(args.small) : undefined, patchNodes: patch.nodes.length, patchEdges: patch.edges.length, units: Number(units), buses: Number(buses), strategy, style,
       children: Number(children), addedEdges: Number(edges), options: extra,
       timedOut: runs[request].filter(r => r.timedOut).length,
       ...(m ? {
