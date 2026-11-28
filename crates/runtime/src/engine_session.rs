@@ -461,6 +461,16 @@ impl EngineSession {
                     total += memory::graph(&structure.view);
                 }
                 total += memory::index(&structure.index);
+                if let Some(base) = &structure.base {
+                    if !s
+                        .source_graph
+                        .as_ref()
+                        .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view))
+                    {
+                        total += memory::graph(&base.view);
+                    }
+                    total += memory::index(&base.index);
+                }
             }
         }
         total
@@ -494,6 +504,17 @@ impl EngineSession {
                     "structureIndex".into(),
                     json!(memory::index(&structure.index)),
                 );
+                if let Some(base) = &structure.base {
+                    let shared = s
+                        .source_graph
+                        .as_ref()
+                        .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view));
+                    let view = if shared { 0 } else { memory::graph(&base.view) };
+                    parts.insert(
+                        "structureBase".into(),
+                        json!(view + memory::index(&base.index)),
+                    );
+                }
             }
             parts.insert("boxes".into(), json!(memory::boxes(&s.boxes)));
             parts.insert(
