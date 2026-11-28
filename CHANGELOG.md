@@ -163,6 +163,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `import` read from text in a session now also drops the snapshots `keep` holds, as the general way and the documentation
   say. The estimate's tables (`estimate.rs`) are not recalibrated (see the results file).
 
+  **Breaking for Rust users of `arqlet-model`** (provisional API): `Graph::edges` is a `SharedVec<Edge>`, not a `Vec<Edge>`.
+  It dereferences to `Vec<Edge>` (reads, `push`, `retain`, indexing and iteration work; a change through `DerefMut`
+  copies the list first when another graph shares it), but it is not a `Vec`: a struct literal needs `.into()`, `.clone()`
+  gives a `SharedVec` (shared, not copied), it does not compare with a `Vec`, has no `Eq`, `Hash` or `Ord`, and owned
+  `into_iter` needs `Clone`. `GraphIndex::node` is a `NodeLookup`, not a `BTreeMap<String, usize>`: only `get`,
+  `contains_key`, `len`, `is_empty`, `values` and indexing by `&str` remain (`keys`, `iter` and the other map methods are
+  gone). JSON, snapshots and the protocol are unchanged.
+
+  Small behaviour changes: a failed or stale import or patch in a session drops the structure cache (answers stay correct;
+  the next view derives the structure again, and the session's `memory` and eviction weights differ after a refused
+  request); a store line is read as an object only (an array line goes the general way, as before); deeply nested requests
+  near the JSON recursion limit are read by the typed paths with their own limit, so a request nested that deep inside a
+  store line is now accepted where the value of the whole line was refused; the weight of a session read from text is lower
+  (its lists are trimmed), so a store with a byte limit evicts a little later.
+
 - **Overview: `start.nodes` entries refuse unknown keys** (#241, behaviour change): an entry accepts `x`, `y`, `r` and
   `parent` only (as the typed `OverviewPlace`); a request that sent another key (a misspelling, say) was answered before
   with the key ignored and is now refused (`Overview start nodes <id> has an unknown key: …`). A session given a new

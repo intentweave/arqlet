@@ -478,6 +478,76 @@ pub(crate) fn split_typed<T: serde::de::DeserializeOwned>(
     Ok(split)
 }
 
+/// Whether a request text is a JSON object (its first character that is not white space is `{`). The one-pass readings
+/// below read a struct, which serde also reads from a JSON array (field by field); a request that is not an object must go
+/// the general way, where it is refused as it always was.
+pub(crate) fn is_object_text(input: &str) -> bool {
+    input.trim_start().starts_with('{')
+}
+
+/// A top-level field of a request object, read without a value of the rest: `None` when the text is not an object (or not
+/// JSON); when the key is there twice the last one counts, as in a JSON value.
+pub(crate) fn peek_field(input: &str, field: &'static str) -> Option<Value> {
+    struct Seed(&'static str);
+    struct Visitor(&'static str);
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Option<Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == self.0 {
+                    found = Some(map.next_value::<Value>()?);
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for Seed {
+        type Value = Option<Value>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_map(Visitor(self.0))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(input);
+    let found = serde::de::DeserializeSeed::deserialize(Seed(field), &mut de).ok()?;
+    de.end().ok()?;
+    found
+}
+
+#[cfg(test)]
+mod peek_tests {
+    use super::*;
+
+    #[test]
+    fn a_field_is_peeked_from_objects_only_and_the_last_one_counts() {
+        assert_eq!(
+            peek_field("{\"timings\": true}", "timings"),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            peek_field(
+                "{\"timings\": true, \"a\": [1], \"timings\": false}",
+                "timings"
+            ),
+            Some(Value::Bool(false)),
+            "as in a JSON value"
+        );
+        assert_eq!(peek_field("[true, \"timings\"]", "timings"), None);
+        assert_eq!(peek_field("{\"timings\": true} x", "timings"), None);
+        assert_eq!(peek_field("{\"a\": 1}", "timings"), None);
+        assert!(!is_object_text("[1]"));
+        assert!(is_object_text("  \n{}"));
+    }
+}
+
 /// Whether an operation changes the snapshot it is sent with (`Request::edit_on`).
 fn is_snapshot_edit(op: &str) -> bool {
     matches!(
@@ -619,7 +689,7 @@ impl Request {
     ) -> Result<(Request, Delivery), String> {
         // An import, read in one pass when it is well formed; anything else (and any import the fast reading refuses) goes
         // the general way, which gives the errors the engine has always given.
-        if input.contains("\"import\"") {
+        if input.contains("\"import\"") && is_object_text(input) {
             if let Ok(mut fast) = serde_json::from_str::<ImportText>(input) {
                 // Read from text, a list grows by doubling and keeps up to twice the room it needs; the source graph is
                 // kept by the snapshot (and a session) for its lifetime, so it is trimmed to its length.

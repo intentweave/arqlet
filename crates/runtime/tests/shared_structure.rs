@@ -70,6 +70,22 @@ fn with_communities_the_view_shares_the_edges_and_a_reveal_shares_them_too() {
     assert_eq!(structure.index.parent, owned.parent);
     assert_eq!(structure.index.ends, owned.ends);
     // A reveal derives a view with a rest from the structure: it shares the edges as well.
+    let revealed_snapshot = arqlet_runtime::reveal_nodes(
+        &snapshot,
+        snapshot.revision,
+        snapshot.layout_version,
+        &["n3".to_string()],
+        false,
+    )
+    .unwrap();
+    let derived = revealed_snapshot.structure.as_ref().expect("a structure");
+    assert!(
+        derived
+            .view
+            .edges
+            .ptr_eq(&revealed_snapshot.source_graph.as_ref().unwrap().edges),
+        "the view a reveal derives shares the edges"
+    );
     let revealed = arqlet_runtime::dispatch(
         &serde_json::json!({"op": "reveal", "nodeIds": ["n3"], "snapshot": snapshot,
             "expectedRevision": snapshot.revision, "expectedLayoutVersion": snapshot.layout_version})

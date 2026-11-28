@@ -52,7 +52,16 @@ fn lines() -> Vec<String> {
         ),
         json!({"request": {"op": "optionDefaults"}}).to_string(),
         json!({"sessions": "list"}).to_string(),
-        // What no object reading accepts: the errors are those of the value route.
+        // What no object reading accepts: the errors are those of the value route. Arrays are read by serde as structs, field
+        // by field, so they must not reach a typed reading.
+        "[\"open\"]".to_string(),
+        "[1, \"x\", true, {\"op\": \"scene\"}]".to_string(),
+        "[null, null, null, {\"op\": \"optionDefaults\"}]".to_string(),
+        "  [1, null, null, {\"op\": \"scene\"}]".to_string(),
+        "42".to_string(),
+        "\"open\"".to_string(),
+        "null".to_string(),
+        "true".to_string(),
         "[1, 2]".to_string(),
         "not json".to_string(),
         "{\"session\": 1, \"request\": {\"op\": \"scene\"}, \"request\": {\"op\": \"export\"}}"
@@ -142,6 +151,13 @@ fn a_session_reads_text_and_value_alike() {
         json!({"op": "overview", "graph": 3}),
         json!({"op": "overview", "graph": {"nodes": 1}}),
         json!({"op": "overview"}),
+        // Arrays read as structs, field by field: refused as ever, never taken for an import, a timed request or a load.
+        json!(["import", null, null]),
+        json!(["import", graph(5), 20]),
+        json!([true, "timings"]),
+        json!(["load", {"nodes": []}]),
+        json!(["overview", graph(5)]),
+        json!(["estimate", {"op": "toggle"}]),
     ];
     let (mut text, mut value) = (EngineSession::new(), EngineSession::new());
     for request in requests {

@@ -199,6 +199,7 @@ impl EngineSession {
             op: Option<String>,
         }
         if !input.contains("\"overview\"")
+            || !crate::protocol::is_object_text(input)
             || !serde_json::from_str::<Head>(input)
                 .is_ok_and(|h| h.op.as_deref() == Some("overview"))
         {
@@ -231,7 +232,7 @@ impl EngineSession {
             scene: Option<Value>,
             keep: Option<bool>,
         }
-        if !input.contains("\"load\"") {
+        if !input.contains("\"load\"") || !crate::protocol::is_object_text(input) {
             return None;
         }
         let mut load: LoadText = serde_json::from_str(input).ok()?;
@@ -279,7 +280,7 @@ impl EngineSession {
             scene: Option<Value>,
             timings: Option<Value>,
         }
-        if !input.contains("\"import\"") {
+        if !input.contains("\"import\"") || !crate::protocol::is_object_text(input) {
             return None;
         }
         let head: Head = serde_json::from_str(input).ok()?;

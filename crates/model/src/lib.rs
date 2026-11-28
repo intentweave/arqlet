@@ -131,13 +131,15 @@ impl<T> SharedVec<T> {
             list.shrink_to_fit();
         }
     }
-    /// Trims the list's room to its length, copying the list when another holds it (for a small list that only another
-    /// copy's slack made big: a view's edges, projected from a graph with a third of its length).
+    /// Trims the list's room to its length. A list another copy holds is copied only when more than half of its room is
+    /// slack (a small view's edges, projected from a list that grew for a large graph); else it is left as it is.
     pub fn trim(&mut self)
     where
         T: Clone,
     {
-        if self.0.capacity() > self.0.len() {
+        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
+            list.shrink_to_fit();
+        } else if self.0.capacity() > 2 * self.0.len() {
             let mut exact = Vec::with_capacity(self.0.len());
             exact.extend_from_slice(&self.0);
             self.0 = std::sync::Arc::new(exact);

@@ -119,14 +119,20 @@ impl SessionStore {
             #[serde(default, borrow)]
             request: Option<&'a serde_json::value::RawValue>,
         }
-        match serde_json::from_str::<Message>(line) {
-            Ok(message) => self.handle_parts(
+        // Only an object: serde reads a struct from an array too, field by field, and `["open"]` would open a session.
+        let typed = if crate::protocol::is_object_text(line) {
+            serde_json::from_str::<Message>(line).ok()
+        } else {
+            None
+        };
+        match typed {
+            Some(message) => self.handle_parts(
                 &message.session,
                 &message.sessions,
                 &message.close,
                 Body::Text(message.request.map(|r| r.get())),
             ),
-            Err(_) => match serde_json::from_str::<Value>(line) {
+            None => match serde_json::from_str::<Value>(line) {
                 Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
                 Ok(message) => self.handle(&message),
             },

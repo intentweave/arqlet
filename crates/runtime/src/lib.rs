@@ -4490,13 +4490,8 @@ pub fn dispatch(input: &str) -> String {
 
 /// Whether a request text has a top-level `timings` field that is `true` (read without building a value of the rest).
 pub(crate) fn asks_for_timings(input: &str) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Head {
-        timings: Option<serde_json::Value>,
-    }
     input.contains("\"timings\"")
-        && serde_json::from_str::<Head>(input)
-            .is_ok_and(|h| h.timings.and_then(|t| t.as_bool()) == Some(true))
+        && protocol::peek_field(input, "timings").and_then(|t| t.as_bool()) == Some(true)
 }
 
 /// Runs `run` (one request) and adds `timings` to its answer when a host installed a clock (`arqlet_model::clock`): the
