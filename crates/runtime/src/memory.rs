@@ -44,6 +44,13 @@ pub fn value(v: &Value) -> usize {
 
 /// The heap of a graph: its lists and every string in them (ports, buses and memberships included, roughly).
 pub fn graph(g: &Graph) -> usize {
+    graph_beside(g, None)
+}
+
+/// The heap of a graph that may share its edges with `other` (a structure's view shares the source graph's list, #263):
+/// the shared list is counted with `other`, not again.
+pub fn graph_beside(g: &Graph, other: Option<&Graph>) -> usize {
+    let shared_edges = other.is_some_and(|o| o.edges.ptr_eq(&g.edges));
     let nodes = g.nodes.capacity() * size_of::<arqlet_model::Node>()
         + g.nodes
             .iter()
@@ -51,13 +58,20 @@ pub fn graph(g: &Graph) -> usize {
                 n.id.capacity() + n.kind.capacity() + n.label.capacity() + opt_string(&n.parent_id)
             })
             .sum::<usize>();
-    let edges = g.edges.capacity() * size_of::<arqlet_model::Edge>()
-        + g.edges
-            .iter()
-            .map(|e| {
-                e.id.capacity() + e.kind.capacity() + e.source.capacity() + opt_string(&e.target)
-            })
-            .sum::<usize>();
+    let edges = if shared_edges {
+        0
+    } else {
+        g.edges.capacity() * size_of::<arqlet_model::Edge>()
+            + g.edges
+                .iter()
+                .map(|e| {
+                    e.id.capacity()
+                        + e.kind.capacity()
+                        + e.source.capacity()
+                        + opt_string(&e.target)
+                })
+                .sum::<usize>()
+    };
     let ports = g.ports.capacity() * size_of::<arqlet_model::Port>()
         + g.ports
             .iter()
@@ -105,11 +119,17 @@ pub fn graph(g: &Graph) -> usize {
     nodes + edges + ports + edge_ports + buses + memberships
 }
 
-/// The heap of a graph's index: the id map (each id copied once more) and the per-node and per-edge vectors.
+/// The heap of a graph's index: the id map (each id copied once more, unless the index keeps the graph instead: then the
+/// node indices in id order) and the per-node and per-edge vectors.
 pub fn index(i: &GraphIndex) -> usize {
-    btree(i.node.len(), size_of::<String>() + size_of::<usize>())
-        + i.node.keys().map(|k| k.capacity()).sum::<usize>()
-        + i.parent.capacity() * size_of::<Option<usize>>()
+    let ids = match &i.node {
+        arqlet_model::NodeLookup::Owned(map) => {
+            btree(map.len(), size_of::<String>() + size_of::<usize>())
+                + map.keys().map(|k| k.capacity()).sum::<usize>()
+        }
+        arqlet_model::NodeLookup::Shared { order, .. } => order.capacity() * size_of::<usize>(),
+    };
+    ids + i.parent.capacity() * size_of::<Option<usize>>()
         + i.container.capacity()
         + i.ends.capacity() * size_of::<(Option<usize>, Option<usize>)>()
 }

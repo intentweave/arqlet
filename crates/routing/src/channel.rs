@@ -1337,7 +1337,7 @@ mod search_tests {
             ports: Vec::new(),
             edge_ports: Vec::new(),
             nodes: Vec::new(),
-            edges: Vec::new(),
+            edges: Vec::new().into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };
@@ -1443,7 +1443,7 @@ mod search_tests {
             ports: Vec::new(),
             edge_ports: Vec::new(),
             nodes: Vec::new(),
-            edges: Vec::new(),
+            edges: Vec::new().into(),
             buses: Vec::new(),
             memberships: Default::default(),
         };

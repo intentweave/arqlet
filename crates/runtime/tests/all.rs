@@ -64,6 +64,8 @@ mod graph_roundtrip;
 mod holding;
 #[path = "import_limit.rs"]
 mod import_limit;
+#[path = "incremental_patch.rs"]
+mod incremental_patch;
 #[path = "interactive_continuation.rs"]
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
@@ -146,6 +148,8 @@ mod session_store;
 mod shape_change;
 #[path = "shape_geometry.rs"]
 mod shape_geometry;
+#[path = "shared_structure.rs"]
+mod shared_structure;
 #[path = "single_pass.rs"]
 mod single_pass;
 #[path = "single_pass_reversed.rs"]
@@ -162,3 +166,5 @@ mod straight_detours;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "text_requests.rs"]
+mod text_requests;

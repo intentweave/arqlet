@@ -151,7 +151,7 @@ pub fn peek_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {
             .cloned()
             .collect(),
         nodes,
-        edges,
+        edges: edges.into(),
         buses: Vec::new(),
         // The memberships as declared: members outside the look are ignored and counted, as anywhere else.
         memberships: source.memberships.clone(),
