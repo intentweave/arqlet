@@ -7,6 +7,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Added
 
+- **`@arqlet/node` with prebuilt binaries** (#242, provisional; ADR 0030, sections 3 and 9): the native Node adapter is
+  no longer private. One package per platform holds the module (`@arqlet/node-darwin-arm64`,
+  `@arqlet/node-linux-x64-gnu`, `@arqlet/node-linux-arm64-gnu`, `@arqlet/node-win32-x64-msvc`), built with the cargo
+  feature `query` (the operation `query`, Cypher over a native session) and shipped with the third-party notices of the
+  crates linked into it, `decypher` among them. `@arqlet/node` lists them as optional dependencies at its own version,
+  and its loader finds the installed one; without one (musl Linux, Intel macOS, `--no-optional`) `loadEngine({engine:
+  'auto'})` falls back to WASM and says why in `fallbackReason`. The release workflow builds the modules on the runners
+  of `platforms.yml`, checks each against WASM there (`platform-parity.mjs --node`), and publishes the platform
+  packages and then `@arqlet/node` (workflow `node-binaries.yml`, which also dry-runs on pull requests that touch the
+  node packages). The platform packages are generated from `tools/node-platforms.mjs`; the release check covers all
+  five packages. The first publication is by hand (`docs/releasing.md`).
+
 - **`incrementalPatch`** (provisional, off, #257; ADR 0029 B): a `patch` into a view that does not abstract keeps the places
   of what it does not touch, places new nodes inside their container, lets grown containers push their neighbours, and
   routes only new edges and the routes whose ends moved apart; a large patch, a layered area, a new container or a local

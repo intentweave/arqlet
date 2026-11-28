@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, mkdirSync, writeFileSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {releaseCheck, NPM_PACKAGES} from './release-check.mjs';
+import {releaseCheck, NPM_PACKAGES, NODE_PACKAGES} from './release-check.mjs';
+import {NODE_PLATFORMS, platformFiles} from './node-platforms.mjs';
 
 // A minimal repository with the files the check reads.
 function repo({cargo = '0.9.0', dep = '0.9.0', npm = '0.9.0', changelog = '## 0.9.0 — 2026-12-01\n\nNotes.\n\n## 0.8.0 — 2026-11-22\n\nOld.\n'} = {}) {
@@ -13,6 +14,11 @@ function repo({cargo = '0.9.0', dep = '0.9.0', npm = '0.9.0', changelog = '## 0.
     mkdirSync(join(root, 'packages', p), {recursive: true});
     writeFileSync(join(root, 'packages', p, 'package.json'), JSON.stringify({name: p, version: npm}));
   }
+  // @arqlet/node and its platform packages (ADR 0030).
+  for (const p of NODE_PACKAGES) mkdirSync(join(root, 'packages', p), {recursive: true});
+  writeFileSync(join(root, 'packages/node/package.json'), JSON.stringify({name: '@arqlet/node', version: npm,
+    optionalDependencies: Object.fromEntries(NODE_PLATFORMS.map(p => [`@arqlet/node-${p.key}`, 'workspace:*']))}));
+  for (const [path, content] of platformFiles(npm)) writeFileSync(join(root, path), content);
   writeFileSync(join(root, 'CHANGELOG.md'), `# Changelog\n\n## Unreleased\n\n${changelog}`);
   return root;
 }
@@ -25,7 +31,7 @@ test('a consistent release passes and its CHANGELOG section is the notes', () =>
 
 test('every mismatch is listed', () => {
   const {problems} = releaseCheck(repo({cargo: '0.8.0', dep: '0.8.0', npm: '0.8.1', changelog: ''}), '0.9.0');
-  assert.equal(problems.length, 1 + 1 + NPM_PACKAGES.length + 1, problems.join('\n'));
+  assert.equal(problems.length, 1 + 1 + NPM_PACKAGES.length + NODE_PACKAGES.length + 1, problems.join('\n'));
   assert.ok(problems.some(p => p.includes('arqlet-model: =0.8.0')));
   assert.ok(problems.some(p => p.startsWith('CHANGELOG.md')));
 });

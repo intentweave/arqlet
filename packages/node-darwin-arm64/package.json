@@ -1,0 +1,42 @@
+{
+  "name": "@arqlet/node-darwin-arm64",
+  "version": "0.10.0",
+  "description": "The native module of @arqlet/node for macOS on Apple silicon. Install @arqlet/node, not this package. Provisional.",
+  "keywords": [
+    "graph",
+    "layout",
+    "node-api",
+    "napi"
+  ],
+  "license": "(MIT OR Apache-2.0)",
+  "author": "Benjamin Becker",
+  "homepage": "https://github.com/intentweave/arqlet#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/intentweave/arqlet.git",
+    "directory": "packages/node-darwin-arm64"
+  },
+  "bugs": {
+    "url": "https://github.com/intentweave/arqlet/issues"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "arqlet.node",
+    "README.md",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "node ../../tools/npm-prepack.mjs --node-module"
+  }
+}

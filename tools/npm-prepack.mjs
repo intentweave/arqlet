@@ -8,12 +8,17 @@
 //            ./arqlet-engine-query.wasm, with its notices in ./THIRD_PARTY_NOTICES-query.md (decypher's licenses
 //            included; THIRD_PARTY_NOTICES.md stays that of the default module)
 //   --query-wasm  the same for the query-only module, crates/query-wasm, copied to ./arqlet-query.wasm
+//   --node-module  (the platform packages of @arqlet/node, ADR 0030) copies the native module built by
+//            `cargo build --release -p arqlet-node --features query --locked` (or the file named by ARQLET_NODE_MODULE) to
+//            ./arqlet.node, and writes ./THIRD_PARTY_NOTICES.md for it (the target of the package's platform, with the
+//            feature `query`, decypher's licenses included)
 //   --types  bundles the generated contract types (src/generated/*.ts) into ./dist/index.d.ts
 // The copies are git-ignored; they exist only so that the packed tarball contains them.
 import {execFileSync} from 'node:child_process';
 import {copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {notices} from './third-party-notices.mjs';
+import {NODE_PLATFORMS} from './node-platforms.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const pkg = process.cwd();
@@ -36,6 +41,16 @@ for (const [flag, {crate, features = '', file, notices: noticesFile}] of Object.
   copyFileSync(join(root, 'target/wasm32-unknown-unknown/wasm-size', `${crate.replaceAll('-', '_')}.wasm`), join(pkg, file));
   // The WASM contains the crates it links; the MIT and Apache-2.0 licenses ask for their notices to travel with it.
   writeFileSync(join(pkg, noticesFile), notices(crate, 'wasm32-unknown-unknown', features) + '\n');
+}
+
+if (flags.has('--node-module')) {
+  const name = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).name;
+  const platform = NODE_PLATFORMS.find(p => `@arqlet/node-${p.key}` === name);
+  if (!platform) throw new Error(`${name} is not a platform package of @arqlet/node (tools/node-platforms.mjs)`);
+  const module = process.env.ARQLET_NODE_MODULE || join(root, 'target/release', platform.library);
+  copyFileSync(module, join(pkg, 'arqlet.node'));
+  // A native module contains the crates it links, as the WASM ones do; the notices are those of this platform's target.
+  writeFileSync(join(pkg, 'THIRD_PARTY_NOTICES.md'), notices('arqlet-node', platform.target, 'query') + '\n');
 }
 
 if (flags.has('--types')) {

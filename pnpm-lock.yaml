@@ -82,6 +82,27 @@ importers:
       '@arqlet/engine-client':
         specifier: workspace:^
         version: link:../engine-client
+    optionalDependencies:
+      '@arqlet/node-darwin-arm64':
+        specifier: workspace:*
+        version: link:../node-darwin-arm64
+      '@arqlet/node-linux-arm64-gnu':
+        specifier: workspace:*
+        version: link:../node-linux-arm64-gnu
+      '@arqlet/node-linux-x64-gnu':
+        specifier: workspace:*
+        version: link:../node-linux-x64-gnu
+      '@arqlet/node-win32-x64-msvc':
+        specifier: workspace:*
+        version: link:../node-win32-x64-msvc
+
+  packages/node-darwin-arm64: {}
+
+  packages/node-linux-arm64-gnu: {}
+
+  packages/node-linux-x64-gnu: {}
+
+  packages/node-win32-x64-msvc: {}
 
   packages/query:
     dependencies:
