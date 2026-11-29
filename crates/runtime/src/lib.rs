@@ -848,7 +848,9 @@ fn select_visible(
         .enumerate()
         .map(|(x, o)| o.expect("every node resolved").unwrap_or(x))
         .collect();
-    let node_of = |id: &str| index.node[id];
+    // Interned for this pass (#262): the first node of an id, as `index.node` has it, found by hash.
+    let table = arqlet_model::ids::IdIndex::first(view.nodes.iter().map(|n| n.id.as_str()));
+    let node_of = |id: &str| table.get(id).expect("a node of the view");
     let mut neighbors: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for e in &graph.edges {
         let (a, b) = (
@@ -1019,7 +1021,7 @@ pub(crate) fn prepare_import(
     // connected neighbourhoods of the graph's nodes.
     // What the selection structured already: reused below when it keeps every node (the graph is then the same).
     let mut prepared: Option<(Option<Graph>, GraphIndex, BTreeSet<String>)> = None;
-    let (mut selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
+    let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
         let (selected, pulled, view, index, collapsed) = select_visible(&graph, limit, options)?;
         prepared = Some((view, index, collapsed));
         (selected, pulled)
@@ -1027,35 +1029,73 @@ pub(crate) fn prepare_import(
         (select_connected(&graph, limit), BTreeSet::new())
     };
     let whole = graph.nodes.len();
-    let parents: BTreeMap<_, _> = graph
-        .nodes
-        .iter()
-        .map(|n| (n.id.clone(), n.parent_id.clone()))
-        .collect();
-    // Every selected node's ancestors. A walk stops at an ancestor selected already: it is either selected itself (and
-    // walks up on its own turn) or was added by a walk that went on up.
-    for id in selected.clone() {
-        let mut p = parents[&id].clone();
-        while let Some(parent) = p {
-            if !selected.insert(parent.clone()) {
-                break;
-            }
-            p = parents[&parent].clone();
+    // Provisional (#262): the selection is applied on positions. The graph is validated (ids are unique), so an interned
+    // table finds every node, parent and end by hash, and the flags below stand for the sets of ids they replace.
+    let (keep_node, keep_port, keep_edge, all_edges) = {
+        let table = arqlet_model::ids::IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
+        let position = |id: &str| table.get(id).expect("a selected id is a node of the graph");
+        let mut keep = vec![false; graph.nodes.len()];
+        for id in &selected {
+            keep[position(id)] = true;
         }
-    }
-    graph.nodes.retain(|n| selected.contains(&n.id));
-    graph.ports.retain(|port| selected.contains(&port.node_id));
-    // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
-    let selected_edge = |e: &arqlet_model::Edge| {
-        selected.contains(&e.source) && selected.contains(e.target.as_ref().unwrap())
+        // Every selected node's ancestors. A walk stops at an ancestor selected already: it is either selected itself (and
+        // walks up on its own turn) or was added by a walk that went on up.
+        let parent: Vec<Option<usize>> = graph
+            .nodes
+            .iter()
+            .map(|n| n.parent_id.as_deref().map(position))
+            .collect();
+        // A node a walk added is an ancestor whose own ancestors that walk added already, so walking from it adds nothing.
+        for start in 0..keep.len() {
+            if !keep[start] {
+                continue;
+            }
+            let mut at = parent[start];
+            while let Some(p) = at {
+                if keep[p] {
+                    break;
+                }
+                keep[p] = true;
+                at = parent[p];
+            }
+        }
+        let keep_port: Vec<bool> = graph
+            .ports
+            .iter()
+            .map(|port| keep[position(&port.node_id)])
+            .collect();
+        let keep_edge: Vec<bool> = graph
+            .edges
+            .iter()
+            .map(|e| keep[position(&e.source)] && keep[position(e.target.as_ref().unwrap())])
+            .collect();
+        let all_edges = keep_edge.iter().all(|&k| k);
+        (keep, keep_port, keep_edge, all_edges)
     };
-    if !graph.edges.iter().all(selected_edge) {
-        graph.edges.retain(selected_edge);
+    let flags = |keep: Vec<bool>| {
+        let mut at = 0;
+        move || {
+            at += 1;
+            keep[at - 1]
+        }
+    };
+    let mut next = flags(keep_node);
+    graph.nodes.retain(|_| next());
+    let mut next = flags(keep_port);
+    graph.ports.retain(|_| next());
+    // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
+    if !all_edges {
+        let mut next = flags(keep_edge);
+        graph.edges.retain(|_| next());
     }
-    let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
-    graph
-        .edge_ports
-        .retain(|b| kept.contains(b.edge_id.as_str()));
+    if !graph.edge_ports.is_empty() {
+        let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+        let edge_ports: Vec<_> = std::mem::take(&mut graph.edge_ports)
+            .into_iter()
+            .filter(|b| kept.contains(b.edge_id.as_str()))
+            .collect();
+        graph.edge_ports = edge_ports;
+    }
     // The source graph is kept with the snapshot (and a session) for its lifetime; `retain` keeps the room of what it
     // dropped (half of a 114k-node graph's lists after the selection), so it is trimmed.
     graph.shrink_to_fit();

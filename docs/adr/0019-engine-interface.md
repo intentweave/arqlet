@@ -200,3 +200,85 @@ Each step keeps every existing test and the stored refinement fingerprints, and 
 
 The binary format (Arrow or a smaller own layout), the size limit of the session store, whether deltas or whole scenes
 are returned after an edit, and when the protocol is declared stable.
+
+## Addendum (2026-11-29, #262): interned ids for the source graph
+
+Provisional. Decision 4 planned dense `u32` indices for node and edge ids. This addendum measures where string keys cost
+today, chooses the scheme, and orders the work. Measurements: [interned-ids-20261129.md](../../benchmarks/results/interned-ids-20261129.md).
+
+### Where string keys cost (main at f9c4cb3, 1M nodes, native session, `sample` profile)
+
+After #260 and #263, a toggle, a reveal and a small patch cost 1.8 to 2.8 s, of which 1.3 to 1.5 s is the layout of the
+view (its own maps, not the source graph's) and 0.3 s the projection. The source graph's string keys now cost most in the
+import (8.65 s wall, 7.2 s of samples on the engine's thread):
+
+| where | samples (ms) | what |
+|---|---|---|
+| `validate`: `BTreeMap<&str,_>` of nodes, `BTreeSet` of edge ids, parent walk | about 1 700 | 1M and 1.5M string inserts, each comparing paths that share most bytes |
+| `NodeLookup::get` (binary search by comparing ids) | 929 | `GraphIndex` parents and ends (4M lookups), `select_visible` (`index.node[id]`, four passes) |
+| `prepare_import` self | 556 | `parents: BTreeMap<String, Option<String>>` (1M cloned ids), `BTreeSet<String>` selection |
+| `overview::index_of` / `ends_of` (the communities) | about 450 | `BTreeMap<&str, usize>` rebuilt per call |
+| `GraphIndex::of` | 379 | owned `BTreeMap<String, usize>` (clones every id) |
+
+String comparison was 43 % of the import's samples and the allocator 10 %. Toggle (30 % / 9 %), reveal and patch are
+dominated by the layout (`place`, `crossings`, `reserve_once`, routing channels), which an id table of the source graph
+does not touch; the projection (`merge_aggregated_pairs`, `project_indexed`, 0.3 s) is the only source-graph share left
+there. So the order is: import (validation, selection, structure's lookups) first; the projection second; the layout's own
+maps are a separate job (its keys are per-view and small).
+
+### The scheme
+
+- **One id table per source graph.** `arqlet_model::ids::IdIndex` (built, step 1) gives each id of a list its position
+  as a `u32` (limit `MAX_IDS`, checked by `validate` before anything is indexed, so 32-bit WASM and 64-bit hosts index the
+  same) and finds it by hash (open addressing, 8 bytes a slot, upper hash half as a tag; the hash is computed in `u64`,
+  fixed byte order). The ids stay where they are, in `Graph` (`String` per node, as the boundary and the public structs have
+  them); the table borrows them. Nothing that is serialized or public changes, which keeps the JSON in/out and the
+  published struct layouts as they are. A later step may intern the ids into one `Arc<str>` table that `Graph` shares;
+  that needs the public `Node::id: String` to change, so it is a breaking change and waits for a measurement that asks.
+- **Order.** Today's output order is the node order of the graph and, where ids decided (seeds among equals, neighbours),
+  the order of the ids in bytes; `NodeLookup::values()` keeps that order and the table never replaces it: the hash decides
+  only where a probe starts, so no answer depends on it. The hash has no seed (the core takes no host randomness), so ids can be built to collide: a table whose probe or cluster passes 256 slots gives way to a list sorted by id (O(n log n), as the ordered maps were), with the same answers. First node of an id wins where the old maps had `entry().or_insert`,
+  the last where they collected into a map; both are explicit constructors (`first`, `last`, `unique`).
+- **Survival through patches.** Positions are positions in `Graph::nodes` and `Graph::edges`, as `GraphIndex` already has
+  them, so a patch that removes nodes renumbers (`remap`, as `lookup_after` does) and one that adds appends. Tombstones were
+  weighed and rejected for now: the layout and the output iterate nodes in order, and a tombstone would have to be skipped
+  in every walk, with no measured gain (the table is rebuilt in one pass over the ids, about 0.1 s at 1M, and a patch's
+  structure is not built from it). A persistent table (kept with the structure, updated by the patch) is the next step if
+  the 0.1 s shows in a profile.
+- **Where it is built.** Per pass, dropped after (step 1: validate, `GraphIndex` build, selection in `select_visible` and
+  `prepare_import`, the communities' `index_of`). Kept per source graph (inside `NodeLookup::Shared`, replacing the binary
+  search) is step 2, because it changes the public enum (breaking, provisional).
+
+### Order of work
+
+1. (built, PR for #262) the table; validation, the index build, the import's selection and the communities' lookups on it.
+2. `NodeLookup::Shared` with a kept table (public enum changes; stated as breaking), `GraphIndex::of` without cloned ids,
+   one table shared by validate and the index (one hash per id in the whole import).
+3. The projection on indices (`merge_aggregated_pairs`), then the patch's `apply`/clone costs.
+4. The layout's string maps, by their own measurement.
+
+### Requirements from the owner: the table must not block these (none is built here)
+
+The session is meant to become an in-memory graph for views: one source per session, one writer, changes as patches,
+read-only queries. The table is the identity layer such a store needs; each use attaches as follows.
+
+1. **Properties and content (`payload`, ADR 0023 R1).** Columns indexed by node or edge position: `Vec<Option<Value>>` or a
+   sparse map keyed by `u32` per property key, held in the session next to the source graph. A patch edits them through the
+   same remap (removals renumber, additions append) that `lookup_after` applies to the index. The table gives id to
+   position at the boundary (`get`) and position to id by the graph's own list; payload never goes into `Node`, so the
+   canonical graph, view and scene stay separate types.
+2. **The Cypher store (`arqlet-query-model`, `GraphStore`, ADR 0021).** `ModelStore` reads the graph in place and needs id
+   to node (a `MATCH` by id or property) and an edge's ends. The table plus `GraphIndex::{parent, ends}` is exactly that on
+   `u32`; `ModelStore` can hold an `Arc` of the source's index instead of building its own maps, and its node and edge
+   handles become the positions (they must be stable for one revision only, which positions are). `arqlet-query-model`
+   depends only on `arqlet-model`, so the table living in `arqlet-model` keeps the query layer free of the layout crates
+   (`tools/check-query-isolation.mjs`).
+3. **Diff of two revisions by id (`diff` then `patch`).** Build the table of the old and of the new list and walk the
+   shorter against the other: ids in the new but not the old are additions, the reverse removals, and equal ids compare
+   field by field by position. It is linear with hashing (no sort of ids), and its order is the node order of the new
+   graph, so the patch it gives applies in a fixed order. `IdIndex::unique` already reports the first repeat, which a diff
+   needs to refuse an invalid revision.
+
+What the scheme leaves open: a persistent table updated by patches (step 2 or later), a shared `Arc<str>` id store, and the
+position stability across revisions that a store handing out handles would promise (positions renumber on removal today;
+a store would hand out per-revision handles or add tombstones then, with a measurement).
