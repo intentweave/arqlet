@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Warm start from a stored snapshot (#305; provisional).** `@arqlet/engine-client`: `GraphSource.loadSnapshot` and
+  `saveSnapshot` (optional) let `createSourceCache` start a source from a stored whole snapshot instead of importing it
+  (`how: 'snapshot'`; a newer revision is applied by `diff`; an absent, lean, other-engine-version, other-options, damaged
+  or unusable snapshot is imported with the reason in `stats().snapshots.rejected`), `saveSnapshotAfterImport`,
+  `verifyDigest`, `cache.saveSnapshot(sourceId)`, `createSnapshotRecord(session, ...)` (`snapshot-record.js`) and
+  `session.restore(snapshot)` (a resident session takes a stored snapshot without a scene in the answer). No engine change.
+  `examples/graph-store`: `precompute.mjs`, `warm-start.mjs` and a gzip file store. Measured (`benchmarks/results/warm-start-20261129.md`,
+  one machine under load): at 1M nodes `load` 0.67 s against `import` 5.6 s, a cold start through the cache in Node 2.1 to 2.5 s
+  against 12.7 s. Drivers: `benchmarks/scaling/warm_start*.{py,mjs}`.
 - **Demand protocol: properties loaded on demand, also for Cypher (#278, ADR 0023 addendum; provisional).** A session whose
   host keeps properties in a database says what it loaded (`payload` with `loaded: {columns: [{on, key, kinds?|ids?}], rows,
   complete?}`; `{}` starts the mode) and `query`, `details` and `find` answer `{ok: false, demand: {columns, rows, round},

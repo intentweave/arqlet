@@ -289,6 +289,11 @@ export interface Session {
    * view) at once, the changes still under way resolving as stale.
    */
   load(snapshot: Snapshot, options?: {reset?: boolean}): Promise<SessionResult>;
+  /**
+   * Provisional (#305): starts a resident session on a stored whole snapshot (one `exportSnapshot` gave, maybe in an earlier
+   * process), without a scene in the answer. Anything queued before is dropped, as for `import`. Needs a resident session.
+   */
+  restore(snapshot: Snapshot): Promise<SessionResult>;
   /** Provisional (#148): keeps the current snapshot under a mark (the same mark while it is unchanged); at most `limit` (default 32). */
   keep(options?: {limit?: number}): Promise<{ok: boolean; mark?: number; error?: string}>;
   /**

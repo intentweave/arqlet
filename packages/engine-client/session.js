@@ -232,6 +232,26 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     },
 
     /**
+     * Provisional (#305): starts the session on a stored whole snapshot (what `exportSnapshot` gave, possibly in an earlier
+     * process): the engine takes it over and answers the state without a scene (the host asks for the scene when it needs it).
+     * Anything queued before is dropped, as for `import`. The snapshot must carry its source graph (a lean one cannot be
+     * continued by `diff`). A resident session only; a stored snapshot of another engine version is not checked here (the
+     * source cache does).
+     */
+    restore(stored) {
+      if (!resident) return Promise.resolve({ok: false, error: 'restore needs a resident session'});
+      generation++;
+      queue = Promise.resolve();
+      kept = [];
+      return enqueue(async () => {
+        const answer = adopt(await (await opened).run({op: 'load', scene: false, snapshot: stored}));
+        if (!answer.ok || answer.revision === undefined) return answer.ok ? {ok: false, error: 'load gave no state'} : answer;
+        return {ok: true, snapshot: {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
+          ...pendingOf(answer)}};
+      });
+    },
+
+    /**
      * Provisional (#148): keeps the current snapshot under a mark, `{ok, mark}` (the same mark while it is unchanged), at
      * most `limit` (default 32) of them, the oldest dropped first. With a resident session the engine keeps them (only the
      * mark crosses); otherwise this session does. A new import drops them.
