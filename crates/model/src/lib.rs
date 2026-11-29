@@ -2221,9 +2221,8 @@ impl NodeLookup {
     pub fn len(&self) -> usize {
         match self {
             NodeLookup::Owned(map) => map.len(),
-            NodeLookup::Shared { graph, table } => table
-                .positions_by_id(graph.nodes.len(), |p| graph.nodes[p].id.as_str())
-                .len(),
+            // One entry for each node: the ids of a validated graph are unique.
+            NodeLookup::Shared { graph, .. } => graph.nodes.len(),
         }
     }
 

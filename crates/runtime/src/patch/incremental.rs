@@ -1026,12 +1026,14 @@ fn restructure(
         nodes.extend(cluster_nodes);
         Arc::new(source.clone_with_nodes(nodes))
     };
+    // Nothing moves when no node goes and the old view has no communities (they are made again).
+    let unchanged = !any_gone && base.view.nodes.len() == real_old;
     let node = crate::lookup_after(
         &idx.node,
-        &base.view,
         &view,
         &|o| (o < real_old && !gone[o]).then(|| place(o)),
         real_new - added,
+        unchanged,
     );
     let mut container = vec![false; view.nodes.len()];
     for p in parent.iter().flatten() {
@@ -1315,7 +1317,7 @@ mod tests {
             3 => Some(2),
             _ => None,
         };
-        let made = crate::lookup_after(&index.node, &old, &new, &remap, 3);
+        let made = crate::lookup_after(&index.node, &new, &remap, 3, false);
         let built = GraphIndex::of_shared(new.clone()).node;
         assert_eq!(
             made.values().collect::<Vec<_>>(),
@@ -1323,7 +1325,7 @@ mod tests {
         );
         // An old node that stays and a new one of its id: the old one is the node of that id.
         let twice = graph(&["a", "b", "c", "community:x", "c"]);
-        let made = crate::lookup_after(&index.node, &old, &twice, &Some, 4);
+        let made = crate::lookup_after(&index.node, &twice, &Some, 4, true);
         let built = GraphIndex::of_shared(twice.clone()).node;
         assert_eq!(
             made.values().collect::<Vec<_>>(),

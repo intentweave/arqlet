@@ -13,6 +13,8 @@
 pub const MAX_IDS: usize = 1 << 30;
 
 const EMPTY: u32 = u32::MAX;
+/// A slot whose id left the list (a patch removed its node): probes go on past it, nothing is found in it.
+const GONE: u32 = u32::MAX - 1;
 
 /// The hash of an id (provisional): eight bytes at a time, little-endian, mixed by multiplication and a final avalanche.
 /// Deterministic on every platform (no `usize` arithmetic, no random seed).
@@ -60,7 +62,10 @@ pub struct IdIndex<'a> {
 /// describes with no copy of the ids. It answers only for the list it was built from.
 #[derive(Debug, Clone)]
 pub struct Table {
-    repr: Repr,
+    repr: std::sync::Arc<Repr>,
+    /// Ids added after the table was built (a patch that only adds): `(first position, table of those ids with positions
+    /// counted from it)`. The base is shared between the tables of successive patches, not copied.
+    tail: Option<(usize, std::sync::Arc<Repr>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +80,8 @@ enum Repr {
 impl Default for Table {
     fn default() -> Self {
         Table {
-            repr: empty_slots(0),
+            repr: std::sync::Arc::new(empty_slots(0)),
+            tail: None,
         }
     }
 }
@@ -196,32 +202,82 @@ impl Table {
             let (sorted, first_repeat) = sort_positions(len, &id_of, keep);
             return (
                 Table {
-                    repr: Repr::Sorted(sorted),
+                    repr: std::sync::Arc::new(Repr::Sorted(sorted)),
+                    tail: None,
                 },
                 first_repeat,
             );
         }
-        (Table { repr }, repeat)
+        (
+            Table {
+                repr: std::sync::Arc::new(repr),
+                tail: None,
+            },
+            repeat,
+        )
     }
 
     /// The table of the same list with ids added after its end (`len` ids now, the first `from` as before), the first
-    /// position of an id kept: a copy of this table with the new ids placed, or a new build when the table has no room
-    /// left or the ids collide.
+    /// position of an id kept. The base is shared, not copied: the new ids get a small table of their own (the tail), unless
+    /// they would outnumber a quarter of the base, when everything is built anew.
     pub fn extended<'s>(&self, len: usize, from: usize, id_of: impl Fn(usize) -> &'s str) -> Table {
         assert!(len <= MAX_IDS, "more ids than an index holds");
-        if let Repr::Hashed { slots, mask } = &self.repr {
-            if len * 2 <= slots.len() {
-                let mut slots = slots.clone();
+        debug_assert!(from <= len);
+        let covered = self.tail.as_ref().map_or(from, |(f, _)| *f);
+        if covered > 0
+            && (len - covered) * 4 <= covered
+            && matches!(*self.repr, Repr::Hashed { .. })
+        {
+            let (tail, _) = Self::build_keep(len - covered, |i| id_of(covered + i), Keep::First);
+            if matches!(*tail.repr, Repr::Hashed { .. }) {
+                return Table {
+                    repr: self.repr.clone(),
+                    tail: Some((covered, tail.repr)),
+                };
+            }
+        }
+        Self::build_keep(len, id_of, Keep::First).0
+    }
+
+    /// The table of a list derived from the one this table was built from by dropping nodes and renumbering the rest
+    /// (`remap`: the new position of an old position, `None` for one that goes), with the ids from `fresh_from` on added.
+    /// The slots keep their place (it depends on the id only), so no id is hashed but the new ones: a slot is renumbered or
+    /// marked gone. Built anew when the table has no room, its probes grow too long, or it is not a plain hash table.
+    pub fn renumbered<'s>(
+        &self,
+        len: usize,
+        fresh_from: usize,
+        remap: impl Fn(usize) -> Option<usize>,
+        id_of: impl Fn(usize) -> &'s str,
+    ) -> Table {
+        assert!(len <= MAX_IDS, "more ids than an index holds");
+        if let (Repr::Hashed { slots, mask }, None) = (&*self.repr, &self.tail) {
+            let mut slots = slots.clone();
+            let mut used = 0usize;
+            for slot in slots.iter_mut() {
+                if slot.1 == EMPTY {
+                    continue;
+                }
+                if slot.1 != GONE {
+                    slot.1 = match remap(slot.1 as usize) {
+                        Some(p) => p as u32,
+                        None => GONE,
+                    };
+                }
+                used += 1;
+            }
+            if (used + len.saturating_sub(fresh_from)) * 2 <= slots.len() {
                 let mut ok = true;
-                for at in from..len {
+                for at in fresh_from..len {
                     if place(&mut slots, *mask, &id_of, at as u32, false).is_err() {
                         ok = false;
                         break;
                     }
                 }
-                if ok {
+                if ok && longest_run(&slots) <= MAX_RUN {
                     return Table {
-                        repr: Repr::Hashed { slots, mask: *mask },
+                        repr: std::sync::Arc::new(Repr::Hashed { slots, mask: *mask }),
+                        tail: None,
                     };
                 }
             }
@@ -231,46 +287,55 @@ impl Table {
 
     /// The position of `id` in the list `id_of` reads.
     pub fn get<'s>(&self, id: &str, id_of: impl Fn(usize) -> &'s str) -> Option<usize> {
-        match &self.repr {
-            Repr::Hashed { slots, mask } => {
-                let h = hash_id(id);
-                let tag = (h >> 32) as u32;
-                let mut at = (h as usize) & mask;
-                loop {
-                    let (t, p) = slots[at];
-                    if p == EMPTY {
-                        return None;
-                    }
-                    if t == tag && id_of(p as usize) == id {
-                        return Some(p as usize);
-                    }
-                    at = (at + 1) & mask;
-                }
-            }
-            Repr::Sorted(order) => order
-                .binary_search_by(|&p| id_of(p as usize).cmp(id))
-                .ok()
-                .map(|k| order[k] as usize),
+        if let Some(p) = repr_get(&self.repr, id, &id_of) {
+            return Some(p);
         }
+        let (from, tail) = self.tail.as_ref()?;
+        repr_get(tail, id, &|i| id_of(from + i)).map(|p| from + p)
     }
 
     /// Whether the table is a hash table (false: the ids collided and a sorted list stands in).
     pub fn is_hashed(&self) -> bool {
-        matches!(self.repr, Repr::Hashed { .. })
+        matches!(*self.repr, Repr::Hashed { .. })
     }
 
-    /// The heap the table takes, in bytes.
+    /// The heap the table takes, in bytes (a base shared with another table is counted in each).
     pub fn heap_bytes(&self) -> usize {
-        match &self.repr {
+        let of = |r: &Repr| match r {
             Repr::Hashed { slots, .. } => slots.capacity() * std::mem::size_of::<(u32, u32)>(),
             Repr::Sorted(order) => order.capacity() * std::mem::size_of::<u32>(),
-        }
+        };
+        of(&self.repr) + self.tail.as_ref().map_or(0, |(_, t)| of(t))
     }
 
     /// The positions of the distinct ids (the first of each) ordered by id; for a caller that needs the order of ids.
     pub fn positions_by_id<'s>(&self, len: usize, id_of: impl Fn(usize) -> &'s str) -> Vec<usize> {
         let (sorted, _) = sort_positions(len, &id_of, Keep::First);
         sorted.into_iter().map(|p| p as usize).collect()
+    }
+}
+
+fn repr_get<'s>(repr: &Repr, id: &str, id_of: &impl Fn(usize) -> &'s str) -> Option<usize> {
+    match repr {
+        Repr::Hashed { slots, mask } => {
+            let h = hash_id(id);
+            let tag = (h >> 32) as u32;
+            let mut at = (h as usize) & mask;
+            loop {
+                let (t, p) = slots[at];
+                if p == EMPTY {
+                    return None;
+                }
+                if p != GONE && t == tag && id_of(p as usize) == id {
+                    return Some(p as usize);
+                }
+                at = (at + 1) & mask;
+            }
+        }
+        Repr::Sorted(order) => order
+            .binary_search_by(|&p| id_of(p as usize).cmp(id))
+            .ok()
+            .map(|k| order[k] as usize),
     }
 }
 
@@ -293,7 +358,7 @@ fn place<'s>(
             slots[at] = (tag, position);
             return Ok(None);
         }
-        if t == tag && id_of(p as usize) == id {
+        if p != GONE && t == tag && id_of(p as usize) == id {
             if replace {
                 slots[at] = (tag, position);
             }
@@ -510,6 +575,81 @@ mod tests {
             .iter()
             .enumerate()
             .all(|(i, id)| grown.get(id, |p| many[p]) == Some(i)));
+    }
+
+    #[test]
+    fn colliding_ids_added_later_give_way_to_a_sorted_list() {
+        let base: Vec<String> = (0..2_000).map(|i| format!("n{i}")).collect();
+        let bad = colliding_ids(2_000);
+        let all: Vec<&str> = base.iter().chain(bad.iter()).map(String::as_str).collect();
+        let (old, _) = Table::first(2_000, |p| all[p]);
+        let started = std::time::Instant::now();
+        let extended = old.extended(all.len(), 2_000, |p| all[p]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(all
+            .iter()
+            .enumerate()
+            .all(|(i, id)| extended.get(id, |p| all[p]) == Some(i)));
+        assert_eq!(extended.get("absent", |p| all[p]), None);
+        // And by renumbering: a node goes, the colliding ones come.
+        let remap = |o: usize| (o != 3).then(|| if o > 3 { o - 1 } else { o });
+        let list: Vec<&str> = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 3)
+            .map(|(_, id)| *id)
+            .collect();
+        let renumbered = old.renumbered(list.len(), 1_999, remap, |p| list[p]);
+        assert!(list
+            .iter()
+            .enumerate()
+            .all(|(i, id)| renumbered.get(id, |p| list[p]) == Some(i)));
+        assert_eq!(renumbered.get("n3", |p| list[p]), None);
+    }
+
+    #[test]
+    fn a_renumbered_table_equals_a_new_one() {
+        let ids = sample(3_000);
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (old, _) = Table::first(2_000, |p| refs[p]);
+        // Every 7th node goes, the rest move up, and the last 1000 are new (some repeat an id that stays, some one that goes).
+        let gone = |o: usize| o % 7 == 3;
+        let mut next = 0;
+        let mut at = vec![None; 2_000];
+        let mut list: Vec<&str> = Vec::new();
+        for o in 0..2_000 {
+            if !gone(o) {
+                at[o] = Some(next);
+                next += 1;
+                list.push(refs[o]);
+            }
+        }
+        let fresh_from = list.len();
+        list.extend(refs[2_000..].iter().copied());
+        list.push(refs[3]);
+        list.push("brand-new");
+        let made = old.renumbered(list.len(), fresh_from, |o| at[o], |p| list[p]);
+        let (built, _) = Table::first(list.len(), |p| list[p]);
+        for id in list.iter().chain(["", "absent"].iter()) {
+            assert_eq!(
+                made.get(id, |p| list[p]),
+                built.get(id, |p| list[p]),
+                "{id}"
+            );
+        }
+        // A table extended twice shares its base and still answers as a new one.
+        let more: Vec<&str> = list.iter().copied().chain(["x1", "x2"]).collect();
+        let (base, _) = Table::first(list.len(), |p| list[p]);
+        let once = base.extended(list.len() + 1, list.len(), |p| more[p]);
+        let twice = once.extended(more.len(), list.len() + 1, |p| more[p]);
+        let (full, _) = Table::first(more.len(), |p| more[p]);
+        for id in more.iter() {
+            assert_eq!(
+                twice.get(id, |p| more[p]),
+                full.get(id, |p| more[p]),
+                "{id}"
+            );
+        }
     }
 
     #[test]

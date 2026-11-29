@@ -509,20 +509,21 @@ fn structure_key(options: &LayoutOptions) -> String {
 /// is built. The same lookup `GraphIndex::of_shared(new_view)` builds: the first node of an id.
 pub(crate) fn lookup_after(
     old: &arqlet_model::NodeLookup,
-    old_view: &Graph,
     new_view: &std::sync::Arc<Graph>,
     remap: &dyn Fn(usize) -> Option<usize>,
     fresh_from: usize,
+    unchanged: bool,
 ) -> arqlet_model::NodeLookup {
     let ids = |p: usize| new_view.nodes[p].id.as_str();
     let len = new_view.nodes.len();
     let table = match old {
-        arqlet_model::NodeLookup::Shared { table, .. }
-            if fresh_from == old_view.nodes.len()
-                && fresh_from <= len
-                && (0..fresh_from).all(|o| remap(o) == Some(o)) =>
-        {
+        // No node moves or goes: the old table with a tail of the new ids (nothing copied).
+        arqlet_model::NodeLookup::Shared { table, .. } if unchanged => {
             table.extended(len, fresh_from, ids)
+        }
+        // Some go or move: the slots renumbered, only the new ids hashed.
+        arqlet_model::NodeLookup::Shared { table, .. } => {
+            table.renumbered(len, fresh_from, remap, ids)
         }
         _ => arqlet_model::ids::Table::first(len, ids).0,
     };
@@ -596,7 +597,7 @@ fn with_rests(
     }
     nodes.extend(added);
     let graph = std::sync::Arc::new(view.clone_with_nodes(nodes));
-    let node = lookup_after(&index.node, view, &graph, &Some, n);
+    let node = lookup_after(&index.node, &graph, &Some, n, true);
     Ok((
         graph,
         GraphIndex {
