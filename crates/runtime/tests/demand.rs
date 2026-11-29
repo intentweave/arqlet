@@ -207,15 +207,19 @@ fn a_computed_key_demands_rows_for_the_elements_the_run_reached() {
 #[test]
 fn a_demand_larger_than_the_limit_is_refused_with_its_size() {
     let mut s = on_demand();
+    // What the run reads (`loc` of 3 nodes) is 3 cells; `owner`, named but not reached, is added only where it fits.
     let a = s.run_value(&json!({"op": "query", "query": Q, "maxDemand": 5}));
+    assert_eq!(a["demandSize"], 3, "{a}");
+    assert_eq!(a["demand"]["columns"].as_array().unwrap().len(), 1);
+    let a = s.run_value(&json!({"op": "query", "query": Q, "maxDemand": 6}));
+    assert_eq!(a["demandSize"], 6, "{a}");
+    // Too small for what the run reads: refused with the size, nothing loaded.
+    let a = s.run_value(&json!({"op": "query", "query": Q, "maxDemand": 2}));
     assert_eq!(a["ok"], false);
     assert!(a.get("demand").is_none(), "{a}");
-    assert_eq!(a["demandSize"], 6);
-    assert_eq!(a["maxDemand"], 5);
-    assert!(a["error"].as_str().unwrap().contains("6 cells"), "{a}");
-    // The host may raise it per request.
-    let a = s.run_value(&json!({"op": "query", "query": Q, "maxDemand": 6}));
-    assert!(a.get("demand").is_some(), "{a}");
+    assert_eq!(a["demandSize"], 3);
+    assert_eq!(a["maxDemand"], 2);
+    assert!(a["error"].as_str().unwrap().contains("3 cells"), "{a}");
 }
 
 #[test]
@@ -470,5 +474,23 @@ fn a_patch_leaves_column_marks_valid_for_the_elements_that_were_there() {
         "nodes": [{"id": "m", "kind": "fn", "label": "newer"}]}})),
     );
     ok(s.run_value(&json!({"op": "payload", "loaded": {"columns": [{"on": "nodes", "key": "loc", "kinds": ["fn"]}]}})));
+    ok(s.run_value(&json!({"op": "query", "query": q})));
+}
+
+#[test]
+fn removed_elements_are_forgotten_by_the_marks() {
+    let mut s = on_demand();
+    let q = "MATCH (f:fn) RETURN f.id, f.loc ORDER BY f.id";
+    let (_, _) = answer(&mut s, json!({"query": q}));
+    ok(s.run_value(
+        &json!({"op": "payload", "loaded": {"rows": {"nodes": ["a"], "edges": ["xa"]}}}),
+    ));
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["a"], "removeEdges": ["xa", "ab"]}})));
+    let loaded = s.run_value(&json!({"op": "content"}))["loaded"].to_string();
+    assert!(
+        !loaded.contains("\"a\"") && !loaded.contains("xa"),
+        "{loaded}"
+    );
+    // The others stay loaded.
     ok(s.run_value(&json!({"op": "query", "query": q})));
 }

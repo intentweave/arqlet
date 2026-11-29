@@ -912,7 +912,24 @@ impl EngineSession {
             nodes.extend(ids("changeNodes"));
             let mut edges = ids("edges");
             edges.extend(ids("changeEdges"));
-            loaded.structure_changed(&nodes, &edges);
+            let removed = |part: &str| -> Vec<String> {
+                patch
+                    .get(part)
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|i| i.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            loaded.structure_changed(
+                &nodes,
+                &edges,
+                &removed("removeNodes"),
+                &removed("removeEdges"),
+            );
         }
     }
 

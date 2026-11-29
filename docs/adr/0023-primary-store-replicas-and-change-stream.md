@@ -505,8 +505,8 @@ demanded as every property of those elements when the plan indexes by a computed
 `maxDemand` (the host loads one column), else lists the ids if those fit, else it is refused: a query whose actual reads fit is
 never refused. To spare rounds the lowered plan is also analysed (`arqlet_query::demand::analyze`, pure): every key named in the
 query (`n.k`, `{k: v}`, `n['k']`, `n[$k]` with a string parameter) with the label or types the pattern restricts its variable to;
-the elements still missing them are added by id where that is at most `maxDemandIds` per key (nothing is looked at when the key is
-marked loaded for the kinds). A second round arises when what the run reached depends on a key not loaded yet. Each round is a
+for a key the run did not read, the elements still missing it are added by id where that is at most `maxDemandIds` and the demand
+stays within `maxDemand` (nothing is looked at when the key is marked loaded for the kinds; a key the run read is demanded exactly). A second round arises when what the run reached depends on a key not loaded yet. Each round is a
 fresh deterministic run, and a run that read something unknown is not an answer (its result or error is discarded). `properties()`,
 `keys()` and `n{.*}` are not in the function table of the layer (ADR 0021, later); when they are added they are the same "rows"
 demand. `details` demands the row of its node or edge; `find` with `key` demands that key of the nodes searched.

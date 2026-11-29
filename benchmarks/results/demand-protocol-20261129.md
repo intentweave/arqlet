@@ -20,8 +20,13 @@
 | 1M | `MATCH (n:db) WHERE n.x > 1 RETURN count(*)` | 100 000 cells, one column by kind (at the limit) | 1 | 349.2 | 319.9 / 320.5 |
 | 1M | `MATCH (n) RETURN count(n.x)` | refused: 1 000 000 cells over `maxDemand` | 0 | 564.1 | 350.6 / 352.6 |
 
-Reading: a selective query asks for the elements it reaches however large the graph (before this change the static pre-pass asked for
-whole kinds, e.g. 3000 cells for a one-node query on a 3000-node graph). The watched run costs nothing measurable beyond noise when
-nothing is missing. The first answer is a little slower than the plain run where the demand is larger (the recorded misses and the
-static keys are collected). The whole-graph query at 1M is refused with its size under the default limit, as intended; with
-`maxDemand` raised it is one column. Not measured: the engine session (content lookups with marks), the JS cache, any network or database.
+Reading: a selective query demands the elements it reaches however large the graph: 1 cell for the by-id and one-hop queries at both
+sizes. The earlier design asked for whole kinds before running; that was seen in a test on a 3000-node graph (3000 cells for a
+one-node query), not in this table, which was measured only with the new design. With nothing missing, the watched run is within
+noise of the plain run in every row (differences of 0.3 to 4 ms against 14 to 350 ms; single best-of-5 on a loaded machine).
+The "first answer" column is one run each. For the one-node query at 1M it reads 479 ms against 351 ms for the same query
+with nothing missing; that is one run on a loaded machine and may be noise, it was not repeated, and no claim is made about the
+cost of producing a demand beyond "the same order as a plain run". Most of every time is building the store (`ModelStore::new`,
+one pass over the graph). The whole-graph query at 1M is refused with its size under the default limit, as intended; with
+`maxDemand` raised it is one column. Not measured: the engine session (content lookups with marks), the JS cache, any network
+or database.

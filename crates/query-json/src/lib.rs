@@ -353,6 +353,12 @@ fn run_on_demand(
             continue;
         }
         let nodes = k.target == Target::Nodes;
+        // A key the run read and missed is demanded exactly above; an extra is for a key it did not reach.
+        if needs.columns.contains_key(&(k.target, k.key.clone()))
+            || needs.cells() > request.max_cells
+        {
+            continue;
+        }
         if payload.column_loaded(nodes, &k.key, k.kinds.as_ref()) {
             continue;
         }
@@ -387,7 +393,11 @@ fn run_on_demand(
                 break;
             }
         }
-        if missing.is_empty() || missing.len() > request.max_ids {
+        // An extra never pushes a demand over the limit.
+        if missing.is_empty()
+            || missing.len() > request.max_ids
+            || needs.cells() + missing.len() as u64 > request.max_cells
+        {
             continue;
         }
         match needs.columns.entry((k.target, k.key.clone())) {

@@ -267,3 +267,40 @@ fn a_selective_query_on_a_large_graph_demands_only_what_it_reaches() {
     );
     assert_eq!(a["demandSize"], 50_000);
 }
+
+#[test]
+fn extras_never_push_a_small_demand_over_the_limit() {
+    let g = big(100);
+    let source = Stepped {
+        all: Payload::default(),
+        nodes: Default::default(),
+        edges: Default::default(),
+        rows: Default::default(),
+    };
+    // One node by id on a graph of 101 nodes: its one cell, though `x` is missing everywhere, and a limit of 1 is enough.
+    let a = run(
+        &g,
+        &source,
+        &json!({"query": "MATCH (n {id: 'n5'}) RETURN n.x", "maxDemand": 1}),
+    )
+    .unwrap()
+    .answer;
+    assert_eq!(
+        a["demand"]["columns"],
+        json!([{"on": "nodes", "key": "x", "ids": ["n5"]}]),
+        "{a}"
+    );
+    // The run reads `a` of the 100 `svc` nodes; `b` is named but not reached: asked for only where it fits.
+    let q = json!({"query": "MATCH (n:svc) WHERE n.a = 1 RETURN n.b", "maxDemand": 100});
+    let a = run(&g, &source, &q).unwrap().answer;
+    assert_eq!(a["demandSize"], 100, "{a}");
+    assert_eq!(a["demand"]["columns"].as_array().unwrap().len(), 1);
+    let a = run(
+        &g,
+        &source,
+        &json!({"query": "MATCH (n:svc) WHERE n.a = 1 RETURN n.b", "maxDemand": 200}),
+    )
+    .unwrap()
+    .answer;
+    assert_eq!(a["demand"]["columns"].as_array().unwrap().len(), 2, "{a}");
+}

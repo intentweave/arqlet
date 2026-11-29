@@ -82,13 +82,14 @@ impl Loaded {
             })
     }
 
-    /// Whether `key` is loaded for every element of `kinds` (`None`: every element), exceptions aside: then nothing needs
-    /// to be looked at one element at a time. False when unsure.
+    /// Whether `key` has a whole-column or kind mark that covers `kinds` (`None`: every element), the exceptions a patch made
+    /// aside (a hint for callers that need not look at the elements one by one: the exceptions are what a run reads and finds
+    /// unknown). False when unsure.
     pub fn column_covers(&self, nodes: bool, key: &str, kinds: Option<&BTreeSet<String>>) -> bool {
-        self.side(nodes).columns.get(key).is_some_and(|c| {
-            c.except.is_empty()
-                && (c.all || kinds.is_some_and(|k| !k.is_empty() && k.is_subset(&c.kinds)))
-        })
+        self.side(nodes)
+            .columns
+            .get(key)
+            .is_some_and(|c| c.all || kinds.is_some_and(|k| !k.is_empty() && k.is_subset(&c.kinds)))
     }
 
     /// Whether every property of `id` is loaded.
@@ -189,12 +190,27 @@ impl Loaded {
         }
     }
 
-    /// The structure changed: the nodes and edges a patch added or changed are unknown to every whole-column and kind mark
-    /// (loaded ids and rows, and the elements that were there, stay).
-    pub fn structure_changed(&mut self, nodes: &[String], edges: &[String]) {
-        for (side, ids) in [(&mut self.nodes, nodes), (&mut self.edges, edges)] {
-            side.rows.retain(|id| !ids.contains(id));
+    /// The structure changed: the nodes and edges a patch added or changed (`nodes`, `edges`) are unknown to every
+    /// whole-column and kind mark (loaded ids and rows, and the elements that were there, stay); those it removed
+    /// (`gone_nodes`, `gone_edges`) are forgotten everywhere.
+    pub fn structure_changed(
+        &mut self,
+        nodes: &[String],
+        edges: &[String],
+        gone_nodes: &[String],
+        gone_edges: &[String],
+    ) {
+        for (side, ids, gone) in [
+            (&mut self.nodes, nodes, gone_nodes),
+            (&mut self.edges, edges, gone_edges),
+        ] {
+            let changed: BTreeSet<&String> = ids.iter().collect();
+            let gone: BTreeSet<&String> = gone.iter().collect();
+            side.rows
+                .retain(|id| !changed.contains(id) && !gone.contains(id));
             for column in side.columns.values_mut() {
+                column.ids.retain(|id| !gone.contains(id));
+                column.except.retain(|id| !gone.contains(id));
                 if column.all || !column.kinds.is_empty() {
                     column.except.extend(ids.iter().cloned());
                 }
