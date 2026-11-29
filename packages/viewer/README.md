@@ -13,6 +13,15 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
   by the elements in view and their size on screen; `bindSceneNavigation(element, view)` adds wheel zoom and panning;
   `scene-buffers.js` is its pure part (buffers, index, picking, the switch rule); a host may replace the SVG near layer
   with its own (`near`; `reactFlowViewport` for React Flow, see `examples/react-flow`);
+- `zoom-viewer.js`, `zoom-handover.js`: the overview and the scene views of its clusters as one zoomable view
+  (provisional, ADR 0025 O4, #306): `createZoomViewer(canvas, {overview, candidates, sceneFor(clusterId) → scene, near,
+  backend, ...})` (or `await openZoomViewer(canvas, options)` for the best backend) draws the overview, hands over to the
+  scene view of a structured cluster when its disc covers the view (GPU from afar, SVG or your own near layer up close),
+  hands back on zoom-out, and has one navigation (wheel, drag, pinch, keys), `pause()`/`resume()` and `destroy()`. It asks
+  `sceneFor` for scenes and caches them per `revision`; a scene for an older revision is discarded and reported
+  (`onStale`). Events: `onEnter`, `onLeave`, `onSelect`, `onHover`, `onView`. The decisions (`coverage`, `enterDecision`,
+  `leaveDecision`, `drawersOf`, `isStale`, `zoomAt`, `pinchView`, `keyView`) are pure functions in `zoom-handover.js`, for
+  a host that draws in a worker. A React Flow host passes its near layer as `near: {layer}`;
 - `style.js`: the appearance for every renderer (provisional, ADR 0026): `createStyle({theme, rules})`, for example
   `{rules: [{selector: 'edge[kind=import]', style: {stroke: '#e6a560', dash: '4 2'}}, {selector: 'leaf', style: {stroke: 'auto'}}]}`;
   pass it as `style` to `renderSvg`, the scene view or `toReactFlow`; theme colours may come from CSS custom properties

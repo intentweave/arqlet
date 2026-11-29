@@ -5,6 +5,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Viewer: overview to scene to SVG near as one component (#306; provisional).** `@arqlet/viewer/zoom-viewer.js`:
+  `createZoomViewer(canvas, options)` (and `openZoomViewer`, which asks for the best backend) owns the overview renderer,
+  the scene view of a structured cluster (GPU from afar, SVG or the host's own near layer up close) and the hand-over
+  between them that lived in the playground's overview page: the scene view takes over when a cluster's disc covers the
+  view (1.05) and hands back below 0.95, at exactly the view that matches (`sceneViewOf`, `overviewViewOf`). One
+  navigation serves both (wheel, drag, pinch, arrow keys and `+`/`-`), `pause()`/`resume()`, `destroy()`. The host
+  supplies `candidates()` and `sceneFor(clusterId, {revision})`; scenes are cached per revision, and a scene whose request
+  belongs to an older revision, or that `sceneRevision` places in another one, is discarded and reported (`onStale`), never
+  applied. Events: `onEnter`, `onLeave`, `onSelect`, `onHover`, `onView`. The decisions are pure functions in
+  `zoom-handover.js` (coverage, enter and leave with hysteresis, who draws, staleness, wheel, pinch and key views) with
+  Node tests; the component is tested with fake renderers (`zoom-viewer.test.mjs`). The playground's overview page now
+  uses it and keeps only the UI; its behaviour is unchanged apart from pinch and the arrow keys with the canvas focused.
 - **Query: a faster variable-length step (#300, first part; provisional).** The executor reads the edges of a node from the
   store once per run into a lazy adjacency (`arqlet-query`, `adjacency.rs`: one flat array, no `Vec` per step; `GraphStore`
   gains the default method `edges_into`, which `ModelStore` overrides, so other stores work unchanged). A `*0..` or `*1..`

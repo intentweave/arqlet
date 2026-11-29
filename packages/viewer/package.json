@@ -82,6 +82,14 @@
     "./style.js": {
       "types": "./style.d.ts",
       "default": "./style.js"
+    },
+    "./zoom-viewer.js": {
+      "types": "./zoom-viewer.d.ts",
+      "default": "./zoom-viewer.js"
+    },
+    "./zoom-handover.js": {
+      "types": "./zoom-handover.d.ts",
+      "default": "./zoom-handover.js"
     }
   },
   "files": [
@@ -111,6 +119,10 @@
     "scene-gpu.d.ts",
     "scene-view.js",
     "scene-view.d.ts",
+    "zoom-viewer.js",
+    "zoom-viewer.d.ts",
+    "zoom-handover.js",
+    "zoom-handover.d.ts",
     "style.js",
     "style.d.ts",
     "README.md",

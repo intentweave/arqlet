@@ -235,6 +235,13 @@ keeping every overview feature:
   still, `scene-gl.mjs`) and the zoom with real wheel input (`overview-zoom.mjs`: at the hand-over 0.6 % of the drawn
   pixels differ between the scene view and the overview under it; zooming out hands back).
 
+  **As one component (#306, provisional):** the hand-over moved out of the playground's overview page into
+  `@arqlet/viewer` (`zoom-viewer.js`, `createZoomViewer`/`openZoomViewer`): it owns the overview renderer, the scene view
+  (far GPU layer, SVG or host near layer) and one navigation, and asks the host for a cluster's scene (`sceneFor`,
+  cached per revision; a scene for an older revision is discarded and reported, never applied). The thresholds (enter at
+  a coverage of 1.05, leave below 0.95), who draws and the staleness rule are pure functions (`zoom-handover.js`) with
+  Node tests; `overview-zoom.mjs` and `overview-backends.mjs` run against the component through the overview page.
+
 ## Measurements before defaults
 
 The budget of the near layer, the size threshold, the hysteresis and the compaction ratio are set by measurement on the
