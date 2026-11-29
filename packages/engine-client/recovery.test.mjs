@@ -370,3 +370,25 @@ test('the source cache loads again when recovery is not possible (the source mov
   assert.equal(cache.stats().loads, 2);
   await cache.close();
 });
+
+test('demand marks (what the host loaded) survive a recovery, from the checkpoint and from the journal', {skip}, async () => {
+  const play = async (evictAt, checkpointAt) => {
+    const eng = evictable();
+    const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
+    await session.import(makeGraph(), {limit: 100});
+    const out = [await session.payload({loaded: {}})];
+    out.push(await session.details({nodeId: 'g0n0'}));
+    out.push(await session.payload({set: {nodes: {g0n0: {loc: 3}}}, loaded: {nodes: {keys: ['loc'], ids: ['g0n0']}}}));
+    if (checkpointAt) out.push((await session.checkpoint()).ok);
+    out.push(await session.payload({set: {nodes: {g0n1: {loc: 4}}}}));
+    if (evictAt) eng.evict();
+    out.push(await session.content());
+    out.push(await session.details({nodeId: 'g0n0'}));
+    out.push(await session.details({nodeId: 'g0n2'}));
+    return json(out);
+  };
+  const withMarks = await play(false, true);
+  assert.ok(/"loaded"/.test(withMarks), 'the content carries marks');
+  assert.equal(await play(true, true), withMarks, 'from a checkpoint');
+  assert.equal(await play(true, false), await play(false, false), 'from the journal');
+});
