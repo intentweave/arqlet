@@ -5492,3 +5492,188 @@ mod validate_tests {
         }
     }
 }
+
+/// The ordered-map `validate` of 0.11 as an oracle (#262) against the one on interned ids, on seeded random graphs that
+/// break every rule: the same result and the same message.
+#[cfg(test)]
+mod validate_oracle_tests {
+    use super::*;
+
+    fn old_validate(graph: &Graph) -> Result<(), String> {
+        let mut nodes = BTreeMap::new();
+        for n in &graph.nodes {
+            if n.id.is_empty() || nodes.insert(n.id.as_str(), n).is_some() {
+                return Err("Empty or duplicate node ID".into());
+            }
+        }
+        // Every node's walk to the top: it stops at a node whose own walk ended well already, so the whole check is linear. The
+        // first node (in order) whose walk fails gives the error, the same as a full walk from each node would.
+        let mut good: BTreeSet<&str> = BTreeSet::new();
+        for n in &graph.nodes {
+            let mut seen = BTreeSet::from([n.id.as_str()]);
+            let mut parent = n.parent_id.as_deref();
+            while let Some(id) = parent {
+                if good.contains(id) {
+                    break;
+                }
+                if !seen.insert(id) {
+                    return Err(format!("Containment cycle: {id}"));
+                }
+                parent = nodes
+                    .get(id)
+                    .ok_or_else(|| format!("Missing parent: {id}"))?
+                    .parent_id
+                    .as_deref();
+            }
+            good.extend(seen);
+        }
+        graph.memberships.validate()?;
+        let mut edges = BTreeSet::new();
+        for e in &graph.edges {
+            if !edges.insert(&e.id) {
+                return Err(format!("Duplicate edge: {}", e.id));
+            }
+            if e.weight == Some(0) {
+                return Err(format!("Edge weight must be at least 1: {}", e.id));
+            }
+            if !nodes.contains_key(e.source.as_str()) {
+                return Err(format!("Missing source: {}", e.id));
+            }
+            if let Some(t) = &e.target {
+                if !nodes.contains_key(t.as_str()) {
+                    return Err(format!("Missing target: {}", e.id));
+                }
+            }
+        }
+        let mut ports = BTreeMap::new();
+        for port in &graph.ports {
+            if port.id.is_empty() || ports.insert(port.id.as_str(), port).is_some() {
+                return Err("Duplicate or empty port ID".into());
+            }
+            if !nodes.contains_key(port.node_id.as_str())
+                || !port.offset.is_finite()
+                || !(0.0..=1.0).contains(&port.offset)
+            {
+                return Err(format!("Invalid port: {}", port.id));
+            }
+        }
+        let mut bindings = BTreeSet::new();
+        // Edge ids are unique here (checked above), so a map finds the edge a search would.
+        let by_id: BTreeMap<&str, &Edge> = if graph.edge_ports.is_empty() {
+            BTreeMap::new()
+        } else {
+            graph.edges.iter().map(|e| (e.id.as_str(), e)).collect()
+        };
+        for binding in &graph.edge_ports {
+            if !bindings.insert(&binding.edge_id) {
+                return Err("Duplicate edge port binding".into());
+            }
+            let edge = *by_id
+                .get(binding.edge_id.as_str())
+                .ok_or("Port binding references unknown edge")?;
+            for (id, node) in [
+                (binding.source_port.as_ref(), Some(&edge.source)),
+                (binding.target_port.as_ref(), edge.target.as_ref()),
+            ] {
+                if let Some(id) = id {
+                    let port = ports.get(id.as_str()).ok_or("Unknown endpoint port")?;
+                    if Some(&port.node_id) != node {
+                        return Err("Port belongs to another node".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    fn random_graph(rng: &mut Lcg) -> Graph {
+        let n = 1 + rng.next(12);
+        // Ids from a small pool, so that repeats, missing ends and cycles are frequent; an empty id sometimes.
+        let id = |rng: &mut Lcg, pool: usize| -> String {
+            if rng.next(60) == 0 {
+                String::new()
+            } else {
+                format!("n{}", rng.next(pool))
+            }
+        };
+        let nodes: Vec<serde_json::Value> = (0..n)
+            .map(|i| {
+                let own = if rng.next(25) == 0 {
+                    id(rng, n + 2)
+                } else {
+                    format!("n{i}")
+                };
+                let parent = match rng.next(4) {
+                    0 => Some(id(rng, n + 3)),
+                    1 => Some(format!("n{}", rng.next(n))),
+                    _ => None,
+                };
+                serde_json::json!({"id": own, "kind": "k", "label": "l", "parentId": parent})
+            })
+            .collect();
+        let m = rng.next(10);
+        let edges: Vec<serde_json::Value> = (0..m)
+            .map(|k| {
+                let eid = if rng.next(12) == 0 { format!("e{}", rng.next(m)) } else { format!("e{k}") };
+                let weight = if rng.next(15) == 0 { Some(0) } else { None };
+                let source = id(rng, n + 2);
+                let target = if rng.next(5) == 0 { None } else { Some(id(rng, n + 2)) };
+                serde_json::json!({"id": eid, "kind": "e", "source": source, "target": target, "weight": weight})
+            })
+            .collect();
+        let p = rng.next(4);
+        let ports: Vec<serde_json::Value> = (0..p)
+            .map(|k| {
+                let pid = if rng.next(10) == 0 { format!("p{}", rng.next(p)) } else { format!("p{k}") };
+                let offset = [0.5, 0.0, 1.0, 1.5, -0.1][rng.next(5)];
+                serde_json::json!({"id": pid, "nodeId": id(rng, n + 2), "side": "left", "offset": offset})
+            })
+            .collect();
+        let b = rng.next(4);
+        let bindings: Vec<serde_json::Value> = (0..b)
+            .map(|_| {
+                let port =
+                    |rng: &mut Lcg| (rng.next(2) == 0).then(|| format!("p{}", rng.next(p + 1)));
+                serde_json::json!({
+                    "edgeId": format!("e{}", rng.next(m + 1)),
+                    "sourcePort": port(rng),
+                    "targetPort": port(rng)
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "nodes": nodes, "edges": edges, "ports": ports, "edgePorts": bindings
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn validate_on_interned_ids_gives_the_results_of_the_ordered_maps() {
+        let mut rng = Lcg(262);
+        let (mut ok, mut messages) = (0, std::collections::BTreeSet::new());
+        for _ in 0..20_000 {
+            let g = random_graph(&mut rng);
+            let (new, old) = (validate(&g), old_validate(&g));
+            assert_eq!(new, old, "{}", serde_json::to_string(&g).unwrap());
+            match new {
+                Ok(()) => ok += 1,
+                Err(e) => {
+                    messages.insert(e.split(':').next().unwrap().to_string());
+                }
+            }
+        }
+        // Every kind of refusal came up, and some graphs are valid.
+        assert!(ok > 0 && messages.len() >= 10, "{ok} valid, {messages:?}");
+    }
+}

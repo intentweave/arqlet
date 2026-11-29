@@ -237,7 +237,7 @@ maps are a separate job (its keys are per-view and small).
   that needs the public `Node::id: String` to change, so it is a breaking change and waits for a measurement that asks.
 - **Order.** Today's output order is the node order of the graph and, where ids decided (seeds among equals, neighbours),
   the order of the ids in bytes; `NodeLookup::values()` keeps that order and the table never replaces it: the hash decides
-  only where a probe starts, so no answer depends on it. First node of an id wins where the old maps had `entry().or_insert`,
+  only where a probe starts, so no answer depends on it. The hash has no seed (the core takes no host randomness), so ids can be built to collide: a table whose probe or cluster passes 256 slots gives way to a list sorted by id (O(n log n), as the ordered maps were), with the same answers. First node of an id wins where the old maps had `entry().or_insert`,
   the last where they collected into a map; both are explicit constructors (`first`, `last`, `unique`).
 - **Survival through patches.** Positions are positions in `Graph::nodes` and `Graph::edges`, as `GraphIndex` already has
   them, so a patch that removes nodes renumbers (`remap`, as `lookup_after` does) and one that adds appends. Tombstones were

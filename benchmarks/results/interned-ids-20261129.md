@@ -10,7 +10,7 @@ byte-identical (below). Provisional. Design and the order of the next steps: ADR
   on it; the 1-minute load before each row is below (2.0 to 4.0; the profile runs and the identity scripts ran at a load up
   to 9).
 - **Revision:** before = origin/main `f9c4cb3`, clean, `cargo build --release --locked -p arqlet-runtime --bin layout-command`
-  (thin LTO). After = the same tree with this change (rows say `dirty`), same build.
+  (thin LTO). After = commit `ea793d1` (branch `interned-ids`, first commit of the PR; the rows of `interned-ids-20261129-after.jsonl` say `dirty` because the binary was built before it was committed, from the same sources), same build. The review fix (probe bound with a sorted-list fallback, see below) was measured again at 1M: `interned-ids-20261129-after-fix.jsonl`, built from the tree of the fix commit (uncommitted when measured; the commit is the one after `ea793d1`).
 - **Graphs, first view, driver:** as in [throughput-1m-20261128.md](throughput-1m-20261128.md) (code-index shaped, seed 1,
   same SHA-256), native sessions, three repetitions, medians, overview left out. Before ran first, then after (not
   interleaved).
@@ -71,12 +71,18 @@ by construction (no table is kept; `benchmarks/session-memory` was not rerun). T
 difference (2664 against 2101 MB) is allocator noise, not a result. Halving the heap needs the kept table and a shared id
 store (steps 2 and later).
 
+### After the review fix (1M, three repetitions, load 2.9 to 3.6)
+
+Import 4.93 s (4.83-5.38) against 4.96 s before the fix and 8.71 s on main; toggle 2.29, reveal 2.21, small patch 2.70 s: the
+probe bound (`MAX_RUN` 256) and the one pass over each table to find its longest run cost nothing visible.
+
 ## Byte identity (all against main f9c4cb3 unless noted)
 
 - `benchmarks/scaling/patch_identity.py` and `reveal_identity.py`, release builds of main and of this tree, `--nodes 6000`
   (the default 20 000 did not finish within 20 minutes at a load of 9): all ten and six first views, every answer line identical.
 - Default fingerprints: `bench` on the 15 views of `fingerprints-20261129-default-0.11.0.jsonl` (`--reps 1 --threads 1,4`),
   `fingerprint_compare.py`: identical 15 of 15.
+- Rerun after the review fix: identity scripts (identical), fingerprints (14 of 15 identical; `layerweave-code`'s input had drifted in this worktree, so it was compared between release `bench` builds of main and of this tree on the same graph: identical), platform parity (51 of 51), workspace tests (fast) and model tests (debug).
 - `tools/platform-parity.mjs --node` (native layout-command, WASM, native Node module): 51 of 51 identical, 11 session
   requests identical.
 - `cargo test --workspace --locked --profile fast`: passes; `cargo test --locked -p arqlet-model` (debug) passes (the new
