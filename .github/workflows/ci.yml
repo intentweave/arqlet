@@ -1,6 +1,6 @@
 name: Rust checks
 # Jobs (see CONTRIBUTING.md, "CI and platforms"): `changes` decides from the changed paths what a pull request needs;
-# `lint`, `rust-test`, `wasm-query`, `wasm-js` and `msrv` run in parallel; `check` is the one result of them all.
+# `lint`, `rust-test`, `rust-test-query`, `wasm-query`, `wasm-js` and `msrv` run in parallel; `check` is the one result of them all.
 # `main` after a merge, and a run that is not a pull request, always run everything.
 on:
   # A pull request is checked as a pull request; a branch push without one is not built twice. `main` after a merge.
@@ -71,7 +71,20 @@ jobs:
       # Profile `ci-test` (Cargo.toml): optimised, with the overflow checks and debug assertions of the
       # debug profile (`--profile fast` would wrap an overflow); see CLAUDE.md. A `usize` overflow must panic here.
       - run: cargo +stable test --workspace --locked --profile ci-test
-      # The operation `query` (ADR 0021, M5b) is a cargo feature of the runtime, off by default: test it too.
+  # The operation `query` (ADR 0021, M5b) is a cargo feature of the runtime, off by default: test it too, beside the
+  # workspace tests (its own build of the runtime and the query crates).
+  rust-test-query:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-test-query
+          cache-on-failure: true
+      - run: python3 benchmarks/generate.py --no-manifest
       # Quoted: a plain YAML value ending in `:` is read as a mapping key, which invalidates the whole workflow.
       - run: 'cargo +stable test -p arqlet-runtime --features query --locked --profile ci-test --test all query::'
   # ADR 0021, M5c: the query-only WASM module against the oracle, and the query crates' isolation.
@@ -152,7 +165,7 @@ jobs:
   # The one result of this workflow, under its old job name `check`: a job that was skipped counts as passed, one that
   # failed or was cancelled does not.
   check:
-    needs: [changes, lint, rust-test, wasm-query, wasm-js, msrv]
+    needs: [changes, lint, rust-test, rust-test-query, wasm-query, wasm-js, msrv]
     if: always()
     runs-on: ubuntu-latest
     steps:

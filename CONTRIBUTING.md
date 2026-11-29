@@ -100,7 +100,7 @@ Workflows (`.github/workflows/`), and what runs when:
 
 | Workflow | Jobs | Pull request | `main`, release |
 | --- | --- | --- | --- |
-| `ci.yml` | `changes`, then in parallel `lint` (fmt, Cypher oracle, release check), `rust-test` (check, workspace tests, query feature tests), `wasm-query` (query WASM module and its package, isolation guard), `wasm-js` (`build.sh`, native Node module, typechecks, React Flow example, notices), `msrv`; `check` collects them | by the changed paths, below | everything |
+| `ci.yml` | `changes`, then in parallel `lint` (fmt, Cypher oracle, release check), `rust-test` (check, workspace tests), `rust-test-query` (the runtime's query feature tests), `wasm-query` (query WASM module and its package, isolation guard), `wasm-js` (`build.sh`, native Node module, typechecks, React Flow example, notices), `msrv`; `check` collects them | by the changed paths, below | everything |
 | `platforms.yml` | `plan`, `platform` (one job per platform), `compare` | Linux x64, `fast` builds | all four platforms, `release` builds |
 | `node-binaries.yml` | `plan`, `platform` (four platforms) | only with the label `node-binaries`, or when it changes `node-binaries.yml` or `release.yml` | every release (called by `release.yml`), and by hand |
 | `export.yml`, `dco.yml` | export package tests, sign-off check | as before | as before |
@@ -110,7 +110,7 @@ The changed paths of a pull request (`tools/ci-changes.sh`) choose the jobs of `
 - documentation only (`docs/`, any `*.md`, `benchmarks/results/`): `lint` and `check` only; the Rust and WASM jobs, and the
   jobs of `platforms.yml`, are skipped;
 - JavaScript only (`packages/`, `apps/`, `examples/`, the pnpm files, but not what the Rust tests read: `examples/fixtures`,
-  `examples/cypher`, `packages/viewer/fixtures`, `packages/contracts/src/generated`): `rust-test` and `msrv` are skipped, the
+  `examples/cypher`, `packages/viewer/fixtures`, `packages/contracts/src/generated`): `rust-test`, `rust-test-query` and `msrv` are skipped, the
   WASM and JavaScript jobs run;
 - anything else, including a change of `.github/` or `Cargo.*`: everything.
 
