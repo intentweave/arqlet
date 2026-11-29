@@ -10,6 +10,10 @@
 //   python3 benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/overview-10000.json
 //   node tools/platform-parity.mjs [--digest]
 //
+// The builds are `release` by default. `ARQLET_PARITY_PROFILE=fast` reads the same three builds made with
+// `--profile fast` (target/fast, target/wasm32-unknown-unknown/fast): the digests are the same (pull requests use it,
+// .github/workflows/platforms.yml; `main` and releases use `release`).
+//
 // With `--node` (ADR 0030) the native Node module (`crates/node`, built with
 //   cargo build --release -p arqlet-node --features query --locked
 // ) answers every request too, and its answer text must be the same bytes as the WASM engine's answer text (not only the
@@ -23,10 +27,11 @@ import {loadNativeEngine} from '../packages/node/index.js';
 
 const ROOT = new URL('../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const exe = process.platform === 'win32' ? '.exe' : '';
-const native = join(ROOT, `target/release/layout-command${exe}`);
-const wasm = join(ROOT, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm');
+const profile = process.env.ARQLET_PARITY_PROFILE || 'release';
+const native = join(ROOT, `target/${profile}/layout-command${exe}`);
+const wasm = join(ROOT, `target/wasm32-unknown-unknown/${profile}/arqlet_wasm.wasm`);
 const withNode = process.argv.includes('--node');
-const addon = join(ROOT, 'target/release', {darwin: 'libarqlet_node.dylib', win32: 'arqlet_node.dll'}[process.platform] ?? 'libarqlet_node.so');
+const addon = join(ROOT, `target/${profile}`, {darwin: 'libarqlet_node.dylib', win32: 'arqlet_node.dll'}[process.platform] ?? 'libarqlet_node.so');
 for (const f of [native, wasm, ...(withNode ? [addon] : [])]) if (!existsSync(f)) { console.error(`Missing ${f}; build it first (see the header).`); process.exit(2); }
 const run = await createEngine(readFileSync(wasm));
 const node = withNode ? loadNativeEngine({path: addon}) : null;

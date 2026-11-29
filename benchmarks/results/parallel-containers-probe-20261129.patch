@@ -1,0 +1,154 @@
+diff --git a/crates/layout/src/constructive/abstract_realization.rs b/crates/layout/src/constructive/abstract_realization.rs
+index a74b050..08d90d1 100644
+--- a/crates/layout/src/constructive/abstract_realization.rs
++++ b/crates/layout/src/constructive/abstract_realization.rs
+@@ -650,6 +650,11 @@ fn realize_plan(
+         });
+     }
+     report.times.channels = crate::elapsed_nanos(channels_started);
++    if let Ok(path) = std::env::var("ARQ_PROBE") {
++        use std::io::Write;
++        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++        writeln!(f, "R demand_only={} edges={} prep_us={} channels_us={} chan_count={}", demand_only, plan.edges.len(), report.times.edge_preparation / 1000, report.times.channels / 1000, plan.channels.len()).unwrap();
++    }
+     if let Some(reuse) = session.as_deref_mut().and_then(|s| s.construction.as_mut()) {
+         reuse.work.obstacle_preparations_avoided += obstacle_preparations_avoided;
+     }
+@@ -750,6 +755,11 @@ fn realize_plan(
+         }
+     }
+     report.times.coordination = crate::elapsed_nanos(coordination_started);
++    if let Ok(path) = std::env::var("ARQ_PROBE") {
++        use std::io::Write;
++        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++        writeln!(f, "R2 coordination_us={}", report.times.coordination / 1000).unwrap();
++    }
+     report.coordination_work = coordination_geometry.work();
+     // Provisional (`sharedTracks`): the segments of one group's edges may share a track.
+     if !plan.shared.is_empty() {
+@@ -875,6 +885,11 @@ fn realize_plan(
+     }
+     report.work = work.into_inner();
+     report.times.materialization = crate::elapsed_nanos(materialization_started);
++    if let Ok(path) = std::env::var("ARQ_PROBE") {
++        use std::io::Write;
++        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++        writeln!(f, "R3 materialization_us={}", report.times.materialization / 1000).unwrap();
++    }
+     Ok(report)
+ }
+ 
+diff --git a/crates/layout/src/lib.rs b/crates/layout/src/lib.rs
+index bc45d0b..586555f 100644
+--- a/crates/layout/src/lib.rs
++++ b/crates/layout/src/lib.rs
+@@ -6876,6 +6876,7 @@ fn spread_isolated(
+     }
+ }
+ 
++thread_local! { static PROBE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; static PROBE_BUF: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) }; }
+ #[allow(clippy::too_many_arguments)]
+ fn place(
+     parent: Option<&str>,
+@@ -6894,6 +6895,41 @@ fn place(
+     plans: &mut layered_plan::LayeredPlans,
+     ordering: &mut placement_order::Memo,
+     capacity_seeds: &mut Vec<CapacitySeed>,
++) -> (f64, f64) {
++    let depth = PROBE_DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });
++    let t = std::time::Instant::now();
++    let r = place_inner(parent, graph, index, boxes, full, dirty, changed, orientations, optimize, options, minimum, gaps, counters, plans, ordering, capacity_seeds);
++    let us = t.elapsed().as_nanos() / 1000;
++    PROBE_DEPTH.with(|d| d.set(depth));
++    PROBE_BUF.with(|b| b.borrow_mut().push(format!("P {depth} {us} {}", parent.unwrap_or("<root>"))));
++    if depth == 0 {
++        if let Ok(path) = std::env::var("ARQ_PROBE") {
++            use std::io::Write;
++            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++            PROBE_BUF.with(|b| { for l in b.borrow().iter() { writeln!(f, "{l}").unwrap(); } writeln!(f, "ROOTEND").unwrap(); b.borrow_mut().clear(); });
++        } else { PROBE_BUF.with(|b| b.borrow_mut().clear()); }
++    }
++    r
++}
++
++#[allow(clippy::too_many_arguments)]
++fn place_inner(
++    parent: Option<&str>,
++    graph: &Graph,
++    index: &GraphIndex<'_>,
++    boxes: &mut BTreeMap<String, Rect>,
++    full: bool,
++    dirty: &BTreeSet<String>,
++    changed: &mut Vec<String>,
++    orientations: &mut BTreeMap<String, Orientation>,
++    optimize: usize,
++    options: &LayoutOptions,
++    minimum: &BTreeMap<String, (f64, f64)>,
++    gaps: &BTreeMap<(String, String), f64>,
++    counters: &mut SearchCounters,
++    plans: &mut layered_plan::LayeredPlans,
++    ordering: &mut placement_order::Memo,
++    capacity_seeds: &mut Vec<CapacitySeed>,
+ ) -> (f64, f64) {
+     if parent.is_none() {
+         counters.placement_passes += 1;
+diff --git a/crates/layout/src/overview.rs b/crates/layout/src/overview.rs
+index 32b7e81..f334630 100644
+--- a/crates/layout/src/overview.rs
++++ b/crates/layout/src/overview.rs
+@@ -669,7 +669,9 @@ fn with_communities_where(
+             .map(|&(a, b, w)| (local[&a], local[&b], w))
+             .collect();
+         let member_ids: Vec<&str> = members.iter().map(|&m| h.ids[m].as_str()).collect();
+-        let made = match container_clusters(
++        let probe_t = std::time::Instant::now();
++        let probe_links = all_links.len();
++        let probe_outcome = container_clusters(
+             &name,
+             container,
+             &member_ids,
+@@ -678,7 +680,13 @@ fn with_communities_where(
+             detection,
+             &|id| taken.contains(id),
+             budget,
+-        )? {
++        )?;
++        if let Ok(path) = std::env::var("ARQ_PROBE") {
++            use std::io::Write;
++            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++            writeln!(f, "C {} {} {} {}", name, member_ids.len(), probe_links, probe_t.elapsed().as_micros()).unwrap();
++        }
++        let made = match probe_outcome {
+             ContainerOutcome::Left => continue,
+             ContainerOutcome::OverBudget => {
+                 // Over budget: the container stays as it is, its hubs included.
+diff --git a/crates/runtime/src/patch/incremental.rs b/crates/runtime/src/patch/incremental.rs
+index 672a6c8..6f3ed9b 100644
+--- a/crates/runtime/src/patch/incremental.rs
++++ b/crates/runtime/src/patch/incremental.rs
+@@ -571,7 +571,9 @@ fn restructure(
+             } else {
+                 Container::Node(place(c))
+             };
+-            match container_clusters(
++            let probe_t = std::time::Instant::now();
++            let probe_links = all_links.len();
++            let probe_outcome = container_clusters(
+                 &name,
+                 container,
+                 &member_ids,
+@@ -580,7 +582,13 @@ fn restructure(
+                 &detection,
+                 &taken,
+                 &mut Budget::unlimited(),
+-            )? {
++            )?;
++            if let Ok(path) = std::env::var("ARQ_PROBE") {
++                use std::io::Write;
++                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++                writeln!(f, "CP {} {} {} {}", name, member_ids.len(), probe_links, probe_t.elapsed().as_micros()).unwrap();
++            }
++            match probe_outcome {
+                 ContainerOutcome::Clusters(made) => {
+                     results.insert(c, Some(made));
+                 }

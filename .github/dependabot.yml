@@ -1,0 +1,15 @@
+# Keeps the GitHub Actions of the workflows up to date. The workflows pin every action to a commit SHA (with the version
+# as a comment), so a moved tag cannot change what runs; Dependabot proposes the new SHA and version as a pull request.
+# Allowed actions are restricted in the repository settings (GitHub-owned plus Swatinem/rust-cache and
+# rust-lang/crates-io-auth-action): a new third-party action must be added there too (CONTRIBUTING.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: CI

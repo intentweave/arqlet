@@ -8,7 +8,15 @@ name: Platforms
 # `all-platforms`, and on a pull request that changes what makes platforms differ: the portable math
 # (crates/model/src/math.rs), the lock file, this workflow or the parity check. Any other pull request runs Linux x64
 # only, whose parity check still compares the native build with WASM; a difference on another platform then shows on
-# `main` right after the merge.
+# `main` right after the merge. A pull request that changes only documentation (tools/ci-changes.sh) skips this workflow's
+# jobs.
+#
+# The Rust tests of a platform run on every platform of a full run; the Linux x64 run of a pull request leaves them to
+# `rust-test` in ci.yml (same runner, same profile).
+#
+# The parity builds are `release` builds, except on a pull request that runs Linux x64 only: there they are `fast` builds
+# (optimised like release, without LTO; the build is several times quicker). Their response digests are the same as
+# those of the release builds (checked when this was introduced; `main` keeps `release`, so a difference would show there).
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -18,21 +26,26 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'all-platforms' && 'other-label' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      run: ${{ steps.plan.outputs.run }}
+      profile: ${{ steps.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -40,6 +53,8 @@ jobs:
           all='[{"os":"ubuntu-latest","name":"linux-x64"},{"os":"ubuntu-24.04-arm","name":"linux-arm64"},{"os":"macos-latest","name":"macos-arm64"},{"os":"windows-latest","name":"windows-x64"}]'
           one='[{"os":"ubuntu-latest","name":"linux-x64"}]'
           full=no
+          run=true
+          profile=fast
           reason="a pull request without platform-sensitive changes"
           if [ "$EVENT" != pull_request ]; then full=yes; reason="$EVENT"; fi
           if echo "$LABELS" | grep -q '"all-platforms"'; then full=yes; reason="label all-platforms"; fi
@@ -47,47 +62,82 @@ jobs:
               | grep -qE '^(crates/model/src/math\.rs|Cargo\.lock|\.github/workflows/platforms\.yml|tools/platform-parity\.mjs)$'; then
             full=yes; reason="platform-sensitive files changed"
           fi
-          if [ "$full" = yes ]; then m="$all"; else m="$one"; fi
-          echo "Platforms: $([ "$full" = yes ] && echo all || echo linux-x64 only) ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$full" = yes ]; then m="$all"; profile=release; else m="$one"; fi
+          # Documentation only: nothing to compute.
+          if [ "$EVENT" = pull_request ] && [ "$full" = no ] \
+              && git diff --name-only "$BASE...$HEAD" | sh tools/ci-changes.sh | grep -qx 'wasm_js=false'; then
+            run=false; reason="a pull request that changes documentation only"
+          fi
+          # Another label than `all-platforms` on the pull request: the run before it is the one that counts.
+          if [ "$EVENT" = pull_request ] && [ "$ACTION" = labeled ] && [ "$LABEL" != all-platforms ]; then
+            run=false; reason="the label $LABEL was added"
+          fi
+          echo "Platforms: $([ "$full" = yes ] && echo all || echo linux-x64 only), $profile builds, run=$run ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          printf 'run=%s\nprofile=%s\n' "$run" "$profile" >> "$GITHUB_OUTPUT"
           echo "matrix={\"include\":$m}" >> "$GITHUB_OUTPUT"
+  # No job-level `if` here: a matrix job skipped that way is reported under the unexpanded name `platform (${{
+  # matrix.name }})`, and a required check named `platform (linux-x64)` would wait for ever. The steps are skipped instead.
   platform:
     needs: plan
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
+    env:
+      # `release` or `fast`: the builds the parity check reads (tools/platform-parity.mjs).
+      ARQLET_PARITY_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
-      - uses: Swatinem/rust-cache@v2.9.3
+      - if: needs.plan.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: needs.plan.outputs.run == 'true'
+        run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
+      - if: needs.plan.outputs.run == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.name }}
-      - uses: actions/setup-python@v7
+          key: ${{ matrix.name }}-${{ needs.plan.outputs.profile }}
+          cache-on-failure: true
+      - if: needs.plan.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7
+      - if: needs.plan.outputs.run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
       # Tests and the parity check read the generated datasets (deterministic, standard library only).
-      - run: python benchmarks/generate.py --no-manifest
-      - run: python benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/overview-10000.json
-      - run: cargo +stable test --workspace --locked
-      - run: cargo +stable build --release -p arqlet-runtime --bin layout-command --features query --locked
-      - run: cargo +stable build -p arqlet-wasm --target wasm32-unknown-unknown --release --features query --locked
-      - run: cargo +stable build --release -p arqlet-node --features query --locked
-      - run: node tools/platform-parity.mjs --digest --node | tee parity-${{ matrix.name }}.txt
-      - uses: actions/upload-artifact@v7
+      - if: needs.plan.outputs.run == 'true'
+        run: python benchmarks/generate.py --no-manifest
+      - if: needs.plan.outputs.run == 'true'
+        run: python benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/overview-10000.json
+      # Profile `ci-test` (Cargo.toml): optimised, with the overflow checks of the debug profile (`usize` is 32 bit in WASM).
+      # Not on a pull request that runs Linux x64 alone (`fast` builds): `rust-test` in ci.yml runs the same tests on the
+      # same runner, in the same profile.
+      - if: needs.plan.outputs.run == 'true' && needs.plan.outputs.profile == 'release'
+        run: cargo +stable test --workspace --locked --profile ci-test
+      - if: needs.plan.outputs.run == 'true'
+        run: cargo +stable build --profile "$ARQLET_PARITY_PROFILE" -p arqlet-runtime --bin layout-command --features query --locked
+      - if: needs.plan.outputs.run == 'true'
+        run: cargo +stable build -p arqlet-wasm --target wasm32-unknown-unknown --profile "$ARQLET_PARITY_PROFILE" --features query --locked
+      - if: needs.plan.outputs.run == 'true'
+        run: cargo +stable build --profile "$ARQLET_PARITY_PROFILE" -p arqlet-node --features query --locked
+      - if: needs.plan.outputs.run == 'true'
+        run: node tools/platform-parity.mjs --digest --node | tee parity-${{ matrix.name }}.txt
+      - if: needs.plan.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parity-${{ matrix.name }}
           path: parity-${{ matrix.name }}.txt
   compare:
-    needs: platform
+    needs: [plan, platform]
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: parity-*
           merge-multiple: true
