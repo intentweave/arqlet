@@ -407,6 +407,19 @@ fn typed_answer<T>(result: Result<T, String>, wrap: impl FnOnce(T) -> Response) 
     }
 }
 
+/// Provisional (#294): `layout: "defer"` asks for a layout that is made later, which needs a session to hold the pending
+/// change; a request through `dispatch` has none, so it is refused instead of being ignored (`"now"` is the default).
+fn refuse_deferral(v: &Value, op: &str) -> Result<(), String> {
+    match v.get("layout") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(l)) if l == "now" => Ok(()),
+        Some(Value::String(l)) if l == "defer" => Err(format!(
+            "{op}: layout \"defer\" needs a resident session (a request through dispatch has nothing to defer in)"
+        )),
+        Some(_) => Err("layout must be \"defer\" or \"now\"".into()),
+    }
+}
+
 fn body_of(v: &Value) -> Map<String, Value> {
     let mut body = v.as_object().cloned().unwrap_or_default();
     body.remove("op");
@@ -791,8 +804,14 @@ impl Request {
             Some("readBookmark") => return Ok(Request::ReadBookmark { body: body() }),
             Some("peek") => return Ok(Request::Peek { body: body() }),
             Some("query") => return Ok(Request::Query { body: body() }),
-            Some("diff") => return Ok(Request::Diff { body: body() }),
-            Some(op @ ("payload" | "change" | "changesSince" | "content" | "memory" | "release")) => {
+            Some("diff") => {
+                refuse_deferral(v, "diff")?;
+                return Ok(Request::Diff { body: body() });
+            }
+            Some(
+                op @ ("payload" | "change" | "changesSince" | "content" | "memory" | "release" | "layout"
+                | "layoutMode"),
+            ) => {
                 return Err(format!(
                     "{op} needs a resident session (the content and the change log are kept by the session)"
                 ))
@@ -928,7 +947,10 @@ impl Request {
                 node_id: v["nodeId"].as_str().ok_or("Missing nodeId")?.into(),
             },
             "patch" => Request::Patch {
-                on,
+                on: {
+                    refuse_deferral(v, "patch")?;
+                    on
+                },
                 patch: serde_json::from_value(v["patch"].clone()).map_err(|e| {
                     format!("patch must be {{nodes?, edges?, removeNodes?, removeEdges?, changeNodes?, changeEdges?}}: {e}")
                 })?,

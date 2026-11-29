@@ -11,6 +11,7 @@ pub mod components;
 pub mod containers;
 pub mod content;
 pub mod coordinator;
+pub(crate) mod deferred;
 pub mod details;
 pub mod diff;
 pub mod engine_session;

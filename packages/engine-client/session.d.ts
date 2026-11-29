@@ -100,6 +100,8 @@ export interface ChangeGroup {
   patch?: GraphPatch;
   payload?: Omit<PayloadChange, 'expectedContentRevision'>;
   expectedSequence?: number;
+  /** Provisional (#294): `'defer'` applies the patch to the graph at once and leaves the layout pending (resident sessions). */
+  layout?: 'defer' | 'now';
 }
 
 /** Provisional (#277): the complete properties of a new revision, as `content` answers them. */
@@ -209,7 +211,8 @@ export type ReadAnswer<T> = ({ok: true} & T) | {ok: false; error: string};
 export interface Session {
   /**
    * The current snapshot, or null before the first import. With a resident session only its state (`revision`,
-   * `layoutVersion`, `collapsedIds`); `exportSnapshot()` gives the whole snapshot.
+   * `layoutVersion`, `collapsedIds`, and while a deferred layout is pending (#294) `layoutPending: true`, `layoutRevision` and
+   * `pendingPatches`); `exportSnapshot()` gives the whole snapshot.
    */
   readonly snapshot: Snapshot | null;
   /**
@@ -284,7 +287,7 @@ export interface Session {
    * sessions only) to the session's, compared by id. With `apply` an expressible change is applied as one change; a
    * change the patch cannot carry (ports, buses, constraints) is reported (`expressible: false`) and nothing changes.
    */
-  diff(graph: Graph, init?: {payload?: DiffProperties; apply?: boolean}): Promise<DiffAnswer | {ok: false; error?: string; stale?: true}>;
+  diff(graph: Graph, init?: {payload?: DiffProperties; apply?: boolean; layout?: 'defer' | 'now'}): Promise<DiffAnswer | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
   /**
@@ -311,7 +314,14 @@ export interface Session {
    * edges along); the view keeps its state and is laid out as a toggle lays it out (abstracting views and views with
    * buses) or again from where it was.
    */
-  patch(patch: GraphPatch): Promise<SessionResult>;
+  patch(patch: GraphPatch, init?: {layout?: 'defer' | 'now'}): Promise<SessionResult>;
+  /**
+   * Provisional (#294): makes the layout that deferred changes left pending, once for all of them; the next layout version
+   * and the scene. With `compute: false` only the state (`layoutPending`). Needs a resident session.
+   */
+  layout(init?: {compute?: boolean}): Promise<SessionResult & {layoutPending?: boolean; laidOut?: true; coalescedPatches?: number}>;
+  /** Provisional (#294): `'onDemand'`: patches defer their layout unless they say `layout: 'now'`; `'immediate'` is the default. */
+  layoutMode(mode: 'onDemand' | 'immediate'): Promise<{ok: true; layoutMode: 'onDemand' | 'immediate'; layoutPending: boolean} | {ok: false; error?: string}>;
   /**
    * Provisional (drag API): pins `nodeId` at `position` (in its parent's frame, as `toReactFlow` gives `position`), or
    * where it is now. The layout keeps a pinned node in place.

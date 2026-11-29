@@ -15,6 +15,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `incrementalPatch` treat them as local changes; replicas following the change log apply them identically; `diff` emits them
   instead of remove and add (`rewritten` is 0). Measured in `benchmarks/results/patch-change-20261129.md`.
 
+- **Deferred layout (#294, ADR 0029 addendum; provisional).** `patch`, `change` and `diff` (with `apply`) take
+  `layout: "defer"` (or the session is put in `layoutMode: "onDemand"`): the patch is validated and applied to the source
+  graph, structure, revision and change log at once and answers with `layoutPending: true`, the new `revision`, the unchanged
+  `layoutVersion`, `layoutRevision` (the drawing's) and no scene. The layout is made once, for all deferred patches, by the
+  next request that needs the drawing (scene, columns, export, keep, view operations, `query` with `view`) or by `{op: "layout"}`,
+  as one incremental patch over the net change (above its share limits from the start). Structure operations (`query` on the
+  graph, `diff`, `memory`, `estimate`, `payload`, `changesSince`) do not make it. Source graph, revision, content and log
+  equal step by step; the layout equals the coalesced patch's. Without the option answers are unchanged.
+  A read that made the layout answers `laidOut` and `layoutState` (and a refused one undoes it, holding the old drawing beside the new for that request); `layout: "defer"` through `dispatch` is refused;
+  `EngineSession::snapshot()` takes `&mut self` and makes a pending layout first. `createSourceCache` puts its sessions in
+  `layoutMode: 'onDemand'` by default (feature-detected; `'immediate'` opts out). `session.patch(p, {layout: 'defer'})`, `session.layout()`, `session.layoutMode()`. Results:
+  `benchmarks/results/deferred-layout-20261129.md`.
+
 - **`diff`: the patch from a new revision of the source graph (#277, provisional).** A host that can only reload a whole
   revision compares it with the session's source graph by id: `{op: "diff", graph, payload?, apply?}` answers the `patch`
   (added, removed and changed nodes and edges, memberships) and, in a resident session, the `payload` delta of the new

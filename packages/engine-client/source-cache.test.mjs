@@ -45,6 +45,7 @@ function fakeEngine(log = []) {
             graph = request.graph; revision++;
             return {ok: true, empty: false, expressible: true, applied: true, ...state()};
           }
+          case 'layoutMode': return {ok: false, error: 'Unsupported operation: layoutMode'};
           default: return {ok: false, error: `unknown ${request.op}`};
         }
       },
@@ -420,4 +421,58 @@ test('the estimate fallback counts the view, not the whole graph', async () => {
   const cache = createSourceCache({source, engine, importLimit: 10, budgetBytes: 30_000});
   await cache.use('a', () => {});   // 10 x 2048 fits; 100 x 2048 would not
   assert.equal(cache.stats().estimateFailures, 1);
+});
+
+// #294: the layout mode of the cache's sessions (on demand by default).
+test('sessions are put in the on-demand layout mode by default; immediate opts out; an engine without it is detected', async () => {
+  const modes = [];
+  const engineWith = supported => {
+    const log = [];
+    const engine = diffEngine(log);
+    const open = engine.openSession;
+    engine.openSession = () => {
+      const session = open();
+      const run = session.run.bind(session);
+      session.run = request => {
+        if (request.op === 'layoutMode') {
+          modes.push([supported, request.mode]);
+          return supported ? {ok: true, layoutMode: request.mode, layoutPending: false} : {ok: false, error: 'Unsupported operation: layoutMode'};
+        }
+        return run(request);
+      };
+      return session;
+    };
+    return engine;
+  };
+  for (const supported of [true, false]) {
+    const graphs = {a: {revision: 1, ids: ['x', 'y']}};
+    const source = fakeSource(graphs);
+    const cache = createSourceCache({source, engine: engineWith(supported), createSession: (e, o) => withDiff(e, o)});
+    const first = await cache.use('a', async (session, info) => { assert.ok(session); return info.how; });
+    assert.equal(first, 'load');
+    source.set('a', 2, ['x', 'y', 'z']);
+    assert.equal(await cache.use('a', (session, info) => info.how), 'diff', 'the refresh still works in either case');
+    await cache.close();
+  }
+  assert.deepEqual(modes, [[true, 'onDemand'], [false, 'onDemand']], 'asked once per session; an engine that refused is not asked again');
+  // Opt out: the mode is not touched.
+  modes.length = 0;
+  const source = fakeSource({a: {revision: 1, ids: ['x']}});
+  const cache = createSourceCache({source, engine: engineWith(true), layoutMode: 'immediate', createSession: (e, o) => withDiff(e, o)});
+  await cache.use('a', () => {});
+  assert.deepEqual(modes, []);
+  await cache.close();
+  assert.throws(() => createSourceCache({source, engine: engineWith(true), layoutMode: 'later'}), TypeError);
+  // Any other refusal is an error of the load (and the source is not left half loaded), not "unsupported".
+  const refusing = engineWith(true);
+  const open = refusing.openSession;
+  refusing.openSession = () => {
+    const session = open();
+    const run = session.run.bind(session);
+    session.run = request => (request.op === 'layoutMode' ? {ok: false, error: 'out of memory'} : run(request));
+    return session;
+  };
+  const broken = createSourceCache({source: fakeSource({a: {revision: 1, ids: ['x']}}), engine: refusing, createSession: (e, o) => withDiff(e, o)});
+  await assert.rejects(broken.use('a', () => {}), /layoutMode failed: out of memory/);
+  await broken.close();
 });

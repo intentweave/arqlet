@@ -927,6 +927,10 @@ Rules:
   limit (default 10 000 nodes) is always refreshed by import: the diff compares with the selection the engine kept. A
   refused diff leaves the session as it was and the error reaches the caller; an older engine without `diff` is noticed
   once and imports from then on.
+- **The layout is made when the view is asked for (#294).** The cache puts its sessions in the engine's on-demand layout
+  mode (`layoutMode: 'onDemand'`, the default; `'immediate'` lays out per refresh; an engine without the mode is noticed once).
+  A refresh by `diff` then updates the graph at once and leaves the layout pending; several refreshes are laid out once, by the
+  first request that needs the drawing (`session.scene()`, a toggle, `find`, …), which pays for it.
 - **Budget and eviction.** Admission by `estimate` of the import, then the measured size; idle sources are evicted least
   recently used first; a source in use is not; a source alone over the budget is refused (`tooLarge`), a full cache with
   nothing idle refuses the load (`budget`). With WASM, one engine per source (`openEngine`, `closeEngine`) returns memory

@@ -30,6 +30,8 @@ mod curation_labels;
 mod curation_locks;
 #[path = "curation_reroute.rs"]
 mod curation_reroute;
+#[path = "deferred_layout.rs"]
+mod deferred_layout;
 #[path = "details.rs"]
 mod details;
 #[path = "directed_repair.rs"]
