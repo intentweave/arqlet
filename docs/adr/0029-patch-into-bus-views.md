@@ -276,11 +276,13 @@ containers, no layered area, no new container with content), above them from the
 Patches that change no geometry (empty, only the omitted count, memberships that move nothing) run at once as always,
 unless a layout is pending; then they are applied to the graph and wait with the rest. Whatever `GraphPatch` gains is
 coalesced the same way as long as its application updates the source graph in `patch::stage` and reports the ids it touched.
-For #292 (`changeNodes` and `changeEdges`): `incremental_patch` compares only the parent and shape of nodes that are in both
-drawings, so a node changed in place (kind, label, size) would not move its container. The hook is there: `Staged::nodes_changed`
-(empty today) is kept as `Pending::changed` (a removed node drops out) and handed to `lay_out`, which places the containers
-that hold those nodes again. The merge of #292 only has to fill `nodes_changed` from `stage` (and the changed edges, in
-`edges_dropped` and `edges_added` as a drop and an add if it does not move them).
+For #292 (`changeNodes` and `changeEdges`, merged): `stage` reports what a change patch touched and the pending set keeps it:
+the nodes named (`Staged::nodes_changed`, kept as `Pending::changed`), the nodes it moves to another parent
+(`nodes_moved`, kept as `Pending::moved`: the layout forgets their pins and order hints, as a plain patch does) and the edges
+it gives other ends (`edges_re_ended`, kept in the `EdgeDelta`: they count in the share of changed edges next to the net
+change of the id set, unless the edge is new since the drawing; one dropped later leaves the count). Moves and resizes need no
+hint for the placement itself: `incremental_patch` finds them by comparing the drawing's view with the new one, which is the
+same whether one patch or ten came in between. A removed node drops out of the changed and moved sets.
 
 **Equality (the contract).** The source graph (nodes, edges, memberships, omitted count, structure), the revision, the
 content and the change log equal those of applying the patches one by one. The layout equals the layout of the coalesced patch

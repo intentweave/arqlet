@@ -757,3 +757,119 @@ fn the_option_is_checked_on_every_request_that_reads_it() {
     );
     assert_eq!(quick["ok"], true, "{quick}");
 }
+
+/// #292 patches: a node relabelled and moved to another container, an edge given another target.
+fn changes() -> Value {
+    json!({"changeNodes": [{"id": "c3f1", "label": "renamed"}, {"id": "c4f2", "parentId": "c6"}],
+        "changeEdges": [{"id": "in3-0", "target": "c3f3"}]})
+}
+
+#[test]
+fn one_deferred_change_patch_then_a_scene_is_the_plain_patch() {
+    let mut deferred = session();
+    let mut plain = session();
+    let answer = defer(&mut deferred, changes());
+    assert_eq!(answer["layoutPending"], true);
+    ok(deferred.run_value(&json!({"op": "scene"})));
+    ok(patch(&mut plain, changes(), json!({"scene": false})));
+    assert_eq!(
+        export(&mut deferred).to_string(),
+        export(&mut plain).to_string()
+    );
+    let source = export(&mut deferred)["sourceGraph"].clone();
+    let node = |id: &str| {
+        source["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(node("c3f1")["label"], "renamed");
+    assert_eq!(node("c4f2")["parentId"], "c6");
+}
+
+#[test]
+fn a_node_moved_across_a_deferred_stretch_forgets_its_pin_and_the_source_is_the_step_by_step_one() {
+    let mut deferred = session();
+    let mut steps = session();
+    for s in [&mut deferred, &mut steps] {
+        ok(s.run_value(&json!({"op": "pin", "nodeId": "c4f2", "position": {"x": 10.0, "y": 10.0}, "scene": false})));
+    }
+    let stretch = [
+        add("1", 3),
+        json!({"changeNodes": [{"id": "c4f2", "parentId": "c6"}]}),
+        json!({"changeNodes": [{"id": "c0f1", "label": "other"}], "removeNodes": ["c9f5"]}),
+    ];
+    for p in stretch {
+        defer(&mut deferred, p.clone());
+        ok(patch(&mut steps, p, json!({"scene": false})));
+    }
+    ok(deferred.run_value(&json!({"op": "layout", "scene": false})));
+    let (a, b) = (export(&mut deferred), export(&mut steps));
+    assert_eq!(source_of(&a), source_of(&b));
+    assert_eq!(a["revision"], b["revision"]);
+    // The pin of the moved node is gone in both, and it is drawn in its new container.
+    for snapshot in [&a, &b] {
+        assert!(
+            snapshot["options"]["pins"].get("c4f2").is_none(),
+            "{}",
+            snapshot["options"]["pins"]
+        );
+        let node = snapshot["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "c4f2")
+            .unwrap();
+        assert_eq!(node["parentId"], "c6");
+    }
+    assert_eq!(a["geometryIssues"].as_array().map_or(0, Vec::len), 0);
+    // A node moved and removed afterwards leaves nothing pending behind.
+    let mut s = session();
+    defer(
+        &mut s,
+        json!({"changeNodes": [{"id": "c4f2", "parentId": "c6"}]}),
+    );
+    defer(&mut s, json!({"removeNodes": ["c4f2"]}));
+    ok(s.run_value(&json!({"op": "layout", "scene": false})));
+    assert!(!source_of(&export(&mut s)).contains("\"c4f2\""));
+}
+
+#[test]
+fn re_ended_edges_count_in_the_share_across_a_deferred_stretch() {
+    // 84 edges: twelve re-ended ones are 14 % (the local path), twenty-four are 29 % (laid out in full).
+    let re_end = |from: usize| -> Value {
+        let list: Vec<Value> = (0..12)
+            .map(|c| json!({"id": format!("in{c}-{from}"), "target": format!("c{c}f{}", from + 3)}))
+            .collect();
+        json!({"changeEdges": list})
+    };
+    let mut one = session();
+    defer(&mut one, re_end(0));
+    ok(one.run_value(&json!({"op": "layout", "scene": false})));
+    let notes = diagnostics(&export(&mut one));
+    assert!(
+        !notes
+            .iter()
+            .any(|d| d.starts_with("incrementalPatch: full layout: the patch changes")),
+        "{notes:?}"
+    );
+    let mut two = session();
+    defer(&mut two, re_end(0));
+    defer(&mut two, re_end(1));
+    ok(two.run_value(&json!({"op": "layout", "scene": false})));
+    let notes = diagnostics(&export(&mut two));
+    assert!(
+        notes
+            .iter()
+            .any(|d| d.contains("the patch changes 24 of 84 edges")),
+        "{notes:?}"
+    );
+    // The same two patches one by one: each is small, each takes the local path, the pending set did the counting.
+    let mut steps = session();
+    ok(patch(&mut steps, re_end(0), json!({"scene": false})));
+    ok(patch(&mut steps, re_end(1), json!({"scene": false})));
+    assert_eq!(source_of(&export(&mut two)), source_of(&export(&mut steps)));
+}
