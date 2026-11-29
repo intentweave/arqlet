@@ -343,18 +343,13 @@ pub fn with_community_containers_except(
         return Ok(graph.clone());
     }
     // Edges per graph node (by weight): self-loops count once, unresolved edges not at all.
-    let index: BTreeMap<&str, usize> = graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id.as_str(), i))
-        .collect();
+    let index = arqlet_model::ids::IdIndex::last(graph.nodes.iter().map(|n| n.id.as_str()));
     let mut degree = vec![0usize; h.real];
     for edge in &graph.edges {
         let Some(target) = edge.target.as_deref() else {
             continue;
         };
-        if let (Some(&a), Some(&b)) = (index.get(edge.source.as_str()), index.get(target)) {
+        if let (Some(a), Some(b)) = (index.get(edge.source.as_str()), index.get(target)) {
             // By weight: an edge standing for several counts as many (saturating: 32-bit in WASM).
             degree[a] = degree[a].saturating_add(edge.count());
             if b != a {

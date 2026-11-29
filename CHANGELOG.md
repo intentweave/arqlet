@@ -14,6 +14,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   import the revision again. `session.diff(graph, {payload, apply})` in `@arqlet/engine-client`. Measured in
   `benchmarks/results/graph-diff-20261129.md`.
 
+- **Interned ids, step 1 (#262, ADR 0019 addendum; provisional).** `arqlet_model::ids::IdIndex` (new, public, provisional)
+  gives the ids of a list dense `u32` positions and finds them by hash. `validate`, `GraphIndex` construction, the import's
+  selection (`prepare_import`, `select_visible`) and the communities' lookups use it instead of ordered maps of strings.
+  Answers are byte-identical (patch and reveal identity against a release build of main, platform parity, default
+  fingerprints); a 1M-node import takes 5.4 instead of 8.7 s on the measured machine
+  ([results](benchmarks/results/interned-ids-20261129.md)). No public type changes: the one new public item is `ids`.
+  `validate` now rejects a graph of more than 2^32 - 2 nodes or edges (it cannot be indexed on `u32`).
+
 ## 0.11.0 — 2026-11-29
 
 A server and large-graph release. A native Node.js adapter, `@arqlet/node`, comes with prebuilt binaries for four
