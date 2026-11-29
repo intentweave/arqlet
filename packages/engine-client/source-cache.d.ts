@@ -70,6 +70,7 @@ export interface SourceCacheOptions {
   budgetBytes?: number;
   /** As `session.import`. */
   importLimit?: number;
+  /** As `session.import`. Where given it replaces the default as a whole (`{}` opts out). Default (provisional): a hierarchical source with more nodes than `importLimit` (default 10000) is imported with `{levelOfDetail: {nodes: importLimit}}`, keeping the whole structure with containers collapsed instead of dropping nodes. */
   importOptions?: Record<string, unknown>;
   /** Provisional (#294): `'onDemand'` (default) puts each session in the engine's on-demand layout mode (an idle source stays layout-pending, and a request for the view makes the layout); an engine without it is detected. `'immediate'`: a layout per patch. */
   layoutMode?: 'onDemand' | 'immediate';

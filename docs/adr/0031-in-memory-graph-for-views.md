@@ -161,6 +161,13 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
   source costs no layout, several revisions are laid out once, and the first request that needs the drawing makes it (a
   host that reads the scene of a refreshed source pays the layout there, not at the refresh).
 
+- Default level of detail for a large hierarchical source: where a source has more nodes than `importLimit` (default
+  `MAX_VIEW_LIMIT`, 10000) and at least one node with a `parentId`, the cache imports with
+  `options: {levelOfDetail: {nodes: limit}}`, so the whole structure stays in the session (containers collapsed in the view,
+  no `sourceBounded`, `diff` and `changeNodes` keep working) instead of the engine's `limit` dropping nodes. A caller's
+  `importOptions` replaces the default as a whole (`{}` opts out); flat and small sources are imported as before. The stored
+  snapshot's `options` are the ones used, so a warm start checks against them.
+
 - A partly loaded structure (only if one source's structure does not fit after #262, the interned ids).
 - Measurements: this ADR claims no speed. Diff against reload is measured by #277; warm start against import at 100k and 1M
   nodes by #305 (`benchmarks/results/warm-start-20261129.md`, one machine under load: ratios, not absolute times).
