@@ -19,6 +19,7 @@ jobs:
   # tools/ci-changes.sh. A skipped job counts as passed for a required check; `check` below always reports.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
       wasm_js: ${{ steps.plan.outputs.wasm_js }}
@@ -41,6 +42,7 @@ jobs:
   # Always runs, also for documentation: formatting, and the checks of files that documentation changes touch.
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component rustfmt
@@ -56,6 +58,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
@@ -77,6 +80,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
@@ -92,6 +96,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.wasm_js == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
@@ -117,6 +122,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.wasm_js == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
@@ -152,6 +158,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.94.0 --profile minimal --target wasm32-unknown-unknown
@@ -168,6 +175,7 @@ jobs:
     needs: [changes, lint, rust-test, rust-test-query, wasm-query, wasm-js, msrv]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

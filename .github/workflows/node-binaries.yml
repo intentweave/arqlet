@@ -25,6 +25,7 @@ jobs:
   # run) always runs. The matrix job is skipped as a whole when the plan says no.
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       run: ${{ steps.plan.outputs.run }}
     steps:
@@ -63,6 +64,7 @@ jobs:
           - {key: linux-arm64-gnu, os: ubuntu-24.04-arm}
           - {key: win32-x64-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
