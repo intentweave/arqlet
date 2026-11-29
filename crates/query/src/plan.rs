@@ -238,6 +238,50 @@ impl Function {
 }
 
 impl Expr {
+    /// Calls `f` on every expression directly inside this one (read only; the order is that of `for_each_child_mut`).
+    pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
+        match self {
+            Expr::Literal(_) | Expr::Param(_) | Expr::Slot(_) => {}
+            Expr::Property(x, _)
+            | Expr::Not(x)
+            | Expr::Neg(x)
+            | Expr::IsNull(x, _)
+            | Expr::HasLabel(x, _) => f(x),
+            Expr::List(items) | Expr::Call(_, items) => items.iter().for_each(f),
+            Expr::Binary(_, a, b) | Expr::In(a, b) | Expr::Index(a, b) => {
+                f(a);
+                f(b);
+            }
+            Expr::Map(entries) => entries.iter().for_each(|(_, value)| f(value)),
+            Expr::Slice(list, from, to) => {
+                f(list);
+                from.iter().chain(to.iter()).for_each(|x| f(x));
+            }
+            Expr::Comprehension {
+                list, filter, map, ..
+            } => {
+                f(list);
+                filter.iter().chain(map.iter()).for_each(|x| f(x));
+            }
+            Expr::Compare(left, chain) => {
+                f(left);
+                chain.iter().for_each(|(_, right)| f(right));
+            }
+            Expr::Case {
+                scrutinee,
+                alternatives,
+                default,
+            } => {
+                scrutinee.iter().for_each(|x| f(x));
+                for (when, then) in alternatives {
+                    f(when);
+                    f(then);
+                }
+                default.iter().for_each(|x| f(x));
+            }
+        }
+    }
+
     /// Calls `f` on every expression directly inside this one.
     pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {

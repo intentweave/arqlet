@@ -23,6 +23,168 @@ pub struct Content {
     pub revision: u64,
     pub nodes: Properties,
     pub edges: Properties,
+    /// Provisional (#278): which properties are loaded, when the host loads them on demand. `None` (the default and the state
+    /// after an import): the content is complete, and a key an element lacks reads as null. `Some`: a key an element lacks
+    /// is *not loaded* unless a mark says it is, and an operation that needs it answers a demand instead.
+    pub loaded: Option<Loaded>,
+}
+
+/// One side (nodes or edges) of [`Loaded`].
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Marks {
+    /// Key to the elements it is loaded for: every element, the elements of some kinds, or listed ids.
+    columns: BTreeMap<String, Column>,
+    /// Elements all of whose properties are loaded.
+    rows: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Column {
+    all: bool,
+    kinds: BTreeSet<String>,
+    ids: BTreeSet<String>,
+}
+
+/// Provisional (#278): what a session knows to be loaded, per content revision. Marking is by what the host loaded
+/// (`payload` with `loaded`); a value present in the content is known whatever the marks say. Serialized only when used.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Loaded {
+    nodes: Marks,
+    edges: Marks,
+}
+
+impl Loaded {
+    fn side(&self, nodes: bool) -> &Marks {
+        if nodes {
+            &self.nodes
+        } else {
+            &self.edges
+        }
+    }
+
+    fn side_mut(&mut self, nodes: bool) -> &mut Marks {
+        if nodes {
+            &mut self.nodes
+        } else {
+            &mut self.edges
+        }
+    }
+
+    /// Whether `key` of the element `id` (kind `kind`) is loaded, as absent or present.
+    pub fn is_loaded(&self, nodes: bool, id: &str, kind: &str, key: &str) -> bool {
+        let side = self.side(nodes);
+        side.rows.contains(id)
+            || side
+                .columns
+                .get(key)
+                .is_some_and(|c| c.all || c.kinds.contains(kind) || c.ids.contains(id))
+    }
+
+    /// Whether every property of `id` is loaded.
+    pub fn row_loaded(&self, nodes: bool, id: &str) -> bool {
+        self.side(nodes).rows.contains(id)
+    }
+
+    /// Reads a `loaded` description: `{columns: [{on, key, kinds | ids}], rows: {nodes: [id], edges: [id]}}`, marks it, and
+    /// reports whether it said `complete: true`.
+    pub fn mark(&mut self, v: &Value) -> Result<(), String> {
+        let strings = |x: &Value, what: &str| -> Result<Vec<String>, String> {
+            x.as_array()
+                .ok_or_else(|| format!("loaded {what} must be a list of strings"))?
+                .iter()
+                .map(|s| {
+                    s.as_str()
+                        .map(String::from)
+                        .ok_or_else(|| format!("loaded {what} must be a list of strings"))
+                })
+                .collect()
+        };
+        if let Some(columns) = v.get("columns").filter(|c| !c.is_null()) {
+            for c in columns.as_array().ok_or("loaded columns must be a list")? {
+                let nodes = match c["on"].as_str() {
+                    Some("nodes") => true,
+                    Some("edges") => false,
+                    _ => return Err("a loaded column needs on: \"nodes\" or \"edges\"".into()),
+                };
+                let key = c["key"].as_str().ok_or("a loaded column needs a key")?;
+                let column = self
+                    .side_mut(nodes)
+                    .columns
+                    .entry(key.to_string())
+                    .or_default();
+                match (
+                    c.get("kinds").filter(|k| !k.is_null()),
+                    c.get("ids").filter(|k| !k.is_null()),
+                ) {
+                    (None, None) => column.all = true,
+                    (kinds, ids) => {
+                        if let Some(kinds) = kinds {
+                            column.kinds.extend(strings(kinds, "kinds")?);
+                        }
+                        if let Some(ids) = ids {
+                            column.ids.extend(strings(ids, "ids")?);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rows) = v.get("rows").filter(|r| !r.is_null()) {
+            for (nodes, part) in [(true, "nodes"), (false, "edges")] {
+                if let Some(ids) = rows.get(part).filter(|r| !r.is_null()) {
+                    self.side_mut(nodes).rows.extend(strings(ids, "rows")?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets what was loaded for `keys` (rows go too: they no longer vouch for the other keys, which stay as values).
+    pub fn drop_keys(&mut self, keys: &[&str]) {
+        for side in [&mut self.nodes, &mut self.edges] {
+            for key in keys {
+                side.columns.remove(*key);
+            }
+            if !keys.is_empty() {
+                side.rows.clear();
+            }
+        }
+    }
+
+    /// Forgets every mark that depends on which elements exist (whole-column and kind marks): the structure changed.
+    pub fn structure_changed(&mut self) {
+        for side in [&mut self.nodes, &mut self.edges] {
+            for column in side.columns.values_mut() {
+                column.all = false;
+                column.kinds.clear();
+            }
+        }
+    }
+
+    /// The marks as `mark` reads them, for a replica that takes over the session; empty parts are left out.
+    pub fn to_json(&self) -> Value {
+        let mut columns = Vec::new();
+        for (nodes, on) in [(true, "nodes"), (false, "edges")] {
+            for (key, c) in &self.side(nodes).columns {
+                if c.all {
+                    columns.push(json!({"on": on, "key": key}));
+                }
+                if !c.kinds.is_empty() {
+                    columns.push(json!({"on": on, "key": key, "kinds": c.kinds}));
+                }
+                if !c.ids.is_empty() {
+                    columns.push(json!({"on": on, "key": key, "ids": c.ids}));
+                }
+            }
+        }
+        let mut out = json!({});
+        if !columns.is_empty() {
+            out["columns"] = Value::Array(columns);
+        }
+        if !self.nodes.rows.is_empty() || !self.edges.rows.is_empty() {
+            out["rows"] = json!({"nodes": self.nodes.rows, "edges": self.edges.rows});
+        }
+        out
+    }
 }
 
 impl Content {
@@ -42,7 +204,28 @@ impl Content {
                 .unwrap_or(0),
             nodes: table("nodes")?,
             edges: table("edges")?,
+            loaded: match v.get("loaded").filter(|l| !l.is_null()) {
+                Some(l) => {
+                    let mut loaded = Loaded::default();
+                    loaded.mark(l)?;
+                    Some(loaded)
+                }
+                None => None,
+            },
         })
+    }
+
+    /// Whether the property `key` of the element `id` (kind `kind`) is known: present, or the content is complete, or it
+    /// was loaded as absent.
+    pub fn known(&self, nodes: bool, id: &str, kind: &str, key: &str) -> bool {
+        match &self.loaded {
+            None => true,
+            Some(loaded) => {
+                let table = if nodes { &self.nodes } else { &self.edges };
+                table.get(id).is_some_and(|p| p.contains_key(key))
+                    || loaded.is_loaded(nodes, id, kind, key)
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -76,6 +259,10 @@ impl Content {
             changed |= !next.is_empty();
             next.nodes.clear();
             next.edges.clear();
+            // What was loaded went with it (#278); a session that tracks keeps tracking, with nothing loaded.
+            if next.loaded.is_some() {
+                next.loaded = Some(Loaded::default());
+            }
         }
         // Keys forgotten on every node and edge (ADR 0023 R7, `release` of content by key).
         if let Some(keys) = v.get("dropKeys") {
@@ -85,6 +272,9 @@ impl Content {
                 .iter()
                 .map(|k| k.as_str().ok_or("payload keys are strings"))
                 .collect::<Result<Vec<&str>, _>>()?;
+            if let Some(loaded) = next.loaded.as_mut() {
+                loaded.drop_keys(&keys);
+            }
             for table in [&mut next.nodes, &mut next.edges] {
                 for properties in table.values_mut() {
                     for key in &keys {
@@ -137,12 +327,26 @@ impl Content {
                 }
             }
         }
+        // Provisional (#278): what the host loaded with this change. `complete: true` says the content is complete from here
+        // on (tracking ends); any other description starts tracking, if it has not, and marks.
+        if let Some(loaded) = v.get("loaded").filter(|l| !l.is_null()) {
+            if loaded.get("complete").and_then(Value::as_bool) == Some(true) {
+                next.loaded = None;
+            } else {
+                next.loaded
+                    .get_or_insert_with(Loaded::default)
+                    .mark(loaded)?;
+            }
+        }
         if changed {
             next.revision = self
                 .revision
                 .checked_add(1)
                 .ok_or("Content revision overflow")?;
             *self = next;
+        } else {
+            // Marks of what was loaded are no change of the content: the revision stays.
+            self.loaded = next.loaded;
         }
         Ok(self.summary(graph))
     }
@@ -164,7 +368,7 @@ impl Content {
             .chain(self.edges.values())
             .flat_map(|p| p.keys().map(String::as_str))
             .collect();
-        json!({
+        let mut answer = json!({
             "ok": true,
             "contentRevision": self.revision,
             "nodes": self.nodes.len(),
@@ -172,7 +376,11 @@ impl Content {
             "keys": keys.into_iter().collect::<Vec<_>>(),
             "unknownNodes": unknown(&self.nodes, &node_ids),
             "unknownEdges": unknown(&self.edges, &edge_ids),
-        })
+        });
+        if self.loaded.is_some() {
+            answer["onDemand"] = json!(true);
+        }
+        answer
     }
 
     /// The properties of `id` as a JSON map, for an answer (empty map when it has none).

@@ -82,6 +82,20 @@ pub trait PayloadSource {
     fn node_property(&self, id: &str, key: &str) -> Value;
     /// The property `key` of the edge `id`; null when there is none.
     fn edge_property(&self, id: &str, key: &str) -> Value;
+    /// Whether the source loads properties on demand (provisional, #278): then a property it does not know is a demand, not a
+    /// null. A source that holds every property (the default) is never asked [`node_known`](Self::node_known).
+    fn on_demand(&self) -> bool {
+        false
+    }
+    /// With [`on_demand`](Self::on_demand): whether the property `key` of the node `id` (label `kind`) is known, that is
+    /// present or loaded as absent. Never asked for the model's own keys ([`VIRTUAL_KEYS`]).
+    fn node_known(&self, _id: &str, _kind: &str, _key: &str) -> bool {
+        true
+    }
+    /// The same for an edge `id` of type `kind`.
+    fn edge_known(&self, _id: &str, _kind: &str, _key: &str) -> bool {
+        true
+    }
     /// How many ids it holds properties for that `known_node` and `known_edge` do not accept.
     fn unknown(
         &self,

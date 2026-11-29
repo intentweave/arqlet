@@ -110,7 +110,7 @@ The session, used as a **cache per source** (and revision) next to the database.
 | Graph, patches, content, change log, `estimate`, `memory`, `release` | core / `runtime` (sessions) | on main |
 | `diff` (revision to patch) | `runtime`, `session.diff` in engine-client | #277, on main |
 | In-place `changeNodes`/`changeEdges` | `model` patch, `runtime` | #292 (open) |
-| Demand protocol (what properties are missing) | `runtime` answers it, host loads | #278 (open) |
+| Demand protocol (what properties are missing) | `runtime` answers it, host loads | #278 (provisional, ADR 0023 addendum) |
 | Cypher writes as patches | `query-cypher`, `runtime` | #288 (open) |
 | `GraphSource` contract, `createSourceCache` (per-source session, refresh, budget, eviction, serialization) | `packages/engine-client` (JS, no I/O of its own) | this ADR, provisional |
 | Reading the database (files, PostgreSQL, AGE) | host adapter implementing `GraphSource` | `examples/graph-store` (files); AGE #282 |
@@ -131,12 +131,16 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
   `empty` or applied counts as `diff`; one that is not expressible (ports, buses, constraints) falls back to an import
   and says so. Without `session.diff` (an older engine-client or engine) every new revision is an import, and the view state of that
   source (open groups, pins, positions) starts over: correct, not calm.
-- **#278 (demand).** Until the engine reports what is missing, the host drives it: `cache.properties(source, ids, keys)`
-  loads exactly the (id, key) pairs not yet loaded through `loadProperties` into the session's content (R1) and records
-  them (the record is cleared whenever a refresh brings a payload or an import). A `loadProperties` error for a revision that
-  is gone reaches the caller; the next `use` refreshes. Cypher and `details` do not yet ask by themselves; a host calls `properties` before a query that reads a key.
-  When #278 defines the engine's answer (missing keys and ids), the cache will read it and call the same
-  `loadProperties`, so adapters do not change.
+- **#278 (demand).** The engine reports what is missing (ADR 0023 addendum, "the demand protocol"). A source with
+  `loadProperties` and no `payload` is imported in on-demand mode (`payload({loaded: {}})`); `cache.query`, `cache.details` and
+  `cache.find` run the request, and when the engine answers a demand the cache loads the columns (by ids, by `loadColumn`, or
+  by listing the ids of the kinds with a structure query) and rows (`keys: null`) through `loadProperties`, tells the session
+  what was loaded and repeats, up to `maxRounds` (error `demand` beyond). A demand refused for its size is returned as the
+  answer. The record is the engine's, per revision: a refresh by `diff` without a payload releases what was loaded; an import
+  starts over. `cache.properties(source, ids, keys)` stays for loading ahead of a read and marks what it loaded. A
+  `loadProperties` error for a revision that is gone reaches the caller; the next `use` refreshes. The cache has no
+  guarantee about the *rows* a database returns for a key it does not have: an element without a value is read as absent
+  after the load (that is what the mark says).
 - **#279 (pods, warm start).** Not implemented. The cache has no snapshot store yet. The plan: `exportSnapshot` plus
   `content` on eviction or per revision into shared storage, `load` on a restarted pod instead of the import
   (`session.recycle` already moves such state between engines). Sticking is routing in the host (consistent hashing on the

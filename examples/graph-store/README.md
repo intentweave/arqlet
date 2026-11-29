@@ -26,6 +26,10 @@ node --test examples/graph-store/graph-store.test.mjs      # the same flow, asse
    cheap `latestRevision` read, no import.
 2. **Properties on demand.** The structure is complete in the session; `cache.properties('orders', {nodes}, ['owner'])`
    reads the `owner` of two nodes from the "database" and puts them in the session's content. Asked again: nothing is read.
+   **A query on a property not loaded (#278).** `cache.query('orders', 'MATCH (s:service) WHERE s.owner = $owner ...')`: the
+   session answers a demand (the key `owner`, for the services it does not know yet), the cache loads it with one
+   `loadProperties` call and asks again; the same query again reads nothing. Needs an engine built with the feature `query`
+   (the query module of the WASM engine, `arqlet-engine-query.wasm`, is preferred; the step is skipped otherwise).
 3. **A new revision arrives.** The folder gets revision 4 (one service and one call added). The next request sees that
    `latestRevision` moved and refreshes: by `session.diff` (#277: `how: 'diff'` in the output), or by importing the revision
    again where the diff cannot be used (`how: 'import'`; the view state of the source starts over). The change is
@@ -38,8 +42,8 @@ node --test examples/graph-store/graph-store.test.mjs      # the same flow, asse
 
 - `session.diff` (#277, on main): feature-detected, so an older engine-client or engine imports again and says `import`. The
   example test runs the real engine and asserts `how: 'diff'` for the new revision.
-- The demand protocol (#278) is not in the engine: `cache.properties` is driven by the host, which calls it before a query
-  or `details` that reads a key.
+- The demand protocol (#278, ADR 0023 addendum): the engine says which properties a query, `details` or `find` needs;
+  `cache.query` loads them. `cache.properties` loads ahead of a read.
 - Warm start and pods (#279): not shown, not built.
 - With the WASM engine the one shared engine never gives linear memory back, so eviction bounds the live heap, not the
   module's memory; use `openEngine`/`closeEngine` (one worker per source) or `@arqlet/node` for that.
@@ -52,7 +56,7 @@ The three methods of `GraphSource` (types: `packages/engine-client/source-cache.
 |---|---|---|
 | `latestRevision(sourceId)` | reads `LATEST` | a revision counter, `max(updated_at)` or a hash of a version column; one cheap row |
 | `loadRevision(sourceId)` | reads `rev-N.json` | nodes and edges of the source in one consistent read (one transaction or snapshot), with the revision it read; the graph in the import's shape (`id`, `kind`, `label`, `parentId`; edges `id`, `source`, `target`) |
-| `loadProperties(sourceId, revision, ids, keys)` | filters `rev-N.props.json` | `SELECT ... WHERE id = ANY($1)` for the keys asked, as of that revision (an error when the revision is gone reaches the caller of `properties`; the next `use` refreshes the source) |
+| `loadProperties(sourceId, revision, ids, keys)` | filters `rev-N.props.json` (`keys: null`: every key) | `SELECT ... WHERE id = ANY($1)` for the keys asked (all, for `null`), as of that revision (an error when the revision is gone reaches the caller; the next `use` refreshes the source) |
 
 Mind that: the revision must be the one actually read (not the one asked for), the structure must be complete, and an
 adapter does not retain what it returned. Cypher writes (#288) will produce patches that the host writes to its database

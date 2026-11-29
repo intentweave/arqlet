@@ -434,6 +434,7 @@ impl EngineSession {
             }
             Some("patch") => {
                 let mut answer = self.edit(v, with_scene)?;
+                self.structure_changed();
                 answer["sequence"] = json!(self.log.push(json!({"patch": v["patch"].clone()}))?);
                 Ok(answer)
             }
@@ -457,8 +458,15 @@ impl EngineSession {
             ))),
             Some("release") => self.release(v),
             // The whole content, for a replica that resyncs.
-            Some("content") => Ok(json!({"ok": true, "contentRevision": self.content.revision,
-                "sequence": self.log.sequence, "nodes": self.content.nodes, "edges": self.content.edges})),
+            Some("content") => {
+                let mut answer = json!({"ok": true, "contentRevision": self.content.revision,
+                    "sequence": self.log.sequence, "nodes": self.content.nodes, "edges": self.content.edges});
+                // Provisional (#278): only a session that loads on demand has marks to hand over.
+                if let Some(loaded) = &self.content.loaded {
+                    answer["loaded"] = loaded.to_json();
+                }
+                Ok(answer)
+            }
             Some("load") => {
                 let snapshot: Snapshot =
                     serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
@@ -881,6 +889,14 @@ impl EngineSession {
             .sum()
     }
 
+    /// Provisional (#278): the structure changed, so what was loaded for a whole column or kind no longer covers the new
+    /// elements; loaded ids and values stay.
+    fn structure_changed(&mut self) {
+        if let Some(loaded) = self.content.loaded.as_mut() {
+            loaded.structure_changed();
+        }
+    }
+
     /// `release`: gives parts back (`parts`: `content`, `changeLog`, `columns`, `overview`, `kept`; `keys` with `content`
     /// forgets only those keys). The snapshot stays. Releasing content is a change of the content and goes into the change log.
     fn release(&mut self, v: &Value) -> Result<Value, String> {
@@ -1033,7 +1049,13 @@ impl EngineSession {
         if !graph_diff.patch.is_empty() {
             group["patch"] = answer["patch"].clone();
         }
-        if let Some(payload) = payload {
+        // Provisional (#278): a complete `payload` makes the content complete, so a session that loads on demand stops
+        // tracking with it (what it had loaded is part of what the payload says).
+        let completes = wanted.is_some() && self.content.loaded.is_some();
+        if let Some(mut payload) = payload {
+            if completes {
+                payload["loaded"] = json!({"complete": true});
+            }
             group["payload"] = payload;
         }
         // Nothing to change: no group, no new revision (the expectations were checked above).
@@ -1041,6 +1063,9 @@ impl EngineSession {
             .as_object()
             .is_some_and(|g| g.contains_key("patch") || g.contains_key("payload"))
         {
+            if completes {
+                self.content.loaded = None;
+            }
             return Ok(answer);
         }
         let mut applied = self.change(&group, with_scene)?;
@@ -1099,7 +1124,9 @@ impl EngineSession {
                     }
                 }
                 request["layout"] = json!(if defer { "defer" } else { "now" });
-                self.edit(&request, with_scene)?
+                let answer = self.edit(&request, with_scene)?;
+                self.structure_changed();
+                answer
             } else {
                 self.summary(with_scene)?
             };
