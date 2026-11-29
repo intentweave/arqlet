@@ -22,6 +22,35 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `diff` for every large hierarchical source (whose levels of detail collapse containers and keep the whole source graph). The
   engine decides now: a session that imported a selection (`sourceBounded`) answers a diff as not expressible and the cache
   imports; any other is refreshed by `diff` at any size.
+- **Session recovery in `engine-client` (#250, ADR 0023 S2; provisional).** `createSession(engine, {recovery})` (off by default)
+  reopens a resident session that the engine answers `Unknown session` for (byte limit, restart, recycling: WASM, its worker,
+  `@arqlet/node`, the backend's session API) from what the client kept, and repeats the request once. The client keeps a base (the
+  import request, or a checkpoint: lean snapshot with the source's digest, the content, the change log's number) and a journal of
+  the requests applied since; a recovery loads the base, replays the journal, checks revision and layout version against the held
+  state and only then repeats the request. Answers equal those of a never-evicted session byte for byte (`revision`, `layoutVersion`,
+  `sequence`, stale checks, a pending deferred layout, the content). A failed recovery, or a session lost again right after it,
+  is reported (`{ok: false, evicted: true, recoveryFailed: true}`) and not retried. `session.checkpoint()`, `session.ping()`,
+  `session.settled()`, `session.recovery`; options `checkpoint` (`auto` by default: renewed when a replay would cost more than the
+  checkpoint over `overhead`; `journal`, `change`, `manual`), `overhead`, `maxJournal`, `maxJournalBytes`, `keepSource`,
+  `source`, `onRecover`. Engine: `export` takes `omitSource` (and `haveDigest`: a lean snapshot only when it matches; `""`
+  forces the whole snapshot with the digest), the session's `load` takes a lean snapshot with its graph as `source`, checked
+  against `sourceDigest`. `createSourceCache` recovers an evicted source instead of loading it again (`info.how: 'recovered'`,
+  `stats().recoveries`; option `recovery`, on by default). A resident `session.load(snapshot)` now sends the snapshot (it was
+  dropped from the request before). Costs: `benchmarks/session-recovery.mjs`, `benchmarks/results/session-recovery-20261129.md`.
+  Review of #308: every applied change is journaled, also a `diff` that only completes the payload marks (the engine answers it
+  with `changed: true`, `sequence` and `contentRevision`; `applied` stays false), and a replay is checked against revision,
+  layout version, sequence and content revision. `keep` marks are never reused (`content` takes `marks: true` and answers
+  `nextMark`; `load` and `import` take `nextMark`): snapshots kept before a checkpoint are lost on recovery from it, `recall` of
+  their marks answers `evicted`. A `refine` with `budgetMs` (wall clock) cannot be replayed: recovery is refused
+  (`recovery.unreplayable`) until the checkpoint that follows it; `workBudget` refines replay. A loaded snapshot (`load`,
+  `restore`) is journaled and is the base of a recovery with its content, sequence and mark counter. `keepSource` is false
+  where `source` is given, and a checkpoint is then lean (the host's graph is checked against the digest). No checkpoint is
+  forced by a source change: after a refresh by `diff` the base's graph is no longer the host's latest, so an eviction before the
+  next checkpoint fails the recovery and the cache loads the latest revision again (in its layout mode); a checkpoint taken since
+  recovers. The cache keeps `track.revision` through `diff` refreshes and warm starts.
+  A failing checkpoint is retried after 2, 4, ... 64 steps. Limits: the state of an `overview` operation is not in a checkpoint
+  (an overview continuing from it is refused after a recovery from one); an eviction while a deferred layout is pending after
+  a refresh by `diff` cannot be recovered (no checkpoint while pending), the source is loaded again.
 - **Demand protocol: properties loaded on demand, also for Cypher (#278, ADR 0023 addendum; provisional).** A session whose
   host keeps properties in a database says what it loaded (`payload` with `loaded: {columns: [{on, key, kinds?|ids?}], rows,
   complete?}`; `{}` starts the mode) and `query`, `details` and `find` answer `{ok: false, demand: {columns, rows, round},

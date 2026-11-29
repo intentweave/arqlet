@@ -33,21 +33,25 @@ const setOf = payload => {
  * `how: 'behind'`). `layoutMode` (provisional, #294): `'onDemand'` (the default) puts each session in the engine's on-demand
  * layout mode: a refresh by `diff` updates the source graph at once and leaves the layout pending until something asks for
  * the view, so an idle source costs no layout (several revisions are laid out once). An engine without the mode is detected
- * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `maxRounds` (provisional, #278,
- * default 8): how many demands of one `query`, `details` or `find` the cache satisfies before it gives up (error code
- * `demand`). `createSession` replaces the engine-client's (tests). Provisional (#305): with `source.loadSnapshot` a source is
+ * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `recovery` (provisional, #250, default true; `false` opts out, an object sets the session's
+ * `checkpoint`, `overhead`, `maxJournal` and `maxJournalBytes`): a source whose engine session was evicted (the host's byte
+ * limit, a restart) is reopened from the session's checkpoint and journal instead of being imported again, when the source's
+ * revision is the one the session holds; otherwise it is loaded again as before.
+ * `maxRounds` (provisional, #278, default 8): how many demands of one `query`, `details` or `find` the cache satisfies before it
+ * gives up (error code `demand`). `createSession` replaces the engine-client's (tests). Provisional (#305): with `source.loadSnapshot` a source is
  * started from its stored snapshot (`how: 'snapshot'`), and with `source.saveSnapshot` and `saveSnapshotAfterImport`
  * (default false) the cache stores one after each import that started a source; `verifyDigest` (default true) checks a
  * stored snapshot's source graph against the digest its record carries (a hash of the graph per cold start: 0.33 s at 1M
  * nodes on the measured machine); the records the cache saves always carry the digest.
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', maxRounds = 8, createSession = defaultCreateSession, saveSnapshotAfterImport = false, verifyDigest = true} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', maxRounds = 8, recovery = true, createSession = defaultCreateSession, saveSnapshotAfterImport = false, verifyDigest = true} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
   if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
-  const entries = new Map();   // sourceId -> {session, engine, revision, used, keys, touched, dropAfter}
+  const recoveryOptions = recovery === false ? null : (recovery === true ? {} : recovery);
+  const entries = new Map();   // sourceId -> {session, engine, revision, used, keys, touched, dropAfter, options, track}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
   const running = new Set();   // sourceIds whose callback is running
@@ -59,7 +63,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   const inside = als ? new als() : null;
   let tick = 0;
   let closed = false;
-  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0,
+  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0, recoveries: 0, recoveryFailures: 0,
     snapshots: {started: 0, diffed: 0, saved: 0, saveFailures: 0, rejected: {}}};
   const engineVersions = new WeakMap(); // engine -> Promise of the engine version a snapshot must carry (#305)
 
@@ -153,6 +157,16 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   // has `sourceBounded`: a flat graph over the limit; a hierarchical one collapses containers and keeps the whole graph)
   // answers a diff as not expressible, and the cache imports. No node count decides it here.
 
+  // The session of a source, with recovery (#250) where it is on. `track.revision` is the revision the session's source graph is
+  // (kept up to date by every import and diff); the graph the engine asks for is that revision's: the source's latest, when it
+  // still is that revision (the engine checks it against its digest), else the error `stale` and the source is loaded again.
+  const newSession = (eng, id, track) => createSession(eng, {resident: true, ...(recoveryOptions ? {recovery: {...recoveryOptions, keepSource: false,
+    source: async () => {
+      const latest = await source.loadRevision(id);
+      if (latest.revision !== track.revision) throw fail('stale', `The source ${id} moved from revision ${track.revision} to ${latest.revision}`);
+      return latest.graph;
+    }}} : {})});
+
   const load = async (id, minRevision) => {
     if (typeof source.loadSnapshot === 'function') {
       const warm = await warmStart(id, minRevision);
@@ -163,9 +177,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     refuseBelow(rev.revision, minRevision, id);
     let eng;
     let session;
+    // The revision the session's import graph came from: what recovery can ask the source for (#250).
+    const track = {revision: rev.revision};
     try {
       eng = openEngine ? await openEngine(id) : engine;
-      session = createSession(eng, {resident: true});
+      session = newSession(eng, id, track);
       // Feature detection (#294): a session or an engine without the mode keeps laying out per patch.
       if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
         const mode = await session.layoutMode('onDemand');
@@ -189,7 +205,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false, options: optionsFor(rev.graph)};
+      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false, track, options: optionsFor(rev.graph)};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -261,6 +277,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     let eng;
     let session;
     let undone = false;
+    const track = {revision: record.revision};
     const undo = async () => {
       if (undone) return;
       undone = true;
@@ -272,7 +289,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     try {
       eng = openEngine ? await openEngine(id) : engine;
       if (snap.schemaVersion !== 1 || (await engineVersionOf(eng)) !== snap.engineVersion) { await undo(); return reject('engineVersion'); }
-      session = createSession(eng, {resident: true});
+      session = newSession(eng, id, track);
       if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
         const mode = await session.layoutMode('onDemand');
         if (!mode?.ok) {
@@ -299,7 +316,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         const answer = await session.payload({loaded: {}});
         if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
       }
-      const entry = {sourceId: id, session, engine: eng, revision: record.revision, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true, options};
+      const entry = {sourceId: id, session, engine: eng, revision: record.revision, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true, track, options};
       entries.set(id, entry);
       await measure(id, session);
       if (!current) {
@@ -355,9 +372,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
           if (/unsupported operation|unknown op/i.test(String(answer.error))) noDiff.add(entry.engine);
           // A refused diff changed nothing (all or nothing): the session stays as it was.
           else throw fail('engine', `diff refused: ${answer.error ?? 'unknown'}`, {refused: true});
-        } else if (answer.empty || answer.applied) how = 'diff';
+        } else if (answer.empty || answer.applied || answer.changed) how = 'diff';
       }
+      if (how === 'diff') entry.track.revision = rev.revision;
       if (how === 'import') {
+        entry.track.revision = rev.revision;
         await importInto(entry.session, rev.graph, rev.payload);
       } else if (rev.payload === undefined && entry.touched) {
         // What was loaded described the old revision: released (the session stays in on-demand mode, nothing loaded).
@@ -383,6 +402,20 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   // The resident entry for `id`, loaded or refreshed as needed.
   const ensure = async (id, {minRevision, refresh: mode = 'ifStale'} = {}) => {
     let entry = entries.get(id);
+    let recovered = false;
+    // A resident source whose engine session is gone is recovered by the session (#250) before anything else is asked of it;
+    // one that cannot be recovered is dropped and loaded again.
+    if (entry && recoveryOptions && typeof entry.session.ping === 'function') {
+      const alive = await entry.session.ping();
+      if (!alive.ok) {
+        stats.recoveryFailures++;
+        await quiet(drop(id));
+        entry = undefined;
+      } else if (alive.recovered) {
+        stats.recoveries++;
+        recovered = true;
+      }
+    }
     let how = entry ? null : 'load';
     if (!entry) {
       entry = await load(id, minRevision);
@@ -403,7 +436,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     // A source that is behind is served as held, unless the caller needs more than the held revision.
     refuseBelow(entry.revision, minRevision, id);
     entry.used = ++tick;
-    return {entry, how};
+    if (recovered) {
+      if (how === 'unchanged' || how === null) how = 'recovered';
+      await measure(id, entry.session);
+    }
+    return {entry, how, recovered};
   };
 
   const enter = id => pending.set(id, (pending.get(id) ?? 0) + 1);
@@ -418,9 +455,9 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     const run = exclusive(id, async () => {
       running.add(id);
       try {
-        const {entry, how} = await ensure(id, options);
+        const {entry, how, recovered} = await ensure(id, options);
         if (how && how !== 'unchanged') await evictUntil(id, () => heldTotal() <= budgetBytes);
-        const info = {revision: entry.revision, how, ...(how === 'behind' ? {behind: true} : {})};
+        const info = {revision: entry.revision, how, ...(how === 'behind' ? {behind: true} : {}), ...(recovered ? {recovered: true} : {})};
         return await (inside ? inside.run(new Set([...(held_ ?? []), id]), () => work(entry, info)) : work(entry, info));
       } finally {
         running.delete(id);
@@ -608,7 +645,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         budgetBytes, heldBytes: heldTotal(),
         sources: [...entries].map(([sourceId, e]) => ({sourceId, revision: e.revision, bytes: held.get(sourceId) ?? 0})),
         loads: stats.loads, refreshes: {...stats.refreshes}, evictions: stats.evictions, failures: stats.failures,
-        estimateFailures: stats.estimateFailures,
+        estimateFailures: stats.estimateFailures, recoveries: stats.recoveries, recoveryFailures: stats.recoveryFailures,
         snapshots: {...stats.snapshots, rejected: {...stats.snapshots.rejected}},
       };
     },

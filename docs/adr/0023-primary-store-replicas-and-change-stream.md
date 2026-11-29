@@ -7,7 +7,8 @@ tested byte for byte) are implemented, provisional, behind their own operations;
 moving a session to a new engine (`session.recycle`) and the byte limit with least-recently-used eviction for a
 backend's sessions (`SessionStore`, `--session-bytes`; 2026-11-22, `benchmarks/results/memory-release-20261122.md`), so R7 is
 complete. S1 (the native Node adapter) is built, provisional and unpublished, as decided in
-[ADR 0030](0030-native-node-adapter.md) (2026-11-27, `benchmarks/results/node-adapter-20261127.md`). The other steps are not.
+[ADR 0030](0030-native-node-adapter.md) (2026-11-27, `benchmarks/results/node-adapter-20261127.md`). S2 (recovery in
+`engine-client`, #250, 2026-11-29) is built and provisional: see the addendum at S2 below. The other steps are not.
 
 Related: [ADR 0019](0019-engine-interface.md) (protocol, sessions, state stays where it is computed, the columnar data
 path, prepared source and lean snapshots), [ADR 0021](https://github.com/intentweave/arqlet/pull/70) (proposed: a Cypher
@@ -297,6 +298,23 @@ Each step is useful on its own, behind an option or a new operation, and measure
 - **S2 — recovery in `engine-client`** (item 9): an unknown session is reopened from the last lean snapshot, the graph by
   its digest and the content, and the request repeated once. *Exit:* a session evicted between two requests gives the
   same answers as one that was never evicted (byte for byte); a second failure is reported, not retried forever.
+  *Built (2026-11-29, #250, provisional; `createSession(engine, {recovery})`, `docs/integration-guide.md`):* the client keeps a
+  base (the import request, or a checkpoint: the session's `export` with `omitSource` and `haveDigest`, the `content` and the
+  change log's number) and a journal of the requests the engine applied since; a session answered `Unknown session` is reopened
+  (layout mode, `load` of the lean snapshot with the graph as `source`, which the engine checks against `sourceDigest`, the
+  journal replayed), compared with the state the client held, and the request repeated once. The journal, not an export after
+  every change, is what keeps the cost of staying recoverable low; the checkpoint renews when the journal is long and never while
+  a deferred layout is pending. Decided: the graph is kept by the client (a reference to what `import` was given, or `source()`);
+  a checkpoint after a change of the source graph is whole once; marks of `keep` and the log's groups before the checkpoint
+  are not recovered. Engine side: `export` takes `omitSource`/`haveDigest`, `load` takes `source`. Tested on the WASM engine
+  (the evictions at every step of a scenario, byte for byte), on the native module (`packages/node/recovery.test.mjs`, a session
+  dropped for `sessionBytes` between every two requests), against the playground's backend (a byte limit that drops a session
+  between any two requests, and a restarted server), and through the source cache (`how: 'recovered'`). Cost:
+  `benchmarks/results/session-recovery-20261129.md`: the checkpoint is a view-sized export (3 % to 5 % of a toggle at a
+  1 100 to 3 300 node view, eleven times a toggle at a bounded 110 000-node graph), so the default policy renews it when a
+  replay would cost more than the checkpoint over `overhead`, not after every change. Left open: a checkpoint while a layout is
+  pending (the export would make it), marks and log groups before the checkpoint, the client's memory for the kept snapshot
+  (not measured), 1M nodes (an import of 1.1 million nodes did not finish in 18 minutes on this machine, so no row).
 - **S3 — a graph cache by digest in a backend**, scoped by tenant, with a byte limit per tenant (the playground's server
   as the example). *Exit:* a request with a digest the caller may not read is refused before any lookup; two tenants'
   sessions do not evict each other.
