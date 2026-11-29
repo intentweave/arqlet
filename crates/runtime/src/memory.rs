@@ -127,7 +127,7 @@ pub fn index(i: &GraphIndex) -> usize {
             btree(map.len(), size_of::<String>() + size_of::<usize>())
                 + map.keys().map(|k| k.capacity()).sum::<usize>()
         }
-        arqlet_model::NodeLookup::Shared { order, .. } => order.capacity() * size_of::<usize>(),
+        arqlet_model::NodeLookup::Shared { table, .. } => table.heap_bytes(),
     };
     ids + i.parent.capacity() * size_of::<Option<usize>>()
         + i.container.capacity()

@@ -175,28 +175,45 @@ pub fn structured<'a>(
             &options.hidden,
         )));
     }
-    let owned;
-    let source: &Graph = if prioritized {
-        owned =
-            arqlet_layout::communities::with_grouping_priority(source, &options.grouping_priority)?;
-        &owned
+    // Provisional (#262): each step hands the graph on as it is when it changes nothing (a copy of a million-node graph
+    // for every step otherwise); the result equals what the copying steps gave.
+    use std::borrow::Cow;
+    let source: Cow<'a, Graph> = if prioritized {
+        Cow::Owned(arqlet_layout::communities::with_grouping_priority(
+            source,
+            &options.grouping_priority,
+        )?)
     } else {
-        source
+        Cow::Borrowed(source)
     };
-    let given = arqlet_layout::communities::with_given_groups(source, &options.groups)?;
-    let grouped = arqlet_layout::communities::with_community_containers_except(
-        &given,
+    let given: Cow<'a, Graph> = if options.groups.is_empty() {
+        source
+    } else {
+        Cow::Owned(arqlet_layout::communities::with_given_groups(
+            &source,
+            &options.groups,
+        )?)
+    };
+    let grouped = arqlet_layout::communities::with_community_containers_cow(
+        given,
         options.communities,
         &hubs_of(&options.community_hubs),
         &detection_of(options.community_algorithm, options.community_resolution)?,
     )?;
     // Containers shown in part (`reveal`): the children not shown gathered in a rest.
-    let view = arqlet_layout::communities::with_partial(&grouped, &options.partial)?;
-    Ok(std::borrow::Cow::Owned(if compact {
-        filter::without_hidden(&view, &options.hidden)
+    let view: Cow<'a, Graph> = if options.partial.is_empty() {
+        grouped
+    } else {
+        Cow::Owned(arqlet_layout::communities::with_partial(
+            &grouped,
+            &options.partial,
+        )?)
+    };
+    Ok(if compact {
+        Cow::Owned(filter::without_hidden(&view, &options.hidden))
     } else {
         view
-    }))
+    })
 }
 
 /// Provisional: the groups and communities the view of `graph` adds (`structured` with `options`' `groups`,
@@ -485,10 +502,10 @@ fn structure_key(options: &LayoutOptions) -> String {
     .expect("options serialize")
 }
 
-/// Provisional (#260): the lookup of a view derived from another by dropping and renumbering some nodes (`remap`: the new
-/// index of an old node, `None` for one that goes) and adding the nodes from `fresh_from` on, made from the old lookup's
-/// order by id instead of by sorting every id again: the new nodes are sorted and placed by binary search in the old order,
-/// whose own entries keep their relative order. The same lookup `GraphIndex::of_shared(new_view)` builds.
+/// Provisional (#260, #262): the lookup of a view derived from another by dropping and renumbering some nodes (`remap`: the new
+/// index of an old node, `None` for one that goes) and adding the nodes from `fresh_from` on. When no node moves or goes (a
+/// reveal, a patch that only adds) it is the old table with the new ids placed in a copy; otherwise the table of the new view
+/// is built. The same lookup `GraphIndex::of_shared(new_view)` builds: the first node of an id.
 pub(crate) fn lookup_after(
     old: &arqlet_model::NodeLookup,
     old_view: &Graph,
@@ -496,31 +513,21 @@ pub(crate) fn lookup_after(
     remap: &dyn Fn(usize) -> Option<usize>,
     fresh_from: usize,
 ) -> arqlet_model::NodeLookup {
-    let before: Vec<usize> = old.values().copied().collect();
-    let mut fresh: Vec<usize> = (fresh_from..new_view.nodes.len()).collect();
-    fresh.sort_unstable_by(|&a, &b| {
-        new_view.nodes[a]
-            .id
-            .cmp(&new_view.nodes[b].id)
-            .then_with(|| a.cmp(&b))
-    });
-    let mut order = Vec::with_capacity(new_view.nodes.len());
-    let mut from = 0;
-    for &f in &fresh {
-        let id = new_view.nodes[f].id.as_str();
-        let at = from + before[from..].partition_point(|&o| old_view.nodes[o].id.as_str() <= id);
-        order.extend(before[from..at].iter().filter_map(|&o| remap(o)));
-        // An old node of the same id (one that goes, or a source node the new one repeats) stays before the new one, as the
-        // first node of an id is the one an index keeps.
-        order.push(f);
-        from = at;
-    }
-    order.extend(before[from..].iter().filter_map(|&o| remap(o)));
-    // Equal ids: the first node of an id only (a valid graph has none).
-    order.dedup_by(|b, a| new_view.nodes[*a].id == new_view.nodes[*b].id);
+    let ids = |p: usize| new_view.nodes[p].id.as_str();
+    let len = new_view.nodes.len();
+    let table = match old {
+        arqlet_model::NodeLookup::Shared { table, .. }
+            if fresh_from == old_view.nodes.len()
+                && fresh_from <= len
+                && (0..fresh_from).all(|o| remap(o) == Some(o)) =>
+        {
+            table.extended(len, fresh_from, ids)
+        }
+        _ => arqlet_model::ids::Table::first(len, ids).0,
+    };
     arqlet_model::NodeLookup::Shared {
         graph: new_view.clone(),
-        order,
+        table,
     }
 }
 
@@ -539,7 +546,7 @@ fn with_rests(
     let wanted: BTreeMap<usize, usize> = partial
         .keys()
         .enumerate()
-        .filter_map(|(slot, c)| index.node.get(c.as_str()).map(|&i| (i, slot)))
+        .filter_map(|(slot, c)| index.node.get(c.as_str()).map(|i| (i, slot)))
         .collect();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); partial.len()];
     if !wanted.is_empty() {
@@ -557,7 +564,7 @@ fn with_rests(
         if index.node.contains_key(rest.as_str()) {
             return Err(format!("A node of the graph has the id of a rest: {rest}"));
         }
-        let Some(&at) = index.node.get(container.as_str()) else {
+        let Some(at) = index.node.get(container.as_str()) else {
             continue;
         };
         let hidden: Vec<usize> = children[slot]
@@ -791,14 +798,22 @@ fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> {
 ///
 /// Walks the structured graph by index (`GraphIndex`); a node's rank in id order stands for its id wherever the order of
 /// ids decided (the order of the seeds among equals, of a node's neighbours), so the selection is the one by ids.
+/// What a selection chose of a graph's nodes: flags by position (`select_visible`, which finds nodes by index) or ids
+/// (`select_connected`). Provisional (#262).
+enum Selection {
+    Flags(Vec<bool>),
+    Ids(BTreeSet<String>),
+}
+
 #[allow(clippy::type_complexity)]
 fn select_visible(
-    graph: &Graph,
+    graph: &std::sync::Arc<Graph>,
+    found: arqlet_model::Resolved,
     limit: usize,
     options: &LayoutOptions,
 ) -> Result<
     (
-        BTreeSet<String>,
+        Selection,
         BTreeSet<String>,
         Option<Graph>,
         GraphIndex,
@@ -807,25 +822,27 @@ fn select_visible(
     String,
 > {
     let view = structured(graph, options)?;
-    let index = GraphIndex::of(&view);
+    // The view's nodes and edges stand where the graph's do (the first of them are the graph's, the edges are the same
+    // list) unless a filter removes some or a grouping priority makes another tree.
+    let same_order = !options.hidden.compacts()
+        && arqlet_model::grouping::is_default(&options.grouping_priority);
+    // A view that is the graph itself is indexed through the graph's `Arc` (no copy of the ids, no sort), and the import keeps
+    // that index with the structure (#262).
+    let index = match &view {
+        std::borrow::Cow::Borrowed(_) => GraphIndex::resolved(graph.clone(), found),
+        std::borrow::Cow::Owned(view) => GraphIndex::of(view),
+    };
     let collapsed = initially_collapsed_indexed(&view, &index, options);
     let n = view.nodes.len();
     let closed: Vec<bool> = {
         let mut closed = vec![false; n];
         for id in &collapsed {
-            if let Some(&i) = index.node.get(id.as_str()) {
+            if let Some(i) = index.node.get(id.as_str()) {
                 closed[i] = true;
             }
         }
         closed
     };
-    // Each node's rank in id order (the index's map is ordered by id), and the node of each rank.
-    let mut rank = vec![0u32; n];
-    let mut by_rank: Vec<usize> = Vec::with_capacity(n);
-    for (r, &i) in index.node.values().enumerate() {
-        rank[i] = r as u32;
-        by_rank.push(i);
-    }
     // What stands for a node in the first view: the outermost collapsed node among itself and its ancestors, or itself.
     // `outer[x]`: that outermost collapsed node, once known (`Some(None)` when there is none).
     let mut outer: Vec<Option<Option<usize>>> = vec![None; n];
@@ -849,32 +866,71 @@ fn select_visible(
         .enumerate()
         .map(|(x, o)| o.expect("every node resolved").unwrap_or(x))
         .collect();
-    // Interned for this pass (#262): the first node of an id, as `index.node` has it, found by hash.
-    let table = arqlet_model::ids::IdIndex::first(view.nodes.iter().map(|n| n.id.as_str()));
-    let node_of = |id: &str| table.get(id).expect("a node of the view");
-    let mut neighbors: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-    for e in &graph.edges {
-        let (a, b) = (
-            rank[unit[node_of(&e.source)]],
-            rank[unit[node_of(e.target.as_ref().unwrap())]],
-        );
-        neighbors.entry(a).or_default().insert(b);
-        neighbors.entry(b).or_default().insert(a);
+    drop(outer);
+    // The units' rank in id order, and the unit of each rank: ids decide the order of the seeds among equals and of a
+    // node's neighbours, and only the units (what the first view shows) are ever compared, so only they are sorted.
+    let mut by_rank: Vec<usize> = (0..n).filter(|&x| unit[x] == x).collect();
+    by_rank.sort_unstable_by(|&a, &b| {
+        view.nodes[a]
+            .id
+            .cmp(&view.nodes[b].id)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut rank = vec![0u32; n];
+    for (r, &i) in by_rank.iter().enumerate() {
+        rank[i] = r as u32;
     }
-    let mut seeds: Vec<u32> = neighbors.keys().copied().collect();
+    let units = by_rank.len();
+    // Interned for this pass (#262): the first node of an id, as `index.node` has it, found by hash. Needed only when the
+    // view's positions are not the graph's.
+    let table = (!same_order)
+        .then(|| arqlet_model::ids::IdIndex::first(view.nodes.iter().map(|n| n.id.as_str())));
+    let node_of = |id: &str| table.as_ref().unwrap().get(id).expect("a node of the view");
+    // The view's node standing for the graph's node `k`, and the view's ends of the graph's edge `k`.
+    let at_node = |k: usize| {
+        if same_order {
+            k
+        } else {
+            node_of(&graph.nodes[k].id)
+        }
+    };
+    let ends_of = |k: usize| -> (usize, usize) {
+        if same_order {
+            let (a, b) = index.ends[k];
+            (a.expect("a resolved edge"), b.expect("a resolved edge"))
+        } else {
+            let e = &graph.edges[k];
+            (node_of(&e.source), node_of(e.target.as_ref().unwrap()))
+        }
+    };
+    // Each unit's neighbouring units by rank, once each, in rank order.
+    let mut neighbors: Vec<Vec<u32>> = vec![Vec::new(); units];
+    for k in 0..graph.edges.len() {
+        let (a, b) = ends_of(k);
+        let (a, b) = (rank[unit[a]], rank[unit[b]]);
+        neighbors[a as usize].push(b);
+        neighbors[b as usize].push(a);
+    }
+    for ns in &mut neighbors {
+        ns.sort_unstable();
+        ns.dedup();
+    }
+    let mut seeds: Vec<u32> = (0..units as u32)
+        .filter(|&r| !neighbors[r as usize].is_empty())
+        .collect();
     seeds.sort_by(|a, b| {
-        neighbors[b]
+        neighbors[*b as usize]
             .len()
-            .cmp(&neighbors[a].len())
+            .cmp(&neighbors[*a as usize].len())
             .then_with(|| a.cmp(b))
     });
     // Then what has no edges, in input order: every leaf's unit once.
-    let mut seen: Vec<bool> = vec![false; n];
+    let mut seen: Vec<bool> = vec![false; units];
     for &s in &seeds {
         seen[s as usize] = true;
     }
-    for node in &graph.nodes {
-        let i = node_of(&node.id);
+    for k in 0..graph.nodes.len() {
+        let i = at_node(k);
         if index.container[i] {
             continue;
         }
@@ -884,7 +940,7 @@ fn select_visible(
             seeds.push(u);
         }
     }
-    let mut chosen = vec![false; n];
+    let mut chosen = vec![false; units];
     let mut count = 0usize;
     for seed in seeds {
         if count >= limit {
@@ -900,22 +956,25 @@ fn select_visible(
             if count >= limit {
                 break;
             }
-            if let Some(ns) = neighbors.get(&r) {
-                queue.extend(ns.iter().filter(|m| !chosen[**m as usize]).copied());
-            }
+            queue.extend(
+                neighbors[r as usize]
+                    .iter()
+                    .filter(|m| !chosen[**m as usize])
+                    .copied(),
+            );
         }
     }
     // Back to the graph's nodes: every node whose unit is selected, a collapsed container with all it holds.
-    let mut selected: BTreeSet<String> = graph
-        .nodes
-        .iter()
-        .filter(|node| chosen[rank[unit[node_of(&node.id)]] as usize])
-        .map(|node| node.id.clone())
+    let mut selected: Vec<bool> = (0..graph.nodes.len())
+        .map(|k| chosen[rank[unit[at_node(k)]] as usize])
         .collect();
     // A selected container that is not collapsed and holds nothing selected (an edge reached it): whole, collapsed.
     let mut holds_selected = vec![false; n];
-    for id in &selected {
-        let mut at = index.parent[node_of(id)];
+    for k in 0..graph.nodes.len() {
+        if !selected[k] {
+            continue;
+        }
+        let mut at = index.parent[at_node(k)];
         while let Some(p) = at {
             if holds_selected[p] {
                 break;
@@ -926,22 +985,21 @@ fn select_visible(
     }
     let mut pulled_at = vec![false; n];
     let mut pulled = BTreeSet::new();
-    for r in 0..n {
+    for (r, &i) in by_rank.iter().enumerate() {
         if !chosen[r] {
             continue;
         }
-        let i = by_rank[r];
         if index.container[i] && !closed[i] && !holds_selected[i] {
             pulled_at[i] = true;
             pulled.insert(view.nodes[i].id.clone());
         }
     }
     if !pulled.is_empty() {
-        for node in &graph.nodes {
-            let mut at = index.parent[node_of(&node.id)];
+        for k in 0..graph.nodes.len() {
+            let mut at = index.parent[at_node(k)];
             while let Some(p) = at {
                 if pulled_at[p] {
-                    selected.insert(node.id.clone());
+                    selected[k] = true;
                     break;
                 }
                 at = index.parent[p];
@@ -952,7 +1010,7 @@ fn select_visible(
         std::borrow::Cow::Owned(view) => Some(view),
         std::borrow::Cow::Borrowed(_) => None,
     };
-    Ok((selected, pulled, view, index, collapsed))
+    Ok((Selection::Flags(selected), pulled, view, index, collapsed))
 }
 
 pub fn import_graph_counted(
@@ -1015,7 +1073,9 @@ pub(crate) fn prepare_import(
     let options = budgeted.as_ref().unwrap_or(options);
     // #145: a bus given with taps is a shared medium whatever its `edges` hold.
     graph.taps_as_media();
-    validate(&graph)?;
+    // What validation resolved (positions of parents and ends, the table of ids) indexes the graph below, without another
+    // lookup of an id (#262).
+    let found = arqlet_model::validate_resolved(&graph)?;
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
@@ -1023,31 +1083,63 @@ pub(crate) fn prepare_import(
     // With an abstracting view, the limit counts what the first view shows (`select_visible`); otherwise the most
     // connected neighbourhoods of the graph's nodes.
     // What the selection structured already: reused below when it keeps every node (the graph is then the same).
+    let graph_in = std::sync::Arc::new(graph);
+    let graph: &Graph = &graph_in;
     let mut prepared: Option<(Option<Graph>, GraphIndex, BTreeSet<String>)> = None;
     let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
-        let (selected, pulled, view, index, collapsed) = select_visible(&graph, limit, options)?;
+        let (selected, pulled, view, index, collapsed) =
+            select_visible(&graph_in, found, limit, options)?;
         prepared = Some((view, index, collapsed));
         (selected, pulled)
     } else {
-        (select_connected(&graph, limit), BTreeSet::new())
+        (
+            Selection::Ids(select_connected(graph, limit)),
+            BTreeSet::new(),
+        )
     };
     let whole = graph.nodes.len();
     // Provisional (#262): the selection is applied on positions. The graph is validated (ids are unique), so an interned
     // table finds every node, parent and end by hash, and the flags below stand for the sets of ids they replace.
     let (keep_node, keep_port, keep_edge, all_edges) = {
-        let table = arqlet_model::ids::IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
-        let position = |id: &str| table.get(id).expect("a selected id is a node of the graph");
-        let mut keep = vec![false; graph.nodes.len()];
-        for id in &selected {
-            keep[position(id)] = true;
-        }
+        // The index the selection made describes this graph itself when its view is the graph (nothing structured): it
+        // has every position already, so no table is built (#262).
+        let own = match &prepared {
+            Some((None, index, _)) => Some(index),
+            _ => None,
+        };
+        let table = own
+            .is_none()
+            .then(|| arqlet_model::ids::IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str())));
+        let position = |id: &str| -> usize {
+            match (own, &table) {
+                (Some(index), _) => index.node.get(id),
+                (None, Some(table)) => table.get(id),
+                (None, None) => unreachable!("one of the two finds positions"),
+            }
+            .expect("a selected id is a node of the graph")
+        };
+        let mut keep = match &selected {
+            Selection::Flags(flags) => flags.clone(),
+            Selection::Ids(ids) => {
+                let mut keep = vec![false; graph.nodes.len()];
+                for id in ids {
+                    keep[position(id)] = true;
+                }
+                keep
+            }
+        };
         // Every selected node's ancestors. A walk stops at an ancestor selected already: it is either selected itself (and
         // walks up on its own turn) or was added by a walk that went on up.
-        let parent: Vec<Option<usize>> = graph
-            .nodes
-            .iter()
-            .map(|n| n.parent_id.as_deref().map(position))
-            .collect();
+        let parent: std::borrow::Cow<'_, [Option<usize>]> = match own {
+            Some(index) => std::borrow::Cow::Borrowed(&index.parent),
+            None => std::borrow::Cow::Owned(
+                graph
+                    .nodes
+                    .iter()
+                    .map(|n| n.parent_id.as_deref().map(position))
+                    .collect(),
+            ),
+        };
         // A node a walk added is an ancestor whose own ancestors that walk added already, so walking from it adds nothing.
         for start in 0..keep.len() {
             if !keep[start] {
@@ -1067,49 +1159,77 @@ pub(crate) fn prepare_import(
             .iter()
             .map(|port| keep[position(&port.node_id)])
             .collect();
-        let keep_edge: Vec<bool> = graph
-            .edges
-            .iter()
-            .map(|e| keep[position(&e.source)] && keep[position(e.target.as_ref().unwrap())])
-            .collect();
+        let keep_edge: Vec<bool> = match own {
+            Some(index) => index
+                .ends
+                .iter()
+                .map(|&(a, b)| {
+                    keep[a.expect("a resolved edge")] && keep[b.expect("a resolved edge")]
+                })
+                .collect(),
+            None => graph
+                .edges
+                .iter()
+                .map(|e| keep[position(&e.source)] && keep[position(e.target.as_ref().unwrap())])
+                .collect(),
+        };
         let all_edges = keep_edge.iter().all(|&k| k);
         (keep, keep_port, keep_edge, all_edges)
     };
-    let flags = |keep: Vec<bool>| {
-        let mut at = 0;
-        move || {
-            at += 1;
-            keep[at - 1]
+    // A selection that keeps every node keeps every port and edge too, and the graph stays as it is (shared with the index
+    // the selection made, if it made one for the graph itself); otherwise the graph is made smaller.
+    let everything = keep_node.iter().all(|&k| k);
+    let mut shared_graph = None;
+    let mut owned: Option<Graph> = None;
+    if everything {
+        shared_graph = Some(graph_in);
+    } else {
+        // The selection's index (it holds the graph) is no longer needed: nothing is reused when a node goes.
+        prepared = None;
+        let mut graph =
+            std::sync::Arc::try_unwrap(graph_in).unwrap_or_else(|shared| (*shared).clone());
+        let flags = |keep: Vec<bool>| {
+            let mut at = 0;
+            move || {
+                at += 1;
+                keep[at - 1]
+            }
+        };
+        let mut next = flags(keep_node);
+        graph.nodes.retain(|_| next());
+        let mut next = flags(keep_port);
+        graph.ports.retain(|_| next());
+        // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
+        if !all_edges {
+            let mut next = flags(keep_edge);
+            graph.edges.retain(|_| next());
         }
-    };
-    let mut next = flags(keep_node);
-    graph.nodes.retain(|_| next());
-    let mut next = flags(keep_port);
-    graph.ports.retain(|_| next());
-    // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
-    if !all_edges {
-        let mut next = flags(keep_edge);
-        graph.edges.retain(|_| next());
+        if !graph.edge_ports.is_empty() {
+            let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+            let edge_ports: Vec<_> = std::mem::take(&mut graph.edge_ports)
+                .into_iter()
+                .filter(|b| kept.contains(b.edge_id.as_str()))
+                .collect();
+            graph.edge_ports = edge_ports;
+        }
+        // The source graph is kept with the snapshot (and a session) for its lifetime; `retain` keeps the room of what it
+        // dropped (half of a 114k-node graph's lists after the selection), so it is trimmed.
+        graph.shrink_to_fit();
+        owned = Some(graph);
     }
-    if !graph.edge_ports.is_empty() {
-        let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
-        let edge_ports: Vec<_> = std::mem::take(&mut graph.edge_ports)
-            .into_iter()
-            .filter(|b| kept.contains(b.edge_id.as_str()))
-            .collect();
-        graph.edge_ports = edge_ports;
-    }
-    // The source graph is kept with the snapshot (and a session) for its lifetime; `retain` keeps the room of what it
-    // dropped (half of a 114k-node graph's lists after the selection), so it is trimmed.
-    graph.shrink_to_fit();
-    let bounded = (graph.nodes.len() < whole).then_some(whole);
+    let bounded = (!everything).then_some(whole);
     // Experimental (global layering, iteration 1): within a node budget the first view collapses containers, the
     // outermost first, and a collapsed container takes the size estimated from its content. A grouping priority other
     // than the parent hierarchy (ADR 0022, M1) projects another tree, so it takes this path too.
     if aggregates(options) || !arqlet_model::grouping::is_default(&options.grouping_priority) {
         // The source graph shared, and its structure kept with the snapshot for the next views (`structure_of`).
-        let reuse = prepared.filter(|_| graph.nodes.len() == whole);
-        let source = std::sync::Arc::new(graph);
+        let reuse = prepared.filter(|_| everything);
+        // The view is the source graph itself, which `validate` accepted above and the selection did not change (it kept every
+        // node and so every edge): validating it again would only repeat that.
+        let view_is_source = matches!(reuse, Some((None, ..)));
+        let source = shared_graph
+            .take()
+            .unwrap_or_else(|| std::sync::Arc::new(owned.take().expect("a graph")));
         let (shared, first) = match reuse {
             Some((Some(view), index, collapsed)) => {
                 (std::sync::Arc::new(view), Some((index, collapsed)))
@@ -1144,11 +1264,16 @@ pub(crate) fn prepare_import(
                     .unwrap_or_else(|| initially_collapsed_indexed(view, &index, options)),
             );
             // Containers an edge pulled in without their content selected: whole, and collapsed (`select_visible`).
-            let ids: BTreeSet<&str> = view.nodes.iter().map(|n| n.id.as_str()).collect();
-            collapsed.extend(pulled.into_iter().filter(|id| ids.contains(id.as_str())));
+            collapsed.extend(
+                pulled
+                    .into_iter()
+                    .filter(|id| index.node.contains_key(id.as_str())),
+            );
         }
         // Validated once, then projected by index; the index is kept with the structure.
-        arqlet_model::validate(view)?;
+        if !view_is_source {
+            arqlet_model::validate(view)?;
+        }
         let (projected, weights) = merge_view(
             view,
             arqlet_view::project_indexed(view, &index, &collapsed)?,
@@ -1168,6 +1293,15 @@ pub(crate) fn prepare_import(
             bounded,
         });
     }
+    // Nothing of the selection's index is used: the graph is the only owner.
+    drop(prepared);
+    let graph = match owned {
+        Some(graph) => graph,
+        None => {
+            let shared = shared_graph.expect("the shared graph");
+            std::sync::Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone())
+        }
+    };
     Ok(PreparedImport::Plain {
         graph,
         options: options.clone(),

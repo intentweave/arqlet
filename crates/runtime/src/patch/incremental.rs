@@ -131,7 +131,7 @@ pub(crate) fn apply(
     let mut named = Vec::new();
     for id in &patch.remove_nodes {
         match idx.node.get(id.as_str()) {
-            Some(&i) if i < real_old => named.push(i),
+            Some(i) if i < real_old => named.push(i),
             _ => return Err(format!("Unknown node: {id}")),
         }
     }
@@ -211,7 +211,7 @@ pub(crate) fn apply(
             dropped_count += usize::from(dropped[e]);
         }
     }
-    let stays = |id: &str| idx.node.get(id).is_some_and(|&i| i < real_old && !gone[i]);
+    let stays = |id: &str| idx.node.get(id).is_some_and(|i| i < real_old && !gone[i]);
 
     // New ids: not of a node that stays (the whole path says "Node exists"), not looking like a community.
     for node in &patch.nodes {
@@ -366,7 +366,7 @@ fn resolve_changes(
     let mut seen: Set = Set::default();
     for change in &patch.change_nodes {
         let i = match idx.node.get(change.id.as_str()) {
-            Some(&i) if i < real_old => i,
+            Some(i) if i < real_old => i,
             _ => return Err(format!("Unknown node: {}", change.id)),
         };
         if !seen.insert(change.id.as_str()) {
@@ -494,8 +494,8 @@ fn check_changes(
         }
         idx.node
             .get(id)
-            .filter(|&&i| i < real_old)
-            .and_then(|&i| s.nodes[i].parent_id.clone())
+            .filter(|&i| i < real_old)
+            .and_then(|i| s.nodes[i].parent_id.clone())
     };
     for (i, new_parent) in &changes.parents {
         let start = s.nodes[*i].id.as_str();
@@ -575,10 +575,7 @@ fn restructure(
         if let Some(&u) = new_at.get(id) {
             return Some(u);
         }
-        idx.node
-            .get(id)
-            .copied()
-            .filter(|&i| i < real_old && stays(id))
+        idx.node.get(id).filter(|&i| i < real_old && stays(id))
     };
 
     // The source's own containment (the view's has communities in it), by unified number.
@@ -1146,7 +1143,7 @@ mod tests {
             "index: nodes"
         );
         for (i, n) in view.nodes.iter().enumerate() {
-            assert_eq!(a.get(&n.id), Some(&i));
+            assert_eq!(a.get(&n.id), Some(i));
         }
     }
 
@@ -1325,7 +1322,7 @@ mod tests {
             made.values().collect::<Vec<_>>(),
             built.values().collect::<Vec<_>>()
         );
-        assert_eq!(made.get("c"), Some(&2));
+        assert_eq!(made.get("c"), Some(2));
     }
 
     /// With `incrementalPatch` (#267) on, a view that does not abstract still keeps its structure through the patches, and

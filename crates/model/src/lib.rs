@@ -975,7 +975,26 @@ pub struct RouteConflict {
     pub edge_id: String,
     pub node_id: String,
 }
+/// Provisional (#262): what `validate_resolved` found while checking a graph: the table of its node ids (every id is
+/// unique, so the first node of an id is the node), each node's parent and each edge's ends by position (`None`: no target).
+/// A graph's index (`GraphIndex::resolved`) is made of it without looking up an id again.
+#[derive(Debug)]
+pub struct Resolved {
+    pub table: ids::Table,
+    pub parent: Vec<Option<usize>>,
+    pub ends: Vec<(Option<usize>, Option<usize>)>,
+}
+
 pub fn validate(graph: &Graph) -> Result<(), String> {
+    validate_with(graph, false).map(|_| ())
+}
+
+/// `validate`, also returning the positions it resolved (`Resolved`) for a caller that indexes the same graph next.
+pub fn validate_resolved(graph: &Graph) -> Result<Resolved, String> {
+    validate_with(graph, true).map(|r| r.expect("collected"))
+}
+
+fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, String> {
     // Provisional (#262): ids are interned for this pass (`ids::IdIndex`, hashing instead of an ordered map of long, similar
     // strings), and the walks and checks run on positions. The same errors in the same order as with maps.
     if graph.nodes.len() > ids::MAX_IDS || graph.edges.len() > ids::MAX_IDS {
@@ -990,6 +1009,11 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
     // first node (in order) whose walk fails gives the error, the same as a full walk from each node would.
     let mut good = vec![false; graph.nodes.len()];
     let mut walked = vec![usize::MAX; graph.nodes.len()];
+    let mut parents: Vec<Option<usize>> = if collect {
+        vec![None; graph.nodes.len()]
+    } else {
+        Vec::new()
+    };
     let mut chain: Vec<usize> = Vec::new();
     for (start, n) in graph.nodes.iter().enumerate() {
         chain.clear();
@@ -1001,6 +1025,9 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
             let at = nodes
                 .get(id)
                 .ok_or_else(|| format!("Missing parent: {id}"))?;
+            if collect && chain.len() == 1 {
+                parents[start] = Some(at);
+            }
             if good[at] {
                 break;
             }
@@ -1021,6 +1048,7 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         Ok(index) => (index, None),
         Err(at) => (ids::IdIndex::default(), Some(at)),
     };
+    let mut ends: Vec<(Option<usize>, Option<usize>)> = Vec::new();
     for (k, e) in graph.edges.iter().enumerate() {
         if repeated == Some(k) {
             return Err(format!("Duplicate edge: {}", e.id));
@@ -1028,13 +1056,18 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         if e.weight == Some(0) {
             return Err(format!("Edge weight must be at least 1: {}", e.id));
         }
-        if !nodes.contains(e.source.as_str()) {
+        let Some(source) = nodes.get(e.source.as_str()) else {
             return Err(format!("Missing source: {}", e.id));
-        }
+        };
+        let mut target = None;
         if let Some(t) = &e.target {
-            if !nodes.contains(t.as_str()) {
+            target = nodes.get(t.as_str());
+            if target.is_none() {
                 return Err(format!("Missing target: {}", e.id));
             }
+        }
+        if collect {
+            ends.push((Some(source), target));
         }
     }
     let mut ports = BTreeMap::new();
@@ -1070,7 +1103,11 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(collect.then(|| Resolved {
+        table: nodes.into_table(),
+        parent: parents,
+        ends,
+    }))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2149,17 +2186,17 @@ pub struct GraphIndex {
     pub ends: Vec<(Option<usize>, Option<usize>)>,
 }
 
-/// Provisional (#263): node id to index. Built from a graph held by an `Arc` (`GraphIndex::of_shared`), it keeps no copy
-/// of the ids: the indices in id order, searched by comparing with the graph's own ids (8 bytes a node against about 120
-/// with a copy of every id). Built from a borrowed graph (`GraphIndex::of`), it keeps the ids. The same answers either way:
-/// the first node of an id, ids in byte order.
+/// Provisional (#263, #262): node id to index. Built from a graph held by an `Arc` (`GraphIndex::of_shared`), it keeps no copy
+/// of the ids: an interned table (`ids::Table`, 8 bytes a node) that reads the ids from the graph's own node list. Built
+/// from a borrowed graph (`GraphIndex::of`), it keeps the ids. The same answers either way: the first node of an id; `values`
+/// gives the indices in the order of the ids.
 #[derive(Debug, Clone)]
 pub enum NodeLookup {
     Owned(BTreeMap<String, usize>),
     Shared {
         graph: std::sync::Arc<Graph>,
-        /// Node indices ordered by id, the first of equal ids only.
-        order: Vec<usize>,
+        /// The first node of each id, found by hash (`ids::Table`).
+        table: ids::Table,
     },
 }
 
@@ -2170,13 +2207,10 @@ impl Default for NodeLookup {
 }
 
 impl NodeLookup {
-    pub fn get(&self, id: &str) -> Option<&usize> {
+    pub fn get(&self, id: &str) -> Option<usize> {
         match self {
-            NodeLookup::Owned(map) => map.get(id),
-            NodeLookup::Shared { graph, order } => order
-                .binary_search_by(|&i| graph.nodes[i].id.as_str().cmp(id))
-                .ok()
-                .map(|at| &order[at]),
+            NodeLookup::Owned(map) => map.get(id).copied(),
+            NodeLookup::Shared { graph, table } => table.get(id, |p| graph.nodes[p].id.as_str()),
         }
     }
 
@@ -2187,31 +2221,27 @@ impl NodeLookup {
     pub fn len(&self) -> usize {
         match self {
             NodeLookup::Owned(map) => map.len(),
-            NodeLookup::Shared { order, .. } => order.len(),
+            NodeLookup::Shared { graph, table } => table
+                .positions_by_id(graph.nodes.len(), |p| graph.nodes[p].id.as_str())
+                .len(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        match self {
+            NodeLookup::Owned(map) => map.is_empty(),
+            NodeLookup::Shared { graph, .. } => graph.nodes.is_empty(),
+        }
     }
 
-    /// The node indices in the order of their ids.
-    pub fn values(&self) -> impl Iterator<Item = &usize> + '_ {
-        let (owned, shared) = match self {
-            NodeLookup::Owned(map) => (Some(map.values()), None),
-            NodeLookup::Shared { order, .. } => (None, Some(order.iter())),
-        };
-        owned
-            .into_iter()
-            .flatten()
-            .chain(shared.into_iter().flatten())
-    }
-}
-
-impl std::ops::Index<&str> for NodeLookup {
-    type Output = usize;
-    fn index(&self, id: &str) -> &usize {
-        self.get(id).expect("a node of the graph")
+    /// The node indices in the order of their ids (a sort for a shared lookup: for tests and tools, not for a hot path).
+    pub fn values(&self) -> std::vec::IntoIter<usize> {
+        match self {
+            NodeLookup::Owned(map) => map.values().copied().collect::<Vec<_>>().into_iter(),
+            NodeLookup::Shared { graph, table } => table
+                .positions_by_id(graph.nodes.len(), |p| graph.nodes[p].id.as_str())
+                .into_iter(),
+        }
     }
 }
 
@@ -2221,27 +2251,58 @@ impl GraphIndex {
         for (i, n) in graph.nodes.iter().enumerate() {
             node.entry(n.id.clone()).or_insert(i);
         }
-        Self::with_lookup(graph, NodeLookup::Owned(node))
+        let table = ids::IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
+        Self::with_lookup(graph, &|id| table.get(id), NodeLookup::Owned(node))
     }
 
     /// `of` for a graph held by an `Arc`: the index keeps the graph, not a copy of its ids (see `NodeLookup`). The graph
     /// must stay the one the index describes (it is never changed in place).
     pub fn of_shared(graph: std::sync::Arc<Graph>) -> Self {
-        let mut order: Vec<usize> = (0..graph.nodes.len()).collect();
-        // By id, equal ids by position, so that the first of them is the one kept.
-        order.sort_unstable_by(|&a, &b| {
-            graph.nodes[a]
-                .id
-                .cmp(&graph.nodes[b].id)
-                .then_with(|| a.cmp(&b))
-        });
-        order.dedup_by(|b, a| graph.nodes[*a].id == graph.nodes[*b].id);
-        order.shrink_to_fit();
-        let lookup = NodeLookup::Shared {
-            graph: graph.clone(),
-            order,
+        let (table, _) = ids::Table::first(graph.nodes.len(), |p| graph.nodes[p].id.as_str());
+        Self::shared_with(graph, table)
+    }
+
+    /// The index of a graph `validate_resolved` accepted, made of what it found: no id is looked up again. The graph's
+    /// edges are those of the validated one, or those without the ones that have no target (`resolved_source`).
+    pub fn resolved(graph: std::sync::Arc<Graph>, found: Resolved) -> Self {
+        let Resolved {
+            table,
+            parent,
+            ends,
+        } = found;
+        let ends: Vec<_> = if ends.len() == graph.edges.len() {
+            ends
+        } else {
+            // Edges without a target were dropped from the graph after validation: the same ones from the ends.
+            ends.into_iter().filter(|e| e.1.is_some()).collect()
         };
-        Self::with_lookup(&graph, lookup)
+        debug_assert_eq!(ends.len(), graph.edges.len());
+        let mut container = vec![false; graph.nodes.len()];
+        for p in parent.iter().flatten() {
+            container[*p] = true;
+        }
+        GraphIndex {
+            node: NodeLookup::Shared { graph, table },
+            parent,
+            container,
+            ends,
+        }
+    }
+
+    /// `of_shared` with the table of the graph's ids, when the caller has built it already (the first node of an id).
+    pub fn shared_with(graph: std::sync::Arc<Graph>, table: ids::Table) -> Self {
+        let index = Self::with_lookup(
+            &graph,
+            &|id| table.get(id, |p| graph.nodes[p].id.as_str()),
+            NodeLookup::default(),
+        );
+        GraphIndex {
+            node: NodeLookup::Shared {
+                graph: graph.clone(),
+                table,
+            },
+            ..index
+        }
     }
 
     /// The same index with its ids dropped for the graph, which must be the one it was built from.
@@ -2253,10 +2314,11 @@ impl GraphIndex {
             ends,
         } = self;
         let node = match node {
-            NodeLookup::Owned(map) => NodeLookup::Shared {
-                graph,
-                order: map.into_values().collect(),
-            },
+            NodeLookup::Owned(_) => {
+                let (table, _) =
+                    ids::Table::first(graph.nodes.len(), |p| graph.nodes[p].id.as_str());
+                NodeLookup::Shared { graph, table }
+            }
             shared => shared,
         };
         GraphIndex {
@@ -2267,14 +2329,13 @@ impl GraphIndex {
         }
     }
 
-    fn with_lookup(graph: &Graph, node: NodeLookup) -> Self {
-        // Parents and ends are resolved through an interned table (#262): one hash per id instead of a search by
+    fn with_lookup(graph: &Graph, find: &dyn Fn(&str) -> Option<usize>, node: NodeLookup) -> Self {
+        // Parents and ends are resolved through the interned table (#262): one hash per id instead of a search by
         // comparing long ids. The first node of an id, as `node` has it.
-        let table = ids::IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
         let parent: Vec<Option<usize>> = graph
             .nodes
             .iter()
-            .map(|n| n.parent_id.as_deref().and_then(|p| table.get(p)))
+            .map(|n| n.parent_id.as_deref().and_then(find))
             .collect();
         let mut container = vec![false; graph.nodes.len()];
         for p in parent.iter().flatten() {
@@ -2283,12 +2344,7 @@ impl GraphIndex {
         let ends = graph
             .edges
             .iter()
-            .map(|e| {
-                (
-                    table.get(e.source.as_str()),
-                    e.target.as_deref().and_then(|t| table.get(t)),
-                )
-            })
+            .map(|e| (find(e.source.as_str()), e.target.as_deref().and_then(find)))
             .collect();
         GraphIndex {
             node,
@@ -5578,6 +5634,51 @@ mod validate_tests {
             }
         }
         Ok(())
+    }
+
+    /// What `validate_resolved` finds makes the index `GraphIndex::of` builds, with and without the edges that have no target
+    /// (dropped after validation, as `resolved_source` does), and the table answers as the map does.
+    #[test]
+    fn resolved_positions_make_the_same_index_as_building_it() {
+        let value = serde_json::json!({
+            "nodes": [
+                {"id": "a", "kind": "k", "label": "a", "parentId": null},
+                {"id": "b", "kind": "k", "label": "b", "parentId": "a"},
+                {"id": "c", "kind": "k", "label": "c", "parentId": "b"},
+                {"id": "d", "kind": "k", "label": "d", "parentId": null}
+            ],
+            "edges": [
+                {"id": "e1", "kind": "k", "source": "c", "target": "d"},
+                {"id": "e2", "kind": "k", "source": "a", "target": null},
+                {"id": "e3", "kind": "k", "source": "d", "target": "d"},
+                {"id": "e4", "kind": "k", "source": "b", "target": "a"}
+            ]
+        });
+        let whole: Graph = serde_json::from_value(value.clone()).unwrap();
+        let mut resolved_only = whole.clone();
+        resolved_only.edges.retain(|e| e.target.is_some());
+        for graph in [whole, resolved_only] {
+            let found = {
+                // Validated with the unresolved edge, as an import does, then the graph without it.
+                let mut with: Graph = serde_json::from_value(value.clone()).unwrap();
+                with.nodes = graph.nodes.clone();
+                validate_resolved(&with).unwrap()
+            };
+            let graph = std::sync::Arc::new(graph);
+            let made = GraphIndex::resolved(graph.clone(), found);
+            let built = GraphIndex::of(&graph);
+            assert_eq!(made.parent, built.parent);
+            assert_eq!(made.container, built.container);
+            assert_eq!(made.ends, built.ends);
+            for n in &graph.nodes {
+                assert_eq!(made.node.get(&n.id), built.node.get(&n.id));
+            }
+            assert_eq!(made.node.get("zzz"), None);
+            assert_eq!(
+                made.node.values().collect::<Vec<_>>(),
+                built.node.values().collect::<Vec<_>>()
+            );
+        }
     }
 
     fn graph(parents: &[(&str, Option<&str>)]) -> Graph {
