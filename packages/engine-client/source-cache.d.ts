@@ -77,9 +77,9 @@ export interface SourceCacheOptions {
   allowRollback?: boolean;
   /** Provisional (#278): how many demands of one `query`, `details` or `find` the cache satisfies before it gives up (error code `demand`). Default 8. */
   maxRounds?: number;
-  /** Provisional (#305): store a snapshot through `source.saveSnapshot` after every import that starts a source. Default false. */
+  /** Provisional (#305): store a snapshot through `source.saveSnapshot` after every import that starts a source. Default false. It blocks the request that started the source until the record is stored, and the export's peak memory (about 2.9 GB at 1M nodes) is not admitted against `budgetBytes`: for small and medium sources; precompute large ones in a worker of their own. */
   saveSnapshotAfterImport?: boolean;
-  /** Provisional (#305): check a stored snapshot's source graph against the digest in its record (it costs a hash of the source graph at each cold start: 0.33 s at 1M nodes on the measured machine); records the cache saves always carry the digest. Default true. */
+  /** Provisional (#305): check a stored snapshot's source graph against the digest in its record (it proves the record is intact, not that it matches the database: only `revision` does that; it costs a hash of the source graph at each cold start: 0.33 s at 1M nodes on the measured machine); records the cache saves always carry the digest. Default true. */
   verifyDigest?: boolean;
   /** Replaces `createSession` of this package (tests, a session with extras). */
   createSession?: typeof createSession;

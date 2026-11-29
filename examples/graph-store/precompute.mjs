@@ -19,8 +19,12 @@ export async function precompute({source, store, run, sourceId, importLimit, imp
   try {
     const imported = await session.import(rev.graph, {...(importLimit !== undefined ? {limit: importLimit} : {}), ...(importOptions ? {options: importOptions} : {})});
     if (!imported.ok) throw Error(`import failed: ${imported.error}`);
+    if (rev.payload) {
+      const answer = await session.payload({set: rev.payload});
+      if (!answer.ok) throw Error(`payload failed: ${answer.error}`);
+    }
     // Here a host could refine the layout (`session.apply({op: 'structuredRefine', ...})`): the stored drawing is the refined one.
-    const record = await createSnapshotRecord(session, {revision: rev.revision, payload: rev.payload, options: importOptions, limit: importLimit});
+    const record = await createSnapshotRecord(session, {revision: rev.revision, options: importOptions, limit: importLimit});
     const sizes = await store.save(sourceId, record);
     return {sourceId, revision: rev.revision, ...sizes, bytesInMemory: record.bytes, milliseconds: Math.round(performance.now() - started)};
   } finally {

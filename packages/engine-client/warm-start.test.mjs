@@ -31,15 +31,18 @@ function graphOf(files, extra = 0) {
   return {nodes, edges};
 }
 
+const flatGraph = n => ({nodes: Array.from({length: n}, (_, i) => ({id: `n${i}`, kind: 'k', label: `n${i}`})),
+  edges: Array.from({length: n}, (_, i) => ({id: `e${i}`, kind: 'call', source: `n${i}`, target: `n${(i + 1) % n}`}))});
+
 // A source of revisions and a store of snapshots; `reads` counts what the "database" was asked.
-function fakeSource({files = 12, revision = 1, extra = 0, snapshots = true, properties = true} = {}) {
-  const state = {revision, files, extra};
+function fakeSource({files = 12, revision = 1, extra = 0, snapshots = true, properties = true, flat = 0} = {}) {
+  const state = {revision, files, extra, flat};
   const stored = new Map();
   const reads = {latest: 0, load: 0, props: 0, saved: 0};
   const source = {
     reads, stored, state,
     latestRevision: async () => { reads.latest++; return state.revision; },
-    loadRevision: async () => { reads.load++; return {revision: state.revision, graph: graphOf(state.files, state.extra)}; },
+    loadRevision: async () => { reads.load++; return {revision: state.revision, graph: state.flat ? flatGraph(state.flat) : graphOf(state.files, state.extra)}; },
   };
   if (properties) {
     source.loadProperties = async (id, rev, ids, keys) => {
@@ -159,15 +162,37 @@ test('a stored snapshot that cannot be used falls back to an import, with the re
   await rejected('options', r => { r.limit = 3; });
   // Revision 1 stored, the source went back to a lower number (a restored database): not applied from a newer snapshot.
   await rejected('ahead', (r, source) => { r.revision = 5; source.state.revision = 2; });
-  // The source's view is bounded (fewer nodes than the graph): a diff cannot continue it, so it is imported again.
-  const source = fakeSource();
+  // A hierarchical graph over the import limit is refreshed by import anyway: not loaded to be imported.
+  const big = fakeSource();
+  await precomputed(big, {importLimit: 20});
+  big.state.revision = 2;
+  big.state.extra = 1;
+  const over = open(big, {importLimit: 20});
+  assert.equal((await over.use('a', (s, i) => i)).how, 'load');
+  assert.deepEqual(over.stats().snapshots.rejected, {bounded: 1});
+  await over.close();
+});
+
+test('a snapshot of a selection is never continued by diff, also when the newer revision is within the limit', {skip}, async () => {
+  // A flat graph of 60 nodes at limit 20: the snapshot's source graph is the 20 nodes kept (`sourceBounded`).
+  const source = fakeSource({flat: 60});
   await precomputed(source, {importLimit: 20});
+  const record = source.stored.get('a');
+  assert.equal(record.snapshot.sourceBounded, 60);
+  assert.equal(record.snapshot.sourceGraph.nodes.length, 20);
+  // Current: the snapshot is used as it is.
+  const same = open(source, {importLimit: 20});
+  assert.equal((await same.use('a', (s, i) => i)).how, 'snapshot');
+  await same.close();
+  // A newer revision of 15 nodes (within the limit): the selection cannot be compared with it, so it is imported.
+  source.state.flat = 15;
   source.state.revision = 2;
-  source.state.extra = 1;
-  const cache = open(source, {importLimit: 20});
-  assert.equal((await cache.use('a', (s, i) => i)).how, 'load');
-  assert.deepEqual(cache.stats().snapshots.rejected, {bounded: 1});
-  await cache.close();
+  const newer = open(source, {importLimit: 20});
+  const info = await newer.use('a', (s, i) => i);
+  assert.deepEqual([info.how, info.revision], ['load', 2]);
+  assert.deepEqual(newer.stats().snapshots.rejected, {bounded: 1});
+  assert.equal((await newer.use('a', s => s.exportSnapshot())).sourceGraph.nodes.length, 15);
+  await newer.close();
 });
 
 test('a store that throws, or has nothing, is an import', {skip}, async () => {
@@ -231,14 +256,55 @@ test('saveSnapshot stores the snapshot of the revision held, and a source withou
   await plain.close();
 });
 
-test('a source without loadProperties carries its payload in the record', {skip}, async () => {
+test('a payload source: the content and the log number survive a save after a diff, and a warm start equals the saver', {skip}, async () => {
   const source = fakeSource({properties: false});
-  source.loadRevision = async () => { source.reads.load++; return {revision: 1, graph: graphOf(12), payload: {nodes: {'f1/s2': {owner: 'ann'}}}}; };
-  const writer = open(source, {saveSnapshotAfterImport: true});
+  const payloadAt = rev => ({nodes: {'f1/s2': {owner: `ann@${rev}`}, 'f2/s1': {owner: `bob@${rev}`}}});
+  source.loadRevision = async () => { source.reads.load++; return {revision: source.state.revision, graph: graphOf(12, source.state.extra), payload: payloadAt(source.state.revision)}; };
+  const writer = open(source);
   await writer.use('a', () => {});
+  source.state.revision = 2;
+  source.state.extra = 1;
+  assert.equal((await writer.use('a', (s, i) => i)).how, 'diff');
+  assert.equal(await writer.saveSnapshot('a'), true);
+  const saved = source.stored.get('a');
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.content.nodes['f1/s2'].owner, 'ann@2');
+  assert.equal(typeof saved.sequence, 'number');
+  const expected = await writer.use('a', s => s.content(), {refresh: 'never'});
   await writer.close();
-  assert.deepEqual(source.stored.get('a').payload, {nodes: {'f1/s2': {owner: 'ann'}}});
   const cold = open(source);
   assert.equal((await cold.use('a', (s, i) => i)).how, 'snapshot');
+  assert.deepEqual(await cold.use('a', s => s.content(), {refresh: 'never'}), expected);
   await cold.close();
+});
+
+test('a loadProperties source restores its loaded properties, marks and log number', {skip}, async () => {
+  const source = fakeSource();
+  const writer = open(source);
+  await writer.properties('a', {nodes: ['f1/s2']}, ['owner']);
+  await writer.saveSnapshot('a');
+  const expected = await writer.use('a', s => s.content(), {refresh: 'never'});
+  assert.equal(expected.nodes['f1/s2'].owner, '' + 'f1/s2.owner@1');
+  await writer.close();
+  const cold = open(source);
+  assert.deepEqual(await cold.use('a', s => s.content()), expected);
+  await cold.close();
+});
+
+test('session.load on a resident session sends its snapshot, and restore carries content and sequence', {skip}, async () => {
+  const {createSession} = await import('./session.js');
+  const a = createSession(engine, {resident: true});
+  await a.import(graphOf(6), {limit: 100});
+  await a.payload({set: {nodes: {'f0/s1': {owner: 'x'}}}});
+  const snapshot = await a.exportSnapshot();
+  const content = await a.content();
+  const b = createSession(engine, {resident: true});
+  const loaded = await b.load(snapshot);
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.equal(JSON.stringify(await b.exportSnapshot()), JSON.stringify(snapshot));
+  const {ok, sequence, ...held} = content;
+  const c = createSession(engine, {resident: true});
+  assert.equal((await c.restore(snapshot, {content: held, sequence})).ok, true);
+  assert.deepEqual(await c.content(), content);
+  for (const x of [a, b, c]) await x.close();
 });

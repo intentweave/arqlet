@@ -973,7 +973,7 @@ import {loadEngine} from '@arqlet/node';
 const session = createSession(await loadEngine(), {resident: true});
 await session.import(graph, {limit, options});            // the same limit and options as the cache will use
 // optional: refine the layout here; the stored drawing is the refined one
-const record = await createSnapshotRecord(session, {revision, options, limit});   // {revision, snapshot, bytes, digest, ...}
+const record = await createSnapshotRecord(session, {revision, options, limit});   // {revision, snapshot, content, sequence, bytes, digest, ...}
 await session.close();
 await store.put(sourceId, zstd(JSON.stringify(record)));   // a file, an object store, a bytea column
 ```
@@ -1001,16 +1001,20 @@ await cache.use('orders', s => s.scene());                      // info.how === 
 - **Start.** `loadSnapshot` is asked first. If the record is of the latest revision (`latestRevision` is one cheap read),
   the structure is not read from the database at all: `how: 'snapshot'`, no `loadRevision`. If it is older, the cache reads
   the latest revision and applies it by `diff` (still `how: 'snapshot'`, `stats().snapshots.diffed`); if the diff cannot carry
-  the change it imports the revision into the loaded session. Properties come on demand as before (`loadProperties`), or from
-  the record's `payload` for a source whose revisions carry theirs. The layout stays pending until something asks for it, as
+  the change it imports the revision into the loaded session. Properties come on demand as before (`loadProperties`); the
+  record also carries the session's `content` (loaded properties with their marks) and the change log's `sequence`, so the
+  restored session equals the one that was exported, also for a source whose revisions carry their properties (`payload`). The layout stays pending until something asks for it, as
   after any refresh (#294).
 - **When a stored snapshot is not used** the source is imported as if there were none, and the reason is counted in
   `cache.stats().snapshots.rejected`: `absent` (nothing stored), `error` (`loadSnapshot` threw), `invalid` (not a snapshot
   with a source graph, or the engine did not take it), `lean` (no source graph), `options` (the record was made with other
   `importOptions` or `importLimit`), `ahead` (the record is a higher revision than the source has now, and `allowRollback`
-  is off), `bounded` (the graph has more nodes than the import limit and the record is older: a diff compares with the
-  selection the engine kept, so it is imported), `engineVersion` (the record carries another engine version or schema),
-  `digest` (the source graph does not hash to the digest in the record: a damaged store), `refresh` (the catch-up failed).
+  is off), `bounded` (the record is older and is of a selection (`sourceBounded`: the import kept only part of the graph),
+  or the graph has more nodes than the import limit, which the cache refreshes by import anyway: so it is imported at once. A
+  record of the *current* revision is used in both cases, and for a graph over the limit that is where warm start pays:
+  above 10 000 nodes a catch-up is an import, not a diff), `engineVersion` (the record carries another engine version or schema),
+  `digest` (the source graph does not hash to the digest in the record: a damaged store. The digest proves that the record
+  is intact, not that it matches the database: only the revision ties a record to the source), `refresh` (the catch-up failed).
   Only `minRevision` (`stale`, `type`) and the budget (`tooLarge`, `budget`) are errors, as for an import.
 - **Admission** by the record's `bytes`, the measured heap of the session it was made from (without it, the conservative
   size of an import whose estimate failed); after the start the measured size counts as always.
@@ -1024,8 +1028,9 @@ await cache.use('orders', s => s.scene());                      // info.how === 
 - **Cost.** `verifyDigest` (default true) hashes the loaded source graph once per cold start: 0.33 s at 1M nodes, half of
   the engine's own `load`; turn it off where the store checks its own integrity. Making a record (`export`) costs 1.8 s and
   about 2.9 GB of peak memory at 1M nodes (the whole snapshot is built as one answer), so precompute in a worker of its own,
-  not in the process that serves requests; `saveSnapshotAfterImport` does it in the cache's process and is meant for small and
-  medium sources.
+  not in the process that serves requests. `saveSnapshotAfterImport` does it inside the cache's process: it **blocks the
+  request that started the source** until the record is stored, and its peak (the export, about 2.9 GB at 1M nodes) is not
+  admitted against `budgetBytes`; use it for small and medium sources only.
 - **Several pods.** A pod that starts, or whose source was evicted, calls `loadSnapshot` from shared storage; combine it with
   stick-to-pod routing (consistent hashing on the source id) so each pod keeps its own sources.
 

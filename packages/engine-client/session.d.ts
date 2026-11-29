@@ -291,9 +291,9 @@ export interface Session {
   load(snapshot: Snapshot, options?: {reset?: boolean}): Promise<SessionResult>;
   /**
    * Provisional (#305): starts a resident session on a stored whole snapshot (one `exportSnapshot` gave, maybe in an earlier
-   * process), without a scene in the answer. Anything queued before is dropped, as for `import`. Needs a resident session.
+   * process), without a scene in the answer. Anything queued before is dropped, as for `import`. `content` and `sequence` are those of `content()` of the session it came from (`createSnapshotRecord` keeps them): with them the restored session equals it. Needs a resident session.
    */
-  restore(snapshot: Snapshot): Promise<SessionResult>;
+  restore(snapshot: Snapshot, init?: {content?: {contentRevision: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>; loaded?: unknown}; sequence?: number}): Promise<SessionResult>;
   /** Provisional (#148): keeps the current snapshot under a mark (the same mark while it is unchanged); at most `limit` (default 32). */
   keep(options?: {limit?: number}): Promise<{ok: boolean; mark?: number; error?: string}>;
   /**

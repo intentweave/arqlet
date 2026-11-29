@@ -1,6 +1,10 @@
 # Warm start from a stored snapshot: `load` against `import` (#305)
 
-Measured 2026-11-29. Machine: Apple M3 (8 cores, 16 GB), macOS 26.0 arm64, rustc 1.99.0, Node v24.21.0. Build: `release`
+Measured 2026-11-29 at commit 52e485e (branch `warm-start`, on main f25935d; the engine is main's as of f25935d: main has
+changed since (interned ids, #302), so a repeat on the current main will differ; the tree measured is that commit except that
+the cache's engine-version probe, a later comment edit and the review changes (the record's `content` and `sequence`,
+`session.load` fix) came after the runs and do not touch the engine or the timed paths, apart from the record now carrying
+`content`, which is empty for these runs). Machine: Apple M3 (8 cores, 16 GB), macOS 26.0 arm64, rustc 1.99.0, Node v24.21.0. Build: `release`
 (lto thin), native binaries and `@arqlet/node` built from main at f25935d (the engine is unchanged by the branch; the working
 tree also held the engine-client changes of #305). Data: the `benchmarks/overview/generate.py` graphs of `throughput.py`
 (seed 1; code-index shaped; 100 000 and 1 000 000 nodes; SHA-256 in the rows), first view `levelOfDetail {nodes: 1000, edges:
@@ -121,11 +125,16 @@ engine, the engine's work, and (with the digest) the verification.
 | 1000000 | warm-zstd-nodigest | 3 | 2149 (2130-2499) | 1306 (1276-1618) | 2000 (2000-2004) | 337 | 4.0-4.8 |
 | 1000000 | warm-gzip (digest verified) | 3 | 2465 (2388-2477) | 1355 (1277-1360) | 2024 (2022-2083) | 337 | 4.0-4.6 |
 
-Read: end to end a cold start at 1M nodes takes 2.1 to 2.5 s from a stored snapshot against 12.7 s by import (5.2x with the
+Read (the factors apply to a record of the *current* revision; a record older than the source is caught up by `diff` only
+for graphs within the import limit of 10 000 nodes, since the cache refreshes larger ones by import: for them an older record
+is not loaded at all (`rejected.bounded`) and the start is an import. No catch-up row was measured: at 100k and 1M it would be
+the import row, and below the limit the load is too small to matter.) End to end a cold start at 1M nodes takes 2.1 to 2.5 s from a stored snapshot against 12.7 s by import (5.2x with the
 digest verified, 5.9x without) and 2.0 GB of peak process memory against 3.2 GB; at 100k 0.27 s against 1.56 s (5.7x). Of the
 warm 2.4 s at 1M, 1.3 s is the host's read of the record (file, decompression and `JSON.parse` in JS: 1.1 s of it), 0.3 s the digest,
 and the rest the engine's `load` (0.67 s) and the JSON round trip into it. The host's parse and re-stringify of the record is thus
-larger than the engine's own parse. Precompute (`prepare` row of the jsonl): import 6.3 s, record 2.7 s, zstd 0.27 s at 1M.
+larger than the engine's own parse. The held size is smaller after a warm start (337 against 539 MB at 1M): the structure and indexes an import builds are not
+part of a snapshot and are, most likely, rebuilt lazily by the first operation that needs them (not verified: no row measures
+the held size after a first request). Admission uses the record's `bytes` (539 MB), the conservative figure. Precompute (`prepare` row of the jsonl): import 6.3 s, record 2.7 s, zstd 0.27 s at 1M.
 
 ## 4. Is a compact snapshot encoding worth building?
 

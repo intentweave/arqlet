@@ -178,7 +178,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
-      if (saveSnapshotAfterImport) await saveBack(entry, rev.payload);
+      if (saveSnapshotAfterImport) await saveBack(entry);
       return entry;
     } catch (error) {
       stats.failures++;
@@ -215,13 +215,13 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     return null;
   };
 
-  // Starts the source from `source.loadSnapshot(id)` -> `{revision, snapshot, payload?, options?, limit?, bytes?, digest?}`:
+  // Starts the source from `source.loadSnapshot(id)` -> `{revision, snapshot, content?, sequence?, options?, limit?, bytes?, digest?}`:
   // the snapshot is loaded (no import, no layout) and, where the source's latest revision is another one, brought there by
   // `diff` (`refresh`). Resolves the new entry, or null (and counts the reason in `stats().snapshots.rejected`) where the
   // stored snapshot cannot be used and the source is to be imported: `absent`, `error` (loadSnapshot threw), `invalid`,
   // `lean` (no source graph in it: nothing to diff against), `options` (made with another `importLimit` or `importOptions`),
-  // `ahead` (a lower revision than the stored one, and no `allowRollback`), `bounded` (a view of fewer nodes than the graph
-  // has: a diff cannot continue it), `engineVersion` (made by another engine version or schema), `digest` (the source graph
+  // `ahead` (a lower revision than the stored one, and no `allowRollback`), `bounded` (the snapshot is of a selection, or the graph is over the import limit: a diff cannot
+  // continue it), `engineVersion` (made by another engine version or schema), `digest` (the source graph
   // is not the one the record's digest names), `refresh` (the diff to the latest revision failed). A stale `minRevision`
   // and a budget that cannot hold the source are errors, as for an import.
   const warmStart = async (id, minRevision) => {
@@ -238,8 +238,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     numeric(latest, minRevision, id);
     refuseBelow(latest, minRevision, id);
     const nodes = snap.sourceGraph.nodes?.length ?? 0;
-    const bounded = nodes > (importLimit ?? MAX_VIEW_LIMIT);
-    if (!current && bounded) return reject('bounded');
+    // A snapshot of a selection (`sourceBounded`: its source graph is only what the import kept) cannot be compared with a
+    // newer revision, and a graph over the import limit is refreshed by import anyway (`refresh`): both are imported
+    // rather than loaded and then imported.
+    const bounded = snap.sourceBounded !== undefined && snap.sourceBounded !== null;
+    if (!current && (bounded || nodes > (importLimit ?? MAX_VIEW_LIMIT))) return reject('bounded');
     let eng;
     let session;
     let undone = false;
@@ -268,22 +271,20 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       const need = Number.isFinite(record.bytes) ? record.bytes
         : shown * 2048 + Math.round((snap.sourceGraph.edges?.length ?? 0) * (nodes ? shown / nodes : 0)) * 512;
       await admit(id, need);
-      const restored = await session.restore(snap);
+      const content = record.content && typeof record.content === 'object' ? record.content : undefined;
+      const restored = await session.restore(snap, {content, sequence: record.sequence});
       if (!restored?.ok) { await undo(); return reject('invalid'); }
       if (verifyDigest && record.digest !== undefined) {
         const answer = typeof session.apply === 'function' ? await session.apply({op: 'digest'}) : null;
         if (!answer?.ok || answer.digest !== record.digest) { await undo(); return reject('digest'); }
       }
-      const set = setOf(record.payload);
-      if (set) {
-        const answer = await session.payload(set);
-        if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
-      }
-      if (record.payload === undefined && typeof source.loadProperties === 'function') {
+      // A record without content (made by hand) of a source that loads properties on demand starts in that mode, as an import does.
+      const hasContent = Boolean(content && (Object.keys(content.nodes ?? {}).length || Object.keys(content.edges ?? {}).length));
+      if (!content?.loaded && !hasContent && typeof source.loadProperties === 'function') {
         const answer = await session.payload({loaded: {}});
         if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
       }
-      const entry = {sourceId: id, session, engine: eng, revision: record.revision, bounded, used: ++tick, keys: new Map(), touched: false, dropAfter: false, warm: true};
+      const entry = {sourceId: id, session, engine: eng, revision: record.revision, bounded, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true};
       entries.set(id, entry);
       await measure(id, session);
       if (!current) {
@@ -309,10 +310,10 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
 
   // Hands the resident source's snapshot to `source.saveSnapshot` (after an import, or when asked); a host that fails to
   // store it does not fail the call that caused it (counted in `stats().snapshots.saveFailures`).
-  const saveBack = async (entry, payload) => {
+  const saveBack = async entry => {
     if (typeof source.saveSnapshot !== 'function') return false;
     try {
-      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, payload, options: importOptions, limit: importLimit});
+      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, options: importOptions, limit: importLimit});
       await source.saveSnapshot(entry.sourceId, record);
       stats.snapshots.saved++;
       return true;
@@ -584,7 +585,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
      * was stored (false: the source has no `saveSnapshot`, or storing failed: `stats().snapshots.saveFailures`).
      */
     saveSnapshot(sourceId, options = {}) {
-      return call(sourceId, options, entry => saveBack(entry, undefined));
+      return call(sourceId, options, entry => saveBack(entry));
     },
 
     /** Read only: the budget, the bytes held, and per resident source its revision and bytes; counters of loads, refreshes, evictions, failures and estimates that failed (a conservative size was admitted). */
