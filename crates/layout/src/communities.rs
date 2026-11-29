@@ -4,6 +4,7 @@
 //! the runtime keeps is never changed.
 use crate::overview::{hierarchy, with_communities_within, Budget, Detection, Hubs};
 use arqlet_model::{Graph, Node};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// The node kind of the containers this adds.
@@ -329,19 +330,48 @@ pub fn with_community_containers_except(
     hubs: &Hubs,
     detection: &Detection,
 ) -> Result<Graph, String> {
-    if threshold == 0 {
-        return Ok(graph.clone());
+    with_community_containers_cow(Cow::Borrowed(graph), threshold, hubs, detection)
+        .map(Cow::into_owned)
+}
+
+/// Whether some container, or the top level, has more than `threshold` children: only those can be divided. Reads the
+/// parents by position (an interned table, no copy of an id), as `overview::hierarchy` does, so it counts the same children.
+fn has_container_over(graph: &Graph, threshold: usize) -> bool {
+    let index = arqlet_model::ids::IdIndex::last(graph.nodes.iter().map(|n| n.id.as_str()));
+    let mut children = vec![0usize; graph.nodes.len()];
+    let mut roots = 0usize;
+    for node in &graph.nodes {
+        match node.parent_id.as_deref().and_then(|p| index.get(p)) {
+            Some(p) => children[p] += 1,
+            None => roots += 1,
+        }
+    }
+    roots > threshold || children.iter().any(|&c| c > threshold)
+}
+
+/// `with_community_containers_except` for a graph that may stay as it is (provisional, #262): the graph itself, not a copy
+/// of it, when nothing is divided (no container has more than `threshold` children, or Louvain finds nothing to
+/// split). The same graph as the owned function returns, which clones it in that case.
+pub fn with_community_containers_cow<'a>(
+    graph: Cow<'a, Graph>,
+    threshold: usize,
+    hubs: &Hubs,
+    detection: &Detection,
+) -> Result<Cow<'a, Graph>, String> {
+    if threshold == 0 || !has_container_over(&graph, threshold) {
+        return Ok(graph);
     }
     let h = with_communities_within(
-        hierarchy(graph),
+        hierarchy(&graph),
         threshold,
         hubs,
         detection,
         &mut Budget::unlimited(),
     )?;
     if h.ids.len() == h.real {
-        return Ok(graph.clone());
+        return Ok(graph);
     }
+    let graph: &Graph = &graph;
     // Edges per graph node (by weight): self-loops count once, unresolved edges not at all.
     let index = arqlet_model::ids::IdIndex::last(graph.nodes.iter().map(|n| n.id.as_str()));
     let mut degree = vec![0usize; h.real];
@@ -380,7 +410,7 @@ pub fn with_community_containers_except(
             shape: Default::default(),
         });
     }
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 #[cfg(test)]
@@ -410,6 +440,32 @@ mod tests {
             edges.push(serde_json::json!({"id": format!("x{g}"), "kind": "calls", "source": format!("g{g}n3"), "target": format!("g{}n3", (g + 1) % 4)}));
         }
         serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap()
+    }
+
+    /// Nothing to divide: the graph itself comes back (no copy), and what is divided is what the owned function gives.
+    #[test]
+    fn the_cow_function_borrows_what_it_does_not_divide() {
+        let graph = grouped();
+        let (hubs, detection) = (Hubs::default(), Detection::default());
+        // 41 nodes, no container over 1000 children: nothing divided.
+        let same =
+            with_community_containers_cow(Cow::Borrowed(&graph), 1000, &hubs, &detection).unwrap();
+        assert!(matches!(same, Cow::Borrowed(_)));
+        let owned = with_community_containers_except(&graph, 1000, &hubs, &detection).unwrap();
+        assert_eq!(
+            serde_json::to_string(&*same).unwrap(),
+            serde_json::to_string(&owned).unwrap()
+        );
+        // A threshold the file's children exceed: divided, and both functions agree.
+        let cow =
+            with_community_containers_cow(Cow::Borrowed(&graph), 8, &hubs, &detection).unwrap();
+        let owned = with_community_containers_except(&graph, 8, &hubs, &detection).unwrap();
+        assert_eq!(
+            serde_json::to_string(&*cow).unwrap(),
+            serde_json::to_string(&owned).unwrap()
+        );
+        assert!(owned.nodes.len() > graph.nodes.len());
+        assert!(matches!(cow, Cow::Owned(_)));
     }
 
     #[test]

@@ -976,25 +976,25 @@ fn fit(
     // A node of the source graph, or one the view adds (a community, a group).
     let real = |id: &str| index.node.contains_key(id);
     let shown = |id: &str| view_index.node.contains_key(id) || real(id);
-    let container = |id: &str| index.node.get(id).is_some_and(|&i| index.container[i]);
+    let container = |id: &str| index.node.get(id).is_some_and(|i| index.container[i]);
     let view_container = |id: &str| {
         view_index
             .node
             .get(id)
-            .is_some_and(|&i| view_index.container[i])
+            .is_some_and(|i| view_index.container[i])
     };
     let parent_in_view = |id: &str| {
         view_index
             .node
             .get(id)
-            .and_then(|&i| view_index.parent[i])
+            .and_then(|i| view_index.parent[i])
             .map(|p| view.nodes[p].id.as_str())
     };
     let parent = |id: &str| {
         index
             .node
             .get(id)
-            .and_then(|&i| source.nodes[i].parent_id.as_deref())
+            .and_then(|i| source.nodes[i].parent_id.as_deref())
     };
     let edges: BTreeMap<&str, usize> = source
         .edges
