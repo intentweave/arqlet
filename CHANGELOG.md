@@ -5,6 +5,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **In-memory graph for views (#276, ADR 0031 proposed; provisional).** The session as a cache per source next to the host's
+  database, written down: structure complete in memory, properties on demand, revisions as patches, eviction by bytes;
+  not a database. New in `@arqlet/engine-client`: `source-cache.js` with `createSourceCache` and the host contract
+  `GraphSource` (`latestRevision`, `loadRevision`, `loadProperties`), hand-written types in `source-cache.d.ts`. New runnable
+  example `examples/graph-store` (a folder of revision files). No engine change. Without `session.diff` (#277) a new
+  revision is imported again; `cache.properties` stands in for the demand protocol (#278).
 - **Interned ids, step 1 (#262, ADR 0019 addendum; provisional).** `arqlet_model::ids::IdIndex` (new, public, provisional)
   gives the ids of a list dense `u32` positions and finds them by hash. `validate`, `GraphIndex` construction, the import's
   selection (`prepare_import`, `select_visible`) and the communities' lookups use it instead of ordered maps of strings.
