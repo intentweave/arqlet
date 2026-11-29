@@ -32,7 +32,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: version
         env:
           REF: ${{ github.ref_name }}
@@ -40,16 +40,16 @@ jobs:
         run: |
           v="${INPUT:-$REF}"; v="${v#v}"
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
       - run: node tools/release-check.mjs "${{ steps.version.outputs.version }}" --notes release-notes.md
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: release-notes.md
       - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup target add wasm32-unknown-unknown --toolchain stable
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo +stable fmt --all -- --check
       - run: python3 benchmarks/generate.py --no-manifest
       - run: cargo +stable test --workspace --locked
@@ -91,7 +91,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
       # Look first, log in only when something is left: the login fails without trusted publishing, and a tag after a
       # release by hand has nothing to publish.
@@ -110,7 +110,7 @@ jobs:
           if [ "$todo" = 0 ]; then echo "Every crate is published already."; fi
           echo "todo=$todo" >> "$GITHUB_OUTPUT"
           echo "exclude=$ex" >> "$GITHUB_OUTPUT"
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.todo.outputs.todo == '1'
         id: auth
       - name: Publish the crates not yet on crates.io
@@ -130,9 +130,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No `registry-url`: it writes a token into .npmrc, which keeps npm from using OIDC.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
       # Trusted publishing needs npm 11.5.1 or later; provenance comes with it.
@@ -154,7 +154,7 @@ jobs:
           done
       # The native Node adapter: the four platform packages from the `node-binaries` artifacts, all of them or the release
       # fails (no partial set), then @arqlet/node, which depends on them.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: node-package-*
           path: ${{ runner.temp }}/node-packages
@@ -185,7 +185,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
       - env:

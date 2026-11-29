@@ -7,11 +7,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # Every non-merge commit of the pull request needs a `Signed-off-by:` line (`git commit -s`); see CONTRIBUTING.md.
+      # Dependabot's pull requests (action updates, .github/dependabot.yml) cannot sign off. The pull request's author login
+      # is set by GitHub and cannot be taken by another account; the step is skipped, so the required check still passes.
       - name: Check Signed-off-by lines
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}

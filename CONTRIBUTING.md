@@ -127,3 +127,9 @@ use `release` builds; a pull request on Linux x64 alone uses `fast` builds, whos
 (`ARQLET_PARITY_PROFILE=fast node tools/platform-parity.mjs --digest --node`). Add the label `node-binaries` to a pull
 request that changes the node packages, `crates/node` or the packaging tools, to run the four-platform dry run of the
 native Node packages before the merge.
+
+Actions are pinned to a commit SHA with the version as a comment (`uses: actions/checkout@<sha> # v7.0.1`), so a moved
+tag cannot change what runs; Dependabot (`.github/dependabot.yml`) proposes updates weekly as one grouped pull request.
+The repository allows only GitHub-owned actions plus `Swatinem/rust-cache` and `rust-lang/crates-io-auth-action`
+(Settings → Actions → General); a workflow that uses another action fails until the owner adds it there. Dependabot's
+pull requests are exempt from the sign-off check (they cannot sign off); every other commit needs it.
