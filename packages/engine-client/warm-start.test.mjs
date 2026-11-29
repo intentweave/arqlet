@@ -162,15 +162,26 @@ test('a stored snapshot that cannot be used falls back to an import, with the re
   await rejected('options', r => { r.limit = 3; });
   // Revision 1 stored, the source went back to a lower number (a restored database): not applied from a newer snapshot.
   await rejected('ahead', (r, source) => { r.revision = 5; source.state.revision = 2; });
-  // A hierarchical graph over the import limit is refreshed by import anyway: not loaded to be imported.
+  // A hierarchical graph over the import limit with a level of detail collapses containers and keeps the whole source graph
+  // (84 nodes at limit 20): no `sourceBounded`, so the catch-up is a diff, with and without a stored snapshot (#293).
+  const lod = {importLimit: 20, importOptions: {levelOfDetail: {nodes: 20, edges: 60}}};
   const big = fakeSource();
-  await precomputed(big, {importLimit: 20});
+  await precomputed(big, lod);
+  assert.equal(big.stored.get('a').snapshot.sourceBounded, undefined);
+  assert.ok(big.stored.get('a').snapshot.sourceGraph.nodes.length > 20);
   big.state.revision = 2;
   big.state.extra = 1;
-  const over = open(big, {importLimit: 20});
-  assert.equal((await over.use('a', (s, i) => i)).how, 'load');
-  assert.deepEqual(over.stats().snapshots.rejected, {bounded: 1});
+  const over = open(big, lod);
+  assert.deepEqual(await over.use('a', (s, i) => ({how: i.how, revision: i.revision})), {how: 'snapshot', revision: 2});
+  assert.deepEqual(over.stats().snapshots, {started: 1, diffed: 1, saved: 0, saveFailures: 0, rejected: {}});
   await over.close();
+  const plain = fakeSource({snapshots: false});
+  const resident = open(plain, lod);
+  await resident.use('a', () => {});
+  plain.state.revision = 2;
+  plain.state.extra = 1;
+  assert.equal((await resident.use('a', (s, i) => i)).how, 'diff');
+  await resident.close();
 });
 
 test('a snapshot of a selection is never continued by diff, also when the newer revision is within the limit', {skip}, async () => {
@@ -193,6 +204,14 @@ test('a snapshot of a selection is never continued by diff, also when the newer 
   assert.deepEqual(newer.stats().snapshots.rejected, {bounded: 1});
   assert.equal((await newer.use('a', s => s.exportSnapshot())).sourceGraph.nodes.length, 15);
   await newer.close();
+  // A resident session that imported the selection: the engine refuses the diff, the cache imports.
+  const live = fakeSource({flat: 60, snapshots: false});
+  const resident = open(live, {importLimit: 20});
+  await resident.use('a', () => {});
+  live.state.flat = 15;
+  live.state.revision = 2;
+  assert.equal((await resident.use('a', (s, i) => i)).how, 'import');
+  await resident.close();
 });
 
 test('a store that throws, or has nothing, is an import', {skip}, async () => {

@@ -935,8 +935,11 @@ Rules:
   unless you pass `allowRollback: true` (a restored database).
 - **Refresh by `diff`** where the session has `session.diff` (#277); otherwise, or where the patch cannot carry the change
   (ports, buses, constraints), the revision is imported again and the view state of that source (open groups, pins) starts
-  over. `info.how` of `use` says which (`load`, `diff`, `import`, `unchanged`, `behind`). A graph larger than the import
-  limit (default 10 000 nodes) is always refreshed by import: the diff compares with the selection the engine kept. A
+  over. `info.how` of `use` says which (`load`, `diff`, `import`, `unchanged`, `behind`). Whether a diff can
+  carry a revision is the engine's to say, not a node count (#293): a session whose import dropped nodes (a flat graph over
+  the limit; its snapshot has `sourceBounded`, its source graph is only the selection) refuses the diff as not expressible and
+  the cache imports, while a hierarchical graph with a level of detail collapses containers, keeps the whole source graph, and
+  is refreshed by `diff` at any size. A
   refused diff leaves the session as it was and the error reaches the caller; an older engine without `diff` is noticed
   once and imports from then on.
 - **The layout is made when the view is asked for (#294).** The cache puts its sessions in the engine's on-demand layout
@@ -1009,10 +1012,9 @@ await cache.use('orders', s => s.scene());                      // info.how === 
   `cache.stats().snapshots.rejected`: `absent` (nothing stored), `error` (`loadSnapshot` threw), `invalid` (not a snapshot
   with a source graph, or the engine did not take it), `lean` (no source graph), `options` (the record was made with other
   `importOptions` or `importLimit`), `ahead` (the record is a higher revision than the source has now, and `allowRollback`
-  is off), `bounded` (the record is older and is of a selection (`sourceBounded`: the import kept only part of the graph),
-  or the graph has more nodes than the import limit, which the cache refreshes by import anyway: so it is imported at once. A
-  record of the *current* revision is used in both cases, and for a graph over the limit that is where warm start pays:
-  above 10 000 nodes a catch-up is an import, not a diff), `engineVersion` (the record carries another engine version or schema),
+  is off), `bounded` (the record is older and is of a selection (`sourceBounded`: the import kept only part of the graph), which
+  a diff cannot continue: it is imported at once. A record of the *current* revision is used all the same; a record of a
+  hierarchical graph, which has no `sourceBounded`, is caught up by `diff` at any size), `engineVersion` (the record carries another engine version or schema),
   `digest` (the source graph does not hash to the digest in the record: a damaged store. The digest proves that the record
   is intact, not that it matches the database: only the revision ties a record to the source), `refresh` (the catch-up failed).
   Only `minRevision` (`stale`, `type`) and the budget (`tooLarge`, `budget`) are errors, as for an import.

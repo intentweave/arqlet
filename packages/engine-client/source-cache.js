@@ -45,7 +45,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
   if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
-  const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, touched, dropAfter}
+  const entries = new Map();   // sourceId -> {session, engine, revision, used, keys, touched, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
   const running = new Set();   // sourceIds whose callback is running
@@ -134,9 +134,9 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
     }
   };
-  // A view that selects fewer nodes than the revision has: the engine's diff compares with the selection it kept, so a
-  // bounded source is always refreshed by import.
-  const isBounded = graph => graph.nodes.length > (importLimit ?? MAX_VIEW_LIMIT);
+  // Whether a source is refreshed by diff is the engine's to say (#293): a session whose import dropped nodes (its snapshot
+  // has `sourceBounded`: a flat graph over the limit; a hierarchical one collapses containers and keeps the whole graph)
+  // answers a diff as not expressible, and the cache imports. No node count decides it here.
 
   const load = async (id, minRevision) => {
     if (typeof source.loadSnapshot === 'function') {
@@ -174,7 +174,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), touched: false, dropAfter: false};
+      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -220,7 +220,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   // `diff` (`refresh`). Resolves the new entry, or null (and counts the reason in `stats().snapshots.rejected`) where the
   // stored snapshot cannot be used and the source is to be imported: `absent`, `error` (loadSnapshot threw), `invalid`,
   // `lean` (no source graph in it: nothing to diff against), `options` (made with another `importLimit` or `importOptions`),
-  // `ahead` (a lower revision than the stored one, and no `allowRollback`), `bounded` (the snapshot is of a selection, or the graph is over the import limit: a diff cannot
+  // `ahead` (a lower revision than the stored one, and no `allowRollback`), `bounded` (the snapshot is of a selection, `sourceBounded`: a diff cannot
   // continue it), `engineVersion` (made by another engine version or schema), `digest` (the source graph
   // is not the one the record's digest names), `refresh` (the diff to the latest revision failed). A stale `minRevision`
   // and a budget that cannot hold the source are errors, as for an import.
@@ -239,10 +239,9 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     refuseBelow(latest, minRevision, id);
     const nodes = snap.sourceGraph.nodes?.length ?? 0;
     // A snapshot of a selection (`sourceBounded`: its source graph is only what the import kept) cannot be compared with a
-    // newer revision, and a graph over the import limit is refreshed by import anyway (`refresh`): both are imported
-    // rather than loaded and then imported.
-    const bounded = snap.sourceBounded !== undefined && snap.sourceBounded !== null;
-    if (!current && (bounded || nodes > (importLimit ?? MAX_VIEW_LIMIT))) return reject('bounded');
+    // newer revision: the engine would refuse the diff, so it is imported rather than loaded first. A hierarchical graph over
+    // the limit has no `sourceBounded` (containers collapse, no node is dropped) and is caught up by diff.
+    if (!current && snap.sourceBounded !== undefined && snap.sourceBounded !== null) return reject('bounded');
     let eng;
     let session;
     let undone = false;
@@ -284,7 +283,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         const answer = await session.payload({loaded: {}});
         if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
       }
-      const entry = {sourceId: id, session, engine: eng, revision: record.revision, bounded, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true};
+      const entry = {sourceId: id, session, engine: eng, revision: record.revision, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true};
       entries.set(id, entry);
       await measure(id, session);
       if (!current) {
@@ -334,16 +333,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     let how = 'import';
     try {
       // Feature detection: a session or an engine without `diff` takes the revision as a new import.
-      if (!entry.bounded && !isBounded(rev.graph) && typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
+      if (typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
         const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true});
         if (!answer.ok) {
           if (/unsupported operation|unknown op/i.test(String(answer.error))) noDiff.add(entry.engine);
           // A refused diff changed nothing (all or nothing): the session stays as it was.
           else throw fail('engine', `diff refused: ${answer.error ?? 'unknown'}`, {refused: true});
-        } else if (answer.empty || answer.applied) { how = 'diff'; entry.bounded = false; }
+        } else if (answer.empty || answer.applied) how = 'diff';
       }
       if (how === 'import') {
-        entry.bounded = isBounded(rev.graph);
         await importInto(entry.session, rev.graph, rev.payload);
       } else if (rev.payload === undefined && entry.touched) {
         // What was loaded described the old revision: released (the session stays in on-demand mode, nothing loaded).

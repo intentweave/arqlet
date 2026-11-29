@@ -80,8 +80,11 @@ The session, used as a **cache per source** (and revision) next to the database.
 - **When a refresh drops the session.** When its state is unknown: an import that failed, a payload or release that failed,
   or a call that threw (a trap). The session is closed and the next use loads the source again. A refused `diff` (validation,
   expectations) changed nothing and the session stays, at its old revision, while the error reaches the caller.
-- **Bounded imports always re-import.** The engine's diff compares with the source graph the session kept, which for a bounded
-  import is the selection. A source with more nodes than the import limit (default 10 000) is therefore refreshed by import.
+- **Bounded imports re-import; the engine says which are bounded.** The engine's diff compares with the source graph the
+  session kept, which for a bounded import (`sourceBounded` in the snapshot: nodes were dropped, as for a flat graph over the
+  limit) is the selection, and it answers such a diff as not expressible: the cache imports. A hierarchical graph with a level
+  of detail collapses containers instead, keeps the whole source graph and is refreshed by `diff` at any size. The cache no
+  longer decides this by a node count (#305 corrects the rule it had since #293).
 
 ### 4. Memory: budget, eviction, recovery
 

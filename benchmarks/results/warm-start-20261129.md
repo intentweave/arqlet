@@ -125,10 +125,9 @@ engine, the engine's work, and (with the digest) the verification.
 | 1000000 | warm-zstd-nodigest | 3 | 2149 (2130-2499) | 1306 (1276-1618) | 2000 (2000-2004) | 337 | 4.0-4.8 |
 | 1000000 | warm-gzip (digest verified) | 3 | 2465 (2388-2477) | 1355 (1277-1360) | 2024 (2022-2083) | 337 | 4.0-4.6 |
 
-Read (the factors apply to a record of the *current* revision; a record older than the source is caught up by `diff` only
-for graphs within the import limit of 10 000 nodes, since the cache refreshes larger ones by import: for them an older record
-is not loaded at all (`rejected.bounded`) and the start is an import. No catch-up row was measured: at 100k and 1M it would be
-the import row, and below the limit the load is too small to matter.) End to end a cold start at 1M nodes takes 2.1 to 2.5 s from a stored snapshot against 12.7 s by import (5.2x with the
+Read (the factors apply to a record of the *current* revision; a record older than the source is caught up by `diff` when its
+snapshot is not bounded (these first views use a level of detail: the snapshots hold the whole source graph, no
+`sourceBounded`), by import otherwise (`rejected.bounded`). No catch-up row was measured here.) End to end a cold start at 1M nodes takes 2.1 to 2.5 s from a stored snapshot against 12.7 s by import (5.2x with the
 digest verified, 5.9x without) and 2.0 GB of peak process memory against 3.2 GB; at 100k 0.27 s against 1.56 s (5.7x). Of the
 warm 2.4 s at 1M, 1.3 s is the host's read of the record (file, decompression and `JSON.parse` in JS: 1.1 s of it), 0.3 s the digest,
 and the rest the engine's `load` (0.67 s) and the JSON round trip into it. The host's parse and re-stringify of the record is thus
