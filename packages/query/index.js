@@ -68,3 +68,4 @@ export async function createQueryEngine(source) {
 export async function loadQueryEngine(url = defaultWasmUrl, fetchBytes = readWasm) {
   return createQueryEngine(await fetchBytes(url));
 }
+// probe
