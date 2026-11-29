@@ -24,7 +24,7 @@ test('load, view, new revision, eviction and reload', {skip: !engine && !existsS
     assert.equal(by('properties again').reads, 1);
     const updated = by('after a new revision');
     assert.equal(updated.revision, 4);
-    assert.ok(['diff', 'import'].includes(updated.how));
+    assert.equal(updated.how, 'diff');
     assert.equal(updated.found, 1);
     assert.deepEqual(by('resident').sources, ['billing']);
     assert.equal(by('orders after eviction').how, 'load');

@@ -6,7 +6,11 @@ import {createSession} from './session.js';
 import {createSourceCache as createNew} from './source-cache.js';
 
 // SOURCE_CACHE_FILE=./old.mjs runs the tests against another copy (to see them fail on an earlier version).
-const {createSourceCache} = process.env.SOURCE_CACHE_FILE ? await import(process.env.SOURCE_CACHE_FILE) : {createSourceCache: createNew};
+const {createSourceCache: createRaw} = process.env.SOURCE_CACHE_FILE ? await import(process.env.SOURCE_CACHE_FILE) : {createSourceCache: createNew};
+
+// The engine-client's sessions have `diff` since #277; a test that wants a session without it strips it.
+const withoutDiff = (engine, options) => { const session = createSession(engine, options); delete session.diff; return session; };
+const createSourceCache = options => createRaw({createSession: withoutDiff, ...options});
 
 const BYTES_PER_NODE = 100;
 
@@ -107,7 +111,7 @@ test('a new revision is applied by diff where the session has it, and by import 
     const log = [];
     const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
     const engine = diffEngine(log);
-    const cache = createSourceCache({source, engine, createSession: hasDiff ? (e, o) => withDiff(e, o) : createSession});
+    const cache = createSourceCache({source, engine, createSession: hasDiff ? (e, o) => withDiff(e, o) : withoutDiff});
     await cache.use('a', () => {});
     source.set('a', 2, nodes(4));
     const info = await cache.use('a', (session, i) => i);

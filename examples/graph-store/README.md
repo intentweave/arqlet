@@ -27,8 +27,8 @@ node --test examples/graph-store/graph-store.test.mjs      # the same flow, asse
 2. **Properties on demand.** The structure is complete in the session; `cache.properties('orders', {nodes}, ['owner'])`
    reads the `owner` of two nodes from the "database" and puts them in the session's content. Asked again: nothing is read.
 3. **A new revision arrives.** The folder gets revision 4 (one service and one call added). The next request sees that
-   `latestRevision` moved and refreshes: by `session.diff` where the engine-client has it (#277, PR #290), otherwise by
-   importing the revision again (`how: 'import'` in the output; the view state of the source starts over). The change is
+   `latestRevision` moved and refreshes: by `session.diff` (#277: `how: 'diff'` in the output), or by importing the revision
+   again where the diff cannot be used (`how: 'import'`; the view state of the source starts over). The change is
    found by id, not by the host.
 4. **Eviction.** The budget is one and a half sources. Asking for `billing` evicts the idle `orders` (least recently used),
    whose session is closed.
@@ -36,8 +36,8 @@ node --test examples/graph-store/graph-store.test.mjs      # the same flow, asse
 
 ## What it depends on
 
-- `session.diff` (#277): feature-detected. On a build of engine-client without it the example works and says `import`. The
-  `diff` path of the cache is tested with a fake engine only; run it against the real one once #290 is on main.
+- `session.diff` (#277, on main): feature-detected, so an older engine-client or engine imports again and says `import`. The
+  example test runs the real engine and asserts `how: 'diff'` for the new revision.
 - The demand protocol (#278) is not in the engine: `cache.properties` is driven by the host, which calls it before a query
   or `details` that reads a key.
 - Warm start and pods (#279): not shown, not built.

@@ -6,7 +6,7 @@ Status: proposed. Provisional; umbrella of #276. Builds on [ADR 0023](0023-prima
 (sessions), [ADR 0021](0021-cypher-query-layer.md) (`GraphStore`, read-only queries), [ADR 0024](0024-concurrent-sessions-in-a-backend.md)
 (admission by `estimate`), [ADR 0030](0030-native-node-adapter.md) (`@arqlet/node`, shared sessions).
 
-Parts: #277 (`diff`: a revision becomes a patch; PR #290, ADR 0023 addendum), #278 (demand protocol for properties),
+Parts: #277 (`diff`: a revision becomes a patch; ADR 0023 addendum, on main), #278 (demand protocol for properties),
 #279 (sources stuck to pods, warm start), #292 (in-place `changeNodes`/`changeEdges`), #288 (Cypher writes as patches), #250
 (session recovery), #262 (interned ids; `arqlet_model::ids::IdIndex` is on main). Applications: #282 (Apache AGE adapter,
 0.13), #283 (Intentweave reference integration).
@@ -108,7 +108,7 @@ The session, used as a **cache per source** (and revision) next to the database.
 | Piece | Lives in | Status |
 |---|---|---|
 | Graph, patches, content, change log, `estimate`, `memory`, `release` | core / `runtime` (sessions) | on main |
-| `diff` (revision to patch) | `runtime`, `session.diff` in engine-client | #277, PR #290 |
+| `diff` (revision to patch) | `runtime`, `session.diff` in engine-client | #277, on main |
 | In-place `changeNodes`/`changeEdges` | `model` patch, `runtime` | #292 (open) |
 | Demand protocol (what properties are missing) | `runtime` answers it, host loads | #278 (open) |
 | Cypher writes as patches | `query-cypher`, `runtime` | #288 (open) |
@@ -129,8 +129,8 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
 
 - **#277 (`diff`).** The cache calls `session.diff(graph, {payload, apply: true})` when the session has it. An answer that is
   `empty` or applied counts as `diff`; one that is not expressible (ports, buses, constraints) falls back to an import
-  and says so. Without `session.diff` (main before #290) every new revision is an import, and the view state of that
-  source (open groups, pins, positions) starts over: correct, not calm. Nothing in the cache needs changing when #290 lands.
+  and says so. Without `session.diff` (an older engine-client or engine) every new revision is an import, and the view state of that
+  source (open groups, pins, positions) starts over: correct, not calm.
 - **#278 (demand).** Until the engine reports what is missing, the host drives it: `cache.properties(source, ids, keys)`
   loads exactly the (id, key) pairs not yet loaded through `loadProperties` into the session's content (R1) and records
   them (the record is cleared whenever a refresh brings a payload or an import). A `loadProperties` error for a revision that
