@@ -229,3 +229,80 @@ structure and validation need their own issue. Option B at 100k to 1M nodes (the
 **Decisions for the owner.** Whether the hits check should compare with a fresh import (an import per patch, which costs
 what the patch saves) or stay with the drawing before; whether views without buses (#234) should take the incremental path
 as a fix; the 20 % shares; per-bus redraw of bus lines.
+
+## Addendum: deferred layout (#294, provisional)
+
+**Problem.** A session lays out before it answers a `patch`, a `change` or an applied `diff`. A host that follows many
+revisions of a source nobody looks at (the source cache, #276), or a burst of edits, pays a layout per patch although only
+the last drawing is ever shown (at 1M nodes applying a small revision end to end took about 3.5 s, of which deriving the
+patch 1.1 s; `benchmarks/results/graph-diff-20261129.md`).
+
+**Interface (all provisional, all in the session; the core crates are untouched in their behaviour).**
+
+- `layout: "defer"` on `patch`, `change` and `diff` (with `apply`), or the session mode `{op: "layoutMode", mode: "onDemand"}`
+  (back with `"immediate"`, the default; without `mode` the op only says which). `layout: "now"` in a request overrides
+  the mode. Anything else is refused.
+- A deferred patch is validated as every patch, applied to the source graph (with its structure, so the next patch still
+  takes the incremental structure path), the revision, the omitted count and the change log, and answers at once:
+  `{ok, revision, layoutVersion, collapsedIds, sequence, layoutPending: true, layoutRevision, pendingPatches}`. `revision`
+  advanced; `layoutVersion` is unchanged; there is no `scene`, whatever `scene` says. `layoutRevision` is the revision the
+  drawing the session holds belongs to. Without the option no field is added and every answer is as before.
+- `{op: "layout"}` makes the layout when one is pending and answers like a view operation (scene unless `scene: false`),
+  with `layoutPending` (always), `laidOut` and `coalescedPatches` when it laid out. `compute: false` only reports.
+- Memory: `memory` and `estimate` carry `layoutPending`, `layoutRevision`, `pendingPatches` while pending, and `memory`
+  has the part `pendingLayout` (the ids kept, below).
+- engine-client: `session.patch(p, {layout: 'defer'})`, `session.diff(g, {apply, layout})`, `session.change({..., layout})`,
+  `session.layout({compute})`, `session.layoutMode(mode)`; the session state has `layoutPending`, `layoutRevision`,
+  `pendingPatches` while pending, and `scene()` and `columns()` make a pending layout first (resident sessions only).
+
+**What makes the layout.** Needs the drawing (lays out first, then runs): `scene`, `columns`, `export`, `keep`, `trace`,
+`neighbourhood`, `details`, `find`, `peek`, `digest`, `compactBookmark`, `readBookmark`, `intent`, every view operation
+(`toggle`, `reveal`, `direction`, `strategy`, `routing`, `move`, `add`, `filter`, `configure`, `port`, `settle`, `pin`,
+`restore`, `shape`, `measure`, `refine`, `refineProgressive`), a `query` with `view: true`, `layout`. A patch, `change` or
+`diff` without the option while one is pending finishes the layout for all patches together. Does not: `import` and `load`
+(they replace the state; the pending layout is dropped with it), `patch`/`change`/`diff` with the option, `payload`,
+`changesSince`, `content`, `memory`, `estimate`, `release`, `recall`, `layoutMode`, `layout` with `compute: false`, a
+`query` on the graph (its answer is of the source graph, which is current), `diff` without apply (it compares with the
+current source graph), and the overview (it works on a graph of its own and takes no patches). `estimate` answers on the
+view the last drawing has.
+
+**Coalescing.** Each patch is applied to the source graph at once. The session keeps only what the layout needs: the ids of
+the removed and added nodes, the net change of the edge set (ids added and ids removed since the drawing; an id dropped
+and added again cancels), the number of edges at the drawing, the revision of the drawing, and the number of patches. At the
+layout the view of the final source graph is projected once and laid out from the earlier drawing as one patch that changed
+all of that: `incrementalPatch` with the share limits of ADR 0029 B (20 % of nodes or edges, half the nodes in changed
+containers, no layered area, no new container with content), above them from the start. The result carries one
+`incrementalPatch` diagnostic. The edge share is counted from the kept ids, so the source graph of the drawing is not kept.
+Patches that change no geometry (empty, only the omitted count, memberships that move nothing) run at once as always,
+unless a layout is pending; then they are applied to the graph and wait with the rest. Whatever `GraphPatch` gains (#292) is
+coalesced the same way as long as its application updates the source graph in `patch::stage` and reports the ids it touched.
+
+**Equality (the contract).** The source graph (nodes, edges, memberships, omitted count, structure), the revision, the
+content and the change log equal those of applying the patches one by one. The layout equals the layout of the coalesced patch
+(one patch from the drawing before to the final graph); it is not the step-by-step layouts' result, and the layout version
+advances once, not per patch. One deferred patch and then a scene is byte-equal to the patch without the option (test).
+Differences from step by step that follow: a collapsed container that is removed and re-added across the stretch keeps its
+collapsed state (step by step it is forgotten at the removal), and shares are those of the net change.
+
+**Stale rules.** Every answer says which revision its drawing belongs to (`layoutRevision` while pending; otherwise the
+drawing is of `revision`). No scene is given while pending, and a request for it makes the layout, so a scene is never
+presented as current when it is of an older graph. `expectedRevision` is checked against the graph's revision, and
+`expectedLayoutVersion` against the version the host was told (the drawing before), before the layout makes the next one,
+so a host that holds the deferred answer's versions is not refused by its own layout; the versions of a deferred answer are
+stale for a later patch as always. A request with the drawing's older revision is refused. A refused request changes
+nothing (patches are staged before anything is touched; `change` puts back source graph, structure, revision and pending
+set when its payload is refused, without copying the snapshot).
+
+**Replicas, marks, undo.** The log holds patches, no layout flag: a replica applies them with `layout: "defer"` too and
+arrives, after its layout, at the same snapshot as a primary that deferred the same stretch (test). `keep` makes the layout
+first, so a mark never holds a drawing of another graph; a mark kept before the deferred patches is refused by `recall`
+(`changed: true`) as after any patch, without making a layout. Undo of a graph change is its inverse patch (deferred or not).
+
+**Cost.** The memory of the change set is ids only (see the results file). The first deferred patch costs what the
+incremental structure path costs (`stage`), not a layout; the layout cost moves to the first request that needs it.
+**Measured:** `benchmarks/results/deferred-layout-20261129.md`.
+
+**Decisions for the owner.** Whether the session mode should become the default of a source cache; whether `memory`'s
+absent `layoutPending` should be an explicit `false`; whether the scene of the last drawing may be offered beside the
+pending state (a `scene` with `allowStale`, labelled with its revision) for a host that draws something while the layout
+runs; and a cap on the number of pending patches (today none: the set is as large as the net change).

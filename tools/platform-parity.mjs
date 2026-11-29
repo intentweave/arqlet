@@ -272,6 +272,13 @@ if (node) {
     // #241: a new graph with `start: {}` continues from the session's own places by id; edge ids in the answer.
     {op: 'overview', graph: {...organic, nodes: [...organic.nodes, {id: 'extra', kind: organic.nodes[0].kind, label: 'extra', parentId: null}]}, start: {}, edgeIds: true},
     {op: 'intent'},
+    // #294: two deferred patches (no layout, no scene), the state, then one layout for both and its scene.
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'deferred-1', kind: mixed.nodes[0].kind, label: 'd1', parentId: null}]}},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'deferred-2', kind: mixed.nodes[0].kind, label: 'd2', parentId: null}],
+      edges: [{id: 'deferred-edge', kind: 'added', source: 'deferred-1', target: 'deferred-2'}]}},
+    {op: 'layout', compute: false},
+    {op: 'layout'},
+    {op: 'scene'},
   ];
   let sessionDiffer = 0;
   for (const request of script) {

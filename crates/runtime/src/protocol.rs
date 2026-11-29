@@ -792,7 +792,10 @@ impl Request {
             Some("peek") => return Ok(Request::Peek { body: body() }),
             Some("query") => return Ok(Request::Query { body: body() }),
             Some("diff") => return Ok(Request::Diff { body: body() }),
-            Some(op @ ("payload" | "change" | "changesSince" | "content" | "memory" | "release")) => {
+            Some(
+                op @ ("payload" | "change" | "changesSince" | "content" | "memory" | "release" | "layout"
+                | "layoutMode"),
+            ) => {
                 return Err(format!(
                     "{op} needs a resident session (the content and the change log are kept by the session)"
                 ))

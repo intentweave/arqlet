@@ -1,0 +1,85 @@
+//! Provisional (#294, ADR 0029 addendum): deferred layout. A session that is asked to defer (`"layout": "defer"` on `patch`,
+//! `change` and `diff`, or the session mode `layoutMode: "onDemand"`) validates a patch and applies it to the source graph, the
+//! structure, the revision and the change log at once, and leaves the layout for later. The snapshot then holds the new source
+//! graph beside the drawing of an earlier one (its view graph, boxes and routes), and this record says so: which revision the
+//! drawing belongs to, and what changed since it. The next request that needs the drawing, or an explicit `layout`, lays it out
+//! once for all the patches that came in between, as one patch from the earlier drawing (`crate::patch::lay_out`, with its share
+//! limits: above them the view is laid out from scratch).
+use crate::patch::EdgeDelta;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+/// What changed since the drawing the session's snapshot holds. The ids only: the patches themselves are in the change log
+/// (when it keeps them) and the graph they made is the snapshot's source graph.
+#[derive(Clone, Debug)]
+pub(crate) struct Pending {
+    /// The revision of the drawing (the snapshot's `revision` is the source graph's).
+    pub layout_revision: u64,
+    /// How many patches came in since.
+    pub patches: usize,
+    /// The nodes removed (the view state that names them is forgotten when the layout is made) and the nodes added.
+    pub removed: BTreeSet<String>,
+    pub added: BTreeSet<String>,
+    /// The net change of the edge set, and the number of edges the source graph had at the drawing.
+    pub edges: EdgeDelta,
+    pub edges_before: usize,
+}
+
+impl Pending {
+    pub fn new(layout_revision: u64, edges_before: usize) -> Self {
+        Pending {
+            layout_revision,
+            patches: 0,
+            removed: BTreeSet::new(),
+            added: BTreeSet::new(),
+            edges: EdgeDelta::default(),
+            edges_before,
+        }
+    }
+
+    /// Takes in one more patch. A node removed after it was added leaves no trace in the net change; the removed set keeps
+    /// every id removed, as step by step each removal forgets what names it.
+    pub fn record(&mut self, staged: &crate::patch::Staged) {
+        self.patches += 1;
+        for id in &staged.removed {
+            self.added.remove(id);
+            self.removed.insert(id.clone());
+        }
+        self.added.extend(staged.nodes_added.iter().cloned());
+        self.edges
+            .record(&staged.edges_dropped, &staged.edges_added);
+    }
+
+    pub fn heap_estimate(&self) -> usize {
+        let ids = |set: &BTreeSet<String>| {
+            set.iter()
+                .map(|id| id.len() + 2 * std::mem::size_of::<String>() + 16)
+                .sum::<usize>()
+        };
+        ids(&self.removed) + ids(&self.added) + self.edges.heap_estimate()
+    }
+
+    /// The fields an answer carries while the layout is pending.
+    pub fn describe(&self) -> Value {
+        json!({"layoutPending": true, "layoutRevision": self.layout_revision, "pendingPatches": self.patches})
+    }
+}
+
+/// Whether a request of the session needs the drawing of the current graph (and so makes a pending layout). The structure
+/// of the source graph and the content do not: `import` and `load` replace everything, `patch`, `change` and `diff` take
+/// their own way, `payload`, `changesSince`, `content`, `memory`, `estimate`, `release`, `recall`, `layout` and `layoutMode`
+/// answer from what the session holds, a `query` reads the source graph unless it asks for the boxes (`view: true`), and the
+/// overview works on a graph of its own. Everything else reads or changes the view.
+pub(crate) fn needs_layout(v: &Value) -> bool {
+    match v["op"].as_str() {
+        Some(
+            "scene" | "columns" | "export" | "keep" | "trace" | "neighbourhood" | "details"
+            | "find" | "peek" | "digest" | "compactBookmark" | "readBookmark" | "intent"
+            | "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
+            | "filter" | "configure" | "port" | "settle" | "pin" | "restore" | "shape" | "measure"
+            | "refine" | "refineProgressive",
+        ) => true,
+        Some("query") => v.get("view").and_then(Value::as_bool) == Some(true),
+        _ => false,
+    }
+}

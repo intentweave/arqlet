@@ -60,6 +60,8 @@ pub(crate) struct Applied {
     pub omitted: usize,
     /// The ids of the removed nodes.
     pub removed: Vec<String>,
+    /// The ids of the edges that went (named, or at a node that went).
+    pub edges_dropped: Vec<String>,
     /// The structure of `source`, for the options of the snapshot.
     pub structure: Arc<ViewStructure>,
 }
@@ -310,10 +312,15 @@ pub(crate) fn apply(
     };
     #[cfg(test)]
     TAKEN.with(|t| t.set(t.get() + 1));
+    let edges_dropped: Vec<String> = (0..edges_old)
+        .filter(|&e| dropped.get(e).copied().unwrap_or(false))
+        .map(|e| s.edges[e].id.clone())
+        .collect();
     Ok(Some(Applied {
         source: structure.source.clone(),
         omitted,
         removed,
+        edges_dropped,
         structure,
     }))
 }
