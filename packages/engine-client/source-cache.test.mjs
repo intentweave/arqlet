@@ -367,3 +367,53 @@ test('properties are loaded on demand, only what is missing, and belong to their
   const after = await cache.use('a', async () => (await engine.openSessionLast.run({op: 'content'})).nodes);
   assert.deepEqual(after, {n0: {color: 'n0.color@2'}});
 });
+
+test('a new revision over the import limit goes straight to import, and is not refused for ever', async () => {
+  const engine = diffEngine([]);
+  const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  let diffs = 0;
+  const cache = createSourceCache({source, engine, importLimit: 5, createSession: (e, o) => {
+    const s = withDiff(e, o);
+    s.diff = async (graph) => { diffs++; return graph.nodes.length > 5 ? {ok: false, error: 'sourceBounded'} : {ok: true, empty: false, expressible: true, applied: true}; };
+    return s;
+  }});
+  await cache.use('a', () => {});
+  source.set('a', 2, nodes(8));
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
+  source.set('a', 3, nodes(9));
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
+  assert.equal(diffs, 0);
+  // Back under the limit: the held revision is bounded, so still an import, after which diffs are used again.
+  source.set('a', 4, nodes(4));
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
+  source.set('a', 5, nodes(3));
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'diff');
+  assert.equal(diffs, 1);
+});
+
+test('sources finishing at once under a tight budget do not wait for each other', async () => {
+  const ids = ['a', 'b', 'c'];
+  const source = fakeSource(Object.fromEntries(ids.map(i => [i, {revision: 1, ids: nodes(5)}])));
+  let grown = 0;
+  const engine = fakeEngine();
+  const open = engine.openSession;
+  engine.openSession = () => { const s = open(); const run = s.run; s.run = r => (r.op === 'memory' ? {ok: true, total: 500 + grown} : run(r)); return s; };
+  const cache = createSourceCache({source, engine, budgetBytes: 1200});
+  const timeout = (p, ms = 2000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('stuck')), ms))]);
+  for (let round = 0; round < 5; round++) {
+    grown = round * 100;
+    await timeout(Promise.allSettled(ids.map(id => cache.use(id, () => new Promise(r => setTimeout(r, 3))))));
+  }
+  await timeout(cache.close());
+  assert.equal(cache.stats().sources.length, 0);
+});
+
+test('the estimate fallback counts the view, not the whole graph', async () => {
+  const engine = fakeEngine();
+  const open = engine.openSession;
+  engine.openSession = () => { const s = open(); const run = s.run; s.run = r => (r.op === 'estimate' ? {ok: false, error: 'no'} : run(r)); return s; };
+  const source = fakeSource({a: {revision: 1, ids: nodes(100)}});
+  const cache = createSourceCache({source, engine, importLimit: 10, budgetBytes: 30_000});
+  await cache.use('a', () => {});   // 10 x 2048 fits; 100 x 2048 would not
+  assert.equal(cache.stats().estimateFailures, 1);
+});

@@ -130,7 +130,13 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       const estimate = await session.estimate({op: 'import', graph: rev.graph, ...(importLimit !== undefined ? {limit: importLimit} : {})});
       let need;
       if (estimate.ok) need = estimate.estimate.bytes;
-      else { stats.estimateFailures++; need = rev.graph.nodes.length * 2048 + (rev.graph.edges?.length ?? 0) * 512; }
+      else {
+        // The view's share of the graph: at most the import limit's nodes, the edges in proportion.
+        stats.estimateFailures++;
+        const n = rev.graph.nodes.length;
+        const shown = Math.min(n, importLimit ?? MAX_VIEW_LIMIT);
+        need = shown * 2048 + Math.round((rev.graph.edges?.length ?? 0) * (n ? shown / n : 0)) * 512;
+      }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
       const entry = {session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), dropAfter: false};
@@ -159,13 +165,13 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     let how = 'import';
     try {
       // Feature detection: a session or an engine without `diff` takes the revision as a new import.
-      if (!entry.bounded && typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
+      if (!entry.bounded && !isBounded(rev.graph) && typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
         const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true});
         if (!answer.ok) {
           if (/unsupported operation|unknown op/i.test(String(answer.error))) noDiff.add(entry.engine);
           // A refused diff changed nothing (all or nothing): the session stays as it was.
           else throw fail('engine', `diff refused: ${answer.error ?? 'unknown'}`, {refused: true});
-        } else if (answer.empty || answer.applied) how = 'diff';
+        } else if (answer.empty || answer.applied) { how = 'diff'; entry.bounded = false; }
       }
       if (how === 'import') {
         entry.bounded = isBounded(rev.graph);
@@ -222,7 +228,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     const held_ = inside?.getStore();
     if (held_?.has(id)) return Promise.reject(fail('nested', `use(${id}) was called from inside a callback for ${id}; it would wait for itself`));
     enter(id);
-    return exclusive(id, async () => {
+    const run = exclusive(id, async () => {
       running.add(id);
       try {
         const {entry, how} = await ensure(id, options);
@@ -237,10 +243,12 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
           await measure(id, entry.session);
           if (entry.dropAfter) { entry.dropAfter = false; if (await quiet(drop(id))) stats.evictions++; }
         }
-        leave(id);
-        await quiet(evictUntil(id, () => heldTotal() <= budgetBytes));
       }
     });
+    // After the call, outside its lock (a lock held while taking another's could wait in a cycle): the call no longer
+    // pins its source, and idle sources go if the total is over the budget.
+    const after = async () => { leave(id); await quiet(evictUntil(id, () => heldTotal() <= budgetBytes)); };
+    return run.then(async value => { await after(); return value; }, async error => { await after(); throw error; });
   };
 
   const api = {
@@ -318,7 +326,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       };
     },
 
-    /** Refuses new calls, waits for the calls and loads under way, then ends every session (and its engine, with `openEngine`). */
+    /** Refuses new calls, waits for the calls and loads under way (so not from inside a callback), then ends every session (and its engine, with `openEngine`). */
     async close() {
       closed = true;
       while (locks.size) await Promise.all([...locks.values()]);

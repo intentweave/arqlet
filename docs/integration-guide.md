@@ -899,7 +899,7 @@ Rules:
   on eviction; one shared WASM engine does not (ADR 0023 item 8).
 - **Recovery is a reload.** An evicted source is loaded again at the latest revision. A refresh that fails with the session's
   state unknown (an import or a trap) drops it; a refused diff does not. A source with calls queued or running is never evicted.
-  `close()` refuses new calls, waits for loads under way and ends every session. Inside a callback, `evict` of the same
+  `close()` refuses new calls, waits for calls and loads under way (so it must not be awaited from inside a callback) and ends every session. Inside a callback, `evict` of the same
   source takes effect when the callback ends and a nested `use` of it is refused (`nested`).
 - **Properties are per revision.** Loaded properties are released when a refresh brings no new complete `payload`.
   `cache.properties` is the host-driven stand-in for the demand protocol (#278), which the engine does not answer yet.

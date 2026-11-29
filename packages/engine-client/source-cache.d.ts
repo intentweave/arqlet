@@ -99,13 +99,13 @@ export interface SourceCache {
    * Runs `fn` on the source's session after the earlier calls for that source (one writer per source; different sources
    * run in parallel). Loads the source on first use and brings it to the host's latest revision first.
    */
-  use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind}) => T | Promise<T>, options?: UseOptions): Promise<T>;
+  use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind; behind?: true}) => T | Promise<T>, options?: UseOptions): Promise<T>;
   /** Provisional stand-in for #278: loads `keys` of `ids` from the source into the session's content, only what is missing; resolves with the count of ids loaded. */
   properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
-  /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source it drops the session when the callback ends. */
+  /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source (or while one runs) it resolves at once and drops the session when the callback ends. */
   evict(sourceId: string): Promise<boolean>;
   stats(): SourceCacheStats;
-  /** Refuses new calls, waits for calls and loads under way, then ends every session and the engines opened per source. */
+  /** Refuses new calls, waits for calls and loads under way, then ends every session and the engines opened per source. Not to be awaited from inside a callback (it waits for that callback). */
   close(): Promise<void>;
 }
 
