@@ -12,6 +12,7 @@ pub mod containers;
 pub mod content;
 pub mod coordinator;
 pub mod details;
+pub mod diff;
 pub mod engine_session;
 pub mod estimate;
 pub mod execution;

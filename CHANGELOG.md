@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`diff`: the patch from a new revision of the source graph (#277, provisional).** A host that can only reload a whole
+  revision compares it with the session's source graph by id: `{op: "diff", graph, payload?, apply?}` answers the `patch`
+  (added, removed and changed nodes and edges, memberships) and, in a resident session, the `payload` delta of the new
+  properties; with `apply: true` both are applied as one logged `change` (the incremental patch path), otherwise nothing
+  changes. Through `dispatch` with a `snapshot` it also works (without properties). A difference the patch cannot carry
+  (ports, edge ports, buses, direction/strategy/routing constraints) is reported (`expressible: false`) and applies nothing:
+  import the revision again. `session.diff(graph, {payload, apply})` in `@arqlet/engine-client`. Measured in
+  `benchmarks/results/graph-diff-20261129.md`.
+
 ## 0.11.0 — 2026-11-29
 
 A server and large-graph release. A native Node.js adapter, `@arqlet/node`, comes with prebuilt binaries for four

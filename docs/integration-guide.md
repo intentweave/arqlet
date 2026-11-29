@@ -657,6 +657,37 @@ session's change log (provisional, ADR 0023 step R2). `session.change({patch, pa
 or nothing; `session.changesSince(n)` answers the groups after `n` (or `resync` when they are gone), so a second session
 that holds the snapshot at `n` can apply them and arrive at the same state, byte for byte.
 
+### A host without deltas: reload a revision, diff, apply (provisional)
+
+A host that keeps its graph in a database and can only reload a whole revision (no change data capture) hands the new
+revision to the session and lets the engine find the change. `diff` compares it with the session's source graph by id:
+
+```js
+const rev = await loadRevisionFromDatabase();            // {nodes, edges, ...} as for import
+const props = await loadPropertiesFromDatabase();        // {nodes: {id: {key: value}}, edges: {...}}, complete
+const peek = await session.diff(rev, {payload: props});  // nothing changes: {patch, payload, expressible, nodes, edges, ...}
+if (peek.empty) return;
+if (!peek.expressible) return session.import(rev);       // ports, buses or constraints changed: see peek.reasons
+const done = await session.diff(rev, {payload: props, apply: true}); // one logged change, the patch path
+// done.snapshot, done.sequence: replicas follow with session.changesSince(n) as for any change
+```
+
+Rules:
+
+- `payload` is the **complete** new properties; the diff sets what is new or differs and unsets what is gone. Leave it out
+  and the properties stay. Properties live in the session, so they need a resident session (a `dispatch` request with a
+  `snapshot` takes `graph` and `apply` only).
+- `apply: true` applies the patch and the payload as one change (one group in the change log); an inexpressible difference
+  applies nothing, not even the properties. Its `reasons` name what the patch format cannot carry (ports, edge ports, buses,
+  direction/strategy/routing constraints, the order of membership dimensions); import the revision again then. A refused
+  or stale request (`expectedRevision`, `expectedSequence`) changes nothing.
+- A changed or reparented node is removed and added again with its subtree and the edges at it, so one renamed container
+  costs its subtree (`nodes.rewritten` counts what is written again only for that). A revision that changes most of the
+  graph is as large as the graph and is laid out in full by the patch path, as any large patch is.
+- The graph after the diff equals the revision as a set of nodes and edges; the lists keep the earlier order and append
+  the additions. Edges without a target are left out and counted (`omittedUnresolvedEdges`), as an import leaves them out.
+- Cost at 100k to 1M nodes against reloading: `benchmarks/results/graph-diff-20261129.md`.
+
 ## 7. Keeping and sharing a view
 
 `controller.bookmark()` returns the view as a value: the engine's intent (open groups, pages, filter, options), the

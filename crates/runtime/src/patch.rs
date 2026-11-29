@@ -639,7 +639,7 @@ fn has_buses(view: &Graph) -> bool {
 /// The memberships after a patch: `removeMemberships` first (a whole dimension, or a group with the groups nested in it;
 /// unknown ones refused), then `memberships` (a dimension of the same id takes the groups given, replacing a group of the
 /// same id and appending new ones, and a label if one is given; a new dimension is appended).
-fn patched_memberships(
+pub(crate) fn patched_memberships(
     old: &arqlet_model::Memberships,
     patch: &GraphPatch,
 ) -> Result<arqlet_model::Memberships, String> {

@@ -102,6 +102,36 @@ export interface ChangeGroup {
   expectedSequence?: number;
 }
 
+/** Provisional (#277): the complete properties of a new revision, as `content` answers them. */
+export interface DiffProperties {
+  nodes?: Record<string, Record<string, unknown>>;
+  edges?: Record<string, Record<string, unknown>>;
+}
+
+/** Provisional (#277): what `diff` found. `snapshot` (the new state) and `sequence` are there only when it was applied. */
+export interface DiffAnswer {
+  ok: true;
+  /** The patch that leads from the session's source graph to the new revision (empty object: no structural change). */
+  patch: GraphPatch;
+  /** The `payload` change that leads to the new properties, when they were given and differ. */
+  payload?: Omit<PayloadChange, 'expectedContentRevision'>;
+  /** False when the patch cannot carry the difference (ports, edge ports, buses, direction/strategy/routing constraints, the order of membership dimensions): import the revision again. */
+  expressible: boolean;
+  reasons: string[];
+  /** Nothing differs. */
+  empty: boolean;
+  applied: boolean;
+  nodes: {added: number; removed: number; changed: number; rewritten: number};
+  edges: {added: number; removed: number; changed: number; rewritten: number};
+  memberships: boolean;
+  properties: {nodesSet: number; edgesSet: number; nodesUnset: number; edgesUnset: number};
+  /** Edges of the new revision without a target: left out, as an import leaves them out. */
+  omittedUnresolvedEdges: number;
+  snapshot?: SessionResult['snapshot'];
+  sequence?: number;
+  contentRevision?: number;
+}
+
 /** The content's revision and counts after a change; ids the structure does not have are kept and counted. */
 export interface PayloadAnswer {
   ok: true;
@@ -249,6 +279,12 @@ export interface Session {
   payload(change: PayloadChange): Promise<PayloadAnswer | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R2): structure and content changed as one group; the answer has its `sequence`. */
   change(group: ChangeGroup): Promise<SessionResult & {sequence?: number; contentRevision?: number}>;
+  /**
+   * Provisional (#277): the patch from a new revision of the source graph (and the complete new properties, resident
+   * sessions only) to the session's, compared by id. With `apply` an expressible change is applied as one change; a
+   * change the patch cannot carry (ports, buses, constraints) is reported (`expressible: false`) and nothing changes.
+   */
+  diff(graph: Graph, init?: {payload?: DiffProperties; apply?: boolean}): Promise<DiffAnswer | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
   /**

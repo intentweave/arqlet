@@ -632,3 +632,36 @@ test('an overview session continues a new graph with an empty start by id, and a
   await kept.close();
   await sent.close();
 });
+
+test('diff returns the patch without a change, applies it as one change, and refuses properties without a resident session', async () => {
+  const sent = [];
+  const open = () => ({
+    run: async request => {
+      sent.push(request);
+      if (request.op === 'import') return {ok: true, revision: 0, layoutVersion: 0, collapsedIds: []};
+      if (!request.apply) return {ok: true, applied: false, patch: {nodes: [{id: 'z'}]}, expressible: true, empty: false};
+      return {ok: true, applied: true, patch: {nodes: [{id: 'z'}]}, expressible: true, revision: 1, layoutVersion: 1,
+        collapsedIds: [], sequence: 3, contentRevision: 2, scene: {nodes: []}};
+    },
+  });
+  const run = async () => ({ok: false});
+  run.openSession = open;
+  const session = createSession(run, {resident: true});
+  assert.equal((await session.diff({nodes: []})).error, 'Nothing imported yet.');
+  await session.import(graph);
+  const peek = await session.diff({nodes: []}, {payload: {nodes: {a: {k: 1}}}});
+  assert.equal(peek.applied, false);
+  assert.deepEqual(peek.patch, {nodes: [{id: 'z'}]});
+  assert.equal(session.snapshot.revision, 0, 'a diff alone changes nothing');
+  const request = sent.at(-1);
+  assert.deepEqual([request.op, request.apply, request.expectedRevision, request.expectedLayoutVersion], ['diff', false, 0, 0]);
+  assert.deepEqual(request.payload, {nodes: {a: {k: 1}}});
+  const done = await session.diff({nodes: []}, {apply: true});
+  assert.equal(done.applied, true);
+  assert.deepEqual([done.sequence, done.contentRevision, done.snapshot.revision], [3, 2, 1]);
+  assert.equal(session.snapshot.revision, 1, 'an applied diff is the new state');
+  assert.equal(await session.scene(), (await session.scene()), 'its scene is remembered for that state');
+  // Without a resident session the properties have no place.
+  const plain = createSession(async () => ({ok: true, snapshot: {revision: 0, layoutVersion: 0, collapsedIds: []}}), {resident: false});
+  assert.match((await plain.diff({nodes: []}, {payload: {}})).error, /resident session/);
+});
