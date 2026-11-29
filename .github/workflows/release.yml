@@ -31,7 +31,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: version
         env:
           REF: ${{ github.ref_name }}
@@ -39,16 +39,16 @@ jobs:
         run: |
           v="${INPUT:-$REF}"; v="${v#v}"
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - run: node tools/release-check.mjs "${{ steps.version.outputs.version }}" --notes release-notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
       - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup target add wasm32-unknown-unknown --toolchain stable
-      - uses: Swatinem/rust-cache@v2.7.3
+      - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo +stable fmt --all -- --check
       - run: python3 benchmarks/generate.py --no-manifest
       - run: cargo +stable test --workspace --locked
@@ -89,7 +89,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
       # Look first, log in only when something is left: the login fails without trusted publishing, and a tag after a
       # release by hand has nothing to publish.
@@ -127,9 +127,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # No `registry-url`: it writes a token into .npmrc, which keeps npm from using OIDC.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       # Trusted publishing needs npm 11.5.1 or later; provenance comes with it.
@@ -151,7 +151,7 @@ jobs:
           done
       # The native Node adapter: the four platform packages from the `node-binaries` artifacts, all of them or the release
       # fails (no partial set), then @arqlet/node, which depends on them.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: node-package-*
           path: ${{ runner.temp }}/node-packages
@@ -181,7 +181,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
       - env:

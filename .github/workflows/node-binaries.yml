@@ -49,7 +49,7 @@ jobs:
       KEY: ${{ matrix.key }}
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The matrix agrees with tools/node-platforms.mjs
         run: |
           node tools/node-platforms.mjs --check
@@ -59,13 +59,13 @@ jobs:
             if (!p || p.runner !== process.argv[1]) throw Error('matrix entry ' + process.env.KEY + ' differs from tools/node-platforms.mjs');
           " "${{ matrix.os }}"
       - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
-      - uses: Swatinem/rust-cache@v2.7.3
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: node-${{ matrix.key }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - run: python benchmarks/generate.py --no-manifest
@@ -130,7 +130,7 @@ jobs:
             console.log('native ok, WASM fallback ok');
           "
           test -f "node_modules/@arqlet/node-$KEY/arqlet.node"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: node-package-${{ matrix.key }}
           path: ${{ runner.temp }}/out/*.tgz
