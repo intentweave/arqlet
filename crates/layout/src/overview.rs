@@ -449,20 +449,17 @@ impl Hierarchy {
 }
 
 /// The index of every node of a graph by id.
-fn index_of(graph: &Graph) -> BTreeMap<&str, usize> {
-    graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, node)| (node.id.as_str(), i))
-        .collect()
+///
+/// Provisional (#262): interned by hash (`arqlet_model::ids::IdIndex`), the last node of an id as collecting into a map had it.
+fn index_of(graph: &Graph) -> arqlet_model::ids::IdIndex<'_> {
+    arqlet_model::ids::IdIndex::last(graph.nodes.iter().map(|node| node.id.as_str()))
 }
 
 /// The ends of an edge as node indices, when both are nodes of the graph.
-fn ends_of(index: &BTreeMap<&str, usize>, e: &Edge) -> Option<(usize, usize)> {
+fn ends_of(index: &arqlet_model::ids::IdIndex<'_>, e: &Edge) -> Option<(usize, usize)> {
     Some((
-        *index.get(e.source.as_str())?,
-        *index.get(e.target.as_deref()?)?,
+        index.get(e.source.as_str())?,
+        index.get(e.target.as_deref()?)?,
     ))
 }
 
@@ -483,11 +480,7 @@ pub fn hierarchy(graph: &Graph) -> Hierarchy {
     let parent: Vec<Option<usize>> = graph
         .nodes
         .iter()
-        .map(|node| {
-            node.parent_id
-                .as_deref()
-                .and_then(|p| index.get(p).copied())
-        })
+        .map(|node| node.parent_id.as_deref().and_then(|p| index.get(p)))
         .collect();
     let (edges, weights): (Vec<(usize, usize)>, Vec<f64>) = graph
         .edges

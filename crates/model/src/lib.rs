@@ -1,6 +1,7 @@
 //! Portable graph and resumable scene contract for the first prototype.
 pub mod clock;
 pub mod grouping;
+pub mod ids;
 pub mod math;
 pub mod outline;
 
@@ -969,47 +970,63 @@ pub struct RouteConflict {
     pub node_id: String,
 }
 pub fn validate(graph: &Graph) -> Result<(), String> {
-    let mut nodes = BTreeMap::new();
-    for n in &graph.nodes {
-        if n.id.is_empty() || nodes.insert(n.id.as_str(), n).is_some() {
-            return Err("Empty or duplicate node ID".into());
-        }
+    // Provisional (#262): ids are interned for this pass (`ids::IdIndex`, hashing instead of an ordered map of long, similar
+    // strings), and the walks and checks run on positions. The same errors in the same order as with maps.
+    if graph.nodes.len() > ids::MAX_IDS || graph.edges.len() > ids::MAX_IDS {
+        return Err("Too many nodes or edges".into());
     }
+    if graph.nodes.iter().any(|n| n.id.is_empty()) {
+        return Err("Empty or duplicate node ID".into());
+    }
+    let nodes = ids::IdIndex::unique(graph.nodes.iter().map(|n| n.id.as_str()))
+        .map_err(|_| "Empty or duplicate node ID".to_string())?;
     // Every node's walk to the top: it stops at a node whose own walk ended well already, so the whole check is linear. The
     // first node (in order) whose walk fails gives the error, the same as a full walk from each node would.
-    let mut good: BTreeSet<&str> = BTreeSet::new();
-    for n in &graph.nodes {
-        let mut seen = BTreeSet::from([n.id.as_str()]);
+    let mut good = vec![false; graph.nodes.len()];
+    let mut walked = vec![usize::MAX; graph.nodes.len()];
+    let mut chain: Vec<usize> = Vec::new();
+    for (start, n) in graph.nodes.iter().enumerate() {
+        chain.clear();
+        chain.push(start);
+        walked[start] = start;
         let mut parent = n.parent_id.as_deref();
         while let Some(id) = parent {
-            if good.contains(id) {
+            // A parent that is no node is neither good nor walked: the walk fails there.
+            let at = nodes
+                .get(id)
+                .ok_or_else(|| format!("Missing parent: {id}"))?;
+            if good[at] {
                 break;
             }
-            if !seen.insert(id) {
+            if walked[at] == start {
                 return Err(format!("Containment cycle: {id}"));
             }
-            parent = nodes
-                .get(id)
-                .ok_or_else(|| format!("Missing parent: {id}"))?
-                .parent_id
-                .as_deref();
+            walked[at] = start;
+            chain.push(at);
+            parent = graph.nodes[at].parent_id.as_deref();
         }
-        good.extend(seen);
+        for &at in &chain {
+            good[at] = true;
+        }
     }
     graph.memberships.validate()?;
-    let mut edges = BTreeSet::new();
-    for e in &graph.edges {
-        if !edges.insert(&e.id) {
+    // The first edge (in order) that repeats an earlier id fails at its turn, after the checks of the edges before it.
+    let (edges, repeated) = match ids::IdIndex::unique(graph.edges.iter().map(|e| e.id.as_str())) {
+        Ok(index) => (index, None),
+        Err(at) => (ids::IdIndex::default(), Some(at)),
+    };
+    for (k, e) in graph.edges.iter().enumerate() {
+        if repeated == Some(k) {
             return Err(format!("Duplicate edge: {}", e.id));
         }
         if e.weight == Some(0) {
             return Err(format!("Edge weight must be at least 1: {}", e.id));
         }
-        if !nodes.contains_key(e.source.as_str()) {
+        if !nodes.contains(e.source.as_str()) {
             return Err(format!("Missing source: {}", e.id));
         }
         if let Some(t) = &e.target {
-            if !nodes.contains_key(t.as_str()) {
+            if !nodes.contains(t.as_str()) {
                 return Err(format!("Missing target: {}", e.id));
             }
         }
@@ -1019,7 +1036,7 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         if port.id.is_empty() || ports.insert(port.id.as_str(), port).is_some() {
             return Err("Duplicate or empty port ID".into());
         }
-        if !nodes.contains_key(port.node_id.as_str())
+        if !nodes.contains(port.node_id.as_str())
             || !port.offset.is_finite()
             || !(0.0..=1.0).contains(&port.offset)
         {
@@ -1027,19 +1044,14 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         }
     }
     let mut bindings = BTreeSet::new();
-    // Edge ids are unique here (checked above), so a map finds the edge a search would.
-    let by_id: BTreeMap<&str, &Edge> = if graph.edge_ports.is_empty() {
-        BTreeMap::new()
-    } else {
-        graph.edges.iter().map(|e| (e.id.as_str(), e)).collect()
-    };
     for binding in &graph.edge_ports {
         if !bindings.insert(&binding.edge_id) {
             return Err("Duplicate edge port binding".into());
         }
-        let edge = *by_id
+        // Edge ids are unique here (checked above), so the index finds the edge a search would.
+        let edge = &graph.edges[edges
             .get(binding.edge_id.as_str())
-            .ok_or("Port binding references unknown edge")?;
+            .ok_or("Port binding references unknown edge")?];
         for (id, node) in [
             (binding.source_port.as_ref(), Some(&edge.source)),
             (binding.target_port.as_ref(), edge.target.as_ref()),
@@ -2250,10 +2262,13 @@ impl GraphIndex {
     }
 
     fn with_lookup(graph: &Graph, node: NodeLookup) -> Self {
+        // Parents and ends are resolved through an interned table (#262): one hash per id instead of a search by
+        // comparing long ids. The first node of an id, as `node` has it.
+        let table = ids::IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
         let parent: Vec<Option<usize>> = graph
             .nodes
             .iter()
-            .map(|n| n.parent_id.as_deref().and_then(|p| node.get(p).copied()))
+            .map(|n| n.parent_id.as_deref().and_then(|p| table.get(p)))
             .collect();
         let mut container = vec![false; graph.nodes.len()];
         for p in parent.iter().flatten() {
@@ -2264,8 +2279,8 @@ impl GraphIndex {
             .iter()
             .map(|e| {
                 (
-                    node.get(e.source.as_str()).copied(),
-                    e.target.as_deref().and_then(|t| node.get(t).copied()),
+                    table.get(e.source.as_str()),
+                    e.target.as_deref().and_then(|t| table.get(t)),
                 )
             })
             .collect();
