@@ -883,7 +883,64 @@ sessions in parallel threads, but a crash takes the whole process, and their res
 heap the estimate stands for (up to 3 times on macOS's allocator in the measurement). Budget each kind with its own estimate:
 a native engine answers `native64`, a WASM engine `wasm32`.
 
-## 11. Checklist
+## 11. A graph for views next to your database: the source cache (provisional)
+
+A host that keeps its graph in a database (PostgreSQL, Apache AGE, files) can keep the resident sessions as a cache per
+source: the structure of each source complete in memory, properties loaded when asked for, new revisions applied as
+patches, the least recently used idle source evicted under a byte budget. It is not a database: nothing persists, the
+database stays the truth, one writer per source. The scope and the consistency rules are in
+[ADR 0031](adr/0031-in-memory-graph-for-views.md); `examples/graph-store` runs it over a folder of revision files.
+
+You implement `GraphSource` (three methods; types in `packages/engine-client/source-cache.d.ts`) and let
+`createSourceCache` do the rest:
+
+```js
+import {createSourceCache} from '@arqlet/engine-client/source-cache.js';
+import {loadEngine} from '@arqlet/node';                 // or the WASM engine; any engine with sessions
+
+const cache = createSourceCache({
+  engine: await loadEngine(),
+  budgetBytes: 4 * 2 ** 30,                              // estimated heap bytes of all resident sources
+  source: {
+    latestRevision: id => db.one('SELECT rev FROM sources WHERE id = $1', [id]),            // cheap
+    loadRevision: async id => ({revision, graph: await readStructure(id)}),                  // complete, one consistent read
+    loadProperties: (id, revision, ids, keys) => readProperties(id, revision, ids, keys),   // on demand
+  },
+});
+
+// Every request goes through `use`: loaded on first use, brought to the latest revision, serialized per source.
+const scene = await cache.use('orders', session => session.scene());
+const fresh = await cache.use('orders', s => s.scene(), {minRevision: lastWrittenRevision});   // refuses a lagging source
+await cache.properties('orders', {nodes: ['n1', 'n2']}, ['owner']);   // before a query or `details` that reads `owner`
+```
+
+Rules:
+
+- **Revisions are yours.** A number or text from your store, compared by equality; text revisions have no order, and
+  `minRevision` with them is the error `type`. A read that must see its own write passes `minRevision` (numbers): the check
+  happens before the session is touched, and a source that is behind answers the error `stale`. A source whose latest
+  revision is a *lower* number than the held one (a lagging replica) is not applied (`info.behind`, `how: 'behind'`)
+  unless you pass `allowRollback: true` (a restored database).
+- **Refresh by `diff`** where the session has `session.diff` (#277); otherwise, or where the patch cannot carry the change
+  (ports, buses, constraints), the revision is imported again and the view state of that source (open groups, pins) starts
+  over. `info.how` of `use` says which (`load`, `diff`, `import`, `unchanged`, `behind`). A graph larger than the import
+  limit (default 10 000 nodes) is always refreshed by import: the diff compares with the selection the engine kept. A
+  refused diff leaves the session as it was and the error reaches the caller; an older engine without `diff` is noticed
+  once and imports from then on.
+- **Budget and eviction.** Admission by `estimate` of the import, then the measured size; idle sources are evicted least
+  recently used first; a source in use is not; a source alone over the budget is refused (`tooLarge`), a full cache with
+  nothing idle refuses the load (`budget`). With WASM, one engine per source (`openEngine`, `closeEngine`) returns memory
+  on eviction; one shared WASM engine does not (ADR 0023 item 8).
+- **Recovery is a reload.** An evicted source is loaded again at the latest revision. A refresh that fails with the session's
+  state unknown (an import or a trap) drops it; a refused diff does not. A source with calls queued or running is never evicted.
+  `close()` refuses new calls, waits for calls and loads under way (so it must not be awaited from inside a callback) and ends every session. Inside a callback, `evict` of the same
+  source takes effect when the callback ends and a nested `use` of it is refused (`nested`).
+- **Properties are per revision.** Loaded properties are released when a refresh brings no new complete `payload`.
+  `cache.properties` is the host-driven stand-in for the demand protocol (#278), which the engine does not answer yet.
+- **Several pods:** stick every request of a source to one pod and give each its own budget; warm start from a stored
+  snapshot (#279) is not built.
+
+## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
 - Every operation goes through the engine (`dispatch` or a session), so it runs in all three modes.
