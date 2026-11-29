@@ -5,6 +5,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Source cache: a large hierarchical source keeps its structure (provisional, ADR 0031).** `createSourceCache` imports a
+  hierarchical source with more nodes than `importLimit` (default 10000) with `levelOfDetail: {nodes: limit}` unless
+  `importOptions` is given (it wins as a whole; `{}` opts out), so no nodes are dropped and `diff` and `changeNodes` keep
+  working. Small and flat sources are unchanged. Tests: `source-cache-lod.test.mjs`.
 - **Warm start from a stored snapshot (#305; provisional).** `@arqlet/engine-client`: `GraphSource.loadSnapshot` and
   `saveSnapshot` (optional) let `createSourceCache` start a source from a stored whole snapshot instead of importing it
   (`how: 'snapshot'`; a newer revision is applied by `diff`; an absent, lean, other-engine-version, other-options, damaged

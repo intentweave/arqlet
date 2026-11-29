@@ -26,7 +26,9 @@ const setOf = payload => {
  * Creates the cache. `source` is the host's `GraphSource`. The engine is `engine` (shared by all sessions: `@arqlet/node`,
  * or one WASM engine) or `openEngine(sourceId)` (one per source, for example a worker; `closeEngine(engine)` ends it when
  * its source is evicted). `budgetBytes` bounds the estimated heap of all resident sources together (default: no bound).
- * `importLimit` and `importOptions` are those of `session.import`. `allowRollback` (default false): a source whose latest
+ * `importLimit` and `importOptions` are those of `session.import`. A hierarchical source with more nodes than the limit (default
+ * `MAX_VIEW_LIMIT`) is imported with `{levelOfDetail: {nodes: limit}}` unless `importOptions` is given (it wins as a whole;
+ * `{}` opts out): the whole structure is kept, containers collapsed, and diffs stay possible (ADR 0031). `allowRollback` (default false): a source whose latest
  * revision is a lower number than the one held is applied too (a restored database); otherwise it is not applied (see
  * `how: 'behind'`). `layoutMode` (provisional, #294): `'onDemand'` (the default) puts each session in the engine's on-demand
  * layout mode: a refresh by `diff` updates the source graph at once and leaves the layout pending until something asks for
@@ -119,8 +121,21 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   // A numerically lower revision than the one held, and rollback not asked for.
   const lags = (revision, held) => !allowRollback && typeof revision === 'number' && typeof held === 'number' && revision < held;
 
+  // The options of an import of `graph`: the caller's `importOptions` if given (even `{}`: the opt-out), else, for a
+  // hierarchical source over the import limit, a level of detail within the limit (the whole structure is kept, containers
+  // collapsed, instead of the engine's `limit` dropping nodes); anything else gets none, as before. A flat graph has no
+  // container to collapse, so the limit still selects.
+  const hierarchical = nodes => nodes.some(n => n.parentId !== undefined && n.parentId !== null);
+  const optionsFor = graph => {
+    if (importOptions) return importOptions;
+    const nodes = graph.nodes ?? [];
+    const limit = importLimit ?? MAX_VIEW_LIMIT;
+    return nodes.length > limit && hierarchical(nodes) ? {levelOfDetail: {nodes: limit}} : undefined;
+  };
+
   const importInto = async (session, graph, payload) => {
-    const imported = await session.import(graph, {...(importLimit !== undefined ? {limit: importLimit} : {}), ...(importOptions ? {options: importOptions} : {})});
+    const options = optionsFor(graph);
+    const imported = await session.import(graph, {...(importLimit !== undefined ? {limit: importLimit} : {}), ...(options ? {options} : {})});
     if (!imported.ok) throw fail('engine', `import failed: ${imported.error ?? 'unknown'}`);
     const set = setOf(payload);
     if (set) {
@@ -174,7 +189,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false};
+      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false, options: optionsFor(rev.graph)};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -231,7 +246,8 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     const snap = record.snapshot;
     if (!snap || typeof snap !== 'object' || record.revision === undefined) return reject('invalid');
     if (!snap.sourceGraph) return reject(snap.sourceDigest ? 'lean' : 'invalid');
-    if (stable(record.options) !== stable(importOptions) || record.limit !== importLimit) return reject('options');
+    const options = optionsFor(snap.sourceGraph);
+    if (stable(record.options) !== stable(options) || record.limit !== importLimit) return reject('options');
     const latest = await source.latestRevision(id);
     const current = latest === record.revision;
     if (!current && lags(latest, record.revision)) return reject('ahead');
@@ -283,7 +299,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         const answer = await session.payload({loaded: {}});
         if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
       }
-      const entry = {sourceId: id, session, engine: eng, revision: record.revision, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true};
+      const entry = {sourceId: id, session, engine: eng, revision: record.revision, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true, options};
       entries.set(id, entry);
       await measure(id, session);
       if (!current) {
@@ -312,7 +328,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   const saveBack = async entry => {
     if (typeof source.saveSnapshot !== 'function') return false;
     try {
-      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, options: importOptions, limit: importLimit});
+      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, options: entry.options, limit: importLimit});
       await source.saveSnapshot(entry.sourceId, record);
       stats.snapshots.saved++;
       return true;
