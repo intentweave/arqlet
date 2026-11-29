@@ -43,6 +43,61 @@ export interface PayloadChange {
   unset?: {nodes?: Record<string, string[]>; edges?: Record<string, string[]>};
   clear?: boolean;
   expectedContentRevision?: number;
+  /**
+   * Provisional (#278, demand protocol): what the host loaded with this change. The first `loaded` of a session puts it in
+   * on-demand mode: a property that is neither present nor marked as loaded is *not loaded*, and a query, `details` or `find`
+   * that needs it answers a demand instead of reading null. `{}` starts the mode with nothing loaded; `{complete: true}`
+   * ends it (the content is complete, a missing key is null). A new import ends it too.
+   */
+  loaded?: LoadedMarks;
+}
+
+/** Provisional (#278): which properties a host loaded. */
+export interface LoadedMarks {
+  /** `key` is loaded for the elements of `kinds` (labels for nodes, types for edges), or for the listed `ids`, or for every element when neither is given; absent values are known absent. */
+  columns?: Array<{on: 'nodes' | 'edges'; key: string; kinds?: string[]; ids?: string[]}>;
+  /** Every property of these elements is loaded. */
+  rows?: {nodes?: string[]; edges?: string[]};
+  /** True: the content is complete from here on (ends the on-demand mode). */
+  complete?: boolean;
+}
+
+/**
+ * Provisional (#278): what a query, `details` or `find` needs loaded. `columns`: one key of the elements of `kinds`, of the
+ * listed `ids`, or of every element when it has neither. `rows`: every property of the listed elements. `round` counts the
+ * demands of one request (pass it back with the next ask).
+ */
+export interface Demand {
+  columns: Array<{on: 'nodes' | 'edges'; key: string; kinds?: string[]; ids?: string[]}>;
+  rows: {nodes: string[]; edges: string[]};
+  round: number;
+}
+
+/** Provisional (#278): the answer of a read on an on-demand session when properties are missing. Nothing was read as null. */
+export interface DemandAnswer {
+  ok: false;
+  error: string;
+  demand: Demand;
+  /** The cells the demand asks for (elements times keys; for rows, elements). */
+  demandSize: number;
+}
+
+/** Provisional (#278): a demand larger than `maxDemand` is refused with its size. */
+export interface DemandRefused {
+  ok: false;
+  error: string;
+  demandSize: number;
+  maxDemand: number;
+}
+
+/** Provisional (#278): the limits and the round of a request on an on-demand session. */
+export interface DemandInit {
+  /** The most cells (elements times keys) a demand may ask for; default 100 000. */
+  maxDemand?: number;
+  /** A column demand lists the ids missing up to this many, else names the kinds; default 256. */
+  maxDemandIds?: number;
+  /** The `round` of the last demand, when this repeats a request after loading. */
+  round?: number;
 }
 
 /** Provisional (ADR 0023, R7): what a session holds, in estimated heap bytes per part. */
@@ -169,6 +224,10 @@ export interface QueryInit {
   maxSteps?: number;
   maxRows?: number;
   maxHops?: number;
+  /** Provisional (#278): see {@link DemandInit}. */
+  maxDemand?: number;
+  maxDemandIds?: number;
+  round?: number;
 }
 
 /**
@@ -206,6 +265,9 @@ export interface QueryAnswer {
 }
 
 export type ReadAnswer<T> = ({ok: true} & T) | {ok: false; error: string};
+
+/** Provisional (#278): the answer of a read that may ask for properties (`query`, `details`, `find`). */
+export type DemandReadAnswer<T> = ReadAnswer<T> | DemandAnswer | DemandRefused;
 
 /** Provisional: one graph, its current snapshot, and changes applied in order with revision checks. */
 export interface Session {
@@ -264,17 +326,17 @@ export interface Session {
    * Provisional (read only): what the engine knows about a node or an edge (a drawn line or an edge of the source graph):
    * the containers above a node and the box that shows it, what a collapsed box holds, the edges a line stands for.
    */
-  details(target: DetailTarget, init?: {limit?: number}): Promise<ReadAnswer<DetailsAnswer>>;
+  details(target: DetailTarget, init?: {limit?: number} & DemandInit): Promise<DemandReadAnswer<DetailsAnswer>>;
   /**
    * Provisional (read only): the nodes whose label or id contains `query` (ignoring case), best first, with the box that
    * shows each; at most `limit` (default 20), only `nodeKinds` if given.
    */
-  find(query: string, init?: {limit?: number; nodeKinds?: string[]; key?: string}): Promise<ReadAnswer<FindAnswer>>;
+  find(query: string, init?: {limit?: number; nodeKinds?: string[]; key?: string} & DemandInit): Promise<DemandReadAnswer<FindAnswer>>;
   /**
    * Provisional (ADR 0021, M5b; read only): an openCypher query over the session's source graph and its content. Needs an
    * engine built with the cargo feature `query`; otherwise `{ok: false, error}` says so. See {@link QueryAnswer}.
    */
-  query(text: string, init?: QueryInit): Promise<ReadAnswer<QueryAnswer>>;
+  query(text: string, init?: QueryInit): Promise<DemandReadAnswer<QueryAnswer>>;
   /**
    * Provisional (ADR 0023, R1): sets, unsets or clears properties in the session's content (beside the snapshot, never in
    * it). Needs a resident session.

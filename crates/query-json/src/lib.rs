@@ -8,11 +8,20 @@
 //! (the execution limits of ADR 0021 item 11). Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
 //! `{"edge": id}`, maps as `{"map": {key: value}}`; every object in a row is one of the three), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what
 //! the query could see). Errors read `query <class>: message`.
+//!
+//! Demand (provisional, #278): with a payload source that loads on demand ([`PayloadSource::on_demand`]) a property that is
+//! not known is never read as null. The answer is then `{ok: false, demand: {columns: [{on, key, kinds | ids}], rows:
+//! {nodes, edges}, round}, error}` when something the query reads is missing, or `{ok: false, error, demandSize, maxDemand}`
+//! when what it would load exceeds the limit (`maxDemand` cells, default [`DEFAULT_MAX_DEMAND`]). A `columns` entry asks
+//! for one key of the elements of `kinds` (labels for `on: "nodes"`, types for `on: "edges"`), or of the listed `ids` when
+//! few are missing (`maxDemandIds`, default [`DEFAULT_MAX_DEMAND_IDS`]), or of every element when it has neither; `rows`
+//! asks for every property of the listed elements. The request's `round` (0 for the first) is returned incremented.
 #![forbid(unsafe_code)]
 
 use arqlet_model::Graph;
-use arqlet_query::{GraphStore, Limits, Value as Cell};
-use arqlet_query_model::{value_of, ModelStore, PayloadSource};
+use arqlet_query::demand::{self, Target, Watching};
+use arqlet_query::{execute, EdgeId, GraphStore, Limits, NodeId, Value as Cell};
+use arqlet_query_model::{value_of, ModelStore, PayloadSource, VIRTUAL_KEYS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +35,13 @@ pub struct Outcome {
     /// The edge ids in the rows, once each, in the order they first appear.
     pub edges: Vec<String>,
 }
+
+/// The most cells (elements times keys; for a row demand, elements) one demand may ask for unless the request says
+/// `maxDemand` (provisional).
+pub const DEFAULT_MAX_DEMAND: u64 = 100_000;
+
+/// The most elements a column demand lists by id before it asks for the whole kind instead (`maxDemandIds`; provisional).
+pub const DEFAULT_MAX_DEMAND_IDS: u64 = 256;
 
 /// Runs the request `v` over `graph` with the properties of `payload`.
 pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outcome, String> {
@@ -66,8 +82,23 @@ pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outc
     }
 
     let store = ModelStore::new(graph, payload);
-    let result = arqlet_query_cypher::run(text, &store, &params, limits)
+    let plan = arqlet_query_cypher::lower(text)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
+    let failed = |e: arqlet_query::QueryError| format!("query {}: {}", e.class.as_str(), e.message);
+    let result = if payload.on_demand() {
+        match run_on_demand(&plan, &store, payload, &params, limits, v)? {
+            Ok(result) => result,
+            Err(demanded) => {
+                return Ok(Outcome {
+                    answer: demanded,
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                })
+            }
+        }
+    } else {
+        execute(&plan, &store, &params, limits).map_err(failed)?
+    };
 
     /// The ids an answer names, each once, in the order they first appear.
     #[derive(Default)]
@@ -131,4 +162,273 @@ pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outc
         nodes: seen.nodes,
         edges: seen.edges,
     })
+}
+
+/// What the request asks of a demand: the limits and the round.
+struct DemandRequest {
+    max_cells: u64,
+    max_ids: usize,
+    round: u64,
+}
+
+fn demand_request(v: &Value) -> Result<DemandRequest, String> {
+    let number = |key: &str, default: u64| -> Result<u64, String> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(n) => n
+                .as_u64()
+                .ok_or_else(|| format!("query {key} must be a whole number")),
+        }
+    };
+    Ok(DemandRequest {
+        max_cells: number("maxDemand", DEFAULT_MAX_DEMAND)?,
+        max_ids: number("maxDemandIds", DEFAULT_MAX_DEMAND_IDS)?.min(usize::MAX as u64) as usize,
+        round: number("round", 0)?,
+    })
+}
+
+/// How one key is asked for.
+enum Ask {
+    /// The listed elements.
+    Ids(BTreeSet<String>),
+    /// Every element of the kinds (`None`: of any kind); `scope` is how many that is.
+    Kinds(Option<Vec<String>>, u64),
+}
+
+/// What a query needs loaded before it can answer: columns by (target, key), and every property of some elements.
+#[derive(Default)]
+struct Needs {
+    columns: BTreeMap<(Target, String), Ask>,
+    rows_nodes: Vec<String>,
+    rows_edges: Vec<String>,
+}
+
+impl Needs {
+    /// The cells it asks for: the elements listed, the elements of the kinds, the rows.
+    fn cells(&self) -> u64 {
+        self.columns
+            .values()
+            .map(|a| match a {
+                Ask::Ids(ids) => ids.len() as u64,
+                Ask::Kinds(_, scope) => *scope,
+            })
+            .sum::<u64>()
+            + (self.rows_nodes.len() + self.rows_edges.len()) as u64
+    }
+
+    /// The answer: the demand, or the refusal when it is larger than the limit.
+    fn answer(mut self, request: &DemandRequest) -> Value {
+        let cells = self.cells();
+        if cells > request.max_cells {
+            return json!({
+                "ok": false,
+                "error": format!(
+                    "query demand refused: the properties it needs are {cells} cells (elements times keys), the limit is {} (maxDemand)",
+                    request.max_cells
+                ),
+                "demandSize": cells,
+                "maxDemand": request.max_cells,
+            });
+        }
+        let columns: Vec<Value> = self
+            .columns
+            .iter()
+            .map(|((target, key), ask)| {
+                let mut c = json!({"on": match target {Target::Nodes => "nodes", Target::Edges => "edges"}, "key": key});
+                match ask {
+                    Ask::Ids(ids) => c["ids"] = json!(ids),
+                    Ask::Kinds(Some(kinds), _) => c["kinds"] = json!(kinds),
+                    Ask::Kinds(None, _) => {}
+                }
+                c
+            })
+            .collect();
+        self.rows_nodes.sort();
+        self.rows_edges.sort();
+        let what: Vec<&str> = self
+            .columns
+            .keys()
+            .map(|(_, k)| k.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        json!({
+            "ok": false,
+            "error": format!(
+                "query demand: properties not loaded yet (keys: {}; every property of {} nodes and {} edges)",
+                what.join(", "), self.rows_nodes.len(), self.rows_edges.len()
+            ),
+            "demand": {
+                "columns": columns,
+                "rows": {"nodes": self.rows_nodes, "edges": self.rows_edges},
+                "round": request.round + 1,
+            },
+            "demandSize": cells,
+        })
+    }
+}
+
+/// The query on a source that loads on demand: `Ok(Ok(result))` when everything it reads is known, `Ok(Err(answer))` with the
+/// demand (or its refusal) when not, `Err` for a request that cannot be read or a query that fails with nothing missing.
+///
+/// The plan runs first on a store that never reads an unknown property as a value but remembers it, so a demand is for what
+/// the query actually reads: a selective query asks for the few elements it reaches, not for a whole kind. What was read and
+/// not known is demanded as the properties of those elements when the plan indexes by a computed key (the keys are not
+/// known: every property of the elements), else as (key, ids); when more than `maxDemandIds` elements miss a key the demand
+/// names the kinds of those elements instead, if that fits `maxDemand` (the host loads one column), else the ids if those
+/// fit. To spare a round, the keys the plan names (`demand::analyze`) are added by id for the elements they are read from,
+/// where that is no more than `maxDemandIds` per key. The host loads and repeats; each round is a fresh, deterministic run.
+fn run_on_demand(
+    plan: &arqlet_query::Plan,
+    store: &ModelStore,
+    payload: &dyn PayloadSource,
+    params: &BTreeMap<String, Cell>,
+    limits: Limits,
+    v: &Value,
+) -> Result<Result<arqlet_query::ResultSet, Value>, String> {
+    let request = demand_request(v)?;
+    let node_known = |n: NodeId, key: &str| {
+        VIRTUAL_KEYS.contains(&key)
+            || payload.node_known(store.node_id(n), store.node_label(n), key)
+    };
+    let edge_known = |e: EdgeId, key: &str| {
+        VIRTUAL_KEYS.contains(&key) || payload.edge_known(store.edge_id(e), store.edge_type(e), key)
+    };
+    let watching = Watching::new(store, &node_known, &edge_known);
+    let result = execute(plan, &watching, params, limits);
+    let missed = watching.missed();
+    if missed.is_empty() {
+        return result
+            .map(Ok)
+            .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message));
+    }
+    // A run that read an unknown property read null for it, and may have stopped or branched on that: its result or its
+    // error is not an answer. Only the demand is.
+    let analysis = demand::analyze(plan, params);
+    let mut needs = Needs::default();
+    if analysis.dynamic {
+        needs.rows_nodes = missed
+            .nodes
+            .values()
+            .flatten()
+            .map(|n| store.node_id(*n).to_string())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        needs.rows_edges = missed
+            .edges
+            .values()
+            .flatten()
+            .map(|e| store.edge_id(*e).to_string())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+    for (key, nodes) in missed.nodes.iter().filter(|_| !analysis.dynamic) {
+        let kinds: BTreeSet<&str> = nodes.iter().map(|n| store.node_label(*n)).collect();
+        let scope = || {
+            (0..store.node_count())
+                .filter(|i| kinds.contains(store.node_label(NodeId(*i as u32))))
+                .count() as u64
+        };
+        let ids = nodes.iter().map(|n| store.node_id(*n).to_string());
+        let ask = ask_for(nodes.len(), ids, &kinds, scope, &request);
+        needs.columns.insert((Target::Nodes, key.clone()), ask);
+    }
+    for (key, edges) in missed.edges.iter().filter(|_| !analysis.dynamic) {
+        let kinds: BTreeSet<&str> = edges.iter().map(|e| store.edge_type(*e)).collect();
+        let scope = || {
+            (0..store.edge_count())
+                .filter(|i| kinds.contains(store.edge_type(EdgeId(*i as u32))))
+                .count() as u64
+        };
+        let ids = edges.iter().map(|e| store.edge_id(*e).to_string());
+        let ask = ask_for(edges.len(), ids, &kinds, scope, &request);
+        needs.columns.insert((Target::Edges, key.clone()), ask);
+    }
+
+    // The keys the plan names, to spare a round: by id, where few elements miss them.
+    for k in &analysis.keys {
+        if VIRTUAL_KEYS.contains(&k.key.as_str()) {
+            continue;
+        }
+        let nodes = k.target == Target::Nodes;
+        // A key the run read and missed is demanded exactly above; an extra is for a key it did not reach.
+        if needs.columns.contains_key(&(k.target, k.key.clone()))
+            || needs.cells() > request.max_cells
+        {
+            continue;
+        }
+        if payload.column_loaded(nodes, &k.key, k.kinds.as_ref()) {
+            continue;
+        }
+        let in_scope = |kind: &str| k.kinds.as_ref().is_none_or(|kinds| kinds.contains(kind));
+        let mut missing = BTreeSet::new();
+        let count = if nodes {
+            store.node_count()
+        } else {
+            store.edge_count()
+        };
+        for i in 0..count {
+            let (id, kind, known) = if nodes {
+                let n = NodeId(i as u32);
+                (
+                    store.node_id(n),
+                    store.node_label(n),
+                    payload.node_known(store.node_id(n), store.node_label(n), &k.key),
+                )
+            } else {
+                let e = EdgeId(i as u32);
+                (
+                    store.edge_id(e),
+                    store.edge_type(e),
+                    payload.edge_known(store.edge_id(e), store.edge_type(e), &k.key),
+                )
+            };
+            if known || !in_scope(kind) {
+                continue;
+            }
+            missing.insert(id.to_string());
+            if missing.len() > request.max_ids {
+                break;
+            }
+        }
+        // An extra never pushes a demand over the limit.
+        if missing.is_empty()
+            || missing.len() > request.max_ids
+            || needs.cells() + missing.len() as u64 > request.max_cells
+        {
+            continue;
+        }
+        match needs.columns.entry((k.target, k.key.clone())) {
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                if let Ask::Ids(have) = o.get_mut() {
+                    have.extend(missing);
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                vacant.insert(Ask::Ids(missing));
+            }
+        }
+    }
+    Ok(Err(needs.answer(&request)))
+}
+
+/// How to ask for one key that `count` elements (`ids`, of `kinds`) miss: by id when few, else by kinds when that fits the
+/// limit, else by id.
+fn ask_for(
+    count: usize,
+    ids: impl Iterator<Item = String>,
+    kinds: &BTreeSet<&str>,
+    scope: impl Fn() -> u64,
+    request: &DemandRequest,
+) -> Ask {
+    if count <= request.max_ids {
+        return Ask::Ids(ids.collect());
+    }
+    let scope = scope();
+    if scope <= request.max_cells {
+        return Ask::Kinds(Some(kinds.iter().map(|k| k.to_string()).collect()), scope);
+    }
+    Ask::Ids(ids.collect())
 }

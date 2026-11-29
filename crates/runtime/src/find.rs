@@ -24,7 +24,57 @@ pub fn find_on_with(
     v: &Value,
     content: Option<&crate::content::Content>,
 ) -> Result<Value, String> {
+    // Provisional (#278): on a session that loads properties on demand, the searched key is asked for first.
+    if let Some(content) = content.filter(|c| c.loaded.is_some()) {
+        if let Some(demand) = demand_of(snapshot, v, content)? {
+            return Ok(demand);
+        }
+    }
     find_answer_on_with(snapshot, v, content).and_then(|answer| answered(&answer))
+}
+
+/// The demand of a `find` with `key`: that key of the nodes searched (those of `nodeKinds`, else all), where it is not loaded.
+fn demand_of(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+) -> Result<Option<Value>, String> {
+    let Some(key) = v["key"].as_str() else {
+        return Ok(None);
+    };
+    let kinds: Option<BTreeSet<String>> = match v.get("nodeKinds") {
+        None | Some(Value::Null) => None,
+        Some(k) => Some(
+            serde_json::from_value(k.clone())
+                .map_err(|_| "Find nodeKinds must be a list of node kinds")?,
+        ),
+    };
+    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let in_scope = |kind: &str| kinds.as_ref().is_none_or(|k| k.contains(kind));
+    let scope = graph.nodes.iter().filter(|n| in_scope(&n.kind)).count() as u64;
+    let missing: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| in_scope(&n.kind) && !content.known(true, &n.id, &n.kind, key))
+        .map(|n| n.id.clone())
+        .collect();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let (_, max_ids, _) = crate::demand::limits(v)?;
+    let (column, cells) = if missing.len() <= max_ids {
+        (
+            json!({"on": "nodes", "key": key, "ids": missing}),
+            missing.len() as u64,
+        )
+    } else {
+        let mut column = json!({"on": "nodes", "key": key});
+        if let Some(kinds) = &kinds {
+            column["kinds"] = json!(kinds);
+        }
+        (column, scope)
+    };
+    crate::demand::answer("find", vec![column], vec![], vec![], cells, v).map(Some)
 }
 
 pub fn find_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {

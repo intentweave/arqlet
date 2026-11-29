@@ -470,3 +470,62 @@ byte-identical; test `the_new_fields_are_omitted_when_empty_...`). This supersed
 - **Not decided.** A weight of `1` written explicitly is kept as written (`weight: 1` and `null` differ in the stored graph, equal as
   counts). Whether `changeNodes` should also set `id` (rename) is left out: an id is identity.
 
+
+## Addendum (2026-11-29): the demand protocol, properties loaded on demand (#278, part of #276)
+
+A session whose host keeps the properties in a database holds the structure complete and the properties only where they were
+loaded. `query`, `details` and `find` read properties, so they must know whether a missing key is *absent* or *not loaded*.
+Provisional; the core stays synchronous and without I/O: the engine answers what it needs, the host loads.
+
+**What a query runs on.** Structure (ids, kinds = labels and types, parents, ends) is always complete, so a pattern over
+labels, types and paths never demands anything. Only property access does. A session is in *on-demand mode* from the first
+`payload` that carries `loaded` until `loaded: {complete: true}`, a new import, or a `diff` whose `payload` is complete. A
+session that never says `loaded` is as before: the content is complete and a key an element lacks is null, byte for byte the
+same answers as without this addendum (the bookkeeping is serialized only when used).
+
+**Bookkeeping (per content revision).** `payload` takes `loaded: {columns: [{on, key, kinds?|ids?}], rows: {nodes, edges},
+complete?}`. A column is a key loaded for every element (neither `kinds` nor `ids`), for the elements of some kinds (labels for
+`nodes`, types for `edges`) or for listed ids; a row is an element all of whose properties are loaded. A value present in the
+content is known whatever the marks say; an absent value is null only where a mark covers it, else it is *not loaded* and never
+read as null. `release` unmarks (`keys` drops the marks of those keys and every row mark; without `keys` the content and all
+marks go, and the mode stays with nothing loaded). A patch (`patch`, `change`, `diff`) keeps every mark valid for the elements
+that were there and puts the nodes and edges it added or changed into the exceptions of the whole-column and kind marks (a loaded
+value stays valid; only "absent" is unknown for them), so a sparse key is not reloaded after every patch; marking a kind again
+covers its elements again. The marks are in the change log: a `payload` with `loaded` and a release of content while the mode
+is on are logged groups (`loaded` is part of the logged payload), so a replica that follows the log answers as the primary does
+(a demand where the primary has one, null where it is complete). `content` answers `loaded` (with the exceptions) for a replica
+that takes the content over (`load` reads it back). The stateless `query` takes `content.loaded` the same way. A `diff` with a
+`payload` always ends the mode (the payload is complete), whether it differs from the content or not.
+
+**Detection.** For Cypher the plan runs first on a store that never reads an unknown property as a value but remembers it
+(`arqlet_query::demand::Watching`), so a demand is for what the query actually reads: a selective query (`MATCH (n {id: 'n5'})
+RETURN n.x`) asks for the elements it reaches, however large the graph, never for a whole kind. What was read and not known is
+demanded as every property of those elements when the plan indexes by a computed key (`n[x]`; the keys are unknown), else as
+(key, ids); when more than `maxDemandIds` elements miss a key the demand names the kinds of those elements instead if that fits
+`maxDemand` (the host loads one column), else lists the ids if those fit, else it is refused: a query whose actual reads fit is
+never refused. To spare rounds the lowered plan is also analysed (`arqlet_query::demand::analyze`, pure): every key named in the
+query (`n.k`, `{k: v}`, `n['k']`, `n[$k]` with a string parameter) with the label or types the pattern restricts its variable to;
+for a key the run did not read, the elements still missing it are added by id where that is at most `maxDemandIds` and the demand
+stays within `maxDemand` (nothing is looked at when the key is marked loaded for the kinds; a key the run read is demanded exactly). A second round arises when what the run reached depends on a key not loaded yet. Each round is a
+fresh deterministic run, and a run that read something unknown is not an answer (its result or error is discarded). `properties()`,
+`keys()` and `n{.*}` are not in the function table of the layer (ADR 0021, later); when they are added they are the same "rows"
+demand. `details` demands the row of its node or edge; `find` with `key` demands that key of the nodes searched.
+
+**Answer.** `{ok: false, error, demand: {columns: [{on, key, kinds?|ids?}], rows: {nodes, edges}, round}, demandSize}`: a
+distinct answer, ordered by key and id. A column lists the ids missing when there are at most `maxDemandIds` (default 256), else
+names the kinds (or none: every element). `round` is the request's `round` plus one: the host passes it back, so the answer says
+how many demands a request needed. The request's `maxDemand` (default 100 000 cells: elements times keys; for rows, elements)
+limits a demand: a larger one is refused as `{ok: false, error, demandSize, maxDemand}` and loads nothing, so a query cannot pull a
+million-node table by accident; the host may raise it per request.
+
+**The host.** `createSourceCache` (ADR 0031) puts a source with `loadProperties` and without a `payload` in on-demand mode after
+each import, and `cache.query`, `cache.details` and `cache.find` satisfy a demand through `loadProperties` (ids; `keys: null` for
+rows) or the optional `loadColumn` (whole kinds; otherwise the ids come from a structure query) and repeat, up to `maxRounds`
+(default 8; then the error `demand`). An optional `listKeys` is the key catalog; nothing requires it. A new revision without a
+`payload` releases what was loaded.
+
+**Measured and not decided.** `benchmarks/results/demand-protocol-20261129.md` (100k and 1M generated nodes, release, loaded
+machine): selective queries demand 1 cell, a kind-wide query one column, the whole graph at 1M is refused under the default
+limit, and the watched run costs nothing measurable beyond noise when nothing is missing. The plan-named keys are searched for
+missing elements one pass per key, only when something is being demanded. A `diff` whose `payload` has only `nodes` or only
+`edges` ends the mode for both.

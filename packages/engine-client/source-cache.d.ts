@@ -1,5 +1,5 @@
 import type {Graph} from '@arqlet/contracts';
-import type {Session, createSession} from './session.js';
+import type {Session, createSession, DemandInit, DetailTarget, QueryInit} from './session.js';
 
 /** Provisional (#276): a revision of a source as the host's database holds it. */
 export interface SourceRevision {
@@ -22,7 +22,7 @@ export interface GraphSource {
   /** The latest revision with its structure (and optionally all properties). `revision` is the one actually read. */
   loadRevision(sourceId: string): Promise<SourceRevision>;
   /**
-   * Stand-in for the demand protocol (#278): the properties `keys` of `ids` as of `revision`; throws (or answers
+   * Provisional (#278, the demand protocol): the properties `keys` of `ids` as of `revision` (`keys: null`: every key of those ids, for a row demand); throws (or answers
    * nothing) when that revision is gone: the error reaches the caller of `properties`, whose next `use` refreshes the
    * source (the cache does not retry by itself). Ids without a value are simply left out.
    */
@@ -30,8 +30,20 @@ export interface GraphSource {
     sourceId: string,
     revision: number | string,
     ids: {nodes: string[]; edges: string[]},
-    keys: string[],
+    keys: string[] | null,
   ): Promise<{nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>}>;
+  /**
+   * Provisional (#278, optional): one key of every element of `kinds` (labels for `on: 'nodes'`, types for `on: 'edges'`;
+   * none: every element) as of `revision`, in one query. Without it the cache lists the ids with a structure query and
+   * calls `loadProperties`. The answer is `{[id]: {[key]: value}}` for the elements that have a value.
+   */
+  loadColumn?(
+    sourceId: string,
+    revision: number | string,
+    column: {on: 'nodes' | 'edges'; key: string; kinds?: string[]},
+  ): Promise<Record<string, Record<string, unknown>>>;
+  /** Provisional (#278, optional): the keys the source knows, per node kind and edge type, as of `revision` (the key catalog). */
+  listKeys?(sourceId: string, revision: number | string): Promise<{nodes?: Record<string, string[]>; edges?: Record<string, string[]>}>;
 }
 
 type EngineLike = Parameters<typeof createSession>[0];
@@ -52,6 +64,8 @@ export interface SourceCacheOptions {
   layoutMode?: 'onDemand' | 'immediate';
   /** Apply a source revision that is a lower number than the held one (a restored database). Default false: not applied, `how: 'behind'`. */
   allowRollback?: boolean;
+  /** Provisional (#278): how many demands of one `query`, `details` or `find` the cache satisfies before it gives up (error code `demand`). Default 8. */
+  maxRounds?: number;
   /** Replaces `createSession` of this package (tests, a session with extras). */
   createSession?: typeof createSession;
 }
@@ -76,11 +90,11 @@ export interface UseOptions {
 
 /**
  * Error codes of the cache: `stale`, `type` (minRevision with text revisions), `tooLarge` (alone over the budget), `budget`
- * (nothing idle to evict), `engine` (`refused: true` when the engine refused a `diff`: the session is unchanged), `unsupported`,
+ * (nothing idle to evict), `engine` (`refused: true` when the engine refused a `diff`: the session is unchanged), `unsupported`, `demand` (the engine still asked for properties after `maxRounds`),
  * `closed` (after `close`), `nested` (`use` of a source from inside its own callback; detected in Node).
  */
 export interface SourceCacheError extends Error {
-  code: 'stale' | 'type' | 'tooLarge' | 'budget' | 'engine' | 'unsupported' | 'closed' | 'nested';
+  code: 'stale' | 'type' | 'tooLarge' | 'budget' | 'engine' | 'unsupported' | 'closed' | 'nested' | 'demand';
   refused?: true;
 }
 
@@ -102,8 +116,20 @@ export interface SourceCache {
    * run in parallel). Loads the source on first use and brings it to the host's latest revision first.
    */
   use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind; behind?: true}) => T | Promise<T>, options?: UseOptions): Promise<T>;
-  /** Provisional stand-in for #278: loads `keys` of `ids` from the source into the session's content, only what is missing; resolves with the count of ids loaded. */
+  /** Provisional (#278): loads `keys` of `ids` from the source into the session's content and marks them loaded, only what is missing; resolves with the count of ids loaded. For loading ahead of a read: `query`, `details` and `find` load what they need by themselves. */
   properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
+  /**
+   * Provisional (#278): `session.query` on the source's session; when the engine answers a demand (a property the query
+   * reads is not loaded) the cache loads it through `loadProperties` (or `loadColumn`) and asks again, up to `maxRounds`.
+   * Resolves with the engine's final answer (also an error, or a demand refused for its size); rejects with code `demand` when the rounds run out.
+   */
+  query(sourceId: string, text: string, init?: QueryInit & UseOptions): Promise<Awaited<ReturnType<Session['query']>>>;
+  /** Provisional (#278): `session.details` with the demand satisfied as for `query`. */
+  details(sourceId: string, target: DetailTarget, init?: {limit?: number} & DemandInit & UseOptions): Promise<Awaited<ReturnType<Session['details']>>>;
+  /** Provisional (#278): `session.find` with the demand satisfied as for `query` (`key` searches one property). */
+  find(sourceId: string, text: string, init?: {limit?: number; nodeKinds?: string[]; key?: string} & DemandInit & UseOptions): Promise<Awaited<ReturnType<Session['find']>>>;
+  /** Provisional (#278): the key catalog of the source at the revision held (`source.listKeys`); null when it has none. */
+  keys(sourceId: string, options?: UseOptions): Promise<{nodes?: Record<string, string[]>; edges?: Record<string, string[]>} | null>;
   /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source (or while one runs) it resolves at once and drops the session when the callback ends. */
   evict(sourceId: string): Promise<boolean>;
   stats(): SourceCacheStats;
