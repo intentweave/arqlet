@@ -115,6 +115,11 @@ export function httpRun(base = '/api', {fetchImpl = globalThis.fetch} = {}) {
  */
 let dragCounter = 0;
 
+// Provisional (#294): while the engine defers the layout, the state says so (`layoutPending`, the revision its drawing belongs
+// to, how many patches are waiting); a state without these fields has a drawing of its own revision.
+const pendingOf = answer => (answer.layoutPending === true
+  ? {layoutPending: true, layoutRevision: answer.layoutRevision, pendingPatches: answer.pendingPatches} : {});
+
 export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}) {
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;
@@ -128,14 +133,25 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
   let opened = resident ? Promise.resolve(run.openSession()) : null;
+  // Provisional (#294): a read that needs the drawing (`find`, `keep`, `export`, …) makes a pending layout in the engine and says
+  // so in `layoutState` (the state the session is in now); the session takes it over, so its next change is not refused as stale.
+  const adopt = answer => {
+    const state = answer?.layoutState;
+    if (!state) return answer;
+    const {layoutState: _state, ...rest} = answer;
+    snapshot = {revision: state.revision, layoutVersion: state.layoutVersion, collapsedIds: state.collapsedIds};
+    onChange?.(snapshot);
+    return rest;
+  };
   // The engine call: with a resident session, the request goes to it and its answer is turned into the shape of an
   // answer with a snapshot (the state), its scene remembered for that state.
   const call = async request => {
     if (!resident) return run(request);
     const {snapshot: _sent, ...rest} = request;
-    const answer = await (await opened).run(rest);
+    const answer = adopt(await (await opened).run(rest));
     if (!answer.ok || answer.revision === undefined) return answer;
-    const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds};
+    const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
+      ...pendingOf(answer)};
     if (answer.scene) scenes.set(state, answer.scene);
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
@@ -318,11 +334,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
      * one change (the answer then carries the new `snapshot` state and `sequence`); otherwise nothing changes. A change
      * the patch cannot carry (ports, buses, constraints) is `expressible: false`: import the revision again.
      */
-    diff(graph, {payload, apply = false} = {}) {
+    diff(graph, {payload, apply = false, layout} = {}) {
       if (payload !== undefined && !resident) return Promise.resolve({ok: false, error: 'diff with a payload needs a resident session'});
       return enqueue(async () => {
         if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
-        const request = {op: 'diff', graph, apply, ...(payload !== undefined ? {payload} : {}),
+        const request = {op: 'diff', graph, apply, ...(payload !== undefined ? {payload} : {}), ...(layout ? {layout} : {}),
           expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion};
         if (!resident) {
           const answer = await run({...request, snapshot});
@@ -331,9 +347,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
         }
         const answer = await (await opened).run(request);
         if (!answer.ok || !answer.applied || answer.revision === undefined) return answer;
-        const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds};
+        const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
+          ...pendingOf(answer)};
         if (answer.scene) scenes.set(state, answer.scene);
-        const {scene: _scene, revision: _r, layoutVersion: _l, collapsedIds: _c, ...rest} = answer;
+        const {scene: _scene, revision: _r, layoutVersion: _l, collapsedIds: _c, layoutPending: _p, layoutRevision: _lr,
+          pendingPatches: _pp, ...rest} = answer;
         return {...rest, snapshot: state};
       });
     },
@@ -443,7 +461,35 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
      * list, the subtree, the ports and the view state stay (#292). The view keeps its state; with a level of detail,
      * communities or groups it is laid out as a toggle lays it out, otherwise again from where it was.
      */
-    patch(patch) { return change({op: 'patch', patch}); },
+    patch(patch, {layout} = {}) {
+      if (layout === 'defer' && !resident) return Promise.resolve({ok: false, error: 'a deferred layout needs a resident session'});
+      return change({op: 'patch', patch, ...(layout ? {layout} : {})});
+    },
+
+    /**
+     * Provisional (#294): makes the layout that deferred changes left pending (`patch(…, {layout: 'defer'})`, `change` and
+     * `diff` with `layout: 'defer'`, or `layoutMode('onDemand')`), once for all of them. The state then has no
+     * `layoutPending`, the next `layoutVersion` and the scene (`scene()` gives it). With `compute: false` only the state:
+     * `{ok, snapshot, layoutPending}`, the drawing stays the earlier one. Needs a resident session.
+     */
+    layout({compute = true} = {}) {
+      if (!resident) return Promise.resolve({ok: false, error: 'layout needs a resident session'});
+      return enqueue(async () => {
+        if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        const answer = await call({op: 'layout', ...(compute ? {} : {compute: false}),
+          expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+        return answer.ok ? {...answer, layoutPending: answer.snapshot?.layoutPending === true} : answer;
+      });
+    },
+
+    /**
+     * Provisional (#294): the engine's session mode: `'onDemand'` makes every patch defer its layout unless it says
+     * `layout: 'now'`; `'immediate'` (the default) lays out per patch. Needs a resident session.
+     */
+    layoutMode(mode) {
+      if (!resident) return Promise.resolve({ok: false, error: 'layoutMode needs a resident session'});
+      return enqueue(async () => (await opened).run({op: 'layoutMode', mode}));
+    },
 
     /**
      * Provisional (drag API): pins `nodeId` at `position` (in its parent's frame, as `toReactFlow` gives `position`), or
@@ -532,6 +578,12 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     async scene() {
       const current = snapshot;
       if (!current) throw Error('Nothing imported yet.');
+      // A pending layout is made first (the state the host holds then moves on): never the scene of an older drawing.
+      if (current.layoutPending) {
+        const laid = await this.layout();
+        if (!laid.ok) throw Error(laid.error);
+        return this.scene();
+      }
       const known = scenes.get(current);
       if (known) return known;
       const answer = await call({op: 'scene', snapshot: current});
@@ -549,6 +601,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
      */
     async columns() {
       if (!snapshot) throw Error('Nothing imported yet.');
+      if (snapshot.layoutPending) {
+        const laid = await this.layout();
+        if (!laid.ok) throw Error(laid.error);
+      }
       if (resident) {
         await queue;
         const kept = await opened;
@@ -561,7 +617,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     async exportSnapshot() {
       if (!snapshot) return null;
       if (!resident) return snapshot;
-      const answer = await (await opened).run({op: 'export'});
+      const answer = adopt(await (await opened).run({op: 'export'}));
       if (!answer.ok) throw Error(answer.error);
       return answer.snapshot;
     },

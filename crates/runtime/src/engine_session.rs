@@ -31,6 +31,7 @@
 //! graph, later ones leave it out and lay out on the kept graph and cluster hierarchy; a `start` without positions
 //! continues from the last overview. The answer is that of `dispatch`. Every other operation (`elkLayout`, …) goes to
 //! `dispatch` unchanged.
+use crate::deferred::{needs_layout, Pending};
 use crate::protocol::{handle, Request, Response};
 use arqlet_model::Snapshot;
 use serde_json::{json, Value};
@@ -51,6 +52,20 @@ pub struct EngineSession {
     /// Provisional (#148): earlier snapshots by mark (`keep`, `recall`), oldest first, and the next mark.
     kept: Vec<(u64, Snapshot)>,
     next_mark: u64,
+    /// Provisional (#294): set while the snapshot's source graph is ahead of its drawing (deferred patches); see
+    /// `crate::deferred`.
+    pending: Option<Pending>,
+    /// Provisional (#294): the session mode `layoutMode: "onDemand"`: patches defer unless a request says `layout: "now"`.
+    on_demand: bool,
+}
+
+/// What a deferred patch changes in the snapshot, to put back when a later part of the same `change` is refused.
+struct Stash {
+    source_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
+    structure: Option<std::sync::Arc<arqlet_model::ViewStructure>>,
+    omitted: usize,
+    revision: u64,
+    pending: Option<Pending>,
 }
 
 /// How many snapshots `keep` holds unless the request names a limit.
@@ -87,15 +102,26 @@ impl EngineSession {
         }
     }
 
-    /// The session's snapshot, if it has one.
-    pub fn snapshot(&self) -> Option<&Snapshot> {
+    /// The session's snapshot, if it has one. A layout that deferred patches left pending is made first (#294), so the
+    /// snapshot is always one whole drawing of its graph, never the new source graph beside an older drawing; `None` when
+    /// that layout fails (the session keeps its state). `layout_pending` tells without making it.
+    pub fn snapshot(&mut self) -> Option<&Snapshot> {
+        if self.lay_out_pending().is_err() {
+            return None;
+        }
         self.snapshot.as_ref()
+    }
+
+    /// Whether a deferred layout is pending (`layoutPending` of the answers).
+    pub fn layout_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Starts the session on a snapshot (a hand-over from another engine, or a saved one).
     pub fn load(&mut self, snapshot: Snapshot) {
         self.snapshot = Some(snapshot);
         self.columns = None;
+        self.pending = None;
         self.kept.clear();
     }
 
@@ -194,7 +220,12 @@ impl EngineSession {
         }
         // Provisional (ADR 0024, C3): an estimate read in one pass too (it may carry an import's graph).
         if crate::estimate::is_estimate(input) {
-            return crate::estimate::estimate_in_session(input, self.snapshot.as_ref()).to_string();
+            return self
+                .with_pending(crate::estimate::estimate_in_session(
+                    input,
+                    self.snapshot.as_ref(),
+                ))
+                .to_string();
         }
         match serde_json::from_str::<Value>(input) {
             Ok(mut v) => {
@@ -271,6 +302,7 @@ impl EngineSession {
         }
         self.snapshot = Some(load.snapshot);
         self.columns = None;
+        self.pending = None;
         // As the general `load`: the kept snapshots stay only with `keep: true` (#148).
         if load.keep != Some(true) {
             self.kept.clear();
@@ -340,6 +372,42 @@ impl EngineSession {
 
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         let with_scene = v["scene"].as_bool() != Some(false);
+        // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
+        // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
+        // drawing before), so that is checked first; the layout then makes the next version, which the request takes.
+        // The layout is undone when the request itself is then refused (a bad argument), so a refused request changes nothing.
+        if self.pending.is_some() && needs_layout(v) {
+            self.check_expected(v)?;
+            let undo = self.lay_out_pending()?;
+            let mut later = v.clone();
+            later["expectedLayoutVersion"] = Value::Null;
+            return match self.answer(&later) {
+                Ok(mut answer) => {
+                    // An answer that is not a state (`find`, `keep`, …) says that a layout was made and what the state is
+                    // now, for a host that tracks it; a state answer (`toggle`) carries the state itself.
+                    if let (Some(map), Ok(s)) = (answer.as_object_mut(), self.current()) {
+                        map.insert("laidOut".into(), json!(true));
+                        // (`columns` has a revision and layout version of its own, but no collapsed containers.)
+                        if !map.contains_key("collapsedIds") {
+                            map.insert(
+                                "layoutState".into(),
+                                json!({"revision": s.revision, "layoutVersion": s.layout_version,
+                                    "collapsedIds": s.collapsed_ids}),
+                            );
+                        }
+                    }
+                    Ok(answer)
+                }
+                Err(error) => {
+                    if let Some((snapshot, pending)) = undo {
+                        self.snapshot = Some(snapshot);
+                        self.pending = Some(pending);
+                        self.columns = None;
+                    }
+                    Err(error)
+                }
+            };
+        }
         match v["op"].as_str() {
             Some("import") => {
                 self.release_structure();
@@ -373,6 +441,9 @@ impl EngineSession {
             Some("change") => self.change(v, with_scene),
             // Provisional (#277): the patch and the payload from a new revision, returned, or with `apply` applied as one change.
             Some("diff") => self.diff(v, with_scene),
+            // Provisional (#294): the deferred layout, made now (`compute: false`: only the state); the session mode.
+            Some("layout") => self.layout(v, with_scene),
+            Some("layoutMode") => self.layout_mode(v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))
@@ -380,10 +451,10 @@ impl EngineSession {
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => Ok(self.memory()),
             // Provisional (ADR 0024, C3): the peak a request will need, before it runs, on this session's view.
-            Some("estimate") => Ok(crate::estimate::estimate_in_session(
+            Some("estimate") => Ok(self.with_pending(crate::estimate::estimate_in_session(
                 &v.to_string(),
                 self.snapshot.as_ref(),
-            )),
+            ))),
             Some("release") => self.release(v),
             // The whole content, for a replica that resyncs.
             Some("content") => Ok(json!({"ok": true, "contentRevision": self.content.revision,
@@ -399,6 +470,7 @@ impl EngineSession {
                 };
                 self.snapshot = Some(snapshot);
                 self.columns = None;
+                self.pending = None;
                 // The kept snapshots (#148) stay only when the host says the snapshot continues the same graph (a drag,
                 // a refinement): a revision is a counter, not a name of the graph.
                 if v["keep"].as_bool() != Some(true) {
@@ -479,7 +551,8 @@ impl EngineSession {
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
             + self.overview.heap_estimate()
-            + self.kept_estimate();
+            + self.kept_estimate()
+            + self.pending.as_ref().map_or(0, Pending::heap_estimate);
         if let Some(s) = &self.snapshot {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
             total += memory::graph(source)
@@ -577,9 +650,212 @@ impl EngineSession {
         );
         parts.insert("overview".into(), json!(self.overview.heap_estimate()));
         parts.insert("kept".into(), json!(self.kept_estimate()));
+        if let Some(pending) = &self.pending {
+            parts.insert("pendingLayout".into(), json!(pending.heap_estimate()));
+        }
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
-        json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
-            "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }})
+        let answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
+            "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        self.with_pending(answer)
+    }
+
+    /// `answer` with the fields that say the layout is pending (`layoutPending`, `layoutRevision`, `pendingPatches`), when it
+    /// is; as it is otherwise.
+    fn with_pending(&self, mut answer: Value) -> Value {
+        if let (Some(pending), Some(map)) = (&self.pending, answer.as_object_mut()) {
+            if let Some(fields) = pending.describe().as_object() {
+                map.extend(fields.clone());
+            }
+        }
+        answer
+    }
+
+    /// Refuses a request whose `expectedRevision` or `expectedLayoutVersion` is not the session's (before a deferred layout
+    /// makes the next version).
+    fn check_expected(&self, v: &Value) -> Result<(), String> {
+        let current = self.current()?;
+        let named = |key: &str| v.get(key).filter(|x| !x.is_null());
+        if named("expectedRevision").is_some_and(|x| x.as_u64() != Some(current.revision))
+            || named("expectedLayoutVersion")
+                .is_some_and(|x| x.as_u64() != Some(current.layout_version))
+        {
+            return Err("Stale edit revision".into());
+        }
+        Ok(())
+    }
+
+    /// Whether a `patch`, `change` or `diff` request defers its layout: `layout: "defer"`, or the session mode without
+    /// `layout: "now"`.
+    fn wants_defer(&self, v: &Value) -> Result<bool, String> {
+        match v.get("layout") {
+            None | Some(Value::Null) => Ok(self.on_demand),
+            Some(Value::String(l)) if l == "defer" => Ok(true),
+            Some(Value::String(l)) if l == "now" => Ok(false),
+            Some(_) => Err("layout must be \"defer\" or \"now\"".into()),
+        }
+    }
+
+    /// The layout of the deferred patches: once, from the drawing the snapshot holds, as one patch that changed what all of
+    /// them changed (`patch::lay_out`, with the share limits of the incremental patch: above them the view is laid out from
+    /// the start). The snapshot gets the next layout version and keeps its revision. Nothing changes when it fails.
+    fn lay_out_pending(&mut self) -> Result<Option<(Snapshot, Pending)>, String> {
+        let Some(pending) = self.pending.as_ref() else {
+            return Ok(None);
+        };
+        let snapshot = self.current()?;
+        let source = snapshot
+            .source_graph
+            .clone()
+            .ok_or("A deferred layout needs the source graph")?;
+        let structure = snapshot
+            .structure
+            .clone()
+            .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, &source));
+        let laid = crate::patch::Laid {
+            source,
+            omitted: snapshot.omitted_unresolved_edges,
+            removed: pending.removed.clone(),
+            moved: pending.moved.clone(),
+            structure,
+            edges: crate::patch::EdgeCounts {
+                changed: pending.edges.changed(),
+                before: pending.edges_before,
+            },
+            revision: snapshot.revision,
+            base_revision: pending.layout_revision,
+            patch_omitted: None,
+        };
+        let result = crate::patch::lay_out(snapshot, laid)?;
+        // The snapshot before it and the pending set are handed back, for a caller that may have to undo the layout.
+        let before = self.snapshot.replace(result);
+        let pending = self.pending.take();
+        self.columns = None;
+        Ok(before.zip(pending))
+    }
+
+    /// `layout`: makes the deferred layout (a no-op when none is pending) and answers as `scene: false` or the view would;
+    /// with `compute: false` only says whether it is pending. `layoutPending` is always in the answer.
+    fn layout(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        let compute = v.get("compute").and_then(Value::as_bool) != Some(false);
+        let coalesced = self.pending.as_ref().map(|p| p.patches);
+        if compute && self.pending.is_some() {
+            self.check_expected(v)?;
+            self.lay_out_pending()?;
+        }
+        let mut answer = self.summary(with_scene && compute)?;
+        answer["layoutPending"] = json!(self.pending.is_some());
+        if let (true, Some(patches)) = (compute, coalesced) {
+            answer["laidOut"] = json!(true);
+            answer["coalescedPatches"] = json!(patches);
+        }
+        Ok(answer)
+    }
+
+    /// `layoutMode`: `mode` `onDemand` (patches defer their layout unless they say `layout: "now"`) or `immediate` (the
+    /// default); without `mode` only says which. A layout that is pending when the mode goes back to `immediate` is made by the
+    /// next request that needs it, as before.
+    fn layout_mode(&mut self, v: &Value) -> Result<Value, String> {
+        match v.get("mode").filter(|m| !m.is_null()).map(Value::as_str) {
+            None => {}
+            Some(Some("onDemand")) => self.on_demand = true,
+            Some(Some("immediate")) => self.on_demand = false,
+            Some(_) => return Err("layoutMode mode must be \"onDemand\" or \"immediate\"".into()),
+        }
+        Ok(
+            json!({"ok": true, "layoutMode": if self.on_demand { "onDemand" } else { "immediate" },
+            "layoutPending": self.pending.is_some()}),
+        )
+    }
+
+    fn stash(&self) -> Option<Stash> {
+        let s = self.snapshot.as_ref()?;
+        Some(Stash {
+            source_graph: s.source_graph.clone(),
+            structure: s.structure.clone(),
+            omitted: s.omitted_unresolved_edges,
+            revision: s.revision,
+            pending: self.pending.clone(),
+        })
+    }
+
+    /// Puts back what `stash` took (the columns, derived from the snapshot, are not restored: a host asks for them again).
+    fn unstash(&mut self, stash: Stash) {
+        if let Some(s) = self.snapshot.as_mut() {
+            s.source_graph = stash.source_graph;
+            s.structure = stash.structure;
+            s.omitted_unresolved_edges = stash.omitted;
+            s.revision = stash.revision;
+        }
+        self.pending = stash.pending;
+        self.columns = None;
+    }
+
+    /// A `patch` that defers its layout, or one that arrives while a layout is pending (it then finishes the layout, for
+    /// all the patches together): validated and applied to the source graph and the structure at once, the drawing left
+    /// as it was. `None` for a patch that changes no geometry and finds nothing pending: the plain path answers it.
+    fn patch_deferred(
+        &mut self,
+        v: &Value,
+        defer: bool,
+        with_scene: bool,
+    ) -> Result<Option<Value>, String> {
+        let current = self.current()?;
+        if current.schema_version != 1 || current.engine_version != arqlet_model::ENGINE_VERSION {
+            return Err("Incompatible snapshot".into());
+        }
+        let expected = |key: &str, now: u64| {
+            v.get(key)
+                .filter(|x| !x.is_null())
+                .map_or(true, |x| x.as_u64() == Some(now))
+        };
+        if !expected("expectedRevision", current.revision)
+            || !expected("expectedLayoutVersion", current.layout_version)
+        {
+            return Err("Stale edit revision".into());
+        }
+        let patch: arqlet_model::GraphPatch =
+            serde_json::from_value(v["patch"].clone()).map_err(|e| {
+                format!("patch must be {{nodes?, edges?, removeNodes?, removeEdges?}}: {e}")
+            })?;
+        if self.pending.is_none() && crate::patch::needs_no_layout(current, &patch) {
+            return Ok(None);
+        }
+        if patch.is_empty() {
+            if !defer {
+                self.lay_out_pending()?;
+            }
+            return self.summary(with_scene).map(Some);
+        }
+        self.release_structure_unless_patchable(true);
+        let staged = crate::patch::stage(self.current()?, &patch)?;
+        let stash = self.stash();
+        let snapshot = self
+            .snapshot
+            .as_mut()
+            .ok_or("The session has no view yet")?;
+        let revision = snapshot
+            .revision
+            .checked_add(1)
+            .ok_or("Revision overflow")?;
+        let pending = self
+            .pending
+            .get_or_insert_with(|| Pending::new(snapshot.revision, staged.edges_before));
+        pending.record(&staged);
+        snapshot.omitted_unresolved_edges =
+            patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
+        snapshot.source_graph = Some(staged.source);
+        snapshot.structure = staged.structure;
+        snapshot.revision = revision;
+        self.columns = None;
+        if !defer {
+            if let Err(error) = self.lay_out_pending() {
+                if let Some(stash) = stash {
+                    self.unstash(stash);
+                }
+                return Err(error);
+            }
+        }
+        self.summary(with_scene).map(Some)
     }
 
     /// The kept snapshots (`keep`): their view graphs, boxes and routes, and a source graph only when it is not the one
@@ -656,10 +932,20 @@ impl EngineSession {
     fn edit(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
         // A patch derives the structure of the changed graph itself (`patch_snapshot`): the earlier one is not held beside it.
         if v["op"].as_str() == Some("patch") && self.snapshot.is_some() {
+            let defer = self.wants_defer(v)?;
+            if defer || self.pending.is_some() {
+                if let Some(answer) = self.patch_deferred(v, defer, with_scene)? {
+                    return Ok(answer);
+                }
+            }
             self.release_structure_unless_patchable(true);
         }
         let current = self.current()?;
         let mut v = v.clone();
+        // Read above; the request below is the plain one (a deferral that does not apply here is not an option of it).
+        if let Some(map) = v.as_object_mut() {
+            map.remove("layout");
+        }
         if v["expectedRevision"].is_null() {
             v["expectedRevision"] = json!(current.revision);
         }
@@ -713,6 +999,8 @@ impl EngineSession {
         with_scene: bool,
     ) -> Result<Value, String> {
         use crate::diff;
+        // The option is read (and refused when wrong) whether the revision is applied or not.
+        self.wants_defer(v)?;
         // Every expectation is checked first, whatever the diff finds (also for a payload-only or an empty one).
         diff::check_expected(
             v,
@@ -739,6 +1027,9 @@ impl EngineSession {
             return Ok(answer);
         }
         let mut group = json!({});
+        if let Some(layout) = v.get("layout") {
+            group["layout"] = layout.clone();
+        }
         if !graph_diff.patch.is_empty() {
             group["patch"] = answer["patch"].clone();
         }
@@ -746,7 +1037,10 @@ impl EngineSession {
             group["payload"] = payload;
         }
         // Nothing to change: no group, no new revision (the expectations were checked above).
-        if group.as_object().is_none_or(|g| g.is_empty()) {
+        if !group
+            .as_object()
+            .is_some_and(|g| g.contains_key("patch") || g.contains_key("payload"))
+        {
             return Ok(answer);
         }
         let mut applied = self.change(&group, with_scene)?;
@@ -773,14 +1067,29 @@ impl EngineSession {
         if !has_patch && !has_payload {
             return Err("A change needs a patch, a payload or both".into());
         }
+        let defer = self.wants_defer(v)?;
         if has_patch {
             self.release_structure_unless_patchable(true);
         }
-        let (snapshot, columns, content) = (
-            self.snapshot.clone(),
-            self.columns.clone(),
-            self.content.clone(),
-        );
+        // A patch that defers its layout changes the source graph, the structure and the revision only: those are put back
+        // when the payload is refused, without a copy of the whole snapshot (#294).
+        let light = defer
+            && has_patch
+            && self.snapshot.as_ref().is_some_and(|s| {
+                serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())
+                    .is_ok_and(|p| self.pending.is_some() || !crate::patch::needs_no_layout(s, &p))
+            });
+        let stash = if light { self.stash() } else { None };
+        let (snapshot, columns, pending, content) = if light {
+            (None, None, None, self.content.clone())
+        } else {
+            (
+                self.snapshot.clone(),
+                self.columns.clone(),
+                self.pending.clone(),
+                self.content.clone(),
+            )
+        };
         let result = (|| -> Result<Value, String> {
             let mut answer = if has_patch {
                 let mut request = json!({"op": "patch", "patch": v["patch"].clone()});
@@ -789,6 +1098,7 @@ impl EngineSession {
                         request[key] = x.clone();
                     }
                 }
+                request["layout"] = json!(if defer { "defer" } else { "now" });
                 self.edit(&request, with_scene)?
             } else {
                 self.summary(with_scene)?
@@ -816,8 +1126,14 @@ impl EngineSession {
                 Ok(answer)
             }
             Err(error) => {
-                self.snapshot = snapshot;
-                self.columns = columns;
+                match stash {
+                    Some(stash) => self.unstash(stash),
+                    None => {
+                        self.snapshot = snapshot;
+                        self.columns = columns;
+                        self.pending = pending;
+                    }
+                }
                 self.content = content;
                 Err(error)
             }
@@ -836,6 +1152,7 @@ impl EngineSession {
             Response::Snapshot(snapshot) => {
                 self.snapshot = Some(*snapshot);
                 self.columns = None;
+                self.pending = None;
                 self.summary(with_scene)
             }
             Response::Error(e) => Err(e),
@@ -853,6 +1170,11 @@ impl EngineSession {
             "layoutVersion": s.layout_version,
             "collapsedIds": s.collapsed_ids,
         });
+        // Provisional (#294): while the layout is pending the drawing is of an earlier revision, so no scene is given as the
+        // answer's: a host asks for it (`scene`, `layout`) and gets the layout made.
+        if self.pending.is_some() {
+            return Ok(self.with_pending(answer));
+        }
         if with_scene {
             answer["scene"] = scene_of(s)?;
         }

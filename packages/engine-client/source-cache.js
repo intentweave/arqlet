@@ -25,19 +25,24 @@ const setOf = payload => {
  * its source is evicted). `budgetBytes` bounds the estimated heap of all resident sources together (default: no bound).
  * `importLimit` and `importOptions` are those of `session.import`. `allowRollback` (default false): a source whose latest
  * revision is a lower number than the one held is applied too (a restored database); otherwise it is not applied (see
- * `how: 'behind'`). `createSession` replaces the engine-client's (tests).
+ * `how: 'behind'`). `layoutMode` (provisional, #294): `'onDemand'` (the default) puts each session in the engine's on-demand
+ * layout mode: a refresh by `diff` updates the source graph at once and leaves the layout pending until something asks for
+ * the view, so an idle source costs no layout (several revisions are laid out once). An engine without the mode is detected
+ * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `createSession` replaces the engine-client's (tests).
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, createSession = defaultCreateSession} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', createSession = defaultCreateSession} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
+  if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
   const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
   const running = new Set();   // sourceIds whose callback is running
   const locks = new Map();
   const noDiff = new WeakSet(); // engines that answered "Unsupported operation" to diff (an older engine)
+  const noLayoutMode = new WeakSet(); // engines without the on-demand layout mode (#294)
   // Calls made inside a callback know which sources their caller holds (Node: AsyncLocalStorage; elsewhere not detected).
   const als = globalThis.process?.getBuiltinModule?.('node:async_hooks')?.AsyncLocalStorage;
   const inside = als ? new als() : null;
@@ -125,6 +130,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     try {
       eng = openEngine ? await openEngine(id) : engine;
       session = createSession(eng, {resident: true});
+      // Feature detection (#294): a session or an engine without the mode keeps laying out per patch.
+      if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
+        const mode = await session.layoutMode('onDemand');
+        if (!mode?.ok) {
+          // Only an engine that does not know the operation is left alone; any other refusal is an error of the load.
+          if (!/unsupported operation|unknown op/i.test(String(mode?.error))) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
+          noLayoutMode.add(eng);
+        }
+      }
       // Admission by the estimated peak of the import, before it runs; after it the measured size counts. Where the
       // estimate fails, a conservative size (2 KiB per node, 512 B per edge: above the measured peaks) is used and counted.
       const estimate = await session.estimate({op: 'import', graph: rev.graph, ...(importLimit !== undefined ? {limit: importLimit} : {})});

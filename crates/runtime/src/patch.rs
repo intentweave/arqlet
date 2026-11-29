@@ -66,6 +66,33 @@ fn trusted(structure: &Arc<ViewStructure>) -> Arc<ViewStructure> {
     })
 }
 
+/// A change of memberships only moves nothing (ADR 0022 §5b) as long as no changed dimension can own nodes: a dimension
+/// held softly is drawn from the boxes the layout already has. One that owns nodes under the grouping priority (M1) shapes
+/// the view's tree.
+fn memberships_move_nothing(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    let touched = patch
+        .memberships
+        .iter()
+        .flat_map(|m| m.dimensions.iter().map(|d| d.id.as_str()))
+        .chain(
+            patch
+                .remove_memberships
+                .iter()
+                .map(|r| r.dimension.as_str()),
+        );
+    let shapes_the_tree = touched
+        .into_iter()
+        .any(|d| arqlet_model::grouping::can_own(&snapshot.options.grouping_priority, d));
+    patch.memberships_only() && !shapes_the_tree
+}
+
+/// Provisional (#294): whether a patch is answered without a layout whatever the session does (it changes no geometry:
+/// nothing, only the count of edges left out, or memberships that move nothing). A session that defers the layout runs such
+/// a patch as always, unless a layout is pending already.
+pub(crate) fn needs_no_layout(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    patch.is_empty() || patch.omitted_only() || memberships_move_nothing(snapshot, patch)
+}
+
 fn patch_with(
     snapshot: &Snapshot,
     expected_revision: u64,
@@ -99,20 +126,7 @@ fn patch_with(
     // held softly is drawn from the boxes the layout already has, so the view is answered from the layout it has, with the
     // new revision. A dimension that owns nodes under the grouping priority (M1) shapes the view's tree, so a change of it
     // takes the full path below and is projected again.
-    let touched = patch
-        .memberships
-        .iter()
-        .flat_map(|m| m.dimensions.iter().map(|d| d.id.as_str()))
-        .chain(
-            patch
-                .remove_memberships
-                .iter()
-                .map(|r| r.dimension.as_str()),
-        );
-    let shapes_the_tree = touched
-        .into_iter()
-        .any(|d| arqlet_model::grouping::can_own(&snapshot.options.grouping_priority, d));
-    if patch.memberships_only() && !shapes_the_tree {
+    if memberships_move_nothing(snapshot, patch) {
         let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
         let mut graph = source.clone();
         graph.memberships = patched_memberships(&graph.memberships, patch)?;
@@ -145,6 +159,71 @@ fn patch_with(
             .ok_or("Layout version overflow")?;
         return Ok(result);
     }
+    let staged = stage_with(snapshot, patch, incremental)?;
+    let mut delta = EdgeDelta::default();
+    delta.record(
+        &staged.edges_dropped,
+        &staged.edges_added,
+        &staged.edges_re_ended,
+    );
+    let counts = EdgeCounts {
+        changed: delta.changed(),
+        before: staged.edges_before,
+    };
+    lay_out(
+        snapshot,
+        Laid {
+            source: staged.source,
+            omitted: staged.omitted,
+            removed: staged.removed,
+            structure: staged.structure,
+            edges: counts,
+            moved: staged.nodes_moved.into_iter().collect(),
+            revision: snapshot.revision + 1,
+            base_revision: snapshot.revision,
+            patch_omitted: patch.omitted_unresolved_edges,
+        },
+    )
+}
+
+/// What the source graph became under one patch, before any layout (provisional, #294: a session that defers the layout
+/// keeps this and lays out later).
+pub(crate) struct Staged {
+    pub source: Arc<Graph>,
+    pub omitted: usize,
+    /// The ids of the removed nodes.
+    pub removed: BTreeSet<String>,
+    /// The structure of `source` when the incremental path made it.
+    pub structure: Option<Arc<ViewStructure>>,
+    /// The ids of the edges the patch dropped (named, or at a removed node) and of those it added (without the ones left
+    /// out for want of a target); the nodes it added.
+    pub edges_dropped: Vec<String>,
+    pub edges_added: Vec<String>,
+    pub nodes_added: Vec<String>,
+    /// The ids of the nodes `changeNodes` names (#292), the ones among them it moves to another parent, and the ids of the
+    /// edges whose ends `changeEdges` changes: all of them in the source before the patch. A deferred layout needs the moved
+    /// nodes (their pins and order hints are forgotten) and the re-ended edges (they count in the share of changed edges);
+    /// the nodes named are kept as the union of what was touched (the incremental patch finds moves and resizes itself, by
+    /// comparing the drawing's view with the new one).
+    pub nodes_changed: Vec<String>,
+    pub nodes_moved: Vec<String>,
+    pub edges_re_ended: Vec<String>,
+    /// The number of edges of the source before the patch.
+    pub edges_before: usize,
+}
+
+/// The patch applied to the source graph of `snapshot` (validated), without a layout.
+pub(crate) fn stage(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
+    stage_with(snapshot, patch, true)
+}
+
+fn stage_with(
+    snapshot: &Snapshot,
+    patch: &GraphPatch,
+    incremental: bool,
+) -> Result<Staged, String> {
+    let source_before = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let edges_before = source_before.edges.len();
     // The incremental path (#260): the snapshot's structure, updated by the patch. A case it does not cover, and every
     // refusal, takes the whole-graph path below, which says why.
     let fast = if incremental {
@@ -153,18 +232,122 @@ fn patch_with(
     } else {
         None
     };
-    let (source, omitted, removed, structure) = match fast {
+    let (source, omitted, removed, structure, edges_dropped) = match fast {
         Some(done) => (
             done.source,
             done.omitted,
             done.removed.into_iter().collect::<BTreeSet<String>>(),
             Some(done.structure),
+            done.edges_dropped,
         ),
         None => {
-            let (graph, omitted, removed) = patched_whole(snapshot, patch)?;
-            (Arc::new(graph), omitted, removed, None)
+            let (graph, omitted, removed, dropped) = patched_whole(snapshot, patch)?;
+            (Arc::new(graph), omitted, removed, None, dropped)
         }
     };
+    Ok(Staged {
+        source,
+        omitted,
+        removed,
+        structure,
+        edges_dropped,
+        edges_added: patch
+            .edges
+            .iter()
+            .filter(|e| e.target.is_some())
+            .map(|e| e.id.clone())
+            .collect(),
+        nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
+        nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
+        nodes_moved: moved_nodes(snapshot, patch),
+        edges_re_ended: re_ended_edges(source_before, patch),
+        edges_before,
+    })
+}
+
+/// The net change of the edge set since a drawing: ids in the source now that were not there then, and the other way
+/// round. A patch drops before it adds, so an edge dropped and added again cancels.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EdgeDelta {
+    added: BTreeSet<String>,
+    removed: BTreeSet<String>,
+    /// Edges that kept their id and got other ends (`changeEdges`, #292), unless they are new since the drawing: they are
+    /// changed edges all the same (their routes are made again).
+    re_ended: BTreeSet<String>,
+}
+
+impl EdgeDelta {
+    pub fn record(&mut self, dropped: &[String], added: &[String], re_ended: &[String]) {
+        for id in dropped {
+            self.re_ended.remove(id);
+            if !self.added.remove(id) {
+                self.removed.insert(id.clone());
+            }
+        }
+        for id in added {
+            if !self.removed.remove(id) {
+                self.added.insert(id.clone());
+            }
+        }
+        self.re_ended.extend(
+            re_ended
+                .iter()
+                .filter(|id| !self.added.contains(*id))
+                .cloned(),
+        );
+    }
+
+    pub fn changed(&self) -> usize {
+        self.added.len() + self.removed.len() + self.re_ended.len()
+    }
+
+    pub fn heap_estimate(&self) -> usize {
+        self.added
+            .iter()
+            .chain(self.removed.iter())
+            .chain(self.re_ended.iter())
+            .map(|id| id.len() + 2 * std::mem::size_of::<String>() + 16)
+            .sum()
+    }
+}
+
+/// How many edges changed since the drawing, of how many the source had then (for the share limits of the local layout).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EdgeCounts {
+    pub changed: usize,
+    pub before: usize,
+}
+
+/// A staged source graph (one or several patches) to be laid out from the drawing in `snapshot`.
+pub(crate) struct Laid {
+    pub source: Arc<Graph>,
+    pub omitted: usize,
+    pub removed: BTreeSet<String>,
+    pub structure: Option<Arc<ViewStructure>>,
+    pub edges: EdgeCounts,
+    /// Nodes moved to another parent since the drawing (`Staged::nodes_moved`): their pins and order hints are forgotten.
+    pub moved: BTreeSet<String>,
+    /// The revision of the result and the one its layout derives from.
+    pub revision: u64,
+    pub base_revision: u64,
+    pub patch_omitted: Option<usize>,
+}
+
+/// The layout of a patched source graph: the view of `laid.source` laid out from the drawing `snapshot` holds (whose own
+/// `source_graph` may be a later one than its drawing: only its view graph, boxes, options and collapsed containers are
+/// read), as one patch lays it out.
+pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, String> {
+    let Laid {
+        source,
+        omitted,
+        removed,
+        structure,
+        edges,
+        moved,
+        revision,
+        base_revision,
+        patch_omitted,
+    } = laid;
     // The view state that names removed nodes forgets them.
     let mut options = snapshot.options.clone();
     for id in &removed {
@@ -179,9 +362,9 @@ fn patch_with(
     options.hidden.nodes.retain(|id| !removed.contains(id));
     // A moved node (#292) is placed in another container: its pin is an offset in the old one and means nothing in the new
     // (the pins of its descendants are relative to their parents, which did not change), and so is an order hint it had.
-    for id in moved_nodes(snapshot, patch) {
-        options.pins.remove(&id);
-        options.order_hints.remove(&id);
+    for id in &moved {
+        options.pins.remove(id);
+        options.order_hints.remove(id);
     }
     // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
@@ -237,7 +420,7 @@ fn patch_with(
             continue_patch: true,
             ..layout_options.clone()
         };
-        match incremental_patch(snapshot, &source, &projected, &continuing, patch) {
+        match incremental_patch(snapshot, &source, &projected, &continuing, edges) {
             Ok(mut local) => {
                 local.options.continue_patch = false;
                 note = Some(
@@ -282,8 +465,8 @@ fn patch_with(
         full
     };
     result.layout_diagnostics.extend(note);
-    result.revision = snapshot.revision + 1;
-    result.base_revision = Some(snapshot.revision);
+    result.revision = revision;
+    result.base_revision = Some(base_revision);
     result.layout_version = snapshot
         .layout_version
         .checked_add(1)
@@ -292,7 +475,7 @@ fn patch_with(
     // The source passed `validate` and the view was projected: the next patch and views build on both.
     result.structure = kept.map(|kept| trusted(&kept));
     result.collapsed_ids = collapsed.into_iter().collect();
-    result.omitted_unresolved_edges = patch.omitted_unresolved_edges.unwrap_or(omitted);
+    result.omitted_unresolved_edges = patch_omitted.unwrap_or(omitted);
     result.source_bounded = snapshot.source_bounded;
     Ok(result)
 }
@@ -302,7 +485,7 @@ fn patch_with(
 fn patched_whole(
     snapshot: &Snapshot,
     patch: &GraphPatch,
-) -> Result<(Graph, usize, BTreeSet<String>), String> {
+) -> Result<(Graph, usize, BTreeSet<String>, Vec<String>), String> {
     let mut graph = snapshot
         .source_graph
         .as_deref()
@@ -313,6 +496,7 @@ fn patched_whole(
     // Removals: the named nodes with everything below them, the edges at them, and the named edges. The sets of ids a
     // removal needs are built only for one, and dropped before the graph is structured again (#263: sets of every id of a
     // million-node graph are some 100 MB each).
+    let mut dropped_edges: Vec<String> = Vec::new();
     let removed: BTreeSet<String> = if patch.remove_nodes.is_empty()
         && patch.remove_edges.is_empty()
     {
@@ -358,9 +542,13 @@ fn patched_whole(
         let removed_edges: BTreeSet<&str> = patch.remove_edges.iter().map(String::as_str).collect();
         graph.nodes.retain(|n| !removed.contains(&n.id));
         graph.edges.retain(|e| {
-            !removed_edges.contains(e.id.as_str())
+            let stays = !removed_edges.contains(e.id.as_str())
                 && !removed.contains(&e.source)
-                && e.target.as_ref().is_none_or(|t| !removed.contains(t))
+                && e.target.as_ref().is_none_or(|t| !removed.contains(t));
+            if !stays {
+                dropped_edges.push(e.id.clone());
+            }
+            stays
         });
         removed
     };
@@ -424,7 +612,7 @@ fn patched_whole(
     validate(&graph)?;
     // The lists grew by pushes and extensions: trimmed, as the import trims the source graph it keeps (#263).
     graph.shrink_to_fit();
-    Ok((graph, omitted, removed))
+    Ok((graph, omitted, removed, dropped_edges))
 }
 
 /// Provisional (#292): `changeNodes` and `changeEdges` applied to `graph` in place, before the removals and the additions.
@@ -646,7 +834,7 @@ fn incremental_patch(
     source: &Graph,
     view: &Graph,
     options: &LayoutOptions,
-    patch: &GraphPatch,
+    edges: EdgeCounts,
 ) -> Result<Snapshot, String> {
     let before = &snapshot.graph;
     if snapshot.boxes.is_empty() || before.nodes.is_empty() {
@@ -683,13 +871,10 @@ fn incremental_patch(
         }
     }
     // The share of changed edges is read from the source graphs (the layout names other ends for bus edges).
-    let source_before = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    let ids_before: BTreeSet<&str> = source_before.edges.iter().map(|e| e.id.as_str()).collect();
-    let ids_after: BTreeSet<&str> = source.edges.iter().map(|e| e.id.as_str()).collect();
-    let edges_changed = ids_before.symmetric_difference(&ids_after).count();
-    // Changes in place (#292): an edge whose ends change keeps its id, so it is not in the difference above; it is a changed
-    // edge all the same (its route is made again).
-    let edges_changed = edges_changed + re_ended_edges(source_before, patch);
+    // (Counted from the ids the patches dropped, added and gave other ends, so that the source graph of the drawing need not be
+    // kept: `edges.changed` is the net change of the id set plus the edges whose ends changed in place (#292).)
+    let edges_changed = edges.changed;
+    let edges_after = source.edges.len();
     let nodes_changed = added.len() + removed.len() + moved.len();
     let share = |changed: usize, total: usize| changed as f64 / total.max(1) as f64;
     if share(nodes_changed, view.nodes.len().max(before.nodes.len())) > MAX_CHANGED_SHARE {
@@ -699,10 +884,10 @@ fn incremental_patch(
             MAX_CHANGED_SHARE * 100.
         ));
     }
-    if share(edges_changed, ids_after.len().max(ids_before.len())) > MAX_CHANGED_SHARE {
+    if share(edges_changed, edges_after.max(edges.before)) > MAX_CHANGED_SHARE {
         return Err(format!(
             "the patch changes {edges_changed} of {} edges (limit {:.0} %)",
-            ids_after.len(),
+            edges_after,
             MAX_CHANGED_SHARE * 100.
         ));
     }
@@ -811,8 +996,9 @@ fn incremental_patch(
     Ok(local)
 }
 
-/// The edges of `before` that `changeEdges` gives other ends (the id stays, so the difference of the id sets misses them).
-fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> usize {
+/// The ids of the edges of `before` that `changeEdges` gives other ends (the id stays, so the difference of the id sets misses
+/// them).
+fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> Vec<String> {
     let ends: BTreeMap<&str, (Option<&str>, Option<&str>)> = patch
         .change_edges
         .iter()
@@ -820,7 +1006,7 @@ fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> usize {
         .map(|c| (c.id.as_str(), (c.source.as_deref(), c.target.as_deref())))
         .collect();
     if ends.is_empty() {
-        return 0;
+        return Vec::new();
     }
     before
         .edges
@@ -831,7 +1017,8 @@ fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> usize {
                     || target.is_some_and(|t| Some(t) != e.target.as_deref())
             })
         })
-        .count()
+        .map(|e| e.id.clone())
+        .collect()
 }
 
 /// The checks after a local layout: `Err(reason)` when the result has more geometry issues, more overlapping sibling boxes,

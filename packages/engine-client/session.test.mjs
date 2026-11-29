@@ -665,3 +665,101 @@ test('diff returns the patch without a change, applies it as one change, and ref
   const plain = createSession(async () => ({ok: true, snapshot: {revision: 0, layoutVersion: 0, collapsedIds: []}}), {resident: false});
   assert.match((await plain.diff({nodes: []}, {payload: {}})).error, /resident session/);
 });
+
+test('a deferred patch leaves the state pending; scene() and columns() make the layout first (#294)', async () => {
+  const sent = [];
+  let layoutVersion = 0;
+  let pending = false;
+  const revision = {n: 0};
+  const sceneOf = () => ({nodes: [{id: `at-${layoutVersion}`}], edges: [], routes: []});
+  const run = () => {};
+  run.openSession = async () => ({
+    run: async request => {
+      sent.push(request);
+      const state = () => ({ok: true, revision: revision.n, layoutVersion, collapsedIds: []});
+      if (request.op === 'import') return {...state(), scene: sceneOf()};
+      if (request.op === 'patch') {
+        revision.n++;
+        if (request.layout === 'defer') { pending = true; return {...state(), layoutPending: true, layoutRevision: 0, pendingPatches: revision.n, sequence: revision.n}; }
+      }
+      if (request.op === 'layout') {
+        if (request.compute === false) return {...state(), layoutPending: pending};
+        if (pending) { pending = false; layoutVersion++; }
+        return {...state(), layoutPending: false, scene: sceneOf()};
+      }
+      return {...state(), scene: sceneOf()};
+    },
+    close: async () => {},
+  });
+  const session = createSession(run);
+  await session.import(graph);
+  const answer = await session.patch({nodes: []}, {layout: 'defer'});
+  assert.equal(answer.ok, true);
+  assert.equal(session.snapshot.layoutPending, true);
+  assert.equal(session.snapshot.layoutVersion, 0);
+  assert.equal(sent.at(-1).layout, 'defer');
+  assert.equal(sent.at(-1).expectedLayoutVersion, 0);
+  await session.patch({nodes: []}, {layout: 'defer'});
+  assert.equal(session.snapshot.pendingPatches, 2);
+  const scene = await session.scene();
+  assert.equal(scene.nodes[0].id, 'at-1', 'the scene of the new layout, not of the earlier one');
+  assert.equal(session.snapshot.layoutPending, undefined);
+  assert.equal(sent.filter(r => r.op === 'layout').length, 1, 'one layout for both patches');
+  const status = await session.layout({compute: false});
+  assert.equal(status.layoutPending, false);
+  // A patch without the option sends no `layout` field.
+  await session.patch({nodes: []});
+  assert.equal('layout' in sent.at(-1), false);
+});
+
+test('a deferred layout needs a resident session (#294)', async () => {
+  const session = createSession(() => ({ok: true}), {resident: false});
+  assert.equal((await session.patch({nodes: []}, {layout: 'defer'})).ok, false);
+  assert.equal((await session.layout()).ok, false);
+  assert.equal((await session.layoutMode('onDemand')).ok, false);
+});
+
+test('a read that made the layout moves the session state on, so the next change is not stale (#294)', async () => {
+  let layoutVersion = 0;
+  let pending = false;
+  let revision = 0;
+  const seen = [];
+  const run = () => {};
+  run.openSession = async () => ({
+    run: async request => {
+      const state = () => ({ok: true, revision, layoutVersion, collapsedIds: []});
+      if (request.op === 'import') return state();
+      if (request.op === 'patch') { revision++; pending = true; return {...state(), layoutPending: true, layoutRevision: 0, pendingPatches: 1}; }
+      // As the engine: a read that needs the drawing makes the layout and says what the state is now.
+      let laid = {};
+      if (request.op === 'find' || request.op === 'export' || request.op === 'keep') {
+        if (pending) {
+          pending = false; layoutVersion++;
+          laid = {laidOut: true, layoutState: {revision, layoutVersion, collapsedIds: []}};
+        }
+        if (request.op === 'export') return {ok: true, snapshot: {revision, layoutVersion}, ...laid};
+        return {ok: true, matches: [], mark: 1, ...laid};
+      }
+      if (request.op === 'toggle') {
+        // The engine refuses a change whose expected layout version is not its own.
+        if (request.expectedRevision !== revision || request.expectedLayoutVersion !== layoutVersion) return {ok: false, error: 'Stale edit revision'};
+        layoutVersion++;
+        return state();
+      }
+      return {ok: false, error: `unknown ${request.op}`};
+    },
+    close: async () => {},
+  });
+  for (const read of [s => s.find('x'), s => s.keep(), s => s.exportSnapshot()]) {
+    layoutVersion = 0; pending = false; revision = 0; seen.length = 0;
+    const session = createSession(run, {onChange: s => seen.push({...s})});
+    await session.import(graph);
+    await session.patch({nodes: []}, {layout: 'defer'});
+    assert.equal(session.snapshot.layoutPending, true);
+    await read(session);
+    assert.equal(session.snapshot.layoutPending, undefined, 'the state is the engine\'s now');
+    assert.equal(session.snapshot.layoutVersion, 1);
+    const toggled = await session.toggle('root');
+    assert.equal(toggled.ok, true, toggled.error);
+  }
+});
