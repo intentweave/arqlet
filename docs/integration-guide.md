@@ -125,6 +125,72 @@ run.kind;                                    // 'native' or 'wasm'
   A crash in native code ends the process (panics are caught and answered as errors); a host that needs isolation keeps
   `layout-command --sessions` processes.
 
+### An evicted session recovers itself (provisional)
+
+A resident session that the engine no longer has (dropped for the byte limit, lost in a restart of `layout-command
+--sessions` after a time limit, a recycled worker) is answered `{ok: false, error: 'Unknown session'}` by every engine: the
+WASM module and its worker, `@arqlet/node` and the backend's session API (HTTP 404). With `recovery` the session reopens
+it from what it keeps and repeats the request once (ADR 0023 S2, #250):
+
+```js
+const session = createSession(run, {recovery: true});     // or {checkpoint: 'auto' | 'journal' | 'change' | 'manual', overhead: 0.25, maxJournal: 64}
+await session.import(graph);                              // the client keeps this graph (a reference, not a copy)
+await session.toggle('payments');                         // evicted by the engine between two requests ...
+await session.toggle('billing');                          // ... reopened, then answered as if it had never gone
+session.recovery;   // {enabled, base, journal, checkpoints, recoveries, last: {kind, replayed, ms}, failed}
+```
+
+- **What is kept, by whom.** The client (the `createSession` object, in the page or the Node process that talks to the
+  engine) keeps a *base* and a *journal*. The base is the request of the import (it holds the graph you gave, by reference)
+  or a *checkpoint*: the engine's state as a snapshot, with the content and the change log's number. The checkpoint is
+  *lean* (`omitSource`: only the view's state crosses, no source graph) when the client holds the source graph and the
+  engine has not changed it since; the engine checks the graph against the snapshot's `sourceDigest` when it is given back
+  and refuses another. The journal is the requests the engine applied after the base (changes, content, the layout mode,
+  and the reads that made a pending layout), in order. Not kept: marks of `keep` older than the checkpoint (`recall` then
+  answers `evicted`, as for a mark the limit dropped) and the change log's groups before it (a replica behind it resyncs
+  with `content`, as after `recycle`).
+- **What a recovery does.** It opens a new session, sets the layout mode, loads the base (a lean snapshot with the graph as
+  `source`, or the import again), replays the journal, checks that revision and layout version are those the client held,
+  and only then repeats the request. The answers equal those of a session that was never evicted, byte for byte, including
+  `revision`, `layoutVersion`, `sequence` and the refusal of a stale `expectedRevision` (tests: `recovery.test.mjs` on the
+  WASM engine, `recovery-backend.test.mjs` against the backend).
+- **A deferred layout pending at eviction** (`layoutPending`) is pending afterwards: the deferred patches are in the journal
+  and replay as deferred. A checkpoint is never taken while a layout is pending (the export would make it, and the kept state
+  would no longer be where an unevicted session is). A journal that outgrows eight times `maxJournalBytes` while the layout
+  stays pending is dropped: the session then answers `recoveryFailed` until a checkpoint can be taken (`session.layout()`
+  makes the layout, the next change or `session.checkpoint()` takes it).
+- **When the checkpoint is renewed** (`checkpoint`): `'auto'` (default) when replaying the journal, or the import before the
+  first checkpoint, would take more than `checkpoint cost / overhead` (the requests' own round-trip times are measured), so that
+  staying recoverable costs about `overhead` (default 0.25) of the time the changes take: an expensive change (a layout of
+  hundreds of milliseconds) gets a checkpoint right after it, cheap ones (a drag step) share one. `'journal'` once the journal
+  holds `maxJournal` requests or `maxJournalBytes`; `'change'` after every change; `'manual'` only by `session.checkpoint()`.
+  The caps apply to all of them. The checkpoint is queued behind the change that made it due: its answer is not held back, the
+  next change waits (`session.settled()` resolves after both). Before the first checkpoint the base is the import (recovery
+  lays the graph out again). The cost is in `benchmarks/results/session-recovery-20261129.md`. A graph over the import limit is a
+  bounded import (the engine keeps only the selection as its source), so its checkpoint is whole and as small as the selection.
+- **What it costs the client.** The checkpoint is a snapshot as a JavaScript object (the JSON sizes are in the results file: 3
+  MB at a 1 100-node view, 11 MB at 3 300) and the content; the import's graph is held by reference. Their heap size was not
+  measured. The journal holds the requests since (a `diff` holds its graph); with `maxJournalBytes` it is bounded.
+- **A graph the client should not keep:** `source: ({reason, digest}) => graph` gives it back on demand (a database read) and
+  makes `keepSource` default to false (a checkpoint is then lean); the digest check stays. A graph that no longer matches fails
+  the recovery, which is reported. After a change of the source graph (a `diff`) the base's graph is no longer the host's latest: an eviction
+  before the next checkpoint fails the recovery and the cache loads the latest revision again; a checkpoint taken since recovers.
+- **What a recovery does not carry.** Snapshots kept by `keep` before a checkpoint are lost on recovery from it (`recall` of such a
+  mark answers `evicted`; marks are never reused, the counter travels as `nextMark`). The state of an `overview` operation is not in
+  a checkpoint. A `refine` with `budgetMs` (wall clock) is not replayable: recovery is refused (`recovery.unreplayable`) until the
+  checkpoint that follows it; use `workBudget` for refines that must replay. A replay is checked against revision, layout version,
+  sequence and content revision.
+- **A second failure is reported.** If the recovery fails, or the session is gone again right after it, the request is
+  answered `{ok: false, evicted: true, recoveryFailed: true, error}`; it is not repeated again, and the next requests are
+  answered the same way without another attempt (`session.recovery.failed` says why) until `import`.
+- **Parallel calls** that all find the session gone wait for one recovery. `session.ping()` finds out whether the engine has
+  the session and recovers it (`{ok, recovered}`).
+- **The backend** needs nothing new: `layout-command --sessions` and `apps/playground/server.py` answer `Unknown session`
+  for a dropped key (404), and accept `load` with `source` and `export` with `omitSource` as sessions requests. A client of
+  `httpRun` recovers by opening another session key.
+- **The source cache** (section 11) uses it: an engine session that is gone is recovered when the source is still at the
+  revision its last checkpoint was taken at (`info.how: 'recovered'`, `stats().recoveries`); otherwise the source is loaded again.
+
 ## 3. Revisions: never apply a stale result
 
 Every snapshot carries a `revision` (the graph and the view's decisions) and a `layoutVersion` (the geometry). A change
@@ -935,7 +1001,7 @@ Rules:
   unless you pass `allowRollback: true` (a restored database).
 - **Refresh by `diff`** where the session has `session.diff` (#277); otherwise, or where the patch cannot carry the change
   (ports, buses, constraints), the revision is imported again and the view state of that source (open groups, pins) starts
-  over. `info.how` of `use` says which (`load`, `diff`, `import`, `unchanged`, `behind`). Whether a diff can
+  over. `info.how` of `use` says which (`load`, `recovered`, `diff`, `import`, `unchanged`, `behind`). Whether a diff can
   carry a revision is the engine's to say, not a node count (#293): a session whose import dropped nodes (a flat graph over
   the limit; its snapshot has `sourceBounded`, its source graph is only the selection) refuses the diff as not expressible and
   the cache imports, while a hierarchical graph with a level of detail collapses containers, keeps the whole source graph, and
@@ -950,7 +1016,12 @@ Rules:
   recently used first; a source in use is not; a source alone over the budget is refused (`tooLarge`), a full cache with
   nothing idle refuses the load (`budget`). With WASM, one engine per source (`openEngine`, `closeEngine`) returns memory
   on eviction; one shared WASM engine does not (ADR 0023 item 8).
-- **Recovery is a reload.** An evicted source is loaded again at the latest revision. A refresh that fails with the session's
+- **Recovery.** A source whose engine session is gone (the host's byte limit, a restart) is recovered from the session's checkpoint
+  and journal when the source still has the revision the session was imported from (`info.how` is `recovered`, with `recovered:
+  true` beside `diff` or `import` when a refresh followed; `recovery: false` opts out); the revision is read once more, for the
+  graph the engine checks against the checkpoint's digest, and nothing is laid out again. If the source moved on, or the
+  journal outgrew its limit while a layout was pending, the source is loaded again at the latest revision. An evicted source
+  (by the cache's own budget) is a reload. A refresh that fails with the session's
   state unknown (an import or a trap) drops it; a refused diff does not. A source with calls queued or running is never evicted.
   `close()` refuses new calls, waits for calls and loads under way (so it must not be awaited from inside a callback) and ends every session. Inside a callback, `evict` of the same
   source takes effect when the callback ends and a nested `use` of it is refused (`nested`).
