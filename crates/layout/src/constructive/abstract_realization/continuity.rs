@@ -130,6 +130,109 @@ fn solve(
     (values, failed, witnesses)
 }
 
+/// The predecessors of each reservation: the pairs of the sweep (reservations ordered by the start of their interval
+/// in the flow) that overlap in the flow, run in one direction, are of different edges and are not separated in their
+/// lane bounds by a track. Counts the pairs, the constraints and those across areas in `summary`.
+fn constraints(
+    reservations: &[Reservation],
+    sweep: &[usize],
+    track: f64,
+    summary: &mut Summary,
+) -> Vec<Vec<usize>> {
+    debug_assert!(
+        reservations
+            .iter()
+            .all(|r| [r.main.0, r.main.1, r.bounds.0, r.bounds.1]
+                .iter()
+                .all(|v| v.is_finite())),
+        "indexed intervals and bounds are finite"
+    );
+    let mut predecessors = vec![Vec::new(); reservations.len()];
+    // The pairs of the active set that keep a constraint come from an index over the lane bounds of the reservations
+    // (one per direction of flow), not from a scan of the whole set: most pairs overlap in the flow and are separated
+    // in their bounds. The pairs are counted without a visit, and a pair's order is that of the scan (sweep position).
+    let mut edge_ids = BTreeMap::<&str, usize>::new();
+    let edge_of: Vec<usize> = reservations
+        .iter()
+        .map(|r| {
+            let next = edge_ids.len();
+            *edge_ids.entry(r.edge.as_str()).or_insert(next)
+        })
+        .collect();
+    let mut position = vec![0usize; reservations.len()];
+    for (at, &i) in sweep.iter().enumerate() {
+        position[i] = at;
+    }
+    // By direction: the reservations ordered by their lower bound, their slot in that order and an index of the upper
+    // bounds of those in the active set.
+    let mut ordered: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for i in 0..reservations.len() {
+        ordered[usize::from(reservations[i].vertical)].push(i);
+    }
+    let mut slot = vec![0usize; reservations.len()];
+    for list in &mut ordered {
+        list.sort_by(|&a, &b| {
+            reservations[a]
+                .bounds
+                .0
+                .total_cmp(&reservations[b].bounds.0)
+                .then(a.cmp(&b))
+        });
+        for (at, &i) in list.iter().enumerate() {
+            slot[i] = at;
+        }
+    }
+    let mut upper_index = [
+        active::MaxTree::new(ordered[0].len()),
+        active::MaxTree::new(ordered[1].len()),
+    ];
+    let mut in_direction = [0usize; 2];
+    let mut per_edge = vec![[0usize; 2]; edge_ids.len()];
+    let mut expiry = active::Expiry::default();
+    let mut found = Vec::new();
+    for &i in sweep {
+        let a = &reservations[i];
+        while let Some(j) = expiry.pop_through(a.main.0 + EPS) {
+            let direction = usize::from(reservations[j].vertical);
+            upper_index[direction].set(slot[j], f64::NEG_INFINITY);
+            in_direction[direction] -= 1;
+            per_edge[edge_of[j]][direction] -= 1;
+        }
+        if a.main.1 - a.main.0 <= EPS {
+            continue;
+        }
+        let direction = usize::from(a.vertical);
+        summary.overlapping_pairs += in_direction[direction] - per_edge[edge_of[i]][direction];
+        // The pair keeps a constraint unless one lane domain lies a track beyond the other.
+        let reach = a.bounds.1 + track - EPS;
+        let end = ordered[direction].partition_point(|&j| reservations[j].bounds.0 < reach);
+        found.clear();
+        upper_index[direction].collect(
+            0,
+            end,
+            &|upper| a.bounds.0 < upper + track - EPS,
+            &mut found,
+        );
+        let mut matches: Vec<usize> = found.iter().map(|&s| ordered[direction][s]).collect();
+        matches.sort_by_key(|&j| position[j]);
+        for j in matches {
+            let b = &reservations[j];
+            if edge_of[i] == edge_of[j] {
+                continue;
+            }
+            let (from, to) = if i < j { (i, j) } else { (j, i) };
+            predecessors[to].push(from);
+            summary.constraints += 1;
+            summary.cross_area_constraints += usize::from(a.area != b.area);
+        }
+        upper_index[direction].set(slot[i], a.bounds.1);
+        in_direction[direction] += 1;
+        per_edge[edge_of[i]][direction] += 1;
+        expiry.insert(a.main.1, i);
+    }
+    predecessors
+}
+
 pub(super) fn assign(
     plan: &Plan,
     geometry: &coordination::Context<'_, '_>,
@@ -251,7 +354,6 @@ pub(super) fn assign(
         reservations: reservations.len(),
         ..Summary::default()
     };
-    let mut predecessors = vec![Vec::new(); reservations.len()];
     let mut sweep: Vec<_> = (0..reservations.len()).collect();
     sweep.sort_by(|&a, &b| {
         reservations[a]
@@ -260,31 +362,7 @@ pub(super) fn assign(
             .total_cmp(&reservations[b].main.0)
             .then(a.cmp(&b))
     });
-    let mut active: Vec<usize> = Vec::new();
-    for i in sweep {
-        let a = &reservations[i];
-        active.retain(|&j| reservations[j].main.1 > a.main.0 + EPS);
-        if a.main.1 - a.main.0 <= EPS {
-            continue;
-        }
-        for &j in &active {
-            let b = &reservations[j];
-            if a.edge == b.edge || a.vertical != b.vertical {
-                continue;
-            }
-            summary.overlapping_pairs += 1;
-            if a.bounds.0 >= b.bounds.1 + spacing.track - EPS
-                || b.bounds.0 >= a.bounds.1 + spacing.track - EPS
-            {
-                continue;
-            }
-            let (from, to) = if i < j { (i, j) } else { (j, i) };
-            predecessors[to].push(from);
-            summary.constraints += 1;
-            summary.cross_area_constraints += usize::from(a.area != b.area);
-        }
-        active.push(i);
-    }
+    let predecessors = constraints(&reservations, &sweep, spacing.track, &mut summary);
     let (values, failed, witnesses) = solve(&reservations, &predecessors, spacing.track);
     if failed.values().any(
         |f| matches!(f, Failure::LongitudinalCapacity { required, .. } if !required.is_finite()),
@@ -505,6 +583,91 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// The scan of every pair of the active set that the indexed sweep replaces.
+    fn scanned(
+        reservations: &[Reservation],
+        sweep: &[usize],
+        track: f64,
+    ) -> (Vec<Vec<usize>>, Summary) {
+        let mut summary = Summary::default();
+        let mut predecessors = vec![Vec::new(); reservations.len()];
+        let mut active: Vec<usize> = Vec::new();
+        for &i in sweep {
+            let a = &reservations[i];
+            active.retain(|&j| reservations[j].main.1 > a.main.0 + EPS);
+            if a.main.1 - a.main.0 <= EPS {
+                continue;
+            }
+            for &j in &active {
+                let b = &reservations[j];
+                if a.edge == b.edge || a.vertical != b.vertical {
+                    continue;
+                }
+                summary.overlapping_pairs += 1;
+                if a.bounds.0 >= b.bounds.1 + track - EPS || b.bounds.0 >= a.bounds.1 + track - EPS
+                {
+                    continue;
+                }
+                let (from, to) = if i < j { (i, j) } else { (j, i) };
+                predecessors[to].push(from);
+                summary.constraints += 1;
+                summary.cross_area_constraints += usize::from(a.area != b.area);
+            }
+            active.push(i);
+        }
+        (predecessors, summary)
+    }
+
+    #[test]
+    fn the_indexed_sweep_gives_the_pairs_of_the_scan() {
+        let mut state = 12345u64;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        for round in 0..300 {
+            let count = [0usize, 1, 2, 5, 30, 80][round % 6];
+            let mut reservations = Vec::new();
+            for _ in 0..count {
+                // Coarse values: ties, zero-length and -0.0 intervals are common.
+                let start = (next(10) as f64 - 2.) * 0.5 * if next(9) == 0 { -0.0 } else { 1. };
+                let len = [0., 0., 0.25, 1., 3., 6.][next(6) as usize];
+                let low = next(8) as f64 * 0.5;
+                let high = low + [0., 0.5, 1., 2.][next(4) as usize];
+                let mut r = reservation(&format!("e{}", next(12)), next(6) as f64, (low, high));
+                r.junction = next(3) as usize;
+                r.area = format!("a{}", next(3));
+                r.main = (start, start + len);
+                r.vertical = next(3) == 0;
+                reservations.push(r);
+            }
+            let mut sweep: Vec<_> = (0..reservations.len()).collect();
+            sweep.sort_by(|&a, &b| {
+                reservations[a]
+                    .main
+                    .0
+                    .total_cmp(&reservations[b].main.0)
+                    .then(a.cmp(&b))
+            });
+            for track in [0.5, 1.] {
+                let (expected, scan) = scanned(&reservations, &sweep, track);
+                let mut summary = Summary::default();
+                let predecessors = constraints(&reservations, &sweep, track, &mut summary);
+                assert_eq!(predecessors, expected, "round {round}");
+                assert_eq!(summary.overlapping_pairs, scan.overlapping_pairs);
+                assert_eq!(summary.constraints, scan.constraints);
+                assert_eq!(summary.cross_area_constraints, scan.cross_area_constraints);
+                // The values, failures and witnesses follow from the predecessors.
+                assert_eq!(
+                    format!("{:?}", solve(&reservations, &predecessors, track)),
+                    format!("{:?}", solve(&reservations, &expected, track))
+                );
             }
         }
     }

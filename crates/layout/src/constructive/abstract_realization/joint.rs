@@ -66,6 +66,92 @@ fn lead_segments(trials: &BTreeMap<String, Trial>) -> Vec<(&str, bool, f64, (f64
     out
 }
 
+/// The index of the longitudinal sweep: the active set by direction of flow, in the order of the body (preferred lane,
+/// then edge), over the lane domains. Values are finite: a real `-inf` would equal the empty slot, and a `NaN` would
+/// never expire (`total_cmp`); the sweep's intervals and domains come from checked geometry.
+struct LaneSweep {
+    by_lane: [Vec<usize>; 2],
+    slot: Vec<usize>,
+    lower_index: [active::MaxTree; 2],
+    upper_index: [active::MaxTree; 2],
+    expiry: active::Expiry,
+}
+
+impl LaneSweep {
+    fn new(longitudinal: &[Longitudinal]) -> Self {
+        let mut by_lane: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        for (i, l) in longitudinal.iter().enumerate() {
+            by_lane[usize::from(l.vertical)].push(i);
+        }
+        let mut slot = vec![0usize; longitudinal.len()];
+        for list in &mut by_lane {
+            list.sort_by(|&x, &y| {
+                let (a, b) = (&longitudinal[x], &longitudinal[y]);
+                a.preferred
+                    .partial_cmp(&b.preferred)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.edge.cmp(&b.edge))
+                    .then(x.cmp(&y))
+            });
+            for (at, &i) in list.iter().enumerate() {
+                slot[i] = at;
+            }
+        }
+        let tree = |d: usize| active::MaxTree::new(by_lane[d].len());
+        Self {
+            lower_index: [tree(0), tree(1)],
+            upper_index: [tree(0), tree(1)],
+            by_lane,
+            slot,
+            expiry: active::Expiry::default(),
+        }
+    }
+
+    /// Takes out the members whose flow interval ends at or before `limit`.
+    fn expire(&mut self, longitudinal: &[Longitudinal], limit: f64) {
+        while let Some(j) = self.expiry.pop_through(limit) {
+            let direction = usize::from(longitudinal[j].vertical);
+            self.lower_index[direction].set(self.slot[j], f64::NEG_INFINITY);
+            self.upper_index[direction].set(self.slot[j], f64::NEG_INFINITY);
+        }
+    }
+
+    /// The active members that may pair with `a` (at position `i`), in the order of the scan; the body's first test
+    /// then decides exactly. A partner below `a` is a slot before it, one above a slot after it.
+    fn candidates(&self, i: usize, a: &Longitudinal, track: f64, found: &mut Vec<usize>) {
+        let direction = usize::from(a.vertical);
+        let at = self.slot[i];
+        found.clear();
+        // A partner `b` below `a`: `a.cross.1 - b.cross.0 < track - EPS`, monotone in `b.cross.0`.
+        self.lower_index[direction].collect(0, at + 1, &|v| a.cross.1 - v < track - EPS, found);
+        // A partner `b` above `a`: `b.cross.1 - a.cross.0 < track - EPS`, monotone in `-b.cross.1`.
+        self.upper_index[direction].collect(
+            at,
+            self.by_lane[direction].len(),
+            &|negated| -negated - a.cross.0 < track - EPS,
+            found,
+        );
+        for slot in found.iter_mut() {
+            *slot = self.by_lane[direction][*slot];
+        }
+        found.sort_unstable();
+        found.dedup();
+    }
+
+    fn insert(&mut self, i: usize, a: &Longitudinal) {
+        debug_assert!(
+            [a.cross.0, a.cross.1, a.main.1]
+                .iter()
+                .all(|v| v.is_finite()),
+            "indexed lane domains and interval ends are finite"
+        );
+        let direction = usize::from(a.vertical);
+        self.lower_index[direction].set(self.slot[i], a.cross.0);
+        self.upper_index[direction].set(self.slot[i], -a.cross.1);
+        self.expiry.insert(a.main.1, i);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum End {
     Fixed(f64),
@@ -731,17 +817,21 @@ fn reserve_once(
             careful,
         )?;
     }
-    let mut active: Vec<usize> = Vec::new();
+    // The pairs of the active set that pass the first test of the body come from two indexes over the lane domains
+    // (per direction of flow), not from a scan of the whole set: most pairs overlap in the flow and have room for both
+    // lanes. The test is one-sided, by which of the pair is the lower in the order of the body (preferred lane, then
+    // edge): the slots are in that order, so a partner below `a` is a slot before it, one above a slot after it. The
+    // pairs come in the order of the scan (position in `longitudinal`), and the body decides exactly as before.
+    let mut lanes = LaneSweep::new(&longitudinal);
+    let mut found = Vec::new();
     for (i, a) in longitudinal.iter().enumerate() {
-        active.retain(|&j| longitudinal[j].main.1 > a.main.0 + EPS);
+        lanes.expire(&longitudinal, a.main.0 + EPS);
         if a.main.1 - a.main.0 <= EPS {
             continue;
         }
-        for &j in &active {
+        lanes.candidates(i, a, spacing.track, &mut found);
+        for &j in &found {
             let b = &longitudinal[j];
-            if a.vertical != b.vertical {
-                continue;
-            }
             let (lower, upper) =
                 if a.preferred < b.preferred || (a.preferred == b.preferred && a.edge < b.edge) {
                     (a, b)
@@ -815,7 +905,7 @@ fn reserve_once(
                 summary.unseparable_pairs += 1;
             }
         }
-        active.push(i);
+        lanes.insert(i, a);
     }
     if !careful {
         given_orders(
@@ -1322,6 +1412,72 @@ mod tests {
                         assert_eq!(a[i].to_bits(), b[i].to_bits(), "case {case}: bend {i}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_lane_sweep_finds_the_pairs_that_pass_the_numeric_test_of_the_scan() {
+        let mut state = 99u64;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let track = 1.;
+        for round in 0..300 {
+            let count = [0usize, 1, 2, 5, 30, 80][round % 6];
+            let longitudinal: Vec<Longitudinal> = (0..count)
+                .map(|_| {
+                    let start = next(10) as f64 * 0.5 * if next(9) == 0 { -0.0 } else { 1. };
+                    let low = next(8) as f64 * 0.5;
+                    Longitudinal {
+                        edge: format!("e{}", next(10)),
+                        junction: 0,
+                        vertical: next(3) == 0,
+                        cross: (low, low + [0., 0.5, 1., 2.][next(4) as usize]),
+                        preferred: if next(5) == 0 { -0.0 } else { next(5) as f64 },
+                        main: (start, start + [0., 0.25, 1., 3., 6.][next(5) as usize]),
+                        start: End::Fixed(0.),
+                        end: End::Fixed(0.),
+                    }
+                })
+                .collect();
+            // The scan's order: by the start in the flow (the sort is stable).
+            let mut longitudinal = longitudinal;
+            longitudinal.sort_by(|a, b| a.main.0.total_cmp(&b.main.0));
+            let mut lanes = LaneSweep::new(&longitudinal);
+            let mut active: Vec<usize> = Vec::new();
+            let mut found = Vec::new();
+            for (i, a) in longitudinal.iter().enumerate() {
+                active.retain(|&j| longitudinal[j].main.1 > a.main.0 + EPS);
+                lanes.expire(&longitudinal, a.main.0 + EPS);
+                if a.main.1 - a.main.0 <= EPS {
+                    continue;
+                }
+                let expected: Vec<usize> = active
+                    .iter()
+                    .copied()
+                    .filter(|&j| {
+                        let b = &longitudinal[j];
+                        if a.vertical != b.vertical {
+                            return false;
+                        }
+                        let (lower, upper) = if a.preferred < b.preferred
+                            || (a.preferred == b.preferred && a.edge < b.edge)
+                        {
+                            (a, b)
+                        } else {
+                            (b, a)
+                        };
+                        upper.cross.1 - lower.cross.0 < track - EPS
+                    })
+                    .collect();
+                lanes.candidates(i, a, track, &mut found);
+                assert_eq!(found, expected, "round {round} at {i}");
+                active.push(i);
+                lanes.insert(i, a);
             }
         }
     }
