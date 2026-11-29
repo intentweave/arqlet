@@ -44,8 +44,8 @@ they hold and add them again with the edges at them, or remove and add the edges
 | plain | 9 000 | ends 1 % | 135 edges | 135 changes | 12.7 | 12.9 |
 
 ## Reading
-- **On an abstracting view the re-layout dominates**, so wall time does not move: 1M changes 10 % faster for a relabel and for
-  ends (3.0 against 3.4 s, 3.4 against 3.6 s, within the spread under this load), and the same for reparent. At 100k all are
+- **On an abstracting view the re-layout dominates**, so wall time does not move: 1M shows no difference beyond the load noise
+  (relabel 3.0 against 3.4 s, ends 3.4 against 3.6 s, reparent 3.4 against 3.4 s; the spread of the repetitions under this load is as large). At 100k all are
   within noise. This is the cost of the view being laid out from scratch plus the structure, not of what the patch writes.
 - **On the plain view with `incrementalPatch` there is no measured gain either** (within the spread, load 5 to 17). The
   `layoutDiagnostics` of these rows were not recorded (`scene: false` answers carry none), so whether the local path or its

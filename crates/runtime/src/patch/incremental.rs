@@ -446,7 +446,13 @@ fn resolve_changes(
             }
         }
         if found != wanted.len() {
-            return Err("Unknown edge".into());
+            let known: Set = s.edges.iter().map(|e| e.id.as_str()).collect();
+            let id = patch
+                .change_edges
+                .iter()
+                .find(|c| !known.contains(c.id.as_str()))
+                .map_or("", |c| c.id.as_str());
+            return Err(format!("Unknown edge: {id}"));
         }
     }
     if !patch.remove_nodes.is_empty() && (!changes.parents.is_empty() || !changes.ends.is_empty()) {
@@ -468,7 +474,7 @@ fn check_changes(
 ) -> Result<(), String> {
     for (_, source, target) in &changes.ends {
         if !exists(source) || !exists(target) {
-            return Err("Missing end of a changed edge".into());
+            return Err("Missing source or target of a changed edge".into());
         }
     }
     if changes.parents.is_empty() {
@@ -1670,6 +1676,156 @@ mod tests {
             };
             assert_eq!(a, b, "{case}");
             assert!(a.contains(message), "{case}: {a}");
+        }
+    }
+
+    /// #292: seeded random patches, each on both paths: the same snapshot bytes, or the same refusal. Patches mix changes
+    /// (also invalid ones: cycles, unknown ids, missing ends, repeated ids), removals and additions; a patch that succeeds
+    /// is the start of the next, so the structure the incremental path keeps is tested through a long history.
+    #[test]
+    fn random_patches_give_the_same_answers_on_both_paths() {
+        for communities in [None, Some(0)] {
+            let mut o = json!({"levelOfDetail": {"nodes": 40, "edges": 120}, "liftEdges": true});
+            if let Some(c) = communities {
+                o["communities"] = json!(c);
+            }
+            let options: LayoutOptions = serde_json::from_value(o).unwrap();
+            for seed in [1u64, 2, 3] {
+                let graph = serde_json::from_value(code_graph()).unwrap();
+                let mut s = import_graph_with(graph, 10_000, &options).unwrap();
+                let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                let mut rnd = |m: usize| -> usize {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 11) as usize % m
+                };
+                let (mut accepted, mut refused) = (0, 0);
+                for round in 0..50 {
+                    let (nodes, edges): (
+                        Vec<(String, Option<String>)>,
+                        Vec<(String, String, String)>,
+                    ) = {
+                        let g = s.source_graph.as_ref().unwrap();
+                        (
+                            g.nodes
+                                .iter()
+                                .map(|n| (n.id.clone(), n.parent_id.clone()))
+                                .collect(),
+                            g.edges
+                                .iter()
+                                .map(|e| {
+                                    (e.id.clone(), e.source.clone(), e.target.clone().unwrap())
+                                })
+                                .collect(),
+                        )
+                    };
+                    let node = |r: &mut dyn FnMut(usize) -> usize| nodes[r(nodes.len())].0.clone();
+                    let mut patch = serde_json::Map::new();
+                    let mut change_nodes = Vec::new();
+                    let mut named: Vec<String> = Vec::new();
+                    for _ in 0..rnd(4) {
+                        let id = if rnd(25) == 0 {
+                            "ghost".to_string()
+                        } else {
+                            node(&mut rnd)
+                        };
+                        let mut c = json!({"id": id});
+                        if rnd(2) == 0 {
+                            c["label"] = json!(format!("l{round}-{}", rnd(100)));
+                        }
+                        if rnd(4) == 0 {
+                            c["kind"] = json!(["symbol", "method", "k"][rnd(3)]);
+                        }
+                        if rnd(6) == 0 {
+                            c["shape"] = json!(["rect", "circle", "square"][rnd(3)]);
+                        }
+                        match rnd(5) {
+                            0 => c["parentId"] = json!(node(&mut rnd)),
+                            1 => c["parentId"] = json!(null),
+                            _ => {}
+                        }
+                        named.push(id);
+                        change_nodes.push(c);
+                    }
+                    let mut change_edges = Vec::new();
+                    for _ in 0..rnd(4) {
+                        let id = if rnd(25) == 0 {
+                            "ghost".to_string()
+                        } else {
+                            edges[rnd(edges.len())].0.clone()
+                        };
+                        let mut c = json!({"id": id});
+                        if rnd(3) == 0 {
+                            c["kind"] = json!("k");
+                        }
+                        match rnd(4) {
+                            0 => c["weight"] = json!(1 + rnd(5)),
+                            1 => c["weight"] = json!(null),
+                            _ => {}
+                        }
+                        if rnd(3) == 0 {
+                            c["source"] = json!(node(&mut rnd));
+                        }
+                        if rnd(3) == 0 {
+                            c["target"] = json!(node(&mut rnd));
+                        }
+                        change_edges.push(c);
+                    }
+                    if rnd(3) == 0 {
+                        // Repeats a change, or names a change's id for removal.
+                        if let Some(c) = change_nodes.first().cloned() {
+                            if rnd(2) == 0 {
+                                change_nodes.push(c);
+                            } else {
+                                patch.insert("removeNodes".into(), json!([c["id"]]));
+                            }
+                        }
+                    }
+                    if rnd(5) == 0 && !patch.contains_key("removeNodes") {
+                        // A file or a symbol goes.
+                        let id = node(&mut rnd);
+                        patch.insert("removeNodes".into(), json!([id]));
+                    }
+                    if rnd(5) == 0 {
+                        patch.insert(
+                            "removeEdges".into(),
+                            json!([edges[rnd(edges.len())].0.clone()]),
+                        );
+                    }
+                    if rnd(4) == 0 {
+                        let parent = node(&mut rnd);
+                        let id = format!("r{round}-{}", rnd(3));
+                        patch.insert(
+                            "nodes".into(),
+                            json!([{"id": id, "kind": "symbol", "label": "n", "parentId": parent}]),
+                        );
+                        patch.insert("edges".into(), json!([{"id": format!("re{round}"), "kind": "call", "source": id, "target": node(&mut rnd)}]));
+                    }
+                    if !change_nodes.is_empty() {
+                        patch.insert("changeNodes".into(), json!(change_nodes));
+                    }
+                    if !change_edges.is_empty() {
+                        patch.insert("changeEdges".into(), json!(change_edges));
+                    }
+                    let _ = named;
+                    if patch.is_empty() {
+                        continue;
+                    }
+                    match either(&s, Value::Object(patch)) {
+                        Ok(next) => {
+                            accepted += 1;
+                            s = next;
+                        }
+                        Err(_) => refused += 1,
+                    }
+                }
+                assert!(
+                    accepted >= 8,
+                    "seed {seed}: only {accepted} patches accepted ({refused} refused)"
+                );
+                assert!(refused >= 3, "seed {seed}: only {refused} patches refused");
+            }
         }
     }
 }

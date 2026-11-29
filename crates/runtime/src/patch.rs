@@ -177,6 +177,12 @@ fn patch_with(
         options.partial.remove(id);
     }
     options.hidden.nodes.retain(|id| !removed.contains(id));
+    // A moved node (#292) is placed in another container: its pin is an offset in the old one and means nothing in the new
+    // (the pins of its descendants are relative to their parents, which did not change), and so is an order hint it had.
+    for id in moved_nodes(snapshot, patch) {
+        options.pins.remove(&id);
+        options.order_hints.remove(&id);
+    }
     // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
     let (structured, kept, validated) =
@@ -231,7 +237,7 @@ fn patch_with(
             continue_patch: true,
             ..layout_options.clone()
         };
-        match incremental_patch(snapshot, &source, &projected, &continuing) {
+        match incremental_patch(snapshot, &source, &projected, &continuing, patch) {
             Ok(mut local) => {
                 local.options.continue_patch = false;
                 note = Some(
@@ -596,6 +602,29 @@ pub(crate) fn keep_what_hangs_on_changed_ends(graph: &mut Graph, changed: &BTree
     }
 }
 
+/// The nodes `changeNodes` moves to another parent (a `parentId` equal to the current one moves nothing).
+fn moved_nodes(snapshot: &Snapshot, patch: &GraphPatch) -> Vec<String> {
+    let wanted: BTreeMap<&str, &Option<String>> = patch
+        .change_nodes
+        .iter()
+        .filter_map(|c| c.parent_id.as_ref().map(|p| (c.id.as_str(), p)))
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    source
+        .nodes
+        .iter()
+        .filter(|n| {
+            wanted
+                .get(n.id.as_str())
+                .is_some_and(|p| **p != n.parent_id)
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
 /// `layoutDiagnostics` of a patch laid out under `incrementalPatch`: the local path ran, or the full layout did (with the reason).
 pub const INCREMENTAL_LOCAL: &str = "incrementalPatch: local";
 pub const INCREMENTAL_FULL: &str = "incrementalPatch: full layout";
@@ -617,6 +646,7 @@ fn incremental_patch(
     source: &Graph,
     view: &Graph,
     options: &LayoutOptions,
+    patch: &GraphPatch,
 ) -> Result<Snapshot, String> {
     let before = &snapshot.graph;
     if snapshot.boxes.is_empty() || before.nodes.is_empty() {
@@ -657,6 +687,9 @@ fn incremental_patch(
     let ids_before: BTreeSet<&str> = source_before.edges.iter().map(|e| e.id.as_str()).collect();
     let ids_after: BTreeSet<&str> = source.edges.iter().map(|e| e.id.as_str()).collect();
     let edges_changed = ids_before.symmetric_difference(&ids_after).count();
+    // Changes in place (#292): an edge whose ends change keeps its id, so it is not in the difference above; it is a changed
+    // edge all the same (its route is made again).
+    let edges_changed = edges_changed + re_ended_edges(source_before, patch);
     let nodes_changed = added.len() + removed.len() + moved.len();
     let share = |changed: usize, total: usize| changed as f64 / total.max(1) as f64;
     if share(nodes_changed, view.nodes.len().max(before.nodes.len())) > MAX_CHANGED_SHARE {
@@ -776,6 +809,29 @@ fn incremental_patch(
         .map_err(|e| format!("the local layout failed: {e}"))?;
     worse_than_before(snapshot, &local)?;
     Ok(local)
+}
+
+/// The edges of `before` that `changeEdges` gives other ends (the id stays, so the difference of the id sets misses them).
+fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> usize {
+    let ends: BTreeMap<&str, (Option<&str>, Option<&str>)> = patch
+        .change_edges
+        .iter()
+        .filter(|c| c.source.is_some() || c.target.is_some())
+        .map(|c| (c.id.as_str(), (c.source.as_deref(), c.target.as_deref())))
+        .collect();
+    if ends.is_empty() {
+        return 0;
+    }
+    before
+        .edges
+        .iter()
+        .filter(|e| {
+            ends.get(e.id.as_str()).is_some_and(|(source, target)| {
+                source.is_some_and(|s| s != e.source)
+                    || target.is_some_and(|t| Some(t) != e.target.as_deref())
+            })
+        })
+        .count()
 }
 
 /// The checks after a local layout: `Err(reason)` when the result has more geometry issues, more overlapping sibling boxes,

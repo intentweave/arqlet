@@ -442,6 +442,10 @@ byte-identical; test `the_new_fields_are_omitted_when_empty_...`). This supersed
   and then `validate`'s: `Containment cycle` (a move into the node's own subtree, also through nodes the patch adds),
   `Missing parent`, `Missing source/target`, `Edge weight must be at least 1`. A change to a node that a removal only takes along
   (below a removed one) is applied and removed with it.
+- **View state.** A moved node loses its pin and its order hint (a pin is an offset in the direct parent, which means nothing in
+  the new container); the pins of its descendants stay (their parents did not change). Everything else keyed by id stays on a
+  relabel, a kind or a shape change, including `nodeSizes`: a host that measures text must send the new size with the relabel.
+  A node moved into a container that the same patch removes goes with it (the removal comes after the changes).
 - **What stays.** The node keeps its id, its place in the node list, its subtree, its edges, its ports, its properties, and the
   view state that names it (pins, collapsed containers, order hints, sizes, groups); the edge keeps id and place.
 - **Ends of edges.** An edge port binding keeps the port of an end that is still the port's node and drops the port of an end that
@@ -458,7 +462,8 @@ byte-identical; test `the_new_fields_are_omitted_when_empty_...`). This supersed
   redraw that moves nothing (a circle's label and a shape change re-place the node's containers); a moved node is placed like a new
   one in its new container (its earlier box is dropped from the drawing the layout continues) with the boxes of its content kept,
   and the former and new containers above it are re-placed; the fallback rules of ADR 0029 B apply (a move no longer falls back for
-  being a move; a moved node counts as one changed node).
+  being a move; a moved node counts as one changed node, and an edge whose ends change counts as a changed edge towards the
+  20 % limit, although its id stays).
 - **`diff`.** A changed node or edge is a change with the fields that differ (an edge that changes takes its weight as the revision
   writes it); additions and removals as before. `expressible: false` rules are unchanged, except that what removals took with a
   changed container (its ports, bindings) now stays, so a rename with ports is expressible.

@@ -562,7 +562,7 @@ fn the_view_state_of_a_changed_node_stays_and_properties_stay_with_the_id() {
     let mut s = EngineSession::new();
     ok(s.run_value(
         &json!({"op": "import", "graph": graph(), "limit": 1000, "scene": false,
-        "options": {"pins": {"p0/f0": {"x": 10.0, "y": 20.0}}}}),
+        "options": {"pins": {"p0/f0": {"x": 10.0, "y": 20.0}, "p1/f1": {"x": 30.0, "y": 40.0}}}}),
     ));
     ok(s.run_value(&json!({"op": "toggle", "nodeId": "p2", "scene": false})));
     ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"p0/f0": {"owner": "ann"}, "p1": {"owner": "bob"}},
@@ -575,7 +575,12 @@ fn the_view_state_of_a_changed_node_stays_and_properties_stay_with_the_id() {
         "changeEdges": [{"id": "e0.1", "target": "p0/f3"}]}),
     ));
     let after = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
-    assert_eq!(after["options"]["pins"], before["options"]["pins"]);
+    // The pin of the moved node (p0/f0) meant an offset in its old container and is dropped; the pin of a descendant of a
+    // moved container (p1/f1 below p1) is relative to its unchanged parent and stays.
+    assert_eq!(
+        after["options"]["pins"],
+        json!({"p1/f1": {"x": 30.0, "y": 40.0}})
+    );
     assert_eq!(after["collapsedIds"], json!(["p2"]));
     // Properties stay with their ids; a removal and re-add would have been a new node.
     let c = ok(s.run_value(&json!({"op": "content"})));
@@ -774,4 +779,34 @@ fn changed_ends_are_routed_again_in_their_direction() {
             .clone()
     };
     assert_eq!(route(&before, "in8-3"), route(&after, "in8-3"));
+}
+
+#[test]
+fn a_patch_that_gives_many_edges_new_ends_is_laid_out_in_full() {
+    let before = organic_view();
+    // 30 of 84 edges re-ended: past the 20 % limit, although no id was added or removed.
+    let changes: Vec<Value> = (0..12)
+        .flat_map(|c| (0..3).map(move |f| json!({"id": format!("in{c}-{f}"), "target": format!("c{}f5", (c + 1) % 12)})))
+        .take(30)
+        .collect();
+    let after = apply(&before, json!({"changeEdges": changes}));
+    assert!(
+        diagnostics(&after)
+            .iter()
+            .any(|d| d.starts_with("incrementalPatch: full layout") && d.contains("edges")),
+        "{:?}",
+        diagnostics(&after)
+    );
+    // A few re-ended edges stay local.
+    let few = apply(
+        &before,
+        json!({"changeEdges": [{"id": "in1-1", "target": "c1f5"}, {"id": "in2-1", "target": "c2f5"}]}),
+    );
+    assert!(
+        diagnostics(&few)
+            .iter()
+            .any(|d| d == "incrementalPatch: local"),
+        "{:?}",
+        diagnostics(&few)
+    );
 }
