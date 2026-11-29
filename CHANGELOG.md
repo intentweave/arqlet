@@ -5,6 +5,20 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: a faster variable-length step (#300, first part; provisional).** The executor reads the edges of a node from the
+  store once per run into a lazy adjacency (`arqlet-query`, `adjacency.rs`: one flat array, no `Vec` per step; `GraphStore`
+  gains the default method `edges_into`, which `ModelStore` overrides, so other stores work unchanged). A `*0..` or `*1..`
+  step whose list of edges nothing reads, followed only by filters and non-distinct projections and then an aggregation
+  that groups by nothing the step binds and holds only `count(DISTINCT x)`, visits each end node once (breadth first, a
+  visited set; linear in the nodes and edges reached) instead of walking every edge-unique path. Every other plan keeps the
+  path-by-path walk, so its rows, their number and their order are unchanged; where the fast path applies, the answer is the
+  same (tests compare it with the walk on generated graphs with cycles, self-loops and parallel edges, in all three
+  directions) and it no longer stops at the hop limit or the work budget when only the walk would. `RETURN DISTINCT` /
+  `WITH DISTINCT` of plain slots (the end node, or values the step does not touch) takes the fast path too when an
+  `ORDER BY` follows whose keys include every projected column (then the order is total and the first-arrival order that
+  `DISTINCT` keeps is not visible; `SKIP`/`LIMIT` after the sort are fine); without such a sort, with a sort over some of the
+  columns, with `SKIP`/`LIMIT` before the sort, or over properties of the end node, the walk stays. Not done: `*2..`, `shortestPath` (not supported by the front end), the demand
+  protocol for property filters inside a traversal. Timing: `crates/query/tests/traversal_bench.rs` (`--ignored`).
 - **Source cache: a large hierarchical source keeps its structure (provisional, ADR 0031).** `createSourceCache` imports a
   hierarchical source with more nodes than `importLimit` (default 10000) with `levelOfDetail: {nodes: limit}` unless
   `importOptions` is given (it wins as a whole; `{}` opts out), so no nodes are dropped and `diff` and `changeNodes` keep

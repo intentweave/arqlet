@@ -48,4 +48,10 @@ pub trait GraphStore {
     /// The edges of a node in a direction, in the order of their ids, each once. The ends of an edge are the source (where it
     /// starts) and the target (where it ends); a parallel edge is an edge of its own.
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef>;
+
+    /// Appends the edges `edges_of` returns to `out`, in the same order. A store overrides it to fill the executor's
+    /// adjacency without a `Vec` per call; the default calls `edges_of`.
+    fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
+        out.extend(self.edges_of(node, direction));
+    }
 }
