@@ -453,6 +453,8 @@ def main():
     p.add_argument("--profile", action="store_true", help="one more session repetition under `sample`")
     p.add_argument("--profile-only", action="store_true", help="only the profiled repetition")
     p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--communities", type=int, default=0,
+                   help="`communities` of the first view (0: the default, which divides nothing here)")
     p.add_argument("--overview-budget", type=int, default=1_000_000_000)
     p.add_argument("--no-overview", action="store_true")
     p.add_argument("--timeout", type=int, default=900, help="seconds per message or request")
@@ -461,6 +463,8 @@ def main():
     p.add_argument("--binary", type=Path, default=ROOT / "target/release/layout-command")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
+    if a.communities:
+        FIRST_VIEW["communities"] = a.communities
     if not a.binary.exists():
         sys.exit(f"Build first: cargo build --release -p arqlet-runtime --bin layout-command --locked ({a.binary})")
     done = set()
