@@ -681,18 +681,15 @@ impl EngineSession {
     /// `run` for a well-formed `diff`: its `graph` read straight into its type, the rest as a value (#277). The same
     /// answer as the general way; anything this reading refuses goes the general way, which answers the error.
     fn diff_text(&mut self, input: &str, strip_timings: bool) -> Option<Value> {
-        #[derive(serde::Deserialize)]
-        struct Head {
-            op: Option<String>,
-        }
-        if !input.contains("\"diff\"")
-            || !crate::protocol::is_object_text(input)
-            || !serde_json::from_str::<Head>(input).is_ok_and(|h| h.op.as_deref() == Some("diff"))
-        {
+        if !input.contains("\"diff\"") || !crate::protocol::is_object_text(input) {
             return None;
         }
         let (mut rest, graph) =
             crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
+        // One pass: the graph is read into its type with the rest; any other operation goes the general way.
+        if rest.get("op").and_then(Value::as_str) != Some("diff") {
+            return None;
+        }
         let graph = graph?;
         if strip_timings {
             rest.remove("timings");
@@ -716,13 +713,19 @@ impl EngineSession {
         with_scene: bool,
     ) -> Result<Value, String> {
         use crate::diff;
+        // Every expectation is checked first, whatever the diff finds (also for a payload-only or an empty one).
+        diff::check_expected(
+            v,
+            self.current()?,
+            Some(self.log.sequence),
+            Some(self.content.revision),
+        )?;
         let wanted = match v.get("payload").filter(|p| !p.is_null()) {
-            Some(p) => Some(diff::properties_of(p)?),
+            Some(p) => Some(diff::properties_of(p, &self.content)?),
             None => None,
         };
-        let snapshot = self.current()?;
-        let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-        let graph_diff = diff::diff_graphs(old, &new);
+        let graph_diff = diff::compare(self.current()?, &new, omitted);
+        drop(new);
         let payload = wanted
             .as_ref()
             .and_then(|new| diff::diff_content(&self.content, new));
@@ -742,24 +745,11 @@ impl EngineSession {
         if let Some(payload) = payload {
             group["payload"] = payload;
         }
-        for key in [
-            "expectedRevision",
-            "expectedLayoutVersion",
-            "expectedSequence",
-        ] {
-            if let Some(x) = v.get(key) {
-                group[key] = x.clone();
-            }
-        }
+        // Nothing to change: no group, no new revision (the expectations were checked above).
         if group.as_object().is_none_or(|g| g.is_empty()) {
             return Ok(answer);
         }
         let mut applied = self.change(&group, with_scene)?;
-        if !graph_diff.patch.is_empty() {
-            if let Some(s) = self.snapshot.as_mut() {
-                s.omitted_unresolved_edges = omitted;
-            }
-        }
         applied["applied"] = json!(true);
         diff::merge(&mut answer, applied);
         Ok(answer)

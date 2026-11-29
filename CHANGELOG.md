@@ -11,7 +11,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   properties; with `apply: true` both are applied as one logged `change` (the incremental patch path), otherwise nothing
   changes. Through `dispatch` with a `snapshot` it also works (without properties). A difference the patch cannot carry
   (ports, edge ports, buses, direction/strategy/routing constraints) is reported (`expressible: false`) and applies nothing:
-  import the revision again. `session.diff(graph, {payload, apply})` in `@arqlet/engine-client`. Measured in
+  import the revision again; so is a session whose import was bounded (`sourceBounded` in the snapshot, provisional). `GraphPatch` gains the provisional field `omittedUnresolvedEdges`. `session.diff(graph, {payload, apply})` in `@arqlet/engine-client`. Measured in
   `benchmarks/results/graph-diff-20261129.md`.
 
 - **Interned ids, step 1 (#262, ADR 0019 addendum; provisional).** `arqlet_model::ids::IdIndex` (new, public, provisional)

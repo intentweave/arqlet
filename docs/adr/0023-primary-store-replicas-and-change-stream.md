@@ -402,6 +402,19 @@ patch of #260 and #271) works for such a host as well.
   they differ, because the survivors keep their earlier order and additions follow (an import has the revision's order). The
   layout is the one the patch path gives, not the import's. Applying a diff equals applying the same patch by hand, byte for
   byte (tests `graph_diff.rs`).
-- **Scope.** The diff compares with the source graph the session holds; for a bounded import that is the selection the engine
-  kept. Ids are compared through a hash map from id to position built for the diff and dropped after it; it is not the interned
-  table of #262 (not on main when this was written), which can replace it.
+- **Bounded imports cannot be diffed.** An import with a `limit` (or a budget) below the graph's size keeps only the selection as
+  its source graph, so a revision of the whole graph would show everything outside the selection as added. The snapshot
+  records this (`sourceBounded`: the node count of the imported graph, serialized only when the selection dropped nodes, so
+  default snapshots are unchanged; a patch keeps it), and `diff` answers `expressible: false` with the reason "bounded
+  import" and applies nothing: import the revision again, or diff against a session that holds the full graph. The same holds
+  through `dispatch` with a snapshot.
+- **Expectations and the count of left-out edges.** `expectedRevision`, `expectedLayoutVersion`, `expectedSequence` and
+  `expectedContentRevision` are all checked before anything is compared or applied, for a structural, a payload-only and an
+  empty diff alike. An empty diff with `apply` succeeds without a group (`applied: false`). The count of edges left out for want
+  of a target is part of the change: the patch carries `omittedUnresolvedEdges` (provisional field of `GraphPatch`, set when the
+  revision's count differs), so a replica following the log holds the same snapshot and a revision that changes only unresolved
+  edges is not empty.
+- **Properties: presence rule.** In `payload`, an absent (or null) `nodes` or `edges` table means unchanged; a present one is
+  complete, so what it leaves out is unset (`{"edges": {}}` unsets every edge property).
+- **Details.** Edge weights compare as counts (`None` equals `Some(1)`). Ids are looked up in the interned tables of #262
+  (`IdIndex`, merged); there are no hash maps of ids of its own.

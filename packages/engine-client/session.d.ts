@@ -115,7 +115,7 @@ export interface DiffAnswer {
   patch: GraphPatch;
   /** The `payload` change that leads to the new properties, when they were given and differ. */
   payload?: Omit<PayloadChange, 'expectedContentRevision'>;
-  /** False when the patch cannot carry the difference (ports, edge ports, buses, direction/strategy/routing constraints, the order of membership dimensions): import the revision again. */
+  /** False when the patch cannot carry the difference (ports, edge ports, buses, direction/strategy/routing constraints, the order of membership dimensions) or when the session's import was bounded (a `limit` that dropped nodes): import the revision again. */
   expressible: boolean;
   reasons: string[];
   /** Nothing differs. */

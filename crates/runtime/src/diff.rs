@@ -21,9 +21,10 @@
 //! graph after the patch lists the surviving nodes and edges in their earlier order and the added ones after them, so it
 //! equals the new revision as a set (by id and content), not as a list; the layout is the one the patch path gives.
 use crate::content::{Content, VIRTUAL_KEYS};
+use arqlet_model::ids::IdIndex;
 use arqlet_model::{validate, Graph, GraphPatch, MembershipRemoval, Memberships};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// What the diff of two graphs found.
 #[derive(Debug, Default)]
@@ -95,28 +96,19 @@ fn mark_cut(parent: &[Option<usize>], removes: &[bool]) -> Vec<bool> {
 /// out). `new` must be valid (`validate`); the diff does not check it.
 pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
     let mut diff = GraphDiff::default();
-    let old_at: HashMap<&str, usize> = old
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id.as_str(), i))
-        .collect();
-    let new_at: HashMap<&str, usize> = new
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id.as_str(), i))
-        .collect();
+    // Interned tables (#262): ids are unique in a validated graph; both graphs are validated.
+    let old_at = IdIndex::first(old.nodes.iter().map(|n| n.id.as_str()));
+    let new_at = IdIndex::first(new.nodes.iter().map(|n| n.id.as_str()));
     // Nodes the patch removes by name: gone from the new revision, or changed (remove and add again).
     let mut removes = vec![false; old.nodes.len()];
     let mut changed = vec![false; old.nodes.len()];
     for (i, n) in old.nodes.iter().enumerate() {
-        match new_at.get(n.id.as_str()) {
+        match new_at.get(&n.id) {
             None => {
                 removes[i] = true;
                 diff.nodes_removed += 1;
             }
-            Some(&j) => {
+            Some(j) => {
                 let m = &new.nodes[j];
                 if n.kind != m.kind
                     || n.label != m.label
@@ -133,7 +125,7 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
     let parent: Vec<Option<usize>> = old
         .nodes
         .iter()
-        .map(|n| n.parent_id.as_deref().and_then(|p| old_at.get(p).copied()))
+        .map(|n| n.parent_id.as_deref().and_then(|p| old_at.get(p)))
         .collect();
     // Nodes taken by a removal: the named ones and everything below them.
     let cut = mark_cut(&parent, &removes);
@@ -144,12 +136,12 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
         }
     }
     for n in new.nodes.iter() {
-        match old_at.get(n.id.as_str()) {
+        match old_at.get(&n.id) {
             None => {
                 diff.nodes_added += 1;
                 diff.patch.nodes.push(n.clone());
             }
-            Some(&i) if cut[i] => {
+            Some(i) if cut[i] => {
                 if !changed[i] {
                     diff.rewritten_nodes += 1;
                 }
@@ -159,38 +151,28 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
         }
     }
     // Edges: the ones at a removed node go with it; a changed edge is removed and added.
-    let old_edge: HashMap<&str, usize> = old
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.as_str(), i))
-        .collect();
-    let new_edge: HashMap<&str, usize> = new
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.as_str(), i))
-        .collect();
-    let end_cut = |id: &str| old_at.get(id).is_some_and(|&i| cut[i]);
+    let old_edge = IdIndex::first(old.edges.iter().map(|e| e.id.as_str()));
+    let new_edge = IdIndex::first(new.edges.iter().map(|e| e.id.as_str()));
+    let end_cut = |id: &str| old_at.get(id).is_some_and(|i| cut[i]);
     let taken: Vec<bool> = old
         .edges
         .iter()
         .map(|e| end_cut(&e.source) || e.target.as_deref().is_some_and(end_cut))
         .collect();
     for (i, e) in old.edges.iter().enumerate() {
-        match new_edge.get(e.id.as_str()) {
+        match new_edge.get(&e.id) {
             None => {
                 diff.edges_removed += 1;
                 if !taken[i] {
                     diff.patch.remove_edges.push(e.id.clone());
                 }
             }
-            Some(&j) => {
+            Some(j) => {
                 let f = &new.edges[j];
                 if e.kind != f.kind
                     || e.source != f.source
                     || e.target != f.target
-                    || e.weight != f.weight
+                    || e.count() != f.count()
                 {
                     diff.edges_changed += 1;
                     if !taken[i] {
@@ -201,17 +183,17 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
         }
     }
     for f in new.edges.iter() {
-        match old_edge.get(f.id.as_str()) {
+        match old_edge.get(&f.id) {
             None => {
                 diff.edges_added += 1;
                 diff.patch.edges.push(f.clone());
             }
-            Some(&i) => {
+            Some(i) => {
                 let e = &old.edges[i];
                 let differs = e.kind != f.kind
                     || e.source != f.source
                     || e.target != f.target
-                    || e.weight != f.weight;
+                    || e.count() != f.count();
                 if differs {
                     diff.patch.edges.push(f.clone());
                 } else if taken[i] {
@@ -222,12 +204,12 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
         }
     }
     // What hangs on nodes and edges besides them, and what the patch cannot carry.
-    let kept_edge = |id: &str| new_edge.contains_key(id);
-    let kept_node = |id: &str| new_at.contains_key(id);
+    let kept_edge = |id: &str| new_edge.contains(id);
+    let kept_node = |id: &str| new_at.contains(id);
     if !same_list(
         old.ports
             .iter()
-            .filter(|p| !old_at.get(p.node_id.as_str()).is_some_and(|&i| cut[i])),
+            .filter(|p| !old_at.get(&p.node_id).is_some_and(|i| cut[i])),
         &new.ports,
     ) {
         diff.reasons
@@ -376,11 +358,16 @@ pub fn diff_content(old: &Content, new: &Content) -> Option<Value> {
 }
 
 /// The complete properties a request brings (`nodes`, `edges`: id → key → value); the model's own keys are refused, as a
-/// `payload` refuses them.
-pub fn properties_of(v: &Value) -> Result<Content, String> {
+/// `payload` refuses them. A table that is absent (or null) is *unchanged*: it stays as `old` has it; a table that is
+/// present is complete, so what it leaves out is unset.
+pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
     let table = |part: &str| -> Result<crate::content::Properties, String> {
         match v.get(part) {
-            None | Some(Value::Null) => Ok(Default::default()),
+            None | Some(Value::Null) => Ok(if part == "nodes" {
+                old.nodes.clone()
+            } else {
+                old.edges.clone()
+            }),
             Some(t) => {
                 let table: crate::content::Properties = serde_json::from_value(t.clone())
                     .map_err(|e| format!("diff payload.{part} must map ids to properties: {e}"))?;
@@ -408,6 +395,53 @@ pub fn properties_of(v: &Value) -> Result<Content, String> {
     })
 }
 
+/// Why a snapshot's source graph cannot be compared with a revision of the whole graph: the import's selection dropped nodes
+/// (a `limit` or a budget), so the source graph is only the selection. `None` when it can.
+pub fn bounded_reason(snapshot: &arqlet_model::Snapshot) -> Option<String> {
+    snapshot.source_bounded.map(|whole| {
+        format!(
+            "bounded import: the source graph is the selection of the {whole} nodes imported, not the whole graph; \
+             import the revision again, or diff against a session that holds the full graph"
+        )
+    })
+}
+
+/// The expectations a request names against what the session holds, all of them, whatever the diff finds: a stale one is
+/// refused before anything is compared or applied. `sequence` is the change log's number (a session; `None` without one).
+pub fn check_expected(
+    v: &Value,
+    snapshot: &arqlet_model::Snapshot,
+    sequence: Option<u64>,
+    content_revision: Option<u64>,
+) -> Result<(), String> {
+    let named = |key: &str| v.get(key).filter(|x| !x.is_null());
+    if let Some(x) = named("expectedRevision") {
+        if x.as_u64() != Some(snapshot.revision) {
+            return Err("Stale edit revision".into());
+        }
+    }
+    if let Some(x) = named("expectedLayoutVersion") {
+        if x.as_u64() != Some(snapshot.layout_version) {
+            return Err("Stale edit revision".into());
+        }
+    }
+    if let (Some(x), Some(now)) = (named("expectedSequence"), sequence) {
+        if x.as_u64() != Some(now) {
+            return Err(format!(
+                "Stale change: expected sequence {x}, the log is at {now}"
+            ));
+        }
+    }
+    if let (Some(x), Some(now)) = (named("expectedContentRevision"), content_revision) {
+        if x.as_u64() != Some(now) {
+            return Err(format!(
+                "Stale content: expected revision {x}, the content is at {now}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A new revision as the view would hold it: read, its unresolved edges left out (counted), and validated.
 pub fn revision_of(v: &Value) -> Result<(Graph, usize), String> {
     let graph = <Graph as serde::Deserialize>::deserialize(v)
@@ -417,9 +451,11 @@ pub fn revision_of(v: &Value) -> Result<(Graph, usize), String> {
 
 /// `revision_of` for a graph already read.
 pub fn resolved_revision(mut graph: Graph) -> Result<(Graph, usize), String> {
+    // As the import prepares a graph: a bus with taps is a shared medium whatever its edges hold (#145).
+    graph.taps_as_media();
+    validate(&graph)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
     crate::resolved_source(&mut graph);
-    validate(&graph)?;
     Ok((graph, omitted))
 }
 
@@ -463,9 +499,9 @@ fn run(v: &Value) -> Result<Value, String> {
     }
     let snapshot: Snapshot =
         serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
+    check_expected(v, &snapshot, None, None)?;
     let (new, omitted) = revision_of(&v["graph"])?;
-    let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    let diff = diff_graphs(old, &new);
+    let mut diff = compare(&snapshot, &new, omitted);
     let mut answer = json!({"ok": true, "patch": diff.patch, "omittedUnresolvedEdges": omitted,
         "applied": false});
     merge(&mut answer, describe(&diff, None));
@@ -473,18 +509,34 @@ fn run(v: &Value) -> Result<Value, String> {
         if diff.patch.is_empty() {
             return Ok(answer);
         }
-        let revision = |key: &str, now: u64| v.get(key).and_then(Value::as_u64).unwrap_or(now);
-        let mut next = crate::patch::patch_snapshot(
+        let patch = std::mem::take(&mut diff.patch);
+        let next = crate::patch::patch_snapshot(
             &snapshot,
-            revision("expectedRevision", snapshot.revision),
-            revision("expectedLayoutVersion", snapshot.layout_version),
-            &diff.patch,
+            snapshot.revision,
+            snapshot.layout_version,
+            &patch,
         )?;
-        next.omitted_unresolved_edges = omitted;
         answer["applied"] = json!(true);
         answer["snapshot"] = serde_json::to_value(&next).map_err(|e| e.to_string())?;
     }
     Ok(answer)
+}
+
+/// The diff of a revision against the snapshot's source graph: not expressible for a bounded import; otherwise the patch,
+/// which also carries the count of edges left out when it differs from the snapshot's.
+pub fn compare(snapshot: &arqlet_model::Snapshot, new: &Graph, omitted: usize) -> GraphDiff {
+    if let Some(reason) = bounded_reason(snapshot) {
+        return GraphDiff {
+            reasons: vec![reason],
+            ..GraphDiff::default()
+        };
+    }
+    let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let mut diff = diff_graphs(old, new);
+    if omitted != snapshot.omitted_unresolved_edges {
+        diff.patch.omitted_unresolved_edges = Some(omitted);
+    }
+    diff
 }
 
 /// Adds the fields of `extra` (an object) to `answer`.

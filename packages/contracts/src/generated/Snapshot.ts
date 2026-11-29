@@ -60,7 +60,13 @@ sourceGraph: Graph | null,
  * Provisional (ADR 0019): set when the source graph was left out of this snapshot (`omitSource`); the fingerprint of
  * that graph (`source_digest`). A request on such a snapshot brings the graph as `source`, and it must match.
  */
-sourceDigest?: string | null, collapsedIds: Array<string>, boxes: { [key in string]: Rect }, routes: Array<Route>, recomputedContainers: Array<string>, optimization?: OptimizationReport | null, omittedUnresolvedEdges: number, geometryIssues: Array<GeometryIssue>, resolvedPorts: Array<ResolvedPort>, boundaryCrossings: Array<BoundaryCrossing>,
+sourceDigest?: string | null, collapsedIds: Array<string>, boxes: { [key in string]: Rect }, routes: Array<Route>, recomputedContainers: Array<string>, optimization?: OptimizationReport | null, omittedUnresolvedEdges: number,
+/**
+ * Provisional (#277): set when the import's selection dropped nodes (a `limit` or a budget below the graph's size): the
+ * number of nodes the imported graph had. The source graph is then only the selection, so a revision of the whole
+ * graph cannot be compared with it (`diff`). Omitted from serialized snapshots when the source graph is whole.
+ */
+sourceBounded?: number, geometryIssues: Array<GeometryIssue>, resolvedPorts: Array<ResolvedPort>, boundaryCrossings: Array<BoundaryCrossing>,
 /**
  * The edges drawn as straight segments (the others are orthogonal). Empty when every edge is orthogonal.
  */

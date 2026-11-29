@@ -675,12 +675,15 @@ const done = await session.diff(rev, {payload: props, apply: true}); // one logg
 Rules:
 
 - `payload` is the **complete** new properties; the diff sets what is new or differs and unsets what is gone. Leave it out
-  and the properties stay. Properties live in the session, so they need a resident session (a `dispatch` request with a
+  and the properties stay; likewise an absent `nodes` or `edges` table in it stays as it is (a present one is complete). Properties live in the session, so they need a resident session (a `dispatch` request with a
   `snapshot` takes `graph` and `apply` only).
 - `apply: true` applies the patch and the payload as one change (one group in the change log); an inexpressible difference
   applies nothing, not even the properties. Its `reasons` name what the patch format cannot carry (ports, edge ports, buses,
   direction/strategy/routing constraints, the order of membership dimensions); import the revision again then. A refused
   or stale request (`expectedRevision`, `expectedSequence`) changes nothing.
+- A session imported with a `limit` (or a budget) that dropped nodes holds only the selection and cannot be diffed:
+  `expressible: false`, reason "bounded import". Import the revision again, or keep a session with the full graph for diffs.
+- The count of edges left out (no target) is part of the change, so a replica of the change log holds it too.
 - A changed or reparented node is removed and added again with its subtree and the edges at it, so one renamed container
   costs its subtree (`nodes.rewritten` counts what is written again only for that). A revision that changes most of the
   graph is as large as the graph and is laid out in full by the patch path, as any large patch is.

@@ -559,3 +559,293 @@ fn seeded_revisions_reach_the_graph_an_import_gives() {
         }
     }
 }
+
+fn dispatch_json(request: Value) -> Value {
+    serde_json::from_str(&dispatch(&request.to_string())).unwrap()
+}
+
+/// A chain of 30 functions in one package.
+fn chain() -> Value {
+    let mut nodes = vec![json!({"id": "pkg", "kind": "package", "label": "pkg"})];
+    let mut edges = Vec::new();
+    for i in 0..30 {
+        nodes.push(json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": "pkg"}));
+        if i > 0 {
+            edges.push(json!({"id": format!("e{i}"), "kind": "calls", "source": format!("n{}", i - 1), "target": format!("n{i}")}));
+        }
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+#[test]
+fn a_bounded_import_cannot_be_diffed() {
+    let g = chain();
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": g, "limit": 10, "scene": false})));
+    let snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    assert!(
+        snapshot["sourceBounded"].as_u64().is_some_and(|n| n > 0),
+        "the import says it was bounded"
+    );
+    let before = export(&mut s);
+    for apply in [false, true] {
+        let a = ok(s.run_value(&json!({"op": "diff", "graph": g, "apply": apply})));
+        assert_eq!(a["expressible"], false, "{a}");
+        assert_eq!(a["applied"], false);
+        assert!(
+            a["reasons"][0].as_str().unwrap().contains("bounded import"),
+            "{a}"
+        );
+        assert_eq!(a["patch"], json!({}));
+        let d =
+            dispatch_json(json!({"op": "diff", "snapshot": snapshot, "graph": g, "apply": apply}));
+        assert_eq!(d["expressible"], false, "{d}");
+        assert!(d.get("snapshot").is_none());
+    }
+    assert_eq!(export(&mut s), before);
+    // A patch keeps the mark; a whole import has none (default snapshots are unchanged).
+    ok(s.run_value(&json!({"op": "patch", "patch": {"nodes": [{"id": "x", "kind": "fn", "label": "x"}]}, "scene": false})));
+    assert!(s.run_value(&json!({"op": "export"}))["snapshot"]["sourceBounded"].is_u64());
+    let whole = session(&g);
+    let mut whole = whole;
+    assert!(whole.run_value(&json!({"op": "export"}))["snapshot"]
+        .get("sourceBounded")
+        .is_none());
+    let same = ok(whole.run_value(&json!({"op": "diff", "graph": g})));
+    assert_eq!(same["empty"], true);
+}
+
+#[test]
+fn expectations_are_checked_in_every_case() {
+    let before = revision();
+    let mut after = before.clone();
+    nodes_mut(&mut after).push(json!({"id": "z", "kind": "fn", "label": "z", "parentId": "p0"}));
+    let props = json!({"nodes": {"p0": {"k": 1}}});
+    let mut s = session(&before);
+    let snapshot = export(&mut s);
+    // Structure, payload only, empty: each refused when stale, and nothing changes.
+    let cases = [
+        ("structure", after.clone(), None),
+        ("payload only", before.clone(), Some(props.clone())),
+        ("empty", before.clone(), None),
+    ];
+    for (what, graph, payload) in cases {
+        for stale in [
+            json!({"expectedRevision": 99}),
+            json!({"expectedLayoutVersion": 99}),
+            json!({"expectedSequence": 99}),
+        ] {
+            let mut request = json!({"op": "diff", "graph": graph, "apply": true});
+            if let Some(p) = &payload {
+                request["payload"] = p.clone();
+            }
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(stale.as_object().unwrap().clone());
+            let a = s.run_value(&request);
+            assert_eq!(a["ok"], false, "{what}: {a}");
+            assert!(
+                a["error"].as_str().unwrap().contains("Stale"),
+                "{what}: {a}"
+            );
+        }
+        assert_eq!(export(&mut s), snapshot, "{what}: nothing applied");
+        assert_eq!(
+            ok(s.run_value(&json!({"op": "content"})))["nodes"],
+            json!({}),
+            "{what}: no content"
+        );
+    }
+    // Current expectations on an empty diff succeed and change nothing (no group, no new revision).
+    let a = ok(
+        s.run_value(&json!({"op": "diff", "graph": before, "apply": true,
+        "expectedRevision": 0, "expectedLayoutVersion": 0, "expectedSequence": 0})),
+    );
+    assert_eq!(a["applied"], false);
+    assert_eq!(a["empty"], true);
+    assert_eq!(export(&mut s), snapshot);
+    // The same through dispatch.
+    let snap: Value = serde_json::from_str(&snapshot).unwrap();
+    let d = dispatch_json(
+        json!({"op": "diff", "snapshot": snap, "graph": after, "apply": true, "expectedRevision": 99}),
+    );
+    assert_eq!(d["ok"], false);
+    let d = dispatch_json(
+        json!({"op": "diff", "snapshot": snap, "graph": before, "apply": true, "expectedRevision": 0}),
+    );
+    assert_eq!(d["ok"], true, "{d}");
+}
+
+#[test]
+fn the_count_of_unresolved_edges_travels_in_the_log_and_makes_a_diff_not_empty() {
+    let before = revision();
+    let mut s = session(&before);
+    let start = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    // Only unresolved edges change: not empty, applied, counted, logged.
+    let mut one = before.clone();
+    edges_mut(&mut one)
+        .push(json!({"id": "d1", "kind": "calls", "source": "p0/f0", "target": null}));
+    edges_mut(&mut one)
+        .push(json!({"id": "d2", "kind": "calls", "source": "p0/f1", "target": null}));
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": one, "apply": true, "scene": false})));
+    assert_eq!(a["empty"], false, "{a}");
+    assert_eq!(a["applied"], true);
+    assert_eq!(a["patch"], json!({"omittedUnresolvedEdges": 2}));
+    // A structural change with the count at 1, then back to none.
+    let mut two = before.clone();
+    edges_mut(&mut two)
+        .push(json!({"id": "d1", "kind": "calls", "source": "p0/f0", "target": null}));
+    nodes_mut(&mut two).push(json!({"id": "z", "kind": "fn", "label": "z", "parentId": "p0"}));
+    ok(s.run_value(&json!({"op": "diff", "graph": two, "apply": true, "scene": false})));
+    ok(s.run_value(&json!({"op": "diff", "graph": before, "apply": true, "scene": false})));
+    let log = ok(s.run_value(&json!({"op": "changesSince", "sequence": 0})));
+    assert_eq!(log["changes"].as_array().unwrap().len(), 3);
+    let mut replica = EngineSession::new();
+    ok(replica.run_value(&json!({"op": "load", "snapshot": start})));
+    for group in log["changes"].as_array().unwrap() {
+        let mut request = json!({"op": "change", "scene": false});
+        for part in ["patch", "payload"] {
+            if let Some(x) = group.get(part) {
+                request[part] = x.clone();
+            }
+        }
+        ok(replica.run_value(&request));
+    }
+    assert_eq!(
+        export(&mut s),
+        export(&mut replica),
+        "the replica holds the same snapshot, omitted count included"
+    );
+    assert_eq!(
+        s.run_value(&json!({"op": "export"}))["snapshot"]["omittedUnresolvedEdges"],
+        0
+    );
+    // The same final state as an import of the last revision.
+    assert_eq!(source_set(&mut s), source_set(&mut session(&before)));
+}
+
+#[test]
+fn ports_buses_and_edge_ports_under_a_changed_container() {
+    let port = json!([{"id": "pt", "nodeId": "p0/f0", "side": "left", "offset": 0.5}]);
+    let bindings = json!([{"edgeId": "e0.1", "sourcePort": "pt", "targetPort": null}]);
+    let mut base = revision();
+    base["ports"] = port.clone();
+    base["edgePorts"] = bindings.clone();
+    base["buses"] = json!([{"id": "b", "edges": ["x0", "x1", "e0.1"]}]);
+    // The container p0 is renamed: removing it takes the port of its function, which the new revision keeps. The binding
+    // and the bus edge come back with the re-added edge, so only the port cannot be said.
+    let mut after = base.clone();
+    let at = node_of(&after, "p0");
+    after["nodes"][at]["label"] = json!("renamed");
+    let mut s = session(&base);
+    let snapshot = export(&mut s);
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": after, "apply": true})));
+    assert_eq!(a["expressible"], false, "{a}");
+    assert_eq!(a["applied"], false);
+    assert!(a["reasons"].to_string().contains("ports differ"), "{a}");
+    assert_eq!(export(&mut s), snapshot);
+    // Without ports the same rename is expressible, and the binding and the bus come out as an import's.
+    let mut plain = base.clone();
+    plain["ports"] = json!([]);
+    plain["edgePorts"] = json!([]);
+    plain["buses"] = json!([{"id": "b", "edges": ["x0", "x1", "e0.1"]}]);
+    let mut renamed = plain.clone();
+    let at = node_of(&renamed, "p0");
+    renamed["nodes"][at]["label"] = json!("renamed");
+    let mut s = session(&plain);
+    let a =
+        ok(s.run_value(&json!({"op": "diff", "graph": renamed, "apply": true, "scene": false})));
+    assert_eq!(a["applied"], true, "{a}");
+    let held = |s: &mut EngineSession| {
+        let g = s.run_value(&json!({"op": "export"}))["snapshot"]["sourceGraph"].clone();
+        (
+            g["buses"].clone(),
+            g["edgePorts"].clone(),
+            g["ports"].clone(),
+        )
+    };
+    assert_eq!(held(&mut s), held(&mut session(&renamed)));
+    // What the patch has no place for is reported: a new binding, a new bus, a new port elsewhere.
+    for (what, key, value) in [
+        (
+            "edge ports",
+            "edgePorts",
+            json!([{"edgeId": "e0.2", "sourcePort": null, "targetPort": null}]),
+        ),
+        (
+            "buses",
+            "buses",
+            json!([{"id": "b", "edges": ["x0", "x1", "e0.1"]}, {"id": "b2", "edges": ["x2"]}]),
+        ),
+        (
+            "ports",
+            "ports",
+            json!([{"id": "pt2", "nodeId": "p1/f0", "side": "left", "offset": 0.5}]),
+        ),
+    ] {
+        let mut changed = renamed.clone();
+        changed[key] = value;
+        let a = ok(s.run_value(&json!({"op": "diff", "graph": changed})));
+        assert_eq!(a["expressible"], false, "{what}: {a}");
+        assert!(
+            a["reasons"].to_string().contains(&format!("{what} differ")),
+            "{what}: {a}"
+        );
+    }
+}
+
+#[test]
+fn self_loops_parallel_edges_and_cycles_diff_like_any_other() {
+    let mut g = json!({"nodes": [
+        {"id": "a", "kind": "k", "label": "a"}, {"id": "b", "kind": "k", "label": "b"}, {"id": "c", "kind": "k", "label": "c"}],
+        "edges": [
+        {"id": "l", "kind": "e", "source": "a", "target": "a"},
+        {"id": "p1", "kind": "e", "source": "a", "target": "b"}, {"id": "p2", "kind": "e", "source": "a", "target": "b"},
+        {"id": "c1", "kind": "e", "source": "b", "target": "c"}, {"id": "c2", "kind": "e", "source": "c", "target": "a"}]});
+    let mut s = session(&g);
+    // Rename a node that has a self-loop, parallel edges and cycle edges: all its edges are written again.
+    g["nodes"][0]["label"] = json!("renamed");
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": g, "apply": true, "scene": false})));
+    assert_eq!(a["nodes"]["changed"], 1);
+    assert_eq!(a["edges"]["rewritten"], 4, "{a}");
+    assert_eq!(source_set(&mut s), source_set(&mut session(&g)));
+    // Add a parallel edge, a second self-loop, and close another cycle; drop one parallel edge.
+    edges_mut(&mut g).push(json!({"id": "p3", "kind": "e", "source": "b", "target": "a"}));
+    edges_mut(&mut g).push(json!({"id": "l2", "kind": "e", "source": "c", "target": "c"}));
+    edges_mut(&mut g).retain(|e| e["id"] != "p1");
+    ok(s.run_value(&json!({"op": "diff", "graph": g, "apply": true, "scene": false})));
+    assert_eq!(source_set(&mut s), source_set(&mut session(&g)));
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "diff", "graph": g})))["empty"],
+        true
+    );
+}
+
+#[test]
+fn an_edge_weight_of_one_is_no_change_and_absent_tables_leave_properties_alone() {
+    let mut g = revision();
+    let mut s = session(&g);
+    let at = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["id"] == "x0")
+        .unwrap();
+    g["edges"][at]["weight"] = json!(1);
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": g})));
+    assert_eq!(a["empty"], true, "{a}");
+    assert_eq!(a["edges"]["changed"], 0);
+    // `payload` with nodes only: the edge properties stay; a present table is complete.
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"p0": {"a": 1}, "p1": {"b": 2}}, "edges": {"x0": {"w": 2}}}})));
+    let a = ok(s.run_value(
+        &json!({"op": "diff", "graph": g, "payload": {"nodes": {"p0": {"a": 1}}}, "apply": true}),
+    ));
+    assert_eq!(a["payload"], json!({"unset": {"nodes": {"p1": ["b"]}}}));
+    let content = ok(s.run_value(&json!({"op": "content"})));
+    assert_eq!(content["edges"], json!({"x0": {"w": 2}}));
+    let a = ok(
+        s.run_value(&json!({"op": "diff", "graph": g, "payload": {"edges": {}}, "apply": true}))
+    );
+    assert_eq!(a["payload"], json!({"unset": {"edges": {"x0": ["w"]}}}));
+}

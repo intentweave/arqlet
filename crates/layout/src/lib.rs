@@ -6238,6 +6238,7 @@ fn placed_snapshot(
             changed
         },
         omitted_unresolved_edges: previous.map_or(0, |s| s.omitted_unresolved_edges),
+        source_bounded: previous.and_then(|s| s.source_bounded),
         structure: None,
         source_digest: None,
     }
