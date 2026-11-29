@@ -188,6 +188,10 @@ impl EngineSession {
         if let Some(answer) = self.overview_text(input, strip_timings) {
             return answer.to_string();
         }
+        // Provisional (#277): a `diff` brings a whole revision of the graph: read into its type, not into a value.
+        if let Some(answer) = self.diff_text(input, strip_timings) {
+            return answer.to_string();
+        }
         // Provisional (ADR 0024, C3): an estimate read in one pass too (it may carry an import's graph).
         if crate::estimate::is_estimate(input) {
             return crate::estimate::estimate_in_session(input, self.snapshot.as_ref()).to_string();
@@ -367,6 +371,8 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R2): structure and content changed together, as one group: all of it or nothing.
             Some("change") => self.change(v, with_scene),
+            // Provisional (#277): the patch and the payload from a new revision, returned, or with `apply` applied as one change.
+            Some("diff") => self.diff(v, with_scene),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))
@@ -662,6 +668,91 @@ impl EngineSession {
         }
         let request = Request::from_value_on(&v, Box::new(current.clone()))?;
         self.apply(handle(request), with_scene)
+    }
+
+    /// `diff`: compares the new revision `graph` (and the complete new `payload`, when given) with the session's source
+    /// graph and content, and answers the `patch` and `payload` that lead there. With `apply: true` and an expressible
+    /// difference they are applied as one `change` (logged, so a replica follows); otherwise nothing changes.
+    fn diff(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        let revision = crate::diff::revision_of(&v["graph"])?;
+        self.diff_revision(v, revision, with_scene)
+    }
+
+    /// `run` for a well-formed `diff`: its `graph` read straight into its type, the rest as a value (#277). The same
+    /// answer as the general way; anything this reading refuses goes the general way, which answers the error.
+    fn diff_text(&mut self, input: &str, strip_timings: bool) -> Option<Value> {
+        if !input.contains("\"diff\"") || !crate::protocol::is_object_text(input) {
+            return None;
+        }
+        let (mut rest, graph) =
+            crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
+        // One pass: the graph is read into its type with the rest; any other operation goes the general way.
+        if rest.get("op").and_then(Value::as_str) != Some("diff") {
+            return None;
+        }
+        let graph = graph?;
+        if strip_timings {
+            rest.remove("timings");
+        }
+        let rest = Value::Object(rest);
+        let with_scene = rest["scene"].as_bool() != Some(false);
+        Some(
+            match crate::diff::resolved_revision(graph)
+                .and_then(|revision| self.diff_revision(&rest, revision, with_scene))
+            {
+                Ok(answer) => answer,
+                Err(error) => json!({"ok": false, "error": error}),
+            },
+        )
+    }
+
+    fn diff_revision(
+        &mut self,
+        v: &Value,
+        (new, omitted): (arqlet_model::Graph, usize),
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        use crate::diff;
+        // Every expectation is checked first, whatever the diff finds (also for a payload-only or an empty one).
+        diff::check_expected(
+            v,
+            self.current()?,
+            Some(self.log.sequence),
+            Some(self.content.revision),
+        )?;
+        let wanted = match v.get("payload").filter(|p| !p.is_null()) {
+            Some(p) => Some(diff::properties_of(p, &self.content)?),
+            None => None,
+        };
+        let graph_diff = diff::compare(self.current()?, &new, omitted);
+        drop(new);
+        let payload = wanted
+            .as_ref()
+            .and_then(|new| diff::diff_content(&self.content, new));
+        let mut answer = json!({"ok": true, "patch": graph_diff.patch, "omittedUnresolvedEdges": omitted,
+            "applied": false});
+        if let Some(payload) = &payload {
+            answer["payload"] = payload.clone();
+        }
+        diff::merge(&mut answer, diff::describe(&graph_diff, payload.as_ref()));
+        if v.get("apply").and_then(Value::as_bool) != Some(true) || !graph_diff.expressible() {
+            return Ok(answer);
+        }
+        let mut group = json!({});
+        if !graph_diff.patch.is_empty() {
+            group["patch"] = answer["patch"].clone();
+        }
+        if let Some(payload) = payload {
+            group["payload"] = payload;
+        }
+        // Nothing to change: no group, no new revision (the expectations were checked above).
+        if group.as_object().is_none_or(|g| g.is_empty()) {
+            return Ok(answer);
+        }
+        let mut applied = self.change(&group, with_scene)?;
+        applied["applied"] = json!(true);
+        diff::merge(&mut answer, applied);
+        Ok(answer)
     }
 
     /// `change`: a `patch` and a `payload` applied as one group (`expectedSequence` refuses a stale one). If either part

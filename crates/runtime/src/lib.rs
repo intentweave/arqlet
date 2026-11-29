@@ -12,6 +12,7 @@ pub mod containers;
 pub mod content;
 pub mod coordinator;
 pub mod details;
+pub mod diff;
 pub mod engine_session;
 pub mod estimate;
 pub mod execution;
@@ -976,12 +977,14 @@ pub(crate) enum PreparedImport {
         options: LayoutOptions,
         key: String,
         omitted: usize,
+        bounded: Option<usize>,
     },
     /// The selected graph, laid out as it is.
     Plain {
         graph: Graph,
         options: LayoutOptions,
         omitted: usize,
+        bounded: Option<usize>,
     },
 }
 
@@ -1099,6 +1102,7 @@ pub(crate) fn prepare_import(
     // The source graph is kept with the snapshot (and a session) for its lifetime; `retain` keeps the room of what it
     // dropped (half of a 114k-node graph's lists after the selection), so it is trimmed.
     graph.shrink_to_fit();
+    let bounded = (graph.nodes.len() < whole).then_some(whole);
     // Experimental (global layering, iteration 1): within a node budget the first view collapses containers, the
     // outermost first, and a collapsed container takes the size estimated from its content. A grouping priority other
     // than the parent hierarchy (ADR 0022, M1) projects another tree, so it takes this path too.
@@ -1161,12 +1165,14 @@ pub(crate) fn prepare_import(
             options,
             key,
             omitted,
+            bounded,
         });
     }
     Ok(PreparedImport::Plain {
         graph,
         options: options.clone(),
         omitted,
+        bounded,
     })
 }
 
@@ -1184,6 +1190,7 @@ fn layout_prepared(
             options,
             key,
             omitted,
+            bounded,
         } => {
             let (mut snapshot, stages) =
                 arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
@@ -1209,6 +1216,7 @@ fn layout_prepared(
             });
             snapshot.collapsed_ids = collapsed.into_iter().collect();
             snapshot.omitted_unresolved_edges = omitted;
+            snapshot.source_bounded = bounded;
             // A first view over its budget says by how much and why: everything is collapsed that can be, so the rest is
             // the top level (and the edges between what it shows).
             if let Some(level) = options.level_of_detail.as_ref().filter(|l| l.budgeted()) {
@@ -1241,11 +1249,13 @@ fn layout_prepared(
             graph,
             options,
             omitted,
+            bounded,
         } => {
             let (mut snapshot, stages) =
                 arqlet_layout::compute_counted(&graph, None, &BTreeSet::new(), &options)?;
             snapshot.source_graph = Some(graph.into());
             snapshot.omitted_unresolved_edges = omitted;
+            snapshot.source_bounded = bounded;
             Ok((snapshot, stages))
         }
     }
@@ -1546,6 +1556,7 @@ fn relayout_collapsed(
         .checked_add(1)
         .ok_or("Layout version overflow")?;
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+    result.source_bounded = snapshot.source_bounded;
     Ok(result)
 }
 /// Provisional (path cut-out, step 2): makes the nodes `ids` visible by expanding the collapsed containers that hold them
@@ -1758,6 +1769,7 @@ fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, Stri
         .checked_add(1)
         .ok_or("Version overflow")?;
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+    result.source_bounded = snapshot.source_bounded;
     Ok(result)
 }
 
@@ -2091,6 +2103,7 @@ fn recompute_layout_with(
         .checked_add(1)
         .ok_or("Layout version overflow")?;
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+    result.source_bounded = snapshot.source_bounded;
     Ok(result)
 }
 
@@ -3021,6 +3034,7 @@ fn refine_logged(
         published.base_revision = Some(snapshot.revision);
         published.layout_version = snapshot.layout_version.saturating_add(1);
         published.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+        published.source_bounded = snapshot.source_bounded;
         // The report of an earlier edit does not describe a refined result.
         published.edit_report = None;
         published.optimization = Some(OptimizationReport {
@@ -3410,6 +3424,7 @@ fn refine_logged(
         .ok_or("Layout version overflow")?;
     candidate.base_revision = Some(snapshot.revision);
     candidate.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+    candidate.source_bounded = snapshot.source_bounded;
     let report = JobReport {
         job_id: job_id.to_string(),
         input: InputIdentity::new(
@@ -4449,6 +4464,7 @@ fn structured_result(v: &serde_json::Value) -> Result<serde_json::Value, String>
     result.source_graph = snapshot.source_graph.clone();
     result.collapsed_ids = snapshot.collapsed_ids.clone();
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+    result.source_bounded = snapshot.source_bounded;
     // What the search chose for an area whose strategy is not fixed: the drawing shows it, so the settings can name it.
     for (part, name) in &decision.strategies {
         let (area, node) = if part == "root" {
@@ -5145,6 +5161,7 @@ mod tests {
             recomputed_containers: Vec::new(),
             optimization: None,
             omitted_unresolved_edges,
+            source_bounded: None,
             structure: None,
             source_digest: None,
             geometry_issues: Vec::new(),

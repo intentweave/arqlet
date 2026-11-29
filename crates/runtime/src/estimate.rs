@@ -407,7 +407,7 @@ fn kind_of(op: &str) -> Option<&'static str> {
         "toggle" | "reveal" | "filter" | "configure" | "restore" => "open",
         "direction" | "strategy" | "routing" | "move" | "port" | "settle" | "pin" | "shape"
         | "measure" => "keep",
-        "patch" | "add" | "change" => "patch",
+        "patch" | "add" | "change" | "diff" => "patch",
         "refine" | "refineProgressive" => "refine",
         _ => return None,
     })

@@ -192,6 +192,12 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#277): the patch from a new revision of the source graph to the one the snapshot holds; with `apply`
+    /// the snapshot after it.
+    Diff {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// An openCypher query over the source graph and the content (read only, provisional; cargo feature `query`).
     Query {
         #[serde(flatten)]
@@ -785,6 +791,7 @@ impl Request {
             Some("readBookmark") => return Ok(Request::ReadBookmark { body: body() }),
             Some("peek") => return Ok(Request::Peek { body: body() }),
             Some("query") => return Ok(Request::Query { body: body() }),
+            Some("diff") => return Ok(Request::Diff { body: body() }),
             Some(op @ ("payload" | "change" | "changesSince" | "content" | "memory" | "release")) => {
                 return Err(format!(
                     "{op} needs a resident session (the content and the change log are kept by the session)"
@@ -1273,6 +1280,9 @@ fn handle_request(request: Request) -> Response {
             crate::details::details_answer(&with_op("details", body)),
             |a| Response::Details(Box::new(a)),
         ),
+        Request::Diff { body } => {
+            Response::Encoded(crate::diff::diff_response(&with_op("diff", body)).to_string())
+        }
         Request::Query { body } => {
             Response::Encoded(crate::query::query_response(&with_op("query", body)).to_string())
         }

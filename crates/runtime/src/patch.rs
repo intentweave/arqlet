@@ -82,6 +82,18 @@ fn patch_with(
     if patch.is_empty() {
         return Ok(snapshot.clone());
     }
+    // Provisional (#277): a patch that only sets the count of edges left out changes no geometry; the revision advances.
+    if patch.omitted_only() {
+        let mut result = snapshot.clone();
+        result.omitted_unresolved_edges = patch.omitted_unresolved_edges.unwrap_or_default();
+        result.revision = snapshot.revision + 1;
+        result.base_revision = Some(snapshot.revision);
+        result.layout_version = snapshot
+            .layout_version
+            .checked_add(1)
+            .ok_or("Layout version overflow")?;
+        return Ok(result);
+    }
     // A change of memberships only moves nothing (ADR 0022 §5b) as long as no changed dimension can own nodes: a dimension
     // held softly is drawn from the boxes the layout already has, so the view is answered from the layout it has, with the
     // new revision. A dimension that owns nodes under the grouping priority (M1) shapes the view's tree, so a change of it
@@ -273,7 +285,8 @@ fn patch_with(
     // The source passed `validate` and the view was projected: the next patch and views build on both.
     result.structure = kept.map(|kept| trusted(&kept));
     result.collapsed_ids = collapsed.into_iter().collect();
-    result.omitted_unresolved_edges = omitted;
+    result.omitted_unresolved_edges = patch.omitted_unresolved_edges.unwrap_or(omitted);
+    result.source_bounded = snapshot.source_bounded;
     Ok(result)
 }
 
@@ -639,7 +652,7 @@ fn has_buses(view: &Graph) -> bool {
 /// The memberships after a patch: `removeMemberships` first (a whole dimension, or a group with the groups nested in it;
 /// unknown ones refused), then `memberships` (a dimension of the same id takes the groups given, replacing a group of the
 /// same id and appending new ones, and a label if one is given; a new dimension is appended).
-fn patched_memberships(
+pub(crate) fn patched_memberships(
     old: &arqlet_model::Memberships,
     patch: &GraphPatch,
 ) -> Result<arqlet_model::Memberships, String> {

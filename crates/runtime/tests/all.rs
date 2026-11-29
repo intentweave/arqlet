@@ -56,6 +56,8 @@ mod find;
 mod force_directed;
 #[path = "geometry_update.rs"]
 mod geometry_update;
+#[path = "graph_diff.rs"]
+mod graph_diff;
 #[path = "graph_patch.rs"]
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]

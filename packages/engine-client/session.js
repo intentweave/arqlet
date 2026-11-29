@@ -311,6 +311,34 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     },
 
     /**
+     * Provisional (#277): the patch from a new revision of the source graph to the session's, by id: `{ok, patch,
+     * payload?, expressible, reasons, nodes, edges, memberships, properties, empty, applied}`. `payload` is the complete
+     * new properties (`{nodes: {id: {key: value}}, edges}`), compared with the session's content (resident sessions only);
+     * left out, the properties stay. With `apply: true` and an expressible change the patch and the payload are applied as
+     * one change (the answer then carries the new `snapshot` state and `sequence`); otherwise nothing changes. A change
+     * the patch cannot carry (ports, buses, constraints) is `expressible: false`: import the revision again.
+     */
+    diff(graph, {payload, apply = false} = {}) {
+      if (payload !== undefined && !resident) return Promise.resolve({ok: false, error: 'diff with a payload needs a resident session'});
+      return enqueue(async () => {
+        if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        const request = {op: 'diff', graph, apply, ...(payload !== undefined ? {payload} : {}),
+          expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion};
+        if (!resident) {
+          const answer = await run({...request, snapshot});
+          if (!answer.ok || !answer.applied) return answer;
+          return {...answer, snapshot: answer.snapshot};
+        }
+        const answer = await (await opened).run(request);
+        if (!answer.ok || !answer.applied || answer.revision === undefined) return answer;
+        const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds};
+        if (answer.scene) scenes.set(state, answer.scene);
+        const {scene: _scene, revision: _r, layoutVersion: _l, collapsedIds: _c, ...rest} = answer;
+        return {...rest, snapshot: state};
+      });
+    },
+
+    /**
      * Provisional (ADR 0023, R2, read only): the change groups after `sequence` (`{sequence, changes}`), or `{resync: true}`
      * when some of them are no longer in the log (then take a new snapshot and the `content`).
      */

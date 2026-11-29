@@ -368,3 +368,56 @@ Also measured:
   untrusted). Signing shared view state and the key it uses are host choices.
 - Whether answers are cached across instances, and where: a host choice that determinism allows (item 9), with the
   tenant and the caller's visible keys in the key.
+
+## Addendum (2026-11-29): `diff`, deltas without change data capture (#277, part of #276)
+
+A host that keeps its graph in a database and can only reload a whole revision has no deltas. The operation `diff` makes
+them: it compares a new revision of the source graph (and, in a session, of the properties) with the session's, by id, and
+answers the change groups of this ADR, so that everything built on the change log (replicas, `changesSince`, the incremental
+patch of #260 and #271) works for such a host as well.
+
+- **Request.** `{op: "diff", graph, payload?, apply?, expectedRevision?, expectedLayoutVersion?, expectedSequence?}`. `graph` is a
+  revision as an import takes it (edges without a target are left out and counted, as there). `payload` is the *complete*
+  new properties (`{nodes: {id: {key: value}}, edges}`), not a delta; left out, the properties stay as they are. The answer
+  has `patch` and `payload` (the delta, `set` and `unset`), counts, `empty`, `expressible`, `reasons`, `applied`. With
+  `apply: true` an expressible change is applied as one `change`: one group in the log, one new revision, the patch path
+  with its local layout. Nothing else changes anything. In a session and through `dispatch` with a `snapshot` (then without
+  properties, which live in the session).
+- **What maps.** Nodes (kind, label, parent, shape) and edges (kind, ends, weight) added, removed and changed; memberships by
+  dimension. The patch format has no "change": a changed or reparented node is removed and added again, and as a removal
+  takes what a node holds and the edges at it, the diff writes the subtree and those edges again from the new revision (a
+  leaf: two nodes and its edges; a container: its subtree). The cost of a change is therefore its subtree, and a revision
+  that changes most of a graph is a patch the size of the graph (which the patch path then lays out in full, as it does for
+  any patch beyond its limits).
+- **What does not, and the decision.** Ports, edge ports, buses and the graph-level direction, strategy and routing constraints
+  have no place in a patch. A revision that differs there, beyond what removals do on their own (a removed node's ports and a
+  removed edge's bindings go with it), is reported as `expressible: false` with the reasons, and nothing is applied, not even
+  its properties. The host then imports the revision again. Chosen over extending the patch format now, because it keeps the
+  patch format and every consumer of the log unchanged, never applies half a revision, and a re-import is always correct; and
+  over a silent re-import under `apply`, because that would drop the change log, the content and the view state of the session
+  without the host asking. Extending the patch (`ports`, `buses`, in-place `changeNodes`/`changeEdges` which would also end the
+  subtree rewrite) is the next step if hosts need it; it is open.
+- **Order and equality.** The patch lists additions in the new revision's order and removals in the earlier graph's order, so it
+  is deterministic. The graph after applying equals the new revision as a set of nodes and edges (by id and content); as lists
+  they differ, because the survivors keep their earlier order and additions follow (an import has the revision's order). The
+  layout is the one the patch path gives, not the import's. Applying a diff equals applying the same patch by hand, byte for
+  byte (tests `graph_diff.rs`).
+- **Bounded imports cannot be diffed.** An import with a `limit` (or a budget) below the graph's size keeps only the selection as
+  its source graph, so a revision of the whole graph would show everything outside the selection as added. The snapshot
+  records this (`sourceBounded`: the node count of the imported graph, serialized only when the selection dropped nodes, so
+  default snapshots are unchanged; a patch keeps it), and `diff` answers `expressible: false` with the reason "bounded
+  import" and applies nothing: import the revision again, or diff against a session that holds the full graph. The same holds
+  through `dispatch` with a snapshot.
+- **Expectations and the count of left-out edges.** `expectedRevision`, `expectedLayoutVersion`, `expectedSequence` and
+  `expectedContentRevision` are all checked before anything is compared or applied, for a structural, a payload-only and an
+  empty diff alike. An empty diff with `apply` succeeds without a group (`applied: false`). The count of edges left out for want
+  of a target is part of the change: the patch carries `omittedUnresolvedEdges` (provisional field of `GraphPatch`, set when the
+  revision's count differs), so a replica following the log holds the same snapshot and a revision that changes only unresolved
+  edges is not empty.
+  Through `dispatch` there is no change log and no content, so `expectedSequence` and `expectedContentRevision` are not
+  checked there (only `expectedRevision` and `expectedLayoutVersion`). When a request is both invalid and stale, the session
+  reports the graph's validation error first and `dispatch` the stale expectation first; both refuse and change nothing.
+- **Properties: presence rule.** In `payload`, an absent (or null) `nodes` or `edges` table means unchanged; a present one is
+  complete, so what it leaves out is unset (`{"edges": {}}` unsets every edge property).
+- **Details.** Edge weights compare as counts (`None` equals `Some(1)`). Ids are looked up in the interned tables of #262
+  (`IdIndex`, merged); there are no hash maps of ids of its own.
