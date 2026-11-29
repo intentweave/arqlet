@@ -262,44 +262,45 @@ impl GraphStore for ModelStore<'_> {
     }
 
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
+        let mut out = Vec::new();
+        self.edges_into(node, direction, &mut out);
+        out
+    }
+
+    fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         let n = node.0 as usize;
-        let of = |ids: &[u32], outgoing: bool| -> Vec<EdgeRef> {
-            ids.iter()
-                .map(|&e| {
-                    let (_, source, target) = self.edges[e as usize];
-                    EdgeRef {
-                        edge: EdgeId(e),
-                        other: NodeId(if outgoing { target } else { source }),
-                    }
-                })
-                .collect()
+        let at = |e: u32, outgoing: bool| {
+            let (_, source, target) = self.edges[e as usize];
+            EdgeRef {
+                edge: EdgeId(e),
+                other: NodeId(if outgoing { target } else { source }),
+            }
         };
         match direction {
-            Direction::Out => of(&self.out[n], true),
-            Direction::In => of(&self.incoming[n], false),
+            Direction::Out => out.extend(self.out[n].iter().map(|&e| at(e, true))),
+            Direction::In => out.extend(self.incoming[n].iter().map(|&e| at(e, false))),
             Direction::Both => {
                 // Merge the two ascending lists by edge id; a self-loop is in both and is listed once.
                 let (a, b) = (&self.out[n], &self.incoming[n]);
-                let (mut i, mut j, mut merged) = (0, 0, Vec::with_capacity(a.len() + b.len()));
+                let (mut i, mut j) = (0, 0);
                 while i < a.len() || j < b.len() {
                     let next_a = a.get(i).copied().unwrap_or(u32::MAX);
                     let next_b = b.get(j).copied().unwrap_or(u32::MAX);
                     if next_a == next_b {
-                        merged.push(EdgeRef {
+                        out.push(EdgeRef {
                             edge: EdgeId(next_a),
                             other: node,
                         });
                         i += 1;
                         j += 1;
                     } else if next_a < next_b {
-                        merged.push(of(&[next_a], true).remove(0));
+                        out.push(at(next_a, true));
                         i += 1;
                     } else {
-                        merged.push(of(&[next_b], false).remove(0));
+                        out.push(at(next_b, false));
                         j += 1;
                     }
                 }
-                merged
             }
         }
     }

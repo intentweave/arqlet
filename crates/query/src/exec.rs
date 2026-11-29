@@ -9,11 +9,12 @@
 //! order; `collect` keeps input order; a result that would be `NaN` is an error until its rules are decided in the
 //! fixtures. Mixed-type ordering and the comparison of an integer with a float beyond 2^53 are provisional.
 
+use crate::adjacency::Adjacency;
 use crate::functions::{self, weight};
 use crate::plan::{
-    AggFunc, Aggregate, BinOp, CmpOp, Column, Expand, Expr, Function, Op, Plan, SortKey,
+    AggFunc, Aggregate, BinOp, CmpOp, Column, Expand, Expr, Function, Op, Plan, Slot, SortKey,
 };
-use crate::store::GraphStore;
+use crate::store::{Direction, GraphStore};
 use crate::value::{EdgeId, NodeId, Value};
 use crate::QueryError;
 use std::cell::{Cell, RefCell};
@@ -65,6 +66,7 @@ pub fn execute(
         steps: Cell::new(0),
         slots: plan.slots,
         locals: RefCell::new(Vec::new()),
+        adj: Adjacency::new(store.node_count()),
     };
     run.run(plan)
 }
@@ -78,6 +80,8 @@ struct Run<'a> {
     slots: usize,
     /// The variables of the comprehensions being evaluated, innermost last: each with its slot and its current item.
     locals: RefCell<Vec<(usize, Value)>>,
+    /// The edges of the nodes the traversals touched, read from the store once.
+    adj: Adjacency,
 }
 
 impl Run<'_> {
@@ -100,8 +104,9 @@ impl Run<'_> {
     /// The rows after the last operation of `plan`.
     fn rows(&mut self, plan: &Plan) -> Result<Vec<Row>, QueryError> {
         let mut rows: Vec<Row> = vec![vec![Value::Null; self.slots]];
-        for op in &plan.ops {
-            rows = self.apply(op, rows)?;
+        for (i, op) in plan.ops.iter().enumerate() {
+            let reach = matches!(op, Op::Expand(_)) && reach_only(plan, i);
+            rows = self.apply_op(op, rows, reach)?;
             self.within_row_limit(rows.len())?;
         }
         Ok(rows)
@@ -156,6 +161,12 @@ impl Run<'_> {
     }
 
     fn apply(&mut self, op: &Op, rows: Vec<Row>) -> Result<Vec<Row>, QueryError> {
+        self.apply_op(op, rows, false)
+    }
+
+    /// `reach`: the operation is an `Expand` whose paths and row multiplicity nothing after it can observe (see
+    /// [`reach_only`]), so a variable-length step may visit each end node once.
+    fn apply_op(&mut self, op: &Op, rows: Vec<Row>, reach: bool) -> Result<Vec<Row>, QueryError> {
         match op {
             Op::ScanNodes { slot, label, props } => {
                 let mut out = Vec::new();
@@ -194,7 +205,9 @@ impl Run<'_> {
                     };
                     match x.hops {
                         None => {
-                            for found in self.store.edges_of(*from, x.direction) {
+                            let (start, len) = self.adj.range(self.store, *from, x.direction);
+                            for position in start..start + len {
+                                let found = self.adj.edge(x.direction, position);
                                 self.tick(1)?;
                                 if !self.edge_fits(x, found.edge, row, &[])? {
                                     continue;
@@ -205,6 +218,10 @@ impl Run<'_> {
                         }
                         Some((min, max)) => {
                             let max = max.map(u64::from);
+                            if reach && min <= 1 && !x.rel_bound {
+                                self.reach(x, row, *from, min == 0, max, &mut out)?;
+                                continue;
+                            }
                             self.walk(
                                 x,
                                 row,
@@ -422,7 +439,9 @@ impl Run<'_> {
             return Ok(());
         }
         let cap = u64::from(self.limits.max_hops);
-        for found in self.store.edges_of(node, x.direction) {
+        let (start, len) = self.adj.range(self.store, node, x.direction);
+        for position in start..start + len {
+            let found = self.adj.edge(x.direction, position);
             self.tick(1)?;
             if !self.edge_fits(x, found.edge, row, path)? {
                 continue;
@@ -437,6 +456,125 @@ impl Run<'_> {
             path.pop();
         }
         Ok(())
+    }
+
+    /// A variable-length step of `min` 0 or 1 whose paths nobody observes (see [`reach_only`]): breadth-first with a
+    /// visited set, one row per end node instead of one per path, each edge looked at once per start. Linear in the
+    /// nodes and edges it reaches where `walk` is exponential in the hops.
+    ///
+    /// Same end nodes as `walk`, because the edges a step may take do not depend on the path (their type, properties and
+    /// `distinct_from` depend on the row only): a node at distance `d` from the start is reached by a walk of `d` edges
+    /// that is a shortest one, hence a simple path, which uses no edge twice; and a node `walk` reaches is at some
+    /// distance `<= max`. The start itself is an end node at 0 edges (`min` 0), or through a closed walk of at least one
+    /// edge, which [`Run::closed_walk`] finds. Only the order and the number of rows differ.
+    fn reach(
+        &mut self,
+        x: &Expand,
+        row: &Row,
+        from: NodeId,
+        with_start: bool,
+        max: Option<u64>,
+        out: &mut Vec<Row>,
+    ) -> Result<(), QueryError> {
+        if with_start {
+            self.tick(1)?;
+            self.arrive(x, row, from, &[], true, out)?;
+        }
+        let mut seen: HashSet<u32> = HashSet::new(); // only to find a node seen before; never iterated
+        seen.insert(from.0);
+        let mut queue = vec![(from, 0u64)];
+        let mut next = 0;
+        let mut closed: Option<u64> = None; // the shortest closed walk back to the start found so far
+        while next < queue.len() {
+            let (node, depth) = queue[next];
+            next += 1;
+            if max == Some(depth) {
+                continue;
+            }
+            let (start, len) = self.adj.range(self.store, node, x.direction);
+            for position in start..start + len {
+                let found = self.adj.edge(x.direction, position);
+                self.tick(1)?;
+                if !self.edge_fits(x, found.edge, row, &[])? {
+                    continue;
+                }
+                if found.other == from {
+                    closed.get_or_insert(depth + 1);
+                }
+                if seen.insert(found.other.0) {
+                    self.tick(1)?;
+                    queue.push((found.other, depth + 1));
+                    self.arrive(x, row, found.other, &[], true, out)?;
+                }
+            }
+        }
+        if !with_start {
+            // `min` is 1: the start is an end node only through a walk of one or more edges back to itself.
+            let len = if x.direction == Direction::Both {
+                self.closed_trail(x, row, from, max)?
+            } else {
+                closed.filter(|len| max.is_none_or(|m| *len <= m))
+            };
+            if len.is_some() {
+                self.tick(1)?;
+                self.arrive(x, row, from, &[], true, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The length of the shortest closed walk that leaves `from` and returns to it over edges that are all different, or
+    /// `None` when there is none within `max` edges. Only for `Both`, where the way back must not be the edge that led
+    /// out: for every edge of `from`, a shortest path from its far end back to `from` that avoids that edge.
+    fn closed_trail(
+        &mut self,
+        x: &Expand,
+        row: &Row,
+        from: NodeId,
+        max: Option<u64>,
+    ) -> Result<Option<u64>, QueryError> {
+        let (start, len) = self.adj.range(self.store, from, Direction::Both);
+        let mut best: Option<u64> = None;
+        for position in start..start + len {
+            let first = self.adj.edge(Direction::Both, position);
+            self.tick(1)?;
+            if !self.edge_fits(x, first.edge, row, &[])? {
+                continue;
+            }
+            let limit = best.map_or(max, |b| Some(b.saturating_sub(1)));
+            if first.other == from {
+                best = Some(1);
+                break;
+            }
+            // Breadth-first from the far end, without `first`.
+            let mut seen: HashSet<u32> = HashSet::new();
+            seen.insert(first.other.0);
+            let mut queue = vec![(first.other, 1u64)];
+            let mut next = 0;
+            'search: while next < queue.len() {
+                let (node, depth) = queue[next];
+                next += 1;
+                if limit.is_some_and(|l| depth >= l) {
+                    continue;
+                }
+                let (s, n) = self.adj.range(self.store, node, Direction::Both);
+                for p in s..s + n {
+                    let found = self.adj.edge(Direction::Both, p);
+                    self.tick(1)?;
+                    if found.edge == first.edge || !self.edge_fits(x, found.edge, row, &[])? {
+                        continue;
+                    }
+                    if found.other == from {
+                        best = Some(depth + 1);
+                        break 'search;
+                    }
+                    if seen.insert(found.other.0) {
+                        queue.push((found.other, depth + 1));
+                    }
+                }
+            }
+        }
+        Ok(best.filter(|len| max.is_none_or(|m| *len <= m)))
     }
 
     fn edge_matches(
@@ -1375,6 +1513,75 @@ impl Acc {
     }
 }
 
+/// Whether the variable-length step `plan.ops[i]` may visit each end node once instead of walking every path: the list of
+/// edges it binds is read by nothing, and what follows turns the rows into a count of distinct values whose order and
+/// multiplicity do not matter. Deliberately narrow: filters and non-distinct projections, then an aggregation that
+/// groups by nothing the step binds and holds only `count(DISTINCT x)`. Anything else keeps the path-by-path walk, whose
+/// rows, their number and their order are the specified ones (a `RETURN DISTINCT b` keeps the first row of each `b`,
+/// so the order of the rows is observable there).
+fn reach_only(plan: &Plan, i: usize) -> bool {
+    let Op::Expand(x) = &plan.ops[i] else {
+        return false;
+    };
+    let Some((min, _)) = x.hops else {
+        return false;
+    };
+    if min > 1 || x.rel_bound || plan.columns.iter().any(|c| c.slot == x.rel) {
+        return false;
+    }
+    let mentions = |e: &Expr, slots: &[Slot]| {
+        let mut found = false;
+        expr_slots(e, &mut |s| found |= slots.contains(&s));
+        found
+    };
+    let mut tainted = vec![x.to];
+    for op in &plan.ops[i + 1..] {
+        match op {
+            Op::Filter(e) => {
+                if mentions(e, &[x.rel]) {
+                    return false;
+                }
+            }
+            Op::Project {
+                items,
+                distinct: false,
+            } => {
+                for (e, slot) in items {
+                    if *slot == x.rel || mentions(e, &[x.rel]) {
+                        return false;
+                    }
+                    if mentions(e, &tainted) {
+                        tainted.push(*slot);
+                    }
+                }
+            }
+            Op::Aggregate { keys, aggregates } => {
+                return keys.iter().all(|(e, slot)| {
+                    *slot != x.rel && !mentions(e, &tainted) && !mentions(e, &[x.rel])
+                }) && aggregates.iter().all(|a| {
+                    a.func == AggFunc::Count
+                        && a.distinct
+                        && a.slot != x.rel
+                        && a.arg.as_ref().is_some_and(|e| !mentions(e, &[x.rel]))
+                });
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Calls `f` on every slot an expression reads.
+fn expr_slots(e: &Expr, f: &mut dyn FnMut(Slot)) {
+    if let Expr::Slot(s) = e {
+        f(*s);
+    }
+    if let Expr::Comprehension { slot, .. } = e {
+        f(*slot);
+    }
+    e.for_each_child(&mut |c| expr_slots(c, f));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2054,6 +2261,232 @@ mod tests {
                 vec![Value::Node(NodeId(2))],
                 vec![Value::Null],
             ]
+        );
+    }
+
+    /// A generated multigraph: `nodes` nodes (one label), edges between random ends, so that self-loops, parallel edges
+    /// and cycles occur. Types alternate R and S. Only the structure is read.
+    struct Gen {
+        nodes: u32,
+        edges: Vec<(u32, u32)>,
+    }
+
+    impl Gen {
+        fn new(seed: u64, nodes: u32, edges: u32) -> Self {
+            let mut state = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let mut next = |m: u32| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((state >> 33) % u64::from(m)) as u32
+            };
+            let edges = (0..edges).map(|_| (next(nodes), next(nodes))).collect();
+            Gen { nodes, edges }
+        }
+
+        fn complete(nodes: u32) -> Self {
+            let mut edges = Vec::new();
+            for a in 0..nodes {
+                for b in 0..nodes {
+                    if a != b {
+                        edges.push((a, b));
+                    }
+                }
+            }
+            Gen { nodes, edges }
+        }
+    }
+
+    impl GraphStore for Gen {
+        fn node_count(&self) -> usize {
+            self.nodes as usize
+        }
+        fn node_label(&self, _: NodeId) -> &str {
+            "K"
+        }
+        fn node_property(&self, _: NodeId, _: &str) -> Value {
+            Value::Null
+        }
+        fn edge_count(&self) -> usize {
+            self.edges.len()
+        }
+        fn edge_type(&self, edge: EdgeId) -> &str {
+            ["R", "S"][edge.0 as usize % 2]
+        }
+        fn edge_property(&self, _: EdgeId, _: &str) -> Value {
+            Value::Null
+        }
+        fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
+            let mut out = Vec::new();
+            for (i, (source, target)) in self.edges.iter().enumerate() {
+                let (outgoing, incoming) = (*source == node.0, *target == node.0);
+                let wanted = match direction {
+                    Direction::Out => outgoing,
+                    Direction::In => incoming,
+                    Direction::Both => outgoing || incoming,
+                };
+                if wanted {
+                    let other = if outgoing && direction != Direction::In {
+                        *target
+                    } else {
+                        *source
+                    };
+                    out.push(EdgeRef {
+                        edge: EdgeId(i as u32),
+                        other: NodeId(other),
+                    });
+                }
+            }
+            out
+        }
+    }
+
+    /// `MATCH (a)-[r*min..max]->(b) RETURN a, count(DISTINCT b)`. With `observed` the plan also reads the list of edges
+    /// `r` in a filter that is always true, which keeps the path-by-path walk, the reference.
+    fn distinct_count(
+        types: &[&str],
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        observed: bool,
+    ) -> Plan {
+        let mut x = expand(0, 1, 2, direction, types);
+        x.hops = Some((min, max));
+        let mut ops = vec![scan(0), Op::Expand(x)];
+        if observed {
+            ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+        }
+        ops.push(Op::Aggregate {
+            keys: vec![(Expr::Slot(0), 3)],
+            aggregates: vec![Aggregate {
+                func: AggFunc::Count,
+                arg: Some(Expr::Slot(2)),
+                distinct: true,
+                slot: 4,
+            }],
+        });
+        Plan {
+            slots: 5,
+            ops,
+            columns: vec![
+                Column {
+                    name: "a".into(),
+                    slot: 3,
+                },
+                Column {
+                    name: "n".into(),
+                    slot: 4,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn only_a_step_nobody_observes_takes_the_breadth_first_path() {
+        let fast = distinct_count(&[], 1, Some(3), Direction::Out, false);
+        let slow = distinct_count(&[], 1, Some(3), Direction::Out, true);
+        assert!(reach_only(&fast, 1));
+        assert!(!reach_only(&slow, 1));
+        // min 2 keeps the walk, as does a plan that returns the nodes themselves (their order is observable).
+        assert!(!reach_only(
+            &distinct_count(&[], 2, Some(3), Direction::Out, false),
+            1
+        ));
+        let mut distinct_rows = fast.clone();
+        distinct_rows.ops[2] = Op::Distinct(vec![2]);
+        assert!(!reach_only(&distinct_rows, 1));
+    }
+
+    #[test]
+    fn breadth_first_end_nodes_equal_the_path_walk_on_cycles_loops_and_parallel_edges() {
+        let mut compared = 0;
+        for seed in 0..12u64 {
+            // Few edges over few nodes: loops, parallel edges, cycles, and some nodes without edges.
+            let graph = Gen::new(seed, 6, 3 + seed as u32 % 7);
+            for direction in [Direction::Out, Direction::In, Direction::Both] {
+                for types in [&[][..], &["R"][..]] {
+                    for min in 0..=1 {
+                        for max in [Some(0), Some(1), Some(2), Some(3), Some(5), None] {
+                            let run_one = |observed| {
+                                execute(
+                                    &distinct_count(types, min, max, direction, observed),
+                                    &graph,
+                                    &BTreeMap::new(),
+                                    Limits::default(),
+                                )
+                                .unwrap()
+                                .rows
+                            };
+                            assert_eq!(
+                                run_one(false),
+                                run_one(true),
+                                "seed {seed} {direction:?} {types:?} *{min}..{max:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 12 * 3 * 2 * 2 * 6);
+    }
+
+    #[test]
+    fn the_start_is_its_own_end_node_only_through_a_closed_walk_that_reuses_no_edge() {
+        let count_of = |graph: &Gen, direction| {
+            let plan = distinct_count(&[], 1, Some(2), direction, false);
+            let rows = execute(&plan, graph, &BTreeMap::new(), Limits::default())
+                .unwrap()
+                .rows;
+            rows.into_iter().map(|r| r[1].clone()).collect::<Vec<_>>()
+        };
+        // One edge a to b, undirected: a-e-b-e-a would reuse e, so a is not its own end node (only b is one).
+        let single = Gen {
+            nodes: 2,
+            edges: vec![(0, 1)],
+        };
+        assert_eq!(count_of(&single, Direction::Both), vec![Value::Int(1); 2]);
+        // A parallel edge closes the walk: a, b each reach b, a and themselves.
+        let parallel = Gen {
+            nodes: 2,
+            edges: vec![(0, 1), (0, 1)],
+        };
+        assert_eq!(count_of(&parallel, Direction::Both), vec![Value::Int(2); 2]);
+        // A self-loop: a is its own end node with one edge.
+        let looped = Gen {
+            nodes: 1,
+            edges: vec![(0, 0)],
+        };
+        assert_eq!(count_of(&looped, Direction::Both), vec![Value::Int(1)]);
+        assert_eq!(count_of(&looped, Direction::Out), vec![Value::Int(1)]);
+    }
+
+    #[test]
+    fn the_breadth_first_step_is_linear_where_the_walk_is_exponential() {
+        // Eight nodes, every ordered pair joined: *1..12 has billions of edge-unique paths, and 8 end nodes.
+        let graph = Gen::complete(8);
+        let plan = distinct_count(&[], 1, Some(12), Direction::Out, false);
+        let rows = execute(&plan, &graph, &BTreeMap::new(), Limits::default())
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|r| r[1] == Value::Int(8)));
+        // The walk runs out of the work budget; the budget is deterministic, so the error is too.
+        let walk = distinct_count(&[], 1, Some(12), Direction::Out, true);
+        let e = execute(&walk, &graph, &BTreeMap::new(), Limits::default()).unwrap_err();
+        assert_eq!(e.class, crate::ErrorClass::Limit);
+        // The breadth-first step is bound by the budget too, and stops at the same step count every time.
+        let tight = Limits {
+            max_steps: 100,
+            ..Limits::default()
+        };
+        let a = execute(&plan, &graph, &BTreeMap::new(), tight).unwrap_err();
+        let b = execute(&plan, &graph, &BTreeMap::new(), tight).unwrap_err();
+        assert_eq!(
+            (a.class, &a.message),
+            (crate::ErrorClass::Limit, &b.message)
         );
     }
 }

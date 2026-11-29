@@ -334,6 +334,10 @@ impl GraphStore for Watching<'_> {
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
         self.inner.edges_of(node, direction)
     }
+
+    fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
+        self.inner.edges_into(node, direction, out);
+    }
 }
 
 #[cfg(test)]
