@@ -766,6 +766,12 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization: Option<OptimizationReport>,
     pub omitted_unresolved_edges: usize,
+    /// Provisional (#277): set when the import's selection dropped nodes (a `limit` or a budget below the graph's size): the
+    /// number of nodes the imported graph had. The source graph is then only the selection, so a revision of the whole
+    /// graph cannot be compared with it (`diff`). Omitted from serialized snapshots when the source graph is whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub source_bounded: Option<usize>,
     /// Provisional (ADR 0019): the source graph as the view structures it (groups, communities, rests), kept with the
     /// snapshot so that the next view of the same source and the same structure options does not compute it again. Never
     /// serialized: a loaded snapshot computes it on first use.
@@ -4258,6 +4264,12 @@ pub struct GraphPatch {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<MembershipRemoval>>"))]
     pub remove_memberships: Vec<MembershipRemoval>,
+    /// Provisional (#277, `diff`): sets the number of edges left out for want of a target to this value after the patch,
+    /// instead of adding one for each edge of `edges` without a target. A revision brought in by `diff` carries it so that a
+    /// replica following the change log holds the same count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub omitted_unresolved_edges: Option<usize>,
 }
 
 /// Provisional (ADR 0022 §5b): a dimension to remove, or with `group` one group of it (and the groups nested in it).
@@ -4279,6 +4291,18 @@ impl GraphPatch {
             && self.remove_edges.is_empty()
             && self.memberships.is_none()
             && self.remove_memberships.is_empty()
+            && self.omitted_unresolved_edges.is_none()
+    }
+
+    /// Whether the patch only sets the count of edges left out (no node, edge or membership changes).
+    pub fn omitted_only(&self) -> bool {
+        self.omitted_unresolved_edges.is_some()
+            && self.nodes.is_empty()
+            && self.edges.is_empty()
+            && self.remove_nodes.is_empty()
+            && self.remove_edges.is_empty()
+            && self.memberships.is_none()
+            && self.remove_memberships.is_empty()
     }
 
     /// Whether the patch changes the memberships only (no node or edge), so that no geometry depends on it.
@@ -4287,6 +4311,7 @@ impl GraphPatch {
             && self.edges.is_empty()
             && self.remove_nodes.is_empty()
             && self.remove_edges.is_empty()
+            && self.omitted_unresolved_edges.is_none()
             && (self.memberships.is_some() || !self.remove_memberships.is_empty())
     }
 }

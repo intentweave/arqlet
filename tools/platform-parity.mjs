@@ -121,6 +121,18 @@ for (const [name, query] of [
 ]) {
   requests.push([name, {op: 'query', query, snapshot: imported.snapshot, content, view: name.includes('view')}]);
 }
+// The operation `diff` (#277) on a snapshot, without a session: a revision of organic-100 with a node renamed, one removed
+// (with its edges) and one added, as the patch alone and applied (the patch path and its layout must agree natively and in
+// WASM).
+{
+  const base = graph('benchmarks/datasets/organic-100.json');
+  const dropped = base.nodes.find(n => !base.nodes.some(m => m.parentId === n.id) && n !== base.nodes[0] && n !== base.nodes[1]).id;
+  const revised = {...base,
+    nodes: [...base.nodes.filter(n => n.id !== dropped).map((n, i) => (i === 3 ? {...n, label: `${n.label} (renamed)`} : n)), {id: 'revision-added', kind: base.nodes[0].kind, label: 'added', parentId: null}],
+    edges: [...base.edges.filter(e => e.source !== dropped && e.target !== dropped), {id: 'revision-edge', kind: 'added', source: 'revision-added', target: base.nodes[0].id}]};
+  requests.push(['diff of a revision', {op: 'diff', snapshot: imported.snapshot, graph: revised}]);
+  requests.push(['diff of a revision, applied', {op: 'diff', snapshot: imported.snapshot, graph: revised, apply: true}]);
+}
 // The compact bookmark (#151): the same text from a view, and the same reading of it, natively and in WASM.
 const abstract = JSON.parse(execFileSync(native, {
   input: JSON.stringify({op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {communities: 8}}),
@@ -255,6 +267,11 @@ if (node) {
     {op: 'columns'},
     {op: 'payload', set: {nodes: {[mixed.nodes[0].id]: {tag: 'x'}}}},
     {op: 'details', nodeId: mixed.nodes[0].id},
+    // #277: a new revision of the session's graph (one node added, one edge) with new properties, applied as one change.
+    {op: 'diff', graph: {...mixed, nodes: [...mixed.nodes, {id: 'revision-added', kind: mixed.nodes[0].kind, label: 'added', parentId: null}],
+      edges: [...mixed.edges, {id: 'revision-edge', kind: 'added', source: 'revision-added', target: mixed.nodes[0].id}]},
+      payload: {nodes: {[mixed.nodes[0].id]: {tag: 'x', extra: 1}}}, apply: true},
+    {op: 'changesSince', sequence: 0},
     {op: 'export'},
     {op: 'overview', graph: organic},
     // #241: a new graph with `start: {}` continues from the session's own places by id; edge ids in the answer.

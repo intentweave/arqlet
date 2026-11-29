@@ -5,12 +5,25 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`diff`: the patch from a new revision of the source graph (#277, provisional).** A host that can only reload a whole
+  revision compares it with the session's source graph by id: `{op: "diff", graph, payload?, apply?}` answers the `patch`
+  (added, removed and changed nodes and edges, memberships) and, in a resident session, the `payload` delta of the new
+  properties; with `apply: true` both are applied as one logged `change` (the incremental patch path), otherwise nothing
+  changes. Through `dispatch` with a `snapshot` it also works (without properties). A difference the patch cannot carry
+  (ports, edge ports, buses, direction/strategy/routing constraints) is reported (`expressible: false`) and applies nothing:
+  import the revision again; so is a session whose import was bounded (`sourceBounded` in the snapshot, provisional). `GraphPatch` gains the provisional field `omittedUnresolvedEdges`. `session.diff(graph, {payload, apply})` in `@arqlet/engine-client`. Measured in
+  `benchmarks/results/graph-diff-20261129.md`.
+  A bounded import (one whose selection dropped nodes) now records `sourceBounded` in its snapshot, so the full snapshot of
+  such a view differs from 0.11 in that field; boxes and routes are unchanged (default fingerprints: 13 views identical, the two
+  bounded ones `layerweave-code` and `synthetic-2k` metadata only).
 - **In-memory graph for views (#276, ADR 0031 proposed; provisional).** The session as a cache per source next to the host's
   database, written down: structure complete in memory, properties on demand, revisions as patches, eviction by bytes;
   not a database. New in `@arqlet/engine-client`: `source-cache.js` with `createSourceCache` and the host contract
   `GraphSource` (`latestRevision`, `loadRevision`, `loadProperties`), hand-written types in `source-cache.d.ts`. New runnable
-  example `examples/graph-store` (a folder of revision files). No engine change. Without `session.diff` (#277) a new
-  revision is imported again; `cache.properties` stands in for the demand protocol (#278).
+  example `examples/graph-store` (a folder of revision files). No engine change. A new revision is applied by
+  `session.diff` (#277); where the engine or the revision cannot use it, it is imported again. `cache.properties` stands in
+  for the demand protocol (#278).
+
 - **Interned ids, step 1 (#262, ADR 0019 addendum; provisional).** `arqlet_model::ids::IdIndex` (new, public, provisional)
   gives the ids of a list dense `u32` positions and finds them by hash. `validate`, `GraphIndex` construction, the import's
   selection (`prepare_import`, `select_visible`) and the communities' lookups use it instead of ordered maps of strings.

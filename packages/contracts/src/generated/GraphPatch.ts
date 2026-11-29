@@ -20,4 +20,10 @@ memberships?: Memberships,
  * Provisional (ADR 0022 §5b): whole dimensions, or groups within one (with the groups nested in them), to remove;
  * applied first. Unknown ones are refused.
  */
-removeMemberships?: Array<MembershipRemoval>, };
+removeMemberships?: Array<MembershipRemoval>,
+/**
+ * Provisional (#277, `diff`): sets the number of edges left out for want of a target to this value after the patch,
+ * instead of adding one for each edge of `edges` without a target. A revision brought in by `diff` carries it so that a
+ * replica following the change log holds the same count.
+ */
+omittedUnresolvedEdges?: number, };
