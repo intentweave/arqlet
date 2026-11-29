@@ -5,6 +5,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Session recovery in `engine-client` (#250, ADR 0023 S2; provisional).** `createSession(engine, {recovery})` (off by default)
+  reopens a resident session that the engine answers `Unknown session` for (byte limit, restart, recycling: WASM, its worker,
+  `@arqlet/node`, the backend's session API) from what the client kept, and repeats the request once. The client keeps a base (the
+  import request, or a checkpoint: lean snapshot with the source's digest, the content, the change log's number) and a journal of
+  the requests applied since; a recovery loads the base, replays the journal, checks revision and layout version against the held
+  state and only then repeats the request. Answers equal those of a never-evicted session byte for byte (`revision`, `layoutVersion`,
+  `sequence`, stale checks, a pending deferred layout, the content). A failed recovery, or a session lost again right after it,
+  is reported (`{ok: false, evicted: true, recoveryFailed: true}`) and not retried. `session.checkpoint()`, `session.ping()`,
+  `session.settled()`, `session.recovery`; options `checkpoint` (`auto` by default: renewed when a replay would cost more than the
+  checkpoint over `overhead`; `journal`, `change`, `manual`), `overhead`, `maxJournal`, `maxJournalBytes`, `keepSource`,
+  `source`, `onRecover`. Engine: `export` takes `omitSource` (and `haveDigest`: a lean snapshot only when it matches; `""`
+  forces the whole snapshot with the digest), the session's `load` takes a lean snapshot with its graph as `source`, checked
+  against `sourceDigest`. `createSourceCache` recovers an evicted source instead of loading it again (`info.how: 'recovered'`,
+  `stats().recoveries`; option `recovery`, on by default). A resident `session.load(snapshot)` now sends the snapshot (it was
+  dropped from the request before). Costs: `benchmarks/session-recovery.mjs`, `benchmarks/results/session-recovery-20261129.md`.
+
 - **`patch`: `changeNodes` and `changeEdges` change nodes and edges in place (#292, provisional).** `GraphPatch` gains
   `changeNodes: [{id, kind?, label?, shape?, parentId?}]` and `changeEdges: [{id, kind?, weight?, source?, target?}]`, serialized
   only when non-empty (existing patches, logs and snapshots are unchanged). Only the given fields change; `parentId: null` moves a

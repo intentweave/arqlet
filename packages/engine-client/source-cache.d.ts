@@ -1,5 +1,5 @@
 import type {Graph} from '@arqlet/contracts';
-import type {Session, createSession} from './session.js';
+import type {Session, SessionRecoveryOptions, createSession} from './session.js';
 
 /** Provisional (#276): a revision of a source as the host's database holds it. */
 export interface SourceRevision {
@@ -50,6 +50,13 @@ export interface SourceCacheOptions {
   importOptions?: Record<string, unknown>;
   /** Provisional (#294): `'onDemand'` (default) puts each session in the engine's on-demand layout mode (an idle source stays layout-pending, and a request for the view makes the layout); an engine without it is detected. `'immediate'`: a layout per patch. */
   layoutMode?: 'onDemand' | 'immediate';
+  /**
+   * Provisional (#250, ADR 0023 S2; default true): an evicted engine session is reopened from the session's checkpoint and
+   * journal instead of imported again, when the source is still at the revision the session was imported from (the cache gives
+   * the session that graph; the engine checks it against the checkpoint's digest); otherwise loaded again. `false` opts out;
+   * an object sets the session's `checkpoint`, `maxJournal` and `maxJournalBytes`.
+   */
+  recovery?: boolean | Pick<SessionRecoveryOptions, 'checkpoint' | 'overhead' | 'maxJournal' | 'maxJournalBytes'>;
   /** Apply a source revision that is a lower number than the held one (a restored database). Default false: not applied, `how: 'behind'`. */
   allowRollback?: boolean;
   /** Replaces `createSession` of this package (tests, a session with extras). */
@@ -61,7 +68,7 @@ export interface SourceCacheOptions {
  * source's latest revision is a lower number than the held one (a lagging replica) and was not applied (`allowRollback`
  * applies it); the held revision is served, flagged with `behind: true`. Null: not checked (`refresh: 'never'`).
  */
-export type RefreshKind = 'load' | 'diff' | 'import' | 'unchanged' | 'behind' | null;
+export type RefreshKind = 'load' | 'recovered' | 'diff' | 'import' | 'unchanged' | 'behind' | null;
 
 export interface UseOptions {
   /**
@@ -94,6 +101,9 @@ export interface SourceCacheStats {
   failures: number;
   /** Imports whose `estimate` failed: a conservative size (2 KiB per node, 512 B per edge) was admitted instead. */
   estimateFailures: number;
+  /** Engine sessions found gone and recovered (#250), and those that could not be (the source was loaded again). */
+  recoveries: number;
+  recoveryFailures: number;
 }
 
 export interface SourceCache {
@@ -101,7 +111,7 @@ export interface SourceCache {
    * Runs `fn` on the source's session after the earlier calls for that source (one writer per source; different sources
    * run in parallel). Loads the source on first use and brings it to the host's latest revision first.
    */
-  use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind; behind?: true}) => T | Promise<T>, options?: UseOptions): Promise<T>;
+  use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind; behind?: true; recovered?: true}) => T | Promise<T>, options?: UseOptions): Promise<T>;
   /** Provisional stand-in for #278: loads `keys` of `ids` from the source into the session's content, only what is missing; resolves with the count of ids loaded. */
   properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
   /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source (or while one runs) it resolves at once and drops the session when the callback ends. */

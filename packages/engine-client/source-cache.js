@@ -28,14 +28,20 @@ const setOf = payload => {
  * `how: 'behind'`). `layoutMode` (provisional, #294): `'onDemand'` (the default) puts each session in the engine's on-demand
  * layout mode: a refresh by `diff` updates the source graph at once and leaves the layout pending until something asks for
  * the view, so an idle source costs no layout (several revisions are laid out once). An engine without the mode is detected
- * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `createSession` replaces the engine-client's (tests).
+ * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `recovery` (provisional, #250, default
+ true; `false` opts out, an object sets the session's `checkpoint`, `maxJournal` and `maxJournalBytes`): a source whose engine
+ session was evicted (the host's byte limit, a restart) is reopened from the session's checkpoint and journal instead of being
+ imported again, when the source's revision is still the one the session was imported from (the cache gives the session that
+ graph from the source; the engine checks it against the checkpoint's digest); otherwise it is loaded again as before.
+ `createSession` replaces the engine-client's (tests).
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', createSession = defaultCreateSession} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', recovery = true, createSession = defaultCreateSession} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
   if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
+  const recoveryOptions = recovery === false ? null : (recovery === true ? {} : recovery);
   const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
@@ -48,7 +54,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   const inside = als ? new als() : null;
   let tick = 0;
   let closed = false;
-  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0};
+  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0, recoveries: 0, recoveryFailures: 0};
 
   const exclusive = (id, fn) => {
     const run = (locks.get(id) ?? Promise.resolve()).then(fn);
@@ -127,9 +133,16 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     refuseBelow(rev.revision, minRevision, id);
     let eng;
     let session;
+    // The revision the session's import graph came from: what recovery can ask the source for (#250).
+    const track = {revision: rev.revision};
     try {
       eng = openEngine ? await openEngine(id) : engine;
-      session = createSession(eng, {resident: true});
+      session = createSession(eng, {resident: true, ...(recoveryOptions ? {recovery: {...recoveryOptions, keepSource: false,
+        source: async () => {
+          const latest = await source.loadRevision(id);
+          if (latest.revision !== track.revision) throw fail('stale', `The source ${id} moved from revision ${track.revision} to ${latest.revision}`);
+          return latest.graph;
+        }}} : {})});
       // Feature detection (#294): a session or an engine without the mode keeps laying out per patch.
       if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
         const mode = await session.layoutMode('onDemand');
@@ -153,7 +166,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), dropAfter: false};
+      const entry = {session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), dropAfter: false, track};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -189,6 +202,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       if (how === 'import') {
         entry.bounded = isBounded(rev.graph);
+        entry.track.revision = rev.revision;
         await importInto(entry.session, rev.graph, rev.payload);
       } else if (rev.payload === undefined && entry.keys.size) {
         const released = await entry.session.release(['content']);
@@ -212,6 +226,20 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   // The resident entry for `id`, loaded or refreshed as needed.
   const ensure = async (id, {minRevision, refresh: mode = 'ifStale'} = {}) => {
     let entry = entries.get(id);
+    let recovered = false;
+    // A resident source whose engine session is gone is recovered by the session (#250) before anything else is asked of it;
+    // one that cannot be recovered is dropped and loaded again.
+    if (entry && recoveryOptions && typeof entry.session.ping === 'function') {
+      const alive = await entry.session.ping();
+      if (!alive.ok) {
+        stats.recoveryFailures++;
+        await quiet(drop(id));
+        entry = undefined;
+      } else if (alive.recovered) {
+        stats.recoveries++;
+        recovered = true;
+      }
+    }
     let how = entry ? null : 'load';
     if (!entry) entry = await load(id, minRevision);
     else {
@@ -230,7 +258,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     // A source that is behind is served as held, unless the caller needs more than the held revision.
     refuseBelow(entry.revision, minRevision, id);
     entry.used = ++tick;
-    return {entry, how};
+    if (recovered) {
+      if (how === 'unchanged' || how === null) how = 'recovered';
+      await measure(id, entry.session);
+    }
+    return {entry, how, recovered};
   };
 
   const enter = id => pending.set(id, (pending.get(id) ?? 0) + 1);
@@ -245,9 +277,9 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     const run = exclusive(id, async () => {
       running.add(id);
       try {
-        const {entry, how} = await ensure(id, options);
+        const {entry, how, recovered} = await ensure(id, options);
         if (how && how !== 'unchanged') await evictUntil(id, () => heldTotal() <= budgetBytes);
-        const info = {revision: entry.revision, how, ...(how === 'behind' ? {behind: true} : {})};
+        const info = {revision: entry.revision, how, ...(how === 'behind' ? {behind: true} : {}), ...(recovered ? {recovered: true} : {})};
         return await (inside ? inside.run(new Set([...(held_ ?? []), id]), () => work(entry, info)) : work(entry, info));
       } finally {
         running.delete(id);
@@ -336,7 +368,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         budgetBytes, heldBytes: heldTotal(),
         sources: [...entries].map(([sourceId, e]) => ({sourceId, revision: e.revision, bytes: held.get(sourceId) ?? 0})),
         loads: stats.loads, refreshes: {...stats.refreshes}, evictions: stats.evictions, failures: stats.failures,
-        estimateFailures: stats.estimateFailures,
+        estimateFailures: stats.estimateFailures, recoveries: stats.recoveries, recoveryFailures: stats.recoveryFailures,
       };
     },
 

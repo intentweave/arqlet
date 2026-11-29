@@ -352,6 +352,17 @@ export interface Session {
   exportSnapshot(): Promise<Snapshot | null>;
   /** Whether the snapshot stays in the engine. */
   readonly resident: boolean;
+  /**
+   * Provisional (#250): takes the recovery checkpoint now, after the changes queued before it: `{ok, lean, ms}`, or `{ok:
+   * true, skipped: 'layoutPending'}` while a deferred layout is pending. Needs the `recovery` option.
+   */
+  checkpoint(): Promise<EngineResponse>;
+  /** Provisional (#250): resolves when the changes queued so far, and the recovery checkpoints taken after them, are done. */
+  settled(): Promise<void>;
+  /** Provisional (#250): finds out whether the engine still has the session, recovering it if not. `{ok, recovered}`, or the failed answer (`evicted`, `recoveryFailed`). */
+  ping(): Promise<EngineResponse>;
+  /** Provisional (#250): what recovery keeps and has done. */
+  readonly recovery: SessionRecoveryState;
   /** Ends a resident session in the engine (frees its snapshot); the session is not usable afterwards. */
   close(): Promise<void>;
 }
@@ -379,8 +390,59 @@ export function createSession(
      * where the engine can (`openSession`); `true`: always; `false`: never.
      */
     resident?: boolean | 'auto';
+    /**
+     * Provisional (#250, ADR 0023 S2): recover a resident session the engine no longer has (evicted for a byte limit, lost in a
+     * restart; every engine answers `{ok: false, error: 'Unknown session'}`): it is reopened from what this side kept, and the
+     * request is repeated once. Off by default. `true` takes the defaults.
+     */
+    recovery?: boolean | SessionRecoveryOptions;
   },
 ): Session;
+
+/** Provisional (#250): what a session keeps to recover, and when it takes a new checkpoint. */
+export interface SessionRecoveryOptions {
+  /**
+   * When the checkpoint (the engine's state as a lean snapshot, with the content and the change log's number) is renewed:
+   * `'auto'` (default) when replaying the journal (and the import, before the first checkpoint) would take more than
+   * `checkpoint cost / overhead`, so that staying recoverable costs about `overhead` of the time the changes take; `'journal'` when
+   * the journal holds `maxJournal` requests or `maxJournalBytes`; `'change'` after every change (the least to replay, one export per
+   * change); `'manual'` only by `session.checkpoint()`. All of them also when the journal reaches `maxJournal` or `maxJournalBytes`,
+   * and never while a deferred layout is pending (an export would make it).
+   */
+  checkpoint?: 'auto' | 'journal' | 'change' | 'manual';
+  /** With `'auto'`: the share of the changes' own time a checkpoint may cost (default 0.25). */
+  overhead?: number;
+  /** Requests in the journal that make a checkpoint due (default 64). */
+  maxJournal?: number;
+  /** Estimated size of the journal that makes a checkpoint due (default 8 MiB). While a layout stays pending the journal is dropped at eight times this and the session cannot be recovered until a checkpoint is possible. */
+  maxJournalBytes?: number;
+  /** Keep the graph given to `import` (a reference, no copy) to give back to the engine (default true). `false`: ask `source`. */
+  keepSource?: boolean;
+  /**
+   * Gives the source graph when none is kept: `{reason: 'import'}` for the import the session started from, `{reason:
+   * 'checkpoint', digest}` for a lean checkpoint. The engine checks the graph against the checkpoint's digest and refuses another.
+   */
+  source?: (need: {reason: 'import' | 'checkpoint'; digest?: string}) => Graph | null | undefined | Promise<Graph | null | undefined>;
+  /** Called after each recovery with what it did. */
+  onRecover?: (recovered: {kind: 'import' | 'checkpoint'; replayed: number; ms: number}) => void;
+}
+
+/** Provisional (#250): what recovery keeps and has done. */
+export interface SessionRecoveryState {
+  enabled: boolean;
+  base: 'import' | 'checkpoint' | null;
+  /** Requests applied since the base, replayed in a recovery. */
+  journal: number;
+  journalBytes: number;
+  /** Milliseconds a recovery would take to replay (the import, before a checkpoint, and the journal), as the requests took the first time. */
+  replayMs: number;
+  checkpoints: number;
+  recoveries: number;
+  last: {kind: 'import' | 'checkpoint'; replayed: number; ms: number} | null;
+  lastCheckpoint: {ok: true; lean: boolean; ms: number} | null;
+  /** Why recovery cannot be done (set after a failed recovery or an outgrown journal); requests are then answered with `recoveryFailed`. */
+  failed: string | null;
+}
 
 /**
  * Wraps a worker of `createEngineWorker` as an asynchronous run. `onPublication` receives the progressive publications

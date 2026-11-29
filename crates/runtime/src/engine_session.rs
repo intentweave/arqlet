@@ -59,6 +59,33 @@ pub struct EngineSession {
     on_demand: bool,
 }
 
+/// A snapshot that left its source out (`sourceDigest`, no `sourceGraph`) gets it back from `source` for a session's `load`
+/// (#250), after the fingerprint is checked, as `protocol::attach_source` does for a stateless request. A whole snapshot
+/// keeps its own graph (a `source` beside it is ignored).
+fn attach_lean_source(
+    snapshot: &mut Snapshot,
+    source: Option<arqlet_model::Graph>,
+) -> Result<(), String> {
+    let Some(digest) = snapshot.source_digest.clone() else {
+        return Ok(());
+    };
+    if snapshot.source_graph.is_some() {
+        snapshot.source_digest = None;
+        return Ok(());
+    }
+    let mut graph = source.ok_or(
+        "The snapshot left its source graph out (sourceDigest): send that graph as source",
+    )?;
+    crate::resolved_source(&mut graph);
+    if arqlet_model::source_digest(&graph) != digest {
+        return Err("The source does not match the snapshot's sourceDigest".into());
+    }
+    graph.shrink_to_fit();
+    snapshot.source_graph = Some(std::sync::Arc::new(graph));
+    snapshot.source_digest = None;
+    Ok(())
+}
+
 /// What a deferred patch changes in the snapshot, to put back when a later part of the same `change` is refused.
 struct Stash {
     source_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
@@ -280,6 +307,7 @@ impl EngineSession {
             sequence: Option<u64>,
             scene: Option<Value>,
             keep: Option<bool>,
+            source: Option<arqlet_model::Graph>,
         }
         if !input.contains("\"load\"") || !crate::protocol::is_object_text(input) {
             return None;
@@ -292,6 +320,10 @@ impl EngineSession {
             Some(c) => Some(crate::content::Content::from_answer(c).ok()?),
             None => None,
         };
+        // A lean snapshot (`sourceDigest`) gets its source graph back from `source`, checked against the digest (#250).
+        if let Err(error) = attach_lean_source(&mut load.snapshot, load.source.take()) {
+            return Some(json!({"ok": false, "error": error}));
+        }
         // Read from text, lists grow by doubling; the snapshot is kept, so they are trimmed.
         load.snapshot.graph.shrink_to_fit();
         if let Some(source) = load.snapshot.source_graph.take() {
@@ -460,8 +492,16 @@ impl EngineSession {
             Some("content") => Ok(json!({"ok": true, "contentRevision": self.content.revision,
                 "sequence": self.log.sequence, "nodes": self.content.nodes, "edges": self.content.edges})),
             Some("load") => {
-                let snapshot: Snapshot =
+                let mut snapshot: Snapshot =
                     serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
+                let source = match v.get("source").filter(|g| !g.is_null()) {
+                    Some(g) => Some(
+                        serde_json::from_value::<arqlet_model::Graph>(g.clone())
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    None => None,
+                };
+                attach_lean_source(&mut snapshot, source)?;
                 // Provisional (ADR 0023, R7): a recycled engine takes over the content as it was (with its revision) and
                 // the change log's number; the log's groups stay behind, so a replica behind that number resyncs.
                 let content = match v.get("content").filter(|c| !c.is_null()) {
@@ -495,7 +535,7 @@ impl EngineSession {
                 self.columns = Some(columns);
                 Ok(answer)
             }
-            Some("export") => Ok(json!({"ok": true, "snapshot": self.current()?})),
+            Some("export") => self.export(v),
             Some("keep") => self.keep(v),
             Some("recall") => self.recall(v, with_scene),
             Some("scene") => Ok(json!({"ok": true, "scene": scene_of(self.current()?)?})),
@@ -1140,6 +1180,35 @@ impl EngineSession {
         }
     }
 
+    /// `export`: the whole snapshot. With `omitSource` (provisional, #250) the source graph is left out and its digest
+    /// (`sourceDigest`) is given, when the host says it holds that graph: without `haveDigest` it is trusted, with it the
+    /// snapshot is lean only if the digest matches (`lean: true`), otherwise whole. A view of a bounded import (the source
+    /// graph is the selection, `sourceBounded`) is always whole: the host cannot hold what the selection kept.
+    fn export(&self, v: &Value) -> Result<Value, String> {
+        let snapshot = self.current()?;
+        if v["omitSource"].as_bool() != Some(true) {
+            return Ok(json!({"ok": true, "snapshot": snapshot}));
+        }
+        let Some(source) = snapshot.source_graph.as_deref() else {
+            return Ok(json!({"ok": true, "snapshot": snapshot, "lean": false}));
+        };
+        let digest = arqlet_model::source_digest(source);
+        let held = match v.get("haveDigest").and_then(Value::as_str) {
+            Some(have) => have == digest,
+            None => true,
+        };
+        if !held || snapshot.source_bounded.is_some() {
+            return Ok(
+                json!({"ok": true, "snapshot": snapshot, "lean": false, "sourceDigest": digest}),
+            );
+        }
+        // The shared source graph and structure are not copied; the rest of the snapshot is the view's size.
+        let mut lean = snapshot.clone();
+        lean.source_graph = None;
+        lean.source_digest = Some(digest.clone());
+        Ok(json!({"ok": true, "snapshot": lean, "lean": true, "sourceDigest": digest}))
+    }
+
     fn current(&self) -> Result<&Snapshot, String> {
         self.snapshot
             .as_ref()
@@ -1194,6 +1263,80 @@ mod tests {
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../../../examples/fixtures/small.json")).unwrap()
+    }
+
+    /// #250: `export` with `omitSource` leaves the source graph out and gives its digest; `load` with that snapshot and the
+    /// graph as `source` (checked against the digest) continues exactly: the same export again, byte for byte. A source that
+    /// does not match, or none, is refused; `haveDigest` that differs (or `""`) answers the whole snapshot with the digest.
+    #[test]
+    fn a_lean_export_loads_back_with_its_source() {
+        let mut session = EngineSession::new();
+        let first = session.run_value(&json!({"op": "import", "graph": fixture(), "limit": 100}));
+        assert_eq!(first["ok"], json!(true), "{first}");
+        session.run_value(&json!({"op": "toggle", "nodeId": "root"}));
+        let whole = session.run_value(&json!({"op": "export"}));
+        let lean = session.run_value(&json!({"op": "export", "omitSource": true}));
+        assert_eq!(lean["lean"], json!(true), "{lean}");
+        let digest = lean["sourceDigest"].as_str().unwrap().to_string();
+        assert!(lean["snapshot"]["sourceGraph"].is_null());
+        assert_eq!(lean["snapshot"]["sourceDigest"], json!(digest));
+        // The digest the stateless path computes for the same source.
+        let stateless = whole["snapshot"]["sourceGraph"].clone();
+        let mut graph: arqlet_model::Graph = serde_json::from_value(stateless).unwrap();
+        crate::resolved_source(&mut graph);
+        assert_eq!(arqlet_model::source_digest(&graph), digest);
+        // Held digest equal: lean; different, or `""`: whole, with the digest.
+        let same =
+            session.run_value(&json!({"op": "export", "omitSource": true, "haveDigest": digest}));
+        assert_eq!(same["lean"], json!(true));
+        for have in ["", "0000000000000000"] {
+            let other =
+                session.run_value(&json!({"op": "export", "omitSource": true, "haveDigest": have}));
+            assert_eq!(other["lean"], json!(false), "{other}");
+            assert_eq!(other["sourceDigest"], json!(digest));
+            assert!(!other["snapshot"]["sourceGraph"].is_null());
+        }
+        let mut again = EngineSession::new();
+        let source = fixture();
+        let loaded =
+            again.run_value(&json!({"op": "load", "snapshot": lean["snapshot"], "source": source}));
+        assert_eq!(loaded["ok"], json!(true), "{loaded}");
+        assert_eq!(again.run_value(&json!({"op": "export"})), whole);
+        // Through the text path too (`load_text`), and the toggle that follows is the same on both.
+        let text =
+            json!({"op": "load", "snapshot": lean["snapshot"], "source": fixture()}).to_string();
+        let mut third = EngineSession::new();
+        let loaded: Value = serde_json::from_str(&third.run(&text)).unwrap();
+        assert_eq!(loaded["ok"], json!(true), "{loaded}");
+        let next = json!({"op": "toggle", "nodeId": "root"});
+        assert_eq!(third.run_value(&next), session.run_value(&next));
+        // Refused: no source, a source that is another graph.
+        let mut refused = EngineSession::new();
+        let none = refused.run_value(&json!({"op": "load", "snapshot": lean["snapshot"]}));
+        assert_eq!(none["ok"], json!(false), "{none}");
+        let mut other = fixture();
+        other["nodes"].as_array_mut().unwrap().pop();
+        let wrong = refused
+            .run_value(&json!({"op": "load", "snapshot": lean["snapshot"], "source": other}));
+        assert_eq!(wrong["ok"], json!(false), "{wrong}");
+        assert!(wrong["error"].as_str().unwrap().contains("does not match"));
+        let wrong: Value = serde_json::from_str(&refused.run(
+            &json!({"op": "load", "snapshot": lean["snapshot"], "source": other}).to_string(),
+        ))
+        .unwrap();
+        assert!(
+            wrong["error"].as_str().unwrap().contains("does not match"),
+            "{wrong}"
+        );
+        // A view of a bounded import is always whole: the host cannot hold the selection.
+        let mut bounded = EngineSession::new();
+        bounded.run_value(&json!({"op": "import", "graph": fixture(), "limit": 2}));
+        let b = bounded.run_value(&json!({"op": "export", "omitSource": true}));
+        assert!(
+            b["snapshot"]["sourceBounded"].is_number() == (b["lean"] == json!(false)),
+            "{}",
+            b["lean"]
+        );
     }
 
     /// #148: `recall` makes a kept snapshot current again with its geometry, under the next layout version; a stale request

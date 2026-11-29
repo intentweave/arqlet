@@ -120,7 +120,27 @@ let dragCounter = 0;
 const pendingOf = answer => (answer.layoutPending === true
   ? {layoutPending: true, layoutRevision: answer.layoutRevision, pendingPatches: answer.pendingPatches} : {});
 
-export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}) {
+// Provisional (#250, ADR 0023 S2): what every engine (the WASM module and its worker, `@arqlet/node`, the backend's session
+// API) answers for a session it no longer has: evicted for the byte limit, lost in a restart, recycled.
+const UNKNOWN_SESSION = 'Unknown session';
+const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
+// Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content']);
+const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
+  'compactBookmark', 'readBookmark', 'query']);
+// Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
+const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load']);
+// A rough size of a journal entry: graphs and snapshots by their counts, the rest by their text.
+function weigh(request) {
+  let bytes = 0;
+  for (const [key, value] of Object.entries(request)) {
+    if (key === 'graph' || key === 'snapshot') bytes += ((value?.nodes ?? value?.graph?.nodes)?.length ?? 0) * 256;
+    else bytes += JSON.stringify(value)?.length ?? 0;
+  }
+  return bytes;
+}
+
+export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false} = {}) {
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;
   let snapshot = null;
@@ -133,6 +153,161 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
   let opened = resident ? Promise.resolve(run.openSession()) : null;
+  if (recoveryOption && !resident) throw Error('recovery needs a resident session');
+  const recoveryOptions = recoveryOption ? (recoveryOption === true ? {} : recoveryOption) : null;
+  const recovers = recoveryOptions !== null;
+  const {checkpoint: policy = 'auto', overhead = 0.25, maxJournal = 64, maxJournalBytes = 8 << 20, keepSource = true,
+    source: sourceOf, onRecover} = recoveryOptions ?? {};
+  if (!['auto', 'journal', 'change', 'manual'].includes(policy)) throw TypeError("recovery.checkpoint is 'auto', 'journal', 'change' or 'manual'");
+  // What recovery keeps (provisional, #250): `base` is the state to start from (`import`: the request, which holds the graph;
+  // or `checkpoint`: a snapshot, lean when the host holds the graph, with the content and the change log's number), `journal`
+  // the requests that changed the session since, replayed in order. `graph`/`digest`: the source graph held here and its
+  // fingerprint, once the engine said it. `epoch` counts recoveries, so concurrent calls that all found the session gone
+  // recover it once.
+  // `baseMs` is what laying the import out took (a recovery from the import repeats it), `journalMs` what the journaled requests
+  // took (a replay repeats them), `checkpointMs` what the last checkpoint took: the policy 'auto' renews the checkpoint when
+  // the replay would cost more than `checkpointMs / overhead`, so staying recoverable costs at most `overhead` of the time the
+  // changes take (an expensive change gets a checkpoint right after it, cheap ones share one).
+  const rec = {baseMs: 0, journalMs: 0, checkpointMs: null, base: null, journal: [], bytes: 0, mode: null, graph: null, digest: null, sourceChanged: false, state: null,
+    failed: null, epoch: 0, recoveries: 0, checkpoints: 0, last: null, lastCheckpoint: null};
+  const keepState = answer => {
+    if (answer.revision !== undefined) rec.state = {revision: answer.revision, layoutVersion: answer.layoutVersion};
+  };
+  const newBase = base => {
+    rec.base = {...base, mode: rec.mode};
+    rec.journal = [];
+    rec.bytes = 0;
+    rec.journalMs = 0;
+    rec.baseMs = 0;
+    rec.sourceChanged = false;
+    rec.failed = null;
+  };
+  // Remembers a request the engine applied, in the order it applied it (a refused one changed nothing).
+  const record = (request, answer, ms) => {
+    const op = request.op;
+    if (NEVER_CHANGE.has(op) || (READS.has(op) && answer.laidOut !== true)) return;
+    if (op === 'layoutMode') {
+      if (request.mode === undefined) return;
+      rec.mode = request.mode;
+    }
+    if (op === 'diff' && !(request.apply && answer.applied)) return;
+    if (op === 'import') {
+      rec.graph = keepSource ? request.graph : null;
+      rec.digest = null;
+      newBase({kind: 'import', request: {...request, ...(keepSource ? {} : {graph: undefined})}});
+      rec.baseMs = ms;
+      keepState(answer);
+      return;
+    }
+    if (op === 'load' && request.keep !== true) {
+      rec.graph = null;
+      rec.digest = null;
+      newBase({kind: 'checkpoint', snapshot: request.snapshot, content: null});
+      keepState(answer);
+      return;
+    }
+    if (!rec.base) return;
+    rec.journal.push(request);
+    rec.journalMs += ms;
+    rec.bytes += weigh(request);
+    if (SOURCE_CHANGES.has(op)) rec.sourceChanged = true;
+    keepState(answer);
+    // A journal that grows while a layout stays pending cannot be shortened by a checkpoint (it would make the layout): past
+    // eight times the limit the session stops being recoverable until one can be taken, instead of growing without end.
+    if (rec.bytes > 8 * maxJournalBytes && answer.layoutPending === true) {
+      rec.base = null;
+      rec.journal = [];
+      rec.bytes = 0;
+      rec.journalMs = 0;
+      rec.failed = 'The journal outgrew its limit while a layout was pending; take a checkpoint (session.layout() first)';
+    }
+  };
+
+  // Starts the engine session again from what is kept (see `rec`): the layout mode, the base, then the journal; refuses
+  // when the result is not the state the session was in. Runs on `fresh`, not yet visible to any call.
+  const rebuild = async fresh => {
+    const base = rec.base;
+    if (!base) throw Error(rec.failed ?? 'Nothing is kept to recover from');
+    const need = (answer, what) => {
+      if (!answer.ok) throw Error(`${what}: ${answer.error ?? 'refused'}`);
+      return answer;
+    };
+    if (base.mode) need(await fresh.run({op: 'layoutMode', mode: base.mode}), 'layoutMode');
+    let last;
+    if (base.kind === 'import') {
+      const graph = base.request.graph ?? await sourceOf?.({reason: 'import'});
+      if (!graph) throw Error('The imported graph is not kept (keepSource: false) and recovery.source gave none');
+      last = need(await fresh.run({...base.request, graph, scene: false}), 'import');
+    } else {
+      const lean = base.snapshot.sourceDigest !== undefined && base.snapshot.sourceDigest !== null;
+      const graph = base.graph ?? (lean ? await sourceOf?.({reason: 'checkpoint', digest: base.snapshot.sourceDigest}) : null);
+      if (lean && !graph) throw Error('The checkpoint is lean and recovery.source gave no graph for it');
+      last = need(await fresh.run({op: 'load', scene: false,
+        snapshot: lean || !graph ? base.snapshot : {...base.snapshot, sourceGraph: graph},
+        ...(lean ? {source: graph} : {}), ...(base.content ? {content: base.content} : {}),
+        ...(base.sequence !== undefined ? {sequence: base.sequence} : {})}), 'load');
+    }
+    for (const entry of rec.journal) last = need(await fresh.run({...entry, scene: false}), `replay of ${entry.op}`);
+    const state = rec.state;
+    if (state && last.revision !== undefined && (last.revision !== state.revision || last.layoutVersion !== state.layoutVersion)) {
+      throw Error(`The recovered session is at revision ${last.revision} layout ${last.layoutVersion}, expected ${state.revision} layout ${state.layoutVersion}`);
+    }
+    return {kind: base.kind, replayed: rec.journal.length};
+  };
+  // The request a session that no longer exists answered as unknown: reopens it once (calls that find it gone meanwhile wait
+  // for that one), then the request is repeated once. Resolves `{ok}`.
+  const reopen = (seen, old) => {
+    if (seen !== rec.epoch) return Promise.resolve({ok: true});
+    if (rec.failed) return Promise.resolve({ok: false, error: rec.failed});
+    rec.epoch++;
+    const started = Date.now();
+    const work = (async () => {
+      Promise.resolve(old.close?.()).catch(() => {});
+      const fresh = await run.openSession();
+      try {
+        const done = await rebuild(fresh);
+        rec.recoveries++;
+        rec.last = {...done, ms: Date.now() - started};
+        onRecover?.({...rec.last});
+      } catch (error) {
+        await Promise.resolve(fresh.close?.()).catch(() => {});
+        throw error;
+      }
+      return fresh;
+    })();
+    // After a failed recovery the dead handle stays: its answers are unknown, and no request tries again.
+    opened = work.catch(() => old);
+    return work.then(() => ({ok: true}), error => { rec.failed = `Recovery failed: ${error.message}`; return {ok: false, error: rec.failed}; });
+  };
+  const lost = error => ({ok: false, evicted: true, recoveryFailed: true, error});
+  // A request to the engine session; with recovery, a session the engine no longer has is rebuilt and the request repeated once.
+  const engineRun = async request => {
+    const seen = rec.epoch;
+    const handle = await opened;
+    const started = performance.now();
+    let answer = await handle.run(request);
+    const ms = performance.now() - started;
+    if (recovers && isUnknown(answer)) {
+      const outcome = await reopen(seen, handle);
+      if (!outcome.ok) return lost(outcome.error);
+      answer = await (await opened).run(request);
+      if (isUnknown(answer)) return lost('The session was lost again right after it was recovered; the request was not repeated again');
+    }
+    if (recovers && answer.ok) record(request, answer, ms);
+    return answer;
+  };
+  // A call on the session handle itself (`columns`), recovered and repeated once the same way.
+  const withHandle = async use => {
+    const seen = rec.epoch;
+    const handle = await opened;
+    try { return await use(handle); } catch (error) {
+      if (!recovers || error?.message !== UNKNOWN_SESSION) throw error;
+      const outcome = await reopen(seen, handle);
+      if (!outcome.ok) throw Error(outcome.error);
+      return use(await opened);
+    }
+  };
+
   // Provisional (#294): a read that needs the drawing (`find`, `keep`, `export`, …) makes a pending layout in the engine and says
   // so in `layoutState` (the state the session is in now); the session takes it over, so its next change is not refused as stale.
   const adopt = answer => {
@@ -147,8 +322,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
   // answer with a snapshot (the state), its scene remembered for that state.
   const call = async request => {
     if (!resident) return run(request);
-    const {snapshot: _sent, ...rest} = request;
-    const answer = adopt(await (await opened).run(rest));
+    // A `load` carries the snapshot it loads; every other request leaves the snapshot in the engine.
+    const {snapshot: _sent, ...stripped} = request;
+    const rest = request.op === 'load' ? request : stripped;
+    const answer = adopt(await engineRun(rest));
     if (!answer.ok || answer.revision === undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
@@ -156,6 +333,66 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
       ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {})};
+  };
+
+  // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
+  // only the view's state crosses; `omitSource`), with the content and the change log's number, and empties the journal.
+  // Runs in the queue, never while a layout is pending (an export would make it: the kept state would be laid out and the
+  // session would no longer be where an unevicted one is). Cost: one export of the view's size, the source's digest
+  // (one pass over the graph), the content. A failure keeps the base and journal as they were.
+  const takeCheckpoint = async mine => {
+    if (!recovers || !snapshot || mine !== generation) return {ok: false, error: 'Nothing to checkpoint'};
+    if (snapshot.layoutPending) return {ok: true, skipped: 'layoutPending'};
+    const started = Date.now();
+    const held = rec.graph !== null || sourceOf !== undefined;
+    // Whole (with the digest) when the source changed since the graph held here or none is held; otherwise lean, checked
+    // against the digest once the engine has given it.
+    const leanAsked = held && !rec.sourceChanged;
+    const exported = await engineRun({op: 'export', omitSource: true,
+      ...(leanAsked ? (rec.digest ? {haveDigest: rec.digest} : {}) : {haveDigest: ''})});
+    if (!exported.ok) return exported;
+    const content = await engineRun({op: 'content'});
+    if (!content.ok) return content;
+    if (mine !== generation) return {ok: false, stale: true};
+    const taken = exported.snapshot;
+    if (taken.revision !== snapshot.revision || taken.layoutVersion !== snapshot.layoutVersion) {
+      return {ok: false, error: 'The session changed while its checkpoint was taken'};
+    }
+    let graph = rec.graph;
+    let whole = taken;
+    if (!exported.lean) {
+      // The graph came with the snapshot: hold it here, and keep the snapshot without it.
+      graph = taken.sourceGraph ?? null;
+      const {sourceGraph: _graph, ...rest} = taken;
+      whole = rest;
+    }
+    if (!exported.lean && graph === null) return {ok: false, error: 'The engine gave no source graph'};
+    rec.graph = graph;
+    rec.digest = exported.sourceDigest ?? null;
+    const empty = content.contentRevision === 0 && !Object.keys(content.nodes ?? {}).length && !Object.keys(content.edges ?? {}).length;
+    const {ok: _ok, sequence, ...table} = content;
+    rec.base = {kind: 'checkpoint', snapshot: whole, graph: sourceOf && exported.lean ? null : graph, mode: rec.mode,
+      content: empty ? null : table, sequence};
+    rec.journal = [];
+    rec.bytes = 0;
+    rec.journalMs = 0;
+    rec.baseMs = 0;
+    rec.sourceChanged = false;
+    rec.checkpoints++;
+    rec.checkpointMs = Date.now() - started;
+    return {ok: true, lean: exported.lean === true, ms: rec.checkpointMs};
+  };
+  // After a step: a checkpoint when the policy says so, queued behind the step (its answer is not held back).
+  const afterStep = () => {
+    if (!recovers || policy === 'manual' || !rec.base || snapshot?.layoutPending) return;
+    const heavy = rec.journal.length >= maxJournal || rec.bytes >= maxJournalBytes;
+    const due = policy === 'change' ? rec.base.kind !== 'checkpoint' || rec.journal.length > 0
+      : policy === 'auto' ? heavy || ((rec.base.kind === 'import' || rec.journal.length > 0)
+        && rec.baseMs + rec.journalMs >= (rec.checkpointMs ?? 50) / overhead)
+      : heavy;
+    if (!due) return;
+    const mine = generation;
+    queue = queue.then(() => takeCheckpoint(mine)).then(r => { if (r.ok && !r.skipped) rec.lastCheckpoint = r; }).catch(() => {});
   };
 
   // Runs `step` after every change before it; its answer counts only if no import or reset came in between.
@@ -172,6 +409,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
       return answer;
     });
     queue = result.catch(() => {});
+    result.then(afterStep, () => {});
     return result;
   };
 
@@ -265,6 +503,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
       generation++;
       snapshot = null;
       kept = [];
+      rec.base = null;
+      rec.journal = [];
+      rec.bytes = 0;
+      rec.failed = null;
     },
 
     /** Whether container `id` is collapsed in the current snapshot. */
@@ -345,7 +587,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
           if (!answer.ok || !answer.applied) return answer;
           return {...answer, snapshot: answer.snapshot};
         }
-        const answer = await (await opened).run(request);
+        const answer = await engineRun(request);
         if (!answer.ok || !answer.applied || answer.revision === undefined) return answer;
         const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
           ...pendingOf(answer)};
@@ -382,7 +624,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
      * nothing changes. The engine estimates for its own target (`native64` or `wasm32`).
      */
     async estimate(request) {
-      if (resident) return (await opened).run({op: 'estimate', request});
+      if (resident) return engineRun({op: 'estimate', request});
       const needsView = !['import', 'overview'].includes(request?.op);
       if (needsView && !snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return run({op: 'estimate', request: needsView
@@ -488,7 +730,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
      */
     layoutMode(mode) {
       if (!resident) return Promise.resolve({ok: false, error: 'layoutMode needs a resident session'});
-      return enqueue(async () => (await opened).run({op: 'layoutMode', mode}));
+      return enqueue(() => engineRun({op: 'layoutMode', mode}));
     },
 
     /**
@@ -607,8 +849,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
       }
       if (resident) {
         await queue;
-        const kept = await opened;
-        if (typeof kept.columns === 'function') return kept.columns();
+        if (typeof (await opened).columns === 'function') return withHandle(kept => kept.columns());
       }
       return columnsOfScene(await this.scene());
     },
@@ -617,13 +858,55 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     async exportSnapshot() {
       if (!snapshot) return null;
       if (!resident) return snapshot;
-      const answer = adopt(await (await opened).run({op: 'export'}));
+      const answer = adopt(await engineRun({op: 'export'}));
       if (!answer.ok) throw Error(answer.error);
       return answer.snapshot;
     },
 
     /** Whether the snapshot stays in the engine (see `createSession`). */
     get resident() { return resident; },
+
+    /**
+     * Provisional (#250, ADR 0023 S2): takes the recovery checkpoint now (after the changes queued before it): the engine's
+     * state as a lean snapshot when this side holds the source graph, the content and the change log's number, and the
+     * journal starts empty. `{ok, lean, ms}`; `{ok: true, skipped: 'layoutPending'}` while a deferred layout is pending
+     * (a checkpoint would make it: call `layout()` first if that is wanted). Needs `recovery`.
+     */
+    checkpoint() {
+      if (!recovers) return Promise.resolve({ok: false, error: 'checkpoint needs the recovery option'});
+      const mine = generation;
+      const result = queue.then(() => takeCheckpoint(mine));
+      queue = result.then(r => { if (r.ok && !r.skipped) rec.lastCheckpoint = r; }, () => {});
+      return result;
+    },
+
+    /** Provisional (#250): resolves when the changes queued so far and the checkpoints taken after them are done. */
+    settled() { return queue.then(() => undefined); },
+
+    /**
+     * Provisional (#250): a cheap request that finds out whether the engine still has the session, recovering it if not
+     * (the first request after an eviction would do the same, transparently). `{ok, recovered}`;
+     * `{ok: false, evicted: true, recoveryFailed: true, error}` when it could not be recovered.
+     */
+    async ping() {
+      if (!resident) return {ok: false, error: 'ping needs a resident session'};
+      const before = rec.recoveries;
+      // The cheapest request that answers from the session itself: a change number the log cannot have (refused, nothing computed).
+      const answer = await engineRun({op: 'changesSince', sequence: Number.MAX_SAFE_INTEGER});
+      // Whatever the engine answers besides "unknown session" (here a refusal, or an older engine's) means it has the session.
+      if (answer.recoveryFailed || isUnknown(answer)) return answer;
+      return {ok: true, recovered: rec.recoveries > before};
+    },
+
+    /**
+     * Provisional (#250, read only): what recovery keeps and has done: `{enabled, base: 'import' | 'checkpoint' | null,
+     * journal, journalBytes, checkpoints, recoveries, last, lastCheckpoint, failed}`.
+     */
+    get recovery() {
+      return {enabled: recovers, base: rec.base?.kind ?? null, journal: rec.journal.length, journalBytes: rec.bytes,
+        replayMs: Math.round(rec.baseMs + rec.journalMs), checkpoints: rec.checkpoints, recoveries: rec.recoveries,
+        last: rec.last, lastCheckpoint: rec.lastCheckpoint, failed: rec.failed};
+    },
 
     /**
      * Provisional (ADR 0023, R7): moves a resident session to another engine (`newEngine`, typically a new worker), so that
@@ -638,10 +921,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
         return Promise.resolve({ok: false, error: 'recycle needs an engine with resident sessions'});
       }
       return enqueue(async () => {
-        const old = await opened;
-        const exported = await old.run({op: 'export'});
+        const exported = await engineRun({op: 'export'});
         if (!exported.ok) return exported;
-        const content = await old.run({op: 'content'});
+        const content = await engineRun({op: 'content'});
         if (!content.ok) return content;
         const fresh = await newEngine.openSession();
         // No scene in the answer: the host has it already, and writing it would grow the new engine's memory.
@@ -651,7 +933,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
           await fresh.close?.();
           return loaded;
         }
-        await old.close?.();
+        await (await opened).close?.();
         run = newEngine;
         opened = Promise.resolve(fresh);
         return {ok: true, unchanged: true, sequence: content.sequence, contentRevision: content.contentRevision};
@@ -662,6 +944,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     async close() {
       generation++;
       snapshot = null;
+      rec.base = null;
+      rec.journal = [];
       if (resident) await (await opened).close();
     },
   };
