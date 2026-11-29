@@ -1,4 +1,7 @@
 name: Rust checks
+# Jobs (see CONTRIBUTING.md, "CI and platforms"): `changes` decides from the changed paths what a pull request needs;
+# `lint`, `rust-test`, `rust-test-query`, `wasm-query`, `wasm-js` and `msrv` run in parallel; `check` is the one result of them all.
+# `main` after a merge, and a run that is not a pull request, always run everything.
 on:
   # A pull request is checked as a pull request; a branch push without one is not built twice. `main` after a merge.
   push:
@@ -11,25 +14,96 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  check:
+  # Documentation only (docs/, *.md, benchmarks/results/): no Rust and no WASM jobs. JavaScript only (packages/, apps/,
+  # examples/, except what the Rust tests read): no Rust tests, the WASM and JavaScript jobs stay. The rules are in
+  # tools/ci-changes.sh. A skipped job counts as passed for a required check; `check` below always reports.
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+      wasm_js: ${{ steps.plan.outputs.wasm_js }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only "$BASE...$HEAD" | sh tools/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            printf 'rust=true\nwasm_js=true\n' | tee -a "$GITHUB_OUTPUT"
+          fi
+          echo "Changes: $(tr '\n' ' ' < "$GITHUB_OUTPUT") ($EVENT)" >> "$GITHUB_STEP_SUMMARY"
+  # Always runs, also for documentation: formatting, and the checks of files that documentation changes touch.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component rustfmt
-      # The build cache (target and registry), keyed by the lock file and the toolchain: incremental instead of from scratch.
-      - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo +stable fmt --all -- --check
+      # The fixtures of the Cypher query layer (ADR 0021): the cases and the graph hashes must match the oracle.
+      - run: python3 examples/cypher/oracle.py --check
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      # The release check (#120): every version of a release agrees (it reads CHANGELOG.md).
+      - run: node --test tools/release-check.test.mjs
+  rust-test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      # The build cache (target and registry), keyed by the lock file and the toolchain: incremental instead from scratch.
+      # One key for the profile of the tests: the other jobs build other things and keep their own.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-test
+          cache-on-failure: true
       - run: cargo +stable check --workspace --locked
       # Tests read the benchmark datasets, which are generated (git-ignored): deterministic, standard library only.
       - run: python3 benchmarks/generate.py --no-manifest
-      # The fixtures of the Cypher query layer (ADR 0021): the cases and the graph hashes must match the oracle.
-      - run: python3 examples/cypher/oracle.py --check
-      - run: cargo +stable test --workspace --locked
-      # The operation `query` (ADR 0021, M5b) is a cargo feature of the runtime, off by default: test it too.
+      # Profile `ci-test` (Cargo.toml): optimised, with the overflow checks and debug assertions of the
+      # debug profile (`--profile fast` would wrap an overflow); see CLAUDE.md. A `usize` overflow must panic here.
+      - run: cargo +stable test --workspace --locked --profile ci-test
+  # The operation `query` (ADR 0021, M5b) is a cargo feature of the runtime, off by default: test it too, beside the
+  # workspace tests (its own build of the runtime and the query crates).
+  rust-test-query:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-test-query
+          cache-on-failure: true
+      - run: python3 benchmarks/generate.py --no-manifest
       # Quoted: a plain YAML value ending in `:` is read as a mapping key, which invalidates the whole workflow.
-      - run: 'cargo +stable test -p arqlet-runtime --features query --locked --test all query::'
-      - run: rustup target add wasm32-unknown-unknown --toolchain stable
-      # ADR 0021, M5c: the query-only WASM module against the oracle.
+      - run: 'cargo +stable test -p arqlet-runtime --features query --locked --profile ci-test --test all query::'
+  # ADR 0021, M5c: the query-only WASM module against the oracle, and the query crates' isolation.
+  wasm-query:
+    needs: changes
+    if: needs.changes.outputs.wasm_js == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: wasm-query
+          cache-on-failure: true
       - run: cargo +stable build -p arqlet-query-wasm --target wasm32-unknown-unknown --release --locked
       - uses: actions/setup-node@v7
         with:
@@ -44,8 +118,23 @@ jobs:
       - run: node --test tools/query-wasm.test.mjs
       # The npm package around that module (@arqlet/query), on the build above.
       - run: node --test packages/query/index.test.mjs
-      # The release check (#120): every version of a release agrees.
-      - run: node --test tools/release-check.test.mjs
+  wasm-js:
+    needs: changes
+    if: needs.changes.outputs.wasm_js == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: wasm-js
+          cache-on-failure: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      # The datasets that the playground's checks read (generated, git-ignored; deterministic, standard library only).
+      - run: python3 benchmarks/generate.py --no-manifest
       # The workspace must be installed before build.sh: its Node tests import @arqlet/* by package name.
       - run: corepack enable
       - run: pnpm install --frozen-lockfile --ignore-scripts
@@ -66,12 +155,32 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
   # The declared minimum Rust version (`rust-version` in Cargo.toml) must keep building the workspace.
   msrv:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.94.0 --profile minimal --target wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-on-failure: true
       - run: cargo +1.94.0 check --workspace --locked
       # The browser adapter is built for WASM; check it with the minimum version too.
       - run: cargo +1.94.0 check -p arqlet-wasm --target wasm32-unknown-unknown --locked
       - run: cargo +1.94.0 check -p arqlet-query-wasm --target wasm32-unknown-unknown --locked
+  # The one result of this workflow, under its old job name `check`: a job that was skipped counts as passed, one that
+  # failed or was cancelled does not.
+  check:
+    needs: [changes, lint, rust-test, rust-test-query, wasm-query, wasm-js, msrv]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac
