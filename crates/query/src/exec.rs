@@ -485,10 +485,15 @@ impl Run<'_> {
         let mut queue = vec![(from, 0u64)];
         let mut next = 0;
         let mut closed: Option<u64> = None; // the shortest closed walk back to the start found so far
+                                            // For `Both` with `min` 1: the distinct edges that fit, and whether `max` cut the search short; together with the
+                                            // nodes seen they tell whether the component is a tree, which has no closed walk.
+        let mut fitting: HashSet<u32> = HashSet::new();
+        let mut cut = false;
         while next < queue.len() {
             let (node, depth) = queue[next];
             next += 1;
             if max == Some(depth) {
+                cut = true;
                 continue;
             }
             let (start, len) = self.adj.range(self.store, node, x.direction);
@@ -497,6 +502,9 @@ impl Run<'_> {
                 self.tick(1)?;
                 if !self.edge_fits(x, found.edge, row, &[])? {
                     continue;
+                }
+                if !with_start && x.direction == Direction::Both {
+                    fitting.insert(found.edge.0);
                 }
                 if found.other == from {
                     closed.get_or_insert(depth + 1);
@@ -511,7 +519,13 @@ impl Run<'_> {
         if !with_start {
             // `min` is 1: the start is an end node only through a walk of one or more edges back to itself.
             let len = if x.direction == Direction::Both {
-                self.closed_trail(x, row, from, max)?
+                if !cut && fitting.len() < seen.len() {
+                    // Everything reachable was seen, with at most nodes - 1 edges: a tree, no closed walk.
+                    None
+                } else {
+                    seen.clear();
+                    self.closed_trail(x, row, from, max, &mut seen)?
+                }
             } else {
                 closed.filter(|len| max.is_none_or(|m| *len <= m))
             };
@@ -532,6 +546,7 @@ impl Run<'_> {
         row: &Row,
         from: NodeId,
         max: Option<u64>,
+        seen: &mut HashSet<u32>,
     ) -> Result<Option<u64>, QueryError> {
         let (start, len) = self.adj.range(self.store, from, Direction::Both);
         let mut best: Option<u64> = None;
@@ -547,7 +562,7 @@ impl Run<'_> {
                 break;
             }
             // Breadth-first from the far end, without `first`.
-            let mut seen: HashSet<u32> = HashSet::new();
+            seen.clear();
             seen.insert(first.other.0);
             let mut queue = vec![(first.other, 1u64)];
             let mut next = 0;
@@ -2303,11 +2318,14 @@ mod tests {
         fn node_count(&self) -> usize {
             self.nodes as usize
         }
-        fn node_label(&self, _: NodeId) -> &str {
-            "K"
+        fn node_label(&self, node: NodeId) -> &str {
+            ["K", "L"][node.0 as usize % 2]
         }
-        fn node_property(&self, _: NodeId, _: &str) -> Value {
-            Value::Null
+        fn node_property(&self, node: NodeId, key: &str) -> Value {
+            match key {
+                "n" => Value::Int(i64::from(node.0 % 3)),
+                _ => Value::Null,
+            }
         }
         fn edge_count(&self) -> usize {
             self.edges.len()
@@ -2315,8 +2333,11 @@ mod tests {
         fn edge_type(&self, edge: EdgeId) -> &str {
             ["R", "S"][edge.0 as usize % 2]
         }
-        fn edge_property(&self, _: EdgeId, _: &str) -> Value {
-            Value::Null
+        fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
+            match key {
+                "w" => Value::Int(i64::from(edge.0 % 3)),
+                _ => Value::Null,
+            }
         }
         fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
             let mut out = Vec::new();
@@ -2488,5 +2509,144 @@ mod tests {
             (a.class, &a.message),
             (crate::ErrorClass::Limit, &b.message)
         );
+    }
+
+    /// Variants of the plan of `distinct_count`, each with the shape the fast path allows and one the step's other plan
+    /// details exercise: 0 a relationship bound earlier in the same `MATCH` (`distinct_from`), 1 the end bound (`to_bound`),
+    /// 2 end label and properties and edge properties, 3 no grouping key, 4 a projection and a `WHERE` on the end variable.
+    fn variant(
+        kind: u32,
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        observed: bool,
+    ) -> (Plan, usize) {
+        let mut x = expand(0, 1, 2, direction, &[]);
+        x.hops = Some((min, max));
+        let mut ops = vec![scan(0)];
+        match kind {
+            0 => {
+                ops.push(Op::Expand(expand(0, 5, 6, direction, &[])));
+                x.distinct_from = vec![5];
+            }
+            1 => {
+                ops.push(scan(2));
+                x.to_bound = true;
+            }
+            2 => {
+                x.to_label = Some("L".into());
+                x.to_props = vec![("n".into(), lit(Value::Int(1)))];
+                x.props = vec![("w".into(), lit(Value::Int(1)))];
+            }
+            _ => {}
+        }
+        let at = ops.len();
+        ops.push(Op::Expand(x));
+        let mut arg = Expr::Slot(2);
+        if kind == 4 {
+            ops.push(Op::Filter(Expr::Compare(
+                Box::new(Expr::Property(Box::new(Expr::Slot(2)), "n".into())),
+                vec![(CmpOp::Ne, lit(Value::Int(0)))],
+            )));
+            ops.push(Op::Project {
+                items: vec![(Expr::Property(Box::new(Expr::Slot(2)), "n".into()), 7)],
+                distinct: false,
+            });
+            arg = Expr::Slot(7);
+        }
+        if observed {
+            ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+        }
+        let keys = if kind == 3 {
+            vec![]
+        } else {
+            vec![(Expr::Slot(0), 3)]
+        };
+        let mut columns = vec![Column {
+            name: "n".into(),
+            slot: 4,
+        }];
+        if kind != 3 {
+            columns.insert(
+                0,
+                Column {
+                    name: "a".into(),
+                    slot: 3,
+                },
+            );
+        }
+        ops.push(Op::Aggregate {
+            keys,
+            aggregates: vec![Aggregate {
+                func: AggFunc::Count,
+                arg: Some(arg),
+                distinct: true,
+                slot: 4,
+            }],
+        });
+        (
+            Plan {
+                slots: 8,
+                ops,
+                columns,
+            },
+            at,
+        )
+    }
+
+    #[test]
+    fn breadth_first_equals_the_walk_for_bound_relationships_ends_filters_and_projections() {
+        let mut compared = 0;
+        for seed in 0..6u64 {
+            let graph = Gen::new(seed + 40, 6, 3 + seed as u32 % 5);
+            for kind in 0..5 {
+                for direction in [Direction::Out, Direction::In, Direction::Both] {
+                    for min in 0..=1 {
+                        for max in [Some(1), Some(2), Some(4), None] {
+                            let (fast, at) = variant(kind, min, max, direction, false);
+                            assert!(reach_only(&fast, at), "kind {kind} is eligible");
+                            let (slow, at) = variant(kind, min, max, direction, true);
+                            assert!(!reach_only(&slow, at));
+                            let go = |p: &Plan| {
+                                execute(p, &graph, &BTreeMap::new(), Limits::default())
+                                    .unwrap()
+                                    .rows
+                            };
+                            assert_eq!(
+                                go(&fast),
+                                go(&slow),
+                                "seed {seed} kind {kind} {direction:?} *{min}..{max:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 6 * 5 * 3 * 2 * 4);
+    }
+
+    #[test]
+    fn a_tree_component_has_no_closed_walk_and_costs_no_search_per_edge() {
+        // A star of 40 leaves around node 0, undirected, *1..: the start is no end node of itself. The answer is the
+        // same as the walk's, and the work is the one pass over the tree (about 2 * 40 edge looks plus the leaves).
+        let star = Gen {
+            nodes: 41,
+            edges: (1..41).map(|b| (0, b)).collect(),
+        };
+        let fast = distinct_count(&[], 1, None, Direction::Both, false);
+        let slow = distinct_count(&[], 1, None, Direction::Both, true);
+        let go = |p: &Plan, limits| execute(p, &star, &BTreeMap::new(), limits);
+        let rows = go(&fast, Limits::default()).unwrap().rows;
+        assert_eq!(rows, go(&slow, Limits::default()).unwrap().rows);
+        assert_eq!(rows[0], vec![Value::Node(NodeId(0)), Value::Int(40)]);
+        // A leaf reaches the hub and the other leaves, not itself: 40 ends from the hub, 40 from a leaf.
+        assert_eq!(rows[1][1], Value::Int(40));
+        // Within a budget that the per-edge searches (40 searches of 80 looks each, per start) would exceed.
+        let tight = Limits {
+            max_steps: 41 + 41 * (2 * 40 + 41 + 41) + 41 * 4,
+            ..Limits::default()
+        };
+        assert!(go(&fast, tight).is_ok());
     }
 }
