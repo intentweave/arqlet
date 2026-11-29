@@ -639,6 +639,7 @@ fn a_read_that_makes_the_layout_says_what_the_state_is_and_the_next_change_is_no
         json!({"op": "find", "query": "n1"}),
         json!({"op": "keep"}),
         json!({"op": "export"}),
+        json!({"op": "columns"}),
     ] {
         let mut s = session();
         defer(&mut s, add("1", 3));

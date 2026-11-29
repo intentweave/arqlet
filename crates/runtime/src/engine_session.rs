@@ -387,7 +387,8 @@ impl EngineSession {
                     // now, for a host that tracks it; a state answer (`toggle`) carries the state itself.
                     if let (Some(map), Ok(s)) = (answer.as_object_mut(), self.current()) {
                         map.insert("laidOut".into(), json!(true));
-                        if !map.contains_key("revision") {
+                        // (`columns` has a revision and layout version of its own, but no collapsed containers.)
+                        if !map.contains_key("collapsedIds") {
                             map.insert(
                                 "layoutState".into(),
                                 json!({"revision": s.revision, "layoutVersion": s.layout_version,

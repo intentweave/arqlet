@@ -304,8 +304,11 @@ and its answer says so: `laidOut: true`, and for an answer that is not a state i
 client reads as "this answer is a state"). A state answer (`toggle`) carries its state as always. Only when a layout was made,
 so default answers are unchanged. The engine-client takes `layoutState` over, so the next change names the new
 `layoutVersion` and is not refused as stale. If the request itself is then refused (a bad argument), the layout is undone
-(the snapshot before it and the pending set are put back; the peak holds both drawings for that request), so a refused request
-changes nothing; a stale expectation is refused before any layout.
+(the snapshot before it and the pending set are put back), so a refused request
+changes nothing; a stale expectation is refused before any layout. The price is memory: the earlier drawing is kept until the
+request has run, so the peak of a request that made the layout holds the old and the new drawing (at 1M nodes that matters,
+#248); it is not dropped earlier because the engine has no validation phase before the run of an operation. `columns` answers
+carry `layoutState` too (their own `revision` and `layoutVersion` are the scene's).
 
 **Accessors and stateless requests.** `EngineSession::snapshot()` (now `&mut self`) makes a pending layout first and returns
 `None` if that fails, so it is always one whole drawing; `layout_pending()` tells without making it. A request through

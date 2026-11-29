@@ -133,7 +133,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       // Feature detection (#294): a session or an engine without the mode keeps laying out per patch.
       if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
         const mode = await session.layoutMode('onDemand');
-        if (!mode?.ok) noLayoutMode.add(eng);
+        if (!mode?.ok) {
+          // Only an engine that does not know the operation is left alone; any other refusal is an error of the load.
+          if (!/unsupported operation|unknown op/i.test(String(mode?.error))) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
+          noLayoutMode.add(eng);
+        }
       }
       // Admission by the estimated peak of the import, before it runs; after it the measured size counts. Where the
       // estimate fails, a conservative size (2 KiB per node, 512 B per edge: above the measured peaks) is used and counted.

@@ -13,7 +13,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   as one incremental patch over the net change (above its share limits from the start). Structure operations (`query` on the
   graph, `diff`, `memory`, `estimate`, `payload`, `changesSince`) do not make it. Source graph, revision, content and log
   equal step by step; the layout equals the coalesced patch's. Without the option answers are unchanged.
-  A read that made the layout answers `laidOut` and `layoutState`; `layout: "defer"` through `dispatch` is refused;
+  A read that made the layout answers `laidOut` and `layoutState` (and a refused one undoes it, holding the old drawing beside the new for that request); `layout: "defer"` through `dispatch` is refused;
   `EngineSession::snapshot()` takes `&mut self` and makes a pending layout first. `createSourceCache({layoutMode: 'onDemand'})` is
   an opt-in. `session.patch(p, {layout: 'defer'})`, `session.layout()`, `session.layoutMode()`. Results:
   `benchmarks/results/deferred-layout-20261129.md`.

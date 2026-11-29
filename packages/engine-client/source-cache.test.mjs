@@ -462,4 +462,16 @@ test('layoutMode onDemand puts each session in the engine\'s on-demand layout mo
   assert.deepEqual(modes, []);
   await cache.close();
   assert.throws(() => createSourceCache({source, engine: engineWith(true), layoutMode: 'later'}), TypeError);
+  // Any other refusal is an error of the load (and the source is not left half loaded), not "unsupported".
+  const refusing = engineWith(true);
+  const open = refusing.openSession;
+  refusing.openSession = () => {
+    const session = open();
+    const run = session.run.bind(session);
+    session.run = request => (request.op === 'layoutMode' ? {ok: false, error: 'out of memory'} : run(request));
+    return session;
+  };
+  const broken = createSourceCache({source: fakeSource({a: {revision: 1, ids: ['x']}}), engine: refusing, layoutMode: 'onDemand', createSession: (e, o) => withDiff(e, o)});
+  await assert.rejects(broken.use('a', () => {}), /layoutMode failed: out of memory/);
+  await broken.close();
 });
