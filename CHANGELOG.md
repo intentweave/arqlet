@@ -44,9 +44,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   their marks answers `evicted`. A `refine` with `budgetMs` (wall clock) cannot be replayed: recovery is refused
   (`recovery.unreplayable`) until the checkpoint that follows it; `workBudget` refines replay. A loaded snapshot (`load`,
   `restore`) is journaled and is the base of a recovery with its content, sequence and mark counter. `keepSource` is false
-  where `source` is given, and a checkpoint is then lean (the host's graph is checked against the digest); after a source
-  change a checkpoint follows at once, because the base's graph is then no longer the host's latest. The cache keeps
-  `track.revision` through `diff` refreshes and warm starts, so a source refreshed by `diff` is recovered, not loaded again.
+  where `source` is given, and a checkpoint is then lean (the host's graph is checked against the digest). No checkpoint is
+  forced by a source change: after a refresh by `diff` the base's graph is no longer the host's latest, so an eviction before the
+  next checkpoint fails the recovery and the cache loads the latest revision again (in its layout mode); a checkpoint taken since
+  recovers. The cache keeps `track.revision` through `diff` refreshes and warm starts.
   A failing checkpoint is retried after 2, 4, ... 64 steps. Limits: the state of an `overview` operation is not in a checkpoint
   (an overview continuing from it is refused after a recovery from one); an eviction while a deferred layout is pending after
   a refresh by `diff` cannot be recovered (no checkpoint while pending), the source is loaded again.

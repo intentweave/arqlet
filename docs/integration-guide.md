@@ -173,8 +173,8 @@ session.recovery;   // {enabled, base, journal, checkpoints, recoveries, last: {
   measured. The journal holds the requests since (a `diff` holds its graph); with `maxJournalBytes` it is bounded.
 - **A graph the client should not keep:** `source: ({reason, digest}) => graph` gives it back on demand (a database read) and
   makes `keepSource` default to false (a checkpoint is then lean); the digest check stays. A graph that no longer matches fails
-  the recovery, which is reported. After a change of the source graph (a `diff`) a checkpoint follows at once, because the base's
-  graph is no longer the host's latest.
+  the recovery, which is reported. After a change of the source graph (a `diff`) the base's graph is no longer the host's latest: an eviction
+  before the next checkpoint fails the recovery and the cache loads the latest revision again; a checkpoint taken since recovers.
 - **What a recovery does not carry.** Snapshots kept by `keep` before a checkpoint are lost on recovery from it (`recall` of such a
   mark answers `evicted`; marks are never reused, the counter travels as `nextMark`). The state of an `overview` operation is not in
   a checkpoint. A `refine` with `budgetMs` (wall clock) is not replayable: recovery is refused (`recovery.unreplayable`) until the
@@ -189,7 +189,7 @@ session.recovery;   // {enabled, base, journal, checkpoints, recoveries, last: {
   for a dropped key (404), and accept `load` with `source` and `export` with `omitSource` as sessions requests. A client of
   `httpRun` recovers by opening another session key.
 - **The source cache** (section 11) uses it: an engine session that is gone is recovered when the source is still at the
-  revision it holds, also after refreshes by `diff` (`info.how: 'recovered'`, `stats().recoveries`); otherwise the source is loaded again.
+  revision its last checkpoint was taken at (`info.how: 'recovered'`, `stats().recoveries`); otherwise the source is loaded again.
 
 ## 3. Revisions: never apply a stale result
 

@@ -243,11 +243,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     rec.journal.push(request);
     rec.journalMs += ms;
     rec.bytes += weigh(request);
-    if (SOURCE_CHANGES.has(op)) {
-      rec.sourceChanged = true;
-      // A base without its graph (an import, or a lean checkpoint) asks the host for the graph it was taken from; once the source moved, only a new checkpoint is certain to.
-      if (sourceOf && !(rec.base.kind === 'import' ? rec.base.request.graph : rec.base.graph)) rec.wantCheckpoint = true;
-    }
+    if (SOURCE_CHANGES.has(op)) rec.sourceChanged = true;
     keepState(answer);
     // A journal that grows while a layout stays pending cannot be shortened by a checkpoint (it would make the layout): past
     // eight times the limit the session stops being recoverable until one can be taken, instead of growing without end.

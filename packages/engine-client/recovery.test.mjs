@@ -512,7 +512,7 @@ test('a failing checkpoint is not tried again at every step', {skip}, async () =
   assert.ok(eng.failed <= 8, `tried ${eng.failed} times in 40 steps`);
 });
 
-test('the source cache recovers a source refreshed by diff (the revision it holds, not the one it was imported from)', {skip}, async () => {
+test('a source refreshed by diff is loaded again after an eviction (the base graph is no longer the latest); a checkpoint taken since recovers', {skip}, async () => {
   const first = makeGraph();
   const second = {...first, nodes: [...first.nodes, {id: 'late', kind: 'symbol', label: 'Late', parentId: 'g0'}]};
   let revision = 1;
@@ -527,9 +527,14 @@ test('the source cache recovers a source refreshed by diff (the revision it hold
   const how = await cache.use('s', async (s, info) => { await s.scene(); await s.settled(); return info.how; });
   assert.equal(how, 'diff');
   eng.evict();
-  const after = await cache.use('s', async (s, info) => ({how: info.how, found: (await s.find('Late')).ok, collapsed: s.isCollapsed('g1')}));
-  assert.equal(after.how, 'recovered');
-  assert.equal(after.collapsed, true);
-  assert.equal(cache.stats().loads, 1, 'no new import');
+  const after = await cache.use('s', async (s, info) => ({how: info.how, found: (await s.find('Late')).ok}));
+  assert.equal(after.how, 'load', 'no checkpoint since the source changed: loaded again');
+  assert.equal(after.found, true);
+  assert.equal(cache.stats().recoveryFailures, 1);
+  // A checkpoint taken at the new revision makes the next eviction recoverable.
+  await cache.use('s', async s => { await s.checkpoint(); });
+  eng.evict();
+  const again = await cache.use('s', async (s, info) => info.how);
+  assert.equal(again, 'recovered');
   await cache.close();
 });
