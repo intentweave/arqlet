@@ -242,6 +242,8 @@ A backend that scales by adding instances should not depend on a session living 
 - **In Node without a child process.** A native adapter (`crates/node`, napi-rs) wraps `dispatch`, the engine session
   and the session store as the WASM adapter does; long calls run as asynchronous tasks on the thread pool, so the event
   loop stays free. The answers are bit-identical to WASM and the native binaries.
+- **As a cache next to a database.** [ADR 0031](0031-in-memory-graph-for-views.md) (#276) states what this cache is
+  and is not (an in-memory graph for views, not a database) and its contract with the host's database.
 
 **Access control.** The scheme works behind authentication and authorization; three rules keep it so:
 

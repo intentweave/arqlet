@@ -1,0 +1,113 @@
+import type {Graph} from '@arqlet/contracts';
+import type {Session, createSession} from './session.js';
+
+/** Provisional (#276): a revision of a source as the host's database holds it. */
+export interface SourceRevision {
+  /** The host's own number (or text) for this state of the source: compared by equality, and with `minRevision` by order. */
+  revision: number | string;
+  /** The structure, complete: nodes, edges, memberships as an import takes them. */
+  graph: Graph;
+  /** Properties loaded with the revision, complete (`{nodes: {id: {key: value}}, edges}`); left out: none (see `loadProperties`). */
+  payload?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
+}
+
+/**
+ * Provisional (#276): what a host implements for its database. The cache never reads a database itself; a file, a
+ * PostgreSQL table or Apache AGE are adapters of this one contract. All methods are asynchronous and must not mutate what
+ * they return after resolving.
+ */
+export interface GraphSource {
+  /** The revision the database has now, cheaply (a counter, a hash, a max(updated_at)). */
+  latestRevision(sourceId: string): Promise<number | string>;
+  /** The latest revision with its structure (and optionally all properties). `revision` is the one actually read. */
+  loadRevision(sourceId: string): Promise<SourceRevision>;
+  /**
+   * Stand-in for the demand protocol (#278): the properties `keys` of `ids` as of `revision`; throws (or answers
+   * nothing) when that revision is gone: the error reaches the caller of `properties`, whose next `use` refreshes the
+   * source (the cache does not retry by itself). Ids without a value are simply left out.
+   */
+  loadProperties?(
+    sourceId: string,
+    revision: number | string,
+    ids: {nodes: string[]; edges: string[]},
+    keys: string[],
+  ): Promise<{nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>}>;
+}
+
+type EngineLike = Parameters<typeof createSession>[0];
+
+export interface SourceCacheOptions {
+  source: GraphSource;
+  /** One engine for every session (`@arqlet/node`, or a WASM engine). Give this or `openEngine`. */
+  engine?: EngineLike;
+  /** One engine per source (for example a new worker); ended with `closeEngine` when its source is evicted. */
+  openEngine?(sourceId: string): EngineLike | Promise<EngineLike>;
+  closeEngine?(engine: EngineLike): unknown;
+  /** The bound on the estimated heap of all resident sources together (default: none). */
+  budgetBytes?: number;
+  /** As `session.import`. */
+  importLimit?: number;
+  importOptions?: Record<string, unknown>;
+  /** Apply a source revision that is a lower number than the held one (a restored database). Default false: not applied, `how: 'behind'`. */
+  allowRollback?: boolean;
+  /** Replaces `createSession` of this package (tests, a session with extras). */
+  createSession?: typeof createSession;
+}
+
+/**
+ * How a call found the source: loaded, brought up to date by `diff` or by a new import, already current, or `behind`: the
+ * source's latest revision is a lower number than the held one (a lagging replica) and was not applied (`allowRollback`
+ * applies it); the held revision is served, flagged with `behind: true`. Null: not checked (`refresh: 'never'`).
+ */
+export type RefreshKind = 'load' | 'diff' | 'import' | 'unchanged' | 'behind' | null;
+
+export interface UseOptions {
+  /**
+   * Refuse (error code `stale`) when the source is below this revision. Numbers only (text revisions compare by equality:
+   * a text revision or a text `minRevision` is the error `type`). Checked before the session is changed: a refused call
+   * moves nothing. A source `behind` is refused when the held revision is below it.
+   */
+  minRevision?: number;
+  /** `'never'` skips the check against `latestRevision` for a resident source. Default `'ifStale'`. */
+  refresh?: 'ifStale' | 'never';
+}
+
+/**
+ * Error codes of the cache: `stale`, `type` (minRevision with text revisions), `tooLarge` (alone over the budget), `budget`
+ * (nothing idle to evict), `engine` (`refused: true` when the engine refused a `diff`: the session is unchanged), `unsupported`,
+ * `closed` (after `close`), `nested` (`use` of a source from inside its own callback; detected in Node).
+ */
+export interface SourceCacheError extends Error {
+  code: 'stale' | 'type' | 'tooLarge' | 'budget' | 'engine' | 'unsupported' | 'closed' | 'nested';
+  refused?: true;
+}
+
+export interface SourceCacheStats {
+  budgetBytes: number;
+  heldBytes: number;
+  sources: Array<{sourceId: string; revision: number | string; bytes: number}>;
+  loads: number;
+  refreshes: {diff: number; import: number; unchanged: number; behind: number};
+  evictions: number;
+  failures: number;
+  /** Imports whose `estimate` failed: a conservative size (2 KiB per node, 512 B per edge) was admitted instead. */
+  estimateFailures: number;
+}
+
+export interface SourceCache {
+  /**
+   * Runs `fn` on the source's session after the earlier calls for that source (one writer per source; different sources
+   * run in parallel). Loads the source on first use and brings it to the host's latest revision first.
+   */
+  use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind; behind?: true}) => T | Promise<T>, options?: UseOptions): Promise<T>;
+  /** Provisional stand-in for #278: loads `keys` of `ids` from the source into the session's content, only what is missing; resolves with the count of ids loaded. */
+  properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
+  /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source (or while one runs) it resolves at once and drops the session when the callback ends. */
+  evict(sourceId: string): Promise<boolean>;
+  stats(): SourceCacheStats;
+  /** Refuses new calls, waits for calls and loads under way, then ends every session and the engines opened per source. Not to be awaited from inside a callback (it waits for that callback). */
+  close(): Promise<void>;
+}
+
+/** Provisional (#276, ADR 0023 addendum): a cache of resident sessions, one per source, under a byte budget. */
+export function createSourceCache(options: SourceCacheOptions): SourceCache;

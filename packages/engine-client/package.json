@@ -55,6 +55,10 @@
       "types": "./columns.d.ts",
       "default": "./columns.js"
     },
+    "./source-cache.js": {
+      "types": "./source-cache.d.ts",
+      "default": "./source-cache.js"
+    },
     "./worker.js": "./worker.js",
     "./arqlet.wasm": "./arqlet.wasm",
     "./arqlet-engine-query.wasm": "./arqlet-engine-query.wasm"
@@ -67,6 +71,7 @@
     "session.js",
     "view-controller.js",
     "columns.js",
+    "source-cache.js",
     "engine.d.ts",
     "wasm-client.d.ts",
     "presets.d.ts",
@@ -74,6 +79,7 @@
     "session.d.ts",
     "view-controller.d.ts",
     "columns.d.ts",
+    "source-cache.d.ts",
     "worker.js",
     "arqlet.wasm",
     "arqlet-engine-query.wasm",
