@@ -27,8 +27,9 @@ export function createFileSource(folder) {
     async loadProperties(sourceId, revision, ids, keys) {
       reads.properties++;
       const all = await json(join(folder, sourceId, `${name(revision)}.props.json`));
+      // `keys: null` is a row demand: every key of those ids.
       const pick = (table = {}, list) => Object.fromEntries(list.filter(id => table[id]).map(id =>
-        [id, Object.fromEntries(keys.filter(k => k in table[id]).map(k => [k, table[id][k]]))]));
+        [id, Object.fromEntries((keys ?? Object.keys(table[id])).filter(k => k in table[id]).map(k => [k, table[id][k]]))]));
       return {nodes: pick(all.nodes, ids.nodes), edges: pick(all.edges, ids.edges)};
     },
     // The "writer": publishes a revision the way `generate.mjs` does (used by the example to simulate a new revision).

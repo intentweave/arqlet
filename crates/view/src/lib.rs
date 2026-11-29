@@ -22,7 +22,7 @@ pub fn project_indexed(
     let mut closed = vec![false; n];
     for id in collapsed {
         match index.node.get(id.as_str()) {
-            Some(&i) if index.container[i] => closed[i] = true,
+            Some(i) if index.container[i] => closed[i] = true,
             _ => return Err(format!("Not a container: {id}")),
         }
     }
@@ -100,12 +100,12 @@ pub fn project_indexed(
         b.taps.is_empty()
             || b.parent_id
                 .as_deref()
-                .is_none_or(|p| index.node.get(p).is_some_and(|&i| shown[i] == i))
+                .is_none_or(|p| index.node.get(p).is_some_and(|i| shown[i] == i))
     });
     for bus in graph.buses.iter_mut().filter(|b| !b.taps.is_empty()) {
         let mut seen = std::collections::BTreeSet::new();
         bus.taps.retain_mut(|tap| {
-            let Some(&i) = index.node.get(tap.node.as_str()) else {
+            let Some(i) = index.node.get(tap.node.as_str()) else {
                 return false;
             };
             tap.node = id(shown[i]);
@@ -115,12 +115,7 @@ pub fn project_indexed(
     graph.ports = source
         .ports
         .iter()
-        .filter(|port| {
-            index
-                .node
-                .get(port.node_id.as_str())
-                .is_some_and(|&i| visible(i))
-        })
+        .filter(|port| index.node.get(port.node_id.as_str()).is_some_and(&visible))
         .cloned()
         .collect();
     if !source.edge_ports.is_empty() {
@@ -155,21 +150,36 @@ fn first_by_id(edges: &[Edge]) -> BTreeMap<&str, &Edge> {
     by
 }
 
+/// For each edge of `projected`, the ends the edge of the same id has in `source` (the last of them, as collecting the source's
+/// edges into a map by id gives), found by hashing the projected ids and one pass over `source`'s edges: a source of a million
+/// edges is not put into an ordered map for a projection of a few thousand (#262).
+fn originals<'a>(source: &'a Graph, projected: &Graph) -> Vec<Option<(&'a str, Option<&'a str>)>> {
+    let table = ids::IdIndex::first(projected.edges.iter().map(|e| e.id.as_str()));
+    let mut by_slot: Vec<Option<(&'a str, Option<&'a str>)>> = vec![None; projected.edges.len()];
+    for e in source.edges.iter() {
+        if let Some(k) = table.get(e.id.as_str()) {
+            by_slot[k] = Some((e.source.as_str(), e.target.as_deref()));
+        }
+    }
+    projected
+        .edges
+        .iter()
+        .map(|e| table.get(e.id.as_str()).and_then(|k| by_slot[k]))
+        .collect()
+}
+
 /// Provisional (global layering, iteration 1): the projection with the edges that a collapsed container aggregates drawn
 /// once per visible pair. An edge whose end was moved to a collapsed container is kept only when no earlier edge (in the
 /// projection's order) joins the same visible pair in the same direction; edges between nodes that are both visible as
 /// themselves are all kept, parallel ones included. The canonical graph is unchanged.
 pub fn merge_aggregated(source: &Graph, mut projected: Graph) -> Graph {
-    let original: BTreeMap<&str, (&str, Option<&str>)> = source
-        .edges
-        .iter()
-        .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
-        .collect();
+    let original = originals(source, &projected);
     let mut seen: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    let mut at = 0;
     projected.edges.retain(|e| {
-        let aggregated = original
-            .get(e.id.as_str())
-            .is_some_and(|(s, t)| *s != e.source || *t != e.target.as_deref());
+        at += 1;
+        let aggregated =
+            original[at - 1].is_some_and(|(s, t)| s != e.source || t != e.target.as_deref());
         !aggregated || seen.insert((e.source.clone(), e.target.clone()))
     });
     let kept: BTreeSet<&str> = projected.edges.iter().map(|e| e.id.as_str()).collect();
@@ -191,25 +201,21 @@ pub fn merge_aggregated_pairs(
     source: &Graph,
     mut projected: Graph,
 ) -> (Graph, BTreeMap<String, AggregateWeight>) {
-    let original: BTreeMap<&str, (&str, Option<&str>)> = source
-        .edges
-        .iter()
-        .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
-        .collect();
-    let aggregated = |e: &Edge| {
-        original
-            .get(e.id.as_str())
-            .is_some_and(|(s, t)| *s != e.source || *t != e.target.as_deref())
+    let original = originals(source, &projected);
+    let aggregated = |at: usize, e: &Edge| {
+        original[at].is_some_and(|(s, t)| s != e.source || t != e.target.as_deref())
     };
     // The pair of every aggregated edge, unordered; the first edge of a pair represents it.
     let mut representative: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut weights: BTreeMap<String, AggregateWeight> = BTreeMap::new();
     let mut endpoints: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut at = 0;
     projected.edges.retain(|e| {
+        at += 1;
         let Some(target) = e.target.as_ref() else {
             return true;
         };
-        if !aggregated(e) || &e.source == target {
+        if !aggregated(at - 1, e) || &e.source == target {
             return true;
         }
         let key = if e.source <= *target {

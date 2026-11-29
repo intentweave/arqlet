@@ -22,6 +22,14 @@ test('load, view, new revision, eviction and reload', {skip: !engine && !existsS
     assert.equal(by('properties on demand').loaded, 2);
     assert.equal(by('properties again').loaded, 0);
     assert.equal(by('properties again').reads, 1);
+    // #278: a query on a key that is not loaded is answered after the cache loaded it, once; the engine needs the feature `query`.
+    const demanded = by('query on a property not loaded');
+    if (!demanded.skipped) {
+      assert.equal(demanded.reads, 1);
+      assert.equal(demanded.same, true);
+      assert.equal(demanded.rereads, 0);
+      assert.equal(demanded.rows > 0, true);
+    }
     const updated = by('after a new revision');
     assert.equal(updated.revision, 4);
     assert.equal(updated.how, 'diff');

@@ -414,6 +414,7 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
         revision: 0,
         nodes: table("nodes")?,
         edges: table("edges")?,
+        loaded: None,
     })
 }
 

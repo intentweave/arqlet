@@ -970,11 +970,23 @@ const cache = createSourceCache({
 // Every request goes through `use`: loaded on first use, brought to the latest revision, serialized per source.
 const scene = await cache.use('orders', session => session.scene());
 const fresh = await cache.use('orders', s => s.scene(), {minRevision: lastWrittenRevision});   // refuses a lagging source
-await cache.properties('orders', {nodes: ['n1', 'n2']}, ['owner']);   // before a query or `details` that reads `owner`
+// A query that reads a property that is not loaded: the engine answers what it needs (a demand), the cache loads it through
+// `loadProperties` and asks again (up to `maxRounds`); the answer is the rows, as if every property had been loaded.
+const rows = await cache.query('orders', 'MATCH (s:service) WHERE s.owner = $o RETURN s.id', {params: {o: 'team-1'}});
+await cache.properties('orders', {nodes: ['n1', 'n2']}, ['owner']);   // optional: load ahead of a read
 ```
 
 Rules:
 
+- **Properties on demand (#278).** A source with `loadProperties` that brings no `payload` is read in on-demand mode: a
+  missing key is *not loaded*, never null. `cache.query`, `cache.details` and `cache.find` (or `session.query` and the others
+  inside `use`, which answer the demand to you) turn a demand into `loadProperties(id, revision, {nodes, edges}, keys)`: one
+  call per demanded key with the ids, or with `keys: null` for every key of some elements (a query that indexes by a computed
+  key, `details`). Whole kinds are loaded with the optional `loadColumn(id, revision, {on, key, kinds?})`; without it the cache
+  lists the ids with a structure query. An element without a value is simply left out of the answer: it is then known to have
+  none. A demand over `maxDemand` cells (default 100 000, per request) is the answer `{ok: false, demandSize, maxDemand}`;
+  the rounds are limited by `maxRounds` (default 8, error `demand`). A new revision without a `payload` releases what was
+  loaded. `listKeys(id, revision)` is an optional key catalog (`cache.keys`); nothing requires it.
 - **Revisions are yours.** A number or text from your store, compared by equality; text revisions have no order, and
   `minRevision` with them is the error `type`. A read that must see its own write passes `minRevision` (numbers): the check
   happens before the session is touched, and a source that is behind answers the error `stale`. A source whose latest

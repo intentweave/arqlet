@@ -8,6 +8,7 @@
 //! fails the build when a layout, routing, scene, view, topology, ELK, reference or runtime crate appears in its tree.
 #![forbid(unsafe_code)]
 
+pub mod demand;
 pub mod exec;
 mod functions;
 pub mod plan;

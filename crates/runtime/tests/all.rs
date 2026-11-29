@@ -32,6 +32,8 @@ mod curation_locks;
 mod curation_reroute;
 #[path = "deferred_layout.rs"]
 mod deferred_layout;
+#[path = "demand.rs"]
+mod demand;
 #[path = "details.rs"]
 mod details;
 #[path = "directed_repair.rs"]

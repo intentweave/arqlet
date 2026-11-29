@@ -21,6 +21,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `stats().recoveries`; option `recovery`, on by default). A resident `session.load(snapshot)` now sends the snapshot (it was
   dropped from the request before). Costs: `benchmarks/session-recovery.mjs`, `benchmarks/results/session-recovery-20261129.md`.
 
+- **Demand protocol: properties loaded on demand, also for Cypher (#278, ADR 0023 addendum; provisional).** A session whose
+  host keeps properties in a database says what it loaded (`payload` with `loaded: {columns: [{on, key, kinds?|ids?}], rows,
+  complete?}`; `{}` starts the mode) and `query`, `details` and `find` answer `{ok: false, demand: {columns, rows, round},
+  demandSize}` instead of reading a property that is not loaded as null; a demand over `maxDemand` cells (default 100 000) is
+  refused with its size; column demands list ids up to `maxDemandIds` (256) and name kinds beyond. For Cypher the run itself
+  reports what it read and did not know (so a selective query demands the few elements it reaches, never a whole kind; rows
+  for a computed key `n[x]`, else key and ids; a second round when one key decides another), and the keys the lowered plan names
+  (`arqlet_query::demand`) are added by id to spare rounds. `release` unmarks, a patch keeps column marks valid for the elements
+  that were there (exceptions for those it added or changed), the marks are in the change log so replicas answer as the primary,
+  `content` and `load` carry them, a `diff` with a payload ends the mode, the stateless `query` takes `content.loaded`. Off by default: a session that never says `loaded` answers byte for byte as before and serializes
+  nothing new. `@arqlet/engine-client`: `session.query/details/find` take `maxDemand`, `maxDemandIds`, `round`; the source cache
+  puts a source with `loadProperties` and no payload in the mode and `cache.query/details/find` satisfy demands through
+  `loadProperties` (`keys: null` for rows), the optional `GraphSource.loadColumn` and `listKeys`, up to `maxRounds` (error
+  `demand`); `.d.ts` updated. Tests: the supported cases of `examples/cypher/` stepped equal the all-loaded answers; native =
+  WASM in `tools/platform-parity.mjs`. Measured at 100k and 1M generated nodes in `benchmarks/results/demand-protocol-20261129.md`.
+
 - **`patch`: `changeNodes` and `changeEdges` change nodes and edges in place (#292, provisional).** `GraphPatch` gains
   `changeNodes: [{id, kind?, label?, shape?, parentId?}]` and `changeEdges: [{id, kind?, weight?, source?, target?}]`, serialized
   only when non-empty (existing patches, logs and snapshots are unchanged). Only the given fields change; `parentId: null` moves a
@@ -70,6 +86,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   fingerprints); a 1M-node import takes 5.4 instead of 8.7 s on the measured machine
   ([results](benchmarks/results/interned-ids-20261129.md)). No public type changes: the one new public item is `ids`.
   `validate` now rejects a graph of more than 2^32 - 2 nodes or edges (it cannot be indexed on `u32`).
+- **Interned ids, step 2: the import's structure and index (#262; provisional, breaking for `NodeLookup`).** The structure of
+  an import no longer copies the graph three times when nothing is divided (`structured` hands the graph on as it is;
+  `arqlet_layout::communities::with_community_containers_cow` is new), indexes it from what `validate_resolved` (new) found
+  instead of looking every id up again, selects on positions (no `BTreeSet` of a million ids, no sort of all ids: only the
+  units the first view shows are ordered), and projects without putting every source edge into an ordered map. **Breaking
+  (provisional public API):** `NodeLookup::Shared` holds a hash table of positions (`ids::Table`) instead of the node
+  indices in id order; `NodeLookup::get` returns `Option<usize>` (was `Option<&usize>`), `values()` returns the indices in id
+  order by sorting (it is not for hot paths), and the `Index<&str>` impl is gone. `ids::IdIndex` is built on the new public
+  `ids::Table`. Answers are byte-identical (default fingerprints, patch and reveal identity). A 1M-node import takes 3.4 instead of
+  5.4 s (300k: 1.5 against 2.0 s) on the measured, loaded machine; toggle, reveal and patches are unchanged to 7 % faster. Measured in
+  [interned-ids-step2-20261129.md](benchmarks/results/interned-ids-step2-20261129.md).
 
 ## 0.11.0 — 2026-11-29
 

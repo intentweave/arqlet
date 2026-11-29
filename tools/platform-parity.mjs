@@ -121,6 +121,22 @@ for (const [name, query] of [
 ]) {
   requests.push([name, {op: 'query', query, snapshot: imported.snapshot, content, view: name.includes('view')}]);
 }
+// The demand protocol (#278): a query on content with marks of what is loaded answers a demand (a column by kinds and by ids,
+// rows for a computed key, a refusal by size) or, with the marks complete, the rows; the same natively and in WASM.
+{
+  const nodes = graph('benchmarks/datasets/organic-100.json').nodes;
+  const loaded = {columns: [{on: 'nodes', key: 'rank'}], rows: {nodes: [nodes[0].id], edges: []}};
+  const partial = {nodes: content.nodes, loaded};
+  for (const [name, {content: stateless, ...limits}, query] of [
+    ['demand by ids', {content: {loaded: {}}}, "MATCH (n) WHERE n.tag = 'x' RETURN n.id"],
+    ['demand by kinds', {content: {loaded: {}}, maxDemandIds: 3}, "MATCH (n) WHERE n.tag = 'x' RETURN n.id"],
+    ['demand refused by size', {content: {loaded: {}}, maxDemand: 10}, "MATCH (n) WHERE n.tag = 'x' RETURN n.id"],
+    ['demand rows for a computed key', {content: partial}, 'MATCH (n) WHERE n.rank < 5 RETURN n.id, n[n.kind] AS v ORDER BY n.id'],
+    ['demand answered when loaded', {content: partial}, 'MATCH (n) WHERE n.rank < 5 RETURN n.id, n.rank ORDER BY n.id'],
+  ]) {
+    requests.push([`query ${name}`, {op: 'query', query, snapshot: imported.snapshot, content: stateless, ...limits}]);
+  }
+}
 // The operation `diff` (#277) on a snapshot, without a session: a revision of organic-100 with a node renamed, one removed
 // (with its edges) and one added, as the patch alone and applied (the patch path and its layout must agree natively and in
 // WASM).

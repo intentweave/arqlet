@@ -476,3 +476,141 @@ test('sessions are put in the on-demand layout mode by default; immediate opts o
   await assert.rejects(broken.use('a', () => {}), /layoutMode failed: out of memory/);
   await broken.close();
 });
+
+// The demand protocol (#278) with a fake engine that answers what `demands` lists, one per call, then rows.
+function demandEngine(log, demands, structure = {}) {
+  const engine = fakeEngine(log);
+  const open = engine.openSession;
+  engine.openSession = () => {
+    const s = open();
+    const run = s.run.bind(s);
+    let asked = 0;
+    s.run = request => {
+      if (request.op === 'payload') { log.push(['payload-request', request]); return run(request); }
+      if (request.op === 'query' && /RETURN [nr]\.id$/.test(request.query)) {
+        log.push(['structure', request.query]);
+        return {ok: true, rows: (structure[request.query] ?? []).map(id => [id])};
+      }
+      if (request.op === 'query' || request.op === 'details' || request.op === 'find') {
+        log.push([request.op, request.round]);
+        const demand = demands[asked++];
+        return demand ? (demand.demand ? {ok: false, error: 'demand', ...demand} : demand) : {ok: true, rows: [['done']]};
+      }
+      return run(request);
+    };
+    return s;
+  };
+  return engine;
+}
+
+test('a source with loadProperties is imported in on-demand mode and a demand is satisfied by the cache', async () => {
+  const log = [];
+  const demands = [{demand: {columns: [{on: 'nodes', key: 'status', ids: ['n0', 'n2']}], rows: {nodes: [], edges: []}, round: 1}}];
+  const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  const cache = createSourceCache({source, engine: demandEngine(log, demands)});
+  const answer = await cache.query('a', 'MATCH (n) RETURN n.status', {params: {x: 1}});
+  assert.deepEqual(answer, {ok: true, rows: [['done']]});
+  // The import is followed by `loaded: {}`: nothing is loaded yet, and the engine knows.
+  const payloads = log.filter(([op]) => op === 'payload-request').map(([, r]) => r);
+  assert.deepEqual(payloads[0], {op: 'payload', loaded: {}});
+  // The load names the ids the engine asked for and the key; the session is told what was loaded.
+  assert.equal(source.reads.props, 1);
+  assert.deepEqual(payloads[1].loaded, {columns: [{on: 'nodes', key: 'status', ids: ['n0', 'n2']}]});
+  assert.deepEqual(Object.keys(payloads[1].set.nodes), ['n0', 'n2']);
+  // The repeat carries the round the engine named.
+  assert.deepEqual(log.filter(([op]) => op === 'query').map(([, round]) => round), [0, 1]);
+  await cache.close();
+});
+
+test('a whole-kind demand is loaded with loadColumn, or by listing the ids with a structure query', async () => {
+  const demand = {demand: {columns: [{on: 'nodes', key: 'color', kinds: ['we`ird']}, {on: 'edges', key: 'w'}], rows: {nodes: [], edges: []}, round: 1}};
+  // Without loadColumn: the ids come from the engine's structure, one query per kind.
+  let log = [];
+  let source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  const loads = [];
+  const load = source.loadProperties;
+  source.loadProperties = async (id, revision, ids, keys) => { loads.push({ids, keys}); return load(id, revision, ids, keys); };
+  let cache = createSourceCache({source, engine: demandEngine(log, [demand], {
+    'MATCH (n:`we``ird`) RETURN n.id': ['n0', 'n1'], 'MATCH ()-[r]->() RETURN r.id': ['e0']})});
+  await cache.query('a', 'q');
+  assert.deepEqual(loads, [{ids: {nodes: ['n0', 'n1'], edges: []}, keys: ['color']}, {ids: {nodes: [], edges: ['e0']}, keys: ['w']}]);
+  await cache.close();
+  // With loadColumn: one call per column, no listing.
+  log = [];
+  source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  const columns = [];
+  source.loadColumn = async (id, revision, column) => { columns.push([revision, column]); return {n1: {color: 'red'}}; };
+  cache = createSourceCache({source, engine: demandEngine(log, [demand])});
+  await cache.query('a', 'q');
+  assert.deepEqual(columns, [[1, {on: 'nodes', key: 'color', kinds: ['we`ird']}], [1, {on: 'edges', key: 'w'}]]);
+  assert.equal(source.reads.props, 0);
+  assert.equal(log.some(([op]) => op === 'structure'), false);
+  const marked = log.filter(([op]) => op === 'payload-request').map(([, r]) => r.loaded).filter(l => l?.columns);
+  assert.deepEqual(marked[0].columns, [{on: 'nodes', key: 'color', kinds: ['we`ird']}]);
+  await cache.close();
+});
+
+test('a row demand loads every key of the ids, details and find ask the same way', async () => {
+  const log = [];
+  const rows = {demand: {columns: [], rows: {nodes: ['n1'], edges: ['e1']}, round: 1}};
+  const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  const seen = [];
+  const load = source.loadProperties;
+  source.loadProperties = async (id, revision, ids, keys) => { seen.push(keys); return load(id, revision, ids, keys ?? ['all']); };
+  const cache = createSourceCache({source, engine: demandEngine(log, [rows, rows])});
+  assert.equal((await cache.details('a', {nodeId: 'n1'})).ok, true);
+  assert.equal((await cache.find('a', 'x', {key: 'k'})).ok, true);
+  assert.deepEqual(seen, [null, null]);
+  const marks = log.filter(([op]) => op === 'payload-request').map(([, r]) => r.loaded).filter(l => l?.rows);
+  assert.deepEqual(marks[0], {rows: {nodes: ['n1'], edges: ['e1']}});
+  await cache.close();
+});
+
+test('the cache gives up after maxRounds, and a demand refused for its size is the answer', async () => {
+  const again = {demand: {columns: [{on: 'nodes', key: 'k', ids: ['n0']}], rows: {nodes: [], edges: []}, round: 1}};
+  const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  let cache = createSourceCache({source, engine: demandEngine([], [again, again, again, again]), maxRounds: 2});
+  await assert.rejects(cache.query('a', 'q'), e => e.code === 'demand' && e.demand.columns[0].key === 'k');
+  assert.equal(source.reads.props, 2);
+  await cache.close();
+  const refused = {ok: false, error: 'query demand refused', demandSize: 9, maxDemand: 5};
+  cache = createSourceCache({source, engine: demandEngine([], [refused])});
+  assert.deepEqual(await cache.query('a', 'q', {maxDemand: 5}), {ok: false, error: 'query demand refused', demandSize: 9, maxDemand: 5});
+  await cache.close();
+});
+
+test('a new revision without a payload releases what was loaded; with a payload the source is complete', async () => {
+  const log = [];
+  const demands = [{demand: {columns: [{on: 'nodes', key: 'k', ids: ['n0']}], rows: {nodes: [], edges: []}, round: 1}}];
+  const engine = demandEngine(log, demands);
+  const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  const cache = createSourceCache({source, engine, createSession: (e, o) => {
+    const s = createSession(e, o);
+    s.diff = async () => ({ok: true, empty: false, expressible: true, applied: true});
+    return s;
+  }});
+  await cache.query('a', 'q');
+  source.set('a', 2, [...nodes(3), 'n3']);
+  await cache.use('a', () => {});
+  assert.equal(log.filter(([op]) => op === 'release').length, 1);
+  // Nothing loaded since: the next revision releases nothing.
+  source.set('a', 3, [...nodes(3), 'n4']);
+  await cache.use('a', () => {});
+  assert.equal(log.filter(([op]) => op === 'release').length, 1);
+  await cache.close();
+  // A source that brings its payload is not put in on-demand mode.
+  const log2 = [];
+  const complete = fakeSource({a: {revision: 1, ids: nodes(2), payload: {nodes: {n0: {k: 1}}}}});
+  const cache2 = createSourceCache({source: complete, engine: demandEngine(log2, [])});
+  await cache2.use('a', () => {});
+  assert.equal(log2.filter(([op, r]) => op === 'payload-request' && r.loaded).length, 0);
+  await cache2.close();
+  // A source without loadProperties is not either.
+  const log3 = [];
+  const plain = fakeSource({a: {revision: 1, ids: nodes(2)}});
+  delete plain.loadProperties;
+  const cache3 = createSourceCache({source: plain, engine: demandEngine(log3, [])});
+  await cache3.use('a', () => {});
+  assert.equal(log3.filter(([op, r]) => op === 'payload-request').length, 0);
+  await cache3.close();
+});

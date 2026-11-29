@@ -7,21 +7,38 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createSourceCache} from '../../packages/engine-client/source-cache.js';
 import {createEngine} from '../../packages/engine-client/wasm-client.js';
+import {createSession} from '../../packages/engine-client/session.js';
+import {defaultWasmUrl, queryWasmUrl} from '../../packages/engine-client/engine.js';
 import {createFileSource} from './file-source.mjs';
+
+// Whether the engine answers the operation `query` (a build with the cargo feature `query`): the demand step needs it.
+async function canQuery(run) {
+  const session = createSession(run, {resident: true});
+  try {
+    await session.import({nodes: [{id: 'n', kind: 'k', label: 'n'}], edges: []});
+    return (await session.query('MATCH (n) RETURN count(*)')).ok === true;
+  } finally {
+    await session.close();
+  }
+}
 
 export async function openEngine() {
   if ((process.env.ARQLET_ENGINE ?? 'auto') !== 'wasm') {
     try {
       const {loadEngine} = await import('../../packages/node/index.js');
       const run = await loadEngine({engine: process.env.ARQLET_ENGINE ?? 'auto'});
-      return {run, name: run.fallbackReason ? 'wasm (fallback)' : 'native'};
+      // A native module built without the feature `query` cannot run the demand step: prefer the query module of the WASM engine.
+      if (process.env.ARQLET_ENGINE === 'native' || await canQuery(run) || !existsSync(queryWasmUrl)) {
+        return {run, name: run.fallbackReason ? 'wasm (fallback)' : 'native'};
+      }
     } catch (error) {
       if (process.env.ARQLET_ENGINE === 'native') throw error;
     }
   }
-  const file = new URL('../../packages/engine-client/arqlet.wasm', import.meta.url);
+  // The engine with the operation `query` where it is built (`sh apps/playground/build.sh`), else the default one.
+  const file = existsSync(queryWasmUrl) ? queryWasmUrl : defaultWasmUrl;
   if (!existsSync(file)) throw Error('No engine: build packages/engine-client/arqlet.wasm (sh apps/playground/build.sh)');
-  return {run: await createEngine(readFileSync(file)), name: 'wasm'};
+  return {run: await createEngine(readFileSync(file)), name: file === queryWasmUrl ? 'wasm (query)' : 'wasm'};
 }
 
 // Runs on a copy of `folder`, so the step that publishes a revision leaves the generated files as they were.
@@ -60,6 +77,20 @@ async function flowOn(folder, log, engine) {
   const ids = ['orders:s1', 'orders:s2'];
   step('properties on demand', {loaded: await cache.properties('orders', {nodes: ids}, ['owner']), reads: source.reads.properties});
   step('properties again', {loaded: await cache.properties('orders', {nodes: ids}, ['owner']), reads: source.reads.properties});
+
+  // 2b. A query on a property that is not loaded (#278): the session answers a demand, the cache loads what it names with
+  // `loadProperties` and asks again. Needs an engine built with the feature `query`.
+  if (await canQuery(run)) {
+    const before = source.reads.properties;
+    const query = 'MATCH (s:service) WHERE s.owner = $owner RETURN s.id ORDER BY s.id';
+    const answer = await cache.query('orders', query, {params: {owner: 'team-1'}});
+    // The column was loaded once (`owner` of the services not loaded yet); the same query again reads nothing.
+    const again = await cache.query('orders', query, {params: {owner: 'team-1'}});
+    step('query on a property not loaded', {rows: answer.rowCount, reads: source.reads.properties - before,
+      same: JSON.stringify(answer.rows) === JSON.stringify(again.rows), rereads: source.reads.properties - before - 1});
+  } else {
+    step('query on a property not loaded', {skipped: 'the engine has no operation query'});
+  }
 
   // 3. A new revision arrives in the database: the next request finds it and applies it.
   const latest = await source.latestRevision('orders');

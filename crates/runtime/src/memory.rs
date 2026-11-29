@@ -120,14 +120,14 @@ pub fn graph_beside(g: &Graph, other: Option<&Graph>) -> usize {
 }
 
 /// The heap of a graph's index: the id map (each id copied once more, unless the index keeps the graph instead: then the
-/// node indices in id order) and the per-node and per-edge vectors.
+/// table of node positions) and the per-node and per-edge vectors.
 pub fn index(i: &GraphIndex) -> usize {
     let ids = match &i.node {
         arqlet_model::NodeLookup::Owned(map) => {
             btree(map.len(), size_of::<String>() + size_of::<usize>())
                 + map.keys().map(|k| k.capacity()).sum::<usize>()
         }
-        arqlet_model::NodeLookup::Shared { order, .. } => order.capacity() * size_of::<usize>(),
+        arqlet_model::NodeLookup::Shared { table, .. } => table.heap_bytes(),
     };
     ids + i.parent.capacity() * size_of::<Option<usize>>()
         + i.container.capacity()

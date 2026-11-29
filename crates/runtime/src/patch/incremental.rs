@@ -133,7 +133,7 @@ pub(crate) fn apply(
     let mut named = Vec::new();
     for id in &patch.remove_nodes {
         match idx.node.get(id.as_str()) {
-            Some(&i) if i < real_old => named.push(i),
+            Some(i) if i < real_old => named.push(i),
             _ => return Err(format!("Unknown node: {id}")),
         }
     }
@@ -213,7 +213,7 @@ pub(crate) fn apply(
             dropped_count += usize::from(dropped[e]);
         }
     }
-    let stays = |id: &str| idx.node.get(id).is_some_and(|&i| i < real_old && !gone[i]);
+    let stays = |id: &str| idx.node.get(id).is_some_and(|i| i < real_old && !gone[i]);
 
     // New ids: not of a node that stays (the whole path says "Node exists"), not looking like a community.
     for node in &patch.nodes {
@@ -373,7 +373,7 @@ fn resolve_changes(
     let mut seen: Set = Set::default();
     for change in &patch.change_nodes {
         let i = match idx.node.get(change.id.as_str()) {
-            Some(&i) if i < real_old => i,
+            Some(i) if i < real_old => i,
             _ => return Err(format!("Unknown node: {}", change.id)),
         };
         if !seen.insert(change.id.as_str()) {
@@ -501,8 +501,8 @@ fn check_changes(
         }
         idx.node
             .get(id)
-            .filter(|&&i| i < real_old)
-            .and_then(|&i| s.nodes[i].parent_id.clone())
+            .filter(|&i| i < real_old)
+            .and_then(|i| s.nodes[i].parent_id.clone())
     };
     for (i, new_parent) in &changes.parents {
         let start = s.nodes[*i].id.as_str();
@@ -582,10 +582,7 @@ fn restructure(
         if let Some(&u) = new_at.get(id) {
             return Some(u);
         }
-        idx.node
-            .get(id)
-            .copied()
-            .filter(|&i| i < real_old && stays(id))
+        idx.node.get(id).filter(|&i| i < real_old && stays(id))
     };
 
     // The source's own containment (the view's has communities in it), by unified number.
@@ -1029,12 +1026,14 @@ fn restructure(
         nodes.extend(cluster_nodes);
         Arc::new(source.clone_with_nodes(nodes))
     };
+    // Nothing moves when no node goes and the old view has no communities (they are made again).
+    let unchanged = !any_gone && base.view.nodes.len() == real_old;
     let node = crate::lookup_after(
         &idx.node,
-        &base.view,
         &view,
         &|o| (o < real_old && !gone[o]).then(|| place(o)),
         real_new - added,
+        unchanged,
     );
     let mut container = vec![false; view.nodes.len()];
     for p in parent.iter().flatten() {
@@ -1153,7 +1152,7 @@ mod tests {
             "index: nodes"
         );
         for (i, n) in view.nodes.iter().enumerate() {
-            assert_eq!(a.get(&n.id), Some(&i));
+            assert_eq!(a.get(&n.id), Some(i));
         }
     }
 
@@ -1318,7 +1317,7 @@ mod tests {
             3 => Some(2),
             _ => None,
         };
-        let made = crate::lookup_after(&index.node, &old, &new, &remap, 3);
+        let made = crate::lookup_after(&index.node, &new, &remap, 3, false);
         let built = GraphIndex::of_shared(new.clone()).node;
         assert_eq!(
             made.values().collect::<Vec<_>>(),
@@ -1326,13 +1325,13 @@ mod tests {
         );
         // An old node that stays and a new one of its id: the old one is the node of that id.
         let twice = graph(&["a", "b", "c", "community:x", "c"]);
-        let made = crate::lookup_after(&index.node, &old, &twice, &Some, 4);
+        let made = crate::lookup_after(&index.node, &twice, &Some, 4, true);
         let built = GraphIndex::of_shared(twice.clone()).node;
         assert_eq!(
             made.values().collect::<Vec<_>>(),
             built.values().collect::<Vec<_>>()
         );
-        assert_eq!(made.get("c"), Some(&2));
+        assert_eq!(made.get("c"), Some(2));
     }
 
     /// With `incrementalPatch` (#267) on, a view that does not abstract still keeps its structure through the patches, and

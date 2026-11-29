@@ -29,7 +29,37 @@ pub fn details_on_with(
     v: &Value,
     content: Option<&crate::content::Content>,
 ) -> Result<Value, String> {
+    // Provisional (#278): on a session that loads properties on demand, the properties of the element are asked for first.
+    if let Some(content) = content.filter(|c| c.loaded.is_some()) {
+        if let Some(demand) = demand_of(snapshot, v, content)? {
+            return Ok(demand);
+        }
+    }
     details_answer_on_with(snapshot, v, content).and_then(|answer| answered(&answer))
+}
+
+/// The demand of a `details` request: every property of the node or edge, when it is in the source graph and not loaded.
+fn demand_of(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+) -> Result<Option<Value>, String> {
+    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let loaded = content.loaded.as_ref();
+    let missing = |nodes: bool, id: &str| loaded.is_some_and(|l| !l.row_loaded(nodes, id));
+    if let Some(id) = v["nodeId"].as_str() {
+        if graph.nodes.iter().any(|n| n.id == id) && missing(true, id) {
+            return crate::demand::answer("details", vec![], vec![id.into()], vec![], 0, v)
+                .map(Some);
+        }
+    }
+    if let Some(id) = v["edgeId"].as_str() {
+        if graph.edges.iter().any(|e| e.id == id) && missing(false, id) {
+            return crate::demand::answer("details", vec![], vec![], vec![id.into()], 0, v)
+                .map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// The answer of a `details` request that carries its snapshot.

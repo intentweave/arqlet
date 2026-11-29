@@ -29,20 +29,21 @@ const setOf = payload => {
  * layout mode: a refresh by `diff` updates the source graph at once and leaves the layout pending until something asks for
  * the view, so an idle source costs no layout (several revisions are laid out once). An engine without the mode is detected
  * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `recovery` (provisional, #250, default
- true; `false` opts out, an object sets the session's `checkpoint`, `maxJournal` and `maxJournalBytes`): a source whose engine
+ true; `false` opts out, an object sets the session's `checkpoint`, `overhead`, `maxJournal` and `maxJournalBytes`): a source whose engine
  session was evicted (the host's byte limit, a restart) is reopened from the session's checkpoint and journal instead of being
  imported again, when the source's revision is still the one the session was imported from (the cache gives the session that
- graph from the source; the engine checks it against the checkpoint's digest); otherwise it is loaded again as before.
- `createSession` replaces the engine-client's (tests).
+ graph from the source; the engine checks it against the checkpoint's digest); otherwise it is loaded again as before. `maxRounds`
+ * (provisional, #278, default 8): how many demands of one `query`, `details` or `find` the cache satisfies before it gives up (error code
+ * `demand`). `createSession` replaces the engine-client's (tests).
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', recovery = true, createSession = defaultCreateSession} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', maxRounds = 8, recovery = true, createSession = defaultCreateSession} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
   if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
   const recoveryOptions = recovery === false ? null : (recovery === true ? {} : recovery);
-  const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, dropAfter}
+  const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, touched, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
   const running = new Set();   // sourceIds whose callback is running
@@ -122,6 +123,12 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       const answer = await session.payload(set);
       if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
     }
+    // Provisional (#278): a source that can load properties and brought none (`payload` left out) is read on demand: the
+    // session knows that nothing is loaded, and a query that needs a property asks for it instead of reading null.
+    if (payload === undefined && typeof source.loadProperties === 'function') {
+      const answer = await session.payload({loaded: {}});
+      if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
+    }
   };
   // A view that selects fewer nodes than the revision has: the engine's diff compares with the selection it kept, so a
   // bounded source is always refreshed by import.
@@ -166,7 +173,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), dropAfter: false, track};
+      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), touched: false, dropAfter: false, track};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -204,12 +211,14 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         entry.bounded = isBounded(rev.graph);
         entry.track.revision = rev.revision;
         await importInto(entry.session, rev.graph, rev.payload);
-      } else if (rev.payload === undefined && entry.keys.size) {
+      } else if (rev.payload === undefined && entry.touched) {
+        // What was loaded described the old revision: released (the session stays in on-demand mode, nothing loaded).
         const released = await entry.session.release(['content']);
         if (!released.ok) throw fail('engine', `release failed: ${released.error ?? 'unknown'}`);
       }
-      // Properties belong to a revision: after a payload (complete) or an import, what `properties` loaded is gone.
+      // Properties belong to a revision: after a payload (complete) or an import, what was loaded is gone.
       entry.keys.clear();
+      entry.touched = false;
     } catch (error) {
       if (error.refused) throw error;
       // The session may be half way: drop it, the next use loads the source again.
@@ -297,6 +306,64 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     return run.then(async value => { await after(); return value; }, async error => { await after(); throw error; });
   };
 
+  // Loads `keys` (null: every key) of `ids` from the source into the session's content and marks `loaded`.
+  const load_ = async (entry, revision, ids, keys, loaded) => {
+    if (typeof source.loadProperties !== 'function') throw fail('unsupported', 'The source has no loadProperties');
+    const got = await source.loadProperties(entry.sourceId, revision, ids, keys);
+    const set = setOf(got);
+    const answer = await entry.session.payload({...(set ?? {}), loaded});
+    if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
+    entry.touched = true;
+  };
+
+  // The ids of the elements of `kinds` (labels for nodes, types for edges; none: every element), from the engine's structure.
+  const idsOf = async (entry, on, kinds) => {
+    const quote = k => `\`${String(k).replaceAll('`', '``')}\``;
+    const ids = [];
+    for (const kind of kinds?.length ? kinds : [null]) {
+      const text = on === 'nodes'
+        ? `MATCH (n${kind === null ? '' : `:${quote(kind)}`}) RETURN n.id`
+        : `MATCH ()-[r${kind === null ? '' : `:${quote(kind)}`}]->() RETURN r.id`;
+      const answer = await entry.session.query(text, {maxRows: Number.MAX_SAFE_INTEGER, maxSteps: Number.MAX_SAFE_INTEGER});
+      if (!answer.ok) throw fail('engine', `listing ${on} failed: ${answer.error ?? 'unknown'}`);
+      for (const row of answer.rows) ids.push(row[0]);
+    }
+    return ids;
+  };
+
+  // Satisfies one demand of the engine: loads what it names and tells the session what is loaded.
+  const satisfy = async (entry, revision, demand) => {
+    for (const column of demand.columns) {
+      const {on, key} = column;
+      if (column.ids) {
+        await load_(entry, revision, {nodes: on === 'nodes' ? column.ids : [], edges: on === 'edges' ? column.ids : []}, [key], {columns: [column]});
+      } else if (typeof source.loadColumn === 'function') {
+        const got = await source.loadColumn(entry.sourceId, revision, {on, key, ...(column.kinds ? {kinds: column.kinds} : {})});
+        const set = setOf({[on]: got});
+        const answer = await entry.session.payload({...(set ?? {}), loaded: {columns: [column]}});
+        if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
+        entry.touched = true;
+      } else {
+        const ids = await idsOf(entry, on, column.kinds);
+        await load_(entry, revision, {nodes: on === 'nodes' ? ids : [], edges: on === 'edges' ? ids : []}, [key], {columns: [column]});
+      }
+    }
+    const {nodes, edges} = demand.rows;
+    if (nodes.length || edges.length) await load_(entry, revision, {nodes, edges}, null, {rows: {nodes, edges}});
+  };
+
+  // Runs `ask(session, round)` and satisfies the demands it answers, under the source's lock.
+  const demanding = (sourceId, options, ask) => call(sourceId, options, async (entry, {revision}) => {
+    let round = 0;
+    for (let satisfied = 0; ; satisfied++) {
+      const answer = await ask(entry.session, round);
+      if (answer?.ok || !answer?.demand) return answer;
+      if (satisfied >= maxRounds) throw fail('demand', `The engine still asked for properties of ${sourceId} after ${maxRounds} rounds (last demand: ${answer.error})`, {demand: answer.demand});
+      await satisfy(entry, revision, answer.demand);
+      round = answer.demand.round;
+    }
+  });
+
   const api = {
     /**
      * Runs `fn(session, info)` on the source's session, after the calls before it for that source. The session is loaded on
@@ -312,9 +379,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     },
 
     /**
-     * Provisional stand-in for the demand protocol (#278): loads `keys` of `ids` (`{nodes?: [id], edges?: [id]}`) through
-     * `source.loadProperties(sourceId, revision, ids, keys)` into the session's content, only what is not loaded yet.
-     * Properties belong to a revision: a refresh drops them (they are asked for again). Resolves with the number loaded.
+     * Provisional (#278): loads `keys` of `ids` (`{nodes?: [id], edges?: [id]}`) through
+     * `source.loadProperties(sourceId, revision, ids, keys)` into the session's content, only what is not loaded yet, and
+     * marks them loaded (an element without a value is known to have none). Properties belong to a revision: a refresh
+     * drops them (they are asked for again). Resolves with the number of ids loaded. A host that asks the engine
+     * (`query`, `details`, `find` below) does not need this; it is for loading ahead of a read.
      */
     properties(sourceId, ids, keys, options = {}) {
       return call(sourceId, options, async (entry, {revision}) => {
@@ -327,12 +396,8 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         }
         const count = missing.nodes.length + missing.edges.length;
         if (!count) return 0;
-        const loaded = await source.loadProperties(sourceId, revision, missing, keys);
-        const set = setOf(loaded);
-        if (set) {
-          const answer = await entry.session.payload(set);
-          if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
-        }
+        const columns = ['nodes', 'edges'].flatMap(on => (missing[on].length ? keys.map(key => ({on, key, ids: missing[on]})) : []));
+        await load_(entry, revision, missing, keys, {columns});
         for (const kind of ['nodes', 'edges']) {
           for (const k of keys) {
             const have = entry.keys.get(`${kind}:${k}`) ?? new Set();
@@ -342,6 +407,40 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         }
         return count;
       });
+    },
+
+    /**
+     * Provisional (#278): `session.query(text, init)` on the source's session, and when the engine answers a demand (a
+     * property the query reads is not loaded), the cache loads it through `source.loadProperties` (a column demand by
+     * its ids, or, for whole kinds, through `source.loadColumn` when the source has it, else by listing the ids with a
+     * structure query; a row demand for all keys of the ids) and asks again, up to `maxRounds` demands. Resolves with
+     * the engine's final answer: the rows, an error, or a demand refused for its size (`demandSize` over `maxDemand`).
+     * Gives up with error code `demand` when the rounds run out. `init` is that of `session.query` plus `UseOptions`.
+     */
+    query(sourceId, text, init = {}) {
+      const {minRevision, refresh, ...rest} = init;
+      return demanding(sourceId, {minRevision, refresh}, (session, round) => session.query(text, {...rest, round}));
+    },
+
+    /** Provisional (#278): `session.details(target, init)` with the demand satisfied as for `query`. */
+    details(sourceId, target, init = {}) {
+      const {minRevision, refresh, ...rest} = init;
+      return demanding(sourceId, {minRevision, refresh}, (session, round) => session.details(target, {...rest, round}));
+    },
+
+    /** Provisional (#278): `session.find(text, init)` with the demand satisfied as for `query` (`key` searches one property). */
+    find(sourceId, text, init = {}) {
+      const {minRevision, refresh, ...rest} = init;
+      return demanding(sourceId, {minRevision, refresh}, (session, round) => session.find(text, {...rest, round}));
+    },
+
+    /**
+     * Provisional (#278): the key catalog of the source at the revision held, `{nodes: {kind: [key]}, edges: {type: [key]}}`,
+     * from the optional `source.listKeys`; null when the source has none. Nothing requires it: the engine asks for the
+     * keys a query names, and for a computed key it asks for rows.
+     */
+    keys(sourceId, options = {}) {
+      return call(sourceId, options, async (entry, {revision}) => (typeof source.listKeys === 'function' ? source.listKeys(sourceId, revision) : null));
     },
 
     /**

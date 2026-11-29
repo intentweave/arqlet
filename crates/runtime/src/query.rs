@@ -6,6 +6,9 @@
 //! view only on request (`"view": true`), because `ViewMap` is built over the whole source graph (ADR 0021, item 10): then
 //! `shown` tells for each node id in the answer the box that shows it, and for each edge id the drawn line that carries it.
 //!
+//! With a session that loads properties on demand (`payload` with `loaded`, #278) a query that reads a property that is not
+//! loaded answers `{ok: false, demand: {…}}` instead of reading null; see `arqlet_query_json` for the shape and the limits.
+//!
 //! A query sees the session's source graph. For an `import` with a `limit` that is the selection the engine kept (at most
 //! 10 000 nodes and their ancestors), not the whole export; the answer says how large it was (`graph`).
 //!
@@ -18,7 +21,7 @@ use crate::content::{Content, VIRTUAL_KEYS};
 use arqlet_model::Snapshot;
 use serde_json::{json, Value};
 
-/// A request that carries its snapshot (and, optionally, content): the answer or an error.
+/// A request that carries its snapshot (and, optionally, content with `loaded`, #278): the answer or an error.
 pub fn query_response(v: &Value) -> Value {
     let result = serde_json::from_value::<Snapshot>(v["snapshot"].clone())
         .map_err(|e| e.to_string())
@@ -58,6 +61,16 @@ fn content_of(v: &Value) -> Result<Content, String> {
         revision: 0,
         nodes: table("nodes")?,
         edges: table("edges")?,
+        // Provisional (#278): a stateless request may say what its `content` holds of the properties: `loaded` as `payload`
+        // reads it; then what is not loaded is a demand.
+        loaded: match v.get("loaded").filter(|l| !l.is_null()) {
+            Some(l) => {
+                let mut loaded = crate::content::Loaded::default();
+                loaded.mark(l, None)?;
+                Some(loaded)
+            }
+            None => None,
+        },
     })
 }
 
@@ -97,6 +110,25 @@ pub fn query_on(
         }
     }
     impl PayloadSource for ContentSource<'_> {
+        fn on_demand(&self) -> bool {
+            self.content.is_some_and(|c| c.loaded.is_some())
+        }
+        fn column_loaded(
+            &self,
+            nodes: bool,
+            key: &str,
+            kinds: Option<&std::collections::BTreeSet<String>>,
+        ) -> bool {
+            self.content
+                .and_then(|c| c.loaded.as_ref())
+                .is_some_and(|l| l.column_covers(nodes, key, kinds))
+        }
+        fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            self.content.is_none_or(|c| c.known(true, id, kind, key))
+        }
+        fn edge_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            self.content.is_none_or(|c| c.known(false, id, kind, key))
+        }
         fn node_property(&self, id: &str, key: &str) -> Cell {
             self.read(self.content.and_then(|c| c.node(id)), key)
         }
@@ -123,6 +155,10 @@ pub fn query_on(
     };
     let outcome = arqlet_query_json::run(graph, &source, v)?;
     let mut answer = outcome.answer;
+    // Provisional (#278): a demand (or its refusal) is the whole answer.
+    if answer["ok"] == json!(false) {
+        return Ok(answer);
+    }
     if let Some(c) = content.filter(|c| !c.is_empty()) {
         answer["contentRevision"] = json!(c.revision);
     }

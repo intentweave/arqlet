@@ -115,6 +115,12 @@ export function httpRun(base = '/api', {fetchImpl = globalThis.fetch} = {}) {
  */
 let dragCounter = 0;
 
+// Provisional (#278): the options of the demand protocol, left out when not given.
+const demandOf = ({maxDemand, maxDemandIds, round}) => ({
+  ...(maxDemand !== undefined ? {maxDemand} : {}), ...(maxDemandIds !== undefined ? {maxDemandIds} : {}),
+  ...(round !== undefined ? {round} : {}),
+});
+
 // Provisional (#294): while the engine defers the layout, the state says so (`layoutPending`, the revision its drawing belongs
 // to, how many patches are waiting); a state without these fields has a drawing of its own revision.
 const pendingOf = answer => (answer.layoutPending === true
@@ -369,7 +375,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (!exported.lean && graph === null) return {ok: false, error: 'The engine gave no source graph'};
     rec.graph = graph;
     rec.digest = exported.sourceDigest ?? null;
-    const empty = content.contentRevision === 0 && !Object.keys(content.nodes ?? {}).length && !Object.keys(content.edges ?? {}).length;
+    const empty = !content.loaded && content.contentRevision === 0 && !Object.keys(content.nodes ?? {}).length && !Object.keys(content.edges ?? {}).length;
     const {ok: _ok, sequence, ...table} = content;
     rec.base = {kind: 'checkpoint', snapshot: whole, graph: sourceOf && exported.lean ? null : graph, mode: rec.mode,
       content: empty ? null : table, sequence};
@@ -657,10 +663,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       return call({op: 'peek', snapshot, nodeId, ...(limit !== undefined ? {limit} : {})});
     },
 
-    async find(query, {limit, nodeKinds, key} = {}) {
+    async find(query, {limit, nodeKinds, key, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'find', snapshot, query, ...(limit !== undefined ? {limit} : {}), ...(nodeKinds ? {nodeKinds} : {}),
-        ...(key ? {key} : {})});
+        ...(key ? {key} : {}), ...demandOf({maxDemand, maxDemandIds, round})});
     },
 
     /**
@@ -671,12 +677,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * the answer also has `shown`, the box that shows each node and the line that carries each edge. A failure is
      * `{ok: false, error: 'query <class>: ...'}` with the class `syntax`, `unsupported`, `runtime` or `limit`. A query
      * sees the source graph the engine kept (for a bounded import the selection; `graph` gives its size).
+     *
+     * Provisional (#278): on a session that loads properties on demand (`payload({loaded: {}})`), a query that reads a
+     * property that is not loaded answers `{ok: false, demand: {columns, rows, round}, error}` instead of reading null; the
+     * host loads and asks again with `round: demand.round` (`createSourceCache(...).query` does it). A demand larger than
+     * `maxDemand` cells (default 100 000) answers `{ok: false, error, demandSize, maxDemand}`; a column demand lists ids up
+     * to `maxDemandIds` (default 256) and names kinds beyond.
      */
-    async query(text, {params, view, maxSteps, maxRows, maxHops} = {}) {
+    async query(text, {params, view, maxSteps, maxRows, maxHops, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'query', snapshot, query: text, ...(params ? {params} : {}), ...(view ? {view: true} : {}),
         ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
-        ...(maxHops !== undefined ? {maxHops} : {})});
+        ...(maxHops !== undefined ? {maxHops} : {}), ...demandOf({maxDemand, maxDemandIds, round})});
     },
 
     /**
@@ -684,9 +696,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * drawn line or an edge of the source graph): the containers above a node and the box that shows it, what a collapsed
      * box holds, the edges a line stands for in either direction (at most `limit` ids each, counts complete).
      */
-    async details(target, {limit} = {}) {
+    async details(target, {limit, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
-      return call({op: 'details', snapshot, ...target, ...(limit !== undefined ? {limit} : {})});
+      return call({op: 'details', snapshot, ...target, ...(limit !== undefined ? {limit} : {}),
+        ...demandOf({maxDemand, maxDemandIds, round})});
     },
 
     async neighbourhood(nodeId, {hops, direction, edgeKinds} = {}) {
@@ -928,7 +941,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         const fresh = await newEngine.openSession();
         // No scene in the answer: the host has it already, and writing it would grow the new engine's memory.
         const loaded = await fresh.run({op: 'load', scene: false, snapshot: exported.snapshot, sequence: content.sequence,
-          content: {contentRevision: content.contentRevision, nodes: content.nodes, edges: content.edges}});
+          content: {contentRevision: content.contentRevision, nodes: content.nodes, edges: content.edges,
+            ...(content.loaded ? {loaded: content.loaded} : {})}});
         if (!loaded.ok) {
           await fresh.close?.();
           return loaded;
