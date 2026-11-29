@@ -145,6 +145,11 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
 
 ### 8. Not decided here
 
+- Deferred layout (#294, ADR 0029 addendum): `createSourceCache({layoutMode: 'onDemand'})` (opt-in, feature-detected, default
+  unchanged) puts each session in the engine's on-demand layout mode, so a refresh by `diff` updates the graph and leaves the
+  layout pending: an idle source costs no layout, several revisions are laid out once, and `view` requests make it. It may
+  become the default for resident sessions once the owner decides; until then a layout per patch is what a cache does.
+
 - A partly loaded structure (only if one source's structure does not fit after #262, the interned ids).
 - Measurements: this ADR claims no speed. Diff against reload and warm start against import at 100k to 1M nodes are
   measured by #277 and #279.

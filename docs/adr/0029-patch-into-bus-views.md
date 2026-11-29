@@ -263,8 +263,8 @@ patch 1.1 s; `benchmarks/results/graph-diff-20261129.md`).
 (they replace the state; the pending layout is dropped with it), `patch`/`change`/`diff` with the option, `payload`,
 `changesSince`, `content`, `memory`, `estimate`, `release`, `recall`, `layoutMode`, `layout` with `compute: false`, a
 `query` on the graph (its answer is of the source graph, which is current), `diff` without apply (it compares with the
-current source graph), and the overview (it works on a graph of its own and takes no patches). `estimate` answers on the
-view the last drawing has.
+current source graph), and the overview (it works on a graph of its own and takes no patches). `estimate` while a layout is
+pending sizes the view of the old drawing (and says `layoutPending`), not the view the pending graph will have.
 
 **Coalescing.** Each patch is applied to the source graph at once. The session keeps only what the layout needs: the ids of
 the removed and added nodes, the net change of the edge set (ids added and ids removed since the drawing; an id dropped
@@ -274,8 +274,13 @@ all of that: `incrementalPatch` with the share limits of ADR 0029 B (20 % of nod
 containers, no layered area, no new container with content), above them from the start. The result carries one
 `incrementalPatch` diagnostic. The edge share is counted from the kept ids, so the source graph of the drawing is not kept.
 Patches that change no geometry (empty, only the omitted count, memberships that move nothing) run at once as always,
-unless a layout is pending; then they are applied to the graph and wait with the rest. Whatever `GraphPatch` gains (#292) is
+unless a layout is pending; then they are applied to the graph and wait with the rest. Whatever `GraphPatch` gains is
 coalesced the same way as long as its application updates the source graph in `patch::stage` and reports the ids it touched.
+For #292 (`changeNodes` and `changeEdges`): `incremental_patch` compares only the parent and shape of nodes that are in both
+drawings, so a node changed in place (kind, label, size) would not move its container. The hook is there: `Staged::nodes_changed`
+(empty today) is kept as `Pending::changed` (a removed node drops out) and handed to `lay_out`, which places the containers
+that hold those nodes again. The merge of #292 only has to fill `nodes_changed` from `stage` (and the changed edges, in
+`edges_dropped` and `edges_added` as a drop and an add if it does not move them).
 
 **Equality (the contract).** The source graph (nodes, edges, memberships, omitted count, structure), the revision, the
 content and the change log equal those of applying the patches one by one. The layout equals the layout of the coalesced patch
@@ -293,8 +298,26 @@ stale for a later patch as always. A request with the drawing's older revision i
 nothing (patches are staged before anything is touched; `change` puts back source graph, structure, revision and pending
 set when its payload is refused, without copying the snapshot).
 
+**What an answer says when a read made the layout.** A request that needs the drawing and finds a layout pending makes it, runs,
+and its answer says so: `laidOut: true`, and for an answer that is not a state itself (`find`, `keep`, `export`, `peek`, …)
+`layoutState: {revision, layoutVersion, collapsedIds}`, the state the session is in now (not top-level `revision`, which a
+client reads as "this answer is a state"). A state answer (`toggle`) carries its state as always. Only when a layout was made,
+so default answers are unchanged. The engine-client takes `layoutState` over, so the next change names the new
+`layoutVersion` and is not refused as stale. If the request itself is then refused (a bad argument), the layout is undone
+(the snapshot before it and the pending set are put back; the peak holds both drawings for that request), so a refused request
+changes nothing; a stale expectation is refused before any layout.
+
+**Accessors and stateless requests.** `EngineSession::snapshot()` (now `&mut self`) makes a pending layout first and returns
+`None` if that fails, so it is always one whole drawing; `layout_pending()` tells without making it. A request through
+`dispatch` (a snapshot in the request, no session) has nothing to defer in: `layout: "defer"` there is refused ("needs a
+resident session") instead of being ignored; `"now"` is accepted. A session reads and validates `layout` on `diff` without
+`apply` too.
+
 **Replicas, marks, undo.** The log holds patches, no layout flag: a replica applies them with `layout: "defer"` too and
-arrives, after its layout, at the same snapshot as a primary that deferred the same stretch (test). `keep` makes the layout
+arrives, after its layout, at the same snapshot as a primary that deferred the same stretch (test). A replica that replays
+the patches one by one without deferring gets the same source graph, revision, content and log, but not the same geometry or
+`layoutVersion` as a deferring primary (one layout against one per patch): geometry is not part of the replica contract, and a
+replica that wants the primary's drawing defers the same stretch (or takes a snapshot). `keep` makes the layout
 first, so a mark never holds a drawing of another graph; a mark kept before the deferred patches is refused by `recall`
 (`changed: true`) as after any patch, without making a layout. Undo of a graph change is its inverse patch (deferred or not).
 

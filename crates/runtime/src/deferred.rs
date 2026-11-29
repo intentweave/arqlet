@@ -20,6 +20,8 @@ pub(crate) struct Pending {
     /// The nodes removed (the view state that names them is forgotten when the layout is made) and the nodes added.
     pub removed: BTreeSet<String>,
     pub added: BTreeSet<String>,
+    /// Nodes changed in place since the drawing (`Staged::nodes_changed`; a removed node drops out).
+    pub changed: BTreeSet<String>,
     /// The net change of the edge set, and the number of edges the source graph had at the drawing.
     pub edges: EdgeDelta,
     pub edges_before: usize,
@@ -32,6 +34,7 @@ impl Pending {
             patches: 0,
             removed: BTreeSet::new(),
             added: BTreeSet::new(),
+            changed: BTreeSet::new(),
             edges: EdgeDelta::default(),
             edges_before,
         }
@@ -43,9 +46,11 @@ impl Pending {
         self.patches += 1;
         for id in &staged.removed {
             self.added.remove(id);
+            self.changed.remove(id);
             self.removed.insert(id.clone());
         }
         self.added.extend(staged.nodes_added.iter().cloned());
+        self.changed.extend(staged.nodes_changed.iter().cloned());
         self.edges
             .record(&staged.edges_dropped, &staged.edges_added);
     }
@@ -56,7 +61,7 @@ impl Pending {
                 .map(|id| id.len() + 2 * std::mem::size_of::<String>() + 16)
                 .sum::<usize>()
         };
-        ids(&self.removed) + ids(&self.added) + self.edges.heap_estimate()
+        ids(&self.removed) + ids(&self.added) + ids(&self.changed) + self.edges.heap_estimate()
     }
 
     /// The fields an answer carries while the layout is pending.
@@ -81,5 +86,44 @@ pub(crate) fn needs_layout(v: &Value) -> bool {
         ) => true,
         Some("query") => v.get("view").and_then(Value::as_bool) == Some(true),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::patch::Staged;
+    use std::sync::Arc;
+
+    fn staged(changed: &[&str], removed: &[&str]) -> Staged {
+        Staged {
+            source: Arc::new(serde_json::from_value(json!({"nodes": [], "edges": []})).unwrap()),
+            omitted: 0,
+            removed: removed.iter().map(|s| s.to_string()).collect(),
+            structure: None,
+            edges_dropped: vec![],
+            edges_added: vec![],
+            nodes_added: vec![],
+            nodes_changed: changed.iter().map(|s| s.to_string()).collect(),
+            edges_before: 0,
+        }
+    }
+
+    /// The hook for in-place changes (#292): kept across patches, and a node that is removed afterwards drops out.
+    #[test]
+    fn changed_nodes_are_kept_until_they_are_removed() {
+        let mut pending = Pending::new(0, 0);
+        pending.record(&staged(&["a", "b"], &[]));
+        pending.record(&staged(&["c"], &["a"]));
+        assert_eq!(pending.patches, 2);
+        assert_eq!(
+            pending
+                .changed
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["b", "c"]
+        );
+        assert!(pending.heap_estimate() > 0);
     }
 }

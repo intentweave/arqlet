@@ -133,12 +133,22 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
   let opened = resident ? Promise.resolve(run.openSession()) : null;
+  // Provisional (#294): a read that needs the drawing (`find`, `keep`, `export`, …) makes a pending layout in the engine and says
+  // so in `layoutState` (the state the session is in now); the session takes it over, so its next change is not refused as stale.
+  const adopt = answer => {
+    const state = answer?.layoutState;
+    if (!state) return answer;
+    const {layoutState: _state, ...rest} = answer;
+    snapshot = {revision: state.revision, layoutVersion: state.layoutVersion, collapsedIds: state.collapsedIds};
+    onChange?.(snapshot);
+    return rest;
+  };
   // The engine call: with a resident session, the request goes to it and its answer is turned into the shape of an
   // answer with a snapshot (the state), its scene remembered for that state.
   const call = async request => {
     if (!resident) return run(request);
     const {snapshot: _sent, ...rest} = request;
-    const answer = await (await opened).run(rest);
+    const answer = adopt(await (await opened).run(rest));
     if (!answer.ok || answer.revision === undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
@@ -604,7 +614,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     async exportSnapshot() {
       if (!snapshot) return null;
       if (!resident) return snapshot;
-      const answer = await (await opened).run({op: 'export'});
+      const answer = adopt(await (await opened).run({op: 'export'}));
       if (!answer.ok) throw Error(answer.error);
       return answer.snapshot;
     },

@@ -624,3 +624,135 @@ fn the_phases_of_the_session_are_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+#[test]
+fn a_read_that_makes_the_layout_says_what_the_state_is_and_the_next_change_is_not_stale() {
+    let mut s = session();
+    let start = export(&mut s);
+    let (r, l) = (
+        start["revision"].as_u64().unwrap(),
+        start["layoutVersion"].as_u64().unwrap(),
+    );
+    let deferred = defer(&mut s, add("1", 3));
+    assert_eq!(deferred["revision"], r + 1);
+    for request in [
+        json!({"op": "find", "query": "n1"}),
+        json!({"op": "keep"}),
+        json!({"op": "export"}),
+    ] {
+        let mut s = session();
+        defer(&mut s, add("1", 3));
+        let answer = ok(s.run_value(&request));
+        assert_eq!(answer["laidOut"], true, "{request}");
+        assert_eq!(answer["layoutState"]["revision"], r + 1, "{request}");
+        assert_eq!(answer["layoutState"]["layoutVersion"], l + 1, "{request}");
+        assert!(answer.get("layoutPending").is_none());
+        // The host's next change names the state this says.
+        let toggled = ok(s.run_value(&json!({"op": "toggle", "nodeId": "c1",
+            "expectedRevision": answer["layoutState"]["revision"],
+            "expectedLayoutVersion": answer["layoutState"]["layoutVersion"]})));
+        assert_eq!(toggled["layoutVersion"], l + 2);
+        assert!(toggled.get("layoutState").is_none());
+    }
+    // The real sequence: deferred patch, a read, then a change with the versions of the deferred answer is refused only
+    // because the read made the layout; with the read's state it goes through (above). Without a layout pending nothing is added.
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "find", "query": "n1"})))["laidOut"],
+        true
+    );
+    let plain = ok(s.run_value(&json!({"op": "find", "query": "n1"})));
+    assert!(plain.get("laidOut").is_none());
+    assert!(plain.get("layoutState").is_none());
+    let _ = (r, l);
+}
+
+#[test]
+fn a_view_request_that_is_refused_makes_no_layout() {
+    let mut s = session();
+    defer(&mut s, add("1", 3));
+    let before = ok(s.run_value(&json!({"op": "layout", "compute": false})));
+    for bad in [
+        json!({"op": "toggle", "nodeId": "nope"}),
+        json!({"op": "direction", "nodeId": "c2", "direction": "sideways"}),
+        json!({"op": "reveal", "nodeIds": ["ghost"]}),
+    ] {
+        let refused = s.run_value(&bad);
+        assert_eq!(refused["ok"], false, "{bad}: {refused}");
+        assert_eq!(
+            ok(s.run_value(&json!({"op": "layout", "compute": false}))),
+            before,
+            "{bad}"
+        );
+    }
+    // A request with stale expectations does not make it either.
+    let stale = s.run_value(&json!({"op": "toggle", "nodeId": "c1", "expectedRevision": 0}));
+    assert_eq!(stale["ok"], false);
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "layout", "compute": false}))),
+        before
+    );
+    // And the session still lays out for a good one.
+    ok(s.run_value(&json!({"op": "toggle", "nodeId": "c1", "scene": false})));
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "layout", "compute": false})))["layoutPending"],
+        false
+    );
+}
+
+#[test]
+fn the_snapshot_accessor_never_gives_a_hybrid() {
+    let mut s = session();
+    let start = export(&mut s);
+    defer(&mut s, add("1", 3));
+    assert!(s.layout_pending());
+    let snapshot = s.snapshot().unwrap();
+    assert_eq!(snapshot.revision, start["revision"].as_u64().unwrap() + 1);
+    assert_eq!(
+        snapshot.layout_version,
+        start["layoutVersion"].as_u64().unwrap() + 1
+    );
+    assert!(
+        snapshot.graph.nodes.iter().any(|n| n.id == "n1"),
+        "the drawing has the new node"
+    );
+    assert!(!s.layout_pending());
+}
+
+#[test]
+fn the_option_is_checked_on_every_request_that_reads_it() {
+    let mut s = session();
+    let bad = s.run_value(&json!({"op": "diff", "graph": view(), "layout": "later"}));
+    assert_eq!(bad["ok"], false);
+    ok(s.run_value(&json!({"op": "diff", "graph": view(), "layout": "defer"})));
+    // Through dispatch there is nothing to defer in: refused, not ignored.
+    for request in [
+        json!({"op": "diff", "graph": view(), "snapshot": export(&mut s), "layout": "defer"}),
+        json!({"op": "patch", "snapshot": export(&mut s), "patch": add("1", 3), "layout": "defer",
+            "expectedRevision": 0, "expectedLayoutVersion": 0}),
+    ] {
+        let answer: Value =
+            serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap();
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("resident session"),
+            "{answer}"
+        );
+    }
+    let now: Value = serde_json::from_str(&arqlet_runtime::dispatch(
+        &json!({"op": "patch", "snapshot": export(&mut s), "patch": add("1", 3), "layout": "now",
+            "expectedRevision": 0, "expectedLayoutVersion": 0})
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(now["ok"], true, "{now}");
+    // A session patch that needs no layout and says "defer" is answered by the plain path, which is not given the option.
+    let quick = patch(
+        &mut s,
+        json!({"omittedUnresolvedEdges": 2}),
+        json!({"layout": "defer", "scene": false}),
+    );
+    assert_eq!(quick["ok"], true, "{quick}");
+}

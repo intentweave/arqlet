@@ -102,9 +102,19 @@ impl EngineSession {
         }
     }
 
-    /// The session's snapshot, if it has one.
-    pub fn snapshot(&self) -> Option<&Snapshot> {
+    /// The session's snapshot, if it has one. A layout that deferred patches left pending is made first (#294), so the
+    /// snapshot is always one whole drawing of its graph, never the new source graph beside an older drawing; `None` when
+    /// that layout fails (the session keeps its state). `layout_pending` tells without making it.
+    pub fn snapshot(&mut self) -> Option<&Snapshot> {
+        if self.lay_out_pending().is_err() {
+            return None;
+        }
         self.snapshot.as_ref()
+    }
+
+    /// Whether a deferred layout is pending (`layoutPending` of the answers).
+    pub fn layout_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Starts the session on a snapshot (a hand-over from another engine, or a saved one).
@@ -365,12 +375,37 @@ impl EngineSession {
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
         // drawing before), so that is checked first; the layout then makes the next version, which the request takes.
+        // The layout is undone when the request itself is then refused (a bad argument), so a refused request changes nothing.
         if self.pending.is_some() && needs_layout(v) {
             self.check_expected(v)?;
-            self.lay_out_pending()?;
+            let undo = self.lay_out_pending()?;
             let mut later = v.clone();
             later["expectedLayoutVersion"] = Value::Null;
-            return self.answer(&later);
+            return match self.answer(&later) {
+                Ok(mut answer) => {
+                    // An answer that is not a state (`find`, `keep`, …) says that a layout was made and what the state is
+                    // now, for a host that tracks it; a state answer (`toggle`) carries the state itself.
+                    if let (Some(map), Ok(s)) = (answer.as_object_mut(), self.current()) {
+                        map.insert("laidOut".into(), json!(true));
+                        if !map.contains_key("revision") {
+                            map.insert(
+                                "layoutState".into(),
+                                json!({"revision": s.revision, "layoutVersion": s.layout_version,
+                                    "collapsedIds": s.collapsed_ids}),
+                            );
+                        }
+                    }
+                    Ok(answer)
+                }
+                Err(error) => {
+                    if let Some((snapshot, pending)) = undo {
+                        self.snapshot = Some(snapshot);
+                        self.pending = Some(pending);
+                        self.columns = None;
+                    }
+                    Err(error)
+                }
+            };
         }
         match v["op"].as_str() {
             Some("import") => {
@@ -662,9 +697,9 @@ impl EngineSession {
     /// The layout of the deferred patches: once, from the drawing the snapshot holds, as one patch that changed what all of
     /// them changed (`patch::lay_out`, with the share limits of the incremental patch: above them the view is laid out from
     /// the start). The snapshot gets the next layout version and keeps its revision. Nothing changes when it fails.
-    fn lay_out_pending(&mut self) -> Result<(), String> {
+    fn lay_out_pending(&mut self) -> Result<Option<(Snapshot, Pending)>, String> {
         let Some(pending) = self.pending.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         let snapshot = self.current()?;
         let source = snapshot
@@ -679,6 +714,7 @@ impl EngineSession {
             source,
             omitted: snapshot.omitted_unresolved_edges,
             removed: pending.removed.clone(),
+            changed: pending.changed.clone(),
             structure,
             edges: crate::patch::EdgeCounts {
                 changed: pending.edges.changed(),
@@ -689,10 +725,11 @@ impl EngineSession {
             patch_omitted: None,
         };
         let result = crate::patch::lay_out(snapshot, laid)?;
-        self.snapshot = Some(result);
+        // The snapshot before it and the pending set are handed back, for a caller that may have to undo the layout.
+        let before = self.snapshot.replace(result);
+        let pending = self.pending.take();
         self.columns = None;
-        self.pending = None;
-        Ok(())
+        Ok(before.zip(pending))
     }
 
     /// `layout`: makes the deferred layout (a no-op when none is pending) and answers as `scene: false` or the view would;
@@ -904,6 +941,10 @@ impl EngineSession {
         }
         let current = self.current()?;
         let mut v = v.clone();
+        // Read above; the request below is the plain one (a deferral that does not apply here is not an option of it).
+        if let Some(map) = v.as_object_mut() {
+            map.remove("layout");
+        }
         if v["expectedRevision"].is_null() {
             v["expectedRevision"] = json!(current.revision);
         }
@@ -957,6 +998,8 @@ impl EngineSession {
         with_scene: bool,
     ) -> Result<Value, String> {
         use crate::diff;
+        // The option is read (and refused when wrong) whether the revision is applied or not.
+        self.wants_defer(v)?;
         // Every expectation is checked first, whatever the diff finds (also for a payload-only or an empty one).
         diff::check_expected(
             v,

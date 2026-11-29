@@ -173,6 +173,7 @@ fn patch_with(
             removed: staged.removed,
             structure: staged.structure,
             edges: counts,
+            changed: staged.nodes_changed.into_iter().collect(),
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
@@ -194,6 +195,10 @@ pub(crate) struct Staged {
     pub edges_dropped: Vec<String>,
     pub edges_added: Vec<String>,
     pub nodes_added: Vec<String>,
+    /// The ids of nodes the patch changed in place (the same id, other contents: a `changeNodes` of #292). Nothing fills it
+    /// yet; a patch that does must report them here, so that a deferred layout lays out the containers that hold them
+    /// (the incremental patch compares only the parent and shape of nodes in both drawings).
+    pub nodes_changed: Vec<String>,
     /// The number of edges of the source before the patch.
     pub edges_before: usize,
 }
@@ -244,6 +249,7 @@ fn stage_with(
             .map(|e| e.id.clone())
             .collect(),
         nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
+        nodes_changed: Vec::new(),
         edges_before,
     })
 }
@@ -297,6 +303,8 @@ pub(crate) struct Laid {
     pub removed: BTreeSet<String>,
     pub structure: Option<Arc<ViewStructure>>,
     pub edges: EdgeCounts,
+    /// Nodes changed in place since the drawing (`Staged::nodes_changed`): their containers are placed again.
+    pub changed: BTreeSet<String>,
     /// The revision of the result and the one its layout derives from.
     pub revision: u64,
     pub base_revision: u64,
@@ -313,6 +321,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         removed,
         structure,
         edges,
+        changed,
         revision,
         base_revision,
         patch_omitted,
@@ -383,7 +392,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             continue_patch: true,
             ..layout_options.clone()
         };
-        match incremental_patch(snapshot, &source, &projected, &continuing, edges) {
+        match incremental_patch(snapshot, &source, &projected, &continuing, edges, &changed) {
             Ok(mut local) => {
                 local.options.continue_patch = false;
                 note = Some(
@@ -598,6 +607,7 @@ fn incremental_patch(
     view: &Graph,
     options: &LayoutOptions,
     edges: EdgeCounts,
+    changed: &BTreeSet<String>,
 ) -> Result<Snapshot, String> {
     let before = &snapshot.graph;
     if snapshot.boxes.is_empty() || before.nodes.is_empty() {
@@ -669,6 +679,12 @@ fn incremental_patch(
     };
     for id in &added {
         up(Some(id), &mut dirty);
+    }
+    // A node changed in place (its contents, not its place in the tree) may change its size: its container is placed again.
+    for id in changed {
+        if let Some(node) = new_nodes.get(id.as_str()) {
+            up(node.parent_id.as_deref(), &mut dirty);
+        }
     }
     for id in &removed {
         let former = old_nodes[id].parent_id.as_deref();
