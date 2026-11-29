@@ -276,6 +276,50 @@ pub fn with_community_containers(graph: &Graph, threshold: usize) -> Result<Grap
     with_community_containers_except(graph, threshold, &Hubs::default(), &Detection::default())
 }
 
+/// Provisional: the labels of the clusters `with_community_containers_except` adds, from what they depend on: `parent`
+/// (by index: the `real` nodes of the graph first, then the clusters, each with its container or cluster), the edges
+/// per graph node by weight (`degree`: self-loops once, unresolved edges not at all), the clusters' ids (the one that
+/// gathers children without links is named for what it is) and the name of a graph node (its label, else its id). A
+/// cluster is named after the best connected node below it (ties to the earlier node) with the number of the others:
+/// `parse +11`.
+pub fn community_cluster_labels(
+    real: usize,
+    parent: &[Option<usize>],
+    degree: &[usize],
+    cluster_ids: &[&str],
+    node_name: &dyn Fn(usize) -> String,
+) -> Vec<String> {
+    let total = real + cluster_ids.len();
+    // The graph nodes below every added cluster, and the best connected of them.
+    let mut below: Vec<usize> = vec![0; total];
+    let mut best: Vec<Option<usize>> = vec![None; total];
+    for node in 0..real {
+        let mut up = parent[node];
+        while let Some(cluster) = up {
+            if cluster >= real {
+                below[cluster] += 1;
+                if best[cluster].is_none_or(|b| degree[node] > degree[b]) {
+                    best[cluster] = Some(node);
+                }
+            }
+            up = parent[cluster];
+        }
+    }
+    (real..total)
+        .map(|cluster| {
+            let name = best[cluster].map_or_else(|| "community".to_string(), node_name);
+            // The gathering of the children without links is named for what it is.
+            if cluster_ids[cluster - real].ends_with(":unlinked") {
+                format!("unlinked ({})", below[cluster])
+            } else if below[cluster] > 1 {
+                format!("{name} +{}", below[cluster] - 1)
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
 /// `with_community_containers`, leaving the `hubs` out of Louvain (`with_communities_except`): a hub stays a direct
 /// child of its container instead of pulling the others into one community. `detection` chooses the algorithm and the
 /// resolution (#237; the default: Louvain at 1).
@@ -318,45 +362,21 @@ pub fn with_community_containers_except(
             }
         }
     }
-    // The graph nodes below every added cluster, and the best connected of them.
-    let mut below: Vec<usize> = vec![0; h.ids.len()];
-    let mut best: Vec<Option<usize>> = vec![None; h.ids.len()];
-    for node in 0..h.real {
-        let mut up = h.parent[node];
-        while let Some(cluster) = up {
-            if cluster >= h.real {
-                below[cluster] += 1;
-                if best[cluster].is_none_or(|b| degree[node] > degree[b]) {
-                    best[cluster] = Some(node);
-                }
-            }
-            up = h.parent[cluster];
-        }
-    }
     let mut out = graph.clone();
     for (i, node) in out.nodes.iter_mut().enumerate() {
         node.parent_id = h.parent[i].map(|p| h.ids[p].clone());
     }
-    for cluster in h.real..h.ids.len() {
-        let name = best[cluster].map_or_else(
-            || "community".to_string(),
-            |b| {
-                let node = &graph.nodes[b];
-                if node.label.is_empty() {
-                    node.id.clone()
-                } else {
-                    node.label.clone()
-                }
-            },
-        );
-        // The gathering of the children without links is named for what it is.
-        let label = if h.ids[cluster].ends_with(":unlinked") {
-            format!("unlinked ({})", below[cluster])
-        } else if below[cluster] > 1 {
-            format!("{name} +{}", below[cluster] - 1)
+    let cluster_ids: Vec<&str> = h.ids[h.real..].iter().map(String::as_str).collect();
+    let labels = community_cluster_labels(h.real, &h.parent, &degree, &cluster_ids, &|b| {
+        let node = &graph.nodes[b];
+        if node.label.is_empty() {
+            node.id.clone()
         } else {
-            name
-        };
+            node.label.clone()
+        }
+    });
+    for (k, label) in labels.into_iter().enumerate() {
+        let cluster = h.real + k;
         out.nodes.push(Node {
             id: h.ids[cluster].clone(),
             kind: COMMUNITY_KIND.into(),

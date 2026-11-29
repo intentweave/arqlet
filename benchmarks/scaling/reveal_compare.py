@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Median seconds of toggle and reveal per size, before and after (#261), from two `throughput.py` result files, as a
+"""Median seconds of toggle and reveal per size, before and after (#261, #260), from two `throughput.py` result files, as a
 Markdown table with the range of repetitions and of the 1-minute load before the rows.
 
     python3 benchmarks/scaling/reveal_compare.py BEFORE.jsonl AFTER.jsonl
@@ -7,7 +7,7 @@ Markdown table with the range of repetitions and of the 1-minute load before the
 import json, statistics, sys
 from collections import defaultdict
 
-MESSAGES = ["toggle-open", "toggle-close", "reveal"]
+MESSAGES = ["toggle-open", "toggle-close", "reveal", "patch-small", "patch-large"]
 
 
 def rows(path):

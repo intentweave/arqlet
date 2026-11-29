@@ -668,146 +668,33 @@ fn with_communities_where(
             .iter()
             .map(|&(a, b, w)| (local[&a], local[&b], w))
             .collect();
-        // Hubs: named, or with at least `min_links` links here; their links are left out of Louvain.
-        let mut hub = vec![false; members.len()];
-        if !hubs.is_empty() {
-            let mut strength = vec![0.; members.len()];
-            for &(a, b, w) in &all_links {
-                strength[a] += w;
-                strength[b] += w;
+        let member_ids: Vec<&str> = members.iter().map(|&m| h.ids[m].as_str()).collect();
+        let made = match container_clusters(
+            &name,
+            container,
+            &member_ids,
+            all_links,
+            hubs,
+            detection,
+            &|id| taken.contains(id),
+            budget,
+        )? {
+            ContainerOutcome::Left => continue,
+            ContainerOutcome::OverBudget => {
+                // Over budget: the container stays as it is, its hubs included.
+                budget.unclustered.push(container);
+                continue;
             }
-            for (k, &m) in members.iter().enumerate() {
-                hub[k] = hubs.nodes.contains(&h.ids[m])
-                    || hubs.min_links.is_some_and(|min| strength[k] >= min);
-            }
-            // The share `top` of the linked children with the most links (ties by their order here).
-            if let Some(share) = hubs.top.filter(|s| *s > 0.) {
-                let mut linked: Vec<usize> =
-                    (0..members.len()).filter(|&k| strength[k] > 0.).collect();
-                linked.sort_by(|&a, &b| strength[b].total_cmp(&strength[a]).then(a.cmp(&b)));
-                let take = ((linked.len() as f64 * share.min(1.)).ceil() as usize)
-                    .max(1)
-                    .min(linked.len());
-                for &k in &linked[..take] {
-                    hub[k] = true;
-                }
-            }
-        }
-        let links: Vec<(usize, usize, f64)> = all_links
-            .into_iter()
-            .filter(|&(a, b, _)| !hub[a] && !hub[b])
-            .collect();
-        let mut linked = vec![false; members.len()];
-        for &(a, b, _) in &links {
-            linked[a] = true;
-            linked[b] = true;
-        }
-        // A container whose children are mostly without links (a file of type declarations, say) has no communities
-        // to find: splitting it would only add a level that gathers the unlinked ones.
-        let others = members.len() - hub.iter().filter(|h| **h).count();
-        if linked.iter().filter(|l| **l).count() * 2 < others {
-            continue;
-        }
-        // The levels of Louvain (or Leiden), from the members up: `levels[l][c]` is the community at level l + 1 of
-        // community c at level l (level 0: the members).
-        let Some(levels) = budget.piece("clustering", container, |meter| {
-            community_levels(members.len(), &links, detection, meter)
-        }) else {
-            // Over budget: the container stays as it is, its hubs included.
-            budget.unclustered.push(container);
-            continue;
+            ContainerOutcome::Clusters(made) => made,
         };
-        // Clusters per level, top down, so that every cluster's parent exists when it is made.
-        let mut cluster_of: Vec<Vec<Option<usize>>> = Vec::new();
-        let mut sizes: Vec<Vec<usize>> = vec![vec![1; members.len()]];
-        for level in &levels {
-            let count = level.iter().copied().max().map_or(0, |m| m + 1);
-            let mut size = vec![0usize; count];
-            for (c, &up) in level.iter().enumerate() {
-                size[up] += sizes.last().unwrap()[c];
-            }
-            sizes.push(size);
+        let base = ids.len();
+        for (id, under) in &made.clusters {
+            ids.push(id.clone());
+            parent.push(under.map(|k| base + k).or(owner));
         }
-        // How many communities of the level below each community holds: a community holding one is no cluster.
-        let mut parts: Vec<Vec<usize>> = Vec::new();
-        for level in &levels {
-            let count = level.iter().copied().max().map_or(0, |m| m + 1);
-            let mut part = vec![0usize; count];
-            for &up in level {
-                part[up] += 1;
-            }
-            parts.push(part);
-        }
-        for (l, part) in parts.iter().enumerate().rev() {
-            let mut made = vec![None; part.len()];
-            for c in 0..part.len() {
-                // A community smaller than `MIN_COMMUNITY` is no cluster (its members join the cluster above); nor one
-                // that only repeats its child.
-                if sizes[l + 1][c] < MIN_COMMUNITY || part[c] < 2 {
-                    continue;
-                }
-                let under = match cluster_of.last() {
-                    // The cluster of the level above that holds it, else the container.
-                    Some(above) => {
-                        let up = levels[l + 1][c];
-                        above[up].or(owner)
-                    }
-                    None => owner,
-                };
-                // The top level holding everything is the container itself.
-                if l + 1 == levels.len() && part.len() == 1 {
-                    continue;
-                }
-                made[c] = Some(add_cluster(
-                    &mut ids,
-                    &mut parent,
-                    &taken,
-                    &name,
-                    &format!("{}.{c}", l + 1),
-                    under,
-                )?);
-            }
-            // A community without a cluster passes its parent down.
-            if let Some(above) = cluster_of.last() {
-                for c in 0..part.len() {
-                    if made[c].is_none() {
-                        made[c] = above[levels[l + 1][c]];
-                    }
-                }
-            }
-            cluster_of.push(made);
-        }
-        // Members: under their community's cluster at the lowest level, if any; members without links together.
-        let lowest = cluster_of.last();
-        let mut unlinked = None;
-        let alone = (0..members.len())
-            .filter(|&k| !linked[k] && !hub[k])
-            .count();
         for (k, &m) in members.iter().enumerate() {
-            // A hub stays a direct child of the container.
-            if hub[k] {
-                continue;
-            }
-            if !linked[k] {
-                if alone >= 2 {
-                    if unlinked.is_none() {
-                        unlinked = Some(add_cluster(
-                            &mut ids,
-                            &mut parent,
-                            &taken,
-                            &name,
-                            "unlinked",
-                            owner,
-                        )?);
-                    }
-                    parent[m] = unlinked;
-                }
-                continue;
-            }
-            if let (Some(lowest), Some(first)) = (lowest, levels.first()) {
-                if let Some(cluster) = lowest[first[k]] {
-                    parent[m] = Some(cluster);
-                }
+            if let Some(cluster) = made.member[k] {
+                parent[m] = Some(base + cluster);
             }
         }
     }
@@ -1013,6 +900,183 @@ pub fn cluster_labels(h: &Hierarchy, labels: &[&str]) -> Vec<String> {
         out[c - h.real] = format!("≈ {}", name(chosen));
     }
     out
+}
+
+/// What `container_clusters` makes of one container.
+pub enum ContainerOutcome {
+    /// The container stays as it is (mostly children without links, or no community found worth a cluster).
+    Left,
+    /// Louvain did not fit into the budget.
+    OverBudget,
+    Clusters(ContainerClusters),
+}
+
+/// The clusters of one container (provisional): in the order they are made, each with the cluster it sits in (a local
+/// index into `clusters`; `None`: the container itself), and for every member (by its place in the container) the cluster
+/// it joins, if any.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContainerClusters {
+    pub clusters: Vec<(String, Option<usize>)>,
+    pub member: Vec<Option<usize>>,
+}
+
+/// Provisional: the communities of one container, as `with_communities_within` makes them for it, from what they depend
+/// on alone: the container's name (`#` for the root), its members' ids in order, and the links between its members
+/// (local indices, each pair once with the smaller first, in index order), plus the hubs and the detection. The ids of
+/// the clusters are `community:<name>:<label>`; `taken` says whether the graph has a node of an id (such a cluster is
+/// refused). A container's clusters depend on nothing else, so a container whose members and links are the same has the
+/// same clusters, and a host that keeps them need compute only the containers that changed.
+#[allow(clippy::too_many_arguments)]
+pub fn container_clusters(
+    name: &str,
+    container: Container,
+    member_ids: &[&str],
+    all_links: Vec<(usize, usize, f64)>,
+    hubs: &Hubs,
+    detection: &Detection,
+    taken: &dyn Fn(&str) -> bool,
+    budget: &mut Budget,
+) -> Result<ContainerOutcome, String> {
+    let count = member_ids.len();
+    // Hubs: named, or with at least `min_links` links here; their links are left out of Louvain.
+    let mut hub = vec![false; count];
+    if !hubs.is_empty() {
+        let mut strength = vec![0.; count];
+        for &(a, b, w) in &all_links {
+            strength[a] += w;
+            strength[b] += w;
+        }
+        for k in 0..count {
+            hub[k] = hubs.nodes.contains(member_ids[k])
+                || hubs.min_links.is_some_and(|min| strength[k] >= min);
+        }
+        // The share `top` of the linked children with the most links (ties by their order here).
+        if let Some(share) = hubs.top.filter(|s| *s > 0.) {
+            let mut linked: Vec<usize> = (0..count).filter(|&k| strength[k] > 0.).collect();
+            linked.sort_by(|&a, &b| strength[b].total_cmp(&strength[a]).then(a.cmp(&b)));
+            let take = ((linked.len() as f64 * share.min(1.)).ceil() as usize)
+                .max(1)
+                .min(linked.len());
+            for &k in &linked[..take] {
+                hub[k] = true;
+            }
+        }
+    }
+    let links: Vec<(usize, usize, f64)> = all_links
+        .into_iter()
+        .filter(|&(a, b, _)| !hub[a] && !hub[b])
+        .collect();
+    let mut linked = vec![false; count];
+    for &(a, b, _) in &links {
+        linked[a] = true;
+        linked[b] = true;
+    }
+    // A container whose children are mostly without links (a file of type declarations, say) has no communities
+    // to find: splitting it would only add a level that gathers the unlinked ones.
+    let others = count - hub.iter().filter(|h| **h).count();
+    if linked.iter().filter(|l| **l).count() * 2 < others {
+        return Ok(ContainerOutcome::Left);
+    }
+    // The levels of Louvain (or Leiden), from the members up: `levels[l][c]` is the community at level l + 1 of
+    // community c at level l (level 0: the members).
+    let Some(levels) = budget.piece("clustering", container, |meter| {
+        community_levels(count, &links, detection, meter)
+    }) else {
+        return Ok(ContainerOutcome::OverBudget);
+    };
+    let mut clusters: Vec<(String, Option<usize>)> = Vec::new();
+    let mut add = |label: &str, under: Option<usize>| -> Result<usize, String> {
+        let id = format!("{COMMUNITY_PREFIX}{name}:{label}");
+        if taken(&id) {
+            return Err(format!(
+                "A node of the graph has the id of a community: {id}"
+            ));
+        }
+        clusters.push((id, under));
+        Ok(clusters.len() - 1)
+    };
+    // Clusters per level, top down, so that every cluster's parent exists when it is made.
+    let mut cluster_of: Vec<Vec<Option<usize>>> = Vec::new();
+    let mut sizes: Vec<Vec<usize>> = vec![vec![1; count]];
+    for level in &levels {
+        let n = level.iter().copied().max().map_or(0, |m| m + 1);
+        let mut size = vec![0usize; n];
+        for (c, &up) in level.iter().enumerate() {
+            size[up] += sizes.last().unwrap()[c];
+        }
+        sizes.push(size);
+    }
+    // How many communities of the level below each community holds: a community holding one is no cluster.
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    for level in &levels {
+        let n = level.iter().copied().max().map_or(0, |m| m + 1);
+        let mut part = vec![0usize; n];
+        for &up in level {
+            part[up] += 1;
+        }
+        parts.push(part);
+    }
+    for (l, part) in parts.iter().enumerate().rev() {
+        let mut made = vec![None; part.len()];
+        for c in 0..part.len() {
+            // A community smaller than `MIN_COMMUNITY` is no cluster (its members join the cluster above); nor one
+            // that only repeats its child.
+            if sizes[l + 1][c] < MIN_COMMUNITY || part[c] < 2 {
+                continue;
+            }
+            let under = match cluster_of.last() {
+                // The cluster of the level above that holds it, else the container.
+                Some(above) => {
+                    let up = levels[l + 1][c];
+                    above[up]
+                }
+                None => None,
+            };
+            // The top level holding everything is the container itself.
+            if l + 1 == levels.len() && part.len() == 1 {
+                continue;
+            }
+            made[c] = Some(add(&format!("{}.{c}", l + 1), under)?);
+        }
+        // A community without a cluster passes its parent down.
+        if let Some(above) = cluster_of.last() {
+            for c in 0..part.len() {
+                if made[c].is_none() {
+                    made[c] = above[levels[l + 1][c]];
+                }
+            }
+        }
+        cluster_of.push(made);
+    }
+    // Members: under their community's cluster at the lowest level, if any; members without links together.
+    let lowest = cluster_of.last();
+    let mut unlinked = None;
+    let alone = (0..count).filter(|&k| !linked[k] && !hub[k]).count();
+    let mut member: Vec<Option<usize>> = vec![None; count];
+    for k in 0..count {
+        // A hub stays a direct child of the container.
+        if hub[k] {
+            continue;
+        }
+        if !linked[k] {
+            if alone >= 2 {
+                if unlinked.is_none() {
+                    unlinked = Some(add("unlinked", None)?);
+                }
+                member[k] = unlinked;
+            }
+            continue;
+        }
+        if let (Some(lowest), Some(first)) = (lowest, levels.first()) {
+            if let Some(cluster) = lowest[first[k]] {
+                member[k] = Some(cluster);
+            }
+        }
+    }
+    Ok(ContainerOutcome::Clusters(ContainerClusters {
+        clusters,
+        member,
+    }))
 }
 
 /// Adds a cluster `community:<container>:<label>` under `under`; refused when the graph has a node of that id.

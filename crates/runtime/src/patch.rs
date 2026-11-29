@@ -4,15 +4,73 @@
 //! out from scratch, so the drawing is the one a fresh import of the changed graph gets with the same view; other views
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
-use crate::{abstracts, project_view, view_options, View};
-use arqlet_model::{validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot};
+mod incremental;
+
+use crate::{abstracts, project_view_on, view_options, View};
+use arqlet_model::{
+    validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot, ViewStructure,
+};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub fn patch_snapshot(
     snapshot: &Snapshot,
     expected_revision: u64,
     expected_layout_version: u64,
     patch: &GraphPatch,
+) -> Result<Snapshot, String> {
+    patch_with(
+        snapshot,
+        expected_revision,
+        expected_layout_version,
+        patch,
+        true,
+    )
+}
+
+/// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the
+/// incremental one against.
+#[cfg(test)]
+pub(crate) fn patch_snapshot_whole(
+    snapshot: &Snapshot,
+    expected_revision: u64,
+    expected_layout_version: u64,
+    patch: &GraphPatch,
+) -> Result<Snapshot, String> {
+    patch_with(
+        snapshot,
+        expected_revision,
+        expected_layout_version,
+        patch,
+        false,
+    )
+}
+
+/// Whether a patch on this snapshot updates the structure it keeps (#260), so that a session holds it through the patch.
+pub(crate) fn builds_on_structure(snapshot: &Snapshot) -> bool {
+    incremental::base_of(snapshot).is_some()
+}
+
+/// `structure` marked as one of a validated source and a validated view, with its base.
+fn trusted(structure: &Arc<ViewStructure>) -> Arc<ViewStructure> {
+    Arc::new(ViewStructure {
+        source: structure.source.clone(),
+        key: structure.key.clone(),
+        view: structure.view.clone(),
+        validated: true,
+        source_validated: true,
+        index: structure.index.clone(),
+        partial: structure.partial.clone(),
+        base: structure.base.as_ref().map(trusted),
+    })
+}
+
+fn patch_with(
+    snapshot: &Snapshot,
+    expected_revision: u64,
+    expected_layout_version: u64,
+    patch: &GraphPatch,
+    incremental: bool,
 ) -> Result<Snapshot, String> {
     if snapshot.schema_version != 1 || snapshot.engine_version != arqlet_model::ENGINE_VERSION {
         return Err("Incompatible snapshot".into());
@@ -45,7 +103,20 @@ pub fn patch_snapshot(
         let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
         let mut graph = source.clone();
         graph.memberships = patched_memberships(&graph.memberships, patch)?;
-        validate(&graph)?;
+        // A source that passed `validate` (its structure says so) changes only in its memberships here.
+        let checked = incremental
+            && snapshot
+                .structure
+                .as_ref()
+                .zip(snapshot.source_graph.as_ref())
+                .is_some_and(|(kept, source)| {
+                    Arc::ptr_eq(&kept.source, source) && kept.source_validated
+                });
+        if checked {
+            graph.memberships.validate()?;
+        } else {
+            validate(&graph)?;
+        }
         let mut result = snapshot.clone();
         result.graph.memberships = graph.memberships.clone();
         if snapshot.source_graph.is_some() {
@@ -61,6 +132,157 @@ pub fn patch_snapshot(
             .ok_or("Layout version overflow")?;
         return Ok(result);
     }
+    // The incremental path (#260): the snapshot's structure, updated by the patch. A case it does not cover, and every
+    // refusal, takes the whole-graph path below, which says why.
+    let fast = if incremental {
+        incremental::base_of(snapshot)
+            .and_then(|base| incremental::apply(snapshot, &base, patch).ok().flatten())
+    } else {
+        None
+    };
+    let (source, omitted, removed, structure) = match fast {
+        Some(done) => (
+            done.source,
+            done.omitted,
+            done.removed.into_iter().collect::<BTreeSet<String>>(),
+            Some(done.structure),
+        ),
+        None => {
+            let (graph, omitted, removed) = patched_whole(snapshot, patch)?;
+            (Arc::new(graph), omitted, removed, None)
+        }
+    };
+    // The view state that names removed nodes forgets them.
+    let mut options = snapshot.options.clone();
+    for id in &removed {
+        options.pins.remove(id);
+        options.order_hints.remove(id);
+        options.container_sizing.remove(id);
+        options.node_sizes.remove(id);
+        options.node_rows.remove(id);
+        options.groups.remove(id);
+        options.partial.remove(id);
+    }
+    options.hidden.nodes.retain(|id| !removed.contains(id));
+    // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
+    // for the projection below, and kept with the result for the next view. The incremental path made it already.
+    let (structured, kept, validated) =
+        crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)?;
+    // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed.
+    let containers: BTreeSet<&str> = structured
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let collapsed: Vec<String> = snapshot
+        .collapsed_ids
+        .iter()
+        .filter(|id| containers.contains(id.as_str()))
+        .cloned()
+        .collect();
+    let index = kept
+        .as_ref()
+        .filter(|_| validated)
+        .map(|kept| kept.index.clone());
+    let View {
+        graph: view,
+        collapsed,
+        projected,
+        weights,
+    } = project_view_on(
+        structured.clone(),
+        index.as_deref(),
+        &collapsed,
+        &options,
+        abstracts(&options),
+    )?;
+    drop(structured);
+    let layout_options = if abstracts(&options) {
+        view_options(&view, &collapsed, &options, &weights)
+    } else {
+        options
+    };
+    // An abstracting view (level of detail, communities, groups) is laid out from scratch, as a toggle lays it out: there a
+    // warm start was slower and worse (benchmarks/results/toggle-layout-20261112.md; a patch that loaded 1 173 member
+    // edges into an opened container gave a drawing 45 times taller from the earlier places), and the drawing depends
+    // only on the graph and the view. Otherwise every node is placed again, starting from where the earlier layout put it.
+    // A view with buses likewise (#228, ADR 0029 C): the earlier drawing made it much worse there. Layered areas reused
+    // their earlier plans without the ordering an import rebuilds, and organic areas with bus bars started from the
+    // earlier places: 1 043 to 2 091 routes through nodes where an import has none, 1 374 where it has 36
+    // (benchmarks/results/bus-patch-20261127.md). Organic views with bus lines were already laid out as an import.
+    // Provisional (`incrementalPatch`, #257, ADR 0029 B): a view that does not abstract keeps what the patch does not touch;
+    // a large patch, or a local result that fails the cheap checks, takes the path below (and says so).
+    let mut note = None;
+    let local_layout = if layout_options.incremental_patch && !abstracts(&layout_options) {
+        let continuing = LayoutOptions {
+            continue_patch: true,
+            ..layout_options.clone()
+        };
+        match incremental_patch(snapshot, &source, &projected, &continuing) {
+            Ok(mut local) => {
+                local.options.continue_patch = false;
+                note = Some(
+                    if local
+                        .edit_report
+                        .as_ref()
+                        .is_some_and(|r| r.complete_fallback)
+                    {
+                        format!("{INCREMENTAL_FULL}: the local result ran more routes through nodes than before, the engine's check took the complete layout")
+                    } else {
+                        INCREMENTAL_LOCAL.to_string()
+                    },
+                );
+                Some(local)
+            }
+            Err(reason) => {
+                note = Some(format!("{INCREMENTAL_FULL}: {reason}"));
+                None
+            }
+        }
+    } else {
+        if layout_options.incremental_patch {
+            note = Some(format!("{INCREMENTAL_FULL}: the view abstracts"));
+        }
+        None
+    };
+    let mut result = if let Some(local) = local_layout {
+        local
+    } else {
+        // The layout of a patch without the option, the option off for it (and on again in the snapshot).
+        let plain = LayoutOptions {
+            incremental_patch: false,
+            ..layout_options.clone()
+        };
+        let mut full = if abstracts(&layout_options) || has_buses(&projected) {
+            arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)?
+        } else {
+            let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
+            arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?
+        };
+        full.options.incremental_patch = layout_options.incremental_patch;
+        full
+    };
+    result.layout_diagnostics.extend(note);
+    result.revision = snapshot.revision + 1;
+    result.base_revision = Some(snapshot.revision);
+    result.layout_version = snapshot
+        .layout_version
+        .checked_add(1)
+        .ok_or("Layout version overflow")?;
+    result.source_graph = Some(source);
+    // The source passed `validate` and the view was projected: the next patch and views build on both.
+    result.structure = kept.map(|kept| trusted(&kept));
+    result.collapsed_ids = collapsed.into_iter().collect();
+    result.omitted_unresolved_edges = omitted;
+    Ok(result)
+}
+
+/// The source graph after the patch, by the whole graph: removals, additions, and what hangs on them (ports, buses),
+/// then validated whole. Also the number of edges left out for want of a target, and the removed node ids.
+fn patched_whole(
+    snapshot: &Snapshot,
+    patch: &GraphPatch,
+) -> Result<(Graph, usize, BTreeSet<String>), String> {
     let mut graph = snapshot
         .source_graph
         .as_deref()
@@ -178,116 +400,9 @@ pub fn patch_snapshot(
     // Provisional (ADR 0022 §5b): the memberships changed by dimension and group; validated with the graph below.
     graph.memberships = patched_memberships(&graph.memberships, patch)?;
     validate(&graph)?;
-    // The view state that names removed nodes forgets them.
-    let mut options = snapshot.options.clone();
-    for id in &removed {
-        options.pins.remove(id);
-        options.order_hints.remove(id);
-        options.container_sizing.remove(id);
-        options.node_sizes.remove(id);
-        options.node_rows.remove(id);
-        options.groups.remove(id);
-        options.partial.remove(id);
-    }
-    options.hidden.nodes.retain(|id| !removed.contains(id));
-    // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed.
-    let structured = crate::structured(&graph, &options)?;
-    let containers: BTreeSet<&str> = structured
-        .nodes
-        .iter()
-        .filter_map(|n| n.parent_id.as_deref())
-        .collect();
-    let collapsed: Vec<String> = snapshot
-        .collapsed_ids
-        .iter()
-        .filter(|id| containers.contains(id.as_str()))
-        .cloned()
-        .collect();
-    drop(structured);
-    let View {
-        graph: view,
-        collapsed,
-        projected,
-        weights,
-    } = project_view(&graph, &collapsed, &options, abstracts(&options))?;
-    let layout_options = if abstracts(&options) {
-        view_options(&view, &collapsed, &options, &weights)
-    } else {
-        options
-    };
-    // An abstracting view (level of detail, communities, groups) is laid out from scratch, as a toggle lays it out: there a
-    // warm start was slower and worse (benchmarks/results/toggle-layout-20261112.md; a patch that loaded 1 173 member
-    // edges into an opened container gave a drawing 45 times taller from the earlier places), and the drawing depends
-    // only on the graph and the view. Otherwise every node is placed again, starting from where the earlier layout put it.
-    // A view with buses likewise (#228, ADR 0029 C): the earlier drawing made it much worse there. Layered areas reused
-    // their earlier plans without the ordering an import rebuilds, and organic areas with bus bars started from the
-    // earlier places: 1 043 to 2 091 routes through nodes where an import has none, 1 374 where it has 36
-    // (benchmarks/results/bus-patch-20261127.md). Organic views with bus lines were already laid out as an import.
-    // Provisional (`incrementalPatch`, #257, ADR 0029 B): a view that does not abstract keeps what the patch does not touch;
-    // a large patch, or a local result that fails the cheap checks, takes the path below (and says so).
-    let mut note = None;
-    let incremental = if layout_options.incremental_patch && !abstracts(&layout_options) {
-        let continuing = LayoutOptions {
-            continue_patch: true,
-            ..layout_options.clone()
-        };
-        match incremental_patch(snapshot, &graph, &projected, &continuing) {
-            Ok(mut local) => {
-                local.options.continue_patch = false;
-                note = Some(
-                    if local
-                        .edit_report
-                        .as_ref()
-                        .is_some_and(|r| r.complete_fallback)
-                    {
-                        format!("{INCREMENTAL_FULL}: the local result ran more routes through nodes than before, the engine's check took the complete layout")
-                    } else {
-                        INCREMENTAL_LOCAL.to_string()
-                    },
-                );
-                Some(local)
-            }
-            Err(reason) => {
-                note = Some(format!("{INCREMENTAL_FULL}: {reason}"));
-                None
-            }
-        }
-    } else {
-        if layout_options.incremental_patch {
-            note = Some(format!("{INCREMENTAL_FULL}: the view abstracts"));
-        }
-        None
-    };
-    let mut result = if let Some(local) = incremental {
-        local
-    } else {
-        // The layout of a patch without the option, the option off for it (and on again in the snapshot).
-        let plain = LayoutOptions {
-            incremental_patch: false,
-            ..layout_options.clone()
-        };
-        let mut full = if abstracts(&layout_options) || has_buses(&projected) {
-            arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)?
-        } else {
-            let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
-            arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?
-        };
-        full.options.incremental_patch = layout_options.incremental_patch;
-        full
-    };
-    result.layout_diagnostics.extend(note);
-    result.revision = snapshot.revision + 1;
-    result.base_revision = Some(snapshot.revision);
-    result.layout_version = snapshot
-        .layout_version
-        .checked_add(1)
-        .ok_or("Layout version overflow")?;
     // The lists grew by pushes and extensions: trimmed, as the import trims the source graph it keeps (#263).
     graph.shrink_to_fit();
-    result.source_graph = Some(graph.into());
-    result.collapsed_ids = collapsed.into_iter().collect();
-    result.omitted_unresolved_edges = omitted;
-    Ok(result)
+    Ok((graph, omitted, removed))
 }
 
 /// `layoutDiagnostics` of a patch laid out under `incrementalPatch`: the local path ran, or the full layout did (with the reason).

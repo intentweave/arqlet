@@ -68,6 +68,20 @@ impl EngineSession {
     /// structure derives it again, as after a `load`. Held through such a request, it would sit beside the new graph's
     /// at the peak (#248).
     fn release_structure(&mut self) {
+        self.release_structure_unless_patchable(false);
+    }
+
+    /// `release_structure`, except that with `patching` a structure the incremental patch builds on (#260: it updates
+    /// the structure and its index instead of deriving them from the whole graph) is kept.
+    fn release_structure_unless_patchable(&mut self, patching: bool) {
+        if patching
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(crate::patch::builds_on_structure)
+        {
+            return;
+        }
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.structure = None;
         }
@@ -636,7 +650,7 @@ impl EngineSession {
     fn edit(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
         // A patch derives the structure of the changed graph itself (`patch_snapshot`): the earlier one is not held beside it.
         if v["op"].as_str() == Some("patch") && self.snapshot.is_some() {
-            self.release_structure();
+            self.release_structure_unless_patchable(true);
         }
         let current = self.current()?;
         let mut v = v.clone();
@@ -669,7 +683,7 @@ impl EngineSession {
             return Err("A change needs a patch, a payload or both".into());
         }
         if has_patch {
-            self.release_structure();
+            self.release_structure_unless_patchable(true);
         }
         let (snapshot, columns, content) = (
             self.snapshot.clone(),

@@ -207,6 +207,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Fixed
 
+- **A patch updates the structure instead of building it again** (#260, pure speedup, answers byte-identical; provisional):
+  the kept structure says that its source passed `validate` (new public field `ViewStructure::source_validated`: Rust code that builds a `ViewStructure` sets it; `GraphIndex` is unchanged), so a patch validates only
+  what it adds; it makes the new source graph and the index of the view from the old ones (no string sets over the whole
+  graph), keeps the communities of every container whose members and links did not change and computes the others with
+  the function the whole graph uses (`arqlet_layout::overview::container_clusters`, `communities::cluster_labels`), and
+  structures once instead of twice; the result keeps the structure, and the rests' index is derived from the structure's
+  index, so a reveal gains too. Cases it does not cover (`groups`, a grouping priority, a compacting filter, ports and bus
+  data, a source never validated by an import) and every refusal take the whole-graph path, with the same messages. Native
+  session, generated code-index graphs, medians of three on a loaded machine, against main with #268: a small patch at 1M
+  nodes 8.3 → 2.8 s (a toggle: 2.4 s), at 300k 2.7 → 1.2 s, at 100k 1.2 → 0.6 s; reveal at 1M 3.3 → 2.4 s; a session holds the
+  structure through a patch it can build on, so the peak of a large patch at 1M is 10 % above #268's (3.15 against 2.87 GB)
+  ([results](benchmarks/results/incremental-structure-20261128.md), identity driver `benchmarks/scaling/patch_identity.py`).
 - **A reveal no longer structures the whole source graph again** (#261, pure speedup, answers byte-identical): `partial`
   (the containers shown in part) was part of the key of the kept structure, so every reveal rebuilt communities, index
   and validation of the source graph. The structure is kept under what is shown in part (`ViewStructure::base`), and a

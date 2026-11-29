@@ -484,6 +484,121 @@ fn structure_key(options: &LayoutOptions) -> String {
     .expect("options serialize")
 }
 
+/// Provisional (#260): the lookup of a view derived from another by dropping and renumbering some nodes (`remap`: the new
+/// index of an old node, `None` for one that goes) and adding the nodes from `fresh_from` on, made from the old lookup's
+/// order by id instead of by sorting every id again: the new nodes are sorted and placed by binary search in the old order,
+/// whose own entries keep their relative order. The same lookup `GraphIndex::of_shared(new_view)` builds.
+pub(crate) fn lookup_after(
+    old: &arqlet_model::NodeLookup,
+    old_view: &Graph,
+    new_view: &std::sync::Arc<Graph>,
+    remap: &dyn Fn(usize) -> Option<usize>,
+    fresh_from: usize,
+) -> arqlet_model::NodeLookup {
+    let before: Vec<usize> = old.values().copied().collect();
+    let mut fresh: Vec<usize> = (fresh_from..new_view.nodes.len()).collect();
+    fresh.sort_unstable_by(|&a, &b| {
+        new_view.nodes[a]
+            .id
+            .cmp(&new_view.nodes[b].id)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut order = Vec::with_capacity(new_view.nodes.len());
+    let mut from = 0;
+    for &f in &fresh {
+        let id = new_view.nodes[f].id.as_str();
+        let at = from + before[from..].partition_point(|&o| old_view.nodes[o].id.as_str() <= id);
+        order.extend(before[from..at].iter().filter_map(|&o| remap(o)));
+        // An old node of the same id (one that goes, or a source node the new one repeats) stays before the new one, as the
+        // first node of an id is the one an index keeps.
+        order.push(f);
+        from = at;
+    }
+    order.extend(before[from..].iter().filter_map(|&o| remap(o)));
+    // Equal ids: the first node of an id only (a valid graph has none).
+    order.dedup_by(|b, a| new_view.nodes[*a].id == new_view.nodes[*b].id);
+    arqlet_model::NodeLookup::Shared {
+        graph: new_view.clone(),
+        order,
+    }
+}
+
+/// Provisional (#260): the structure's view with the rests of `partial` made (`arqlet_layout::communities::with_partial`),
+/// and the index of that view, made from the structure's index instead of by walking the whole view: the children not
+/// shown move into a node `rest:<container>`, which comes after the others.
+fn with_rests(
+    base: &ViewStructure,
+    partial: &BTreeMap<String, Vec<String>>,
+) -> Result<(std::sync::Arc<Graph>, GraphIndex), String> {
+    use arqlet_layout::communities::{REST_KIND, REST_PREFIX};
+    let view = &base.view;
+    let index = &base.index;
+    let n = view.nodes.len();
+    // The children of the containers named, by index (in the order of the nodes).
+    let wanted: BTreeMap<usize, usize> = partial
+        .keys()
+        .enumerate()
+        .filter_map(|(slot, c)| index.node.get(c.as_str()).map(|&i| (i, slot)))
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); partial.len()];
+    if !wanted.is_empty() {
+        for (i, p) in index.parent.iter().enumerate() {
+            if let Some(slot) = p.and_then(|p| wanted.get(&p)) {
+                children[*slot].push(i);
+            }
+        }
+    }
+    let mut nodes = view.nodes.clone();
+    let mut parent = index.parent.clone();
+    let mut added: Vec<Node> = Vec::new();
+    for (slot, (container, shown)) in partial.iter().enumerate() {
+        let rest = format!("{REST_PREFIX}{container}");
+        if index.node.contains_key(rest.as_str()) {
+            return Err(format!("A node of the graph has the id of a rest: {rest}"));
+        }
+        let Some(&at) = index.node.get(container.as_str()) else {
+            continue;
+        };
+        let hidden: Vec<usize> = children[slot]
+            .iter()
+            .copied()
+            .filter(|&i| !shown.contains(&nodes[i].id))
+            .collect();
+        if hidden.is_empty() {
+            continue;
+        }
+        let place = n + added.len();
+        for &i in &hidden {
+            nodes[i].parent_id = Some(rest.clone());
+            parent[i] = Some(place);
+        }
+        added.push(Node {
+            id: rest,
+            kind: REST_KIND.into(),
+            label: format!("+{} more", hidden.len()),
+            parent_id: Some(container.clone()),
+            shape: Default::default(),
+        });
+        parent.push(Some(at));
+    }
+    let mut container = index.container.clone();
+    for _ in &added {
+        container.push(true);
+    }
+    nodes.extend(added);
+    let graph = std::sync::Arc::new(view.clone_with_nodes(nodes));
+    let node = lookup_after(&index.node, view, &graph, &Some, n);
+    Ok((
+        graph,
+        GraphIndex {
+            node,
+            parent,
+            container,
+            ends: index.ends.clone(),
+        },
+    ))
+}
+
 /// Provisional (ADR 0019): the snapshot's source graph as the view structures it with `options`, and the structure to keep
 /// with the next snapshot. Taken from `snapshot.structure` when that was made for the same shared source graph and the
 /// same structure options (`structure_key`); otherwise computed (`structured`) and returned to be kept. A snapshot without
@@ -499,8 +614,31 @@ pub(crate) fn structure_of(
     ),
     String,
 > {
-    let Some(source) = snapshot.source_graph.as_ref() else {
-        let view = structured(&snapshot.graph, options)?.into_owned();
+    structure_of_parts(
+        snapshot.source_graph.as_ref(),
+        &snapshot.graph,
+        snapshot.structure.as_ref(),
+        options,
+    )
+}
+
+/// `structure_of` from the parts of a snapshot it reads (its shared source graph, its graph, its kept structure), for a
+/// caller that has them without a snapshot (a patch has the new source and the structure it made, not a copy of the view).
+pub(crate) fn structure_of_parts(
+    source: Option<&std::sync::Arc<Graph>>,
+    graph: &Graph,
+    kept_structure: Option<&std::sync::Arc<ViewStructure>>,
+    options: &LayoutOptions,
+) -> Result<
+    (
+        std::sync::Arc<Graph>,
+        Option<std::sync::Arc<ViewStructure>>,
+        bool,
+    ),
+    String,
+> {
+    let Some(source) = source else {
+        let view = structured(graph, options)?.into_owned();
         return Ok((std::sync::Arc::new(view), None, false));
     };
     let key = structure_key(options);
@@ -509,9 +647,7 @@ pub(crate) fn structure_of(
     let none = BTreeMap::new();
     let wanted = if derive { &options.partial } else { &none };
     let mut base = None;
-    if let Some(kept) = snapshot
-        .structure
-        .as_ref()
+    if let Some(kept) = kept_structure
         .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, source) && kept.key == key)
     {
         if kept.partial == *wanted {
@@ -544,6 +680,9 @@ pub(crate) fn structure_of(
                 index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
                 view,
                 validated: false,
+                source_validated: kept_structure.is_some_and(|kept| {
+                    std::sync::Arc::ptr_eq(&kept.source, source) && kept.source_validated
+                }),
                 partial: BTreeMap::new(),
                 base: None,
             })
@@ -552,18 +691,16 @@ pub(crate) fn structure_of(
     if !derive {
         return Ok((base.view.clone(), Some(base), false));
     }
-    // The rests are made on the structure's view: the same graph `structured` makes with `partial`.
-    let view = std::sync::Arc::new(arqlet_layout::communities::with_partial(
-        &base.view,
-        &options.partial,
-    )?);
+    // The rests are made on the structure's view: the same graph `structured` makes with `partial`, and its index.
+    let (view, index) = with_rests(&base, &options.partial)?;
     let kept = std::sync::Arc::new(ViewStructure {
         source: source.clone(),
         key: base.key.clone(),
-        index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
+        index: std::sync::Arc::new(index),
         view: view.clone(),
         // A view made of a valid one by rests (unique ids checked) is valid.
         validated: base.validated,
+        source_validated: base.source_validated,
         partial: options.partial.clone(),
         base: Some(base.clone()),
     });
@@ -1025,6 +1162,7 @@ fn layout_prepared(
                     index,
                     view: shared,
                     validated: true,
+                    source_validated: true,
                     partial: BTreeMap::new(),
                     base: None,
                 })
@@ -1290,6 +1428,7 @@ fn validated_structure(kept: &std::sync::Arc<ViewStructure>) -> std::sync::Arc<V
         key: kept.key.clone(),
         view: kept.view.clone(),
         validated: true,
+        source_validated: kept.source_validated,
         index: kept.index.clone(),
         partial: kept.partial.clone(),
         base: kept.base.as_ref().map(validated_structure),

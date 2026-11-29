@@ -429,6 +429,27 @@ pub struct Graph {
     pub memberships: Memberships,
 }
 
+impl Graph {
+    /// Provisional (#260): a copy of the graph with `nodes` in place of its own (which are not copied): a view of the
+    /// same edges, ports, buses and memberships with other nodes.
+    pub fn clone_with_nodes(&self, nodes: Vec<Node>) -> Graph {
+        Graph {
+            default_direction: self.default_direction.clone(),
+            container_directions: self.container_directions.clone(),
+            default_strategy: self.default_strategy.clone(),
+            container_strategies: self.container_strategies.clone(),
+            default_routing: self.default_routing.clone(),
+            container_routing: self.container_routing.clone(),
+            ports: self.ports.clone(),
+            edge_ports: self.edge_ports.clone(),
+            nodes,
+            edges: self.edges.clone(),
+            buses: self.buses.clone(),
+            memberships: self.memberships.clone(),
+        }
+    }
+}
+
 /// The graph as it is written. Each direction slot holds a direction, or the legacy `hybrid` or `shortest` where the graph
 /// has that strategy with a free direction. The field order is the one of earlier graphs.
 #[derive(Serialize)]
@@ -2266,6 +2287,9 @@ pub struct ViewStructure {
     pub view: std::sync::Arc<Graph>,
     /// Whether `view` passed validation (a projection of it succeeded); later projections need not validate it again.
     pub validated: bool,
+    /// Whether `source` passed `validate` (an import or a patch checked it): a patch then validates only what it adds
+    /// and removes (#260). `validated` says nothing of it: the view's containers can differ from the source's.
+    pub source_validated: bool,
     /// `view` by index, for its projections.
     pub index: std::sync::Arc<GraphIndex>,
     /// The containers `view` shows in part (`LayoutOptions::partial`), which `key` leaves out: `view` is `base`'s view with
