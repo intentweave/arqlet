@@ -134,9 +134,10 @@ for (const [name, query] of [
   requests.push(['diff of a revision, applied', {op: 'diff', snapshot: imported.snapshot, graph: revised, apply: true}]);
 }
 // In-place changes (#292): a relabel, a move of a container with its subtree, new ends of an edge (with a self-loop), a change
-// next to a removal and an addition, and the refusals, on a snapshot of organic-100: the same answers natively and in WASM.
+// next to a removal and an addition, and the refusals, on a snapshot of the hierarchical cloud-architecture graph: the same answers natively and in WASM.
 {
-  const base = graph('benchmarks/datasets/organic-100.json');
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const cloud = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: base, limit: 200}), maxBuffer: 1 << 30}).toString()).snapshot;
   const container = base.nodes.find(n => base.nodes.some(m => m.parentId === n.id));
   const parentOf = id => base.nodes.find(n => n.id === id)?.parentId ?? null;
   const under = new Set();
@@ -155,7 +156,7 @@ for (const [name, query] of [
     ['change, unknown id refused', {changeNodes: [{id: 'no-such-node', label: 'x'}]}],
   ];
   for (const [name, patch] of patches) {
-    requests.push([name, {op: 'patch', snapshot: imported.snapshot, expectedRevision: imported.snapshot.revision, expectedLayoutVersion: imported.snapshot.layoutVersion, patch}]);
+    requests.push([name, {op: 'patch', snapshot: cloud, expectedRevision: cloud.revision, expectedLayoutVersion: cloud.layoutVersion, patch}]);
   }
 }
 // The compact bookmark (#151): the same text from a view, and the same reading of it, natively and in WASM.
