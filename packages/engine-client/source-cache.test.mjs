@@ -373,27 +373,26 @@ test('properties are loaded on demand, only what is missing, and belong to their
   assert.deepEqual(after, {n0: {color: 'n0.color@2'}});
 });
 
-test('a new revision over the import limit goes straight to import, and is not refused for ever', async () => {
+test('the engine decides whether a diff can carry a revision, not a node count (#293)', async () => {
   const engine = diffEngine([]);
   const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
   let diffs = 0;
+  // A session that imported a selection answers every diff as not expressible; one that did not, applies it.
+  let bounded = false;
   const cache = createSourceCache({source, engine, importLimit: 5, createSession: (e, o) => {
     const s = withDiff(e, o);
-    s.diff = async (graph) => { diffs++; return graph.nodes.length > 5 ? {ok: false, error: 'sourceBounded'} : {ok: true, empty: false, expressible: true, applied: true}; };
+    s.diff = async () => { diffs++; return bounded ? {ok: true, empty: false, expressible: false, applied: false, reasons: ['bounded import']} : {ok: true, empty: false, expressible: true, applied: true}; };
     return s;
   }});
   await cache.use('a', () => {});
+  // Over the limit, but the session holds the whole graph: diff.
   source.set('a', 2, nodes(8));
-  assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'diff');
+  // The session says it cannot: import.
+  bounded = true;
   source.set('a', 3, nodes(9));
   assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
-  assert.equal(diffs, 0);
-  // Back under the limit: the held revision is bounded, so still an import, after which diffs are used again.
-  source.set('a', 4, nodes(4));
-  assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
-  source.set('a', 5, nodes(3));
-  assert.equal((await cache.use('a', (s, i) => i)).how, 'diff');
-  assert.equal(diffs, 1);
+  assert.equal(diffs, 2);
 });
 
 test('sources finishing at once under a tight budget do not wait for each other', async () => {

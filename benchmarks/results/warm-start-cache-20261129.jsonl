@@ -1,0 +1,27 @@
+{"node":"v24.21.0","platform":"darwin-arm64","reps":3,"engine":"native (@arqlet/node, release)"}
+{"size":100000,"prepare":{"importMs":913.3,"createSnapshotRecordMs":281.8,"zstdMs":29.4,"rawBytes":20399026,"zstdBytes":2002185,"gzipBytes":2041159,"bytesInMemory":55875615}}
+{"size":100000,"rep":0,"variant":"import","totalMs":1551.4,"readMs":86.3,"how":"load","bytesHeld":55875615,"rejected":{},"peakResident":449626112,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":0,"variant":"warm-zstd","totalMs":272.1,"readMs":126.3,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":294420480,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":0,"variant":"warm-zstd-nodigest","totalMs":238,"readMs":127.8,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":303595520,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":0,"variant":"warm-gzip","totalMs":267.9,"readMs":124.3,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":293322752,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":1,"variant":"import","totalMs":1558.7,"readMs":89.1,"how":"load","bytesHeld":55875615,"rejected":{},"peakResident":445644800,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":1,"variant":"warm-zstd","totalMs":272.7,"readMs":131.8,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":293830656,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":1,"variant":"warm-zstd-nodigest","totalMs":235.2,"readMs":126.2,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":303808512,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":1,"variant":"warm-gzip","totalMs":271.2,"readMs":128.9,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":292634624,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":2,"variant":"import","totalMs":1574,"readMs":89.4,"how":"load","bytesHeld":55875615,"rejected":{},"peakResident":447938560,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":2,"variant":"warm-zstd","totalMs":267.6,"readMs":129.1,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":294158336,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":2,"variant":"warm-zstd-nodigest","totalMs":239.5,"readMs":127.8,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":294092800,"load":[5.07,5.33,5.14]}
+{"size":100000,"rep":2,"variant":"warm-gzip","totalMs":275.1,"readMs":131.2,"how":"snapshot","bytesHeld":35917868,"rejected":{},"peakResident":303579136,"load":[5.07,5.33,5.14]}
+{"size":1000000,"prepare":{"importMs":6313.2,"createSnapshotRecordMs":2746,"zstdMs":274.5,"rawBytes":186967498,"zstdBytes":17627976,"gzipBytes":18351317,"bytesInMemory":538591526}}
+{"size":1000000,"rep":0,"variant":"import","totalMs":13832.7,"readMs":1157.3,"how":"load","bytesHeld":538591526,"rejected":{},"peakResident":3101818880,"load":[4.98,5.29,5.13]}
+{"size":1000000,"rep":0,"variant":"warm-zstd","totalMs":3775.3,"readMs":1368.9,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":2004746240,"load":[4.75,5.23,5.11]}
+{"size":1000000,"rep":0,"variant":"warm-zstd-nodigest","totalMs":2498.9,"readMs":1617.9,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":2004287488,"load":[4.75,5.23,5.11]}
+{"size":1000000,"rep":0,"variant":"warm-gzip","totalMs":2465.4,"readMs":1360.3,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":2022211584,"load":[4.61,5.19,5.09]}
+{"size":1000000,"rep":1,"variant":"import","totalMs":12262.4,"readMs":1005,"how":"load","bytesHeld":538591526,"rejected":{},"peakResident":3211640832,"load":[4.61,5.19,5.09]}
+{"size":1000000,"rep":1,"variant":"warm-zstd","totalMs":2299.2,"readMs":1209.2,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":2002567168,"load":[4.03,5.04,5.04]}
+{"size":1000000,"rep":1,"variant":"warm-zstd-nodigest","totalMs":2149.2,"readMs":1306.1,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":1999650816,"load":[4.03,5.04,5.04]}
+{"size":1000000,"rep":1,"variant":"warm-gzip","totalMs":2476.6,"readMs":1355.3,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":2083291136,"load":[4.03,5.02,5.03]}
+{"size":1000000,"rep":2,"variant":"import","totalMs":12656.5,"readMs":1033.6,"how":"load","bytesHeld":538591526,"rejected":{},"peakResident":3212656640,"load":[4.03,5.02,5.03]}
+{"size":1000000,"rep":2,"variant":"warm-zstd","totalMs":2432.5,"readMs":1312.5,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":1904656384,"load":[4.02,4.97,5.01]}
+{"size":1000000,"rep":2,"variant":"warm-zstd-nodigest","totalMs":2129.9,"readMs":1276.2,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":1999683584,"load":[4.02,4.97,5.01]}
+{"size":1000000,"rep":2,"variant":"warm-gzip","totalMs":2387.6,"readMs":1277.2,"how":"snapshot","bytesHeld":336829979,"rejected":{},"peakResident":2024390656,"load":[4.02,4.95,5.01]}

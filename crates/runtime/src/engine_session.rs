@@ -308,6 +308,8 @@ impl EngineSession {
             scene: Option<Value>,
             keep: Option<bool>,
             source: Option<arqlet_model::Graph>,
+            #[serde(rename = "nextMark")]
+            next_mark: Option<u64>,
         }
         if !input.contains("\"load\"") || !crate::protocol::is_object_text(input) {
             return None;
@@ -339,6 +341,10 @@ impl EngineSession {
         if load.keep != Some(true) {
             self.kept.clear();
         }
+        // Marks are never reused (#250): a session continued from a checkpoint takes the counter of the one it continues.
+        if let Some(next) = load.next_mark {
+            self.next_mark = self.next_mark.max(next);
+        }
         if let Some(content) = content {
             self.content = content;
         }
@@ -362,7 +368,11 @@ impl EngineSession {
             scene: Option<Value>,
             timings: Option<Value>,
         }
-        if !input.contains("\"import\"") || !crate::protocol::is_object_text(input) {
+        // An import that names `nextMark` (#250) goes the general way, which takes it out of the request.
+        if !input.contains("\"import\"")
+            || input.contains("\"nextMark\"")
+            || !crate::protocol::is_object_text(input)
+        {
             return None;
         }
         let head: Head = serde_json::from_str(input).ok()?;
@@ -443,11 +453,25 @@ impl EngineSession {
         match v["op"].as_str() {
             Some("import") => {
                 self.release_structure();
-                let request = Request::from_value(v)?;
+                // Provisional (#250): `nextMark` sets the counter of `keep`'s marks (never lower), so that a session
+                // started again for recovery does not give a mark that the lost one gave for another snapshot.
+                let next_mark = v.get("nextMark").and_then(Value::as_u64);
+                let request = if v.get("nextMark").is_some() {
+                    let mut plain = v.clone();
+                    if let Some(map) = plain.as_object_mut() {
+                        map.remove("nextMark");
+                    }
+                    Request::from_value(&plain)?
+                } else {
+                    Request::from_value(v)?
+                };
                 let answer = self.apply(handle(request), with_scene)?;
                 self.content = Default::default();
                 self.log.clear();
                 self.kept.clear();
+                if let Some(next) = next_mark {
+                    self.next_mark = self.next_mark.max(next);
+                }
                 Ok(answer)
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
@@ -500,6 +524,10 @@ impl EngineSession {
                 if let Some(loaded) = &self.content.loaded {
                     answer["loaded"] = loaded.to_json();
                 }
+                // Provisional (#250): `marks: true` adds the counter of `keep`'s marks, which `load` takes as `nextMark`.
+                if v.get("marks").and_then(Value::as_bool) == Some(true) {
+                    answer["nextMark"] = json!(self.next_mark);
+                }
                 Ok(answer)
             }
             Some("load") => {
@@ -526,6 +554,11 @@ impl EngineSession {
                 // a refinement): a revision is a counter, not a name of the graph.
                 if v["keep"].as_bool() != Some(true) {
                     self.kept.clear();
+                }
+                // Marks are never reused (#250): a session continued from a checkpoint takes the counter of the one it
+                // continues (`content` with `marks: true` gives it); the snapshots kept before are not carried.
+                if let Some(next) = v.get("nextMark").and_then(Value::as_u64) {
+                    self.next_mark = self.next_mark.max(next);
                 }
                 if let Some(content) = content {
                     self.content = content;
@@ -1137,8 +1170,13 @@ impl EngineSession {
             if nothing {
                 // No change to apply, but the mode ends, and the log says so for a replica.
                 let none = json!({"loaded": {"complete": true}});
-                self.content.apply(&none, None)?;
-                self.log.push(json!({"payload": none}))?;
+                let applied = self.content.apply(&none, None)?;
+                let sequence = self.log.push(json!({"payload": none}))?;
+                // `applied` stays false (no patch, no new revision), but the session did change: `changed` and the new
+                // numbers say so, so that a host that journals what it applied (#250) does not miss it.
+                answer["changed"] = json!(true);
+                answer["sequence"] = json!(sequence);
+                answer["contentRevision"] = applied["contentRevision"].clone();
                 return Ok(answer);
             }
             if group.get("payload").is_none() {
@@ -1332,6 +1370,71 @@ mod tests {
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../../../examples/fixtures/small.json")).unwrap()
+    }
+
+    /// #250: a `diff` that only completes the payload marks changes the session without a patch: it says `changed`, with the
+    /// new `sequence` and `contentRevision`; `applied` stays false. Other answers carry none of these fields.
+    #[test]
+    fn a_diff_that_completes_the_marks_says_it_changed() {
+        let mut session = EngineSession::new();
+        session.run_value(&json!({"op": "import", "graph": fixture(), "limit": 100}));
+        session.run_value(&json!({"op": "payload", "loaded": {}}));
+        let before = session.run_value(&json!({"op": "content"}));
+        let done = session.run_value(
+            &json!({"op": "diff", "graph": fixture(), "payload": {"nodes": {}, "edges": {}}, "apply": true}),
+        );
+        assert_eq!(done["ok"], json!(true), "{done}");
+        assert_eq!(done["applied"], json!(false));
+        assert_eq!(done["changed"], json!(true));
+        assert!(done["sequence"].as_u64() > before["sequence"].as_u64());
+        let content = session.run_value(&json!({"op": "content"}));
+        assert_eq!(content["sequence"], done["sequence"]);
+        assert_eq!(content["contentRevision"], done["contentRevision"]);
+        assert!(content.get("loaded").is_none(), "the mode ended");
+        // A diff that finds nothing, without marks to complete, has none of these fields.
+        let empty = session.run_value(&json!({"op": "diff", "graph": fixture(), "apply": true}));
+        assert!(
+            empty.get("changed").is_none() && empty.get("sequence").is_none(),
+            "{empty}"
+        );
+    }
+
+    /// #250: the counter of `keep`'s marks goes with `content` (`marks: true`) and comes back as `nextMark` of `load` and
+    /// `import`: a session continued from a checkpoint never gives a mark of the one it continues; `content` without
+    /// `marks` is unchanged.
+    #[test]
+    fn marks_are_never_reused_across_a_load() {
+        let mut session = EngineSession::new();
+        session.run_value(&json!({"op": "import", "graph": fixture(), "limit": 100}));
+        let first = session.run_value(&json!({"op": "keep"}));
+        assert_eq!(first["mark"], json!(1));
+        assert!(session
+            .run_value(&json!({"op": "content"}))
+            .get("nextMark")
+            .is_none());
+        let content = session.run_value(&json!({"op": "content", "marks": true}));
+        assert_eq!(content["nextMark"], json!(1));
+        let exported = session.run_value(&json!({"op": "export"}));
+        let mut fresh = EngineSession::new();
+        let loaded = fresh.run_value(
+            &json!({"op": "load", "snapshot": exported["snapshot"].clone(),
+            "nextMark": content["nextMark"].clone(), "scene": false}),
+        );
+        assert_eq!(loaded["ok"], json!(true), "{loaded}");
+        let mark = fresh.run_value(&json!({"op": "keep"}));
+        assert_eq!(mark["mark"], json!(2), "the count goes on");
+        assert_eq!(
+            fresh.run_value(&json!({"op": "recall", "mark": 1}))["evicted"],
+            json!(true)
+        );
+        // An import takes it too, and never lowers it.
+        let mut again = EngineSession::new();
+        let imported = again
+            .run_value(&json!({"op": "import", "graph": fixture(), "limit": 100, "nextMark": 4}));
+        assert_eq!(imported["ok"], json!(true), "{imported}");
+        assert_eq!(again.run_value(&json!({"op": "keep"}))["mark"], json!(5));
+        again.run_value(&json!({"op": "import", "graph": fixture(), "limit": 100, "nextMark": 2}));
+        assert_eq!(again.run_value(&json!({"op": "keep"}))["mark"], json!(6));
     }
 
     /// #250: `export` with `omitSource` leaves the source graph out and gives its digest; `load` with that snapshot and the

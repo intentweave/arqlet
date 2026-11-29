@@ -178,6 +178,8 @@ export interface DiffAnswer {
   /** Nothing differs. */
   empty: boolean;
   applied: boolean;
+  /** Provisional (#250): present (true) when nothing was applied as a patch but the session changed all the same: a payload that only completed the marks of what the host loaded. */
+  changed?: boolean;
   nodes: {added: number; removed: number; changed: number; rewritten: number};
   edges: {added: number; removed: number; changed: number; rewritten: number};
   memberships: boolean;
@@ -289,6 +291,11 @@ export interface Session {
    * view) at once, the changes still under way resolving as stale.
    */
   load(snapshot: Snapshot, options?: {reset?: boolean}): Promise<SessionResult>;
+  /**
+   * Provisional (#305): starts a resident session on a stored whole snapshot (one `exportSnapshot` gave, maybe in an earlier
+   * process), without a scene in the answer. Anything queued before is dropped, as for `import`. `content` and `sequence` are those of `content()` of the session it came from (`createSnapshotRecord` keeps them): with them the restored session equals it. Needs a resident session.
+   */
+  restore(snapshot: Snapshot, init?: {content?: {contentRevision: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>; loaded?: unknown}; sequence?: number}): Promise<SessionResult>;
   /** Provisional (#148): keeps the current snapshot under a mark (the same mark while it is unchanged); at most `limit` (default 32). */
   keep(options?: {limit?: number}): Promise<{ok: boolean; mark?: number; error?: string}>;
   /**
@@ -472,13 +479,19 @@ export interface SessionRecoveryOptions {
    * and never while a deferred layout is pending (an export would make it).
    */
   checkpoint?: 'auto' | 'journal' | 'change' | 'manual';
+  // Limits (provisional): snapshots kept by `keep` before a checkpoint are not carried (a `recall` of such a mark answers
+  // `evicted`; marks are never reused). The state of an overview made with the `overview` operation is not in a checkpoint:
+  // after a recovery from one, an overview continuing from it is refused until a new one is laid out.
   /** With `'auto'`: the share of the changes' own time a checkpoint may cost (default 0.25). */
   overhead?: number;
   /** Requests in the journal that make a checkpoint due (default 64). */
   maxJournal?: number;
   /** Estimated size of the journal that makes a checkpoint due (default 8 MiB). While a layout stays pending the journal is dropped at eight times this and the session cannot be recovered until a checkpoint is possible. */
   maxJournalBytes?: number;
-  /** Keep the graph given to `import` (a reference, no copy) to give back to the engine (default true). `false`: ask `source`. */
+  /**
+   * Keep the graph given to `import` (a reference, no copy) to give back to the engine. Default: true, and false where `source`
+   * is given (the host holds the graph; a whole graph per session is not kept here). With `false` and a `source`, a checkpoint is lean.
+   */
   keepSource?: boolean;
   /**
    * Gives the source graph when none is kept: `{reason: 'import'}` for the import the session started from, `{reason:
@@ -504,6 +517,12 @@ export interface SessionRecoveryState {
   lastCheckpoint: {ok: true; lean: boolean; ms: number} | null;
   /** Why recovery cannot be done (set after a failed recovery or an outgrown journal); requests are then answered with `recoveryFailed`. */
   failed: string | null;
+  /**
+   * Why a recovery now would not give the same session, until the next checkpoint (a `refine` with `budgetMs`, a wall-clock
+   * budget, stops where the machine's speed says; use `workBudget`). A recovery is then refused. A checkpoint follows by itself
+   * unless the policy is `'manual'`.
+   */
+  unreplayable: string | null;
 }
 
 /**

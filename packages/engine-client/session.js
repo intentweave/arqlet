@@ -162,8 +162,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   if (recoveryOption && !resident) throw Error('recovery needs a resident session');
   const recoveryOptions = recoveryOption ? (recoveryOption === true ? {} : recoveryOption) : null;
   const recovers = recoveryOptions !== null;
-  const {checkpoint: policy = 'auto', overhead = 0.25, maxJournal = 64, maxJournalBytes = 8 << 20, keepSource = true,
+  const {checkpoint: policy = 'auto', overhead = 0.25, maxJournal = 64, maxJournalBytes = 8 << 20,
     source: sourceOf, onRecover} = recoveryOptions ?? {};
+  // Where the host can give the source graph back (`source`), it is not kept here by default (a whole graph per session).
+  const keepSource = recoveryOptions?.keepSource ?? sourceOf === undefined;
   if (!['auto', 'journal', 'change', 'manual'].includes(policy)) throw TypeError("recovery.checkpoint is 'auto', 'journal', 'change' or 'manual'");
   // What recovery keeps (provisional, #250): `base` is the state to start from (`import`: the request, which holds the graph;
   // or `checkpoint`: a snapshot, lean when the host holds the graph, with the content and the change log's number), `journal`
@@ -174,13 +176,29 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   // took (a replay repeats them), `checkpointMs` what the last checkpoint took: the policy 'auto' renews the checkpoint when
   // the replay would cost more than `checkpointMs / overhead`, so staying recoverable costs at most `overhead` of the time the
   // changes take (an expensive change gets a checkpoint right after it, cheap ones share one).
+  // `state`: what the engine session was at last: `revision`, `layoutVersion`, the change log's `sequence` and the content's
+  // `contentRevision`, each as far as the answers said (a replay is checked against it). `mark`: the largest mark `keep` gave
+  // (marks are never reused, so a session started again continues the count). `unreplayable`: why a replay would not be
+  // the same session (a refine by wall clock) until the next checkpoint. `wantCheckpoint`: a checkpoint should be taken soon.
+  // `cpFailures`/`cpWait`: a failing checkpoint is not retried at every step.
   const rec = {baseMs: 0, journalMs: 0, checkpointMs: null, base: null, journal: [], bytes: 0, mode: null, graph: null, digest: null, sourceChanged: false, state: null,
-    failed: null, epoch: 0, recoveries: 0, checkpoints: 0, last: null, lastCheckpoint: null};
-  const keepState = answer => {
-    if (answer.revision !== undefined) rec.state = {revision: answer.revision, layoutVersion: answer.layoutVersion};
-  };
-  const newBase = base => {
+    failed: null, epoch: 0, recoveries: 0, checkpoints: 0, last: null, lastCheckpoint: null, mark: 0, unreplayable: null,
+    wantCheckpoint: false, cpFailures: 0, cpWait: 0};
+  // What the numbers of a state were after an answer: the latest the answers gave (a replay follows the same rule).
+  const follow = (state, answer) => ({...state,
+    ...(answer.revision !== undefined ? {revision: answer.revision, layoutVersion: answer.layoutVersion} : {}),
+    ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
+    ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {})});
+  // The numbers a base starts from (a checkpoint or a load names them; an import does not).
+  const startOf = base => ({sequence: base.sequence, contentRevision: base.content?.contentRevision});
+  const keepState = answer => { rec.state = follow(rec.state ?? {}, answer); };
+  const newBase = (base, answer) => {
     rec.base = {...base, mode: rec.mode};
+    rec.state = follow(startOf(base), answer);
+    rec.unreplayable = null;
+    rec.wantCheckpoint = false;
+    rec.cpFailures = 0;
+    rec.cpWait = 0;
     rec.journal = [];
     rec.bytes = 0;
     rec.journalMs = 0;
@@ -196,27 +214,40 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       if (request.mode === undefined) return;
       rec.mode = request.mode;
     }
-    if (op === 'diff' && !(request.apply && answer.applied)) return;
+    // A diff that only completed the payload marks (`changed`) changed the session without a new revision.
+    if (op === 'diff' && !(request.apply && (answer.applied || answer.changed))) return;
+    if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
     if (op === 'import') {
       rec.graph = keepSource ? request.graph : null;
       rec.digest = null;
-      newBase({kind: 'import', request: {...request, ...(keepSource ? {} : {graph: undefined})}});
+      newBase({kind: 'import', request: {...request, ...(keepSource ? {} : {graph: undefined})}, nextMark: rec.mark}, answer);
       rec.baseMs = ms;
-      keepState(answer);
       return;
     }
     if (op === 'load' && request.keep !== true) {
+      // The loaded snapshot is the base, with the content and the log's number it came with (a recovery loads them again).
+      // A whole snapshot is only a base until the next checkpoint can make it lean, when the host gives the graph back.
       rec.graph = null;
       rec.digest = null;
-      newBase({kind: 'checkpoint', snapshot: request.snapshot, content: null});
-      keepState(answer);
+      const whole = request.snapshot?.sourceGraph !== undefined && request.snapshot?.sourceGraph !== null;
+      newBase({kind: 'checkpoint', snapshot: request.snapshot, graph: keepSource && request.source ? request.source : null,
+        content: request.content ?? null, sequence: request.sequence, nextMark: Math.max(request.nextMark ?? 0, rec.mark)}, answer);
+      if (whole && !keepSource && sourceOf) rec.wantCheckpoint = true;
       return;
+    }
+    if ((op === 'refine' || op === 'refineProgressive') && request.budgetMs !== undefined) {
+      // A wall-clock budget stops where the machine's speed says: the same request on another run gives another layout.
+      rec.unreplayable = 'A refine with budgetMs (wall clock) ran since the last checkpoint; replaying it would not give the same layout (use workBudget, or take a checkpoint)';
     }
     if (!rec.base) return;
     rec.journal.push(request);
     rec.journalMs += ms;
     rec.bytes += weigh(request);
-    if (SOURCE_CHANGES.has(op)) rec.sourceChanged = true;
+    if (SOURCE_CHANGES.has(op)) {
+      rec.sourceChanged = true;
+      // A base without its graph (an import, or a lean checkpoint) asks the host for the graph it was taken from; once the source moved, only a new checkpoint is certain to.
+      if (sourceOf && !(rec.base.kind === 'import' ? rec.base.request.graph : rec.base.graph)) rec.wantCheckpoint = true;
+    }
     keepState(answer);
     // A journal that grows while a layout stays pending cannot be shortened by a checkpoint (it would make the layout): past
     // eight times the limit the session stops being recoverable until one can be taken, instead of growing without end.
@@ -225,6 +256,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       rec.journal = [];
       rec.bytes = 0;
       rec.journalMs = 0;
+      rec.unreplayable = null;
       rec.failed = 'The journal outgrew its limit while a layout was pending; take a checkpoint (session.layout() first)';
     }
   };
@@ -243,7 +275,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (base.kind === 'import') {
       const graph = base.request.graph ?? await sourceOf?.({reason: 'import'});
       if (!graph) throw Error('The imported graph is not kept (keepSource: false) and recovery.source gave none');
-      last = need(await fresh.run({...base.request, graph, scene: false}), 'import');
+      last = need(await fresh.run({...base.request, graph, scene: false, ...(base.nextMark ? {nextMark: base.nextMark} : {})}), 'import');
     } else {
       const lean = base.snapshot.sourceDigest !== undefined && base.snapshot.sourceDigest !== null;
       const graph = base.graph ?? (lean ? await sourceOf?.({reason: 'checkpoint', digest: base.snapshot.sourceDigest}) : null);
@@ -251,12 +283,20 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       last = need(await fresh.run({op: 'load', scene: false,
         snapshot: lean || !graph ? base.snapshot : {...base.snapshot, sourceGraph: graph},
         ...(lean ? {source: graph} : {}), ...(base.content ? {content: base.content} : {}),
-        ...(base.sequence !== undefined ? {sequence: base.sequence} : {})}), 'load');
+        ...(base.sequence !== undefined ? {sequence: base.sequence} : {}), ...(base.nextMark ? {nextMark: base.nextMark} : {})}), 'load');
     }
-    for (const entry of rec.journal) last = need(await fresh.run({...entry, scene: false}), `replay of ${entry.op}`);
+    let got = follow(startOf(base), last);
+    for (const entry of rec.journal) {
+      last = need(await fresh.run({...entry, scene: false}), `replay of ${entry.op}`);
+      got = follow(got, last);
+    }
     const state = rec.state;
-    if (state && last.revision !== undefined && (last.revision !== state.revision || last.layoutVersion !== state.layoutVersion)) {
-      throw Error(`The recovered session is at revision ${last.revision} layout ${last.layoutVersion}, expected ${state.revision} layout ${state.layoutVersion}`);
+    if (state) {
+      for (const key of ['revision', 'layoutVersion', 'sequence', 'contentRevision']) {
+        if (got[key] !== state[key]) {
+          throw Error(`The recovered session is at ${key} ${got[key]}, expected ${state[key]}`);
+        }
+      }
     }
     return {kind: base.kind, replayed: rec.journal.length};
   };
@@ -265,6 +305,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const reopen = (seen, old) => {
     if (seen !== rec.epoch) return Promise.resolve({ok: true});
     if (rec.failed) return Promise.resolve({ok: false, error: rec.failed});
+    if (rec.unreplayable) return Promise.resolve({ok: false, error: rec.unreplayable});
     rec.epoch++;
     const started = Date.now();
     const work = (async () => {
@@ -357,7 +398,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const exported = await engineRun({op: 'export', omitSource: true,
       ...(leanAsked ? (rec.digest ? {haveDigest: rec.digest} : {}) : {haveDigest: ''})});
     if (!exported.ok) return exported;
-    const content = await engineRun({op: 'content'});
+    const content = await engineRun({op: 'content', marks: true});
     if (!content.ok) return content;
     if (mine !== generation) return {ok: false, stale: true};
     const taken = exported.snapshot;
@@ -367,18 +408,27 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     let graph = rec.graph;
     let whole = taken;
     if (!exported.lean) {
-      // The graph came with the snapshot: hold it here, and keep the snapshot without it.
+      // The graph came with the snapshot: hold it here (unless the host gives it back, `keepSource: false`: then the
+      // snapshot is made lean with the digest, which the engine checks the host's graph against), and keep the snapshot without it.
       graph = taken.sourceGraph ?? null;
       const {sourceGraph: _graph, ...rest} = taken;
       whole = rest;
+      if (!keepSource && sourceOf && graph !== null && exported.sourceDigest && (taken.sourceBounded === undefined || taken.sourceBounded === null)) {
+        whole = {...rest, sourceDigest: exported.sourceDigest};
+        graph = null;
+      }
     }
-    if (!exported.lean && graph === null) return {ok: false, error: 'The engine gave no source graph'};
-    rec.graph = graph;
+    if (!exported.lean && graph === null && !whole.sourceDigest) return {ok: false, error: 'The engine gave no source graph'};
+    rec.graph = keepSource || !sourceOf ? graph : null;
     rec.digest = exported.sourceDigest ?? null;
     const empty = !content.loaded && content.contentRevision === 0 && !Object.keys(content.nodes ?? {}).length && !Object.keys(content.edges ?? {}).length;
-    const {ok: _ok, sequence, ...table} = content;
-    rec.base = {kind: 'checkpoint', snapshot: whole, graph: sourceOf && exported.lean ? null : graph, mode: rec.mode,
-      content: empty ? null : table, sequence};
+    const {ok: _ok, sequence, nextMark, ...table} = content;
+    rec.mark = Math.max(rec.mark, nextMark ?? 0);
+    rec.base = {kind: 'checkpoint', snapshot: whole, graph: sourceOf && (exported.lean || !graph) ? null : graph, mode: rec.mode,
+      content: empty ? null : table, sequence, nextMark: rec.mark};
+    rec.state = {...rec.state, ...startOf(rec.base)};
+    rec.unreplayable = null;
+    rec.wantCheckpoint = false;
     rec.journal = [];
     rec.bytes = 0;
     rec.journalMs = 0;
@@ -392,13 +442,19 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const afterStep = () => {
     if (!recovers || policy === 'manual' || !rec.base || snapshot?.layoutPending) return;
     const heavy = rec.journal.length >= maxJournal || rec.bytes >= maxJournalBytes;
-    const due = policy === 'change' ? rec.base.kind !== 'checkpoint' || rec.journal.length > 0
+    if (rec.cpWait > 0) { rec.cpWait--; return; }
+    const forced = rec.wantCheckpoint || rec.unreplayable !== null;
+    const due = forced ? true : policy === 'change' ? rec.base.kind !== 'checkpoint' || rec.journal.length > 0
       : policy === 'auto' ? heavy || ((rec.base.kind === 'import' || rec.journal.length > 0)
         && rec.baseMs + rec.journalMs >= (rec.checkpointMs ?? 50) / overhead)
       : heavy;
     if (!due) return;
     const mine = generation;
-    queue = queue.then(() => takeCheckpoint(mine)).then(r => { if (r.ok && !r.skipped) rec.lastCheckpoint = r; }).catch(() => {});
+    // A checkpoint that fails is tried again after 2, 4, ... 64 steps, not at every step.
+    const failed = () => { rec.cpFailures++; rec.cpWait = Math.min(2 ** rec.cpFailures, 64); };
+    queue = queue.then(() => takeCheckpoint(mine)).then(r => {
+      if (r.ok && !r.skipped) { rec.lastCheckpoint = r; rec.cpFailures = 0; rec.cpWait = 0; } else if (!r.ok && !r.stale) failed();
+    }).catch(failed);
   };
 
   // Runs `step` after every change before it; its answer counts only if no import or reset came in between.
@@ -417,6 +473,15 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     queue = result.catch(() => {});
     result.then(afterStep, () => {});
     return result;
+  };
+
+  // A request that replaces the engine's snapshot (`load`): sent with its snapshot (`call` leaves the snapshot out, for the
+  // operations that work on the session's own); the answer is turned into the shape of an answer with a snapshot.
+  // It goes through `call` (and so `engineRun`): a load is journaled, becomes the base of a recovery, and a session found gone is recovered.
+  const takeOver = async request => {
+    const answer = await call(request);
+    if (answer.ok && !answer.snapshot) return {ok: false, error: 'load gave no state'};
+    return answer;
   };
 
   // A change to the current snapshot; called inside a queued step.
@@ -466,7 +531,25 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         queue = Promise.resolve();
         kept = [];
       }
-      return enqueue(() => (resident ? call({op: 'load', snapshot, keep: !reset}) : {ok: true, snapshot}));
+      return enqueue(() => (resident ? takeOver({op: 'load', snapshot, keep: !reset}) : {ok: true, snapshot}));
+    },
+
+    /**
+     * Provisional (#305): starts the session on a stored whole snapshot (what `exportSnapshot` gave, possibly in an earlier
+     * process): the engine takes it over and answers the state without a scene (the host asks for the scene when it needs it).
+     * Anything queued before is dropped, as for `import`. `content` (`{contentRevision, nodes, edges, loaded?}`) and
+     * `sequence` (the change log's number) are those of `content()` of the session the snapshot came from: with them the
+     * restored session equals it (without them the content is empty and the log starts at 0). The snapshot must carry its
+     * source graph (a lean one cannot be continued by `diff`). A resident session only; a stored snapshot of another engine version is not checked here (the
+     * source cache does).
+     */
+    restore(stored, {content, sequence} = {}) {
+      if (!resident) return Promise.resolve({ok: false, error: 'restore needs a resident session'});
+      generation++;
+      queue = Promise.resolve();
+      kept = [];
+      return enqueue(() => takeOver({op: 'load', scene: false, snapshot: stored,
+        ...(sequence !== undefined ? {sequence} : {}), ...(content ? {content} : {})}));
     },
 
     /**
@@ -918,7 +1001,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     get recovery() {
       return {enabled: recovers, base: rec.base?.kind ?? null, journal: rec.journal.length, journalBytes: rec.bytes,
         replayMs: Math.round(rec.baseMs + rec.journalMs), checkpoints: rec.checkpoints, recoveries: rec.recoveries,
-        last: rec.last, lastCheckpoint: rec.lastCheckpoint, failed: rec.failed};
+        last: rec.last, lastCheckpoint: rec.lastCheckpoint, failed: rec.failed, unreplayable: rec.unreplayable};
     },
 
     /**

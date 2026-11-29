@@ -5,6 +5,23 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Source cache: a large hierarchical source keeps its structure (provisional, ADR 0031).** `createSourceCache` imports a
+  hierarchical source with more nodes than `importLimit` (default 10000) with `levelOfDetail: {nodes: limit}` unless
+  `importOptions` is given (it wins as a whole; `{}` opts out), so no nodes are dropped and `diff` and `changeNodes` keep
+  working. Small and flat sources are unchanged. Tests: `source-cache-lod.test.mjs`.
+- **Warm start from a stored snapshot (#305; provisional).** `@arqlet/engine-client`: `GraphSource.loadSnapshot` and
+  `saveSnapshot` (optional) let `createSourceCache` start a source from a stored whole snapshot instead of importing it
+  (`how: 'snapshot'`; a newer revision is applied by `diff`; an absent, lean, other-engine-version, other-options, damaged
+  or unusable snapshot is imported with the reason in `stats().snapshots.rejected`), `saveSnapshotAfterImport`,
+  `verifyDigest`, `cache.saveSnapshot(sourceId)`, `createSnapshotRecord(session, ...)` (`snapshot-record.js`) and
+  `session.restore(snapshot)` (a resident session takes a stored snapshot without a scene in the answer). No engine change.
+  `examples/graph-store`: `precompute.mjs`, `warm-start.mjs` and a gzip file store. Measured (`benchmarks/results/warm-start-20261129.md`,
+  one machine under load): at 1M nodes `load` 0.67 s against `import` 5.6 s, a cold start through the cache in Node 2.1 to 2.5 s
+  against 12.7 s. Drivers: `benchmarks/scaling/warm_start*.{py,mjs}`. It also fixes the cache's rule from #293: it decided by
+  node count (a graph over the import limit was always imported again) whether a diff could carry a revision, which defeated
+  `diff` for every large hierarchical source (whose levels of detail collapse containers and keep the whole source graph). The
+  engine decides now: a session that imported a selection (`sourceBounded`) answers a diff as not expressible and the cache
+  imports; any other is refreshed by `diff` at any size.
 - **Session recovery in `engine-client` (#250, ADR 0023 S2; provisional).** `createSession(engine, {recovery})` (off by default)
   reopens a resident session that the engine answers `Unknown session` for (byte limit, restart, recycling: WASM, its worker,
   `@arqlet/node`, the backend's session API) from what the client kept, and repeats the request once. The client keeps a base (the
@@ -20,7 +37,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   against `sourceDigest`. `createSourceCache` recovers an evicted source instead of loading it again (`info.how: 'recovered'`,
   `stats().recoveries`; option `recovery`, on by default). A resident `session.load(snapshot)` now sends the snapshot (it was
   dropped from the request before). Costs: `benchmarks/session-recovery.mjs`, `benchmarks/results/session-recovery-20261129.md`.
-
+  Review of #308: every applied change is journaled, also a `diff` that only completes the payload marks (the engine answers it
+  with `changed: true`, `sequence` and `contentRevision`; `applied` stays false), and a replay is checked against revision,
+  layout version, sequence and content revision. `keep` marks are never reused (`content` takes `marks: true` and answers
+  `nextMark`; `load` and `import` take `nextMark`): snapshots kept before a checkpoint are lost on recovery from it, `recall` of
+  their marks answers `evicted`. A `refine` with `budgetMs` (wall clock) cannot be replayed: recovery is refused
+  (`recovery.unreplayable`) until the checkpoint that follows it; `workBudget` refines replay. A loaded snapshot (`load`,
+  `restore`) is journaled and is the base of a recovery with its content, sequence and mark counter. `keepSource` is false
+  where `source` is given, and a checkpoint is then lean (the host's graph is checked against the digest); after a source
+  change a checkpoint follows at once, because the base's graph is then no longer the host's latest. The cache keeps
+  `track.revision` through `diff` refreshes and warm starts, so a source refreshed by `diff` is recovered, not loaded again.
+  A failing checkpoint is retried after 2, 4, ... 64 steps. Limits: the state of an `overview` operation is not in a checkpoint
+  (an overview continuing from it is refused after a recovery from one); an eviction while a deferred layout is pending after
+  a refresh by `diff` cannot be recovered (no checkpoint while pending), the source is loaded again.
 - **Demand protocol: properties loaded on demand, also for Cypher (#278, ADR 0023 addendum; provisional).** A session whose
   host keeps properties in a database says what it loaded (`payload` with `loaded: {columns: [{on, key, kinds?|ids?}], rows,
   complete?}`; `{}` starts the mode) and `query`, `details` and `find` answer `{ok: false, demand: {columns, rows, round},

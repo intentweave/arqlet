@@ -171,8 +171,15 @@ session.recovery;   // {enabled, base, journal, checkpoints, recoveries, last: {
 - **What it costs the client.** The checkpoint is a snapshot as a JavaScript object (the JSON sizes are in the results file: 3
   MB at a 1 100-node view, 11 MB at 3 300) and the content; the import's graph is held by reference. Their heap size was not
   measured. The journal holds the requests since (a `diff` holds its graph); with `maxJournalBytes` it is bounded.
-- **A graph the client should not keep:** `keepSource: false` and `source: ({reason, digest}) => graph` give it back on
-  demand (a database read); the digest check stays. A graph that no longer matches fails the recovery, which is reported.
+- **A graph the client should not keep:** `source: ({reason, digest}) => graph` gives it back on demand (a database read) and
+  makes `keepSource` default to false (a checkpoint is then lean); the digest check stays. A graph that no longer matches fails
+  the recovery, which is reported. After a change of the source graph (a `diff`) a checkpoint follows at once, because the base's
+  graph is no longer the host's latest.
+- **What a recovery does not carry.** Snapshots kept by `keep` before a checkpoint are lost on recovery from it (`recall` of such a
+  mark answers `evicted`; marks are never reused, the counter travels as `nextMark`). The state of an `overview` operation is not in
+  a checkpoint. A `refine` with `budgetMs` (wall clock) is not replayable: recovery is refused (`recovery.unreplayable`) until the
+  checkpoint that follows it; use `workBudget` for refines that must replay. A replay is checked against revision, layout version,
+  sequence and content revision.
 - **A second failure is reported.** If the recovery fails, or the session is gone again right after it, the request is
   answered `{ok: false, evicted: true, recoveryFailed: true, error}`; it is not repeated again, and the next requests are
   answered the same way without another attempt (`session.recovery.failed` says why) until `import`.
@@ -182,7 +189,7 @@ session.recovery;   // {enabled, base, journal, checkpoints, recoveries, last: {
   for a dropped key (404), and accept `load` with `source` and `export` with `omitSource` as sessions requests. A client of
   `httpRun` recovers by opening another session key.
 - **The source cache** (section 11) uses it: an engine session that is gone is recovered when the source is still at the
-  revision it was imported from (`info.how: 'recovered'`, `stats().recoveries`); otherwise the source is loaded again.
+  revision it holds, also after refreshes by `diff` (`info.how: 'recovered'`, `stats().recoveries`); otherwise the source is loaded again.
 
 ## 3. Revisions: never apply a stale result
 
@@ -994,8 +1001,11 @@ Rules:
   unless you pass `allowRollback: true` (a restored database).
 - **Refresh by `diff`** where the session has `session.diff` (#277); otherwise, or where the patch cannot carry the change
   (ports, buses, constraints), the revision is imported again and the view state of that source (open groups, pins) starts
-  over. `info.how` of `use` says which (`load`, `recovered`, `diff`, `import`, `unchanged`, `behind`). A graph larger than the import
-  limit (default 10 000 nodes) is always refreshed by import: the diff compares with the selection the engine kept. A
+  over. `info.how` of `use` says which (`load`, `recovered`, `diff`, `import`, `unchanged`, `behind`). Whether a diff can
+  carry a revision is the engine's to say, not a node count (#293): a session whose import dropped nodes (a flat graph over
+  the limit; its snapshot has `sourceBounded`, its source graph is only the selection) refuses the diff as not expressible and
+  the cache imports, while a hierarchical graph with a level of detail collapses containers, keeps the whole source graph, and
+  is refreshed by `diff` at any size. A
   refused diff leaves the session as it was and the error reaches the caller; an older engine without `diff` is noticed
   once and imports from then on.
 - **The layout is made when the view is asked for (#294).** The cache puts its sessions in the engine's on-demand layout
@@ -1017,8 +1027,86 @@ Rules:
   source takes effect when the callback ends and a nested `use` of it is refused (`nested`).
 - **Properties are per revision.** Loaded properties are released when a refresh brings no new complete `payload`.
   `cache.properties` is the host-driven stand-in for the demand protocol (#278), which the engine does not answer yet.
-- **Several pods:** stick every request of a source to one pod and give each its own budget; warm start from a stored
-  snapshot (#279) is not built.
+- **Several pods:** stick every request of a source to one pod and give each its own budget; a cold pod starts from a stored
+  snapshot (next subsection) instead of importing.
+
+### Warm start from a stored snapshot (provisional, #305)
+
+The first request on a source does not have to import and lay out the whole graph. The host computes a snapshot when the
+source is written (or on a schedule), stores it compressed, and a cold worker or pod starts from it: `load` instead of
+`import`, then a catch-up to the latest revision by `diff`. Measurements (machine, build and load per row):
+[`benchmarks/results/warm-start-20261129.md`](../benchmarks/results/warm-start-20261129.md).
+
+**Precompute (the writer's job, off the request path).** `examples/graph-store/precompute.mjs` is the whole path:
+
+```js
+import {createSession} from '@arqlet/engine-client/session.js';
+import {createSnapshotRecord} from '@arqlet/engine-client/snapshot-record.js';
+import {loadEngine} from '@arqlet/node';
+
+const session = createSession(await loadEngine(), {resident: true});
+await session.import(graph, {limit, options});            // the same limit and options as the cache will use
+// optional: refine the layout here; the stored drawing is the refined one
+const record = await createSnapshotRecord(session, {revision, options, limit});   // {revision, snapshot, content, sequence, bytes, digest, ...}
+await session.close();
+await store.put(sourceId, zstd(JSON.stringify(record)));   // a file, an object store, a bytea column
+```
+
+Store the record **whole** (with its source graph; `omitSource` snapshots are for hosts that keep the source themselves: the
+cache cannot continue them by `diff`, and refuses them with `rejected.lean`). Compress it: the snapshot is JSON and shrinks
+10 to 14 times (gzip 10x, zstd 10x at level 3 and 14x at level 10, brotli 13x; 187 MB of a 1M-node graph become 13 to 18 MB)
+and decompresses in 0.1 to 0.2 s at 1M nodes. Node 24 has `zlib.zstdCompressSync`; gzip and brotli are older.
+
+**Use it (the reader).** Give the source two optional methods; the cache does the rest:
+
+```js
+const cache = createSourceCache({
+  engine, importLimit: limit, importOptions: options,           // the ones the record was made with
+  source: {
+    latestRevision, loadRevision, loadProperties,                // as before
+    loadSnapshot: async id => parse(await store.get(id)),        // the record, or null
+    saveSnapshot: async (id, record) => store.put(id, pack(record)),   // optional: with saveSnapshotAfterImport / cache.saveSnapshot
+  },
+  saveSnapshotAfterImport: true,                                 // optional: a source imported once is stored for the next cold start
+});
+await cache.use('orders', s => s.scene());                      // info.how === 'snapshot'
+```
+
+- **Start.** `loadSnapshot` is asked first. If the record is of the latest revision (`latestRevision` is one cheap read),
+  the structure is not read from the database at all: `how: 'snapshot'`, no `loadRevision`. If it is older, the cache reads
+  the latest revision and applies it by `diff` (still `how: 'snapshot'`, `stats().snapshots.diffed`); if the diff cannot carry
+  the change it imports the revision into the loaded session. Properties come on demand as before (`loadProperties`); the
+  record also carries the session's `content` (loaded properties with their marks) and the change log's `sequence`, so the
+  restored session equals the one that was exported, also for a source whose revisions carry their properties (`payload`). The layout stays pending until something asks for it, as
+  after any refresh (#294).
+- **When a stored snapshot is not used** the source is imported as if there were none, and the reason is counted in
+  `cache.stats().snapshots.rejected`: `absent` (nothing stored), `error` (`loadSnapshot` threw), `invalid` (not a snapshot
+  with a source graph, or the engine did not take it), `lean` (no source graph), `options` (the record was made with other
+  `importOptions` or `importLimit`), `ahead` (the record is a higher revision than the source has now, and `allowRollback`
+  is off), `bounded` (the record is older and is of a selection (`sourceBounded`: the import kept only part of the graph), which
+  a diff cannot continue: it is imported at once. A record of the *current* revision is used all the same; a record of a
+  hierarchical graph, which has no `sourceBounded`, is caught up by `diff` at any size), `engineVersion` (the record carries another engine version or schema),
+  `digest` (the source graph does not hash to the digest in the record: a damaged store. The digest proves that the record
+  is intact, not that it matches the database: only the revision ties a record to the source), `refresh` (the catch-up failed).
+  Only `minRevision` (`stale`, `type`) and the budget (`tooLarge`, `budget`) are errors, as for an import.
+- **Admission** by the record's `bytes`, the measured heap of the session it was made from (without it, the conservative
+  size of an import whose estimate failed); after the start the measured size counts as always.
+- **What invalidates a stored snapshot:** a new engine version (every snapshot says which engine wrote it, and a release with another
+  version number refuses it: redo the precompute with each deploy; `rejected.engineVersion` shows the stale ones), other
+  `importOptions` or `importLimit`, a change of the source's revision beyond what `diff` carries (then it is a catch-up by
+  import, not a failure), and a record that no longer matches its digest. Revisions are your own numbers or text: the cache
+  compares by equality, so a restored database that lowers the number is `ahead` unless `allowRollback` is set. A snapshot
+  holds the drawing of the first view as of that moment: it is as current as the revision, never more, so it is not a way to
+  skip the catch-up.
+- **Cost.** `verifyDigest` (default true) hashes the loaded source graph once per cold start: 0.33 s at 1M nodes, half of
+  the engine's own `load`; turn it off where the store checks its own integrity. Making a record (`export`) costs 1.8 s and
+  about 2.9 GB of peak memory at 1M nodes (the whole snapshot is built as one answer), so precompute in a worker of its own,
+  not in the process that serves requests. `saveSnapshotAfterImport` does it inside the cache's process: it **blocks the
+  request that started the source** until the record is stored, and its peak (the export, about 2.9 GB at 1M nodes) is not
+  admitted against `budgetBytes`; use it for small and medium sources only.
+- **Several pods.** A pod that starts, or whose source was evicted, calls `loadSnapshot` from shared storage; combine it with
+  stick-to-pod routing (consistent hashing on the source id) so each pod keeps its own sources.
+
 
 ## 12. Checklist
 

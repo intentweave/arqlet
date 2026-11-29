@@ -18,7 +18,7 @@ const skip = !engine;
 
 // The WASM engine with sessions that can be evicted: `evict()` ends them in the engine (their handles then answer as the
 // engine does for a session it does not have); `dieAfter[i]` makes the i-th session opened lose itself after that many requests.
-function evictable({dieAfter = {}} = {}) {
+function evictable({dieAfter = {}, map, failOps} = {}) {
   const handles = [];
   const wrapped = request => engine(request);
   wrapped.opened = 0;
@@ -31,7 +31,8 @@ function evictable({dieAfter = {}} = {}) {
       run: request => {
         count++;
         if (dieAfter[index] !== undefined && count > dieAfter[index]) inner.close();
-        return inner.run(request);
+        if (failOps?.has(request.op)) { wrapped.failed = (wrapped.failed ?? 0) + 1; return {ok: false, error: 'refused for the test'}; }
+        return inner.run(map ? map(request) : request);
       },
       close: () => inner.close(),
       columns: inner.columns,
@@ -391,4 +392,144 @@ test('demand marks (what the host loaded) survive a recovery, from the checkpoin
   assert.ok(/"loaded"/.test(withMarks), 'the content carries marks');
   assert.equal(await play(true, true), withMarks, 'from a checkpoint');
   assert.equal(await play(true, false), await play(false, false), 'from the journal');
+});
+
+// ---- Review findings of #308 ----
+
+test('a diff that only completes the payload marks is journaled: a recovery ends the mode as the live session did', {skip}, async () => {
+  const play = async evict => {
+    const eng = evictable();
+    const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
+    const graph = makeGraph();
+    await session.import(graph, {limit: 100});
+    const out = [await session.payload({loaded: {}})];
+    const before = session.recovery.journal;
+    const diff = await session.diff(graph, {payload: {nodes: {}, edges: {}}, apply: true});
+    assert.equal(diff.applied, false, 'no patch, no new revision');
+    assert.equal(diff.changed, true, 'but the session changed');
+    assert.equal(session.recovery.journal, before + 1, 'the diff is in the journal');
+    if (evict) eng.evict();
+    out.push(await session.content());
+    out.push(await session.change({payload: {set: {nodes: {g0n0: {a: 1}}}}}).then(a => a.sequence));
+    return json(out);
+  };
+  const live = await play(false);
+  assert.ok(!/"loaded"/.test(live), 'the live session is complete');
+  assert.equal(await play(true), live);
+});
+
+test('marks of keep are never reused after a recovery from a checkpoint: an older mark is evicted, not another snapshot', {skip}, async () => {
+  const eng = evictable();
+  const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
+  await session.import(makeGraph(), {limit: 100});
+  const m1 = (await session.keep()).mark;
+  await session.collapse('g1');
+  const m2 = (await session.keep()).mark;
+  assert.deepEqual([m1, m2], [1, 2]);
+  assert.equal((await session.checkpoint()).ok, true);
+  eng.evict();
+  await session.collapse('g2');
+  const m3 = (await session.keep()).mark;
+  assert.equal(m3, 3, 'the count goes on');
+  const old = await session.recall(m1);
+  assert.equal(old.ok, false);
+  assert.equal(old.evicted, true, 'kept snapshots are lost on a recovery from a checkpoint; their marks are not reused');
+  assert.equal((await session.recall(m3)).ok, true);
+});
+
+test('marks are not reused either when the base is an import that replaced an earlier one', {skip}, async () => {
+  const eng = evictable();
+  const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
+  await session.import(makeGraph(), {limit: 100});
+  assert.equal((await session.keep()).mark, 1);
+  await session.import(makeGraph(), {limit: 100});
+  eng.evict();
+  await session.collapse('g1');
+  assert.equal((await session.keep()).mark, 2);
+  assert.equal((await session.recall(1)).evicted, true);
+});
+
+test('a wall-clock refine is not byte-recoverable: refused until a checkpoint, which follows by itself', {skip}, async () => {
+  // The WASM engine has no clock: the budget by time is run as a budget of work, the session sees `budgetMs`.
+  const map = request => (request.budgetMs !== undefined ? {...request, budgetMs: undefined, workBudget: 4} : request);
+  const manual = evictable({map});
+  const a = createSession(manual, {recovery: {checkpoint: 'manual'}});
+  await a.import(makeGraph(), {limit: 100});
+  const refined = await a.apply({op: 'refine', budgetMs: 50});
+  assert.equal(refined.ok, true, refined.error);
+  assert.ok(a.recovery.unreplayable, 'flagged');
+  manual.evict();
+  const lost = await a.collapse('g1');
+  assert.equal(lost.recoveryFailed, true);
+  assert.match(lost.error, /budgetMs/);
+  // With the policy 'auto' a checkpoint is taken after it, which makes the session recoverable again.
+  const eng = evictable({map});
+  const b = createSession(eng, {recovery: {checkpoint: 'auto'}});
+  await b.import(makeGraph(), {limit: 100});
+  await b.apply({op: 'refine', budgetMs: 50});
+  await b.settled();
+  assert.equal(b.recovery.unreplayable, null);
+  const before = json(await b.exportSnapshot());
+  eng.evict();
+  assert.equal(json(await b.exportSnapshot()), before, 'the refined layout, not a replay of it');
+  assert.equal(b.recovery.recoveries, 1);
+  // A refine by work budget is replayed and needs no checkpoint.
+  const c = createSession(evictable(), {recovery: {checkpoint: 'manual'}});
+  await c.import(makeGraph(), {limit: 100});
+  await c.apply({op: 'refine', workBudget: 4});
+  assert.equal(c.recovery.unreplayable, null);
+});
+
+test('a loaded snapshot is the base of a recovery, with its content and sequence, also when it came through restore', {skip}, async () => {
+  const source = createSession(evictable(), {});
+  await source.import(makeGraph(), {limit: 100});
+  await source.payload({set: {nodes: {g0n0: {a: 1}}}});
+  await source.collapse('g1');
+  const stored = (await source.exportSnapshot());
+  const content = await source.content();
+  const {ok: _ok, sequence, ...table} = content;
+  const play = async evict => {
+    const eng = evictable();
+    const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
+    const restored = await session.restore(stored, {content: table, sequence});
+    assert.equal(restored.ok, true, restored.error);
+    assert.equal(session.recovery.base, 'checkpoint');
+    await session.payload({set: {nodes: {g0n1: {b: 2}}}});
+    if (evict) eng.evict();
+    return json([await session.content(), await session.expand('g1'), await session.scene()]);
+  };
+  const live = await play(false);
+  assert.equal(await play(true), live);
+});
+
+test('a failing checkpoint is not tried again at every step', {skip}, async () => {
+  const eng = evictable({failOps: new Set(['export'])});
+  const session = createSession(eng, {recovery: {checkpoint: 'change'}});
+  await session.import(makeGraph(), {limit: 100});
+  for (let i = 0; i < 40; i++) await session.toggle('g1');
+  await session.settled();
+  assert.ok(eng.failed >= 1);
+  assert.ok(eng.failed <= 8, `tried ${eng.failed} times in 40 steps`);
+});
+
+test('the source cache recovers a source refreshed by diff (the revision it holds, not the one it was imported from)', {skip}, async () => {
+  const first = makeGraph();
+  const second = {...first, nodes: [...first.nodes, {id: 'late', kind: 'symbol', label: 'Late', parentId: 'g0'}]};
+  let revision = 1;
+  const source = {
+    latestRevision: async () => revision,
+    loadRevision: async () => ({revision, graph: revision === 1 ? first : second}),
+  };
+  const eng = evictable();
+  const cache = createSourceCache({source, engine: eng});
+  await cache.use('s', async s => { await s.collapse('g1'); });
+  revision = 2;
+  const how = await cache.use('s', async (s, info) => { await s.scene(); await s.settled(); return info.how; });
+  assert.equal(how, 'diff');
+  eng.evict();
+  const after = await cache.use('s', async (s, info) => ({how: info.how, found: (await s.find('Late')).ok, collapsed: s.isCollapsed('g1')}));
+  assert.equal(after.how, 'recovered');
+  assert.equal(after.collapsed, true);
+  assert.equal(cache.stats().loads, 1, 'no new import');
+  await cache.close();
 });

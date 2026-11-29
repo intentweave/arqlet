@@ -1,5 +1,6 @@
 import type {Graph} from '@arqlet/contracts';
 import type {Session, SessionRecoveryOptions, createSession, DemandInit, DetailTarget, QueryInit} from './session.js';
+import type {StoredSnapshot} from './snapshot-record.js';
 
 /** Provisional (#276): a revision of a source as the host's database holds it. */
 export interface SourceRevision {
@@ -44,6 +45,16 @@ export interface GraphSource {
   ): Promise<Record<string, Record<string, unknown>>>;
   /** Provisional (#278, optional): the keys the source knows, per node kind and edge type, as of `revision` (the key catalog). */
   listKeys?(sourceId: string, revision: number | string): Promise<{nodes?: Record<string, string[]>; edges?: Record<string, string[]>}>;
+  /**
+   * Provisional (#305, optional): the stored snapshot of the source (a record `createSnapshotRecord` made, for example
+   * decompressed from a file, an object store or a `bytea` column), or null/undefined when there is none. With it the cache
+   * starts a source from the snapshot (`how: 'snapshot'`) instead of importing: no `loadRevision` when the snapshot is of
+   * the latest revision, one when it must be brought there by `diff`. A record the cache cannot use (see
+   * `SourceCacheStats.snapshots.rejected`) is ignored and the source is imported; throwing is the same as returning null.
+   */
+  loadSnapshot?(sourceId: string): Promise<StoredSnapshot | null | undefined>;
+  /** Provisional (#305, optional): stores a record (after an import with `saveSnapshotAfterImport`, or by `cache.saveSnapshot`). A failure is counted, never raised to the caller of `use`. */
+  saveSnapshot?(sourceId: string, record: StoredSnapshot): Promise<void>;
 }
 
 type EngineLike = Parameters<typeof createSession>[0];
@@ -59,6 +70,7 @@ export interface SourceCacheOptions {
   budgetBytes?: number;
   /** As `session.import`. */
   importLimit?: number;
+  /** As `session.import`. Where given it replaces the default as a whole (`{}` opts out). Default (provisional): a hierarchical source with more nodes than `importLimit` (default 10000) is imported with `{levelOfDetail: {nodes: importLimit}}`, keeping the whole structure with containers collapsed instead of dropping nodes. */
   importOptions?: Record<string, unknown>;
   /** Provisional (#294): `'onDemand'` (default) puts each session in the engine's on-demand layout mode (an idle source stays layout-pending, and a request for the view makes the layout); an engine without it is detected. `'immediate'`: a layout per patch. */
   layoutMode?: 'onDemand' | 'immediate';
@@ -73,16 +85,20 @@ export interface SourceCacheOptions {
   allowRollback?: boolean;
   /** Provisional (#278): how many demands of one `query`, `details` or `find` the cache satisfies before it gives up (error code `demand`). Default 8. */
   maxRounds?: number;
+  /** Provisional (#305): store a snapshot through `source.saveSnapshot` after every import that starts a source. Default false. It blocks the request that started the source until the record is stored, and the export's peak memory (about 2.9 GB at 1M nodes) is not admitted against `budgetBytes`: for small and medium sources; precompute large ones in a worker of their own. */
+  saveSnapshotAfterImport?: boolean;
+  /** Provisional (#305): check a stored snapshot's source graph against the digest in its record (it proves the record is intact, not that it matches the database: only `revision` does that; it costs a hash of the source graph at each cold start: 0.33 s at 1M nodes on the measured machine); records the cache saves always carry the digest. Default true. */
+  verifyDigest?: boolean;
   /** Replaces `createSession` of this package (tests, a session with extras). */
   createSession?: typeof createSession;
 }
 
 /**
- * How a call found the source: loaded, brought up to date by `diff` or by a new import, already current, or `behind`: the
+ * How a call found the source: loaded, started from a stored snapshot (`snapshot`, provisional, #305: and brought to the latest revision by `diff` where it was older), brought up to date by `diff` or by a new import, already current, or `behind`: the
  * source's latest revision is a lower number than the held one (a lagging replica) and was not applied (`allowRollback`
  * applies it); the held revision is served, flagged with `behind: true`. Null: not checked (`refresh: 'never'`).
  */
-export type RefreshKind = 'load' | 'recovered' | 'diff' | 'import' | 'unchanged' | 'behind' | null;
+export type RefreshKind = 'load' | 'snapshot' | 'recovered' | 'diff' | 'import' | 'unchanged' | 'behind' | null;
 
 export interface UseOptions {
   /**
@@ -118,6 +134,12 @@ export interface SourceCacheStats {
   /** Engine sessions found gone and recovered (#250), and those that could not be (the source was loaded again). */
   recoveries: number;
   recoveryFailures: number;
+  /**
+   * Provisional (#305): `started` from a stored snapshot (also counted in `loads`), of which `diffed` to a newer revision;
+   * `saved` and `saveFailures` of `saveSnapshot`; `rejected`: stored snapshots not used, by reason: `absent`, `error`
+   * (`loadSnapshot` threw), `invalid`, `lean`, `options`, `ahead`, `bounded`, `engineVersion`, `digest`, `refresh`.
+   */
+  snapshots: {started: number; diffed: number; saved: number; saveFailures: number; rejected: Partial<Record<'absent' | 'error' | 'invalid' | 'lean' | 'options' | 'ahead' | 'bounded' | 'engineVersion' | 'digest' | 'refresh', number>>};
 }
 
 export interface SourceCache {
@@ -140,6 +162,8 @@ export interface SourceCache {
   find(sourceId: string, text: string, init?: {limit?: number; nodeKinds?: string[]; key?: string} & DemandInit & UseOptions): Promise<Awaited<ReturnType<Session['find']>>>;
   /** Provisional (#278): the key catalog of the source at the revision held (`source.listKeys`); null when it has none. */
   keys(sourceId: string, options?: UseOptions): Promise<{nodes?: Record<string, string[]>; edges?: Record<string, string[]>} | null>;
+  /** Provisional (#305): stores the source's snapshot at the revision it holds through `source.saveSnapshot` (the source is brought to the latest revision first). Resolves whether it was stored. */
+  saveSnapshot(sourceId: string, options?: UseOptions): Promise<boolean>;
   /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source (or while one runs) it resolves at once and drops the session when the callback ends. */
   evict(sourceId: string): Promise<boolean>;
   stats(): SourceCacheStats;
