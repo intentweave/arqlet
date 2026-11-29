@@ -119,3 +119,36 @@ projection and merge 230, the rest under 120.
 | import answer size at 1M (driver, every round) | before and after | 2 191 790 bytes in both |
 
 Not run: a Linux or Windows build (the parity script compares native with WASM on one platform, as CI does per platform).
+
+## After review: the table without a copy, patch-large re-measured (same day)
+
+Review found three things, all fixed: `Table::extended` skipped the long-run check (a patch could add ids that merge clusters), a
+patch with removals hashed all 1M ids again, and every pure add copied the 32 MB table. Now `Table::extended` keeps the base
+table shared and gives the added ids a tail of their own (built with `build_keep`, so with its flood check and sorted
+fallback; a tail over a quarter of the base builds everything anew); `Table::renumbered` renumbers the slots of the old table in
+one pass (removed ids leave a `GONE` slot, only the new ids are hashed, with the run check afterwards); `lookup_after` is told by
+the patch whether anything moves (`!any_gone` and no old communities) instead of testing every position; `NodeLookup::len` is O(1).
+New tests: colliding ids added later (by `extended` and by `renumbered`) end in the sorted fallback, and both functions equal a
+new build.
+
+Re-measured at 1M, **main `ead547c`** (which now contains the deferred layout of #297) against this branch merged with it
+(commit after `7e56836` plus the merge; release, thin LTO), six rounds, main first in each round, not alternated in order; load
+2.6 to 3.8 (the machine was quieter than for the table above). Medians (min-max), load range. Raw rows:
+`interned-ids-step2-20261129-review-{main,branch}.jsonl`.
+
+| nodes | message | main: s (min-max) · load | branch: s (min-max) · load | branch / main | reps |
+|---|---|---|---|---|---|
+| 1,000,000 | import | 5.35 (5.19-5.56) · 2.8-3.8 | 3.41 (3.28-3.57) · 2.7-3.6 | 0.64 | 6/6 |
+| 1,000,000 | toggle-open | 2.39 (2.31-2.44) · 2.8-3.6 | 2.33 (2.25-2.44) · 2.7-3.7 | 0.97 | 6/6 |
+| 1,000,000 | toggle-close | 1.90 (1.85-1.95) · 2.8-3.6 | 1.82 (1.78-1.89) · 2.7-3.7 | 0.96 | 6/6 |
+| 1,000,000 | reveal | 2.31 (2.26-2.59) · 2.8-3.4 | 2.20 (2.15-2.38) · 2.8-3.7 | 0.95 | 6/6 |
+| 1,000,000 | patch-small | 2.86 (2.80-3.19) · 2.6-3.4 | 2.67 (2.53-3.14) · 2.8-3.5 | 0.93 | 6/6 |
+| 1,000,000 | patch-large | 2.69 (2.64-5.03) · 2.6-3.5 | 2.71 (2.52-2.92) · 2.7-3.5 | 1.01 | 6/6 |
+
+`patch-large` shows no regression here: main's runs were 2.78, 2.74, 5.03 (an outlier), 2.64, 2.64, 2.64 s, the branch's 2.70,
+2.71, 2.57, 2.75, 2.92, 2.52 s. The 7 % in the first table was therefore not reproduced; whether it was noise or the 32 MB copy
+(now gone) is not separable from these data, and the earlier run of that table stays as recorded. Byte identity again, on the
+review build: default fingerprints 13 identical and 2 metadata only (`fingerprints` run of this build, same as main), `patch_identity.py`
+(10 views) and `reveal_identity.py` (6 views) at 20,000 nodes against main `ead547c` identical, `platform-parity.mjs --node`
+60 of 60 (profile `fast`). `cargo test --workspace --locked --profile fast` (54 test binaries) and
+`cargo test -p arqlet-runtime --features query --profile fast` pass; the model tests also in debug.
