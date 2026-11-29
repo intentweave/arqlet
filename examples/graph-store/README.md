@@ -52,7 +52,7 @@ The three methods of `GraphSource` (types: `packages/engine-client/source-cache.
 |---|---|---|
 | `latestRevision(sourceId)` | reads `LATEST` | a revision counter, `max(updated_at)` or a hash of a version column; one cheap row |
 | `loadRevision(sourceId)` | reads `rev-N.json` | nodes and edges of the source in one consistent read (one transaction or snapshot), with the revision it read; the graph in the import's shape (`id`, `kind`, `label`, `parentId`; edges `id`, `source`, `target`) |
-| `loadProperties(sourceId, revision, ids, keys)` | filters `rev-N.props.json` | `SELECT ... WHERE id = ANY($1)` for the keys asked, as of that revision (or an error when the revision is gone: the cache then refreshes) |
+| `loadProperties(sourceId, revision, ids, keys)` | filters `rev-N.props.json` | `SELECT ... WHERE id = ANY($1)` for the keys asked, as of that revision (an error when the revision is gone reaches the caller of `properties`; the next `use` refreshes the source) |
 
 Mind that: the revision must be the one actually read (not the one asked for), the structure must be complete, and an
 adapter does not retain what it returned. Cypher writes (#288) will produce patches that the host writes to its database

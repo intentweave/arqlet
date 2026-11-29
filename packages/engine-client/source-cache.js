@@ -7,7 +7,7 @@
 //   cannot carry the change, by importing it again (the view state of that source starts over: reported as `import`);
 // - every call for one source runs after the one before (the session is one writer); different sources run in parallel;
 // - a failed refresh drops the source's session, so the next use loads it again (recovery is a reload, never a guess).
-import {createSession as defaultCreateSession} from './session.js';
+import {createSession as defaultCreateSession, MAX_VIEW_LIMIT} from './session.js';
 
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), {code, ...extra});
 
@@ -23,19 +23,27 @@ const setOf = payload => {
  * Creates the cache. `source` is the host's `GraphSource`. The engine is `engine` (shared by all sessions: `@arqlet/node`,
  * or one WASM engine) or `openEngine(sourceId)` (one per source, for example a worker; `closeEngine(engine)` ends it when
  * its source is evicted). `budgetBytes` bounds the estimated heap of all resident sources together (default: no bound).
- * `importLimit` and `importOptions` are those of `session.import`. `createSession` replaces the engine-client's (tests).
+ * `importLimit` and `importOptions` are those of `session.import`. `allowRollback` (default false): a source whose latest
+ * revision is a lower number than the one held is applied too (a restored database); otherwise it is not applied (see
+ * `how: 'behind'`). `createSession` replaces the engine-client's (tests).
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, createSession = defaultCreateSession} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, createSession = defaultCreateSession} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
-  const entries = new Map();   // sourceId -> {session, engine, revision, bytes, used, keys}
+  const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
-  const pinned = new Set();    // sources inside `use`: never evicted
+  const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
+  const running = new Set();   // sourceIds whose callback is running
   const locks = new Map();
+  const noDiff = new WeakSet(); // engines that answered "Unsupported operation" to diff (an older engine)
+  // Calls made inside a callback know which sources their caller holds (Node: AsyncLocalStorage; elsewhere not detected).
+  const als = globalThis.process?.getBuiltinModule?.('node:async_hooks')?.AsyncLocalStorage;
+  const inside = als ? new als() : null;
   let tick = 0;
-  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0}, evictions: 0, failures: 0};
+  let closed = false;
+  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0};
 
   const exclusive = (id, fn) => {
     const run = (locks.get(id) ?? Promise.resolve()).then(fn);
@@ -45,6 +53,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     return run;
   };
   const heldTotal = () => { let n = 0; for (const b of held.values()) n += b; return n; };
+  const quiet = promise => Promise.resolve(promise).catch(() => {});
 
   const drop = async id => {
     const entry = entries.get(id);
@@ -55,29 +64,44 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     return true;
   };
 
-  // Makes room for `need` more bytes by evicting idle sources, least recently used first.
+  // Evicts idle sources (none queued or running), least recently used first, until `fits()`; false when none is left.
+  const evictUntil = async (id, fits) => {
+    while (!fits()) {
+      const idle = [...entries].filter(([other]) => other !== id && !pending.get(other)).sort((a, b) => a[1].used - b[1].used)[0];
+      if (!idle) return false;
+      // Under the other source's lock; a call that arrived meanwhile keeps it.
+      if (await exclusive(idle[0], () => pending.get(idle[0]) ? false : drop(idle[0]))) stats.evictions++;
+    }
+    return true;
+  };
+
   const admit = async (id, need) => {
     if (need > budgetBytes) throw fail('tooLarge', `Source ${id} needs about ${need} bytes, the budget is ${budgetBytes}`, {need});
-    for (;;) {
-      if (heldTotal() - (held.get(id) ?? 0) + need <= budgetBytes) { held.set(id, need); return; }
-      const idle = [...entries].filter(([other]) => other !== id && !pinned.has(other)).sort((a, b) => a[1].used - b[1].used)[0];
-      if (!idle) throw fail('budget', `No idle source to evict for ${id} (${need} bytes, budget ${budgetBytes})`, {need});
-      // Under the other source's lock, so that a call that is running for it ends first.
-      if (await exclusive(idle[0], () => pinned.has(idle[0]) ? false : drop(idle[0]))) stats.evictions++;
-    }
+    const fits = () => heldTotal() - (held.get(id) ?? 0) + need <= budgetBytes;
+    if (!await evictUntil(id, fits)) throw fail('budget', `No idle source to evict for ${id} (${need} bytes, budget ${budgetBytes})`, {need});
+    held.set(id, need);
   };
 
   const measure = async (id, session) => {
-    const memory = await session.memory();
-    if (memory.ok) held.set(id, memory.total);
-    return memory.ok ? memory.total : held.get(id);
+    try {
+      const memory = await session.memory();
+      if (memory.ok) held.set(id, memory.total);
+    } catch { /* the estimate stays */ }
   };
 
-  const checkMinimum = (revision, minRevision, id) => {
+  const numeric = (revision, minRevision, id) => {
+    if (minRevision === undefined) return;
+    if (typeof minRevision !== 'number' || (revision !== undefined && typeof revision !== 'number')) {
+      throw fail('type', `minRevision needs number revisions (source ${id}: ${typeof revision}, asked ${typeof minRevision}); text revisions compare by equality only`);
+    }
+  };
+  const refuseBelow = (revision, minRevision, id) => {
     if (minRevision !== undefined && !(revision >= minRevision)) {
       throw fail('stale', `The source ${id} has revision ${revision}, ${minRevision} was asked for`, {revision, minRevision});
     }
   };
+  // A numerically lower revision than the one held, and rollback not asked for.
+  const lags = (revision, held) => !allowRollback && typeof revision === 'number' && typeof held === 'number' && revision < held;
 
   const importInto = async (session, graph, payload) => {
     const imported = await session.import(graph, {...(importLimit !== undefined ? {limit: importLimit} : {}), ...(importOptions ? {options: importOptions} : {})});
@@ -88,18 +112,28 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
     }
   };
+  // A view that selects fewer nodes than the revision has: the engine's diff compares with the selection it kept, so a
+  // bounded source is always refreshed by import.
+  const isBounded = graph => graph.nodes.length > (importLimit ?? MAX_VIEW_LIMIT);
 
   const load = async (id, minRevision) => {
     const rev = await source.loadRevision(id);
-    checkMinimum(rev.revision, minRevision, id);
-    const eng = openEngine ? await openEngine(id) : engine;
-    const session = createSession(eng, {resident: true});
+    numeric(rev.revision, minRevision, id);
+    refuseBelow(rev.revision, minRevision, id);
+    let eng;
+    let session;
     try {
-      // Admission by the estimated peak of the import, before it runs; after it the measured size counts.
+      eng = openEngine ? await openEngine(id) : engine;
+      session = createSession(eng, {resident: true});
+      // Admission by the estimated peak of the import, before it runs; after it the measured size counts. Where the
+      // estimate fails, a conservative size (2 KiB per node, 512 B per edge: above the measured peaks) is used and counted.
       const estimate = await session.estimate({op: 'import', graph: rev.graph, ...(importLimit !== undefined ? {limit: importLimit} : {})});
-      await admit(id, estimate.ok ? estimate.estimate.bytes : 0);
+      let need;
+      if (estimate.ok) need = estimate.estimate.bytes;
+      else { stats.estimateFailures++; need = rev.graph.nodes.length * 2048 + (rev.graph.edges?.length ?? 0) * 512; }
+      await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map()};
+      const entry = {session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), dropAfter: false};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -108,30 +142,45 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       stats.failures++;
       held.delete(id);
       entries.delete(id);
-      try { await session.close(); } finally { if (openEngine) await closeEngine?.(eng); }
+      if (session) await quiet(session.close());
+      if (openEngine && eng) await quiet(closeEngine?.(eng));
       throw error;
     }
   };
 
-  // Brings a resident source to the host's latest revision. Returns how: `diff`, `import` or `unchanged`.
-  const refresh = async (id, entry) => {
+  // Brings a resident source to the host's latest revision. Returns how: `diff`, `import`, `unchanged` or `behind`.
+  const refresh = async (id, entry, minRevision) => {
     const rev = await source.loadRevision(id);
     if (rev.revision === entry.revision) { stats.refreshes.unchanged++; return 'unchanged'; }
+    numeric(rev.revision, minRevision, id);
+    // Checked before anything changes: a call that will be refused never moves the session.
+    if (lags(rev.revision, entry.revision)) { stats.refreshes.behind++; return 'behind'; }
+    refuseBelow(rev.revision, minRevision, id);
     let how = 'import';
     try {
-      // Feature detection: a session without `diff` (before #277) takes the revision as a new import.
-      if (typeof entry.session.diff === 'function') {
+      // Feature detection: a session or an engine without `diff` takes the revision as a new import.
+      if (!entry.bounded && typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
         const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true});
-        if (!answer.ok) throw fail('engine', `diff failed: ${answer.error ?? 'unknown'}`);
-        if (answer.empty || answer.applied) how = 'diff';
+        if (!answer.ok) {
+          if (/unsupported operation|unknown op/i.test(String(answer.error))) noDiff.add(entry.engine);
+          // A refused diff changed nothing (all or nothing): the session stays as it was.
+          else throw fail('engine', `diff refused: ${answer.error ?? 'unknown'}`, {refused: true});
+        } else if (answer.empty || answer.applied) how = 'diff';
       }
-      if (how === 'import') await importInto(entry.session, rev.graph, rev.payload);
-      else if (rev.payload === undefined && entry.keys.size) await entry.session.release(['content']);
-      if (how === 'import' || rev.payload === undefined) entry.keys.clear();
+      if (how === 'import') {
+        entry.bounded = isBounded(rev.graph);
+        await importInto(entry.session, rev.graph, rev.payload);
+      } else if (rev.payload === undefined && entry.keys.size) {
+        const released = await entry.session.release(['content']);
+        if (!released.ok) throw fail('engine', `release failed: ${released.error ?? 'unknown'}`);
+      }
+      // Properties belong to a revision: after a payload (complete) or an import, what `properties` loaded is gone.
+      entry.keys.clear();
     } catch (error) {
+      if (error.refused) throw error;
       // The session may be half way: drop it, the next use loads the source again.
       stats.failures++;
-      await drop(id);
+      await quiet(drop(id));
       throw error;
     }
     entry.revision = rev.revision;
@@ -145,53 +194,77 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     let entry = entries.get(id);
     let how = entry ? null : 'load';
     if (!entry) entry = await load(id, minRevision);
-    else if (mode !== 'never') {
-      const latest = await source.latestRevision(id);
-      how = latest !== entry.revision ? await refresh(id, entry) : 'unchanged';
+    else {
+      numeric(entry.revision, minRevision, id);
+      if (mode !== 'never') {
+        const latest = await source.latestRevision(id);
+        if (latest === entry.revision) how = 'unchanged';
+        else if (lags(latest, entry.revision)) { stats.refreshes.behind++; how = 'behind'; }
+        else {
+          numeric(latest, minRevision, id);
+          refuseBelow(latest, minRevision, id);
+          how = await refresh(id, entry, minRevision);
+        }
+      }
     }
-    checkMinimum(entry.revision, minRevision, id);
+    // A source that is behind is served as held, unless the caller needs more than the held revision.
+    refuseBelow(entry.revision, minRevision, id);
     entry.used = ++tick;
     return {entry, how};
   };
 
-  // After growth, evict idle sources until the total fits again (the source in use stays).
-  const shrink = async id => {
-    while (heldTotal() > budgetBytes) {
-      const idle = [...entries].filter(([other]) => other !== id && !pinned.has(other)).sort((a, b) => a[1].used - b[1].used)[0];
-      if (!idle) return;
-      if (await exclusive(idle[0], () => pinned.has(idle[0]) ? false : drop(idle[0]))) stats.evictions++;
-    }
+  const enter = id => pending.set(id, (pending.get(id) ?? 0) + 1);
+  const leave = id => { const n = pending.get(id) - 1; if (n) pending.set(id, n); else pending.delete(id); };
+
+  // Runs `work(entry, info)` for `id` under its lock, counted as pending from the moment it is called.
+  const call = (id, options, work) => {
+    if (closed) return Promise.reject(fail('closed', 'The source cache is closed'));
+    const held_ = inside?.getStore();
+    if (held_?.has(id)) return Promise.reject(fail('nested', `use(${id}) was called from inside a callback for ${id}; it would wait for itself`));
+    enter(id);
+    return exclusive(id, async () => {
+      running.add(id);
+      try {
+        const {entry, how} = await ensure(id, options);
+        if (how && how !== 'unchanged') await evictUntil(id, () => heldTotal() <= budgetBytes);
+        const info = {revision: entry.revision, how, ...(how === 'behind' ? {behind: true} : {})};
+        return await (inside ? inside.run(new Set([...(held_ ?? []), id]), () => work(entry, info)) : work(entry, info));
+      } finally {
+        running.delete(id);
+        // The callback may have grown the session: count it, and make room if the total is over.
+        const entry = entries.get(id);
+        if (entry) {
+          await measure(id, entry.session);
+          if (entry.dropAfter) { entry.dropAfter = false; if (await quiet(drop(id))) stats.evictions++; }
+        }
+        leave(id);
+        await quiet(evictUntil(id, () => heldTotal() <= budgetBytes));
+      }
+    });
   };
 
   const api = {
     /**
      * Runs `fn(session, info)` on the source's session, after the calls before it for that source. The session is loaded on
      * first use and brought to the host's latest revision first (`refresh: 'never'` skips the check). `minRevision`
-     * refuses (error code `stale`) an answer from a source that is behind. `info`: `{revision, how}` with `how` one of
-     * `load`, `diff`, `import`, `unchanged` or null. Errors have a `code`: `stale`, `tooLarge`, `budget`, `engine`.
+     * (numbers only) refuses with error code `stale` before anything is changed. `info`: `{revision, how}` with `how` one
+     * of `load`, `diff`, `import`, `unchanged`, `behind` (the source's latest revision is a lower number than the held
+     * one and was not applied; `allowRollback` applies it) or null. Errors have a `code`: `stale`, `type`, `tooLarge`,
+     * `budget`, `engine`, `closed`, `nested`. Inside `fn`, `evict` of the same source drops it when `fn` ends and a
+     * nested `use` of it is refused (`nested`; detected in Node).
      */
     use(sourceId, fn, options = {}) {
-      return exclusive(sourceId, async () => {
-        pinned.add(sourceId);
-        try {
-          const {entry, how} = await ensure(sourceId, options);
-          if (how && how !== 'unchanged') await shrink(sourceId);
-          return await fn(entry.session, {revision: entry.revision, how});
-        } finally {
-          pinned.delete(sourceId);
-        }
-      });
+      return call(sourceId, options, (entry, info) => fn(entry.session, info));
     },
 
     /**
      * Provisional stand-in for the demand protocol (#278): loads `keys` of `ids` (`{nodes?: [id], edges?: [id]}`) through
      * `source.loadProperties(sourceId, revision, ids, keys)` into the session's content, only what is not loaded yet.
-     * Properties belong to a revision: a refresh without new `payload` releases them. Resolves with the number loaded.
+     * Properties belong to a revision: a refresh drops them (they are asked for again). Resolves with the number loaded.
      */
     properties(sourceId, ids, keys, options = {}) {
-      return api.use(sourceId, async (session, {revision}) => {
+      return call(sourceId, options, async (entry, {revision}) => {
         if (typeof source.loadProperties !== 'function') throw fail('unsupported', 'The source has no loadProperties');
-        const entry = entries.get(sourceId);
         const missing = {nodes: [], edges: []};
         for (const kind of ['nodes', 'edges']) {
           for (const id of ids[kind] ?? []) {
@@ -203,7 +276,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         const loaded = await source.loadProperties(sourceId, revision, missing, keys);
         const set = setOf(loaded);
         if (set) {
-          const answer = await session.payload(set);
+          const answer = await entry.session.payload(set);
           if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
         }
         for (const kind of ['nodes', 'edges']) {
@@ -213,13 +286,21 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
             entry.keys.set(`${kind}:${k}`, have);
           }
         }
-        await measure(sourceId, session);
         return count;
-      }, options);
+      });
     },
 
-    /** Ends the source's session now (its memory comes back); the next use loads it again. Resolves whether one was resident. */
+    /**
+     * Ends the source's session now (its memory comes back); the next use loads it again. Resolves whether one was resident.
+     * Called from inside a callback for the same source (or while one runs), the session is dropped when that call ends
+     * and this resolves true at once.
+     */
     evict(sourceId) {
+      if (running.has(sourceId)) {
+        const entry = entries.get(sourceId);
+        if (entry) entry.dropAfter = true;
+        return Promise.resolve(Boolean(entry));
+      }
       return exclusive(sourceId, async () => {
         const gone = await drop(sourceId);
         if (gone) stats.evictions++;
@@ -227,18 +308,23 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       });
     },
 
-    /** Read only: the budget, the bytes held, and per resident source its revision and bytes; counters of loads, refreshes and evictions. */
+    /** Read only: the budget, the bytes held, and per resident source its revision and bytes; counters of loads, refreshes, evictions, failures and estimates that failed (a conservative size was admitted). */
     stats() {
       return {
         budgetBytes, heldBytes: heldTotal(),
         sources: [...entries].map(([sourceId, e]) => ({sourceId, revision: e.revision, bytes: held.get(sourceId) ?? 0})),
         loads: stats.loads, refreshes: {...stats.refreshes}, evictions: stats.evictions, failures: stats.failures,
+        estimateFailures: stats.estimateFailures,
       };
     },
 
-    /** Ends every session (and its engine, with `openEngine`). */
+    /** Refuses new calls, waits for the calls and loads under way, then ends every session (and its engine, with `openEngine`). */
     async close() {
-      for (const id of [...entries.keys()]) await api.evict(id);
+      closed = true;
+      while (locks.size) await Promise.all([...locks.values()]);
+      for (const id of [...entries.keys()]) {
+        if (await quiet(drop(id))) stats.evictions++;
+      }
     },
   };
   return api;

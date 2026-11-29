@@ -57,8 +57,17 @@ The session, used as a **cache per source** (and revision) next to the database.
   host's revision beside them and compares it by equality: `latestRevision(source)` differs from the resident one, so
   the session is refreshed. Equality, not order, so a restored or rolled-back database converges too (`diff` is
   state-based, direction does not matter).
-- **A caller can ask for a minimum** (`minRevision`, numbers): a read that must see its own write is refused with the
-  error `stale` when the source (a lagging replica) is behind, never answered from older data.
+- **A caller can ask for a minimum** (`minRevision`, numbers only; with text revisions it is the error `type`): a read that
+  must see its own write is refused with the error `stale` when the source is behind, never answered from older data. The
+  check is made before the session is changed, so a refused call moves nothing.
+- **Lagging replicas.** A source whose latest revision is a lower number than the held one is not applied (`how: 'behind'`,
+  the held revision is served and flagged); `allowRollback` applies it (a restored database, where equality is the rule).
+  Text revisions have no order: only equality is used, and a lagging text-revision replica cannot be told from a newer one.
+- **What the cache guarantees and what the engine does.** The cache: calls for a source run one after the other, a
+  `minRevision` call is refused before anything changes, a lower revision is not applied by default, properties loaded for
+  one revision are never kept for another. The engine: a change for a snapshot the view has moved past is refused
+  (revision and layout version), and `diff` is all or nothing. The cache does not make reads of the database consistent:
+  `loadRevision` must be one consistent read.
 - **What `loadRevision` returns is what counts.** The revision it reports is the one it read (the database may be ahead of
   `latestRevision` by then); the cache records that one. Revisions the cache has not seen, between two reads, are
   skipped: the diff goes from what the session holds to what was read.
@@ -68,15 +77,20 @@ The session, used as a **cache per source** (and revision) next to the database.
 - **Properties belong to their revision.** `loadProperties(source, revision, ids, keys)` names the revision; a refresh
   that does not bring a new complete `payload` releases the loaded properties (they would describe the old revision),
   and they are asked for again.
-- **A failed refresh drops the session.** A half-applied change is never kept: the session is closed and the next use
-  loads the source again.
+- **When a refresh drops the session.** When its state is unknown: an import that failed, a payload or release that failed,
+  or a call that threw (a trap). The session is closed and the next use loads the source again. A refused `diff` (validation,
+  expectations) changed nothing and the session stays, at its old revision, while the error reaches the caller.
+- **Bounded imports always re-import.** The engine's diff compares with the source graph the session kept, which for a bounded
+  import is the selection. A source with more nodes than the import limit (default 10 000) is therefore refreshed by import.
 
 ### 4. Memory: budget, eviction, recovery
 
 - **A budget per process** (`budgetBytes`), counted in the engine's estimated heap bytes. Admission uses
   `session.estimate({op: 'import', graph})` before the import (ADR 0024 C3); after it, `session.memory().total` replaces
   the estimate. A source whose estimate alone exceeds the budget is refused (`tooLarge`).
-- **Eviction is least recently used among idle sources**; a source with a call running is never evicted. When nothing is
+- **Eviction is least recently used among idle sources**; a source with a call running or queued is never evicted (so a queue
+  behind a source does not evict it and reload it). After a call the session is measured again (it may have grown) and idle
+  sources are evicted if the total is over. `close()` refuses new calls and waits for loads under way. When nothing is
   idle and the room is short the load is refused (`budget`): the host decides (queue, another pod).
 - **WebAssembly never gives linear memory back** (ADR 0023 item 8): with the WASM engine one worker per source
   (`openEngine`/`closeEngine`) makes eviction return the memory; one shared WASM engine only bounds the live heap. The
@@ -86,7 +100,8 @@ The session, used as a **cache per source** (and revision) next to the database.
   revision; the view state the client holds (lean snapshot, bookmark) continues from there. Warm start from a stored
   snapshot (#279, below) shortens it; it does not change it.
 - **Estimates are calibrated, not guaranteed** (`benchmarks/results/memory-estimate-20261127.md`). Only `import` is
-  admitted by estimate; the growth of a refresh is measured after it and evicts idle sources if the total no longer fits.
+  admitted by estimate (where the estimate fails, 2 KiB per node and 512 B per edge are admitted and counted in `estimateFailures`);
+  the growth of a refresh or a callback is measured after it and evicts idle sources if the total no longer fits.
 
 ### 5. Where each piece lives
 
@@ -118,7 +133,8 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
   source (open groups, pins, positions) starts over: correct, not calm. Nothing in the cache needs changing when #290 lands.
 - **#278 (demand).** Until the engine reports what is missing, the host drives it: `cache.properties(source, ids, keys)`
   loads exactly the (id, key) pairs not yet loaded through `loadProperties` into the session's content (R1) and records
-  them. Cypher and `details` do not yet ask by themselves; a host calls `properties` before a query that reads a key.
+  them (the record is cleared whenever a refresh brings a payload or an import). A `loadProperties` error for a revision that
+  is gone reaches the caller; the next `use` refreshes. Cypher and `details` do not yet ask by themselves; a host calls `properties` before a query that reads a key.
   When #278 defines the engine's answer (missing keys and ids), the cache will read it and call the same
   `loadProperties`, so adapters do not change.
 - **#279 (pods, warm start).** Not implemented. The cache has no snapshot store yet. The plan: `exportSnapshot` plus

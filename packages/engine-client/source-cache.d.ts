@@ -23,7 +23,8 @@ export interface GraphSource {
   loadRevision(sourceId: string): Promise<SourceRevision>;
   /**
    * Stand-in for the demand protocol (#278): the properties `keys` of `ids` as of `revision`; throws (or answers
-   * nothing) when that revision is gone. Ids without a value are simply left out.
+   * nothing) when that revision is gone: the error reaches the caller of `properties`, whose next `use` refreshes the
+   * source (the cache does not retry by itself). Ids without a value are simply left out.
    */
   loadProperties?(
     sourceId: string,
@@ -47,23 +48,38 @@ export interface SourceCacheOptions {
   /** As `session.import`. */
   importLimit?: number;
   importOptions?: Record<string, unknown>;
+  /** Apply a source revision that is a lower number than the held one (a restored database). Default false: not applied, `how: 'behind'`. */
+  allowRollback?: boolean;
   /** Replaces `createSession` of this package (tests, a session with extras). */
   createSession?: typeof createSession;
 }
 
-/** How a call found the source: loaded, brought up to date by `diff` or by a new import, or already current (null: not checked). */
-export type RefreshKind = 'load' | 'diff' | 'import' | 'unchanged' | null;
+/**
+ * How a call found the source: loaded, brought up to date by `diff` or by a new import, already current, or `behind`: the
+ * source's latest revision is a lower number than the held one (a lagging replica) and was not applied (`allowRollback`
+ * applies it); the held revision is served, flagged with `behind: true`. Null: not checked (`refresh: 'never'`).
+ */
+export type RefreshKind = 'load' | 'diff' | 'import' | 'unchanged' | 'behind' | null;
 
 export interface UseOptions {
-  /** Refuse (error code `stale`) when the source, after a refresh, is below this revision (numbers only). */
+  /**
+   * Refuse (error code `stale`) when the source is below this revision. Numbers only (text revisions compare by equality:
+   * a text revision or a text `minRevision` is the error `type`). Checked before the session is changed: a refused call
+   * moves nothing. A source `behind` is refused when the held revision is below it.
+   */
   minRevision?: number;
   /** `'never'` skips the check against `latestRevision` for a resident source. Default `'ifStale'`. */
   refresh?: 'ifStale' | 'never';
 }
 
-/** Error codes of the cache: `stale`, `tooLarge` (alone over the budget), `budget` (nothing idle to evict), `engine`, `unsupported`. */
+/**
+ * Error codes of the cache: `stale`, `type` (minRevision with text revisions), `tooLarge` (alone over the budget), `budget`
+ * (nothing idle to evict), `engine` (`refused: true` when the engine refused a `diff`: the session is unchanged), `unsupported`,
+ * `closed` (after `close`), `nested` (`use` of a source from inside its own callback; detected in Node).
+ */
 export interface SourceCacheError extends Error {
-  code: 'stale' | 'tooLarge' | 'budget' | 'engine' | 'unsupported';
+  code: 'stale' | 'type' | 'tooLarge' | 'budget' | 'engine' | 'unsupported' | 'closed' | 'nested';
+  refused?: true;
 }
 
 export interface SourceCacheStats {
@@ -71,9 +87,11 @@ export interface SourceCacheStats {
   heldBytes: number;
   sources: Array<{sourceId: string; revision: number | string; bytes: number}>;
   loads: number;
-  refreshes: {diff: number; import: number; unchanged: number};
+  refreshes: {diff: number; import: number; unchanged: number; behind: number};
   evictions: number;
   failures: number;
+  /** Imports whose `estimate` failed: a conservative size (2 KiB per node, 512 B per edge) was admitted instead. */
+  estimateFailures: number;
 }
 
 export interface SourceCache {
@@ -84,10 +102,10 @@ export interface SourceCache {
   use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind}) => T | Promise<T>, options?: UseOptions): Promise<T>;
   /** Provisional stand-in for #278: loads `keys` of `ids` from the source into the session's content, only what is missing; resolves with the count of ids loaded. */
   properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
-  /** Ends the source's session; the next use loads it again. Resolves whether one was resident. */
+  /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source it drops the session when the callback ends. */
   evict(sourceId: string): Promise<boolean>;
   stats(): SourceCacheStats;
-  /** Ends every session. */
+  /** Refuses new calls, waits for calls and loads under way, then ends every session and the engines opened per source. */
   close(): Promise<void>;
 }
 

@@ -3,7 +3,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createSession} from './session.js';
-import {createSourceCache} from './source-cache.js';
+import {createSourceCache as createNew} from './source-cache.js';
+
+// SOURCE_CACHE_FILE=./old.mjs runs the tests against another copy (to see them fail on an earlier version).
+const {createSourceCache} = process.env.SOURCE_CACHE_FILE ? await import(process.env.SOURCE_CACHE_FILE) : {createSourceCache: createNew};
 
 const BYTES_PER_NODE = 100;
 
@@ -171,21 +174,173 @@ test('minRevision refuses a source that is behind (stale), and accepts one that 
   await assert.rejects(cache.use('a', () => {}, {minRevision: 5}), {code: 'stale'});
 });
 
-test('a failed refresh drops the session and the next use loads again', async () => {
+test('a refresh that throws drops the session and the next use loads again; a refused diff leaves it', async () => {
   const engine = diffEngine([]);
   const source = fakeSource({a: {revision: 1, ids: nodes(2)}});
+  let mode = 'throw';
   const cache = createSourceCache({source, engine, createSession: (e, o) => {
     const s = withDiff(e, o);
-    s.diff = async () => ({ok: false, error: 'boom'});
+    s.diff = async () => { if (mode === 'throw') throw new Error('trap'); return {ok: false, error: 'refused: validation'}; };
     return s;
   }});
   await cache.use('a', () => {});
   source.set('a', 2, nodes(3));
-  await assert.rejects(cache.use('a', () => {}), {code: 'engine'});
+  await assert.rejects(cache.use('a', () => {}), /trap/);
   assert.equal(cache.stats().sources.length, 0);
-  assert.equal((await cache.use('a', (s, i) => i)).how, 'load');
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'load');   // loaded at revision 2 now
+  mode = 'refuse';
+  source.set('a', 3, nodes(4));
+  await assert.rejects(cache.use('a', () => {}), {code: 'engine', refused: true});
+  assert.deepEqual(cache.stats().sources.map(s => s.revision), [2]);   // intact, at the revision it had
+  assert.equal(cache.stats().failures, 1);   // only the trap
 });
 
+test('close waits for a load under way and ends its engine; calls after close are refused', async () => {
+  const closed = [];
+  let openedEngines = 0;
+  let unblock;
+  const gate = new Promise(r => { unblock = r; });
+  const source = fakeSource({a: {revision: 1, ids: nodes(2)}});
+  const slow = {...source, loadRevision: async id => { await gate; return source.loadRevision(id); }};
+  const cache = createSourceCache({source: slow, openEngine: () => { openedEngines++; return fakeEngine(); }, closeEngine: e => closed.push(e)});
+  const use = cache.use('a', () => 'done');
+  await new Promise(r => setTimeout(r, 5));
+  const closing = cache.close();
+  await assert.rejects(cache.use('a', () => {}), {code: 'closed'});
+  await assert.rejects(cache.properties('a', {nodes: ['n0']}, ['k']), {code: 'closed'});
+  unblock();
+  assert.equal(await use, 'done');
+  await closing;
+  assert.equal(openedEngines, 1);
+  assert.equal(closed.length, 1);
+  assert.equal(cache.stats().sources.length, 0);
+});
+
+test('a refused minRevision never changes the session; a lagging source is not applied unless allowed', async () => {
+  const log = [];
+  const source = fakeSource({a: {revision: 5, ids: nodes(3)}});
+  const cache = createSourceCache({source, engine: fakeEngine(log)});
+  await cache.use('a', () => {});
+  const imports = () => log.filter(([op]) => op === 'import').length;
+  // The database is at 6, the caller wants 7: refused before any refresh.
+  source.set('a', 6, nodes(4));
+  await assert.rejects(cache.use('a', () => {}, {minRevision: 7}), {code: 'stale'});
+  assert.equal(imports(), 1);
+  assert.equal(cache.stats().sources[0].revision, 5);
+  // A replica behind (revision 4 < held 5): served as held, flagged, not applied.
+  source.set('a', 4, nodes(2));
+  const info = await cache.use('a', (s, i) => i);
+  assert.deepEqual([info.how, info.revision, info.behind], ['behind', 5, true]);
+  assert.equal(imports(), 1);
+  assert.equal(cache.stats().refreshes.behind, 1);
+  // ... and refused when the caller needs more than what is held.
+  await assert.rejects(cache.use('a', () => {}, {minRevision: 6}), {code: 'stale'});
+  // Rollback is opt-in.
+  const back = createSourceCache({source, engine: fakeEngine(), allowRollback: true});
+  await back.use('a', () => {});
+  source.set('a', 3, nodes(5));
+  assert.equal((await back.use('a', (s, i) => i)).how, 'import');
+  assert.equal(back.stats().sources[0].revision, 3);
+  // Text revisions: equality only, and minRevision with them is a type error.
+  source.set('a', 'v1', nodes(2));
+  const text = createSourceCache({source, engine: fakeEngine()});
+  await text.use('a', () => {});
+  source.set('a', 'v2', nodes(3));
+  assert.equal((await text.use('a', (s, i) => i)).how, 'import');
+  await assert.rejects(text.use('a', () => {}, {minRevision: 1}), {code: 'type'});
+});
+
+test('properties loaded on demand are asked for again after a diff with a payload', async () => {
+  const engine = diffEngine([]);
+  const source = fakeSource({a: {revision: 1, ids: nodes(3)}});
+  const cache = createSourceCache({source, engine, createSession: (e, o) => withDiff(e, o)});
+  await cache.properties('a', {nodes: ['n0']}, ['color']);
+  source.set('a', 2, nodes(4), {payload: {nodes: {n1: {size: 1}}}});
+  assert.equal(await cache.properties('a', {nodes: ['n0']}, ['color']), 1);
+  assert.equal(source.reads.props, 2);
+});
+
+test('an engine whose session cannot be created does not leak the engine it opened', async () => {
+  const closed = [];
+  const source = fakeSource({a: {revision: 1, ids: nodes(2)}});
+  const cache = createSourceCache({source, openEngine: () => fakeEngine(), closeEngine: e => closed.push(e),
+    createSession: () => { throw new Error('no resident sessions'); }});
+  await assert.rejects(cache.use('a', () => {}), /no resident/);
+  assert.equal(closed.length, 1);
+});
+
+test('evict and use of the same source from inside a callback do not deadlock', async () => {
+  const log = [];
+  const source = fakeSource({a: {revision: 1, ids: nodes(2)}});
+  const cache = createSourceCache({source, engine: fakeEngine(log)});
+  const timeout = (p, ms = 500) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('deadlock')), ms))]);
+  await timeout(cache.use('a', async () => { assert.equal(await cache.evict('a'), true); }));
+  assert.equal(cache.stats().sources.length, 0);
+  await timeout(cache.use('a', async () => {
+    await assert.rejects(cache.use('a', () => {}), {code: 'nested'});
+  }));
+  assert.equal(cache.stats().sources.length, 1);
+});
+
+test('growth inside a callback is counted and evicts idle sources', async () => {
+  const source = fakeSource({a: {revision: 1, ids: nodes(5)}, b: {revision: 1, ids: nodes(5)}});
+  let grown = 0;
+  const engine = fakeEngine();
+  const open = engine.openSession;
+  engine.openSession = () => { const s = open(); const run = s.run; s.run = r => (r.op === 'memory' ? {ok: true, total: 500 + grown} : run(r)); return s; };
+  const cache = createSourceCache({source, engine, budgetBytes: 1200});
+  await cache.use('b', () => {});
+  await cache.use('a', () => { grown = 700; });
+  assert.deepEqual(cache.stats().sources.map(s => s.sourceId), ['a']);
+  assert.ok(cache.stats().heldBytes >= 1200);   // `a` alone stays although it is over: nothing else to give
+});
+
+test('an older engine without diff is remembered: one try, then imports', async () => {
+  const engine = diffEngine([]);
+  const source = fakeSource({a: {revision: 1, ids: nodes(2)}});
+  let tries = 0;
+  const cache = createSourceCache({source, engine, createSession: (e, o) => {
+    const s = withDiff(e, o);
+    s.diff = async () => { tries++; return {ok: false, error: 'Unsupported operation'}; };
+    return s;
+  }});
+  await cache.use('a', () => {});
+  for (const r of [2, 3]) {
+    source.set('a', r, nodes(2 + r));
+    assert.equal((await cache.use('a', (s, i) => i)).how, 'import');
+  }
+  assert.equal(tries, 1);
+  assert.equal(cache.stats().failures, 0);
+});
+
+test('queued calls keep their source from being evicted', async () => {
+  const log = [];
+  const source = fakeSource({a: {revision: 1, ids: nodes(5)}, b: {revision: 1, ids: nodes(5)}, c: {revision: 1, ids: nodes(5)}});
+  const cache = createSourceCache({source, engine: fakeEngine(log), budgetBytes: 1200});
+  await cache.use('a', () => {});
+  await cache.use('b', () => {});
+  // `a` is the least recently used, but a call for it is queued behind a long one on the same source.
+  let release;
+  const first = cache.use('a', () => new Promise(r => { release = r; }));
+  const queued = cache.use('a', () => 'second');
+  await new Promise(r => setTimeout(r, 5));
+  const c = cache.use('c', () => {});   // needs room: `a` is pending, so `b` goes
+  await new Promise(r => setTimeout(r, 5));
+  release();
+  await Promise.all([first, queued, c]);
+  assert.deepEqual(cache.stats().sources.map(s => s.sourceId).sort(), ['a', 'c']);
+  assert.equal(log.filter(([op]) => op === 'import').length, 3);   // no reload of `a`
+});
+
+test('a failed estimate admits a conservative size and is counted', async () => {
+  const engine = fakeEngine();
+  const open = engine.openSession;
+  engine.openSession = () => { const s = open(); const run = s.run; s.run = r => (r.op === 'estimate' ? {ok: false, error: 'no'} : run(r)); return s; };
+  const source = fakeSource({a: {revision: 1, ids: nodes(5)}});
+  const cache = createSourceCache({source, engine, budgetBytes: 1000});
+  await assert.rejects(cache.use('a', () => {}), {code: 'tooLarge'});   // 5 x 2048 > 1000
+  assert.equal(cache.stats().estimateFailures, 1);
+});
 test('per-source engines are closed on eviction', async () => {
   const closed = [];
   const source = fakeSource({a: {revision: 1, ids: nodes(2)}});

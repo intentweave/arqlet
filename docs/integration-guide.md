@@ -882,17 +882,25 @@ await cache.properties('orders', {nodes: ['n1', 'n2']}, ['owner']);   // before 
 
 Rules:
 
-- **Revisions are yours.** A number or text from your store, compared by equality (`minRevision`: numbers, order). A read
-  that must see its own write passes `minRevision`; a source that is behind answers the error `stale`.
+- **Revisions are yours.** A number or text from your store, compared by equality; text revisions have no order, and
+  `minRevision` with them is the error `type`. A read that must see its own write passes `minRevision` (numbers): the check
+  happens before the session is touched, and a source that is behind answers the error `stale`. A source whose latest
+  revision is a *lower* number than the held one (a lagging replica) is not applied (`info.behind`, `how: 'behind'`)
+  unless you pass `allowRollback: true` (a restored database).
 - **Refresh by `diff`** where the session has `session.diff` (#277); otherwise, or where the patch cannot carry the change
   (ports, buses, constraints), the revision is imported again and the view state of that source (open groups, pins) starts
-  over. `info.how` of `use` says which (`load`, `diff`, `import`, `unchanged`).
+  over. `info.how` of `use` says which (`load`, `diff`, `import`, `unchanged`, `behind`). A graph larger than the import
+  limit (default 10 000 nodes) is always refreshed by import: the diff compares with the selection the engine kept. A
+  refused diff leaves the session as it was and the error reaches the caller; an older engine without `diff` is noticed
+  once and imports from then on.
 - **Budget and eviction.** Admission by `estimate` of the import, then the measured size; idle sources are evicted least
   recently used first; a source in use is not; a source alone over the budget is refused (`tooLarge`), a full cache with
   nothing idle refuses the load (`budget`). With WASM, one engine per source (`openEngine`, `closeEngine`) returns memory
   on eviction; one shared WASM engine does not (ADR 0023 item 8).
-- **Recovery is a reload.** An evicted or failed source is loaded again at the latest revision. A failed refresh drops the
-  session, never keeps a half-applied one.
+- **Recovery is a reload.** An evicted source is loaded again at the latest revision. A refresh that fails with the session's
+  state unknown (an import or a trap) drops it; a refused diff does not. A source with calls queued or running is never evicted.
+  `close()` refuses new calls, waits for loads under way and ends every session. Inside a callback, `evict` of the same
+  source takes effect when the callback ends and a nested `use` of it is refused (`nested`).
 - **Properties are per revision.** Loaded properties are released when a refresh brings no new complete `payload`.
   `cache.properties` is the host-driven stand-in for the demand protocol (#278), which the engine does not answer yet.
 - **Several pods:** stick every request of a source to one pod and give each its own budget; warm start from a stored
