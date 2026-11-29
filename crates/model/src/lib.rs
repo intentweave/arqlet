@@ -4234,8 +4234,9 @@ pub struct OverviewBusLine {
     pub feet: Vec<f64>,
 }
 
-/// Provisional: a change of the source graph of a view (`patch`): nodes and edges to add, and nodes (each with what it
-/// holds and its edges) and edges to remove. Removals apply first.
+/// Provisional: a change of the source graph of a view (`patch`): nodes and edges to add, nodes (each with what it holds
+/// and its edges) and edges to remove, and (#292) nodes and edges to change in place. The order is: changes
+/// (`changeNodes`, `changeEdges`), removals, additions.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -4252,6 +4253,18 @@ pub struct GraphPatch {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub remove_edges: Vec<String>,
+    /// Provisional (#292): nodes changed in place, by id: only the fields given change, the node keeps its id, its place in
+    /// the node list, its subtree, its edges, its ports and the view state that names it (pins, collapsed containers).
+    /// Applied before the removals and the additions, in the order of the list. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<NodeChange>>"))]
+    pub change_nodes: Vec<NodeChange>,
+    /// Provisional (#292): edges changed in place, by id: only the fields given change; an edge whose ends change keeps its
+    /// id and its place in the edge list. Applied with `changeNodes`, before the removals and the additions. Omitted when
+    /// empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<EdgeChange>>"))]
+    pub change_edges: Vec<EdgeChange>,
     /// Provisional (ADR 0022 §5b): dimensions and groups to add or replace, as `nodes` and `edges` add: a dimension of the
     /// same id takes the groups given (a group of the same id replaced, a new one appended) and a label if one is given; a
     /// new dimension is appended. Applied after `removeMemberships`. Member ids the graph does not have are kept and
@@ -4272,6 +4285,97 @@ pub struct GraphPatch {
     pub omitted_unresolved_edges: Option<usize>,
 }
 
+/// A field that is present is not `null`: `null` is refused (a node's `label`, `kind` and `shape` and an edge's `kind` and
+/// ends cannot be unset; `parentId` and an edge's `weight` can be `null`, see `NodeChange` and `EdgeChange`).
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+/// `Some(None)` for a `null`, `Some(Some(_))` for a value (an absent field is `None` by `default`).
+fn null_or_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Provisional (#292): a change of a node in place (`GraphPatch::change_nodes`). Only the fields given change. A given
+/// `null` is refused for `kind`, `label` and `shape` (a label is cleared with `""`); `parentId: null` moves the node to the
+/// top (no parent) and `parentId: "x"` under `x`, with its whole subtree; an absent `parentId` leaves the parent alone.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeChange {
+    pub id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<String>"))]
+    pub kind: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<String>"))]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<NodeShape>"))]
+    pub shape: Option<NodeShape>,
+    #[serde(
+        default,
+        deserialize_with = "null_or_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, type = "string | null"))]
+    pub parent_id: Option<Option<String>>,
+}
+
+/// Provisional (#292): a change of an edge in place (`GraphPatch::change_edges`). Only the fields given change; none can be
+/// `null` except `weight`: an edge always has a source and a target, `kind` is a string, and `weight: null` clears the weight
+/// (the edge stands for one edge again, as an edge without a weight does).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EdgeChange {
+    pub id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<String>"))]
+    pub kind: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "null_or_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number | null"))]
+    pub weight: Option<Option<u32>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<String>"))]
+    pub source: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<String>"))]
+    pub target: Option<String>,
+}
+
 /// Provisional (ADR 0022 §5b): a dimension to remove, or with `group` one group of it (and the groups nested in it).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -4289,6 +4393,8 @@ impl GraphPatch {
             && self.edges.is_empty()
             && self.remove_nodes.is_empty()
             && self.remove_edges.is_empty()
+            && self.change_nodes.is_empty()
+            && self.change_edges.is_empty()
             && self.memberships.is_none()
             && self.remove_memberships.is_empty()
             && self.omitted_unresolved_edges.is_none()
@@ -4301,6 +4407,8 @@ impl GraphPatch {
             && self.edges.is_empty()
             && self.remove_nodes.is_empty()
             && self.remove_edges.is_empty()
+            && self.change_nodes.is_empty()
+            && self.change_edges.is_empty()
             && self.memberships.is_none()
             && self.remove_memberships.is_empty()
     }
@@ -4311,6 +4419,8 @@ impl GraphPatch {
             && self.edges.is_empty()
             && self.remove_nodes.is_empty()
             && self.remove_edges.is_empty()
+            && self.change_nodes.is_empty()
+            && self.change_edges.is_empty()
             && self.omitted_unresolved_edges.is_none()
             && (self.memberships.is_some() || !self.remove_memberships.is_empty())
     }
