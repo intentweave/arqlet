@@ -80,8 +80,11 @@ The session, used as a **cache per source** (and revision) next to the database.
 - **When a refresh drops the session.** When its state is unknown: an import that failed, a payload or release that failed,
   or a call that threw (a trap). The session is closed and the next use loads the source again. A refused `diff` (validation,
   expectations) changed nothing and the session stays, at its old revision, while the error reaches the caller.
-- **Bounded imports always re-import.** The engine's diff compares with the source graph the session kept, which for a bounded
-  import is the selection. A source with more nodes than the import limit (default 10 000) is therefore refreshed by import.
+- **Bounded imports re-import; the engine says which are bounded.** The engine's diff compares with the source graph the
+  session kept, which for a bounded import (`sourceBounded` in the snapshot: nodes were dropped, as for a flat graph over the
+  limit) is the selection, and it answers such a diff as not expressible: the cache imports. A hierarchical graph with a level
+  of detail collapses containers instead, keeps the whole source graph and is refreshed by `diff` at any size. The cache no
+  longer decides this by a node count (#305 corrects the rule it had since #293).
 
 ### 4. Memory: budget, eviction, recovery
 
@@ -114,7 +117,7 @@ The session, used as a **cache per source** (and revision) next to the database.
 | Cypher writes as patches | `query-cypher`, `runtime` | #288 (open) |
 | `GraphSource` contract, `createSourceCache` (per-source session, refresh, budget, eviction, serialization) | `packages/engine-client` (JS, no I/O of its own) | this ADR, provisional |
 | Reading the database (files, PostgreSQL, AGE) | host adapter implementing `GraphSource` | `examples/graph-store` (files); AGE #282 |
-| Sticking sources to pods, snapshot store | host (routing, object storage) | #279 (open) |
+| Sticking sources to pods, snapshot store | host (routing, object storage); the cache's `loadSnapshot`/`saveSnapshot` seam | #279 (pods open), #305 (warm start, provisional) |
 
 ### 6. The host adapter contract (`GraphSource`, provisional)
 
@@ -141,10 +144,13 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
   `loadProperties` error for a revision that is gone reaches the caller; the next `use` refreshes. The cache has no
   guarantee about the *rows* a database returns for a key it does not have: an element without a value is read as absent
   after the load (that is what the mark says).
-- **#279 (pods, warm start).** Not implemented. The cache has no snapshot store yet. The plan: `exportSnapshot` plus
-  `content` on eviction or per revision into shared storage, `load` on a restarted pod instead of the import
-  (`session.recycle` already moves such state between engines). Sticking is routing in the host (consistent hashing on the
-  source id); each pod runs one cache with its own budget.
+- **#279 (pods, warm start).** Warm start is built (#305, provisional): the optional `GraphSource.loadSnapshot` and
+  `saveSnapshot`, a record made by `createSnapshotRecord` (whole snapshot, revision, options, limit, measured bytes, digest),
+  the cache starting from it with `how: 'snapshot'` and catching up by `diff`, falling back to an import with a counted reason
+  (`stats().snapshots.rejected`). Integration guide, "Warm start from a stored snapshot"; measurements in
+  `benchmarks/results/warm-start-20261129.md` (1M nodes: engine `load` 0.67 s against `import` 5.6 s; end to end in a Node host
+  2.1 to 2.5 s against 12.7 s). Not built: sticking sources to pods, which is routing in the host (consistent hashing on the
+  source id; each pod runs one cache with its own budget), and the loaded properties are not part of the record.
 - **#292 (`changeNodes`/`changeEdges`).** `diff` then stops rewriting subtrees; nothing in the cache or the adapter depends on it.
 
 ### 8. Not decided here
@@ -156,7 +162,7 @@ exists, otherwise an import again, reported as `how: 'import'`), serialization p
   host that reads the scene of a refreshed source pays the layout there, not at the refresh).
 
 - A partly loaded structure (only if one source's structure does not fit after #262, the interned ids).
-- Measurements: this ADR claims no speed. Diff against reload and warm start against import at 100k to 1M nodes are
-  measured by #277 and #279.
+- Measurements: this ADR claims no speed. Diff against reload is measured by #277; warm start against import at 100k and 1M
+  nodes by #305 (`benchmarks/results/warm-start-20261129.md`, one machine under load: ratios, not absolute times).
 - Whether the cache moves into the facade package `arqlet` (it is only in `@arqlet/engine-client` while provisional).
 - A byte budget per tenant and access control (ADR 0023 item 9 applies: filter properties by key before they reach a session).

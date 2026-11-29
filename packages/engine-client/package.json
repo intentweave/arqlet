@@ -59,6 +59,10 @@
       "types": "./source-cache.d.ts",
       "default": "./source-cache.js"
     },
+    "./snapshot-record.js": {
+      "types": "./snapshot-record.d.ts",
+      "default": "./snapshot-record.js"
+    },
     "./worker.js": "./worker.js",
     "./arqlet.wasm": "./arqlet.wasm",
     "./arqlet-engine-query.wasm": "./arqlet-engine-query.wasm"
@@ -72,6 +76,7 @@
     "view-controller.js",
     "columns.js",
     "source-cache.js",
+    "snapshot-record.js",
     "engine.d.ts",
     "wasm-client.d.ts",
     "presets.d.ts",
@@ -80,6 +85,7 @@
     "view-controller.d.ts",
     "columns.d.ts",
     "source-cache.d.ts",
+    "snapshot-record.d.ts",
     "worker.js",
     "arqlet.wasm",
     "arqlet-engine-query.wasm",

@@ -6,8 +6,11 @@
 // - a new revision of the source is applied by `session.diff` (#277), or, where the session has no `diff` or the diff
 //   cannot carry the change, by importing it again (the view state of that source starts over: reported as `import`);
 // - every call for one source runs after the one before (the session is one writer); different sources run in parallel;
-// - a failed refresh drops the source's session, so the next use loads it again (recovery is a reload, never a guess).
+// - a failed refresh drops the source's session, so the next use loads it again (recovery is a reload, never a guess);
+// - optional warm start (#305): where the source can hand over a stored snapshot (`loadSnapshot`), a source is started
+//   from it and brought to the latest revision by `diff` instead of being imported (see `warmStart` below).
 import {createSession as defaultCreateSession, MAX_VIEW_LIMIT} from './session.js';
+import {createSnapshotRecord} from './snapshot-record.js';
 
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), {code, ...extra});
 
@@ -30,15 +33,19 @@ const setOf = payload => {
  * the view, so an idle source costs no layout (several revisions are laid out once). An engine without the mode is detected
  * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `maxRounds` (provisional, #278,
  * default 8): how many demands of one `query`, `details` or `find` the cache satisfies before it gives up (error code
- * `demand`). `createSession` replaces the engine-client's (tests).
+ * `demand`). `createSession` replaces the engine-client's (tests). Provisional (#305): with `source.loadSnapshot` a source is
+ * started from its stored snapshot (`how: 'snapshot'`), and with `source.saveSnapshot` and `saveSnapshotAfterImport`
+ * (default false) the cache stores one after each import that started a source; `verifyDigest` (default true) checks a
+ * stored snapshot's source graph against the digest its record carries (a hash of the graph per cold start: 0.33 s at 1M
+ * nodes on the measured machine); the records the cache saves always carry the digest.
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', maxRounds = 8, createSession = defaultCreateSession} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', maxRounds = 8, createSession = defaultCreateSession, saveSnapshotAfterImport = false, verifyDigest = true} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
   if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
-  const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, touched, dropAfter}
+  const entries = new Map();   // sourceId -> {session, engine, revision, used, keys, touched, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
   const running = new Set();   // sourceIds whose callback is running
@@ -50,7 +57,9 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   const inside = als ? new als() : null;
   let tick = 0;
   let closed = false;
-  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0};
+  const stats = {loads: 0, refreshes: {diff: 0, import: 0, unchanged: 0, behind: 0}, evictions: 0, failures: 0, estimateFailures: 0,
+    snapshots: {started: 0, diffed: 0, saved: 0, saveFailures: 0, rejected: {}}};
+  const engineVersions = new WeakMap(); // engine -> Promise of the engine version a snapshot must carry (#305)
 
   const exclusive = (id, fn) => {
     const run = (locks.get(id) ?? Promise.resolve()).then(fn);
@@ -125,11 +134,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
     }
   };
-  // A view that selects fewer nodes than the revision has: the engine's diff compares with the selection it kept, so a
-  // bounded source is always refreshed by import.
-  const isBounded = graph => graph.nodes.length > (importLimit ?? MAX_VIEW_LIMIT);
+  // Whether a source is refreshed by diff is the engine's to say (#293): a session whose import dropped nodes (its snapshot
+  // has `sourceBounded`: a flat graph over the limit; a hierarchical one collapses containers and keeps the whole graph)
+  // answers a diff as not expressible, and the cache imports. No node count decides it here.
 
   const load = async (id, minRevision) => {
+    if (typeof source.loadSnapshot === 'function') {
+      const warm = await warmStart(id, minRevision);
+      if (warm) return warm;
+    }
     const rev = await source.loadRevision(id);
     numeric(rev.revision, minRevision, id);
     refuseBelow(rev.revision, minRevision, id);
@@ -161,10 +174,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, bounded: isBounded(rev.graph), used: ++tick, keys: new Map(), touched: false, dropAfter: false};
+      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
+      if (saveSnapshotAfterImport) await saveBack(entry);
       return entry;
     } catch (error) {
       stats.failures++;
@@ -173,6 +187,138 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (session) await quiet(session.close());
       if (openEngine && eng) await quiet(closeEngine?.(eng));
       throw error;
+    }
+  };
+
+  // ---- Warm start from a stored snapshot (provisional, #305) ----
+
+  const stable = value => JSON.stringify(value, (key, x) => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
+  // The engine version a snapshot must carry: what the engine writes into a snapshot (a tiny import, exported; once per engine).
+  const engineVersionOf = eng => {
+    if (!engineVersions.has(eng)) {
+      engineVersions.set(eng, (async () => {
+        const probe = createSession(eng, {resident: true});
+        try {
+          const imported = await probe.import({nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: []}, {limit: 1});
+          return imported.ok ? (await probe.exportSnapshot())?.engineVersion ?? null : null;
+        } catch { return null; } finally { await quiet(probe.close()); }
+      })());
+    }
+    const known = engineVersions.get(eng);
+    // A probe that failed is not remembered: the next start asks again.
+    known.then(version => { if (version === null && engineVersions.get(eng) === known) engineVersions.delete(eng); });
+    return known;
+  };
+  const reject = reason => {
+    stats.snapshots.rejected[reason] = (stats.snapshots.rejected[reason] ?? 0) + 1;
+    return null;
+  };
+
+  // Starts the source from `source.loadSnapshot(id)` -> `{revision, snapshot, content?, sequence?, options?, limit?, bytes?, digest?}`:
+  // the snapshot is loaded (no import, no layout) and, where the source's latest revision is another one, brought there by
+  // `diff` (`refresh`). Resolves the new entry, or null (and counts the reason in `stats().snapshots.rejected`) where the
+  // stored snapshot cannot be used and the source is to be imported: `absent`, `error` (loadSnapshot threw), `invalid`,
+  // `lean` (no source graph in it: nothing to diff against), `options` (made with another `importLimit` or `importOptions`),
+  // `ahead` (a lower revision than the stored one, and no `allowRollback`), `bounded` (the snapshot is of a selection, `sourceBounded`: a diff cannot
+  // continue it), `engineVersion` (made by another engine version or schema), `digest` (the source graph
+  // is not the one the record's digest names), `refresh` (the diff to the latest revision failed). A stale `minRevision`
+  // and a budget that cannot hold the source are errors, as for an import.
+  const warmStart = async (id, minRevision) => {
+    let record;
+    try { record = await source.loadSnapshot(id); } catch { return reject('error'); }
+    if (record === null || record === undefined) return reject('absent');
+    const snap = record.snapshot;
+    if (!snap || typeof snap !== 'object' || record.revision === undefined) return reject('invalid');
+    if (!snap.sourceGraph) return reject(snap.sourceDigest ? 'lean' : 'invalid');
+    if (stable(record.options) !== stable(importOptions) || record.limit !== importLimit) return reject('options');
+    const latest = await source.latestRevision(id);
+    const current = latest === record.revision;
+    if (!current && lags(latest, record.revision)) return reject('ahead');
+    numeric(latest, minRevision, id);
+    refuseBelow(latest, minRevision, id);
+    const nodes = snap.sourceGraph.nodes?.length ?? 0;
+    // A snapshot of a selection (`sourceBounded`: its source graph is only what the import kept) cannot be compared with a
+    // newer revision: the engine would refuse the diff, so it is imported rather than loaded first. A hierarchical graph over
+    // the limit has no `sourceBounded` (containers collapse, no node is dropped) and is caught up by diff.
+    if (!current && snap.sourceBounded !== undefined && snap.sourceBounded !== null) return reject('bounded');
+    let eng;
+    let session;
+    let undone = false;
+    const undo = async () => {
+      if (undone) return;
+      undone = true;
+      held.delete(id);
+      entries.delete(id);
+      if (session) await quiet(session.close());
+      if (openEngine && eng) await quiet(closeEngine?.(eng));
+    };
+    try {
+      eng = openEngine ? await openEngine(id) : engine;
+      if (snap.schemaVersion !== 1 || (await engineVersionOf(eng)) !== snap.engineVersion) { await undo(); return reject('engineVersion'); }
+      session = createSession(eng, {resident: true});
+      if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
+        const mode = await session.layoutMode('onDemand');
+        if (!mode?.ok) {
+          if (!/unsupported operation|unknown op/i.test(String(mode?.error))) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
+          noLayoutMode.add(eng);
+        }
+      }
+      // Admission by the size the record names (the measured memory of the session that was stored); without it, as for an
+      // import whose estimate failed: the view's share of the graph at a conservative size (see `load`).
+      const shown = Math.min(nodes, importLimit ?? MAX_VIEW_LIMIT);
+      const need = Number.isFinite(record.bytes) ? record.bytes
+        : shown * 2048 + Math.round((snap.sourceGraph.edges?.length ?? 0) * (nodes ? shown / nodes : 0)) * 512;
+      await admit(id, need);
+      const content = record.content && typeof record.content === 'object' ? record.content : undefined;
+      const restored = await session.restore(snap, {content, sequence: record.sequence});
+      if (!restored?.ok) { await undo(); return reject('invalid'); }
+      if (verifyDigest && record.digest !== undefined) {
+        const answer = typeof session.apply === 'function' ? await session.apply({op: 'digest'}) : null;
+        if (!answer?.ok || answer.digest !== record.digest) { await undo(); return reject('digest'); }
+      }
+      // A record without content (made by hand) of a source that loads properties on demand starts in that mode, as an import does.
+      const hasContent = Boolean(content && (Object.keys(content.nodes ?? {}).length || Object.keys(content.edges ?? {}).length));
+      if (!content?.loaded && !hasContent && typeof source.loadProperties === 'function') {
+        const answer = await session.payload({loaded: {}});
+        if (!answer.ok) throw fail('engine', `payload failed: ${answer.error ?? 'unknown'}`);
+      }
+      const entry = {sourceId: id, session, engine: eng, revision: record.revision, used: ++tick, keys: new Map(), touched: hasContent, dropAfter: false, warm: true};
+      entries.set(id, entry);
+      await measure(id, session);
+      if (!current) {
+        try {
+          if (await refresh(id, entry, minRevision) === 'diff') stats.snapshots.diffed++;
+        } catch (error) {
+          // The host's own limits are errors; anything else the diff could not do is an import instead. (A refresh that
+          // failed half way has dropped the session itself.)
+          if (entries.get(id) === entry) await undo(); else undone = true;
+          if (error.code === 'stale' || error.code === 'type') throw error;
+          return reject('refresh');
+        }
+      }
+      stats.snapshots.started++;
+      stats.loads++;
+      return entry;
+    } catch (error) {
+      if (!undone) stats.failures++;
+      await undo();
+      throw error;
+    }
+  };
+
+  // Hands the resident source's snapshot to `source.saveSnapshot` (after an import, or when asked); a host that fails to
+  // store it does not fail the call that caused it (counted in `stats().snapshots.saveFailures`).
+  const saveBack = async entry => {
+    if (typeof source.saveSnapshot !== 'function') return false;
+    try {
+      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, options: importOptions, limit: importLimit});
+      await source.saveSnapshot(entry.sourceId, record);
+      stats.snapshots.saved++;
+      return true;
+    } catch {
+      stats.snapshots.saveFailures++;
+      return false;
     }
   };
 
@@ -187,16 +333,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     let how = 'import';
     try {
       // Feature detection: a session or an engine without `diff` takes the revision as a new import.
-      if (!entry.bounded && !isBounded(rev.graph) && typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
+      if (typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
         const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true});
         if (!answer.ok) {
           if (/unsupported operation|unknown op/i.test(String(answer.error))) noDiff.add(entry.engine);
           // A refused diff changed nothing (all or nothing): the session stays as it was.
           else throw fail('engine', `diff refused: ${answer.error ?? 'unknown'}`, {refused: true});
-        } else if (answer.empty || answer.applied) { how = 'diff'; entry.bounded = false; }
+        } else if (answer.empty || answer.applied) how = 'diff';
       }
       if (how === 'import') {
-        entry.bounded = isBounded(rev.graph);
         await importInto(entry.session, rev.graph, rev.payload);
       } else if (rev.payload === undefined && entry.touched) {
         // What was loaded described the old revision: released (the session stays in on-demand mode, nothing loaded).
@@ -223,8 +368,10 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   const ensure = async (id, {minRevision, refresh: mode = 'ifStale'} = {}) => {
     let entry = entries.get(id);
     let how = entry ? null : 'load';
-    if (!entry) entry = await load(id, minRevision);
-    else {
+    if (!entry) {
+      entry = await load(id, minRevision);
+      if (entry.warm) { how = 'snapshot'; delete entry.warm; }
+    } else {
       numeric(entry.revision, minRevision, id);
       if (mode !== 'never') {
         const latest = await source.latestRevision(id);
@@ -430,6 +577,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       });
     },
 
+    /**
+     * Provisional (#305): stores the source's current snapshot through `source.saveSnapshot` (for a host that stores one
+     * after a refresh as well, or on a schedule). The source is brought to the latest revision first. Resolves whether it
+     * was stored (false: the source has no `saveSnapshot`, or storing failed: `stats().snapshots.saveFailures`).
+     */
+    saveSnapshot(sourceId, options = {}) {
+      return call(sourceId, options, entry => saveBack(entry));
+    },
+
     /** Read only: the budget, the bytes held, and per resident source its revision and bytes; counters of loads, refreshes, evictions, failures and estimates that failed (a conservative size was admitted). */
     stats() {
       return {
@@ -437,6 +593,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         sources: [...entries].map(([sourceId, e]) => ({sourceId, revision: e.revision, bytes: held.get(sourceId) ?? 0})),
         loads: stats.loads, refreshes: {...stats.refreshes}, evictions: stats.evictions, failures: stats.failures,
         estimateFailures: stats.estimateFailures,
+        snapshots: {...stats.snapshots, rejected: {...stats.snapshots.rejected}},
       };
     },
 

@@ -44,7 +44,7 @@ node --test examples/graph-store/graph-store.test.mjs      # the same flow, asse
   example test runs the real engine and asserts `how: 'diff'` for the new revision.
 - The demand protocol (#278, ADR 0023 addendum): the engine says which properties a query, `details` or `find` needs;
   `cache.query` loads them. `cache.properties` loads ahead of a read.
-- Warm start and pods (#279): not shown, not built.
+- Warm start (#305): `precompute.mjs`, `warm-start.mjs`, `snapshot-store.mjs` below. Pods (#279): host routing, not shown.
 - With the WASM engine the one shared engine never gives linear memory back, so eviction bounds the live heap, not the
   module's memory; use `openEngine`/`closeEngine` (one worker per source) or `@arqlet/node` for that.
 
@@ -61,3 +61,22 @@ The three methods of `GraphSource` (types: `packages/engine-client/source-cache.
 Mind that: the revision must be the one actually read (not the one asked for), the structure must be complete, and an
 adapter does not retain what it returned. Cypher writes (#288) will produce patches that the host writes to its database
 in its own transaction; the cache then sees the new revision like any other.
+
+## Warm start from a stored snapshot (#305, provisional)
+
+```sh
+node examples/graph-store/precompute.mjs                   # imports each source, stores <source>/snapshot.json.gz beside the data
+node examples/graph-store/warm-start.mjs                   # the flow below, on a copy of the folder
+node --test examples/graph-store/warm-start.test.mjs       # the same flow, asserted
+```
+
+- `snapshot-store.mjs`: a gzip file per source (written atomically); a database adapter keeps the same bytes in a `bytea`
+  column or an object store. `withSnapshots(source, store)` adds `loadSnapshot` and `saveSnapshot` to a `GraphSource`.
+- `precompute.mjs`: the writer's job: import the latest revision, make the record with `createSnapshotRecord` (revision,
+  options, limit, measured bytes, digest), compress, store. Here a host could refine the layout first.
+- `warm-start.mjs`: (1) precompute; (2) a cold cache starts from the snapshot (`how: 'snapshot'`, no read of the structure, the
+  scene is byte for byte that of an imported session); (3) the database moved on: the snapshot is loaded, then caught up by `diff`;
+  (4) `saveSnapshotAfterImport`: the first import of a source stores a snapshot for the next cache; (5) another `importOptions`:
+  the record is not used, the source is imported, and `stats().snapshots.rejected` says `options`.
+
+Rules, costs and what invalidates a snapshot: [integration guide](../../docs/integration-guide.md), "Warm start from a stored snapshot".

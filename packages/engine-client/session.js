@@ -181,6 +181,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     return result;
   };
 
+  // A request that replaces the engine's snapshot (`load`): sent with its snapshot (`call` leaves the snapshot out, for the
+  // operations that work on the session's own); the answer is turned into the shape of an answer with a snapshot.
+  const takeOver = async request => {
+    const answer = adopt(await (await opened).run(request));
+    if (!answer.ok) return answer;
+    if (answer.revision === undefined) return {ok: false, error: 'load gave no state'};
+    const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds, ...pendingOf(answer)};
+    if (answer.scene) scenes.set(state, answer.scene);
+    return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
+      ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {})};
+  };
+
   // A change to the current snapshot; called inside a queued step.
   const send = request => {
     if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
@@ -228,7 +240,25 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
         queue = Promise.resolve();
         kept = [];
       }
-      return enqueue(() => (resident ? call({op: 'load', snapshot, keep: !reset}) : {ok: true, snapshot}));
+      return enqueue(() => (resident ? takeOver({op: 'load', snapshot, keep: !reset}) : {ok: true, snapshot}));
+    },
+
+    /**
+     * Provisional (#305): starts the session on a stored whole snapshot (what `exportSnapshot` gave, possibly in an earlier
+     * process): the engine takes it over and answers the state without a scene (the host asks for the scene when it needs it).
+     * Anything queued before is dropped, as for `import`. `content` (`{contentRevision, nodes, edges, loaded?}`) and
+     * `sequence` (the change log's number) are those of `content()` of the session the snapshot came from: with them the
+     * restored session equals it (without them the content is empty and the log starts at 0). The snapshot must carry its
+     * source graph (a lean one cannot be continued by `diff`). A resident session only; a stored snapshot of another engine version is not checked here (the
+     * source cache does).
+     */
+    restore(stored, {content, sequence} = {}) {
+      if (!resident) return Promise.resolve({ok: false, error: 'restore needs a resident session'});
+      generation++;
+      queue = Promise.resolve();
+      kept = [];
+      return enqueue(() => takeOver({op: 'load', scene: false, snapshot: stored,
+        ...(sequence !== undefined ? {sequence} : {}), ...(content ? {content} : {})}));
     },
 
     /**
