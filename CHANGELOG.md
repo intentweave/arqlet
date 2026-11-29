@@ -27,6 +27,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   A bounded import (one whose selection dropped nodes) now records `sourceBounded` in its snapshot, so the full snapshot of
   such a view differs from 0.11 in that field; boxes and routes are unchanged (default fingerprints: 13 views identical, the two
   bounded ones `layerweave-code` and `synthetic-2k` metadata only).
+- **In-memory graph for views (#276, ADR 0031 proposed; provisional).** The session as a cache per source next to the host's
+  database, written down: structure complete in memory, properties on demand, revisions as patches, eviction by bytes;
+  not a database. New in `@arqlet/engine-client`: `source-cache.js` with `createSourceCache` and the host contract
+  `GraphSource` (`latestRevision`, `loadRevision`, `loadProperties`), hand-written types in `source-cache.d.ts`. New runnable
+  example `examples/graph-store` (a folder of revision files). No engine change. A new revision is applied by
+  `session.diff` (#277); where the engine or the revision cannot use it, it is imported again. `cache.properties` stands in
+  for the demand protocol (#278).
 
 - **Interned ids, step 1 (#262, ADR 0019 addendum; provisional).** `arqlet_model::ids::IdIndex` (new, public, provisional)
   gives the ids of a list dense `u32` positions and finds them by hash. `validate`, `GraphIndex` construction, the import's

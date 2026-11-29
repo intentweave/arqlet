@@ -20,6 +20,10 @@ The Arqlet engine as WebAssembly (`arqlet.wasm`, included) and its JavaScript ac
   `workerRefineRun`), and a
   scene diff per step, snapshots the host made (`adopt`);
   `sceneDiff(before, after)`;
+- `source-cache.js`: `createSourceCache({source, engine, budgetBytes})` (provisional, #276): one resident session per source
+  next to the host's database, loaded on first use, refreshed to the host's latest revision (`diff` where available),
+  calls serialized per source, least recently used idle source evicted under a byte budget; the host implements
+  `GraphSource` (`latestRevision`, `loadRevision`, `loadProperties`). See ADR 0031 and `examples/graph-store`;
 - `presets.js`: `presetState` and `applyPreset`.
 
 Most users want the [`arqlet`](https://www.npmjs.com/package/arqlet) package, which re-exports these.
