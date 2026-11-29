@@ -47,8 +47,9 @@ cargo publish --dry-run --workspace --exclude arqlet-wasm --exclude arqlet-contr
 for p in contracts engine-client viewer arqlet query; do (cd packages/$p && pnpm pack --pack-destination /tmp/arqlet-pack); done
 ```
 
-The native Node packages are dry-run by the workflow `node-binaries.yml`, on every pull request that touches them and
-in a release: on each platform's runner it builds `arqlet-node --features query`, runs the parity check
+The native Node packages are dry-run by the workflow `node-binaries.yml`, in a release and on a pull request that has the
+label `node-binaries` or changes `node-binaries.yml` or `release.yml` (the jobs of every workflow: CONTRIBUTING.md, "CI and
+platforms"): on each platform's runner it builds `arqlet-node --features query`, runs the parity check
 (`node tools/platform-parity.mjs --node`) and the package tests, packs the platform package with `pnpm pack`
 (`prepack --node-module` copies the module as `arqlet.node` and writes the notices of that platform's target), installs it with
 `@arqlet/node` into an empty project and loads the module natively. For one platform by hand (here the one you are on):

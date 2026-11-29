@@ -96,8 +96,40 @@ By making a contribution to this project, I certify that:
 
 ## CI and platforms
 
-A pull request runs the Rust checks, the export package checks, the sign-off check and the platform parity on Linux
-x64. All four platforms (Linux x64 and arm64, macOS arm64, Windows x64) run on `main` after a merge, on a pull request
+Workflows (`.github/workflows/`), and what runs when:
+
+| Workflow | Jobs | Pull request | `main`, release |
+| --- | --- | --- | --- |
+| `ci.yml` | `changes`, then in parallel `lint` (fmt, Cypher oracle, release check), `rust-test` (check, workspace tests), `rust-test-query` (the runtime's query feature tests), `wasm-query` (query WASM module and its package, isolation guard), `wasm-js` (`build.sh`, native Node module, typechecks, React Flow example, notices), `msrv`; `check` collects them | by the changed paths, below | everything |
+| `platforms.yml` | `plan`, `platform` (one job per platform), `compare` | Linux x64, `fast` builds | all four platforms, `release` builds |
+| `node-binaries.yml` | `plan`, `platform` (four platforms) | only with the label `node-binaries`, or when it changes `node-binaries.yml` or `release.yml` | every release (called by `release.yml`), and by hand |
+| `export.yml`, `dco.yml` | export package tests, sign-off check | as before | as before |
+
+The changed paths of a pull request (`tools/ci-changes.sh`) choose the jobs of `ci.yml`:
+
+- documentation only (`docs/`, any `*.md`, `benchmarks/results/`): `lint` and `check` only; the Rust and WASM jobs, and the
+  jobs of `platforms.yml`, are skipped;
+- JavaScript only (`packages/`, `apps/`, `examples/`, the pnpm files, but not what the Rust tests read: `examples/fixtures`,
+  `examples/cypher`, `packages/viewer/fixtures`, `packages/contracts/src/generated`): `rust-test`, `rust-test-query` and `msrv` are skipped, the
+  WASM and JavaScript jobs run;
+- anything else, including a change of `.github/` or `Cargo.*`: everything.
+
+A skipped job counts as passed for a required check, and `check` always reports (it fails if any job failed). The Rust tests
+run in the profile `ci-test` (`Cargo.toml`): optimised, but with `overflow-checks` and `debug-assertions` as in the debug
+profile, so an integer overflow still panics in CI (`--profile fast` wraps it). Run them the same way locally with
+`cargo test --workspace --profile ci-test`.
+
+All four platforms (Linux x64 and arm64, macOS arm64, Windows x64) run on `main` after a merge, on a pull request
 labelled `all-platforms`, and automatically when a pull request changes `crates/model/src/math.rs`, `Cargo.lock`, the
 platforms workflow or `tools/platform-parity.mjs`. Add the label when a change could compute differently per platform
-(floating-point math outside `PortableMath`, `usize` arithmetic, hashing) and you want to know before the merge.
+(floating-point math outside `PortableMath`, `usize` arithmetic, hashing) and you want to know before the merge. These runs
+use `release` builds; a pull request on Linux x64 alone uses `fast` builds, whose parity digests are the same
+(`ARQLET_PARITY_PROFILE=fast node tools/platform-parity.mjs --digest --node`). Add the label `node-binaries` to a pull
+request that changes the node packages, `crates/node` or the packaging tools, to run the four-platform dry run of the
+native Node packages before the merge.
+
+Actions are pinned to a commit SHA with the version as a comment (`uses: actions/checkout@<sha> # v7.0.1`), so a moved
+tag cannot change what runs; Dependabot (`.github/dependabot.yml`) proposes updates weekly as one grouped pull request.
+The repository allows only GitHub-owned actions plus `Swatinem/rust-cache` and `rust-lang/crates-io-auth-action`
+(Settings → Actions → General); a workflow that uses another action fails until the owner adds it there. Dependabot's
+pull requests are exempt from the sign-off check (they cannot sign off); every other commit needs it.

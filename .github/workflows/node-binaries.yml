@@ -1,38 +1,60 @@
 name: Node binaries
 # The native module of @arqlet/node (ADR 0030) built for every platform it ships for, checked on that platform, and packed
 # as the npm packages. Two uses:
-#   - a pull request that touches the node packages runs it as a dry run (nothing is published): build, parity check,
-#     pack, install the packed packages into an empty project and load the module natively;
+#   - a pull request runs it as a dry run (nothing is published) only when it has the label `node-binaries`, or when it
+#     changes this workflow or release.yml: build, parity check, pack, install the packed packages into an empty project
+#     and load the module natively. (Four release builds on four runners: too slow for every pull request. The Linux x64
+#     module is built and tested by `wasm-js` in ci.yml and by platforms.yml on every pull request.) Add the label to a
+#     pull request that changes the node packages, the packaging tools or crates/node;
 #   - the release workflow (release.yml) calls it, then publishes the packages it uploads (artifacts `node-package-<key>`,
 #     one tarball of the platform package each; @arqlet/node itself is packed by the release job).
 # The platforms and runners are those of tools/node-platforms.mjs (the runners of platforms.yml).
 on:
   pull_request:
-    paths:
-      - 'packages/node/**'
-      - 'packages/node-*/**'
-      - 'packages/engine-client/**'
-      - 'packages/contracts/**'
-      - 'pnpm-lock.yaml'
-      - 'Cargo.toml'
-      - 'crates/node/**'
-      - 'tools/node-platforms.mjs'
-      - 'tools/npm-prepack.mjs'
-      - 'tools/release-check.mjs'
-      - 'tools/third-party-notices.mjs'
-      - 'tools/platform-parity.mjs'
-      - 'Cargo.lock'
-      - '.github/workflows/node-binaries.yml'
-      - '.github/workflows/release.yml'
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
+# Another label on the pull request starts a run of its own that does nothing; it must not stop the build in progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.action == 'labeled' && github.event.label.name != 'node-binaries' && 'other-label' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # A pull request runs the dry run on the label or on a change of the workflows; anything else (the release, a manual
+  # run) always runs. The matrix job is skipped as a whole when the plan says no.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run=true
+          reason="$EVENT"
+          if [ "$EVENT" = pull_request ]; then
+            run=false
+            reason="a pull request without the label node-binaries"
+            if echo "$LABELS" | grep -q '"node-binaries"'; then run=true; reason="label node-binaries"; fi
+            if git diff --name-only "$BASE...$HEAD" | grep -qE '^\.github/workflows/(node-binaries|release)\.yml$'; then
+              run=true; reason="the release or node-binaries workflow changed"
+            fi
+          fi
+          echo "Node binaries: run=$run ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   platform:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +64,7 @@ jobs:
           - {key: linux-arm64-gnu, os: ubuntu-24.04-arm}
           - {key: win32-x64-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -49,7 +72,7 @@ jobs:
       KEY: ${{ matrix.key }}
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The matrix agrees with tools/node-platforms.mjs
         run: |
           node tools/node-platforms.mjs --check
@@ -59,13 +82,13 @@ jobs:
             if (!p || p.runner !== process.argv[1]) throw Error('matrix entry ' + process.env.KEY + ' differs from tools/node-platforms.mjs');
           " "${{ matrix.os }}"
       - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: node-${{ matrix.key }}
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
       - run: python benchmarks/generate.py --no-manifest
@@ -130,7 +153,7 @@ jobs:
             console.log('native ok, WASM fallback ok');
           "
           test -f "node_modules/@arqlet/node-$KEY/arqlet.node"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: node-package-${{ matrix.key }}
           path: ${{ runner.temp }}/out/*.tgz

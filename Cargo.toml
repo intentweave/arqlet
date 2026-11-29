@@ -64,9 +64,24 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+# The tests of CI (`cargo test --profile ci-test`): the debug profile's checks (`overflow-checks`, `debug-assertions`, so that
+# an integer overflow panics here and does not wrap as in `fast`) on optimised code. The tests compute layouts; the
+# unoptimised debug build runs them several times slower. Dependencies are optimised more than the workspace, which stays
+# quick to compile. Debug info is reduced to line tables (backtraces of a panic) to keep the build and the cache small.
+[profile.ci-test]
+inherits = "dev"
+opt-level = 2
+debug = "line-tables-only"
+overflow-checks = true
+debug-assertions = true
+incremental = false
+
+[profile.ci-test.package."*"]
+opt-level = 3
+
 # For local test runs: as fast as `release` at run time (same optimisation level), but linked without LTO, in parallel
 # code-generation units and incrementally. Rebuilding a test binary after a change takes seconds instead of half a minute.
-# `cargo test --profile fast -p arqlet-runtime --test <name>`. CI keeps the default profiles.
+# `cargo test --profile fast -p arqlet-runtime --test <name>`. CI tests use `ci-test` (above), the builds keep the default profiles.
 [profile.fast]
 inherits = "release"
 lto = false

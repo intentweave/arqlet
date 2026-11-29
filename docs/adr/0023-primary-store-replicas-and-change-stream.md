@@ -414,6 +414,9 @@ patch of #260 and #271) works for such a host as well.
   of a target is part of the change: the patch carries `omittedUnresolvedEdges` (provisional field of `GraphPatch`, set when the
   revision's count differs), so a replica following the log holds the same snapshot and a revision that changes only unresolved
   edges is not empty.
+  Through `dispatch` there is no change log and no content, so `expectedSequence` and `expectedContentRevision` are not
+  checked there (only `expectedRevision` and `expectedLayoutVersion`). When a request is both invalid and stale, the session
+  reports the graph's validation error first and `dispatch` the stale expectation first; both refuse and change nothing.
 - **Properties: presence rule.** In `payload`, an absent (or null) `nodes` or `edges` table means unchanged; a present one is
   complete, so what it leaves out is unset (`{"edges": {}}` unsets every edge property).
 - **Details.** Edge weights compare as counts (`None` equals `Some(1)`). Ids are looked up in the interned tables of #262
