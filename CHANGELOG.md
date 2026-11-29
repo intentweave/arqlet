@@ -13,8 +13,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   visited set; linear in the nodes and edges reached) instead of walking every edge-unique path. Every other plan keeps the
   path-by-path walk, so its rows, their number and their order are unchanged; where the fast path applies, the answer is the
   same (tests compare it with the walk on generated graphs with cycles, self-loops and parallel edges, in all three
-  directions) and it no longer stops at the hop limit or the work budget when only the walk would. Not done: `RETURN
-  DISTINCT b` (its row order is that of the walk), `*2..`, `shortestPath` (not supported by the front end), the demand
+  directions) and it no longer stops at the hop limit or the work budget when only the walk would. `RETURN DISTINCT` /
+  `WITH DISTINCT` of plain slots (the end node, or values the step does not touch) takes the fast path too when an
+  `ORDER BY` follows whose keys include every projected column (then the order is total and the first-arrival order that
+  `DISTINCT` keeps is not visible; `SKIP`/`LIMIT` after the sort are fine); without such a sort, with a sort over some of the
+  columns, with `SKIP`/`LIMIT` before the sort, or over properties of the end node, the walk stays. Not done: `*2..`, `shortestPath` (not supported by the front end), the demand
   protocol for property filters inside a traversal. Timing: `crates/query/tests/traversal_bench.rs` (`--ignored`).
 - **Source cache: a large hierarchical source keeps its structure (provisional, ADR 0031).** `createSourceCache` imports a
   hierarchical source with more nodes than `importLimit` (default 10000) with `levelOfDetail: {nodes: limit}` unless

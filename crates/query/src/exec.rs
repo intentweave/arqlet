@@ -1529,11 +1529,19 @@ impl Acc {
 }
 
 /// Whether the variable-length step `plan.ops[i]` may visit each end node once instead of walking every path: the list of
-/// edges it binds is read by nothing, and what follows turns the rows into a count of distinct values whose order and
-/// multiplicity do not matter. Deliberately narrow: filters and non-distinct projections, then an aggregation that
-/// groups by nothing the step binds and holds only `count(DISTINCT x)`. Anything else keeps the path-by-path walk, whose
-/// rows, their number and their order are the specified ones (a `RETURN DISTINCT b` keeps the first row of each `b`,
-/// so the order of the rows is observable there).
+/// edges it binds is read by nothing, and what follows makes the order and multiplicity of its rows unobservable.
+/// Deliberately narrow, after any filters and non-distinct projections that do not read the list:
+///
+/// - an aggregation that groups by nothing the step binds and holds only `count(DISTINCT x)`; or
+/// - a `RETURN DISTINCT` / `WITH DISTINCT` projection of plain slots (the end node, or values that do not depend on the
+///   step) followed at once by a `Sort` whose keys include every one of those slots, so that the order is total over the
+///   distinct rows and the first-arrival order of the walk (which `DISTINCT` keeps) is not visible; `Skip`, `Limit` and
+///   `Distinct` may follow the sort. A projection of properties of the end node stays on the walk (`1` and `1.0` group
+///   together, and which of them a `DISTINCT` keeps would depend on the order), and so does a sort over some of the
+///   columns, or a `Skip` or `Limit` between the projection and the sort. (`1` and `1.0` aside, sort keys that are equal
+///   mean group-equal values; the comparison of an integer with a float beyond 2^53 is provisional, see the module doc.)
+///
+/// Anything else keeps the path-by-path walk, whose rows, their number and their order are the specified ones.
 fn reach_only(plan: &Plan, i: usize) -> bool {
     let Op::Expand(x) = &plan.ops[i] else {
         return false;
@@ -1550,7 +1558,7 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
         found
     };
     let mut tainted = vec![x.to];
-    for op in &plan.ops[i + 1..] {
+    for (j, op) in plan.ops.iter().enumerate().skip(i + 1) {
         match op {
             Op::Filter(e) => {
                 if mentions(e, &[x.rel]) {
@@ -1569,6 +1577,36 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         tainted.push(*slot);
                     }
                 }
+            }
+            Op::Project {
+                items,
+                distinct: true,
+            } => {
+                // Plain slots only: the end node, or a slot the step did not touch.
+                let plain = items.iter().all(|(e, slot)| {
+                    *slot != x.rel
+                        && matches!(e, Expr::Slot(s) if *s == x.to || (!tainted.contains(s) && *s != x.rel))
+                });
+                let Some(Op::Sort(keys)) = plan.ops.get(j + 1) else {
+                    return false;
+                };
+                let covered = items
+                    .iter()
+                    .all(|(_, slot)| keys.iter().any(|k| k.expr == Expr::Slot(*slot)));
+                // What the kept row carries besides the projected slots is the first arrival's: nothing may read it.
+                let blind = keys
+                    .iter()
+                    .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, &[x.rel]));
+                let columns = plan
+                    .columns
+                    .iter()
+                    .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
+                let rest = plan.ops[j + 2..].iter().all(|op| match op {
+                    Op::Skip(e) | Op::Limit(e) => !mentions(e, &[x.rel]),
+                    Op::Distinct(slots) => !slots.contains(&x.rel),
+                    _ => false,
+                });
+                return plain && covered && blind && columns && rest;
             }
             Op::Aggregate { keys, aggregates } => {
                 return keys.iter().all(|(e, slot)| {
@@ -2648,5 +2686,100 @@ mod tests {
             ..Limits::default()
         };
         assert!(go(&fast, tight).is_ok());
+    }
+
+    /// `MATCH (a)-[r*min..max]->(b) RETURN DISTINCT ... ORDER BY ...` as the front end lowers it: the distinct projection,
+    /// the sort, then `Skip`, `Limit` and the final `Distinct`. Kinds: 0 `b` ordered by `b`; 1 `a, b` ordered by `b DESC,
+    /// a`; 2 as 0 with `LIMIT 3`; 3 as 1 with `SKIP 1 LIMIT 2`; 4 (not eligible) `a, b` ordered by `b` only; 5 (not
+    /// eligible) a `LIMIT` between the projection and the sort; 6 (not eligible) `b.n` ordered by itself.
+    fn distinct_sorted(
+        kind: u32,
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        observed: bool,
+    ) -> (Plan, usize) {
+        let mut x = expand(0, 1, 2, direction, &[]);
+        x.hops = Some((min, max));
+        let mut ops = vec![scan(0), Op::Expand(x)];
+        if observed {
+            ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+        }
+        let key = |slot, descending| SortKey {
+            expr: Expr::Slot(slot),
+            descending,
+        };
+        let items = match kind {
+            1 | 3 | 4 => vec![(Expr::Slot(0), 5), (Expr::Slot(2), 6)],
+            6 => vec![(Expr::Property(Box::new(Expr::Slot(2)), "n".into()), 6)],
+            _ => vec![(Expr::Slot(2), 6)],
+        };
+        let columns: Vec<Column> = items
+            .iter()
+            .map(|(_, slot)| Column {
+                name: format!("c{slot}"),
+                slot: *slot,
+            })
+            .collect();
+        ops.push(Op::Project {
+            items,
+            distinct: true,
+        });
+        if kind == 5 {
+            ops.push(Op::Limit(lit(Value::Int(3))));
+        }
+        ops.push(Op::Sort(match kind {
+            1 | 3 => vec![key(6, true), key(5, false)],
+            _ => vec![key(6, false)],
+        }));
+        match kind {
+            2 => ops.push(Op::Limit(lit(Value::Int(3)))),
+            3 => {
+                ops.push(Op::Skip(lit(Value::Int(1))));
+                ops.push(Op::Limit(lit(Value::Int(2))));
+            }
+            _ => {}
+        }
+        ops.push(Op::Distinct(columns.iter().map(|c| c.slot).collect()));
+        (
+            Plan {
+                slots: 8,
+                ops,
+                columns,
+            },
+            1,
+        )
+    }
+
+    #[test]
+    fn distinct_with_a_total_order_takes_the_breadth_first_path_and_equals_the_walk() {
+        let mut compared = 0;
+        for seed in 0..6u64 {
+            let graph = Gen::new(seed + 80, 6, 3 + seed as u32 % 5);
+            for kind in 0..7 {
+                for direction in [Direction::Out, Direction::In, Direction::Both] {
+                    for min in 0..=1 {
+                        for max in [Some(1), Some(2), Some(4), None] {
+                            let (plan, at) = distinct_sorted(kind, min, max, direction, false);
+                            assert_eq!(reach_only(&plan, at), kind < 4, "kind {kind}");
+                            let (slow, at) = distinct_sorted(kind, min, max, direction, true);
+                            assert!(!reach_only(&slow, at));
+                            let go = |p: &Plan| {
+                                execute(p, &graph, &BTreeMap::new(), Limits::default())
+                                    .unwrap()
+                                    .rows
+                            };
+                            assert_eq!(
+                                go(&plan),
+                                go(&slow),
+                                "seed {seed} kind {kind} {direction:?} *{min}..{max:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 6 * 7 * 3 * 2 * 4);
     }
 }

@@ -7,7 +7,7 @@
 //! filter that is always true, which keeps the path-by-path walk. Time is wall clock on whatever machine runs it, so
 //! record the machine and its load beside any number taken from it.
 
-use arqlet_query::plan::{AggFunc, Aggregate, Column, Expand, Expr, Op};
+use arqlet_query::plan::{AggFunc, Aggregate, Column, Expand, Expr, Op, SortKey};
 use arqlet_query::{execute, Direction, EdgeId, EdgeRef, GraphStore, Limits, NodeId, Plan, Value};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -73,7 +73,8 @@ impl GraphStore for Random {
     }
 }
 
-fn plan(hops: u32, observed: bool) -> Plan {
+/// `RETURN DISTINCT b ORDER BY b` as the front end lowers it, when `distinct`; else `RETURN count(DISTINCT b)`.
+fn plan(hops: u32, observed: bool, distinct: bool) -> Plan {
     let mut ops = vec![
         Op::ScanNodes {
             slot: 0,
@@ -97,6 +98,25 @@ fn plan(hops: u32, observed: bool) -> Plan {
     ];
     if observed {
         ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+    }
+    if distinct {
+        ops.push(Op::Project {
+            items: vec![(Expr::Slot(2), 4)],
+            distinct: true,
+        });
+        ops.push(Op::Sort(vec![SortKey {
+            expr: Expr::Slot(4),
+            descending: false,
+        }]));
+        ops.push(Op::Distinct(vec![4]));
+        return Plan {
+            slots: 5,
+            ops,
+            columns: vec![Column {
+                name: "b".into(),
+                slot: 4,
+            }],
+        };
     }
     ops.push(Op::Aggregate {
         keys: vec![],
@@ -131,14 +151,31 @@ fn variable_length_step_timings() {
         "graph: {nodes} nodes, {} edges (seed 7), start node 0",
         graph.edges.len()
     );
-    for hops in 3..=8 {
-        let mut line = format!("*1..{hops}:");
-        for (name, observed) in [("count(DISTINCT b)", false), ("same, path observed", true)] {
-            let started = Instant::now();
-            let answer = execute(&plan(hops, observed), &graph, &BTreeMap::new(), limits).unwrap();
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            line += &format!("  {name} = {:?} in {ms:.1} ms;", answer.rows[0][0]);
+    for (title, distinct) in [
+        ("count(DISTINCT b)", false),
+        ("DISTINCT b ORDER BY b", true),
+    ] {
+        println!("{title}");
+        for hops in 3..=8 {
+            let mut line = format!("*1..{hops}:");
+            for (name, observed) in [("as written", false), ("path observed", true)] {
+                let started = Instant::now();
+                let answer = execute(
+                    &plan(hops, observed, distinct),
+                    &graph,
+                    &BTreeMap::new(),
+                    limits,
+                )
+                .unwrap();
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let size = if distinct {
+                    format!("{} rows", answer.rows.len())
+                } else {
+                    format!("{:?}", answer.rows[0][0])
+                };
+                line += &format!("  {name} = {size} in {ms:.1} ms;");
+            }
+            println!("{line}");
         }
-        println!("{line}");
     }
 }
