@@ -731,17 +731,66 @@ fn reserve_once(
             careful,
         )?;
     }
-    let mut active: Vec<usize> = Vec::new();
+    // The pairs of the active set that pass the first test of the body come from two indexes over the lane domains
+    // (per direction of flow), not from a scan of the whole set: most pairs overlap in the flow and have room for both
+    // lanes. The test is one-sided, by which of the pair is the lower in the order of the body (preferred lane, then
+    // edge): the slots are in that order, so a partner below `a` is a slot before it, one above a slot after it. The
+    // pairs come in the order of the scan (position in `longitudinal`), and the body decides exactly as before.
+    let mut by_lane: Vec<usize> = (0..longitudinal.len()).collect();
+    by_lane.sort_by(|&x, &y| {
+        let (a, b) = (&longitudinal[x], &longitudinal[y]);
+        a.preferred
+            .partial_cmp(&b.preferred)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.edge.cmp(&b.edge))
+            .then(x.cmp(&y))
+    });
+    let mut slot = vec![0usize; longitudinal.len()];
+    for (at, &i) in by_lane.iter().enumerate() {
+        slot[i] = at;
+    }
+    let mut lower_index = [
+        active::MaxTree::new(longitudinal.len()),
+        active::MaxTree::new(longitudinal.len()),
+    ];
+    let mut upper_index = [
+        active::MaxTree::new(longitudinal.len()),
+        active::MaxTree::new(longitudinal.len()),
+    ];
+    let mut expiry = active::Expiry::default();
+    let mut found = Vec::new();
     for (i, a) in longitudinal.iter().enumerate() {
-        active.retain(|&j| longitudinal[j].main.1 > a.main.0 + EPS);
+        while let Some(j) = expiry.pop_through(a.main.0 + EPS) {
+            let direction = usize::from(longitudinal[j].vertical);
+            lower_index[direction].set(slot[j], f64::NEG_INFINITY);
+            upper_index[direction].set(slot[j], f64::NEG_INFINITY);
+        }
         if a.main.1 - a.main.0 <= EPS {
             continue;
         }
-        for &j in &active {
+        let direction = usize::from(a.vertical);
+        found.clear();
+        // A partner `b` below `a`: `a.cross.1 - b.cross.0 < track - EPS`, monotone in `b.cross.0`.
+        lower_index[direction].collect(
+            0,
+            slot[i] + 1,
+            &|at| a.cross.1 - at < spacing.track - EPS,
+            &mut found,
+        );
+        // A partner `b` above `a`: `b.cross.1 - a.cross.0 < track - EPS`, monotone in `-b.cross.1`.
+        upper_index[direction].collect(
+            slot[i],
+            longitudinal.len(),
+            &|negated| -negated - a.cross.0 < spacing.track - EPS,
+            &mut found,
+        );
+        for at in found.iter_mut() {
+            *at = by_lane[*at];
+        }
+        found.sort_unstable();
+        found.dedup();
+        for &j in &found {
             let b = &longitudinal[j];
-            if a.vertical != b.vertical {
-                continue;
-            }
             let (lower, upper) =
                 if a.preferred < b.preferred || (a.preferred == b.preferred && a.edge < b.edge) {
                     (a, b)
@@ -815,7 +864,10 @@ fn reserve_once(
                 summary.unseparable_pairs += 1;
             }
         }
-        active.push(i);
+        let direction = usize::from(a.vertical);
+        lower_index[direction].set(slot[i], a.cross.0);
+        upper_index[direction].set(slot[i], -a.cross.1);
+        expiry.insert(a.main.1, i);
     }
     if !careful {
         given_orders(

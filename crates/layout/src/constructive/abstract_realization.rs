@@ -3,6 +3,7 @@
 //! The separate `completion` diagnostic completes their routes with explicit fallback.
 use super::*;
 use crate::abstract_routing::{self, EdgePlan, Plan, Unsupported};
+mod active;
 mod chains;
 pub mod completion;
 pub mod construction;
