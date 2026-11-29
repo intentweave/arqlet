@@ -1,6 +1,6 @@
 {
   "name": "@arqlet/node-win32-x64-msvc",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "The native module of @arqlet/node for Windows x64 (MSVC). Install @arqlet/node, not this package. Provisional.",
   "keywords": [
     "graph",

@@ -413,7 +413,9 @@ fn fingerprint(text: &str) -> u64 {
 }
 
 /// The answers of origin/main at the merge (8a0a1c3, the option off) to these requests, recorded with its
-/// `layout-command`: a patch with the option off, or omitted, is the patch of main, byte for byte.
+/// `layout-command`: a patch with the option off, or omitted, is the patch of main, byte for byte. Main's engine
+/// version was 0.10.0 then and is part of every answer; it is put back before the fingerprint is taken, so a release
+/// that raises the version does not change what is compared.
 #[test]
 fn without_the_option_the_answer_is_the_one_main_gives() {
     let layered = {
@@ -455,12 +457,15 @@ fn without_the_option_the_answer_is_the_one_main_gives() {
         );
         if golden != 0 {
             assert_eq!(
-                fingerprint(&text),
+                fingerprint(&text.replace(arqlet_model::ENGINE_VERSION, "0.10.0")),
                 golden,
                 "{name}: the answer differs from main's"
             );
         } else {
-            eprintln!("GOLDEN {name} {} {original}", fingerprint(&text));
+            eprintln!(
+                "GOLDEN {name} {} {original}",
+                fingerprint(&text.replace(arqlet_model::ENGINE_VERSION, "0.10.0"))
+            );
         }
     }
 }
