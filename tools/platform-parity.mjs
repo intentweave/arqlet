@@ -133,6 +133,32 @@ for (const [name, query] of [
   requests.push(['diff of a revision', {op: 'diff', snapshot: imported.snapshot, graph: revised}]);
   requests.push(['diff of a revision, applied', {op: 'diff', snapshot: imported.snapshot, graph: revised, apply: true}]);
 }
+// In-place changes (#292): a relabel, a move of a container with its subtree, new ends of an edge (with a self-loop), a change
+// next to a removal and an addition, and the refusals, on a snapshot of the hierarchical cloud-architecture graph: the same answers natively and in WASM.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const cloud = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: base, limit: 200}), maxBuffer: 1 << 30}).toString()).snapshot;
+  const container = base.nodes.find(n => base.nodes.some(m => m.parentId === n.id));
+  const parentOf = id => base.nodes.find(n => n.id === id)?.parentId ?? null;
+  const under = new Set();
+  for (const n of base.nodes) { for (let at = n.id; at; at = parentOf(at)) { if (at === container.id) under.add(n.id); } }
+  const target = base.nodes.find(n => !under.has(n.id) && n.id !== container.parentId);
+  const leaf = base.nodes.find(n => !under.has(n.id) && !base.nodes.some(m => m.parentId === n.id) && n !== target);
+  const [e0, e1] = base.edges.filter(e => e.target);
+  const patches = [
+    ['change, relabel', {changeNodes: [{id: leaf.id, label: 'renamed', kind: 'other'}]}],
+    ['change, move a container', {changeNodes: [{id: container.id, parentId: target.id}]}],
+    ['change, move to the top', {changeNodes: [{id: leaf.id, parentId: null}]}],
+    ['change, edge ends', {changeEdges: [{id: e0.id, target: e0.source}, {id: e1.id, weight: 3, kind: 'moved'}]}],
+    ['change with removal and addition', {changeNodes: [{id: leaf.id, parentId: target.id}], removeEdges: [e1.id],
+      nodes: [{id: 'change-added', kind: leaf.kind, label: 'added', parentId: target.id}]}],
+    ['change, cycle refused', {changeNodes: [{id: container.id, parentId: container.id}]}],
+    ['change, unknown id refused', {changeNodes: [{id: 'no-such-node', label: 'x'}]}],
+  ];
+  for (const [name, patch] of patches) {
+    requests.push([name, {op: 'patch', snapshot: cloud, expectedRevision: cloud.revision, expectedLayoutVersion: cloud.layoutVersion, patch}]);
+  }
+}
 // The compact bookmark (#151): the same text from a view, and the same reading of it, natively and in WASM.
 const abstract = JSON.parse(execFileSync(native, {
   input: JSON.stringify({op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {communities: 8}}),

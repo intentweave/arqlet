@@ -20,8 +20,9 @@ pub(crate) struct Pending {
     /// The nodes removed (the view state that names them is forgotten when the layout is made) and the nodes added.
     pub removed: BTreeSet<String>,
     pub added: BTreeSet<String>,
-    /// Nodes changed in place since the drawing (`Staged::nodes_changed`; a removed node drops out).
+    /// Nodes `changeNodes` named since the drawing, and the ones it moved to another parent (a removed node drops out of both).
     pub changed: BTreeSet<String>,
+    pub moved: BTreeSet<String>,
     /// The net change of the edge set, and the number of edges the source graph had at the drawing.
     pub edges: EdgeDelta,
     pub edges_before: usize,
@@ -35,6 +36,7 @@ impl Pending {
             removed: BTreeSet::new(),
             added: BTreeSet::new(),
             changed: BTreeSet::new(),
+            moved: BTreeSet::new(),
             edges: EdgeDelta::default(),
             edges_before,
         }
@@ -47,12 +49,17 @@ impl Pending {
         for id in &staged.removed {
             self.added.remove(id);
             self.changed.remove(id);
+            self.moved.remove(id);
             self.removed.insert(id.clone());
         }
         self.added.extend(staged.nodes_added.iter().cloned());
         self.changed.extend(staged.nodes_changed.iter().cloned());
-        self.edges
-            .record(&staged.edges_dropped, &staged.edges_added);
+        self.moved.extend(staged.nodes_moved.iter().cloned());
+        self.edges.record(
+            &staged.edges_dropped,
+            &staged.edges_added,
+            &staged.edges_re_ended,
+        );
     }
 
     pub fn heap_estimate(&self) -> usize {
@@ -61,7 +68,11 @@ impl Pending {
                 .map(|id| id.len() + 2 * std::mem::size_of::<String>() + 16)
                 .sum::<usize>()
         };
-        ids(&self.removed) + ids(&self.added) + ids(&self.changed) + self.edges.heap_estimate()
+        ids(&self.removed)
+            + ids(&self.added)
+            + ids(&self.changed)
+            + ids(&self.moved)
+            + self.edges.heap_estimate()
     }
 
     /// The fields an answer carries while the layout is pending.
@@ -105,6 +116,8 @@ mod tests {
             edges_added: vec![],
             nodes_added: vec![],
             nodes_changed: changed.iter().map(|s| s.to_string()).collect(),
+            nodes_moved: vec![],
+            edges_re_ended: vec![],
             edges_before: 0,
         }
     }

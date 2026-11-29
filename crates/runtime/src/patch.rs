@@ -7,6 +7,7 @@
 mod incremental;
 
 use crate::{abstracts, project_view_on, view_options, View};
+use arqlet_model::ids::IdIndex;
 use arqlet_model::{
     validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot, ViewStructure,
 };
@@ -160,7 +161,11 @@ fn patch_with(
     }
     let staged = stage_with(snapshot, patch, incremental)?;
     let mut delta = EdgeDelta::default();
-    delta.record(&staged.edges_dropped, &staged.edges_added);
+    delta.record(
+        &staged.edges_dropped,
+        &staged.edges_added,
+        &staged.edges_re_ended,
+    );
     let counts = EdgeCounts {
         changed: delta.changed(),
         before: staged.edges_before,
@@ -173,7 +178,7 @@ fn patch_with(
             removed: staged.removed,
             structure: staged.structure,
             edges: counts,
-            changed: staged.nodes_changed.into_iter().collect(),
+            moved: staged.nodes_moved.into_iter().collect(),
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
@@ -195,10 +200,14 @@ pub(crate) struct Staged {
     pub edges_dropped: Vec<String>,
     pub edges_added: Vec<String>,
     pub nodes_added: Vec<String>,
-    /// The ids of nodes the patch changed in place (the same id, other contents: a `changeNodes` of #292). Nothing fills it
-    /// yet; a patch that does must report them here, so that a deferred layout lays out the containers that hold them
-    /// (the incremental patch compares only the parent and shape of nodes in both drawings).
+    /// The ids of the nodes `changeNodes` names (#292), the ones among them it moves to another parent, and the ids of the
+    /// edges whose ends `changeEdges` changes: all of them in the source before the patch. A deferred layout needs the moved
+    /// nodes (their pins and order hints are forgotten) and the re-ended edges (they count in the share of changed edges);
+    /// the nodes named are kept as the union of what was touched (the incremental patch finds moves and resizes itself, by
+    /// comparing the drawing's view with the new one).
     pub nodes_changed: Vec<String>,
+    pub nodes_moved: Vec<String>,
+    pub edges_re_ended: Vec<String>,
     /// The number of edges of the source before the patch.
     pub edges_before: usize,
 }
@@ -249,7 +258,9 @@ fn stage_with(
             .map(|e| e.id.clone())
             .collect(),
         nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
-        nodes_changed: Vec::new(),
+        nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
+        nodes_moved: moved_nodes(snapshot, patch),
+        edges_re_ended: re_ended_edges(source_before, patch),
         edges_before,
     })
 }
@@ -260,11 +271,15 @@ fn stage_with(
 pub(crate) struct EdgeDelta {
     added: BTreeSet<String>,
     removed: BTreeSet<String>,
+    /// Edges that kept their id and got other ends (`changeEdges`, #292), unless they are new since the drawing: they are
+    /// changed edges all the same (their routes are made again).
+    re_ended: BTreeSet<String>,
 }
 
 impl EdgeDelta {
-    pub fn record(&mut self, dropped: &[String], added: &[String]) {
+    pub fn record(&mut self, dropped: &[String], added: &[String], re_ended: &[String]) {
         for id in dropped {
+            self.re_ended.remove(id);
             if !self.added.remove(id) {
                 self.removed.insert(id.clone());
             }
@@ -274,16 +289,23 @@ impl EdgeDelta {
                 self.added.insert(id.clone());
             }
         }
+        self.re_ended.extend(
+            re_ended
+                .iter()
+                .filter(|id| !self.added.contains(*id))
+                .cloned(),
+        );
     }
 
     pub fn changed(&self) -> usize {
-        self.added.len() + self.removed.len()
+        self.added.len() + self.removed.len() + self.re_ended.len()
     }
 
     pub fn heap_estimate(&self) -> usize {
         self.added
             .iter()
             .chain(self.removed.iter())
+            .chain(self.re_ended.iter())
             .map(|id| id.len() + 2 * std::mem::size_of::<String>() + 16)
             .sum()
     }
@@ -303,8 +325,8 @@ pub(crate) struct Laid {
     pub removed: BTreeSet<String>,
     pub structure: Option<Arc<ViewStructure>>,
     pub edges: EdgeCounts,
-    /// Nodes changed in place since the drawing (`Staged::nodes_changed`): their containers are placed again.
-    pub changed: BTreeSet<String>,
+    /// Nodes moved to another parent since the drawing (`Staged::nodes_moved`): their pins and order hints are forgotten.
+    pub moved: BTreeSet<String>,
     /// The revision of the result and the one its layout derives from.
     pub revision: u64,
     pub base_revision: u64,
@@ -321,7 +343,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         removed,
         structure,
         edges,
-        changed,
+        moved,
         revision,
         base_revision,
         patch_omitted,
@@ -338,6 +360,12 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         options.partial.remove(id);
     }
     options.hidden.nodes.retain(|id| !removed.contains(id));
+    // A moved node (#292) is placed in another container: its pin is an offset in the old one and means nothing in the new
+    // (the pins of its descendants are relative to their parents, which did not change), and so is an order hint it had.
+    for id in &moved {
+        options.pins.remove(id);
+        options.order_hints.remove(id);
+    }
     // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
     let (structured, kept, validated) =
@@ -392,7 +420,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             continue_patch: true,
             ..layout_options.clone()
         };
-        match incremental_patch(snapshot, &source, &projected, &continuing, edges, &changed) {
+        match incremental_patch(snapshot, &source, &projected, &continuing, edges) {
             Ok(mut local) => {
                 local.options.continue_patch = false;
                 note = Some(
@@ -463,6 +491,8 @@ fn patched_whole(
         .as_deref()
         .unwrap_or(&snapshot.graph)
         .clone();
+    // Changes in place (#292) come first: removals then see the tree and the ends as changed.
+    apply_changes(&mut graph, patch)?;
     // Removals: the named nodes with everything below them, the edges at them, and the named edges. The sets of ids a
     // removal needs are built only for one, and dropped before the graph is structured again (#263: sets of every id of a
     // million-node graph are some 100 MB each).
@@ -585,6 +615,204 @@ fn patched_whole(
     Ok((graph, omitted, removed, dropped_edges))
 }
 
+/// Provisional (#292): `changeNodes` and `changeEdges` applied to `graph` in place, before the removals and the additions.
+///
+/// - A change names a node or an edge the graph has; an unknown id, an id changed twice in the list, and an id the patch also
+///   removes by name (`removeNodes`, `removeEdges`) are refused. What a removal takes with it (a node below a removed one, an
+///   edge at it) is judged after the changes: a change to such a node or edge is applied and then removed with it.
+/// - Only the given fields change. A moved node (`parentId`) keeps its subtree; a move into its own subtree is refused
+///   (`Containment cycle`). A parent the graph lacks is refused at the end by `validate`, unless the same patch adds it.
+/// - An edge whose end changes keeps its id and its place in the list. Its port binding keeps the port of an end that is
+///   still the port's node and drops the port of an end that changed (the ports belong to nodes); a binding left without a
+///   port goes. A bus member whose end changed stays in the bus while all members of the bus still share one source or one
+///   target, and leaves it otherwise (a bus left without edges and taps goes). Ports, taps and the view state of a moved
+///   node stay: they name the node, which keeps its id.
+///
+/// Whole-graph validation follows in the caller (missing ends and parents, weights, cycles through added nodes).
+fn apply_changes(graph: &mut Graph, patch: &GraphPatch) -> Result<(), String> {
+    if patch.change_nodes.is_empty() && patch.change_edges.is_empty() {
+        return Ok(());
+    }
+    let named_nodes: BTreeSet<&str> = patch.remove_nodes.iter().map(String::as_str).collect();
+    let named_edges: BTreeSet<&str> = patch.remove_edges.iter().map(String::as_str).collect();
+    if !patch.change_nodes.is_empty() {
+        let places: Vec<Option<usize>> = {
+            let at = IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
+            patch.change_nodes.iter().map(|c| at.get(&c.id)).collect()
+        };
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut moved: Vec<usize> = Vec::new();
+        for (change, place) in patch.change_nodes.iter().zip(places) {
+            let i = place.ok_or_else(|| format!("Unknown node: {}", change.id))?;
+            if !seen.insert(change.id.as_str()) {
+                return Err(format!("Duplicate node change: {}", change.id));
+            }
+            if named_nodes.contains(change.id.as_str()) {
+                return Err(format!("Change of a removed node: {}", change.id));
+            }
+            let node = &mut graph.nodes[i];
+            if let Some(kind) = &change.kind {
+                node.kind = kind.clone();
+            }
+            if let Some(label) = &change.label {
+                node.label = label.clone();
+            }
+            if let Some(shape) = change.shape {
+                node.shape = shape;
+            }
+            if let Some(parent) = &change.parent_id {
+                node.parent_id = parent.clone();
+                moved.push(i);
+            }
+        }
+        // A move into the node's own subtree makes a cycle; the removal below walks the parents, so it is found here.
+        let limit = graph.nodes.len();
+        let at = IdIndex::first(graph.nodes.iter().map(|n| n.id.as_str()));
+        for &i in &moved {
+            let mut steps = 0usize;
+            let mut parent = graph.nodes[i].parent_id.as_deref();
+            while let Some(id) = parent {
+                if id == graph.nodes[i].id {
+                    return Err(format!("Containment cycle: {id}"));
+                }
+                steps += 1;
+                if steps > limit {
+                    return Err(format!("Containment cycle: {id}"));
+                }
+                parent = at.get(id).and_then(|p| graph.nodes[p].parent_id.as_deref());
+            }
+        }
+    }
+    if !patch.change_edges.is_empty() {
+        let places: Vec<Option<usize>> = {
+            let at = IdIndex::first(graph.edges.iter().map(|e| e.id.as_str()));
+            patch.change_edges.iter().map(|c| at.get(&c.id)).collect()
+        };
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut ends_changed: BTreeSet<&str> = BTreeSet::new();
+        for (change, place) in patch.change_edges.iter().zip(places) {
+            let i = place.ok_or_else(|| format!("Unknown edge: {}", change.id))?;
+            if !seen.insert(change.id.as_str()) {
+                return Err(format!("Duplicate edge change: {}", change.id));
+            }
+            if named_edges.contains(change.id.as_str()) {
+                return Err(format!("Change of a removed edge: {}", change.id));
+            }
+            let edge = &mut graph.edges[i];
+            if let Some(kind) = &change.kind {
+                edge.kind = kind.clone();
+            }
+            if let Some(weight) = change.weight {
+                edge.weight = weight;
+            }
+            let (source, target) = (edge.source.clone(), edge.target.clone());
+            if let Some(source) = &change.source {
+                edge.source = source.clone();
+            }
+            if let Some(target) = &change.target {
+                edge.target = Some(target.clone());
+            }
+            if edge.source != source || edge.target != target {
+                ends_changed.insert(change.id.as_str());
+            }
+        }
+        if !ends_changed.is_empty() {
+            keep_what_hangs_on_changed_ends(graph, &ends_changed);
+        }
+    }
+    Ok(())
+}
+
+/// The ports and buses of edges whose ends changed (the rule of `apply_changes`).
+pub(crate) fn keep_what_hangs_on_changed_ends(graph: &mut Graph, changed: &BTreeSet<&str>) {
+    if !graph.edge_ports.is_empty() {
+        let node_of: BTreeMap<&str, &str> = graph
+            .ports
+            .iter()
+            .map(|p| (p.id.as_str(), p.node_id.as_str()))
+            .collect();
+        let ends: BTreeMap<&str, (&str, Option<&str>)> = graph
+            .edges
+            .iter()
+            .filter(|e| changed.contains(e.id.as_str()))
+            .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+            .collect();
+        let belongs = |port: &Option<String>, node: Option<&str>| {
+            port.as_deref()
+                .is_some_and(|p| node.is_some() && node_of.get(p).copied() == node)
+        };
+        let mut kept = Vec::with_capacity(graph.edge_ports.len());
+        for mut binding in std::mem::take(&mut graph.edge_ports) {
+            if let Some(&(source, target)) = ends.get(binding.edge_id.as_str()) {
+                if !belongs(&binding.source_port, Some(source)) {
+                    binding.source_port = None;
+                }
+                if !belongs(&binding.target_port, target) {
+                    binding.target_port = None;
+                }
+                if binding.source_port.is_none() && binding.target_port.is_none() {
+                    continue;
+                }
+            }
+            kept.push(binding);
+        }
+        graph.edge_ports = kept;
+    }
+    if !graph.buses.is_empty() {
+        let members: BTreeSet<&str> = graph
+            .buses
+            .iter()
+            .flat_map(|b| b.edges.iter().map(String::as_str))
+            .collect();
+        let ends: BTreeMap<String, (String, Option<String>)> = graph
+            .edges
+            .iter()
+            .filter(|e| members.contains(e.id.as_str()))
+            .map(|e| (e.id.clone(), (e.source.clone(), e.target.clone())))
+            .collect();
+        for bus in &mut graph.buses {
+            if !bus.edges.iter().any(|e| changed.contains(e.as_str())) {
+                continue;
+            }
+            let of = |e: &String| ends.get(e);
+            let first = bus.edges.first().and_then(of);
+            let shares = first.is_some_and(|(s, t)| {
+                bus.edges.iter().filter_map(of).all(|(s2, _)| s2 == s)
+                    || bus.edges.iter().filter_map(of).all(|(_, t2)| t2 == t)
+            });
+            if !shares {
+                bus.edges.retain(|e| !changed.contains(e.as_str()));
+            }
+        }
+        graph
+            .buses
+            .retain(|b| !b.edges.is_empty() || !b.taps.is_empty());
+    }
+}
+
+/// The nodes `changeNodes` moves to another parent (a `parentId` equal to the current one moves nothing).
+fn moved_nodes(snapshot: &Snapshot, patch: &GraphPatch) -> Vec<String> {
+    let wanted: BTreeMap<&str, &Option<String>> = patch
+        .change_nodes
+        .iter()
+        .filter_map(|c| c.parent_id.as_ref().map(|p| (c.id.as_str(), p)))
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    source
+        .nodes
+        .iter()
+        .filter(|n| {
+            wanted
+                .get(n.id.as_str())
+                .is_some_and(|p| **p != n.parent_id)
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
 /// `layoutDiagnostics` of a patch laid out under `incrementalPatch`: the local path ran, or the full layout did (with the reason).
 pub const INCREMENTAL_LOCAL: &str = "incrementalPatch: local";
 pub const INCREMENTAL_FULL: &str = "incrementalPatch: full layout";
@@ -607,7 +835,6 @@ fn incremental_patch(
     view: &Graph,
     options: &LayoutOptions,
     edges: EdgeCounts,
-    changed: &BTreeSet<String>,
 ) -> Result<Snapshot, String> {
     let before = &snapshot.graph;
     if snapshot.boxes.is_empty() || before.nodes.is_empty() {
@@ -627,18 +854,28 @@ fn incremental_patch(
         .filter(|id| !new_nodes.contains_key(**id))
         .copied()
         .collect();
-    if old_nodes.iter().any(|(id, a)| {
-        new_nodes
-            .get(id)
-            .is_some_and(|b| a.parent_id != b.parent_id || a.shape != b.shape)
-    }) {
-        return Err("a node changed its parent or shape".into());
+    // Changes in place (#292): the nodes that stay and moved (their subtree goes with them), changed their shape, or changed
+    // their label while drawn as a circle (the diameter follows the label).
+    let mut moved: Vec<&str> = Vec::new();
+    let mut resized: Vec<&str> = Vec::new();
+    for (id, a) in &old_nodes {
+        if let Some(b) = new_nodes.get(id) {
+            if a.parent_id != b.parent_id {
+                moved.push(id);
+            }
+            if a.shape != b.shape
+                || (b.shape == arqlet_model::NodeShape::Circle && a.label != b.label)
+            {
+                resized.push(id);
+            }
+        }
     }
     // The share of changed edges is read from the source graphs (the layout names other ends for bus edges).
-    // (Counted from the ids the patches dropped and added, so that the source graph of the drawing need not be kept.)
+    // (Counted from the ids the patches dropped, added and gave other ends, so that the source graph of the drawing need not be
+    // kept: `edges.changed` is the net change of the id set plus the edges whose ends changed in place (#292).)
     let edges_changed = edges.changed;
     let edges_after = source.edges.len();
-    let nodes_changed = added.len() + removed.len();
+    let nodes_changed = added.len() + removed.len() + moved.len();
     let share = |changed: usize, total: usize| changed as f64 / total.max(1) as f64;
     if share(nodes_changed, view.nodes.len().max(before.nodes.len())) > MAX_CHANGED_SHARE {
         return Err(format!(
@@ -680,11 +917,20 @@ fn incremental_patch(
     for id in &added {
         up(Some(id), &mut dirty);
     }
-    // A node changed in place (its contents, not its place in the tree) may change its size: its container is placed again.
-    for id in changed {
-        if let Some(node) = new_nodes.get(id.as_str()) {
-            up(node.parent_id.as_deref(), &mut dirty);
-        }
+    // A moved node leaves its former container and joins its new one: both, and the containers above them, are placed again.
+    // The node keeps its content (its descendants' boxes are relative to it); only its own place is new.
+    for id in &moved {
+        up(
+            old_nodes[id]
+                .parent_id
+                .as_deref()
+                .filter(|p| new_nodes.contains_key(p)),
+            &mut dirty,
+        );
+        up(new_nodes[id].parent_id.as_deref(), &mut dirty);
+    }
+    for id in &resized {
+        up(Some(id), &mut dirty);
     }
     for id in &removed {
         let former = old_nodes[id].parent_id.as_deref();
@@ -731,10 +977,48 @@ fn incremental_patch(
             MAX_AFFECTED_SHARE * 100.
         ));
     }
-    let local = arqlet_layout::compute(view, Some(snapshot), &dirty, options)
+    // A moved node has no earlier place in its new container: its earlier box is taken from the drawing the layout continues,
+    // so that the node is placed like a new one, with the boxes of its content kept.
+    let continued;
+    let earlier = if moved.is_empty() {
+        snapshot
+    } else {
+        let mut copy = snapshot.clone();
+        for id in &moved {
+            copy.boxes.remove(*id);
+        }
+        continued = copy;
+        &continued
+    };
+    let local = arqlet_layout::compute(view, Some(earlier), &dirty, options)
         .map_err(|e| format!("the local layout failed: {e}"))?;
     worse_than_before(snapshot, &local)?;
     Ok(local)
+}
+
+/// The ids of the edges of `before` that `changeEdges` gives other ends (the id stays, so the difference of the id sets misses
+/// them).
+fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> Vec<String> {
+    let ends: BTreeMap<&str, (Option<&str>, Option<&str>)> = patch
+        .change_edges
+        .iter()
+        .filter(|c| c.source.is_some() || c.target.is_some())
+        .map(|c| (c.id.as_str(), (c.source.as_deref(), c.target.as_deref())))
+        .collect();
+    if ends.is_empty() {
+        return Vec::new();
+    }
+    before
+        .edges
+        .iter()
+        .filter(|e| {
+            ends.get(e.id.as_str()).is_some_and(|(source, target)| {
+                source.is_some_and(|s| s != e.source)
+                    || target.is_some_and(|t| Some(t) != e.target.as_deref())
+            })
+        })
+        .map(|e| e.id.clone())
+        .collect()
 }
 
 /// The checks after a local layout: `Err(reason)` when the result has more geometry issues, more overlapping sibling boxes,

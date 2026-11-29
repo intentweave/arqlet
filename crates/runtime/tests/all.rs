@@ -120,6 +120,8 @@ mod pack_components;
 mod paging;
 #[path = "parallel_straight.rs"]
 mod parallel_straight;
+#[path = "patch_change.rs"]
+mod patch_change;
 #[path = "peek.rs"]
 mod peek;
 #[path = "petri_shapes.rs"]

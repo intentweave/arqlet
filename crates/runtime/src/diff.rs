@@ -5,10 +5,11 @@
 //! (the incremental structure of #260, the local layout of `incrementalPatch`) and the layout stays continuous.
 //!
 //! What a patch can say, and so what maps:
-//! - nodes (kind, label, parent, shape) and edges (kind, ends, weight): added, removed, changed. The patch has no "change":
-//!   a changed node is removed and added again, and a removal takes what a node holds and the edges at it, so the diff adds
-//!   those again from the new revision (a change of a leaf costs two nodes and its edges; a change of a container its whole
-//!   subtree). A changed edge is removed and added.
+//! - nodes (kind, label, parent, shape) and edges (kind, ends, weight): added, removed, changed. A changed node or edge is
+//!   a `changeNodes` / `changeEdges` entry with the fields that differ (#292): it keeps its place, its subtree and its edges,
+//!   so nothing is written again (`rewritten` is 0). The changes apply first, so a node below a removed container that the
+//!   new revision keeps is moved out of it before the removal takes the container, and an edge at a removed node that the
+//!   new revision keeps is given its new ends first.
 //! - memberships (dimensions and groups): removed and added by dimension, as far as the result equals the new revision.
 //! - properties: the `payload` delta (`set`, `unset`) of the new properties against the session's content.
 //!
@@ -17,7 +18,7 @@
 //! go with them) is **not expressible**: the answer says why (`expressible: false`, `reasons`), applies nothing, and the host
 //! imports the revision again. Extending the patch format for them is left to a decision (see ADR 0023 addendum).
 //!
-//! Order, for a deterministic patch: additions follow the new revision's order, removals the earlier graph's order. The
+//! Order, for a deterministic patch: changes and removals follow the earlier graph's order, additions the new revision's. The
 //! graph after the patch lists the surviving nodes and edges in their earlier order and the added ones after them, so it
 //! equals the new revision as a set (by id and content), not as a list; the layout is the one the patch path gives.
 use crate::content::{Content, VIRTUAL_KEYS};
@@ -39,7 +40,8 @@ pub struct GraphDiff {
     pub edges_added: usize,
     pub edges_removed: usize,
     pub edges_changed: usize,
-    /// Nodes and edges the patch writes again only because a removal took them with a changed node.
+    /// Nodes and edges the patch writes again only because a removal took them with a changed node. Always 0 since the patch
+    /// changes in place (#292); kept so the answer's shape stays.
     pub rewritten_nodes: usize,
     pub rewritten_edges: usize,
     pub memberships_changed: bool,
@@ -99,9 +101,9 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
     // Interned tables (#262): ids are unique in a validated graph; both graphs are validated.
     let old_at = IdIndex::first(old.nodes.iter().map(|n| n.id.as_str()));
     let new_at = IdIndex::first(new.nodes.iter().map(|n| n.id.as_str()));
-    // Nodes the patch removes by name: gone from the new revision, or changed (remove and add again).
+    // Nodes the patch removes by name: gone from the new revision. A node that stays is changed in place.
     let mut removes = vec![false; old.nodes.len()];
-    let mut changed = vec![false; old.nodes.len()];
+    let mut node_changes: Vec<arqlet_model::NodeChange> = Vec::new();
     for (i, n) in old.nodes.iter().enumerate() {
         match new_at.get(&n.id) {
             None => {
@@ -115,17 +117,30 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
                     || n.parent_id != m.parent_id
                     || n.shape != m.shape
                 {
-                    removes[i] = true;
-                    changed[i] = true;
                     diff.nodes_changed += 1;
+                    node_changes.push(arqlet_model::NodeChange {
+                        id: n.id.clone(),
+                        kind: (n.kind != m.kind).then(|| m.kind.clone()),
+                        label: (n.label != m.label).then(|| m.label.clone()),
+                        shape: (n.shape != m.shape).then_some(m.shape),
+                        parent_id: (n.parent_id != m.parent_id).then(|| m.parent_id.clone()),
+                    });
                 }
             }
         }
     }
+    diff.patch.change_nodes = node_changes;
+    // The parents after the changes (a node that stays takes its new parent; one the new revision adds is not in the earlier
+    // graph, so the walk ends there): a removal takes what hangs below the removed nodes in that tree.
     let parent: Vec<Option<usize>> = old
         .nodes
         .iter()
-        .map(|n| n.parent_id.as_deref().and_then(|p| old_at.get(p)))
+        .map(|n| {
+            let parent_id = new_at.get(&n.id).map_or(n.parent_id.as_deref(), |j| {
+                new.nodes[j].parent_id.as_deref()
+            });
+            parent_id.and_then(|p| old_at.get(p))
+        })
         .collect();
     // Nodes taken by a removal: the named ones and everything below them.
     let cut = mark_cut(&parent, &removes);
@@ -136,21 +151,12 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
         }
     }
     for n in new.nodes.iter() {
-        match old_at.get(&n.id) {
-            None => {
-                diff.nodes_added += 1;
-                diff.patch.nodes.push(n.clone());
-            }
-            Some(i) if cut[i] => {
-                if !changed[i] {
-                    diff.rewritten_nodes += 1;
-                }
-                diff.patch.nodes.push(n.clone());
-            }
-            Some(_) => {}
+        if old_at.get(&n.id).is_none() {
+            diff.nodes_added += 1;
+            diff.patch.nodes.push(n.clone());
         }
     }
-    // Edges: the ones at a removed node go with it; a changed edge is removed and added.
+    // Edges: the ones at a removed node go with it; a changed edge is changed in place, with the fields that differ.
     let old_edge = IdIndex::first(old.edges.iter().map(|e| e.id.as_str()));
     let new_edge = IdIndex::first(new.edges.iter().map(|e| e.id.as_str()));
     let end_cut = |id: &str| old_at.get(id).is_some_and(|i| cut[i]);
@@ -159,6 +165,7 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
         .iter()
         .map(|e| end_cut(&e.source) || e.target.as_deref().is_some_and(end_cut))
         .collect();
+    let mut ends_changed: Vec<usize> = Vec::new();
     for (i, e) in old.edges.iter().enumerate() {
         match new_edge.get(&e.id) {
             None => {
@@ -169,40 +176,56 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
             }
             Some(j) => {
                 let f = &new.edges[j];
-                if e.kind != f.kind
-                    || e.source != f.source
-                    || e.target != f.target
-                    || e.count() != f.count()
-                {
+                let ends = e.source != f.source || e.target != f.target;
+                if e.kind != f.kind || ends || e.count() != f.count() {
                     diff.edges_changed += 1;
-                    if !taken[i] {
-                        diff.patch.remove_edges.push(e.id.clone());
+                    if ends {
+                        ends_changed.push(i);
                     }
+                    diff.patch.change_edges.push(arqlet_model::EdgeChange {
+                        id: e.id.clone(),
+                        kind: (e.kind != f.kind).then(|| f.kind.clone()),
+                        // An edge that changes takes the weight as the revision writes it (an explicit 1 stays one).
+                        weight: (e.weight != f.weight).then_some(f.weight),
+                        source: (e.source != f.source).then(|| f.source.clone()),
+                        target: if e.target != f.target {
+                            f.target.clone()
+                        } else {
+                            None
+                        },
+                    });
                 }
             }
         }
     }
     for f in new.edges.iter() {
-        match old_edge.get(&f.id) {
-            None => {
-                diff.edges_added += 1;
-                diff.patch.edges.push(f.clone());
-            }
-            Some(i) => {
-                let e = &old.edges[i];
-                let differs = e.kind != f.kind
-                    || e.source != f.source
-                    || e.target != f.target
-                    || e.count() != f.count();
-                if differs {
-                    diff.patch.edges.push(f.clone());
-                } else if taken[i] {
-                    diff.rewritten_edges += 1;
-                    diff.patch.edges.push(f.clone());
-                }
-            }
+        if old_edge.get(&f.id).is_none() {
+            diff.edges_added += 1;
+            diff.patch.edges.push(f.clone());
         }
     }
+    // The ports and buses the old graph keeps after the changes (the rule of `changeEdges`: what hangs on an end that
+    // changed goes where it no longer fits). The comparison below is against that.
+    let scratch;
+    let (old_edge_ports, old_buses): (&[arqlet_model::EdgePorts], &[arqlet_model::Bus]) =
+        if !ends_changed.is_empty() && (!old.edge_ports.is_empty() || !old.buses.is_empty()) {
+            let mut graph = old.clone();
+            for &i in &ends_changed {
+                if let Some(j) = new_edge.get(&old.edges[i].id) {
+                    graph.edges[i].source = new.edges[j].source.clone();
+                    graph.edges[i].target = new.edges[j].target.clone();
+                }
+            }
+            let changed: std::collections::BTreeSet<&str> = ends_changed
+                .iter()
+                .map(|&i| old.edges[i].id.as_str())
+                .collect();
+            crate::patch::keep_what_hangs_on_changed_ends(&mut graph, &changed);
+            scratch = graph;
+            (&scratch.edge_ports, &scratch.buses)
+        } else {
+            (&old.edge_ports, &old.buses)
+        };
     // What hangs on nodes and edges besides them, and what the patch cannot carry.
     let kept_edge = |id: &str| new_edge.contains(id);
     let kept_node = |id: &str| new_at.contains(id);
@@ -216,14 +239,13 @@ pub fn diff_graphs(old: &Graph, new: &Graph) -> GraphDiff {
             .push("ports differ (the patch carries none)".into());
     }
     if !same_list(
-        old.edge_ports.iter().filter(|b| kept_edge(&b.edge_id)),
+        old_edge_ports.iter().filter(|b| kept_edge(&b.edge_id)),
         &new.edge_ports,
     ) {
         diff.reasons
             .push("edge ports differ (the patch carries none)".into());
     }
-    let buses_after: Vec<arqlet_model::Bus> = old
-        .buses
+    let buses_after: Vec<arqlet_model::Bus> = old_buses
         .iter()
         .map(|b| {
             let mut b = b.clone();

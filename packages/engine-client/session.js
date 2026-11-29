@@ -318,7 +318,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
 
     /**
      * Provisional (ADR 0023, R2): a change of structure and content as one group, all of it or nothing:
-     * `{patch: {nodes, edges, removeNodes, removeEdges, memberships}, payload: {set, unset, clear}, expectedSequence}`.
+     * `{patch: {nodes, edges, removeNodes, removeEdges, changeNodes, changeEdges, memberships}, payload: {set, unset, clear}, expectedSequence}`.
      * The answer carries the group's `sequence` in the session's change log. Needs a resident session.
      */
     change(group = {}) {
@@ -454,8 +454,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto'} = {}
     },
 
     /**
-     * Provisional: changes the graph without a new import: `{nodes, edges, removeNodes, removeEdges}` (removals first; a
-     * removed node takes what it holds and its edges along). The view keeps its state; with a level of detail,
+     * Provisional: changes the graph without a new import: `{nodes, edges, removeNodes, removeEdges, changeNodes,
+     * changeEdges}`. Order: changes, removals, additions. A removed node takes what it holds and its edges along;
+     * `changeNodes` (`{id, kind?, label?, shape?, parentId?}`, `parentId: null` moves to the top) and `changeEdges`
+     * (`{id, kind?, weight?, source?, target?}`, `weight: null` clears the weight) change in place: the id, the place in the
+     * list, the subtree, the ports and the view state stay (#292). The view keeps its state; with a level of detail,
      * communities or groups it is laid out as a toggle lays it out, otherwise again from where it was.
      */
     patch(patch, {layout} = {}) {

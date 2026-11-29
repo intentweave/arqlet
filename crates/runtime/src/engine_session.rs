@@ -715,7 +715,7 @@ impl EngineSession {
             source,
             omitted: snapshot.omitted_unresolved_edges,
             removed: pending.removed.clone(),
-            changed: pending.changed.clone(),
+            moved: pending.moved.clone(),
             structure,
             edges: crate::patch::EdgeCounts {
                 changed: pending.edges.changed(),
