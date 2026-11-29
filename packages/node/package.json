@@ -1,6 +1,6 @@
 {
   "name": "@arqlet/node",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "The Arqlet graph-layout engine as a native Node.js module (Node-API) with prebuilt binaries: dispatch and resident sessions, asynchronous on libuv's thread pool, with the interface of the WASM engine and a WASM fallback. Provisional.",
   "keywords": [
     "graph",

@@ -5,6 +5,46 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.11.0 — 2026-11-29
+
+A server and large-graph release. A native Node.js adapter, `@arqlet/node`, comes with prebuilt binaries for four
+platforms and a WASM fallback; a request's peak memory can be estimated before it runs, so a worker pool can admit by
+memory. The cluster overview is a server result: edge data and ids, a deterministic work budget, filling clusters later,
+container statistics, a switch between partitions from the old places, and Leiden beside Louvain. Cypher runs over the
+current view in the browser (an optional second WASM module; decypher 0.4.1). The metro style gets ticks, pills and
+`octilinearRefine`. At about a million nodes, measured on one machine: a reveal and a patch reuse the structure instead
+of building it again (a small patch 8.3 to 2.8 s), the graph's edges are held once, large requests are not read as whole
+JSON values, and the second routing pass of large organic bus views is faster. A patch into a view with buses draws what
+an import draws, and the layout option `incrementalPatch` (off) keeps untouched places for the other views.
+
+### Upgrading from 0.10
+
+- **The engine version is `0.11.0`**: edits of a snapshot from an earlier engine are refused, so import the graph again.
+  Default layouts of the reference views are unchanged; the reference fingerprints are
+  `fingerprints-20261129-default-0.11.0.jsonl` (14 views differ from the 0.10.0 file only in metadata; `layerweave-code`, which is generated from the source and now has 1 655 nodes and 3 528 edges, has the same geometry fingerprint as a release build of v0.10.0 on the same graph).
+- **Rust users of `arqlet-model`** (provisional API): `Graph::edges` is a `SharedVec<Edge>`, not a `Vec<Edge>` (a struct
+  literal needs `.into()`; it does not compare with a `Vec`), and `GraphIndex::node` is a `NodeLookup`, not a `BTreeMap`
+  (`get`, `contains_key`, `len`, `is_empty`, `values` and indexing remain). New public fields that code building these
+  types field by field must set: `ViewStructure::source_validated`, `ViewStructure::partial` and `base`, the `LayoutOptions`
+  fields `incremental_patch`, `continue_patch`, `octilinear_refine`, `community_algorithm` and `community_resolution`, and
+  new fields of the overview types (`OverviewRequest`, `OverviewPositions`, `OverviewStart` and the answer: work budget,
+  fill, carry, movement, container statistics, edge ids). JSON, snapshots and the protocol are unchanged by the first two.
+- **Requests refused now:** entries of the overview's `start.nodes` with an unknown key (a misspelling was ignored);
+  `trim(… FROM …)` in any form in a Cypher query (`unsupported`, naming the form) and `RETURN *` by name. A Cypher
+  column without `AS` is named by its expression without the whitespace that follows it, so two items that differ only
+  in it are refused as duplicate columns.
+- **Changed answers:** `structuredExcerpt(graph, …, {bundle: true})` throws instead of ignoring `bundle`; a `patch` into a
+  view with buses is laid out as an import of the patched graph is (views without buses still continue their drawing; the
+  patch takes an import's time); an overview given a new graph with `start: {}` continues by id instead of being refused.
+  Sessions: a failed or stale import or patch drops the structure cache, and the weight of a session read from text is
+  lower, so a store with a byte limit evicts a little later.
+- **New packages:** `@arqlet/node` and the four platform packages `@arqlet/node-darwin-arm64`,
+  `@arqlet/node-linux-x64-gnu`, `@arqlet/node-linux-arm64-gnu` and `@arqlet/node-win32-x64-msvc` (provisional). The Linux
+  modules need glibc 2.35 or later; without a matching module (musl Linux, Intel macOS, `--no-optional`)
+  `loadEngine({engine: 'auto'})` falls back to WASM and says why in `fallbackReason`. Nothing else depends on them.
+- **Engine package:** it ships a second WASM module, `arqlet-engine-query.wasm`, used only with `loadEngine({query: true})`;
+  the default module and download are unchanged.
+
 ### Added
 
 - **`@arqlet/node` with prebuilt binaries** (#242, provisional; ADR 0030, sections 3 and 9): the native Node adapter is
@@ -99,15 +139,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   columns in the columnar answer (`containerStats.*`); not part of `positionsOnly` answers. Without the flag nothing
   changes. New contract type `OverviewContainerStats`. Formula and usage:
   [integration guide](docs/integration-guide.md#marking-weak-containers-provisional).
-- **A native Node.js adapter (provisional, unpublished; ADR 0030, #223).** `crates/node` wraps `dispatch` and the engine
+- **A native Node.js adapter (provisional; ADR 0030, #223; published with this release, see the first entry).** `crates/node` wraps `dispatch` and the engine
   sessions through Node-API (napi-rs 3.16.1); every call that computes runs as an asynchronous task on libuv's thread
   pool, so the event loop stays free during a layout, and sessions run in parallel with each other and one at a time
-  each. `@arqlet/node` (`packages/node`, `private` until publishing is decided) loads it with the interface of the WASM
+  each. `@arqlet/node` (`packages/node`) loads it with the interface of the WASM
   engine: `loadNativeEngine({sessionBytes})` answers an asynchronous `run` with `openSession()` (`run`, `close`,
   `columns`, `overview`) that `createSession` takes, and `loadEngine({engine})` chooses native, WASM or the first that
   loads (`ARQLET_ENGINE`). The answers are byte-identical to the WASM engine's (`tools/platform-parity.mjs --node`).
   Build it with `node packages/node/build.mjs`. Accepted gaps (ADR 0030): no progressive publications, phase timings
-  unreliable under concurrent calls, no musl or Intel macOS binaries; prebuilt binaries and publishing are a separate step.
+  unreliable under concurrent calls, no musl or Intel macOS binaries; the prebuilt binaries are the first entry of this section.
 - **Sessions usable from several threads (provisional; ADR 0024 C2):** `arqlet_runtime::shared_sessions::SharedSessionStore`,
   the store of the native adapter: one short lock for its book, one lock per session, a byte limit that never drops a
   running session.
@@ -217,6 +257,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   graph with `start: {}` used to be refused (`No overview to continue from`) and now continues by id from its own last
   places.
 
+- The Cypher front end uses decypher 0.4.1 (was 0.2.0). Since 0.3.0 it keeps inline `WHERE`, path selectors and quantified paths
+  in its HIR instead of dropping them (upstream #132 to #134). The guard now rejects these constructs from the HIR rather
+  than from the syntax tree, which also covers the GQL selectors 0.3.0 parses (`ANY`, `ANY SHORTEST`, `SHORTEST k`,
+  `SHORTEST k GROUPS`), and `MATCH ALL …` runs like a pattern without a selector. They are still unsupported. 0.4.0 gives
+  the column order in the HIR, so the lowering no longer reads the syntax tree; a column without `AS` keeps its written
+  name, which lets `` RETURN `my node`.`a b` `` run (it was refused), and `RETURN *` is rejected by name. With 0.4.1 a
+  column without `AS` is named by its expression without the whitespace and comments that follow it (`RETURN a.age + 1
+  LIMIT 1` names `a.age + 1`; 0.9.0 and 0.10.0 refused such a query), so two items that differ only in them are refused
+  as duplicate columns, and the `WHERE` of a `WITH` comes after its `ORDER BY`, `SKIP` and `LIMIT` in the HIR, so the
+  lowering no longer reorders them. `trim(… FROM …)` in any form (`LEADING`, `TRAILING`, `BOTH`, with or without a
+  character) is refused as `unsupported`, naming the form; `trim`, `ltrim` and `rtrim` with one argument are unchanged.
+  No other plan of a supported query changes (`crates/query-cypher/tests/grid.rs` pins the outcome of about 1 600 queries).
+
 ### Fixed
 
 - **A patch updates the structure instead of building it again** (#260, pure speedup, answers byte-identical; provisional):
@@ -252,21 +305,6 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   views with bus bars where the import runs its second routing pass (the dense view of #212: 2.0 s before, 16.5 s now;
   `benchmarks/results/patch-as-import-20261127.md`; measured before the faster second pass of #229). Revisions and stale
   checks are unchanged.
-
-### Changed
-
-- The Cypher front end uses decypher 0.4.1 (was 0.2.0). Since 0.3.0 it keeps inline `WHERE`, path selectors and quantified paths
-  in its HIR instead of dropping them (upstream #132 to #134). The guard now rejects these constructs from the HIR rather
-  than from the syntax tree, which also covers the GQL selectors 0.3.0 parses (`ANY`, `ANY SHORTEST`, `SHORTEST k`,
-  `SHORTEST k GROUPS`), and `MATCH ALL …` runs like a pattern without a selector. They are still unsupported. 0.4.0 gives
-  the column order in the HIR, so the lowering no longer reads the syntax tree; a column without `AS` keeps its written
-  name, which lets `` RETURN `my node`.`a b` `` run (it was refused), and `RETURN *` is rejected by name. With 0.4.1 a
-  column without `AS` is named by its expression without the whitespace and comments that follow it (`RETURN a.age + 1
-  LIMIT 1` names `a.age + 1`; 0.9.0 and 0.10.0 refused such a query), so two items that differ only in them are refused
-  as duplicate columns, and the `WHERE` of a `WITH` comes after its `ORDER BY`, `SKIP` and `LIMIT` in the HIR, so the
-  lowering no longer reorders them. `trim(… FROM …)` in any form (`LEADING`, `TRAILING`, `BOTH`, with or without a
-  character) is refused as `unsupported`, naming the form; `trim`, `ltrim` and `rtrim` with one argument are unchanged.
-  No other plan of a supported query changes (`crates/query-cypher/tests/grid.rs` pins the outcome of about 1 600 queries).
 
 ## 0.10.0 — 2026-11-27
 
