@@ -26,7 +26,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: plan
@@ -60,15 +60,15 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
-      - uses: Swatinem/rust-cache@v2.7.3
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: ${{ matrix.name }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       # Tests and the parity check read the generated datasets (deterministic, standard library only).
@@ -79,7 +79,7 @@ jobs:
       - run: cargo +stable build -p arqlet-wasm --target wasm32-unknown-unknown --release --features query --locked
       - run: cargo +stable build --release -p arqlet-node --features query --locked
       - run: node tools/platform-parity.mjs --digest --node | tee parity-${{ matrix.name }}.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: parity-${{ matrix.name }}
           path: parity-${{ matrix.name }}.txt
@@ -87,7 +87,7 @@ jobs:
     needs: platform
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: parity-*
           merge-multiple: true

@@ -149,11 +149,14 @@ only be built on their own platforms; the artifacts are what the runners built a
 
    ```sh
    npm login                                    # the account that owns the @arqlet organisation
-   for t in */arqlet-node-*-$v.tgz; do npm publish "$t" --access public; done
+   for t in ./*/arqlet-node-*-$v.tgz; do npm publish "$t" --access public; done
    cd <checkout of the tag> && pnpm install --frozen-lockfile --ignore-scripts
    (cd packages/node && pnpm pack --pack-destination /tmp/arqlet-node-release/node)
    npm publish /tmp/arqlet-node-release/node/arqlet-node-$v.tgz --access public
    ```
+
+   Tarball paths are relative with `./` or absolute: npm reads `dir/file.tgz` as a GitHub shorthand `user/repo` and tries to
+   fetch that repository instead of the file.
 
    Without trusted publishing there is no provenance for these first versions.
 4. Set up trusted publishing for the five new packages (npm: package → Settings → Trusted publisher → GitHub Actions,

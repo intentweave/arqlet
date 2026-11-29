@@ -6,7 +6,7 @@ jobs:
   sign-off:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Every non-merge commit of the pull request needs a `Signed-off-by:` line (`git commit -s`); see CONTRIBUTING.md.
