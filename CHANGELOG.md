@@ -16,7 +16,9 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   applied. Events: `onEnter`, `onLeave`, `onSelect`, `onHover`, `onView`. The decisions are pure functions in
   `zoom-handover.js` (coverage, enter and leave with hysteresis, who draws, staleness, wheel, pinch and key views) with
   Node tests; the component is tested with fake renderers (`zoom-viewer.test.mjs`). The playground's overview page now
-  uses it and keeps only the UI; its behaviour is unchanged apart from pinch and the arrow keys with the canvas focused.
+  uses it and keeps only the UI; its behaviour is unchanged apart from pinch and the arrow keys with the canvas focused
+  (also while the scene view is shown). A missing or failing scene is asked once per revision until `invalidate(id)`;
+  `setOverview` clears the cache and drops an open scene view with `onLeave(id, {reason: 'replaced'})`.
 - **Query: a faster variable-length step (#300, first part; provisional).** The executor reads the edges of a node from the
   store once per run into a lazy adjacency (`arqlet-query`, `adjacency.rs`: one flat array, no `Vec` per step; `GraphStore`
   gains the default method `edges_into`, which `ModelStore` overrides, so other stores work unchanged). A `*0..` or `*1..`

@@ -19,7 +19,7 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
   scene view of a structured cluster when its disc covers the view (GPU from afar, SVG or your own near layer up close),
   hands back on zoom-out, and has one navigation (wheel, drag, pinch, keys), `pause()`/`resume()` and `destroy()`. It asks
   `sceneFor` for scenes and caches them per `revision`; a scene for an older revision is discarded and reported
-  (`onStale`). Events: `onEnter`, `onLeave`, `onSelect`, `onHover`, `onView`. The decisions (`coverage`, `enterDecision`,
+  (`onStale`); a missing scene is asked once per revision until `invalidate(id)`; `setOverview` clears the cache and drops an open scene view with `onLeave(id, {reason: 'replaced'})`. Events: `onEnter`, `onLeave`, `onSelect`, `onHover`, `onView`. The decisions (`coverage`, `enterDecision`,
   `leaveDecision`, `drawersOf`, `isStale`, `zoomAt`, `pinchView`, `keyView`) are pure functions in `zoom-handover.js`, for
   a host that draws in a worker. A React Flow host passes its near layer as `near: {layer}`;
 - `style.js`: the appearance for every renderer (provisional, ADR 0026): `createStyle({theme, rules})`, for example

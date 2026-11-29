@@ -68,21 +68,43 @@ export function createZoomViewer(canvas, options = {}) {
     bindNavigation();
   }
 
-  /** A cluster's scene from the cache or the host; null when stale or unavailable. */
+  // Per key: a generation that `invalidate` bumps, so that a fetch started before it can neither write the cache nor be applied.
+  let allGen = 0;
+  const keyGen = new Map(), missing = new Set();
+  const stamp = key => `${allGen}.${keyGen.get(key) ?? 0}`;
+  const forget = id => {
+    if (id === undefined) { allGen++; cache.clear(); missing.clear(); pending.clear(); return; }
+    const key = `${revision}|${id}`;
+    keyGen.set(key, (keyGen.get(key) ?? 0) + 1);
+    cache.delete(key); missing.delete(key); pending.delete(key);
+  };
+
+  /** A cluster's scene from the cache or the host; null when stale, missing or failed (asked once per revision). */
   async function scene(id) {
     const key = `${revision}|${id}`;
     if (cache.has(key)) return cache.get(key);
-    const asked = revision;
-    if (!pending.has(key)) pending.set(key, Promise.resolve(options.sceneFor?.(id, {revision: asked})));
-    let result;
-    try { result = await pending.get(key); } catch (error) { pending.delete(key); options.onError?.(error, id); return null; }
-    pending.delete(key);
-    if (isStale({requested: asked, current: revision, sceneRevision: result ? options.sceneRevision?.(result) : undefined})) {
-      options.onStale?.({clusterId: id, requested: asked, current: revision, sceneRevision: result ? options.sceneRevision?.(result) : undefined});
+    if (missing.has(key)) return null;
+    const asked = revision, generation = stamp(key);
+    let promise = pending.get(key);
+    if (!promise) {
+      promise = (async () => options.sceneFor?.(id, {revision: asked}))();
+      pending.set(key, promise);
+    }
+    let result, failed = false;
+    try { result = await promise; } catch (error) { failed = true; if (generation === stamp(key)) options.onError?.(error, id); }
+    if (pending.get(key) === promise) pending.delete(key);
+    const sceneRevision = result ? options.sceneRevision?.(result) : undefined;
+    if (isStale({requested: asked, current: revision, sceneRevision})) {
+      options.onStale?.({clusterId: id, requested: asked, current: revision, sceneRevision});
       return null;
     }
-    if (result) cache.set(key, result);
-    return result ?? null;
+    if (generation !== stamp(key)) {
+      options.onStale?.({clusterId: id, requested: asked, current: revision, sceneRevision, reason: 'invalidated'});
+      return null;
+    }
+    if (failed || !result) { missing.add(key); return null; }
+    cache.set(key, result);
+    return result;
   }
 
   /** Looks at the overview's view: hands over to a cluster's scene view when its disc covers the view. */
@@ -99,38 +121,51 @@ export function createZoomViewer(canvas, options = {}) {
     }
     const pick = enterDecision(model.overview, candidates, renderer.view, width, height, thresholds);
     if (!pick) return;
-    // The scenes are only asked for the cluster that covers the view, one at a time; the cache answers at once after that.
-    const token = entering = {id: pick.id};
-    const shownRevision = revision, shownRenderer = renderer;
+    await tryEnter(pick.id, false);
+  }
+
+  const allowed = () => !destroyed && !!renderer && handOverOn && mayHandOver({enabled: enabled(), paused: userPaused, orbit: renderer.orbit, galaxy: renderer.galaxy, lens: renderer.lens});
+
+  /** The one way into a scene view (the decision and `enter(id)`): asks for the scene, then applies it only if the world stood still. */
+  async function tryEnter(id, explicit) {
+    if (state !== 'overview' || entering || !allowed()) return false;
+    const token = entering = {id}, shownRevision = revision, shownRenderer = renderer;
+    const {width, height} = size();
     try {
-      const sc = await scene(pick.id);
-      // The world may have moved on while the scene was fetched: a new revision or overview, a destroy, or a view that
-      // no longer is covered. Then nothing is applied.
-      if (entering !== token || destroyed || renderer !== shownRenderer || shownRevision !== revision || !sc) return;
-      const v = renderer.view, m = renderer.model;
-      if (!mayHandOver({enabled: enabled(), paused: userPaused, orbit: renderer.orbit, galaxy: renderer.galaxy, lens: renderer.lens})) return;
-      if (!enterDecision(m.overview, [{id: pick.id, index: m.index.get(pick.id)}], v, width, height, thresholds)) return;
-      await enter(pick.id, m.index.get(pick.id), sc, v);
-    } catch (error) { options.onError?.(error, pick.id); }
+      const sc = await scene(id);
+      // The world may have moved on while the scene was fetched: a new revision or overview, a destroy, another hand-over,
+      // or (for the decision) a view that no longer is covered. Then nothing is applied.
+      if (entering !== token || state !== 'overview' || renderer !== shownRenderer || shownRevision !== revision || !sc || !allowed()) return false;
+      const m = renderer.model, i = m.index.get(id);
+      if (i === undefined) return false;
+      if (!explicit && !enterDecision(m.overview, [{id, index: i}], renderer.view, width, height, thresholds)) return false;
+      await enter(id, i, sc, renderer.view, m, token);
+      return state === 'scene' || state === 'entering';
+    } catch (error) { options.onError?.(error, id); return false; }
     finally { if (entering === token) entering = null; }
   }
 
-  async function enter(id, i, sc, v) {
+  async function enter(id, i, sc, v, model, token) {
     const host = doc.createElement('div');
     if (options.scene?.hostId) host.id = options.scene.hostId;
     host.className = 'lw-zoom-scene';
     host.dataset.cluster = id;
-    host.style.cssText = `position:absolute;inset:0;opacity:0;transition:opacity ${FADE_MS}ms linear;background:${options.scene?.hostBackground ?? 'rgb(12,16,24)'}`;
+    host.style.cssText = `position:absolute;inset:0;opacity:0;pointer-events:none;transition:opacity ${FADE_MS}ms linear;background:${options.scene?.hostBackground ?? 'rgb(12,16,24)'}`;
+    if (options.pinch !== false) host.style.touchAction = 'none';
+    if (options.keyboard !== false) host.tabIndex = 0;
     container.append(host);
     state = 'entering';
-    handed = {id, i, scene: sc, host, view: null, unbind: null, revision};
+    const hadFocus = doc.activeElement === canvas;
+    handed = {id, i, scene: sc, host, view: null, unbind: null, unpinch: options.pinch !== false ? pinchOn(host) : null, revision};
     // The overview draws the cluster as the scene view does, so the hand-over changes nothing but who draws.
     renderer.setStructured('scene');
     const {hostId, hostBackground, background = [0.047, 0.063, 0.094, 1], ...rest} = options.scene ?? {};
     const near = options.near ?? {};
+    const first = toSceneView(model, i, sc, v);
     const backend = options.backend ?? await sceneBackend({doc});
+    if (!handed || handed.host !== host) { host.remove(); return; }
     const view = await dep.openSceneView(host, sc, {
-      ...rest, backend, view: toSceneView(renderer.model, i, sc, v), background,
+      ...rest, backend, view: first, background,
       ...(near.svg && typeof near.svg === 'object' ? {svg: near.svg} : {}),
       ...(near.layer ? {near: near.layer} : {}), ...(near.budget !== undefined ? {budget: near.budget} : {}),
       ...(near.minPixels !== undefined ? {minPixels: near.minPixels} : {}), ...(near.hysteresis !== undefined ? {hysteresis: near.hysteresis} : {}),
@@ -140,6 +175,8 @@ export function createZoomViewer(canvas, options = {}) {
     handed.view = view;
     handed.unbind = dep.bindSceneNavigation(host, view);
     state = 'scene';
+    host.style.pointerEvents = '';
+    if (hadFocus) host.focus?.();
     requestAnimationFrame(() => { host.style.opacity = '1'; });
     // Once the scene view covers it, the overview stops drawing (idle breathing included) until it takes back.
     later(() => { if (handed?.host === host) { covered = true; syncPause(); } }, REST_MS);
@@ -155,7 +192,10 @@ export function createZoomViewer(canvas, options = {}) {
     if (back) leave(back);
   }
 
-  /** Hands back to the overview at `view` (the overview's own), or at the matching one if omitted. */
+  /** The overview's view that matches the open scene view, or null while it is still opening (the overview's own view stays). */
+  const matching = () => (renderer && handed?.view ? toOverviewView(renderer.model, handed.i, handed.scene, handed.view.view) : null);
+
+  /** Hands back to the overview at `view` (the overview's own); null leaves the overview's view as it is. */
   function leave(view, reason = 'zoom-out') {
     if (!handed) return;
     const gone = handed;
@@ -165,8 +205,10 @@ export function createZoomViewer(canvas, options = {}) {
     renderer?.setStructured(look);
     // Drawn once, with the view and look above, and going on with what ran before the pause.
     syncPause();
-    gone.unbind?.();
+    gone.unbind?.(); gone.unpinch?.();
     gone.host.style.opacity = '0';
+    gone.host.style.pointerEvents = 'none';
+    if (doc.activeElement === gone.host) canvas.focus?.();
     later(() => { gone.view?.destroy(); gone.host.remove(); }, REST_MS);
     options.onLeave?.(gone.id, {reason});
   }
@@ -177,18 +219,22 @@ export function createZoomViewer(canvas, options = {}) {
   const cleanups = [];
   if (options.keyboard !== false) {
     if (canvas.tabIndex < 0 && !canvas.hasAttribute?.('tabindex')) canvas.tabIndex = 0;
+    // On the container, so that keys work while the scene view's host has the focus; only for the canvas and the host.
     const onKey = e => {
       if (userPaused || e.metaKey || e.ctrlKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target?.tagName ?? '')) return;
+      if (e.target !== canvas && !(handed?.host && (handed.host === e.target || handed.host.contains?.(e.target)))) return;
       const view = current();
       if (!view) return;
       const {width, height} = size();
       const next = keyView(view, e.key, width, height);
       if (next) { e.preventDefault(); apply(next); }
     };
-    canvas.addEventListener('keydown', onKey);
-    cleanups.push(() => canvas.removeEventListener('keydown', onKey));
+    const keyTarget = container ?? canvas;
+    keyTarget.addEventListener('keydown', onKey);
+    cleanups.push(() => keyTarget.removeEventListener('keydown', onKey));
   }
-  if (options.pinch !== false && container) {
+  // Two-finger pinch on an element (the canvas, a scene view's host): only its own touches, nothing else is stopped.
+  function pinchOn(el) {
     const fingers = new Map();
     let start = null;
     const rel = e => { const r = canvas.getBoundingClientRect(); return {x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2}; };
@@ -201,24 +247,28 @@ export function createZoomViewer(canvas, options = {}) {
       if (!fingers.has(e.pointerId)) return;
       fingers.set(e.pointerId, rel(e));
       if (start && fingers.size === 2 && start.view) {
-        e.stopPropagation(); e.preventDefault();
+        e.stopImmediatePropagation(); e.preventDefault();
         apply(pinchView(start.view, start.points, [...fingers.values()]));
       }
     };
     const up = e => { if (fingers.delete(e.pointerId) && fingers.size < 2) start = null; };
-    container.addEventListener('pointerdown', down, true);
-    container.addEventListener('pointermove', move, true);
-    for (const t of ['pointerup', 'pointercancel']) container.addEventListener(t, up, true);
-    cleanups.push(() => {
-      container.removeEventListener('pointerdown', down, true);
-      container.removeEventListener('pointermove', move, true);
-      for (const t of ['pointerup', 'pointercancel']) container.removeEventListener(t, up, true);
-    });
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointermove', move);
+    for (const t of ['pointerup', 'pointercancel']) el.addEventListener(t, up);
+    return () => {
+      el.removeEventListener('pointerdown', down);
+      el.removeEventListener('pointermove', move);
+      for (const t of ['pointerup', 'pointercancel']) el.removeEventListener(t, up);
+    };
+  }
+  if (options.pinch !== false) {
+    canvas.style.touchAction = 'none';
+    cleanups.push(pinchOn(canvas));
   }
 
-  function dropHandOver() {
+  function dropHandOver(reason) {
     entering = null; blocked = null;
-    if (handed) { handed.unbind?.(); handed.view?.destroy(); handed.host.remove(); handed = null; }
+    if (handed) { handed.unbind?.(); handed.unpinch?.(); handed.view?.destroy(); handed.host.remove(); const gone = handed; handed = null; if (reason) options.onLeave?.(gone.id, {reason}); }
     state = 'overview'; covered = false;
   }
 
@@ -243,8 +293,9 @@ export function createZoomViewer(canvas, options = {}) {
      * keeps this overview from handing over and `interactive: false` from selecting and hovering (a rough one). A new `revision` discards cached and pending scenes.
      */
     setOverview(model, next = {}) {
-      dropHandOver();
-      if (next.revision !== undefined && next.revision !== revision) { revision = next.revision; cache.clear(); }
+      dropHandOver('replaced');
+      if (next.revision !== undefined && next.revision !== revision) revision = next.revision;
+      forget();
       renderer?.destroy();
       if (next.renderer) { rendererOptions = next.renderer; look = rendererOptions.structured ?? 'cluster'; }
       if (next.navigation) navigation = next.navigation;
@@ -264,21 +315,15 @@ export function createZoomViewer(canvas, options = {}) {
      */
     setRevision(next) {
       if (next === revision) return;
-      revision = next; cache.clear();
-      if (handed) leave(renderer ? toOverviewView(renderer.model, handed.i, handed.scene, handed.view?.view ?? renderer.view) : null, 'stale');
+      revision = next; forget();
+      if (handed) leave(matching(), 'stale');
     },
     /** Forgets the cached scene of one cluster (or all), for a scene that changed under the same revision. */
-    invalidate(id) { if (id === undefined) cache.clear(); else cache.delete(`${revision}|${id}`); },
+    invalidate(id) { forget(id); },
     /** Hands over to this cluster's scene view now, if it is drawn structured; false when it did not. */
-    async enter(id) {
-      if (state !== 'overview' || !renderer) return false;
-      const i = renderer.model.index.get(id), sc = i === undefined ? null : await scene(id);
-      if (!sc || state !== 'overview') return false;
-      await enter(id, i, sc, renderer.view);
-      return state === 'scene' || state === 'entering';
-    },
+    async enter(id) { return tryEnter(id, true); },
     /** Hands back to the overview now. */
-    leave() { if (handed) { const h = handed; leave(renderer ? toOverviewView(renderer.model, h.i, h.scene, h.view?.view ?? renderer.view) : null, 'api'); } },
+    leave() { if (handed) leave(matching(), 'api'); },
     /** Stops all drawing and the decisions (a hidden page); the scene view only draws on input. */
     pause() { userPaused = true; syncPause(); },
     resume() { userPaused = false; syncPause(); if (!userPaused) decide(); },
@@ -292,7 +337,7 @@ export function createZoomViewer(canvas, options = {}) {
       for (const c of cleanups) c();
       unbind?.(); unbind = null;
       renderer?.destroy(); renderer = null;
-      cache.clear(); pending.clear();
+      forget();
     },
   };
   if (options.overview) api.setOverview(options.overview);

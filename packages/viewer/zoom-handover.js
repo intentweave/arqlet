@@ -52,13 +52,12 @@ export function leaveDecision(model, i, scene, sceneView, width, height, thresho
 
 /**
  * Who draws. `state` is 'overview' (no scene view), 'entering' (the scene view is opening or fading in: both draw, the
- * overview underneath), 'scene' (the scene view covers the overview; the overview may rest), 'leaving' (the scene
- * view fades out over the overview). Pure bookkeeping for the host: which renderers must be drawing.
+ * overview underneath), 'scene' (the scene view covers the overview; the overview may rest). Pure bookkeeping for the host: which renderers must be drawing.
  */
 export function drawersOf(state) {
   switch (state) {
     case 'scene': return {overview: false, scene: true};
-    case 'entering': case 'leaving': return {overview: true, scene: true};
+    case 'entering': return {overview: true, scene: true};
     default: return {overview: true, scene: false};
   }
 }

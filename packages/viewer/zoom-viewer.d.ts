@@ -17,7 +17,7 @@ export interface ZoomViewerOptions {
   /** The clusters that are drawn structured and may be handed over to (ids), asked at every view change. Default none. */
   candidates?: () => Iterable<string>;
   /**
-   * The scene of a cluster, asked when its disc covers the view and cached per revision. A scene whose request
+   * The scene of a cluster, asked when its disc covers the view and cached per revision. A missing (null/undefined) or failed answer is remembered per revision (not asked every frame) until `invalidate` or `setRevision`. A scene whose request
    * belongs to an older revision, or that `sceneRevision` places in another one, is discarded (`onStale`).
    */
   sceneFor?: (clusterId: string, info: {revision: number}) => Scene | null | undefined | Promise<Scene | null | undefined>;
@@ -46,12 +46,12 @@ export interface ZoomViewerOptions {
   onHover?: (clusterId: string | null, index: number, event: PointerEvent) => void;
   /** The scene view of a cluster took over. */
   onEnter?: (clusterId: string, info: {backend: string; sceneView: SceneView}) => void;
-  /** The overview took back (`reason`: 'zoom-out', 'api', 'stale'). */
+  /** The overview took back (`reason`: 'zoom-out', 'api', 'stale', or 'replaced' when `setOverview` dropped an open scene view). */
   onLeave?: (clusterId: string, info: {reason: string}) => void;
   /** Every view change, in the overview's coordinates, and which renderer draws. */
   onView?: (view: OverviewView, drawer: 'overview' | 'scene') => void;
   /** A scene was discarded because it no longer belongs to the current revision. */
-  onStale?: (info: {clusterId: string; requested: number; current: number; sceneRevision?: number}) => void;
+  onStale?: (info: {clusterId: string; requested: number; current: number; sceneRevision?: number; reason?: 'invalidated'}) => void;
   onError?: (error: unknown, clusterId?: string) => void;
   /** Replaceable parts (tests, hosts with their own renderers). */
   deps?: Partial<{createOverviewRenderer: typeof import('./overview-gl.js').createOverviewRenderer; bindOverviewNavigation: typeof import('./overview-gl.js').bindOverviewNavigation; openSceneView: typeof import('./scene-view.js').openSceneView; bindSceneNavigation: typeof import('./scene-renderer.js').bindSceneNavigation}>;
@@ -72,7 +72,7 @@ export interface ZoomViewer {
   /** The view of whichever renderer draws, in its own coordinates. */
   readonly view: OverviewView | null;
   setView(view: OverviewView): void;
-  /** A new overview model: the renderer is built again; a scene view open on the old one is dropped. `handOver: false` keeps a (rough) overview from handing over, `interactive: false` from selecting and hovering. */
+  /** A new overview model: the renderer is built again, the scene cache is cleared (also at the same revision), and a scene view open on the old one is dropped with `onLeave(id, {reason: 'replaced'})`. `handOver: false` keeps a (rough) overview from handing over, `interactive: false` from selecting and hovering. */
   setOverview(model: OverviewModel, options?: {renderer?: OverviewRendererOptions; navigation?: NavigationHandlers; handOver?: boolean; interactive?: boolean; revision?: number}): OverviewRenderer;
   setLook(mode: 'cluster' | 'scene'): void;
   setNavigation(handlers: NavigationHandlers): void;

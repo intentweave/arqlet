@@ -17,7 +17,7 @@ export function mayHandOver(state?: {enabled?: boolean; paused?: boolean; orbit?
 export function enterDecision<T extends {id: string; index: number | undefined}>(overview: {x: ArrayLike<number>; y: ArrayLike<number>; r: ArrayLike<number>}, candidates: Iterable<T>, view: ViewTransform, width: number, height: number, thresholds?: Partial<HandOverThresholds>): T | null;
 /** The overview view to hand back at, or null to stay in the scene view. */
 export function leaveDecision(model: OverviewModel, i: number, scene: Scene, sceneView: ViewTransform, width: number, height: number, thresholds?: Partial<HandOverThresholds>): OverviewView | null;
-export type HandOverState = 'overview' | 'entering' | 'scene' | 'leaving';
+export type HandOverState = 'overview' | 'entering' | 'scene';
 export function drawersOf(state: HandOverState): {overview: boolean; scene: boolean};
 /** Whether a scene asked for under `requested` may no longer be applied at `current` (also when the scene's own `revision` differs). */
 export function isStale(args: {requested: number; current: number; scene?: {revision?: number} | null}): boolean;

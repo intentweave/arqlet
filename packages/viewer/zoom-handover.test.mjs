@@ -70,7 +70,6 @@ test('who draws in each state', () => {
   assert.deepEqual(drawersOf('overview'), {overview: true, scene: false});
   assert.deepEqual(drawersOf('entering'), {overview: true, scene: true});
   assert.deepEqual(drawersOf('scene'), {overview: false, scene: true});
-  assert.deepEqual(drawersOf('leaving'), {overview: true, scene: true});
 });
 
 test('a scene is stale when its request or the host-stated revision is not the current one', () => {
