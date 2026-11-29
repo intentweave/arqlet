@@ -70,6 +70,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   fingerprints); a 1M-node import takes 5.4 instead of 8.7 s on the measured machine
   ([results](benchmarks/results/interned-ids-20261129.md)). No public type changes: the one new public item is `ids`.
   `validate` now rejects a graph of more than 2^32 - 2 nodes or edges (it cannot be indexed on `u32`).
+- **Interned ids, step 2: the import's structure and index (#262; provisional, breaking for `NodeLookup`).** The structure of
+  an import no longer copies the graph three times when nothing is divided (`structured` hands the graph on as it is;
+  `arqlet_layout::communities::with_community_containers_cow` is new), indexes it from what `validate_resolved` (new) found
+  instead of looking every id up again, selects on positions (no `BTreeSet` of a million ids, no sort of all ids: only the
+  units the first view shows are ordered), and projects without putting every source edge into an ordered map. **Breaking
+  (provisional public API):** `NodeLookup::Shared` holds a hash table of positions (`ids::Table`) instead of the node
+  indices in id order; `NodeLookup::get` returns `Option<usize>` (was `Option<&usize>`), `values()` returns the indices in id
+  order by sorting (it is not for hot paths), and the `Index<&str>` impl is gone. `ids::IdIndex` is built on the new public
+  `ids::Table`. Answers are byte-identical (default fingerprints, patch and reveal identity). A 1M-node import takes 3.4 instead of
+  5.4 s (300k: 1.5 against 2.0 s) on the measured, loaded machine; toggle, reveal and patches are unchanged to 7 % faster. Measured in
+  [interned-ids-step2-20261129.md](benchmarks/results/interned-ids-step2-20261129.md).
 
 ## 0.11.0 — 2026-11-29
 

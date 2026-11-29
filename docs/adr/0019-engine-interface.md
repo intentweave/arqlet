@@ -254,6 +254,11 @@ maps are a separate job (its keys are per-view and small).
 1. (built, PR for #262) the table; validation, the index build, the import's selection and the communities' lookups on it.
 2. `NodeLookup::Shared` with a kept table (public enum changes; stated as breaking), `GraphIndex::of` without cloned ids,
    one table shared by validate and the index (one hash per id in the whole import).
+   (built, 2026-11-29: `ids::Table` holds the positions by hash and reads the ids from the graph's node list, so
+   `NodeLookup::Shared` keeps 8 bytes a node and no order; `validate_resolved` hands its table, parents and ends to
+   `GraphIndex::resolved`; `lookup_after` copies the table and places the new ids when nothing moves, otherwise builds it.
+   Measured shares of the 1M import after step 1: `structured` copying the graph 1.2 s, index 0.4 s, ordering all ids 0.3 s,
+   validation twice 0.6 s, the merge's map of all edges 0.1 s; see the results file of step 2.)
 3. The projection on indices (`merge_aggregated_pairs`), then the patch's `apply`/clone costs.
 4. The layout's string maps, by their own measurement.
 

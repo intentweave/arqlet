@@ -89,30 +89,50 @@ pub fn level_budget_collapse_indexed(
             children[*p].push(i);
         }
     }
-    let container = |i: usize| !children[i].is_empty();
+    let container = |i: usize| graph_index.container[i];
     // The ends an edge between `a` and `b` is drawn between: with `lift`, those of ends that are not siblings moved up to
     // the children of their lowest common container (not when one lies inside the other).
-    let path = |i: usize| {
-        let mut out = vec![i];
-        let mut at = parent[i];
-        while let Some(p) = at {
-            out.push(p);
-            at = parent[p];
+    // Depth of every node, for the climb below (only with `lift`).
+    let mut depth: Vec<u32> = Vec::new();
+    if lift {
+        depth = vec![u32::MAX; parent.len()];
+        let mut chain: Vec<usize> = Vec::new();
+        for start in 0..parent.len() {
+            let mut at = Some(start);
+            while let Some(x) = at {
+                if depth[x] != u32::MAX {
+                    break;
+                }
+                chain.push(x);
+                at = parent[x];
+            }
+            let mut d = at.map_or(0, |x| depth[x] + 1);
+            while let Some(x) = chain.pop() {
+                depth[x] = d;
+                d += 1;
+            }
         }
-        out.reverse();
-        out
-    };
+    }
     let drawn = |(a, b): (usize, usize)| {
         if !lift || parent[a] == parent[b] {
             return (a, b);
         }
-        let (pa, pb) = (path(a), path(b));
-        let common = pa.iter().zip(&pb).take_while(|(x, y)| x == y).count();
-        if common == pa.len() || common == pb.len() {
-            (a, b)
-        } else {
-            (pa[common], pb[common])
+        // Climb to the children of the lowest common container; not when one end lies inside the other (or is it).
+        let (mut x, mut y) = (a, b);
+        while depth[x] > depth[y] {
+            x = parent[x].expect("deeper than another node: has a parent");
         }
+        while depth[y] > depth[x] {
+            y = parent[y].expect("deeper than another node: has a parent");
+        }
+        if x == y {
+            return (a, b);
+        }
+        while parent[x] != parent[y] {
+            x = parent[x].expect("not yet siblings: has a parent");
+            y = parent[y].expect("not yet siblings: has a parent");
+        }
+        (x, y)
     };
     let mut open = vec![false; graph.nodes.len()];
     // What shows a node: its outermost ancestor (or itself) that is a collapsed container, else itself.
@@ -176,7 +196,7 @@ pub fn level_budget_collapse_indexed(
     let mut visible = roots.len();
     let fixed: BTreeSet<usize> = fixed
         .iter()
-        .filter_map(|id| index.get(id.as_str()).copied())
+        .filter_map(|id| index.get(id.as_str()))
         .collect();
     let mut queue: VecDeque<usize> = roots.iter().copied().filter(|&i| container(i)).collect();
     while let Some(c) = queue.pop_front() {
