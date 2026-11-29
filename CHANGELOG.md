@@ -164,6 +164,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Changed
 
+- **A faster second routing pass, byte-identical output** (#229, ADR 0029 A1): an overlap index replaces the scan of the
+  second routing pass of large organic bus views. On the dense view of #212 the second pass takes 3 938 ms instead of
+  15 871 ms (4.03 times faster, median of 5), the whole import 5 190 instead of 17 083 ms; every answer is
+  byte-identical on the stored fingerprints, on 1 and 4 threads, natively and in WASM (Apple M3, loaded;
+  `benchmarks/results/overlap-index-20261127.md`).
+- **Measured on one machine (no engine change):** the native Node module against WASM in a worker, generated graphs of 3 000
+  nodes: four sessions sent at once take 9 775 ms against 19 908 ms one after the other (median of 3, loaded Apple M3;
+  `benchmarks/results/node-adapter-20261127.md`). At 1M nodes (code-index graphs, seed 1) a native session imports the first
+  view of 10 000 nodes in a median of 10.25 s (`benchmarks/results/throughput-1m-20261128.md`). With the memory change below,
+  the WASM overview after a 1M import, which ran out of the 4 GiB before, completes with 2 081 MiB of linear memory
+  (`benchmarks/results/memory-1m-20261128.md`).
+
 - **Memory at 1M nodes: one copy of the graph's edges, no whole JSON values for large requests, less held through an edit**
   (#263, #247, #248; no change to any answer: the 48 requests of `tools/platform-parity.mjs` give the same SHA-256
   digests as main, the default fingerprints are identical, `cargo test --workspace` passes). `Graph::edges` is a
