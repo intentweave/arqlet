@@ -187,56 +187,68 @@ fn demand_request(v: &Value) -> Result<DemandRequest, String> {
     })
 }
 
-/// What a query needs loaded before it can answer: whole columns (`ids` empty and `kinds` as written), listed ones, and
-/// every property of some elements.
+/// How one key is asked for.
+enum Ask {
+    /// The listed elements.
+    Ids(BTreeSet<String>),
+    /// Every element of the kinds (`None`: of any kind); `scope` is how many that is.
+    Kinds(Option<Vec<String>>, u64),
+}
+
+/// What a query needs loaded before it can answer: columns by (target, key), and every property of some elements.
 #[derive(Default)]
 struct Needs {
-    /// (on, key) with the kinds asked (`None`: every element) or the ids missing.
-    columns: Vec<(Target, String, Option<Vec<String>>, Option<Vec<String>>)>,
+    columns: BTreeMap<(Target, String), Ask>,
     rows_nodes: Vec<String>,
     rows_edges: Vec<String>,
-    cells: u64,
 }
 
 impl Needs {
-    fn is_empty(&self) -> bool {
-        self.columns.is_empty() && self.rows_nodes.is_empty() && self.rows_edges.is_empty()
+    /// The cells it asks for: the elements listed, the elements of the kinds, the rows.
+    fn cells(&self) -> u64 {
+        self.columns
+            .values()
+            .map(|a| match a {
+                Ask::Ids(ids) => ids.len() as u64,
+                Ask::Kinds(_, scope) => *scope,
+            })
+            .sum::<u64>()
+            + (self.rows_nodes.len() + self.rows_edges.len()) as u64
     }
 
     /// The answer: the demand, or the refusal when it is larger than the limit.
     fn answer(mut self, request: &DemandRequest) -> Value {
-        if self.cells > request.max_cells {
+        let cells = self.cells();
+        if cells > request.max_cells {
             return json!({
                 "ok": false,
                 "error": format!(
-                    "query demand refused: the properties it needs are {} cells (elements times keys), the limit is {} (maxDemand)",
-                    self.cells, request.max_cells
+                    "query demand refused: the properties it needs are {cells} cells (elements times keys), the limit is {} (maxDemand)",
+                    request.max_cells
                 ),
-                "demandSize": self.cells,
+                "demandSize": cells,
                 "maxDemand": request.max_cells,
             });
         }
-        self.columns.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let columns: Vec<Value> = self
             .columns
             .iter()
-            .map(|(target, key, kinds, ids)| {
+            .map(|((target, key), ask)| {
                 let mut c = json!({"on": match target {Target::Nodes => "nodes", Target::Edges => "edges"}, "key": key});
-                if let Some(kinds) = kinds {
-                    c["kinds"] = json!(kinds);
-                }
-                if let Some(ids) = ids {
-                    c["ids"] = json!(ids);
+                match ask {
+                    Ask::Ids(ids) => c["ids"] = json!(ids),
+                    Ask::Kinds(Some(kinds), _) => c["kinds"] = json!(kinds),
+                    Ask::Kinds(None, _) => {}
                 }
                 c
             })
             .collect();
         self.rows_nodes.sort();
         self.rows_edges.sort();
-        let what: Vec<String> = self
+        let what: Vec<&str> = self
             .columns
-            .iter()
-            .map(|c| c.1.clone())
+            .keys()
+            .map(|(_, k)| k.as_str())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -251,7 +263,7 @@ impl Needs {
                 "rows": {"nodes": self.rows_nodes, "edges": self.rows_edges},
                 "round": request.round + 1,
             },
-            "demandSize": self.cells,
+            "demandSize": cells,
         })
     }
 }
@@ -259,11 +271,13 @@ impl Needs {
 /// The query on a source that loads on demand: `Ok(Ok(result))` when everything it reads is known, `Ok(Err(answer))` with the
 /// demand (or its refusal) when not, `Err` for a request that cannot be read or a query that fails with nothing missing.
 ///
-/// First the keys the plan names (`demand::analyze`) are checked against what is known, and all of them are demanded at
-/// once, with their kinds, before anything runs. Then the plan runs on a store that never reads an unknown property as a
-/// value but remembers it. What it read and did not know is demanded as the properties of those elements when the plan
-/// indexes by a computed key (the keys are not known: every property of the elements), else as the (key, ids) pairs. The
-/// host loads and repeats; each round is a fresh, deterministic run.
+/// The plan runs first on a store that never reads an unknown property as a value but remembers it, so a demand is for what
+/// the query actually reads: a selective query asks for the few elements it reaches, not for a whole kind. What was read and
+/// not known is demanded as the properties of those elements when the plan indexes by a computed key (the keys are not
+/// known: every property of the elements), else as (key, ids); when more than `maxDemandIds` elements miss a key the demand
+/// names the kinds of those elements instead, if that fits `maxDemand` (the host loads one column), else the ids if those
+/// fit. To spare a round, the keys the plan names (`demand::analyze`) are added by id for the elements they are read from,
+/// where that is no more than `maxDemandIds` per key. The host loads and repeats; each round is a fresh, deterministic run.
 fn run_on_demand(
     plan: &arqlet_query::Plan,
     store: &ModelStore,
@@ -273,8 +287,6 @@ fn run_on_demand(
     v: &Value,
 ) -> Result<Result<arqlet_query::ResultSet, Value>, String> {
     let request = demand_request(v)?;
-    let analysis = demand::analyze(plan, params);
-
     let node_known = |n: NodeId, key: &str| {
         VIRTUAL_KEYS.contains(&key)
             || payload.node_known(store.node_id(n), store.node_label(n), key)
@@ -282,61 +294,6 @@ fn run_on_demand(
     let edge_known = |e: EdgeId, key: &str| {
         VIRTUAL_KEYS.contains(&key) || payload.edge_known(store.edge_id(e), store.edge_type(e), key)
     };
-
-    // The keys named in the query, before it runs.
-    let mut needs = Needs::default();
-    for k in &analysis.keys {
-        if VIRTUAL_KEYS.contains(&k.key.as_str()) {
-            continue;
-        }
-        let in_scope = |kind: &str| k.kinds.as_ref().is_none_or(|kinds| kinds.contains(kind));
-        let (mut scope, mut missing) = (0u64, Vec::new());
-        match k.target {
-            Target::Nodes => {
-                for i in 0..store.node_count() {
-                    let n = NodeId(i as u32);
-                    if in_scope(store.node_label(n)) {
-                        scope += 1;
-                        if !node_known(n, &k.key) {
-                            missing.push(store.node_id(n).to_string());
-                        }
-                    }
-                }
-            }
-            Target::Edges => {
-                for i in 0..store.edge_count() {
-                    let e = EdgeId(i as u32);
-                    if in_scope(store.edge_type(e)) {
-                        scope += 1;
-                        if !edge_known(e, &k.key) {
-                            missing.push(store.edge_id(e).to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if missing.is_empty() {
-            continue;
-        }
-        if missing.len() <= request.max_ids {
-            needs.cells += missing.len() as u64;
-            needs
-                .columns
-                .push((k.target, k.key.clone(), None, Some(missing)));
-        } else {
-            needs.cells += scope;
-            let kinds = k
-                .kinds
-                .as_ref()
-                .map(|kinds| kinds.iter().cloned().collect());
-            needs.columns.push((k.target, k.key.clone(), kinds, None));
-        }
-    }
-    if !needs.is_empty() {
-        return Ok(Err(needs.answer(&request)));
-    }
-
-    // Then the run itself: what it reads and does not know.
     let watching = Watching::new(store, &node_known, &edge_known);
     let result = execute(plan, &watching, params, limits);
     let missed = watching.missed();
@@ -347,33 +304,121 @@ fn run_on_demand(
     }
     // A run that read an unknown property read null for it, and may have stopped or branched on that: its result or its
     // error is not an answer. Only the demand is.
+    let analysis = demand::analyze(plan, params);
+    let mut needs = Needs::default();
     if analysis.dynamic {
-        let mut rows_nodes = BTreeSet::new();
-        let mut rows_edges = BTreeSet::new();
-        for ids in missed.nodes.values() {
-            rows_nodes.extend(ids.iter().map(|n| store.node_id(*n).to_string()));
+        needs.rows_nodes = missed
+            .nodes
+            .values()
+            .flatten()
+            .map(|n| store.node_id(*n).to_string())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        needs.rows_edges = missed
+            .edges
+            .values()
+            .flatten()
+            .map(|e| store.edge_id(*e).to_string())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+    for (key, nodes) in missed.nodes.iter().filter(|_| !analysis.dynamic) {
+        let kinds: BTreeSet<&str> = nodes.iter().map(|n| store.node_label(*n)).collect();
+        let scope = || {
+            (0..store.node_count())
+                .filter(|i| kinds.contains(store.node_label(NodeId(*i as u32))))
+                .count() as u64
+        };
+        let ids = nodes.iter().map(|n| store.node_id(*n).to_string());
+        let ask = ask_for(nodes.len(), ids, &kinds, scope, &request);
+        needs.columns.insert((Target::Nodes, key.clone()), ask);
+    }
+    for (key, edges) in missed.edges.iter().filter(|_| !analysis.dynamic) {
+        let kinds: BTreeSet<&str> = edges.iter().map(|e| store.edge_type(*e)).collect();
+        let scope = || {
+            (0..store.edge_count())
+                .filter(|i| kinds.contains(store.edge_type(EdgeId(*i as u32))))
+                .count() as u64
+        };
+        let ids = edges.iter().map(|e| store.edge_id(*e).to_string());
+        let ask = ask_for(edges.len(), ids, &kinds, scope, &request);
+        needs.columns.insert((Target::Edges, key.clone()), ask);
+    }
+
+    // The keys the plan names, to spare a round: by id, where few elements miss them.
+    for k in &analysis.keys {
+        if VIRTUAL_KEYS.contains(&k.key.as_str()) {
+            continue;
         }
-        for ids in missed.edges.values() {
-            rows_edges.extend(ids.iter().map(|e| store.edge_id(*e).to_string()));
+        let nodes = k.target == Target::Nodes;
+        if payload.column_loaded(nodes, &k.key, k.kinds.as_ref()) {
+            continue;
         }
-        needs.cells = (rows_nodes.len() + rows_edges.len()) as u64;
-        needs.rows_nodes = rows_nodes.into_iter().collect();
-        needs.rows_edges = rows_edges.into_iter().collect();
-    } else {
-        for (key, ids) in &missed.nodes {
-            needs.cells += ids.len() as u64;
-            let ids = ids.iter().map(|n| store.node_id(*n).to_string()).collect();
-            needs
-                .columns
-                .push((Target::Nodes, key.clone(), None, Some(ids)));
+        let in_scope = |kind: &str| k.kinds.as_ref().is_none_or(|kinds| kinds.contains(kind));
+        let mut missing = BTreeSet::new();
+        let count = if nodes {
+            store.node_count()
+        } else {
+            store.edge_count()
+        };
+        for i in 0..count {
+            let (id, kind, known) = if nodes {
+                let n = NodeId(i as u32);
+                (
+                    store.node_id(n),
+                    store.node_label(n),
+                    payload.node_known(store.node_id(n), store.node_label(n), &k.key),
+                )
+            } else {
+                let e = EdgeId(i as u32);
+                (
+                    store.edge_id(e),
+                    store.edge_type(e),
+                    payload.edge_known(store.edge_id(e), store.edge_type(e), &k.key),
+                )
+            };
+            if known || !in_scope(kind) {
+                continue;
+            }
+            missing.insert(id.to_string());
+            if missing.len() > request.max_ids {
+                break;
+            }
         }
-        for (key, ids) in &missed.edges {
-            needs.cells += ids.len() as u64;
-            let ids = ids.iter().map(|e| store.edge_id(*e).to_string()).collect();
-            needs
-                .columns
-                .push((Target::Edges, key.clone(), None, Some(ids)));
+        if missing.is_empty() || missing.len() > request.max_ids {
+            continue;
+        }
+        match needs.columns.entry((k.target, k.key.clone())) {
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                if let Ask::Ids(have) = o.get_mut() {
+                    have.extend(missing);
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                vacant.insert(Ask::Ids(missing));
+            }
         }
     }
     Ok(Err(needs.answer(&request)))
+}
+
+/// How to ask for one key that `count` elements (`ids`, of `kinds`) miss: by id when few, else by kinds when that fits the
+/// limit, else by id.
+fn ask_for(
+    count: usize,
+    ids: impl Iterator<Item = String>,
+    kinds: &BTreeSet<&str>,
+    scope: impl Fn() -> u64,
+    request: &DemandRequest,
+) -> Ask {
+    if count <= request.max_ids {
+        return Ask::Ids(ids.collect());
+    }
+    let scope = scope();
+    if scope <= request.max_cells {
+        return Ask::Kinds(Some(kinds.iter().map(|k| k.to_string()).collect()), scope);
+    }
+    Ask::Ids(ids.collect())
 }

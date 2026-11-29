@@ -488,19 +488,28 @@ complete?}`. A column is a key loaded for every element (neither `kinds` nor `id
 `nodes`, types for `edges`) or for listed ids; a row is an element all of whose properties are loaded. A value present in the
 content is known whatever the marks say; an absent value is null only where a mark covers it, else it is *not loaded* and never
 read as null. `release` unmarks (`keys` drops the marks of those keys and every row mark; without `keys` the content and all
-marks go, and the mode stays with nothing loaded). A patch (`patch`, `change`, `diff`) drops the whole-column and kind marks
-(they cannot cover elements that did not exist), keeping loaded ids and rows. `content` answers `loaded` for a replica that takes
-the content over (`load` reads it back). The stateless `query` takes `content.loaded` the same way.
+marks go, and the mode stays with nothing loaded). A patch (`patch`, `change`, `diff`) keeps every mark valid for the elements
+that were there and puts the nodes and edges it added or changed into the exceptions of the whole-column and kind marks (a loaded
+value stays valid; only "absent" is unknown for them), so a sparse key is not reloaded after every patch; marking a kind again
+covers its elements again. The marks are in the change log: a `payload` with `loaded` and a release of content while the mode
+is on are logged groups (`loaded` is part of the logged payload), so a replica that follows the log answers as the primary does
+(a demand where the primary has one, null where it is complete). `content` answers `loaded` (with the exceptions) for a replica
+that takes the content over (`load` reads it back). The stateless `query` takes `content.loaded` the same way. A `diff` with a
+`payload` always ends the mode (the payload is complete), whether it differs from the content or not.
 
-**Detection.** For Cypher the plan is analysed before it runs (`arqlet_query::demand::analyze`, pure): every key named in the
-query (`n.k`, `{k: v}`, `n['k']`, `n[$k]` with a string parameter) with the label or the types the pattern restricts its variable
-to, and whether the query indexes by a key it computes (`n[x]`). The keys are checked against the marks; all that are missing are
-demanded at once, before anything runs. Then the plan runs on a store that never reads an unknown property as a value but
-remembers it (`Watching`): what it read and did not know is demanded, as every property of those elements when the query
-indexes by a computed key (the keys are unknown), else as (key, ids). So a second round arises when a key the first run needed
-is decided by another not loaded yet; each round is a fresh deterministic run. `properties()`, `keys()` and `n{.*}` are not in the
-function table of the layer (ADR 0021, later); when they are added they are the same "rows" demand. `details` demands the row of
-its node or edge; `find` with `key` demands that key of the nodes searched.
+**Detection.** For Cypher the plan runs first on a store that never reads an unknown property as a value but remembers it
+(`arqlet_query::demand::Watching`), so a demand is for what the query actually reads: a selective query (`MATCH (n {id: 'n5'})
+RETURN n.x`) asks for the elements it reaches, however large the graph, never for a whole kind. What was read and not known is
+demanded as every property of those elements when the plan indexes by a computed key (`n[x]`; the keys are unknown), else as
+(key, ids); when more than `maxDemandIds` elements miss a key the demand names the kinds of those elements instead if that fits
+`maxDemand` (the host loads one column), else lists the ids if those fit, else it is refused: a query whose actual reads fit is
+never refused. To spare rounds the lowered plan is also analysed (`arqlet_query::demand::analyze`, pure): every key named in the
+query (`n.k`, `{k: v}`, `n['k']`, `n[$k]` with a string parameter) with the label or types the pattern restricts its variable to;
+the elements still missing them are added by id where that is at most `maxDemandIds` per key (nothing is looked at when the key is
+marked loaded for the kinds). A second round arises when what the run reached depends on a key not loaded yet. Each round is a
+fresh deterministic run, and a run that read something unknown is not an answer (its result or error is discarded). `properties()`,
+`keys()` and `n{.*}` are not in the function table of the layer (ADR 0021, later); when they are added they are the same "rows"
+demand. `details` demands the row of its node or edge; `find` with `key` demands that key of the nodes searched.
 
 **Answer.** `{ok: false, error, demand: {columns: [{on, key, kinds?|ids?}], rows: {nodes, edges}, round}, demandSize}`: a
 distinct answer, ordered by key and id. A column lists the ids missing when there are at most `maxDemandIds` (default 256), else
@@ -515,5 +524,8 @@ rows) or the optional `loadColumn` (whole kinds; otherwise the ids come from a s
 (default 8; then the error `demand`). An optional `listKeys` is the key catalog; nothing requires it. A new revision without a
 `payload` releases what was loaded.
 
-**Not measured, not decided.** The static check walks every element of the kinds a key is read from (one pass per key), no
-index; no timing claim is made. A `diff` whose `payload` has only `nodes` or only `edges` ends the mode for both.
+**Measured and not decided.** `benchmarks/results/demand-protocol-20261129.md` (100k and 1M generated nodes, release, loaded
+machine): selective queries demand 1 cell, a kind-wide query one column, the whole graph at 1M is refused under the default
+limit, and the watched run costs nothing measurable beyond noise when nothing is missing. The plan-named keys are searched for
+missing elements one pass per key, only when something is being demanded. A `diff` whose `payload` has only `nodes` or only
+`edges` ends the mode for both.

@@ -84,7 +84,12 @@ impl Stepped {
     }
 }
 
-fn run_stepped(g: &Graph, all: &Payload, request: serde_json::Value) -> (serde_json::Value, usize) {
+/// The answer after loading what the demands name, with the rounds it took; or the error the query ends with.
+fn run_stepped(
+    g: &Graph,
+    all: &Payload,
+    request: serde_json::Value,
+) -> (Result<serde_json::Value, String>, usize) {
     let source = Stepped {
         all: all.clone(),
         nodes: Default::default(),
@@ -93,14 +98,17 @@ fn run_stepped(g: &Graph, all: &Payload, request: serde_json::Value) -> (serde_j
     };
     let mut request = request;
     for round in 0..6 {
-        let answer = run(g, &source, &request).unwrap().answer;
+        let answer = match run(g, &source, &request) {
+            Ok(outcome) => outcome.answer,
+            Err(error) => return (Err(error), round as usize),
+        };
         match answer.get("demand") {
             Some(demand) => {
                 assert_eq!(demand["round"], round + 1, "{answer}");
                 source.serve(g, demand);
                 request["round"] = demand["round"].clone();
             }
-            None => return (answer, round as usize),
+            None => return (Ok(answer), round as usize),
         }
     }
     panic!("no answer after 6 rounds: {request}");
@@ -108,12 +116,37 @@ fn run_stepped(g: &Graph, all: &Payload, request: serde_json::Value) -> (serde_j
 
 #[test]
 fn every_supported_case_gives_the_same_answer_when_its_properties_arrive_in_steps() {
-    let (mut compared, mut demanded) = (0, 0);
+    let (mut compared, mut demanded, mut errors) = (0, 0, 0);
+    // The supported cases, and for every graph with a payload one more query that ends in an error only once the value is
+    // loaded (`K / 0` on the nodes that have the key `K`): the stepped run must end in the same error.
+    let mut cases: Vec<serde_json::Value> = Vec::new();
+    let mut made = BTreeSet::new();
     for line in fixture("cases.jsonl").lines() {
         let case: serde_json::Value = serde_json::from_str(line).unwrap();
         if case["status"] != "supported" {
             continue;
         }
+        if let Some(name) = case["payload"].as_str() {
+            if made.insert((case["graph"].to_string(), name.to_string())) {
+                let json: serde_json::Value =
+                    serde_json::from_str(&fixture(&format!("payloads/{name}.json"))).unwrap();
+                let key = json["nodes"].as_object().and_then(|n| {
+                    n.values()
+                        .find_map(|p| p.as_object()?.keys().next().cloned())
+                });
+                if let Some(key) = key {
+                    let mut error = case.clone();
+                    error["id"] = json!(format!("{}-error", case["id"].as_str().unwrap()));
+                    error["query"] = json!(format!(
+                        "MATCH (n) WHERE n.`{key}` IS NOT NULL RETURN n.`{key}` / 0"
+                    ));
+                    cases.push(error);
+                }
+            }
+        }
+        cases.push(case);
+    }
+    for case in cases {
         let (id, query) = (
             case["id"].as_str().unwrap(),
             case["query"].as_str().unwrap(),
@@ -132,11 +165,13 @@ fn every_supported_case_gives_the_same_answer_when_its_properties_arrive_in_step
             })
             .unwrap_or_default();
         let request = json!({"query": query});
-        let Ok(want) = run(&g, &all, &request) else {
-            continue; // an error of the query itself (a limit, a type): not what is compared here
-        };
+        let want = run(&g, &all, &request).map(|o| o.answer);
         let (got, rounds) = run_stepped(&g, &all, request);
-        assert_eq!(got, want.answer, "{id}: {query}");
+        // The same answer, or the same error after loading (a query that fails on the values it reads fails the same way).
+        assert_eq!(got, want, "{id}: {query}");
+        if want.is_err() {
+            errors += 1;
+        }
         compared += 1;
         if rounds > 0 {
             demanded += 1;
@@ -144,6 +179,7 @@ fn every_supported_case_gives_the_same_answer_when_its_properties_arrive_in_step
     }
     assert!(compared >= 90, "only {compared} cases compared");
     assert!(demanded >= 20, "only {demanded} cases demanded something");
+    assert!(errors >= 1, "no case ends in an error");
 }
 
 #[test]
@@ -157,4 +193,77 @@ fn a_source_that_does_not_load_on_demand_is_never_asked() {
     .unwrap()
     .answer;
     assert_eq!(answer["ok"], true);
+}
+
+/// A generated graph of `n` nodes of kind `svc` (and one `other`), as the model reads it.
+fn big(n: usize) -> Graph {
+    let nodes: Vec<serde_json::Value> = (0..n)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "svc", "label": format!("s{i}")}))
+        .chain([json!({"id": "o", "kind": "other", "label": "o"})])
+        .collect();
+    let edges: Vec<serde_json::Value> = (1..n)
+        .map(|i| json!({"id": format!("e{i}"), "kind": "calls", "source": format!("n{}", i - 1), "target": format!("n{i}")}))
+        .collect();
+    serde_json::from_value(json!({"nodes": nodes, "edges": edges})).unwrap()
+}
+
+#[test]
+fn a_selective_query_on_a_large_graph_demands_only_what_it_reaches() {
+    let g = big(150_000);
+    let source = Stepped {
+        all: Payload::default(),
+        nodes: Default::default(),
+        edges: Default::default(),
+        rows: Default::default(),
+    };
+    // One node by id: one cell, however large the graph (and under the default limit).
+    let a = run(
+        &g,
+        &source,
+        &json!({"query": "MATCH (n {id: 'n5'}) RETURN n.x"}),
+    )
+    .unwrap()
+    .answer;
+    assert_eq!(
+        a["demand"]["columns"],
+        json!([{"on": "nodes", "key": "x", "ids": ["n5"]}])
+    );
+    assert_eq!(a["demandSize"], 1);
+    // A neighbourhood: the few nodes it reaches.
+    let a = run(
+        &g,
+        &source,
+        &json!({"query": "MATCH (n {id: 'n5'})-[:calls]->(m) RETURN m.x, m.y"}),
+    )
+    .unwrap()
+    .answer;
+    assert_eq!(a["demandSize"], 2);
+    // A whole kind that is larger than the default limit: refused with its size, never pulled by accident.
+    let a = run(&g, &source, &json!({"query": "MATCH (n:svc) RETURN n.x"}))
+        .unwrap()
+        .answer;
+    assert_eq!(a["demandSize"], 150_000);
+    assert!(a.get("demand").is_none(), "{a}");
+    // Raised per request: one column, named by its kind.
+    let a = run(
+        &g,
+        &source,
+        &json!({"query": "MATCH (n:svc) RETURN n.x", "maxDemand": 200_000}),
+    )
+    .unwrap()
+    .answer;
+    assert_eq!(
+        a["demand"]["columns"],
+        json!([{"on": "nodes", "key": "x", "kinds": ["svc"]}])
+    );
+    // Under the limit a kind-wide query is one column too, not 100k ids.
+    let g = big(50_000);
+    let a = run(&g, &source, &json!({"query": "MATCH (n:svc) RETURN n.x"}))
+        .unwrap()
+        .answer;
+    assert_eq!(
+        a["demand"]["columns"],
+        json!([{"on": "nodes", "key": "x", "kinds": ["svc"]}])
+    );
+    assert_eq!(a["demandSize"], 50_000);
 }

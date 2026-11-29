@@ -43,6 +43,9 @@ struct Column {
     all: bool,
     kinds: BTreeSet<String>,
     ids: BTreeSet<String>,
+    /// Elements the `all` and `kinds` marks no longer vouch for: added or changed by a patch since (they are unknown until
+    /// loaded by id, or by a new mark of their kind). Keeps a column mark valid for the elements that were there.
+    except: BTreeSet<String>,
 }
 
 /// Provisional (#278): what a session knows to be loaded, per content revision. Marking is by what the host loaded
@@ -74,10 +77,18 @@ impl Loaded {
     pub fn is_loaded(&self, nodes: bool, id: &str, kind: &str, key: &str) -> bool {
         let side = self.side(nodes);
         side.rows.contains(id)
-            || side
-                .columns
-                .get(key)
-                .is_some_and(|c| c.all || c.kinds.contains(kind) || c.ids.contains(id))
+            || side.columns.get(key).is_some_and(|c| {
+                c.ids.contains(id) || ((c.all || c.kinds.contains(kind)) && !c.except.contains(id))
+            })
+    }
+
+    /// Whether `key` is loaded for every element of `kinds` (`None`: every element), exceptions aside: then nothing needs
+    /// to be looked at one element at a time. False when unsure.
+    pub fn column_covers(&self, nodes: bool, key: &str, kinds: Option<&BTreeSet<String>>) -> bool {
+        self.side(nodes).columns.get(key).is_some_and(|c| {
+            c.except.is_empty()
+                && (c.all || kinds.is_some_and(|k| !k.is_empty() && k.is_subset(&c.kinds)))
+        })
     }
 
     /// Whether every property of `id` is loaded.
@@ -87,7 +98,7 @@ impl Loaded {
 
     /// Reads a `loaded` description: `{columns: [{on, key, kinds | ids}], rows: {nodes: [id], edges: [id]}}`, marks it, and
     /// reports whether it said `complete: true`.
-    pub fn mark(&mut self, v: &Value) -> Result<(), String> {
+    pub fn mark(&mut self, v: &Value, graph: Option<&Graph>) -> Result<(), String> {
         let strings = |x: &Value, what: &str| -> Result<Vec<String>, String> {
             x.as_array()
                 .ok_or_else(|| format!("loaded {what} must be a list of strings"))?
@@ -112,19 +123,47 @@ impl Loaded {
                     .columns
                     .entry(key.to_string())
                     .or_default();
-                match (
-                    c.get("kinds").filter(|k| !k.is_null()),
-                    c.get("ids").filter(|k| !k.is_null()),
-                ) {
-                    (None, None) => column.all = true,
+                let kinds = c.get("kinds").filter(|k| !k.is_null());
+                let ids = c.get("ids").filter(|k| !k.is_null());
+                match (kinds, ids) {
+                    (None, None) => {
+                        column.all = true;
+                        column.except.clear();
+                    }
                     (kinds, ids) => {
                         if let Some(kinds) = kinds {
-                            column.kinds.extend(strings(kinds, "kinds")?);
+                            let kinds = strings(kinds, "kinds")?;
+                            // The elements of these kinds are covered again, patched or not.
+                            if !column.except.is_empty() {
+                                match graph {
+                                    Some(g) => {
+                                        let of_kind: BTreeSet<&str> = if nodes {
+                                            g.nodes
+                                                .iter()
+                                                .filter(|n| kinds.contains(&n.kind))
+                                                .map(|n| n.id.as_str())
+                                                .collect()
+                                        } else {
+                                            g.edges
+                                                .iter()
+                                                .filter(|e| kinds.contains(&e.kind))
+                                                .map(|e| e.id.as_str())
+                                                .collect()
+                                        };
+                                        column.except.retain(|id| !of_kind.contains(id.as_str()));
+                                    }
+                                    None => column.except.clear(),
+                                }
+                            }
+                            column.kinds.extend(kinds);
                         }
                         if let Some(ids) = ids {
                             column.ids.extend(strings(ids, "ids")?);
                         }
                     }
+                }
+                if let Some(except) = c.get("except").filter(|k| !k.is_null()) {
+                    column.except.extend(strings(except, "except")?);
                 }
             }
         }
@@ -150,12 +189,15 @@ impl Loaded {
         }
     }
 
-    /// Forgets every mark that depends on which elements exist (whole-column and kind marks): the structure changed.
-    pub fn structure_changed(&mut self) {
-        for side in [&mut self.nodes, &mut self.edges] {
+    /// The structure changed: the nodes and edges a patch added or changed are unknown to every whole-column and kind mark
+    /// (loaded ids and rows, and the elements that were there, stay).
+    pub fn structure_changed(&mut self, nodes: &[String], edges: &[String]) {
+        for (side, ids) in [(&mut self.nodes, nodes), (&mut self.edges, edges)] {
+            side.rows.retain(|id| !ids.contains(id));
             for column in side.columns.values_mut() {
-                column.all = false;
-                column.kinds.clear();
+                if column.all || !column.kinds.is_empty() {
+                    column.except.extend(ids.iter().cloned());
+                }
             }
         }
     }
@@ -165,11 +207,17 @@ impl Loaded {
         let mut columns = Vec::new();
         for (nodes, on) in [(true, "nodes"), (false, "edges")] {
             for (key, c) in &self.side(nodes).columns {
+                let with_except = |mut entry: Value| {
+                    if !c.except.is_empty() {
+                        entry["except"] = json!(c.except);
+                    }
+                    entry
+                };
                 if c.all {
-                    columns.push(json!({"on": on, "key": key}));
+                    columns.push(with_except(json!({"on": on, "key": key})));
                 }
                 if !c.kinds.is_empty() {
-                    columns.push(json!({"on": on, "key": key, "kinds": c.kinds}));
+                    columns.push(with_except(json!({"on": on, "key": key, "kinds": c.kinds})));
                 }
                 if !c.ids.is_empty() {
                     columns.push(json!({"on": on, "key": key, "ids": c.ids}));
@@ -207,7 +255,7 @@ impl Content {
             loaded: match v.get("loaded").filter(|l| !l.is_null()) {
                 Some(l) => {
                     let mut loaded = Loaded::default();
-                    loaded.mark(l)?;
+                    loaded.mark(l, None)?;
                     Some(loaded)
                 }
                 None => None,
@@ -335,7 +383,7 @@ impl Content {
             } else {
                 next.loaded
                     .get_or_insert_with(Loaded::default)
-                    .mark(loaded)?;
+                    .mark(loaded, graph)?;
             }
         }
         if changed {

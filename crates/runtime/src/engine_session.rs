@@ -426,7 +426,10 @@ impl EngineSession {
                     .as_ref()
                     .map(|s| s.source_graph.as_deref().unwrap_or(&s.graph));
                 let mut answer = self.content.apply(v, graph)?;
-                if self.content.revision != before {
+                // A change of the marks (what the host loaded) goes into the log too, so that a replica answers as the
+                // primary does (a demand where the primary has one, null where it is complete): #278.
+                if self.content.revision != before || v.get("loaded").is_some_and(|l| !l.is_null())
+                {
                     answer["sequence"] =
                         json!(self.log.push(json!({"payload": payload_part(v)}))?);
                 }
@@ -434,7 +437,7 @@ impl EngineSession {
             }
             Some("patch") => {
                 let mut answer = self.edit(v, with_scene)?;
-                self.structure_changed();
+                self.structure_changed(&v["patch"]);
                 answer["sequence"] = json!(self.log.push(json!({"patch": v["patch"].clone()}))?);
                 Ok(answer)
             }
@@ -889,11 +892,27 @@ impl EngineSession {
             .sum()
     }
 
-    /// Provisional (#278): the structure changed, so what was loaded for a whole column or kind no longer covers the new
-    /// elements; loaded ids and values stay.
-    fn structure_changed(&mut self) {
+    /// Provisional (#278): a patch changed the structure. Whole-column and kind marks stay valid for the elements that were
+    /// there; the nodes and edges the patch added or changed are unknown to them until loaded.
+    fn structure_changed(&mut self, patch: &Value) {
         if let Some(loaded) = self.content.loaded.as_mut() {
-            loaded.structure_changed();
+            let ids = |part: &str| -> Vec<String> {
+                patch
+                    .get(part)
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut nodes = ids("nodes");
+            nodes.extend(ids("changeNodes"));
+            let mut edges = ids("edges");
+            edges.extend(ids("changeEdges"));
+            loaded.structure_changed(&nodes, &edges);
         }
     }
 
@@ -921,8 +940,9 @@ impl EngineSession {
                 None => json!({"clear": true}),
             };
             let revision = self.content.revision;
+            let tracking = self.content.loaded.is_some();
             self.content.apply(&change, None)?;
-            if self.content.revision != revision {
+            if self.content.revision != revision || tracking {
                 self.log.push(json!({"payload": change}))?;
             }
         }
@@ -1050,22 +1070,27 @@ impl EngineSession {
             group["patch"] = answer["patch"].clone();
         }
         // Provisional (#278): a complete `payload` makes the content complete, so a session that loads on demand stops
-        // tracking with it (what it had loaded is part of what the payload says).
+        // tracking with it, whether the payload differs or not (what it had loaded is part of what the payload says).
         let completes = wanted.is_some() && self.content.loaded.is_some();
-        if let Some(mut payload) = payload {
-            if completes {
-                payload["loaded"] = json!({"complete": true});
-            }
+        let nothing = graph_diff.patch.is_empty() && payload.is_none();
+        if let Some(payload) = payload {
             group["payload"] = payload;
         }
-        // Nothing to change: no group, no new revision (the expectations were checked above).
-        if !group
-            .as_object()
-            .is_some_and(|g| g.contains_key("patch") || g.contains_key("payload"))
-        {
-            if completes {
-                self.content.loaded = None;
+        if completes {
+            if nothing {
+                // No change to apply, but the mode ends, and the log says so for a replica.
+                let none = json!({"loaded": {"complete": true}});
+                self.content.apply(&none, None)?;
+                self.log.push(json!({"payload": none}))?;
+                return Ok(answer);
             }
+            if group.get("payload").is_none() {
+                group["payload"] = json!({});
+            }
+            group["payload"]["loaded"] = json!({"complete": true});
+        }
+        // Nothing to change: no group, no new revision (the expectations were checked above).
+        if nothing {
             return Ok(answer);
         }
         let mut applied = self.change(&group, with_scene)?;
@@ -1086,7 +1111,7 @@ impl EngineSession {
             }
         }
         let has_patch = v.get("patch").is_some_and(|p| !p.is_null());
-        let has_payload = ["set", "unset", "clear", "dropKeys"]
+        let has_payload = ["set", "unset", "clear", "dropKeys", "loaded"]
             .iter()
             .any(|k| v.get("payload").and_then(|p| p.get(k)).is_some());
         if !has_patch && !has_payload {
@@ -1125,7 +1150,7 @@ impl EngineSession {
                 }
                 request["layout"] = json!(if defer { "defer" } else { "now" });
                 let answer = self.edit(&request, with_scene)?;
-                self.structure_changed();
+                self.structure_changed(&v["patch"]);
                 answer
             } else {
                 self.summary(with_scene)?
@@ -1483,7 +1508,7 @@ mod tests {
 /// The part of a `payload` request that a change log keeps and a replica applies: `set`, `unset`, `clear`.
 fn payload_part(v: &Value) -> Value {
     let mut part = json!({});
-    for key in ["set", "unset", "clear", "dropKeys"] {
+    for key in ["set", "unset", "clear", "dropKeys", "loaded"] {
         if let Some(x) = v.get(key) {
             part[key] = x.clone();
         }

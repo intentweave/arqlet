@@ -92,6 +92,16 @@ pub trait PayloadSource {
     fn node_known(&self, _id: &str, _kind: &str, _key: &str) -> bool {
         true
     }
+    /// With [`on_demand`](Self::on_demand): whether `key` is known loaded for every element of `kinds` (nodes' labels or
+    /// edges' types; `None`: every element), so that a caller need not look at the elements one by one. False when unsure.
+    fn column_loaded(
+        &self,
+        _nodes: bool,
+        _key: &str,
+        _kinds: Option<&std::collections::BTreeSet<String>>,
+    ) -> bool {
+        false
+    }
     /// The same for an edge `id` of type `kind`.
     fn edge_known(&self, _id: &str, _kind: &str, _key: &str) -> bool {
         true

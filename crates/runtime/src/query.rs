@@ -66,7 +66,7 @@ fn content_of(v: &Value) -> Result<Content, String> {
         loaded: match v.get("loaded").filter(|l| !l.is_null()) {
             Some(l) => {
                 let mut loaded = crate::content::Loaded::default();
-                loaded.mark(l)?;
+                loaded.mark(l, None)?;
                 Some(loaded)
             }
             None => None,
@@ -112,6 +112,16 @@ pub fn query_on(
     impl PayloadSource for ContentSource<'_> {
         fn on_demand(&self) -> bool {
             self.content.is_some_and(|c| c.loaded.is_some())
+        }
+        fn column_loaded(
+            &self,
+            nodes: bool,
+            key: &str,
+            kinds: Option<&std::collections::BTreeSet<String>>,
+        ) -> bool {
+            self.content
+                .and_then(|c| c.loaded.as_ref())
+                .is_some_and(|l| l.column_covers(nodes, key, kinds))
         }
         fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
             self.content.is_none_or(|c| c.known(true, id, kind, key))

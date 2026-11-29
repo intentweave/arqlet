@@ -9,16 +9,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   host keeps properties in a database says what it loaded (`payload` with `loaded: {columns: [{on, key, kinds?|ids?}], rows,
   complete?}`; `{}` starts the mode) and `query`, `details` and `find` answer `{ok: false, demand: {columns, rows, round},
   demandSize}` instead of reading a property that is not loaded as null; a demand over `maxDemand` cells (default 100 000) is
-  refused with its size; column demands list ids up to `maxDemandIds` (256) and name kinds beyond. For Cypher the keys are read
-  from the lowered plan before it runs (`arqlet_query::demand`, with the label or types of each variable), then the run itself
-  reports what it read and did not know (rows for a computed key `n[x]`, else key and ids; a second round when one key decides
-  another). `release` unmarks, a patch drops whole-column marks, `content` and `load` carry the marks, the stateless `query`
-  takes `content.loaded`. Off by default: a session that never says `loaded` answers byte for byte as before and serializes
+  refused with its size; column demands list ids up to `maxDemandIds` (256) and name kinds beyond. For Cypher the run itself
+  reports what it read and did not know (so a selective query demands the few elements it reaches, never a whole kind; rows
+  for a computed key `n[x]`, else key and ids; a second round when one key decides another), and the keys the lowered plan names
+  (`arqlet_query::demand`) are added by id to spare rounds. `release` unmarks, a patch keeps column marks valid for the elements
+  that were there (exceptions for those it added or changed), the marks are in the change log so replicas answer as the primary,
+  `content` and `load` carry them, a `diff` with a payload ends the mode, the stateless `query` takes `content.loaded`. Off by default: a session that never says `loaded` answers byte for byte as before and serializes
   nothing new. `@arqlet/engine-client`: `session.query/details/find` take `maxDemand`, `maxDemandIds`, `round`; the source cache
   puts a source with `loadProperties` and no payload in the mode and `cache.query/details/find` satisfy demands through
   `loadProperties` (`keys: null` for rows), the optional `GraphSource.loadColumn` and `listKeys`, up to `maxRounds` (error
   `demand`); `.d.ts` updated. Tests: the supported cases of `examples/cypher/` stepped equal the all-loaded answers; native =
-  WASM in `tools/platform-parity.mjs`. No measurements.
+  WASM in `tools/platform-parity.mjs`. Measured at 100k and 1M generated nodes in `benchmarks/results/demand-protocol-20261129.md`.
 
 - **`patch`: `changeNodes` and `changeEdges` change nodes and edges in place (#292, provisional).** `GraphPatch` gains
   `changeNodes: [{id, kind?, label?, shape?, parentId?}]` and `changeEdges: [{id, kind?, weight?, source?, target?}]`, serialized

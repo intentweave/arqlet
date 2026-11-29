@@ -181,22 +181,27 @@ fn properties_arriving_in_steps_give_the_same_answers_as_all_loaded_up_front() {
 }
 
 #[test]
-fn a_computed_key_demands_rows_after_the_keys_it_depends_on_in_a_second_round() {
+fn a_computed_key_demands_rows_for_the_elements_the_run_reached() {
     let mut s = on_demand();
     let request = json!({"query": "MATCH (f:fn) WHERE f.k IS NOT NULL RETURN f.label, f[f.k] AS v ORDER BY f.label"});
     let (got, demands) = answer(&mut s, request);
-    assert_eq!(demands.len(), 2, "{demands:?}");
-    // Round 1: the key `k` the query names. Round 2: every property of the elements the computed key was read on.
+    // The run reads `k` of every function, so the first demand has their rows (which hold `k` and whatever `k` names).
+    assert_eq!(demands.len(), 1, "{demands:?}");
     assert_eq!(demands[0]["round"], 1);
-    assert_eq!(demands[0]["columns"][0]["key"], "k");
-    assert!(demands[0]["rows"]["nodes"].as_array().unwrap().is_empty());
-    assert_eq!(demands[1]["round"], 2);
-    assert_eq!(demands[1]["columns"], json!([]));
-    assert_eq!(demands[1]["rows"]["nodes"], json!(["a", "b", "x"]));
+    assert_eq!(demands[0]["rows"]["nodes"], json!(["a", "b", "x"]));
     assert_eq!(
         got["rows"],
         json!([["main", 40], ["parse", 120], ["render", "q"]])
     );
+    // Rounds arise when what the first run reached depends on a key not loaded yet and the static keys are too many to list.
+    let mut s = on_demand();
+    let request = json!({"maxDemandIds": 1, "query": "MATCH (f:fn) WHERE f.loc > 5 MATCH (f)-[:calls]->(g) WHERE g.owner = 'p' RETURN g.id"});
+    let (got, demands) = answer(&mut s, request);
+    assert_eq!(demands.len(), 2, "{demands:?}");
+    assert_eq!(demands[0]["columns"][0]["key"], "loc");
+    assert_eq!(demands[1]["round"], 2);
+    assert_eq!(demands[1]["columns"][0]["key"], "owner");
+    assert_eq!(got["rows"], json!([["a"]]));
 }
 
 #[test]
@@ -331,4 +336,139 @@ fn details_and_find_by_key_demand_in_the_same_shape() {
     let a = s.run_value(&json!({"op": "find", "query": "p", "key": "owner", "maxDemand": 1}));
     assert_eq!(a["demandSize"], 3);
     assert!(a.get("demand").is_none());
+}
+
+#[test]
+fn a_replica_following_the_log_answers_as_the_primary_does_marks_included() {
+    let mut primary = import();
+    let start = ok(primary.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    let at = ok(primary.run_value(&json!({"op": "changesSince", "sequence": 0})))["sequence"]
+        .as_u64()
+        .unwrap();
+    // Marks without values, columns, rows, a patch, a release by key, then everything cleared.
+    ok(primary.run_value(&json!({"op": "payload", "loaded": {}})));
+    let q = "MATCH (f:fn) WHERE f.loc > 10 RETURN f.id ORDER BY f.id";
+    let (_, demands) = answer(&mut primary, json!({"query": q, "maxDemandIds": 1}));
+    assert!(!demands.is_empty());
+    ok(primary.run_value(&json!({"op": "payload", "loaded": {"columns": [{"on": "nodes", "key": "none", "ids": ["a"]}]}})));
+    ok(
+        primary.run_value(&json!({"op": "patch", "scene": false, "patch": {
+        "nodes": [{"id": "n", "kind": "fn", "label": "new"}]}})),
+    );
+    ok(primary.run_value(&json!({"op": "release", "parts": ["content"], "keys": ["none"]})));
+    let log = ok(primary.run_value(&json!({"op": "changesSince", "sequence": at})));
+    let mut replica = EngineSession::new();
+    ok(replica.run_value(&json!({"op": "load", "snapshot": start, "scene": false})));
+    let queries = [
+        json!({"op": "query", "query": q}),
+        json!({"op": "query", "query": q, "maxDemandIds": 1}),
+        json!({"op": "query", "query": "MATCH (f:fn) RETURN f.none"}),
+        json!({"op": "query", "query": "MATCH (f:fn) RETURN f.loc ORDER BY f.id"}),
+    ];
+    let check = |primary: &mut EngineSession, replica: &mut EngineSession, when: &str| {
+        for request in &queries {
+            assert_eq!(
+                primary.run_value(request),
+                replica.run_value(request),
+                "{when}: {request}"
+            );
+        }
+    };
+    for group in log["changes"].as_array().unwrap() {
+        let mut request = json!({"op": "change", "scene": false});
+        for part in ["patch", "payload"] {
+            if let Some(x) = group.get(part) {
+                request[part] = x.clone();
+            }
+        }
+        ok(replica.run_value(&request));
+    }
+    check(&mut primary, &mut replica, "after the log");
+    assert_eq!(
+        primary.run_value(&json!({"op": "content"}))["loaded"],
+        replica.run_value(&json!({"op": "content"}))["loaded"]
+    );
+    // A release of everything, then a complete payload ending the mode: logged and replayed the same way.
+    ok(primary.run_value(&json!({"op": "release", "parts": ["content"]})));
+    ok(primary.run_value(&json!({"op": "payload", "loaded": {"complete": true}})));
+    let at = log["sequence"].as_u64().unwrap();
+    let log = ok(primary.run_value(&json!({"op": "changesSince", "sequence": at})));
+    for group in log["changes"].as_array().unwrap() {
+        let mut request = json!({"op": "change", "scene": false});
+        request["payload"] = group["payload"].clone();
+        ok(replica.run_value(&request));
+    }
+    check(&mut primary, &mut replica, "after the end of the mode");
+}
+
+#[test]
+fn a_diff_with_a_payload_ends_the_mode_whether_the_payload_differs_or_not() {
+    let mut s = on_demand();
+    let mut revised = graph();
+    revised["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "n", "kind": "fn", "label": "new"}));
+    // The payload equals the (empty) content; the patch is not empty.
+    let applied = ok(s.run_value(
+        &json!({"op": "diff", "graph": revised, "apply": true, "scene": false,
+        "payload": {"nodes": {}, "edges": {}}}),
+    ));
+    assert_eq!(applied["applied"], true);
+    assert_eq!(s.run_value(&json!({"op": "content"})).get("loaded"), None);
+    ok(s.run_value(&json!({"op": "query", "query": "MATCH (n) RETURN n.loc"})));
+    // Nothing differs at all: the mode ends too.
+    let mut s = on_demand();
+    ok(s.run_value(
+        &json!({"op": "diff", "graph": graph(), "apply": true, "scene": false,
+        "payload": {"nodes": {}, "edges": {}}}),
+    ));
+    ok(s.run_value(&json!({"op": "query", "query": "MATCH (n) RETURN n.loc"})));
+    // Without a payload the mode stays.
+    let mut s = on_demand();
+    ok(s.run_value(&json!({"op": "diff", "graph": revised, "apply": true, "scene": false})));
+    assert_eq!(
+        s.run_value(&json!({"op": "query", "query": "MATCH (n) RETURN n.loc"}))["ok"],
+        false
+    );
+}
+
+#[test]
+fn a_patch_leaves_column_marks_valid_for_the_elements_that_were_there() {
+    let mut s = on_demand();
+    let q = "MATCH (f:fn) RETURN f.id, f.loc ORDER BY f.id";
+    let (_, demands) = answer(&mut s, json!({"query": q, "maxDemandIds": 1}));
+    assert_eq!(demands[0]["columns"][0]["kinds"], json!(["fn"]));
+    // `b` is changed, `n` added: a loaded value stays valid, so only the new node is unknown.
+    ok(
+        s.run_value(&json!({"op": "patch", "scene": false, "patch": {
+        "nodes": [{"id": "n", "kind": "fn", "label": "new"}],
+        "changeNodes": [{"id": "b", "label": "renamed"}]}})),
+    );
+    let a = s.run_value(&json!({"op": "query", "query": q}));
+    assert_eq!(
+        a["demand"]["columns"],
+        json!([{"on": "nodes", "key": "loc", "ids": ["n"]}]),
+        "{a}"
+    );
+    // A key an element lacks is known absent through the column mark, until a patch changes that element.
+    let own = "MATCH (f:fn) RETURN f.id, f.owner ORDER BY f.id";
+    let (_, _) = answer(&mut s, json!({"query": own, "maxDemandIds": 1}));
+    ok(s.run_value(&json!({"op": "query", "query": own})));
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"changeNodes": [{"id": "x", "label": "again"}]}})));
+    let a = s.run_value(&json!({"op": "query", "query": own}));
+    assert_eq!(
+        a["demand"]["columns"],
+        json!([{"on": "nodes", "key": "owner", "ids": ["x"]}]),
+        "{a}"
+    );
+    // Loaded by id they are known; loading the kind again covers new ones of it.
+    let (done, _) = answer(&mut s, json!({"query": q}));
+    assert_eq!(done["rowCount"], 4);
+    ok(
+        s.run_value(&json!({"op": "patch", "scene": false, "patch": {
+        "nodes": [{"id": "m", "kind": "fn", "label": "newer"}]}})),
+    );
+    ok(s.run_value(&json!({"op": "payload", "loaded": {"columns": [{"on": "nodes", "key": "loc", "kinds": ["fn"]}]}})));
+    ok(s.run_value(&json!({"op": "query", "query": q})));
 }

@@ -82,7 +82,7 @@ test('the source cache satisfies demands: the same answers as with every propert
   assert.equal(src.asked.length, reads);
   // Rows were demanded for the computed key (every key of those ids), keys named in the query by column.
   assert.ok(src.asked.some(a => a.keys === null));
-  assert.ok(src.asked.some(a => Array.isArray(a.keys) && a.keys.includes('loc')));
+  assert.ok(src.asked.some(a => Array.isArray(a.keys) && a.keys.includes('since')));
   await cache.close();
   await reference.close();
 });
