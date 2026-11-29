@@ -48,7 +48,7 @@ export interface SourceCacheOptions {
   /** As `session.import`. */
   importLimit?: number;
   importOptions?: Record<string, unknown>;
-  /** Provisional (#294): `'onDemand'` puts each session in the engine's on-demand layout mode (an idle source stays layout-pending); an engine without it is detected. Default: a layout per patch. */
+  /** Provisional (#294): `'onDemand'` (default) puts each session in the engine's on-demand layout mode (an idle source stays layout-pending, and a request for the view makes the layout); an engine without it is detected. `'immediate'`: a layout per patch. */
   layoutMode?: 'onDemand' | 'immediate';
   /** Apply a source revision that is a lower number than the held one (a restored database). Default false: not applied, `how: 'behind'`. */
   allowRollback?: boolean;

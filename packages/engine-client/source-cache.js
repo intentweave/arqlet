@@ -25,17 +25,17 @@ const setOf = payload => {
  * its source is evicted). `budgetBytes` bounds the estimated heap of all resident sources together (default: no bound).
  * `importLimit` and `importOptions` are those of `session.import`. `allowRollback` (default false): a source whose latest
  * revision is a lower number than the one held is applied too (a restored database); otherwise it is not applied (see
- * `how: 'behind'`). `layoutMode: 'onDemand'` (provisional, #294, default: the engine's own, a layout per patch) puts each
- * session in the engine's on-demand layout mode: a refresh by `diff` updates the source graph at once and leaves the layout
- * pending until something asks for the view, so an idle source costs no layout (several revisions are laid out once). An
- * engine without the mode is detected and keeps laying out per patch. `createSession` replaces the engine-client's (tests).
+ * `how: 'behind'`). `layoutMode` (provisional, #294): `'onDemand'` (the default) puts each session in the engine's on-demand
+ * layout mode: a refresh by `diff` updates the source graph at once and leaves the layout pending until something asks for
+ * the view, so an idle source costs no layout (several revisions are laid out once). An engine without the mode is detected
+ * and keeps laying out per patch; `'immediate'` opts out (a layout per patch, as before). `createSession` replaces the engine-client's (tests).
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode, createSession = defaultCreateSession} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', createSession = defaultCreateSession} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
   if (!engine && !openEngine) throw TypeError('createSourceCache needs an engine or openEngine');
-  if (layoutMode !== undefined && layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
+  if (layoutMode !== 'onDemand' && layoutMode !== 'immediate') throw TypeError("layoutMode is 'onDemand' or 'immediate'");
   const entries = new Map();   // sourceId -> {session, engine, revision, bounded, used, keys, dropAfter}
   const held = new Map();      // sourceId -> bytes counted against the budget (an estimate while it loads, then measured)
   const pending = new Map();   // sourceId -> calls queued or running: a source with any is never evicted
