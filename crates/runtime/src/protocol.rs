@@ -930,7 +930,7 @@ impl Request {
             "patch" => Request::Patch {
                 on,
                 patch: serde_json::from_value(v["patch"].clone()).map_err(|e| {
-                    format!("patch must be {{nodes?, edges?, removeNodes?, removeEdges?}}: {e}")
+                    format!("patch must be {{nodes?, edges?, removeNodes?, removeEdges?, changeNodes?, changeEdges?}}: {e}")
                 })?,
             },
             "filter" => Request::Filter {

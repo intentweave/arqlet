@@ -423,3 +423,50 @@ patch of #260 and #271) works for such a host as well.
   complete, so what it leaves out is unset (`{"edges": {}}` unsets every edge property).
 - **Details.** Edge weights compare as counts (`None` equals `Some(1)`). Ids are looked up in the interned tables of #262
   (`IdIndex`, merged); there are no hash maps of ids of its own.
+
+## Addendum (2026-11-29): `changeNodes` and `changeEdges`, in-place changes (#292)
+
+`GraphPatch` gains two provisional fields, serialized only when non-empty (existing patches, change logs and snapshots are
+byte-identical; test `the_new_fields_are_omitted_when_empty_...`). This supersedes the statement above that the patch has no
+"change": `diff` now emits them, and `nodes.rewritten` / `edges.rewritten` are 0.
+
+- **Fields.** `changeNodes: [{id, kind?, label?, shape?, parentId?}]`, `changeEdges: [{id, kind?, weight?, source?, target?}]`.
+  Only given fields change. `null` is refused (a deserialization error) for `kind`, `label`, `shape`, `source`, `target`
+  (clear a label with `""`); it is meaningful for `parentId` (move to the top; absent = unchanged) and `weight` (clear the
+  weight; absent = unchanged). A change that equals the current value is a no-op.
+- **Order.** Changes first (nodes, then edges, in list order), then removals, then additions. Consequences: a node below a
+  container that the same patch removes can be moved out first and stays; an edge at a removed node can be given new ends first
+  and stays; a node or edge can be moved into a container the patch adds (the parent is checked at the end); an id the patch
+  adds is not there to change (`Unknown node/edge`). Errors, with the message of the whole-graph path on every path: unknown id,
+  an id changed twice (`Duplicate node change`), an id also named in `removeNodes`/`removeEdges` (`Change of a removed node`),
+  and then `validate`'s: `Containment cycle` (a move into the node's own subtree, also through nodes the patch adds),
+  `Missing parent`, `Missing source/target`, `Edge weight must be at least 1`. A change to a node that a removal only takes along
+  (below a removed one) is applied and removed with it.
+- **View state.** A moved node loses its pin and its order hint (a pin is an offset in the direct parent, which means nothing in
+  the new container); the pins of its descendants stay (their parents did not change). Everything else keyed by id stays on a
+  relabel, a kind or a shape change, including `nodeSizes`: a host that measures text must send the new size with the relabel.
+  A node moved into a container that the same patch removes goes with it (the removal comes after the changes).
+- **What stays.** The node keeps its id, its place in the node list, its subtree, its edges, its ports, its properties, and the
+  view state that names it (pins, collapsed containers, order hints, sizes, groups); the edge keeps id and place.
+- **Ends of edges.** An edge port binding keeps the port of an end that is still the port's node and drops the port of an end that
+  changed (a port belongs to one node); a binding left without a port goes. A bus member whose end changed stays while all the
+  bus's members still share one source or one target, else the changed members leave (a bus left without edges and taps goes).
+  Taps, node ports and bus parents name nodes, which keep their ids when they move.
+- **Incremental structure (#260).** `changeNodes`/`changeEdges` are written to the new source graph at their old places and the
+  structure is updated: communities are made again only for the containers whose members or links changed (a moved node's former
+  and new container, the lowest common containers of the old and new ends of an edge whose ends or weight changed, and of every
+  edge a move re-parents); the rest is kept; the answer equals the whole-graph path (tests in `patch/incremental.rs`, with and
+  without communities). Left to the whole path: a move or new ends together with `removeNodes` (the removal is judged on the
+  changed tree), a kind equal to the community kind, ports and bus data (as before).
+- **Incremental layout (#257).** With `incrementalPatch`, a relabel or kind change, and an edge kind or weight change, is a local
+  redraw that moves nothing (a circle's label and a shape change re-place the node's containers); a moved node is placed like a new
+  one in its new container (its earlier box is dropped from the drawing the layout continues) with the boxes of its content kept,
+  and the former and new containers above it are re-placed; the fallback rules of ADR 0029 B apply (a move no longer falls back for
+  being a move; a moved node counts as one changed node, and an edge whose ends change counts as a changed edge towards the
+  20 % limit, although its id stays).
+- **`diff`.** A changed node or edge is a change with the fields that differ (an edge that changes takes its weight as the revision
+  writes it); additions and removals as before. `expressible: false` rules are unchanged, except that what removals took with a
+  changed container (its ports, bindings) now stays, so a rename with ports is expressible.
+- **Not decided.** A weight of `1` written explicitly is kept as written (`weight: 1` and `null` differ in the stored graph, equal as
+  counts). Whether `changeNodes` should also set `id` (rename) is left out: an id is identity.
+

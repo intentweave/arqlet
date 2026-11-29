@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`patch`: `changeNodes` and `changeEdges` change nodes and edges in place (#292, provisional).** `GraphPatch` gains
+  `changeNodes: [{id, kind?, label?, shape?, parentId?}]` and `changeEdges: [{id, kind?, weight?, source?, target?}]`, serialized
+  only when non-empty (existing patches, logs and snapshots are unchanged). Only the given fields change; `parentId: null` moves a
+  node to the top, `weight: null` clears the weight, other `null`s are refused. A node moves with its subtree; a node or edge keeps
+  its id, place in the lists, properties, ports and view state. Changes apply before removals and additions; a containment cycle,
+  a missing parent or end, an unknown or twice-changed id, and a change of an id the patch removes are refused. An edge port is kept
+  where it still belongs to the edge's end, a bus member stays while the members share an end. The incremental structure and
+  `incrementalPatch` treat them as local changes; replicas following the change log apply them identically; `diff` emits them
+  instead of remove and add (`rewritten` is 0). Measured in `benchmarks/results/patch-change-20261129.md`.
+
 - **`diff`: the patch from a new revision of the source graph (#277, provisional).** A host that can only reload a whole
   revision compares it with the session's source graph by id: `{op: "diff", graph, payload?, apply?}` answers the `patch`
   (added, removed and changed nodes and edges, memberships) and, in a resident session, the `payload` delta of the new

@@ -149,30 +149,22 @@ fn removed_nodes_take_what_they_hold_and_their_edges() {
 }
 
 #[test]
-fn a_changed_leaf_is_removed_and_added_with_its_edges() {
+fn a_changed_leaf_is_changed_in_place_with_its_edges() {
     let before = revision();
     let mut after = before.clone();
     let at = node_of(&after, "p1/f2");
     after["nodes"][at]["label"] = json!("renamed");
     after["nodes"][at]["kind"] = json!("method");
-    let moved = after["nodes"][at].clone();
-    // The node goes to the end of the list in the patch order; its two edges (e1.2 in, e1.3 out) are written again, in the
-    // new revision's order.
-    let edges: Vec<Value> = before["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["source"] == "p1/f2" || e["target"] == "p1/f2")
-        .cloned()
-        .collect();
-    let hand = json!({"nodes": [moved], "edges": edges, "removeNodes": ["p1/f2"]});
+    // #292: the node keeps its place and its two edges (e1.2 in, e1.3 out); only the fields that differ are said.
+    let hand = json!({"changeNodes": [{"id": "p1/f2", "kind": "method", "label": "renamed"}]});
     let a = check(&before, &after, hand);
     assert_eq!(a["nodes"]["changed"], 1);
-    assert_eq!(a["edges"]["rewritten"], 2);
+    assert_eq!(a["nodes"]["rewritten"], 0);
+    assert_eq!(a["edges"]["rewritten"], 0);
 }
 
 #[test]
-fn a_reparented_container_takes_its_subtree_along() {
+fn a_reparented_container_is_moved_with_its_subtree_in_place() {
     let before = revision();
     let mut after = before.clone();
     // p1/f1 moves under p2 (a leaf), and p0 moves under p2 as well (a container with five functions).
@@ -181,10 +173,13 @@ fn a_reparented_container_takes_its_subtree_along() {
     let at = node_of(&after, "p0");
     after["nodes"][at]["parentId"] = json!("p2");
     let a = ok(session(&before).run_value(&json!({"op": "diff", "graph": after})));
-    assert_eq!(a["patch"]["removeNodes"], json!(["p0", "p1/f1"]));
+    assert_eq!(
+        a["patch"],
+        json!({"changeNodes": [{"id": "p0", "parentId": "p2"}, {"id": "p1/f1", "parentId": "p2"}]})
+    );
     assert_eq!(a["nodes"]["changed"], 2);
-    // p0 and its five functions, p1/f1: the functions below p0 are written again.
-    assert_eq!(a["nodes"]["rewritten"], 5);
+    // Nothing is written again: the functions below p0 go along in place.
+    assert_eq!(a["nodes"]["rewritten"], 0);
     let mut diffed = session(&before);
     ok(diffed.run_value(&json!({"op": "diff", "graph": after, "apply": true, "scene": false})));
     let (nodes, edges) = source_set(&mut diffed);
@@ -194,7 +189,7 @@ fn a_reparented_container_takes_its_subtree_along() {
 }
 
 #[test]
-fn changed_edges_are_removed_and_added() {
+fn changed_edges_are_changed_in_place() {
     let before = revision();
     let mut after = before.clone();
     let at = after["edges"]
@@ -212,10 +207,64 @@ fn changed_edges_are_removed_and_added() {
         .unwrap();
     after["edges"][at]["weight"] = json!(7);
     after["edges"][at]["kind"] = json!("depends");
-    let hand = json!({"edges": [after["edges"][after["edges"].as_array().unwrap().iter().position(|e| e["id"] == "e0.2").unwrap()].clone(),
-        after["edges"][at].clone()], "removeEdges": ["e0.2", "x1"]});
+    let hand = json!({"changeEdges": [{"id": "e0.2", "target": "p0/f4"},
+        {"id": "x1", "kind": "depends", "weight": 7}]});
     let a = check(&before, &after, hand);
     assert_eq!(a["edges"]["changed"], 2);
+}
+
+#[test]
+fn what_the_revision_keeps_of_a_removed_container_is_moved_out_before_the_removal() {
+    // #292: p0 goes, but its function p0/f1 stays (under p1, with its self-loop) and so does the edge x0 (its source
+    // p0/f4 is replaced by p1/f4, and p0/f4 goes). Changes apply first, so nothing is written again.
+    let mut before = revision();
+    edges_mut(&mut before)
+        .push(json!({"id": "loop", "kind": "calls", "source": "p0/f1", "target": "p0/f1"}));
+    let mut after = before.clone();
+    nodes_mut(&mut after).retain(|n| {
+        !["p0", "p0/f0", "p0/f2", "p0/f3", "p0/f4"].contains(&n["id"].as_str().unwrap())
+    });
+    let at = node_of(&after, "p0/f1");
+    after["nodes"][at]["parentId"] = json!("p1");
+    edges_mut(&mut after).retain(|e| {
+        let id = e["id"].as_str().unwrap();
+        !id.starts_with("e0.") && id != "x2"
+    });
+    let at = after["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["id"] == "x0")
+        .unwrap();
+    after["edges"][at]["source"] = json!("p1/f4");
+    let hand = json!({"changeNodes": [{"id": "p0/f1", "parentId": "p1"}],
+        "changeEdges": [{"id": "x0", "source": "p1/f4"}], "removeNodes": ["p0"]});
+    let a = check(&before, &after, hand);
+    assert_eq!(
+        (
+            a["nodes"]["rewritten"].clone(),
+            a["edges"]["rewritten"].clone()
+        ),
+        (json!(0), json!(0))
+    );
+    assert_eq!(
+        (a["nodes"]["changed"].clone(), a["nodes"]["removed"].clone()),
+        (json!(1), json!(5))
+    );
+    // The graph after the diff keeps p0/f1 and the self-loop.
+    let mut s = session(&before);
+    ok(s.run_value(&json!({"op": "diff", "graph": after, "apply": true, "scene": false})));
+    let kept = s.run_value(&json!({"op": "export"}))["snapshot"]["sourceGraph"].clone();
+    assert!(kept["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == "p0/f1" && n["parentId"] == "p1"));
+    assert!(kept["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["id"] == "loop"));
 }
 
 #[test]
@@ -733,18 +782,19 @@ fn ports_buses_and_edge_ports_under_a_changed_container() {
     base["ports"] = port.clone();
     base["edgePorts"] = bindings.clone();
     base["buses"] = json!([{"id": "b", "edges": ["x0", "x1", "e0.1"]}]);
-    // The container p0 is renamed: removing it takes the port of its function, which the new revision keeps. The binding
-    // and the bus edge come back with the re-added edge, so only the port cannot be said.
+    // The container p0 is renamed: since #292 that is a change in place, so the port of its function, the binding and the
+    // bus stay (before, the removal took the port, which could not be said).
     let mut after = base.clone();
     let at = node_of(&after, "p0");
     after["nodes"][at]["label"] = json!("renamed");
     let mut s = session(&base);
-    let snapshot = export(&mut s);
-    let a = ok(s.run_value(&json!({"op": "diff", "graph": after, "apply": true})));
-    assert_eq!(a["expressible"], false, "{a}");
-    assert_eq!(a["applied"], false);
-    assert!(a["reasons"].to_string().contains("ports differ"), "{a}");
-    assert_eq!(export(&mut s), snapshot);
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": after, "apply": true, "scene": false})));
+    assert_eq!(a["expressible"], true, "{a}");
+    assert_eq!(a["applied"], true);
+    assert_eq!(
+        s.run_value(&json!({"op": "export"}))["snapshot"]["sourceGraph"]["ports"],
+        port
+    );
     // Without ports the same rename is expressible, and the binding and the bus come out as an import's.
     let mut plain = base.clone();
     plain["ports"] = json!([]);
@@ -804,11 +854,31 @@ fn self_loops_parallel_edges_and_cycles_diff_like_any_other() {
         {"id": "p1", "kind": "e", "source": "a", "target": "b"}, {"id": "p2", "kind": "e", "source": "a", "target": "b"},
         {"id": "c1", "kind": "e", "source": "b", "target": "c"}, {"id": "c2", "kind": "e", "source": "c", "target": "a"}]});
     let mut s = session(&g);
-    // Rename a node that has a self-loop, parallel edges and cycle edges: all its edges are written again.
+    // Rename a node that has a self-loop, parallel edges and cycle edges: its edges stay as they are.
     g["nodes"][0]["label"] = json!("renamed");
     let a = ok(s.run_value(&json!({"op": "diff", "graph": g, "apply": true, "scene": false})));
     assert_eq!(a["nodes"]["changed"], 1);
-    assert_eq!(a["edges"]["rewritten"], 4, "{a}");
+    assert_eq!(a["edges"]["rewritten"], 0, "{a}");
+    assert_eq!(
+        a["patch"],
+        json!({"changeNodes": [{"id": "a", "label": "renamed"}]})
+    );
+    assert_eq!(source_set(&mut s), source_set(&mut session(&g)));
+    // Changed ends of a self-loop and of a parallel edge are changes in place, with the other of the pair left alone.
+    edges_mut(&mut g).iter_mut().for_each(|e| {
+        if e["id"] == "l" {
+            e["target"] = json!("b");
+        }
+        if e["id"] == "p2" {
+            e["target"] = json!("c");
+            e["source"] = json!("c");
+        }
+    });
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": g, "apply": true, "scene": false})));
+    assert_eq!(
+        a["patch"],
+        json!({"changeEdges": [{"id": "l", "target": "b"}, {"id": "p2", "source": "c", "target": "c"}]})
+    );
     assert_eq!(source_set(&mut s), source_set(&mut session(&g)));
     // Add a parallel edge, a second self-loop, and close another cycle; drop one parallel edge.
     edges_mut(&mut g).push(json!({"id": "p3", "kind": "e", "source": "b", "target": "a"}));

@@ -19,7 +19,9 @@ use arqlet_layout::communities::{community_cluster_labels, COMMUNITY_KIND};
 use arqlet_layout::overview::{
     container_clusters, Budget, Container, ContainerClusters, ContainerOutcome, COMMUNITY_PREFIX,
 };
-use arqlet_model::{Edge, Graph, GraphIndex, GraphPatch, Node, Snapshot, ViewStructure};
+use arqlet_model::{
+    Edge, EdgeChange, Graph, GraphIndex, GraphPatch, Node, Snapshot, ViewStructure,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -62,6 +64,19 @@ pub(crate) struct Applied {
     pub removed: Vec<String>,
     /// The structure of `source`, for the options of the snapshot.
     pub structure: Arc<ViewStructure>,
+}
+
+/// Provisional (#292): what `changeNodes` and `changeEdges` do to the structure, resolved against the source (by old index).
+/// Only what moves the containment or the links is kept here; kind, label, shape, edge kind and weight are written to the new
+/// source graph as they are.
+#[derive(Default)]
+struct Changes {
+    /// Nodes whose parent changes: the old index and the new parent's id (`None`: the top).
+    parents: Vec<(usize, Option<String>)>,
+    /// Edges whose ends change: the old index and the ends after the change.
+    ends: Vec<(usize, String, String)>,
+    /// Edges whose links change (ends or weight), by old index.
+    links: Vec<usize>,
 }
 
 /// The structure the snapshot kept, without what it shows in part, when a patch can build on it: made for the snapshot's
@@ -228,8 +243,15 @@ pub(crate) fn apply(
         }
     }
 
-    // The new source graph.
+    // The new source graph. Changes in place (#292) are written first, at the old places; the lists keep their order.
     let mut g = s.clone();
+    let mut changes = Changes::default();
+    if !patch.change_nodes.is_empty() || !patch.change_edges.is_empty() {
+        match resolve_changes(patch, s, idx, real_old, &mut g)? {
+            Some(done) => changes = done,
+            None => return Ok(None),
+        }
+    }
     if gone_count > 0 {
         let mut i = 0;
         g.nodes.retain(|_| {
@@ -297,13 +319,23 @@ pub(crate) fn apply(
         }
     }
 
+    check_changes(
+        &changes,
+        &exists,
+        &by_id,
+        idx,
+        s,
+        real_old,
+        real_old + patch.nodes.len(),
+    )?;
+
     // The structure of the new source.
     let removed: Vec<String> = (0..real_old)
         .filter(|&i| gone[i])
         .map(|i| s.nodes[i].id.clone())
         .collect();
     let structure = restructure(
-        snapshot, base, patch, &new_edges, &gone, gone_count, &dropped, g, &stays,
+        snapshot, base, patch, &new_edges, &gone, gone_count, &dropped, &changes, g, &stays,
     )?;
     let Some(structure) = structure else {
         return Ok(None);
@@ -318,6 +350,171 @@ pub(crate) fn apply(
     }))
 }
 
+/// Writes `changeNodes` and `changeEdges` to `g` (a copy of the source, the old places) and resolves what moves the structure.
+/// `Err` for what the whole path refuses with its own message (unknown, repeated and removed ids, weight 0), `None` for what
+/// this module leaves to it (a community kind, a move or new ends together with a removal: the whole path judges the
+/// removal against the changed tree).
+fn resolve_changes(
+    patch: &GraphPatch,
+    s: &Graph,
+    idx: &GraphIndex,
+    real_old: usize,
+    g: &mut Graph,
+) -> Result<Option<Changes>, String> {
+    let mut changes = Changes::default();
+    let named_nodes: Set = patch.remove_nodes.iter().map(String::as_str).collect();
+    let mut seen: Set = Set::default();
+    for change in &patch.change_nodes {
+        let i = match idx.node.get(change.id.as_str()) {
+            Some(&i) if i < real_old => i,
+            _ => return Err(format!("Unknown node: {}", change.id)),
+        };
+        if !seen.insert(change.id.as_str()) {
+            return Err(format!("Duplicate node change: {}", change.id));
+        }
+        if named_nodes.contains(change.id.as_str()) {
+            return Err(format!("Change of a removed node: {}", change.id));
+        }
+        if change.kind.as_deref() == Some(COMMUNITY_KIND) {
+            return Ok(None);
+        }
+        let node = &mut g.nodes[i];
+        if let Some(kind) = &change.kind {
+            node.kind = kind.clone();
+        }
+        if let Some(label) = &change.label {
+            node.label = label.clone();
+        }
+        if let Some(shape) = change.shape {
+            node.shape = shape;
+        }
+        if let Some(parent) = &change.parent_id {
+            if *parent != node.parent_id {
+                node.parent_id = parent.clone();
+                changes.parents.push((i, parent.clone()));
+            }
+        }
+    }
+    if !patch.change_edges.is_empty() {
+        // The places of the changed edges, in one pass over the list.
+        let wanted: Map<&EdgeChange> = patch
+            .change_edges
+            .iter()
+            .map(|c| (c.id.as_str(), c))
+            .collect();
+        let named_edges: Set = patch.remove_edges.iter().map(String::as_str).collect();
+        let mut seen: Set = Set::default();
+        for change in &patch.change_edges {
+            if !seen.insert(change.id.as_str()) {
+                return Err(format!("Duplicate edge change: {}", change.id));
+            }
+            if named_edges.contains(change.id.as_str()) {
+                return Err(format!("Change of a removed edge: {}", change.id));
+            }
+        }
+        let mut found = 0usize;
+        for (e, edge) in s.edges.iter().enumerate() {
+            let Some(change) = wanted.get(edge.id.as_str()) else {
+                continue;
+            };
+            found += 1;
+            if change.weight == Some(Some(0)) {
+                return Err(format!("Edge weight must be at least 1: {}", edge.id));
+            }
+            let target = &mut g.edges[e];
+            if let Some(kind) = &change.kind {
+                target.kind = kind.clone();
+            }
+            let mut link = false;
+            if let Some(weight) = change.weight {
+                link |= edge.count() != weight.map_or(1, |w| w as usize);
+                target.weight = weight;
+            }
+            let source = change.source.clone().unwrap_or_else(|| edge.source.clone());
+            let end = change.target.clone().or_else(|| edge.target.clone());
+            let Some(end) = end else {
+                return Ok(None);
+            };
+            if source != edge.source || Some(&end) != edge.target.as_ref() {
+                target.source = source.clone();
+                target.target = Some(end.clone());
+                changes.ends.push((e, source, end));
+                link = true;
+            }
+            if link {
+                changes.links.push(e);
+            }
+        }
+        if found != wanted.len() {
+            let known: Set = s.edges.iter().map(|e| e.id.as_str()).collect();
+            let id = patch
+                .change_edges
+                .iter()
+                .find(|c| !known.contains(c.id.as_str()))
+                .map_or("", |c| c.id.as_str());
+            return Err(format!("Unknown edge: {id}"));
+        }
+    }
+    if !patch.remove_nodes.is_empty() && (!changes.parents.is_empty() || !changes.ends.is_empty()) {
+        return Ok(None);
+    }
+    Ok(Some(changes))
+}
+
+/// What `validate` checks for the changes (the whole path gives the message): parents and ends exist, and no node is moved
+/// below itself (the walk goes through the moved parents and the patch's new nodes).
+fn check_changes(
+    changes: &Changes,
+    exists: &dyn Fn(&str) -> bool,
+    by_id: &Map<&Node>,
+    idx: &GraphIndex,
+    s: &Graph,
+    real_old: usize,
+    limit: usize,
+) -> Result<(), String> {
+    for (_, source, target) in &changes.ends {
+        if !exists(source) || !exists(target) {
+            return Err("Missing source or target of a changed edge".into());
+        }
+    }
+    if changes.parents.is_empty() {
+        return Ok(());
+    }
+    let moved: Map<&Option<String>> = changes
+        .parents
+        .iter()
+        .map(|(i, p)| (s.nodes[*i].id.as_str(), p))
+        .collect();
+    let parent_of = |id: &str| -> Option<String> {
+        if let Some(p) = moved.get(id) {
+            return (*p).clone();
+        }
+        if let Some(n) = by_id.get(id) {
+            return n.parent_id.clone();
+        }
+        idx.node
+            .get(id)
+            .filter(|&&i| i < real_old)
+            .and_then(|&i| s.nodes[i].parent_id.clone())
+    };
+    for (i, new_parent) in &changes.parents {
+        let start = s.nodes[*i].id.as_str();
+        let mut at = new_parent.clone();
+        let mut steps = 0usize;
+        while let Some(id) = at {
+            if !exists(&id) {
+                return Err(format!("Missing parent: {id}"));
+            }
+            steps += 1;
+            if id == start || steps > limit {
+                return Err(format!("Containment cycle: {id}"));
+            }
+            at = parent_of(&id);
+        }
+    }
+    Ok(())
+}
+
 /// The structure of `g` (the base's source with the patch applied): the view, with the communities kept where a
 /// container's members and links did not change, and its index.
 #[allow(clippy::too_many_arguments)]
@@ -329,6 +526,7 @@ fn restructure(
     gone: &[bool],
     gone_count: usize,
     dropped: &[bool],
+    changes: &Changes,
     g: Graph,
     stays: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Arc<ViewStructure>>, String> {
@@ -340,6 +538,8 @@ fn restructure(
     let threshold = snapshot.options.communities;
     let total = real_old + added; // unified numbering: the old nodes, then the patch's
     let any_gone = gone_count > 0;
+    // The weight of every edge of the new source, in its order (kept edges, then the patch's): a change may have set it.
+    let counts: Vec<usize> = g.edges.iter().map(Edge::count).collect();
 
     // The new place of an old node (monotone: the order of the nodes is kept), and of a unified number.
     let mut renumber: Vec<usize> = Vec::new();
@@ -396,6 +596,29 @@ fn restructure(
     for (k, n) in patch.nodes.iter().enumerate() {
         sp[real_old + k] = n.parent_id.as_deref().and_then(unified).unwrap_or(NONE);
     }
+    // Changes in place (#292): the containment before the moves (for what the old places held) and after.
+    let moved_to: HashMap<usize, usize> = changes
+        .parents
+        .iter()
+        .map(|(i, p)| {
+            let to = p.as_deref().and_then(unified).unwrap_or(NONE);
+            (*i, to)
+        })
+        .collect();
+    let sp_old = (threshold > 0 && !moved_to.is_empty()).then(|| sp.clone());
+    if threshold > 0 {
+        for (&i, &to) in &moved_to {
+            sp[i] = to;
+        }
+    }
+    let end_override: HashMap<usize, (usize, usize)> = changes
+        .ends
+        .iter()
+        .filter_map(|(e, a, b)| Some((*e, (unified(a)?, unified(b)?))))
+        .collect();
+    if end_override.len() != changes.ends.len() {
+        return Ok(None);
+    }
 
     // The new edges' ends, and every surviving edge's, by unified number.
     let mut ends: Vec<(usize, usize)> = Vec::with_capacity(s.edges.len() + new_edges.len());
@@ -407,7 +630,7 @@ fn restructure(
         let (Some(a), Some(b)) = (a, b) else {
             return Ok(None);
         };
-        ends.push((a, b));
+        ends.push(end_override.get(&e).copied().unwrap_or((a, b)));
         kept_edge.push(e);
     }
     for e in new_edges {
@@ -416,17 +639,11 @@ fn restructure(
         };
         ends.push((a, b));
     }
-    let count_of = |k: usize| -> usize {
-        if k < kept_edge.len() {
-            s.edges[kept_edge[k]].count()
-        } else {
-            new_edges[k - kept_edge.len()].count()
-        }
-    };
+    let count_of = |k: usize| -> usize { counts[k] };
 
     // Which containers' members or links changed.
-    let mut depth = vec![u32::MAX; if threshold > 0 { total } else { 0 }];
-    if threshold > 0 {
+    let depths = |sp: &[usize]| -> Vec<u32> {
+        let mut depth = vec![u32::MAX; total];
         let mut chain = Vec::new();
         for start in 0..total {
             if depth[start] != u32::MAX {
@@ -453,28 +670,42 @@ fn restructure(
                 d += 1;
             }
         }
-    }
+        depth
+    };
+    let depth = if threshold > 0 {
+        depths(&sp)
+    } else {
+        Vec::new()
+    };
     // The lowest common container of two nodes, with the two children of it that lead to them (as `Hierarchy` counts links);
     // `None` for a node and itself or an ancestor.
-    let lca = |a: usize, b: usize| -> Option<(usize, usize, usize)> {
-        if a == b {
-            return None;
-        }
-        let (mut u, mut v) = (a, b);
-        while depth[u] > depth[v] {
-            u = sp[u];
-        }
-        while depth[v] > depth[u] {
-            v = sp[v];
-        }
-        if u == v {
-            return None;
-        }
-        while sp[u] != sp[v] {
-            u = sp[u];
-            v = sp[v];
-        }
-        Some((sp[u], u, v))
+    let lca_in =
+        |sp: &[usize], depth: &[u32], a: usize, b: usize| -> Option<(usize, usize, usize)> {
+            if a == b {
+                return None;
+            }
+            let (mut u, mut v) = (a, b);
+            while depth[u] > depth[v] {
+                u = sp[u];
+            }
+            while depth[v] > depth[u] {
+                v = sp[v];
+            }
+            if u == v {
+                return None;
+            }
+            while sp[u] != sp[v] {
+                u = sp[u];
+                v = sp[v];
+            }
+            Some((sp[u], u, v))
+        };
+    let lca = |a: usize, b: usize| lca_in(&sp, &depth, a, b);
+    // The containment before the moves, for what the old places held (the same arrays when nothing moves).
+    let depth_old = sp_old.as_deref().map(depths);
+    let lca_old = |a: usize, b: usize| match (&sp_old, &depth_old) {
+        (Some(sp_old), Some(depth_old)) => lca_in(sp_old, depth_old, a, b),
+        _ => lca(a, b),
     };
     let mut affected: BTreeMap<usize, usize> = BTreeMap::new(); // container (unified; NONE for the root) -> slot
     let mut mark = |c: usize| {
@@ -492,7 +723,7 @@ fn restructure(
     for (e, &(a, b)) in idx.ends.iter().enumerate() {
         if threshold > 0 && dropped.get(e).copied().unwrap_or(false) {
             if let (Some(a), Some(b)) = (a, b) {
-                if let Some((c, _, _)) = lca(a, b) {
+                if let Some((c, _, _)) = lca_old(a, b) {
                     if c == NONE || !gone[c] {
                         mark(c);
                     }
@@ -506,6 +737,34 @@ fn restructure(
         }
         if let Some((c, _, _)) = lca(a, b) {
             mark(c);
+        }
+    }
+    // Changes in place (#292): the containers a moved node leaves and joins, and those whose links an edge changed (its
+    // ends or its weight) or a move rerouted through another lowest common container. Their members and links are made
+    // again, the others keep their communities.
+    if threshold > 0 && (!changes.parents.is_empty() || !changes.links.is_empty()) {
+        if let Some(sp_old) = &sp_old {
+            for (i, _) in &changes.parents {
+                mark(sp_old[*i]);
+                mark(sp[*i]);
+            }
+        }
+        let linked: HashSet<usize> = changes.links.iter().copied().collect();
+        for (k, &e) in kept_edge.iter().enumerate() {
+            let (Some(a), Some(b)) = idx.ends[e] else {
+                return Ok(None);
+            };
+            let (before, after) = (lca_old(a, b), lca(ends[k].0, ends[k].1));
+            if before != after || linked.contains(&e) {
+                if let Some((c, _, _)) = before {
+                    if c == NONE || !gone[c] {
+                        mark(c);
+                    }
+                }
+                if let Some((c, _, _)) = after {
+                    mark(c);
+                }
+            }
         }
     }
 
@@ -677,6 +936,11 @@ fn restructure(
         }
         let at = place(u);
         if !in_affected(u) {
+            if let Some(&to) = moved_to.get(&u) {
+                // Moved by `changeNodes` into a container that makes no communities (its source parent is the parent).
+                parent.push(if to == NONE { None } else { Some(place(to)) });
+                continue;
+            }
             if u < real_old {
                 // Unchanged container: its old place (a community moves with its container).
                 let old = idx.parent[u];
@@ -1124,6 +1388,443 @@ mod tests {
                 ),
                 (Err(a), Err(b)) => assert_eq!(a, b, "{case}"),
                 (a, b) => panic!("{case}: {:?} {:?}", a.map(|_| ()), b.map(|_| ())),
+            }
+        }
+    }
+
+    /// The patch on both paths where the incremental one may decline (it leaves a move together with a removal to the whole
+    /// path): the same answer or the same refusal.
+    fn either(s: &arqlet_model::Snapshot, p: Value) -> Result<arqlet_model::Snapshot, String> {
+        let patch = patch_of(p);
+        let (r, l) = (s.revision, s.layout_version);
+        let fast = patch_snapshot(s, r, l, &patch);
+        let whole = patch_snapshot_whole(s, r, l, &patch);
+        match (&fast, &whole) {
+            (Ok(a), Ok(b)) => assert_eq!(
+                serde_json::to_string(a).unwrap(),
+                serde_json::to_string(b).unwrap()
+            ),
+            (Err(a), Err(b)) => assert_eq!(a, b),
+            _ => panic!("one path refuses, the other does not: {fast:?} {whole:?}"),
+        }
+        fast
+    }
+
+    fn node_of<'a>(s: &'a arqlet_model::Snapshot, id: &str) -> &'a Node {
+        let source = s.source_graph.as_ref().unwrap();
+        source.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    /// #292: `changeNodes` and `changeEdges` on the incremental path give the answer of the whole-graph path, with
+    /// communities (a threshold above 0) and without, for each field alone and together with additions and removals.
+    #[test]
+    fn changes_in_place_give_the_answers_of_the_whole_graph_path() {
+        for communities in [None, Some(0)] {
+            let mut o = json!({"levelOfDetail": {"nodes": 40, "edges": 120}, "liftEdges": true});
+            if let Some(c) = communities {
+                o["communities"] = json!(c);
+            }
+            let options: LayoutOptions = serde_json::from_value(o).unwrap();
+            let graph = serde_json::from_value(code_graph()).unwrap();
+            let mut s = import_graph_with(graph, 10_000, &options).unwrap();
+            let before = s.source_graph.as_ref().unwrap().nodes.len();
+            // Each node field alone, a label (the name of a community may follow it), a kind, a shape.
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f0/s1", "label": "renamed"}]}),
+            )
+            .unwrap();
+            assert_eq!(node_of(&s, "d0/f0/s1").label, "renamed");
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f0/s1", "kind": "method"}]}),
+            )
+            .unwrap();
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f0/s2", "shape": "circle"}]}),
+            )
+            .unwrap();
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f0/s3", "label": ""}]}),
+            )
+            .unwrap();
+            // The hub of its file: relabelled, so a community named after it changes its name.
+            s = both(
+                &s,
+                json!({"changeNodes": (0..60).map(|k| json!({"id": format!("d1/f1/s{k}"), "label": format!("n{k}")})).collect::<Vec<_>>()}),
+            )
+            .unwrap();
+            // Each edge field alone: kind, weight (set, changed, cleared), a target in the same file, a source in another.
+            s = both(&s, json!({"changeEdges": [{"id": "e3", "kind": "uses"}]})).unwrap();
+            s = both(&s, json!({"changeEdges": [{"id": "e3", "weight": 9}]})).unwrap();
+            s = both(
+                &s,
+                json!({"changeEdges": [{"id": "e3", "weight": 4}, {"id": "e4", "weight": 2}]}),
+            )
+            .unwrap();
+            s = both(&s, json!({"changeEdges": [{"id": "e3", "weight": null}]})).unwrap();
+            let edge = |s: &arqlet_model::Snapshot, id: &str| {
+                s.source_graph
+                    .as_ref()
+                    .unwrap()
+                    .edges
+                    .iter()
+                    .find(|e| e.id == id)
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(edge(&s, "e3").weight, None);
+            assert_eq!(edge(&s, "e4").weight, Some(2));
+            s = both(
+                &s,
+                json!({"changeEdges": [{"id": "e5", "target": "d0/f0/s9"}]}),
+            )
+            .unwrap();
+            s = both(
+                &s,
+                json!({"changeEdges": [{"id": "e5", "source": "d2/f3/s4"}]}),
+            )
+            .unwrap();
+            // Ends across directories, both ends at once, a self-loop made and a parallel edge made.
+            s = both(
+                &s,
+                json!({"changeEdges": [{"id": "e6", "source": "d2/f0/s1", "target": "d1/f2/s2"}]}),
+            )
+            .unwrap();
+            s = both(
+                &s,
+                json!({"changeEdges": [{"id": "e7", "source": "d0/f1/s1", "target": "d0/f1/s1"}]}),
+            )
+            .unwrap();
+            let (src, tgt) = {
+                let e = edge(&s, "e8");
+                (e.source, e.target.unwrap())
+            };
+            s = both(
+                &s,
+                json!({"changeEdges": [{"id": "e9", "source": src, "target": tgt}]}),
+            )
+            .unwrap();
+            // A move of a symbol into another file of the same directory and of another one, and to the top.
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f0/s5", "parentId": "d0/f1"}]}),
+            )
+            .unwrap();
+            assert_eq!(node_of(&s, "d0/f0/s5").parent_id.as_deref(), Some("d0/f1"));
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f1/s6", "parentId": "d2/f2"}]}),
+            )
+            .unwrap();
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f1/s7", "parentId": null}]}),
+            )
+            .unwrap();
+            assert_eq!(node_of(&s, "d0/f1/s7").parent_id, None);
+            // A move of a file (a container of 60 symbols with its edges) into another directory, and of a directory.
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d1/f1", "parentId": "d0"}]}),
+            )
+            .unwrap();
+            s = both(&s, json!({"changeNodes": [{"id": "d2", "parentId": "d0"}]})).unwrap();
+            // The node list keeps its places: the moved ones did not go to the end, and nothing was added or lost.
+            assert_eq!(s.source_graph.as_ref().unwrap().nodes.len(), before);
+            let ids: Vec<&str> = s
+                .source_graph
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect();
+            assert!(
+                ids.iter().position(|i| *i == "d1/f1") < ids.iter().position(|i| *i == "d1/f2")
+            );
+            // Together: several fields of one node, changes with additions and removals of other nodes and edges.
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f2/s1", "kind": "k", "label": "l", "parentId": "d0/f3"}],
+                    "changeEdges": [{"id": "e20", "kind": "k", "weight": 3, "target": "d0/f3/s2"}],
+                    "removeEdges": ["e21"],
+                    "nodes": [{"id": "new1", "kind": "symbol", "label": "n", "parentId": "d0/f3"}],
+                    "edges": [{"id": "ne", "kind": "call", "source": "new1", "target": "d0/f2/s1"}]}),
+            )
+            .unwrap();
+            // A node added below a moved one, and an edge to the moved node.
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d0/f3", "parentId": "d1"}],
+                    "nodes": [{"id": "new2", "kind": "symbol", "label": "n", "parentId": "d0/f3"}],
+                    "edges": [{"id": "ne2", "kind": "call", "source": "new2", "target": "d0/f3/s7"}]}),
+            )
+            .unwrap();
+            // A move into a container added by the same patch.
+            s = both(
+                &s,
+                json!({"changeNodes": [{"id": "d1/f0/s3", "parentId": "fresh"}],
+                    "nodes": [{"id": "fresh", "kind": "file", "label": "f", "parentId": "d1"}]}),
+            )
+            .unwrap();
+            // A move out of a container and a removal of what is left of it, in one patch: the move comes first, so the
+            // node stays (the incremental path leaves this to the whole one).
+            s = either(
+                &s,
+                json!({"changeNodes": [{"id": "d1/f2/s4", "parentId": "d1"}], "removeNodes": ["d1/f2"]}),
+            )
+            .unwrap();
+            assert_eq!(node_of(&s, "d1/f2/s4").parent_id.as_deref(), Some("d1"));
+            // Edges of a moved end, changed edges of a removed node (the removal takes them as it does their node).
+            s = either(
+                &s,
+                json!({"changeEdges": [{"id": "e30", "kind": "k"}], "removeNodes": ["d2/f3/s9"]}),
+            )
+            .unwrap();
+        }
+    }
+
+    /// #292: what the changes refuse, on both paths with the same message.
+    #[test]
+    fn refused_changes_are_refused_alike() {
+        let s = start();
+        let cases = [
+            (
+                json!({"changeNodes": [{"id": "nope", "label": "x"}]}),
+                "Unknown node: nope",
+            ),
+            (
+                json!({"changeNodes": [{"id": "community:d0/f0:1.0", "label": "x"}]}),
+                "Unknown node",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0/f0/s1", "label": "x"}, {"id": "d0/f0/s1", "kind": "y"}]}),
+                "Duplicate node change: d0/f0/s1",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0/f0/s1", "label": "x"}], "removeNodes": ["d0/f0/s1"]}),
+                "Change of a removed node: d0/f0/s1",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0/f0/s1", "parentId": "gone"}]}),
+                "Missing parent: gone",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0/f0", "parentId": "d0/f0/s1"}]}),
+                "Containment cycle",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0/f0", "parentId": "d0/f0"}]}),
+                "Containment cycle: d0/f0",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0", "parentId": "d1"}, {"id": "d1", "parentId": "d0"}]}),
+                "Containment cycle",
+            ),
+            (
+                json!({"changeNodes": [{"id": "d0/f0", "parentId": "a"}], "nodes": [{"id": "a", "kind": "k", "label": "a", "parentId": "d0/f0/s1"}]}),
+                "Containment cycle",
+            ),
+            (
+                json!({"changeEdges": [{"id": "nope", "kind": "x"}]}),
+                "Unknown edge: nope",
+            ),
+            (
+                json!({"changeEdges": [{"id": "e1", "kind": "x"}, {"id": "e1", "weight": 2}]}),
+                "Duplicate edge change: e1",
+            ),
+            (
+                json!({"changeEdges": [{"id": "e1", "kind": "x"}], "removeEdges": ["e1"]}),
+                "Change of a removed edge: e1",
+            ),
+            (
+                json!({"changeEdges": [{"id": "e1", "weight": 0}]}),
+                "Edge weight must be at least 1: e1",
+            ),
+            (
+                json!({"changeEdges": [{"id": "e1", "source": "gone"}]}),
+                "Missing source: e1",
+            ),
+            (
+                json!({"changeEdges": [{"id": "e1", "target": "gone"}]}),
+                "Missing target: e1",
+            ),
+            // Changes come before additions: an id the patch adds is not there to change.
+            (
+                json!({"changeNodes": [{"id": "a", "label": "x"}], "nodes": [{"id": "a", "kind": "k", "label": "a"}]}),
+                "Unknown node: a",
+            ),
+            (
+                json!({"changeEdges": [{"id": "z", "kind": "x"}], "edges": [{"id": "z", "kind": "k", "source": "d0/f0/s1", "target": "d0/f0/s2"}]}),
+                "Unknown edge: z",
+            ),
+            // The addition of an id a change kept is refused as ever.
+            (
+                json!({"changeNodes": [{"id": "d0/f0/s1", "label": "x"}], "nodes": [{"id": "d0/f0/s1", "kind": "k", "label": "a"}]}),
+                "Node exists: d0/f0/s1",
+            ),
+        ];
+        for (case, message) in cases {
+            let patch = patch_of(case.clone());
+            let fast = patch_snapshot(&s, s.revision, s.layout_version, &patch);
+            let whole = patch_snapshot_whole(&s, s.revision, s.layout_version, &patch);
+            let (Err(a), Err(b)) = (fast.as_ref().map(|_| ()), whole.as_ref().map(|_| ())) else {
+                panic!("{case}: not refused");
+            };
+            assert_eq!(a, b, "{case}");
+            assert!(a.contains(message), "{case}: {a}");
+        }
+    }
+
+    /// #292: seeded random patches, each on both paths: the same snapshot bytes, or the same refusal. Patches mix changes
+    /// (also invalid ones: cycles, unknown ids, missing ends, repeated ids), removals and additions; a patch that succeeds
+    /// is the start of the next, so the structure the incremental path keeps is tested through a long history.
+    #[test]
+    fn random_patches_give_the_same_answers_on_both_paths() {
+        for communities in [None, Some(0)] {
+            let mut o = json!({"levelOfDetail": {"nodes": 40, "edges": 120}, "liftEdges": true});
+            if let Some(c) = communities {
+                o["communities"] = json!(c);
+            }
+            let options: LayoutOptions = serde_json::from_value(o).unwrap();
+            for seed in [1u64, 2, 3] {
+                let graph = serde_json::from_value(code_graph()).unwrap();
+                let mut s = import_graph_with(graph, 10_000, &options).unwrap();
+                let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                let mut rnd = |m: usize| -> usize {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 11) as usize % m
+                };
+                let (mut accepted, mut refused) = (0, 0);
+                for round in 0..50 {
+                    let (nodes, edges): (
+                        Vec<(String, Option<String>)>,
+                        Vec<(String, String, String)>,
+                    ) = {
+                        let g = s.source_graph.as_ref().unwrap();
+                        (
+                            g.nodes
+                                .iter()
+                                .map(|n| (n.id.clone(), n.parent_id.clone()))
+                                .collect(),
+                            g.edges
+                                .iter()
+                                .map(|e| {
+                                    (e.id.clone(), e.source.clone(), e.target.clone().unwrap())
+                                })
+                                .collect(),
+                        )
+                    };
+                    let node = |r: &mut dyn FnMut(usize) -> usize| nodes[r(nodes.len())].0.clone();
+                    let mut patch = serde_json::Map::new();
+                    let mut change_nodes = Vec::new();
+                    let mut named: Vec<String> = Vec::new();
+                    for _ in 0..rnd(4) {
+                        let id = if rnd(25) == 0 {
+                            "ghost".to_string()
+                        } else {
+                            node(&mut rnd)
+                        };
+                        let mut c = json!({"id": id});
+                        if rnd(2) == 0 {
+                            c["label"] = json!(format!("l{round}-{}", rnd(100)));
+                        }
+                        if rnd(4) == 0 {
+                            c["kind"] = json!(["symbol", "method", "k"][rnd(3)]);
+                        }
+                        if rnd(6) == 0 {
+                            c["shape"] = json!(["rect", "circle", "square"][rnd(3)]);
+                        }
+                        match rnd(5) {
+                            0 => c["parentId"] = json!(node(&mut rnd)),
+                            1 => c["parentId"] = json!(null),
+                            _ => {}
+                        }
+                        named.push(id);
+                        change_nodes.push(c);
+                    }
+                    let mut change_edges = Vec::new();
+                    for _ in 0..rnd(4) {
+                        let id = if rnd(25) == 0 {
+                            "ghost".to_string()
+                        } else {
+                            edges[rnd(edges.len())].0.clone()
+                        };
+                        let mut c = json!({"id": id});
+                        if rnd(3) == 0 {
+                            c["kind"] = json!("k");
+                        }
+                        match rnd(4) {
+                            0 => c["weight"] = json!(1 + rnd(5)),
+                            1 => c["weight"] = json!(null),
+                            _ => {}
+                        }
+                        if rnd(3) == 0 {
+                            c["source"] = json!(node(&mut rnd));
+                        }
+                        if rnd(3) == 0 {
+                            c["target"] = json!(node(&mut rnd));
+                        }
+                        change_edges.push(c);
+                    }
+                    if rnd(3) == 0 {
+                        // Repeats a change, or names a change's id for removal.
+                        if let Some(c) = change_nodes.first().cloned() {
+                            if rnd(2) == 0 {
+                                change_nodes.push(c);
+                            } else {
+                                patch.insert("removeNodes".into(), json!([c["id"]]));
+                            }
+                        }
+                    }
+                    if rnd(5) == 0 && !patch.contains_key("removeNodes") {
+                        // A file or a symbol goes.
+                        let id = node(&mut rnd);
+                        patch.insert("removeNodes".into(), json!([id]));
+                    }
+                    if rnd(5) == 0 {
+                        patch.insert(
+                            "removeEdges".into(),
+                            json!([edges[rnd(edges.len())].0.clone()]),
+                        );
+                    }
+                    if rnd(4) == 0 {
+                        let parent = node(&mut rnd);
+                        let id = format!("r{round}-{}", rnd(3));
+                        patch.insert(
+                            "nodes".into(),
+                            json!([{"id": id, "kind": "symbol", "label": "n", "parentId": parent}]),
+                        );
+                        patch.insert("edges".into(), json!([{"id": format!("re{round}"), "kind": "call", "source": id, "target": node(&mut rnd)}]));
+                    }
+                    if !change_nodes.is_empty() {
+                        patch.insert("changeNodes".into(), json!(change_nodes));
+                    }
+                    if !change_edges.is_empty() {
+                        patch.insert("changeEdges".into(), json!(change_edges));
+                    }
+                    let _ = named;
+                    if patch.is_empty() {
+                        continue;
+                    }
+                    match either(&s, Value::Object(patch)) {
+                        Ok(next) => {
+                            accepted += 1;
+                            s = next;
+                        }
+                        Err(_) => refused += 1,
+                    }
+                }
+                assert!(
+                    accepted >= 8,
+                    "seed {seed}: only {accepted} patches accepted ({refused} refused)"
+                );
+                assert!(refused >= 3, "seed {seed}: only {refused} patches refused");
             }
         }
     }
