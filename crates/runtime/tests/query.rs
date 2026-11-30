@@ -217,3 +217,58 @@ fn stateless_dispatch_answers_the_same_as_the_session() {
     );
     assert_eq!(in_session["rows"], json!([["parse", 120]]));
 }
+
+/// #318: a session keeps the query store between queries and drops it with every change; its answers are those of a store
+/// built for each query (the stateless `dispatch` on the exported snapshot and content).
+#[test]
+fn a_kept_query_store_answers_like_a_fresh_one_after_every_change() {
+    let queries = [
+        "MATCH (n) RETURN count(*)",
+        "MATCH (x)-[r:calls]->(f) RETURN x.id, f.id, r.since ORDER BY x.id, f.id",
+        "MATCH (n:fn) WHERE n.loc > 0 RETURN n.id, n.loc ORDER BY n.id",
+    ];
+    let changes = [
+        json!({"op": "payload", "set": {"nodes": {"a": {"loc": 5}, "ghost": {"loc": 1}}, "edges": {"xa": {"since": 3}}}}),
+        json!({"op": "patch", "patch": {"nodes": [{"id": "c", "kind": "fn", "label": "new", "parentId": "pkg"}],
+            "edges": [{"id": "bc", "kind": "calls", "source": "b", "target": "c"}]}}),
+        json!({"op": "payload", "set": {"nodes": {"c": {"loc": 9}}}}),
+        // A node that the payload named before becomes known: it is no longer ignored.
+        json!({"op": "patch", "patch": {"nodes": [{"id": "ghost", "kind": "fn", "label": "g"}]}}),
+        json!({"op": "toggle", "nodeId": "pkg"}),
+        json!({"op": "patch", "patch": {"removeNodes": ["b"]}}),
+        json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}),
+    ];
+    let mut s = session();
+    let check = |s: &mut EngineSession, step: usize| {
+        let snapshot = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+        let content = ok(s.run_value(&json!({"op": "content"})));
+        for q in queries {
+            let kept = s.run_value(&json!({"op": "query", "query": q}));
+            let again = s.run_value(&json!({"op": "query", "query": q}));
+            assert!(s.query_index_kept());
+            let fresh = arqlet_runtime::dispatch(
+                &json!({"op": "query", "query": q, "snapshot": snapshot,
+                    "content": {"nodes": content["nodes"], "edges": content["edges"]}})
+                .to_string(),
+            );
+            let fresh: Value = serde_json::from_str(&fresh).unwrap();
+            let mut kept_cmp = kept.clone();
+            let mut fresh_cmp = fresh.clone();
+            // The stateless request has no content revision.
+            kept_cmp.as_object_mut().unwrap().remove("contentRevision");
+            fresh_cmp.as_object_mut().unwrap().remove("contentRevision");
+            assert_eq!(kept_cmp, fresh_cmp, "step {step}, {q}");
+            assert_eq!(kept, again, "step {step}, {q}");
+        }
+    };
+    check(&mut s, 0);
+    for (i, change) in changes.iter().enumerate() {
+        let answer = s.run_value(change);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(!s.query_index_kept(), "step {}: {}", i + 1, change["op"]);
+        check(&mut s, i + 1);
+    }
+    // Reads keep the store.
+    ok(s.run_value(&json!({"op": "details", "nodeId": "a"})));
+    assert!(s.query_index_kept());
+}

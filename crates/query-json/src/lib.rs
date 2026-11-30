@@ -21,7 +21,7 @@
 use arqlet_model::Graph;
 use arqlet_query::demand::{self, Target, Watching};
 use arqlet_query::{execute, EdgeId, GraphStore, Limits, NodeId, Value as Cell};
-use arqlet_query_model::{value_of, ModelStore, PayloadSource, VIRTUAL_KEYS};
+use arqlet_query_model::{value_of, ModelIndex, ModelStore, PayloadSource, VIRTUAL_KEYS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +45,32 @@ pub const DEFAULT_MAX_DEMAND_IDS: u64 = 256;
 
 /// Runs the request `v` over `graph` with the properties of `payload`.
 pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outcome, String> {
+    run_with(ModelStore::new(graph, payload), graph, payload, v)
+}
+
+/// `run` over an index the host kept for `graph` (see [`ModelIndex`]) and the count of payload entries that name ids the graph
+/// does not have ([`ModelIndex::ignored_payload`]): nothing in it grows with the graph. The same answer as `run`.
+pub fn run_indexed(
+    graph: &Graph,
+    index: &ModelIndex,
+    ignored: usize,
+    payload: &dyn PayloadSource,
+    v: &Value,
+) -> Result<Outcome, String> {
+    run_with(
+        ModelStore::with_index(graph, index, payload, ignored),
+        graph,
+        payload,
+        v,
+    )
+}
+
+fn run_with(
+    store: ModelStore,
+    graph: &Graph,
+    payload: &dyn PayloadSource,
+    v: &Value,
+) -> Result<Outcome, String> {
     let text = v["query"]
         .as_str()
         .ok_or("A query request needs the query text in `query`")?;
@@ -81,7 +107,6 @@ pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outc
         limits.max_hops = n.min(u32::MAX as u64) as u32;
     }
 
-    let store = ModelStore::new(graph, payload);
     let plan = arqlet_query_cypher::lower(text)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
     let failed = |e: arqlet_query::QueryError| format!("query {}: {}", e.class.as_str(), e.message);

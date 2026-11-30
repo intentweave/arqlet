@@ -20,7 +20,7 @@
 
 use arqlet_model::Graph;
 use arqlet_query::{Direction, EdgeId, EdgeRef, GraphStore, NodeId, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// The keys a query reads from the model itself; a payload may not use them.
 pub const VIRTUAL_KEYS: [&str; 5] = ["id", "kind", "label", "parentId", "weight"];
@@ -153,52 +153,167 @@ pub fn value_of(json: &serde_json::Value) -> Result<Value, String> {
     })
 }
 
-/// A graph and its payload as a [`GraphStore`].
-pub struct ModelStore<'a> {
-    graph: &'a Graph,
-    payload: &'a dyn PayloadSource,
+/// Deterministic 64-bit hash of an id (FNV-1a), for the sorted id tables of [`ModelIndex`]; never platform dependent.
+fn hash_id(id: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in id.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// The structural index of a graph that a [`ModelStore`] reads through: which edges are resolved, their ends, the edges of
+/// every node in the order of their ids, and sorted tables of id hashes (to find a node or a resolved edge by id without
+/// copying the ids). It owns no reference to the graph, so a host (a session) may keep it beside the graph for as long as
+/// the graph does not change, and build a store over it for each query ([`ModelStore::with_index`]). It is valid for the
+/// graph it was built from and for no other; a host that changes the graph builds it again.
+#[derive(Clone, Debug, Default)]
+pub struct ModelIndex {
     /// For each resolved edge, in graph order: its index in `graph.edges`, its source and its target (node indices).
     edges: Vec<(usize, u32, u32)>,
     /// For each node, the resolved edges that start and that end at it, ascending.
     out: Vec<Vec<u32>>,
     incoming: Vec<Vec<u32>>,
+    /// `(hash of the id, node index)`, ascending; ids that occur twice resolve to the last node, as a map of the nodes would.
+    node_ids: Vec<(u64, u32)>,
+    /// `(hash of the id, index into the graph's edges)` of the resolved edges, ascending.
+    edge_ids: Vec<(u64, u32)>,
+    nodes: usize,
+    graph_edges: usize,
+}
+
+impl ModelIndex {
+    /// Indexes the graph. Cost: one pass over the nodes and the edges, and a sort of the id tables.
+    pub fn new(graph: &Graph) -> ModelIndex {
+        let mut node_ids: Vec<(u64, u32)> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (hash_id(&n.id), i as u32))
+            .collect();
+        node_ids.sort_unstable();
+        let mut index = ModelIndex {
+            node_ids,
+            nodes: graph.nodes.len(),
+            graph_edges: graph.edges.len(),
+            ..ModelIndex::default()
+        };
+        index.out = vec![Vec::new(); graph.nodes.len()];
+        index.incoming = vec![Vec::new(); graph.nodes.len()];
+        for (i, edge) in graph.edges.iter().enumerate() {
+            let source = index.node_of(graph, &edge.source);
+            let target = edge.target.as_deref().and_then(|t| index.node_of(graph, t));
+            let (Some(source), Some(target)) = (source, target) else {
+                continue; // unresolved: not in the store
+            };
+            let id = index.edges.len() as u32;
+            index.edges.push((i, source, target));
+            index.edge_ids.push((hash_id(&edge.id), i as u32));
+            index.out[source as usize].push(id);
+            index.incoming[target as usize].push(id);
+        }
+        index.edge_ids.sort_unstable();
+        index
+    }
+
+    /// Whether the index describes a graph of this size (a cheap check against using it for another graph; it does not
+    /// prove that the graph is the one it was built from).
+    pub fn fits(&self, graph: &Graph) -> bool {
+        self.nodes == graph.nodes.len() && self.graph_edges == graph.edges.len()
+    }
+
+    /// The last node with this id.
+    fn node_of(&self, graph: &Graph, id: &str) -> Option<u32> {
+        let h = hash_id(id);
+        let end = self.node_ids.partition_point(|&(x, _)| x <= h);
+        self.node_ids[..end]
+            .iter()
+            .rev()
+            .take_while(|&&(x, _)| x == h)
+            .map(|&(_, i)| i)
+            .find(|&i| graph.nodes[i as usize].id == id)
+    }
+
+    fn has_resolved_edge(&self, graph: &Graph, id: &str) -> bool {
+        let h = hash_id(id);
+        let start = self.edge_ids.partition_point(|&(x, _)| x < h);
+        self.edge_ids[start..]
+            .iter()
+            .take_while(|&&(x, _)| x == h)
+            .any(|&(_, i)| graph.edges[i as usize].id == id)
+    }
+
+    /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
+    pub fn ignored_payload(&self, graph: &Graph, payload: &dyn PayloadSource) -> usize {
+        payload.unknown(&|id| self.node_of(graph, id).is_some(), &|id| {
+            self.has_resolved_edge(graph, id)
+        })
+    }
+
+    /// Approximate heap bytes of the index.
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let lists = |v: &Vec<Vec<u32>>| {
+            v.capacity() * size_of::<Vec<u32>>() + v.iter().map(|l| l.capacity() * 4).sum::<usize>()
+        };
+        self.edges.capacity() * size_of::<(usize, u32, u32)>()
+            + lists(&self.out)
+            + lists(&self.incoming)
+            + (self.node_ids.capacity() + self.edge_ids.capacity()) * size_of::<(u64, u32)>()
+    }
+}
+
+enum IndexRef<'a> {
+    Owned(Box<ModelIndex>),
+    Borrowed(&'a ModelIndex),
+}
+
+impl std::ops::Deref for IndexRef<'_> {
+    type Target = ModelIndex;
+    fn deref(&self) -> &ModelIndex {
+        match self {
+            IndexRef::Owned(i) => i,
+            IndexRef::Borrowed(i) => i,
+        }
+    }
+}
+
+/// A graph and its payload as a [`GraphStore`].
+pub struct ModelStore<'a> {
+    graph: &'a Graph,
+    payload: &'a dyn PayloadSource,
+    index: IndexRef<'a>,
     ignored: usize,
 }
 
 impl<'a> ModelStore<'a> {
     /// Indexes the graph. Cost: one pass over the nodes and the edges.
     pub fn new(graph: &'a Graph, payload: &'a dyn PayloadSource) -> ModelStore<'a> {
-        let index: HashMap<&str, u32> = graph
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.id.as_str(), i as u32))
-            .collect(); // only to find a node by id; never iterated
-        let mut edges = Vec::new();
-        let mut out = vec![Vec::new(); graph.nodes.len()];
-        let mut incoming = vec![Vec::new(); graph.nodes.len()];
-        let mut resolved: HashMap<&str, ()> = HashMap::new(); // only to find an edge by id; never iterated
-        for (i, edge) in graph.edges.iter().enumerate() {
-            let source = index.get(edge.source.as_str());
-            let target = edge.target.as_deref().and_then(|t| index.get(t));
-            let (Some(&source), Some(&target)) = (source, target) else {
-                continue; // unresolved: not in the store
-            };
-            let id = edges.len() as u32;
-            edges.push((i, source, target));
-            resolved.insert(edge.id.as_str(), ());
-            out[source as usize].push(id);
-            incoming[target as usize].push(id);
-        }
-        let ignored = payload.unknown(&|id| index.contains_key(id), &|id| {
-            resolved.contains_key(id)
-        });
+        let index = ModelIndex::new(graph);
+        let ignored = index.ignored_payload(graph, payload);
         ModelStore {
             graph,
             payload,
-            edges,
-            out,
-            incoming,
+            index: IndexRef::Owned(Box::new(index)),
+            ignored,
+        }
+    }
+
+    /// A store over an index the host kept (see [`ModelIndex`]), with the count of ignored payload entries it kept for the
+    /// same payload ([`ModelIndex::ignored_payload`]). Cost: none that grows with the graph. Panics when the index was built
+    /// for a graph of another size.
+    pub fn with_index(
+        graph: &'a Graph,
+        index: &'a ModelIndex,
+        payload: &'a dyn PayloadSource,
+        ignored: usize,
+    ) -> ModelStore<'a> {
+        assert!(index.fits(graph), "the index belongs to another graph");
+        ModelStore {
+            graph,
+            payload,
+            index: IndexRef::Borrowed(index),
             ignored,
         }
     }
@@ -215,7 +330,7 @@ impl<'a> ModelStore<'a> {
 
     /// The id of an edge of the graph.
     pub fn edge_id(&self, edge: EdgeId) -> &str {
-        &self.graph.edges[self.edges[edge.0 as usize].0].id
+        &self.graph.edges[self.index.edges[edge.0 as usize].0].id
     }
 }
 
@@ -244,15 +359,15 @@ impl GraphStore for ModelStore<'_> {
     }
 
     fn edge_count(&self) -> usize {
-        self.edges.len()
+        self.index.edges.len()
     }
 
     fn edge_type(&self, edge: EdgeId) -> &str {
-        &self.graph.edges[self.edges[edge.0 as usize].0].kind
+        &self.graph.edges[self.index.edges[edge.0 as usize].0].kind
     }
 
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
-        let e = &self.graph.edges[self.edges[edge.0 as usize].0];
+        let e = &self.graph.edges[self.index.edges[edge.0 as usize].0];
         match key {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
@@ -270,18 +385,18 @@ impl GraphStore for ModelStore<'_> {
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         let n = node.0 as usize;
         let at = |e: u32, outgoing: bool| {
-            let (_, source, target) = self.edges[e as usize];
+            let (_, source, target) = self.index.edges[e as usize];
             EdgeRef {
                 edge: EdgeId(e),
                 other: NodeId(if outgoing { target } else { source }),
             }
         };
         match direction {
-            Direction::Out => out.extend(self.out[n].iter().map(|&e| at(e, true))),
-            Direction::In => out.extend(self.incoming[n].iter().map(|&e| at(e, false))),
+            Direction::Out => out.extend(self.index.out[n].iter().map(|&e| at(e, true))),
+            Direction::In => out.extend(self.index.incoming[n].iter().map(|&e| at(e, false))),
             Direction::Both => {
                 // Merge the two ascending lists by edge id; a self-loop is in both and is listed once.
-                let (a, b) = (&self.out[n], &self.incoming[n]);
+                let (a, b) = (&self.index.out[n], &self.index.incoming[n]);
                 let (mut i, mut j) = (0, 0);
                 while i < a.len() || j < b.len() {
                     let next_a = a.get(i).copied().unwrap_or(u32::MAX);

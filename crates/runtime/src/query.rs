@@ -74,16 +74,91 @@ fn content_of(v: &Value) -> Result<Content, String> {
     })
 }
 
+/// Provisional (#318): what a session keeps of the query store between queries, so that a query does not index the whole
+/// graph again: the structural index of the source graph and the count of content entries that name ids it does not have.
+/// The session drops it with every request that could change the source graph or its content, and builds it again lazily
+/// at the next query; the content revision it was counted for is checked on every use.
+#[cfg(not(feature = "query"))]
+#[derive(Default)]
+pub struct QueryCache;
+
+#[cfg(feature = "query")]
+#[derive(Default)]
+pub struct QueryCache {
+    kept: Option<Kept>,
+}
+
+#[cfg(feature = "query")]
+struct Kept {
+    index: arqlet_query_model::ModelIndex,
+    ignored: usize,
+    content_revision: u64,
+}
+
+impl QueryCache {
+    /// Forgets the index (the source graph or the content may have changed).
+    pub fn clear(&mut self) {
+        *self = QueryCache::default();
+    }
+
+    /// Whether an index is kept (tests and the memory report).
+    pub fn is_built(&self) -> bool {
+        #[cfg(feature = "query")]
+        return self.kept.is_some();
+        #[cfg(not(feature = "query"))]
+        false
+    }
+
+    /// Approximate heap bytes of the kept index.
+    pub fn heap_bytes(&self) -> usize {
+        #[cfg(feature = "query")]
+        return self.kept.as_ref().map_or(0, |k| k.index.heap_bytes());
+        #[cfg(not(feature = "query"))]
+        0
+    }
+}
+
 #[cfg(not(feature = "query"))]
 pub fn query_on(_: &Snapshot, _: Option<&Content>, _: &Value) -> Result<Value, String> {
     Err("query is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
 }
 
-/// The answer to a `query` request on a snapshot the caller holds (a session's), with its content.
+#[cfg(not(feature = "query"))]
+pub fn query_cached(
+    _: &Snapshot,
+    _: Option<&Content>,
+    _: &mut QueryCache,
+    _: &Value,
+) -> Result<Value, String> {
+    Err("query is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
+}
+
+/// The answer to a `query` request on a snapshot the caller holds, with its content; the store is built for this request.
 #[cfg(feature = "query")]
 pub fn query_on(
     snapshot: &Snapshot,
     content: Option<&Content>,
+    v: &Value,
+) -> Result<Value, String> {
+    answer_on(snapshot, content, None, v)
+}
+
+/// `query_on` for a session: the store's index is kept in `cache` and reused while the session does not clear it (#318).
+#[cfg(feature = "query")]
+pub fn query_cached(
+    snapshot: &Snapshot,
+    content: Option<&Content>,
+    cache: &mut QueryCache,
+    v: &Value,
+) -> Result<Value, String> {
+    answer_on(snapshot, content, Some(cache), v)
+}
+
+#[cfg(feature = "query")]
+fn answer_on(
+    snapshot: &Snapshot,
+    content: Option<&Content>,
+    cache: Option<&mut QueryCache>,
     v: &Value,
 ) -> Result<Value, String> {
     use arqlet_model::Graph;
@@ -153,7 +228,28 @@ pub fn query_on(
         content,
         skipped: Counter::new(0),
     };
-    let outcome = arqlet_query_json::run(graph, &source, v)?;
+    let outcome = match cache {
+        None => arqlet_query_json::run(graph, &source, v)?,
+        Some(cache) => {
+            let revision = content.map_or(0, |c| c.revision);
+            let stale = cache.kept.as_ref().is_none_or(|k| !k.index.fits(graph));
+            if stale {
+                let index = arqlet_query_model::ModelIndex::new(graph);
+                let ignored = index.ignored_payload(graph, &source);
+                cache.kept = Some(Kept {
+                    index,
+                    ignored,
+                    content_revision: revision,
+                });
+            }
+            let kept = cache.kept.as_mut().expect("just built");
+            if kept.content_revision != revision {
+                kept.ignored = kept.index.ignored_payload(graph, &source);
+                kept.content_revision = revision;
+            }
+            arqlet_query_json::run_indexed(graph, &kept.index, kept.ignored, &source, v)?
+        }
+    };
     let mut answer = outcome.answer;
     // Provisional (#278): a demand (or its refusal) is the whole answer.
     if answer["ok"] == json!(false) {
