@@ -171,3 +171,144 @@ fn query_store_bench() {
         );
     }
 }
+
+/// #314: the first query after a small patch, with the kept index rebuilt (what a patch did before: it dropped the index)
+/// and carried over the patch; and the queries that walk the graph. Ignored by default; run it with
+/// `QS_SIZES=50000,200000,1000000 QS_RUNS=5 cargo test --release -p arqlet-runtime --features query --test all query_patch_bench -- --ignored --nocapture`.
+/// The graph is the one of `query_store_bench` (seed `SEED`) without properties. A patch of `k` adds `k` nodes with one edge
+/// each (to seeded random nodes) and changes the kind of `k` nodes. "rebuild" drops the index before the patch (the operation
+/// `dropQueryStore` is unknown, and an unknown operation drops it), "carry" keeps it; the times are p50 over `QS_RUNS`.
+#[test]
+#[ignore]
+fn query_patch_bench() {
+    let sizes: Vec<usize> = std::env::var("QS_SIZES")
+        .unwrap_or_else(|_| "50000,200000".into())
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    let runs: usize = std::env::var("QS_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(5);
+    let first = "MATCH (a {id: 'n7'})-[]-(b) RETURN count(b)";
+    for n in sizes {
+        let mut s = EngineSession::new();
+        let t = Instant::now();
+        let a = s.run_value(&json!({"op": "import", "graph": graph(n), "limit": 1000,
+            "options": {"levelOfDetail": {"depth": 0}}, "scene": false}));
+        assert_eq!(a["ok"], true, "{a}");
+        println!(
+            "nodes {n}: import {:.0} ms, heap estimate {:.1} MB",
+            t.elapsed().as_secs_f64() * 1e3,
+            s.heap_estimate() as f64 / 1e6
+        );
+        let before = s.heap_estimate();
+        let t = Instant::now();
+        let a = s.run_value(&json!({"op": "query", "query": first}));
+        assert_eq!(a["ok"], true, "{a}");
+        println!(
+            "  first query (builds the index) {:.1} ms; index {:.1} MB = {:.1} bytes per node",
+            t.elapsed().as_secs_f64() * 1e3,
+            (s.heap_estimate() - before) as f64 / 1e6,
+            (s.heap_estimate() - before) as f64 / n as f64
+        );
+        let mut rng = SEED + 2;
+        let mut serial = 0usize;
+        for k in [1usize, 100, 1000] {
+            for mode in ["rebuild", "carry"] {
+                let (mut patch_ms, mut query_ms) = (Vec::new(), Vec::new());
+                for _ in 0..runs {
+                    if mode == "rebuild" {
+                        let _ = s.run_value(&json!({"op": "dropQueryStore"}));
+                    } else {
+                        // The index is there (a query before), as a session that queries between patches has it.
+                        let _ = s.run_value(&json!({"op": "query", "query": first}));
+                    }
+                    let new_nodes: Vec<Value> = (0..k)
+                        .map(|_| {
+                            serial += 1;
+                            json!({"id": format!("p{serial}"), "kind": format!("kind{}", serial % KINDS),
+                                "label": "added", "parentId": format!("c{}", serial % KINDS)})
+                        })
+                        .collect();
+                    let new_edges: Vec<Value> = new_nodes
+                        .iter()
+                        .map(|node| {
+                            let b = next(&mut rng) as usize % n;
+                            json!({"id": format!("q{}", node["id"].as_str().unwrap()), "kind": "calls",
+                                "source": node["id"], "target": format!("n{b}")})
+                        })
+                        .collect();
+                    let changes: Vec<Value> = (0..k)
+                        .map(|_| {
+                            json!({"id": format!("n{}", next(&mut rng) as usize % n),
+                                "kind": format!("kind{}", next(&mut rng) as usize % KINDS)})
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        // One change per node.
+                        .fold(Vec::new(), |mut all: Vec<Value>, c| {
+                            if !all.iter().any(|x| x["id"] == c["id"]) {
+                                all.push(c);
+                            }
+                            all
+                        });
+                    let t = Instant::now();
+                    let a = s.run_value(&json!({"op": "patch", "scene": false,
+                        "patch": {"nodes": new_nodes, "edges": new_edges, "changeNodes": changes}}));
+                    patch_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                    assert_eq!(a["ok"], true, "{a}");
+                    let t = Instant::now();
+                    let a = s.run_value(&json!({"op": "query", "query": first}));
+                    query_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                    assert_eq!(a["ok"], true, "{a}");
+                }
+                println!(
+                    "  patch of {k:4} (+nodes, +edges, ~kinds), {mode:7}: patch p50 {:8.2} ms, first query p50 {:8.2} ms, together {:8.2} ms",
+                    p50(patch_ms.clone()),
+                    p50(query_ms.clone()),
+                    p50(patch_ms.iter().zip(&query_ms).map(|(a, b)| a + b).collect())
+                );
+            }
+        }
+        println!("  index stats {:?}", s.query_index_stats());
+        let walks: [(&str, String); 3] = [
+            (
+                "anchored *1..3",
+                format!(
+                    "MATCH (a {{id: 'n{}'}})-[*1..3]->(b) RETURN count(DISTINCT b)",
+                    n / 3
+                ),
+            ),
+            (
+                "reachability *1..6 (undirected)",
+                format!(
+                    "MATCH (a {{id: 'n{}'}})-[*1..6]-(b) RETURN count(DISTINCT b)",
+                    n / 3
+                ),
+            ),
+            (
+                "anchored 1 hop + count",
+                format!("MATCH (a {{id: 'n{}'}})-[]-(b) RETURN count(b)", n / 3),
+            ),
+        ];
+        for (name, q) in walks {
+            let request = json!({"op": "query", "query": q});
+            let warm = s.run_value(&request);
+            assert_eq!(warm["ok"], true, "{name}: {warm}");
+            let times: Vec<f64> = (0..runs.max(5))
+                .map(|_| {
+                    let t = Instant::now();
+                    let a = s.run_value(&request);
+                    assert_eq!(a["rows"], warm["rows"]);
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            println!(
+                "  {name:34} p50 {:9.2} ms   rows {}",
+                p50(times),
+                warm["rows"]
+            );
+        }
+    }
+}

@@ -452,6 +452,19 @@ layout scheduling.
   2026-11-11 for 0.2.1 after organic layouts and the cluster overview were found to differ between a native build and
   the browser. Used as a dependency, no code copied.
 
+## The kept query index (#314, provisional)
+
+`ModelIndex` (`crates/query-model`) keeps, per source graph: the resolved edges as `(graph position, source, target)`, a CSR
+per direction (`Rows`: offsets into one array of edge ids, ascending within a node, so `edges_of` yields the order it always
+did) with an overlay of whole rows for the nodes a patch touched, the id tables of `arqlet_model::ids`, label lists, and the
+positions of unresolved edges. `apply_patch(old, new, patch)` carries it over a patch: additions extend the tables
+(`Table::extended`), removals renumber them (`Table::renumbered`) after a walk over the old and new id lists, kind changes
+move a node between label lists, moved ends edit two rows. Added edges and node/kind changes cost what they touch; the overlay
+is folded into a fresh CSR (two counting sorts) when it holds more than an eighth of the nodes (64 to 65 536 rows) or
+when something is removed. `Err` means "cannot say it equals a fresh index": the session (`QueryCache::carry`) drops it. The
+session keeps the `Arc` of the source graph the index describes (so its address cannot be reused) and the snapshot revision, and
+uses the index only when both still match; the content revision is checked as before.
+
 ## Dependency of the query layer (ADR 0021)
 
 A dependency of `arqlet-query-cypher` since stage M1 began (ADR 0021 accepted 2026-11-21). It was recorded here first, as

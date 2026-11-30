@@ -154,18 +154,109 @@ pub fn value_of(json: &serde_json::Value) -> Result<Value, String> {
     })
 }
 
+/// Provisional (#314): the edges of every node in one direction as a CSR (an offset per node into one array of edge ids,
+/// ascending within a node), with a small overlay for the nodes a patch touched. A touched node's whole row is copied into
+/// the overlay and edited there; a read looks at the overlay first. The overlay is folded back into a fresh CSR
+/// ([`Rows::compact`]) when it holds many rows, so the cost of a read stays one slice either way.
+#[derive(Clone, Debug, Default)]
+struct Rows {
+    /// `off[n]..off[n + 1]` is the row of node `n` in `data`, for the nodes the base was built for.
+    off: Vec<u32>,
+    data: Vec<u32>,
+    /// Whole rows that replace the base's (and the rows of nodes added since the base was built).
+    overlay: std::collections::HashMap<u32, Vec<u32>>,
+}
+
+impl Rows {
+    /// The CSR of `edges`, `pick` naming the node of an edge that the row belongs to (counting sort: the edges of a row stay
+    /// in the order of their ids).
+    fn build(nodes: usize, edges: &[(u32, u32, u32)], pick: fn(&(u32, u32, u32)) -> u32) -> Rows {
+        let mut off = vec![0u32; nodes + 1];
+        for e in edges {
+            off[pick(e) as usize + 1] += 1;
+        }
+        for n in 0..nodes {
+            off[n + 1] += off[n];
+        }
+        let mut cursor: Vec<u32> = off[..nodes].to_vec();
+        let mut data = vec![0u32; edges.len()];
+        for (id, e) in edges.iter().enumerate() {
+            let at = &mut cursor[pick(e) as usize];
+            data[*at as usize] = id as u32;
+            *at += 1;
+        }
+        Rows {
+            off,
+            data,
+            overlay: Default::default(),
+        }
+    }
+
+    fn get(&self, node: u32) -> &[u32] {
+        if !self.overlay.is_empty() {
+            if let Some(row) = self.overlay.get(&node) {
+                return row;
+            }
+        }
+        let n = node as usize;
+        if n + 1 < self.off.len() {
+            &self.data[self.off[n] as usize..self.off[n + 1] as usize]
+        } else {
+            &[]
+        }
+    }
+
+    /// The row of `node` for a change: copied into the overlay on the first one.
+    fn edit(&mut self, node: u32) -> &mut Vec<u32> {
+        if !self.overlay.contains_key(&node) {
+            let row = self.get(node).to_vec();
+            self.overlay.insert(node, row);
+        }
+        self.overlay.get_mut(&node).expect("just inserted")
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.off.capacity() * 4
+            + self.data.capacity() * 4
+            + self
+                .overlay
+                .values()
+                .map(|r| r.capacity() * 4 + std::mem::size_of::<(u32, Vec<u32>)>() + 8)
+                .sum::<usize>()
+    }
+}
+
+/// How many touched rows (per direction) the overlay may hold before the CSR is built again, for a graph of `nodes` nodes:
+/// an eighth of them (at least 64, at most 65 536). A rebuild is two counting sorts over the edges; an overlay row is a copy
+/// of one row and a hash lookup on every read of a row.
+fn overlay_limit(nodes: usize) -> usize {
+    (nodes / 8 + 64).min(65_536)
+}
+
+/// What happened to an index by [`ModelIndex::apply_patch`], for tests and measurements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Maintained in place; the CSR was folded (the overlay got too large, or nodes or edges were removed).
+    Compacted,
+    /// Maintained in place; touched rows are in the overlay.
+    Overlay,
+}
+
 /// The structural index of a graph that a [`ModelStore`] reads through: which edges are resolved, their ends, the edges of
-/// every node in the order of their ids, and sorted tables of id hashes (to find a node or a resolved edge by id without
-/// copying the ids). It owns no reference to the graph, so a host (a session) may keep it beside the graph for as long as
-/// the graph does not change, and build a store over it for each query ([`ModelStore::with_index`]). It is valid for the
-/// graph it was built from and for no other; a host that changes the graph builds it again.
+/// every node in the order of their ids (a CSR per direction, #314), and sorted tables of id hashes (to find a node or a
+/// resolved edge by id without copying the ids). It owns no reference to the graph, so a host (a session) may keep it
+/// beside the graph for as long as the graph does not change, and build a store over it for each query
+/// ([`ModelStore::with_index`]). It is valid for the graph it was built from and for no other; a host that changes the graph
+/// either builds it again or, for a patch, carries it over ([`ModelIndex::apply_patch`]).
 #[derive(Clone, Debug, Default)]
 pub struct ModelIndex {
     /// For each resolved edge, in graph order: its index in `graph.edges`, its source and its target (node indices).
-    edges: Vec<(usize, u32, u32)>,
+    edges: Vec<(u32, u32, u32)>,
     /// For each node, the resolved edges that start and that end at it, ascending.
-    out: Vec<Vec<u32>>,
-    incoming: Vec<Vec<u32>>,
+    out: Rows,
+    incoming: Rows,
+    /// The graph edges that are not in `edges` (an end is missing), by position, ascending.
+    unresolved: Vec<u32>,
     /// Node ids to positions (an id that occurs twice resolves to the last node, as a map of the nodes would), and the
     /// ids of the resolved edges to their place in `edges`. `arqlet_model::ids` tables: bounded under colliding ids.
     node_ids: Table,
@@ -173,16 +264,20 @@ pub struct ModelIndex {
     /// Whether two nodes have the same id (then an id seek is not offered; the scan finds them all).
     repeated_node_id: bool,
     /// Postings per label (#322): the nodes that have the label, ascending (graph order, so a scan over them meets the
-    /// nodes in the order the full scan does). Labels in the order of their first node. A node set of several labels
-    /// (#303) adds its node to each of its labels' lists.
+    /// nodes in the order the full scan does). A node set of several labels (#303) adds its node to each of its labels'
+    /// lists. A label whose last node went (a patch) keeps an empty list; `label_counts` leaves it out and orders the
+    /// others by their first node, as a fresh index lists them.
     postings: Vec<(String, Vec<u32>)>,
-    /// Label to its place in `postings`.
+    /// Label to its place in `postings`, and for each node the place of its label.
     label_at: std::collections::HashMap<String, usize>,
+    label_of: Vec<u32>,
     nodes: usize,
     graph_edges: usize,
     /// Where the graph it was built from lived (see [`ModelIndex::fits`]).
     address: usize,
 }
+
+const GONE: u32 = u32::MAX;
 
 impl ModelIndex {
     /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
@@ -196,37 +291,44 @@ impl ModelIndex {
             address: graph as *const Graph as usize,
             ..ModelIndex::default()
         };
+        index.label_of = Vec::with_capacity(graph.nodes.len());
         for (i, node) in graph.nodes.iter().enumerate() {
-            let at = match index.label_at.get(node.kind.as_str()) {
-                Some(&at) => at,
-                None => {
-                    index.postings.push((node.kind.clone(), Vec::new()));
-                    index
-                        .label_at
-                        .insert(node.kind.clone(), index.postings.len() - 1);
-                    index.postings.len() - 1
-                }
-            };
+            let at = index.label_place(&node.kind);
             index.postings[at].1.push(i as u32);
+            index.label_of.push(at as u32);
         }
-        index.out = vec![Vec::new(); graph.nodes.len()];
-        index.incoming = vec![Vec::new(); graph.nodes.len()];
         for (i, edge) in graph.edges.iter().enumerate() {
             let source = index.node_of(graph, &edge.source);
             let target = edge.target.as_deref().and_then(|t| index.node_of(graph, t));
             let (Some(source), Some(target)) = (source, target) else {
+                index.unresolved.push(i as u32);
                 continue; // unresolved: not in the store
             };
-            let id = index.edges.len() as u32;
-            index.edges.push((i, source, target));
-            index.out[source as usize].push(id);
-            index.incoming[target as usize].push(id);
+            index.edges.push((i as u32, source, target));
         }
         let (edge_ids, _) = Table::first(index.edges.len(), |p| {
-            graph.edges[index.edges[p].0].id.as_str()
+            graph.edges[index.edges[p].0 as usize].id.as_str()
         });
         index.edge_ids = edge_ids;
+        index.fold_rows();
         index
+    }
+
+    /// The place of a label in `postings`, added at the end when it is new.
+    fn label_place(&mut self, kind: &str) -> usize {
+        if let Some(&at) = self.label_at.get(kind) {
+            return at;
+        }
+        self.postings.push((kind.to_string(), Vec::new()));
+        self.label_at
+            .insert(kind.to_string(), self.postings.len() - 1);
+        self.postings.len() - 1
+    }
+
+    /// The CSR built again from `edges`, the overlay empty.
+    fn fold_rows(&mut self) {
+        self.out = Rows::build(self.nodes, &self.edges, |e| e.1);
+        self.incoming = Rows::build(self.nodes, &self.edges, |e| e.2);
     }
 
     /// Whether the index may describe this graph: the same object (address) of the same size. A host that keeps an index
@@ -246,9 +348,18 @@ impl ModelIndex {
     }
 
     fn has_resolved_edge(&self, graph: &Graph, id: &str) -> bool {
+        self.edge_of(graph, id).is_some()
+    }
+
+    /// Whether `graph` has a resolved edge (one the store holds) with this id.
+    pub fn has_edge(&self, graph: &Graph, id: &str) -> bool {
+        self.has_resolved_edge(graph, id)
+    }
+
+    /// The place in `edges` of the resolved edge with this id.
+    fn edge_of(&self, graph: &Graph, id: &str) -> Option<usize> {
         self.edge_ids
-            .get(id, |p| graph.edges[self.edges[p].0].id.as_str())
-            .is_some()
+            .get(id, |p| graph.edges[self.edges[p].0 as usize].id.as_str())
     }
 
     /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
@@ -261,12 +372,11 @@ impl ModelIndex {
     /// Approximate heap bytes of the index.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
-        let lists = |v: &Vec<Vec<u32>>| {
-            v.capacity() * size_of::<Vec<u32>>() + v.iter().map(|l| l.capacity() * 4).sum::<usize>()
-        };
-        self.edges.capacity() * size_of::<(usize, u32, u32)>()
-            + lists(&self.out)
-            + lists(&self.incoming)
+        self.edges.capacity() * size_of::<(u32, u32, u32)>()
+            + self.out.heap_bytes()
+            + self.incoming.heap_bytes()
+            + self.unresolved.capacity() * 4
+            + self.label_of.capacity() * 4
             + self.node_ids.heap_bytes()
             + self.edge_ids.heap_bytes()
             + self.postings.capacity() * size_of::<(String, Vec<u32>)>()
@@ -290,9 +400,371 @@ impl ModelIndex {
             .map_or(&[][..], |&at| &self.postings[at].1)
     }
 
+    /// Each label some node has, with its count, ordered by the first node that has it.
+    fn label_counts(&self) -> Vec<(String, usize)> {
+        let mut live: Vec<&(String, Vec<u32>)> = self
+            .postings
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .collect();
+        live.sort_by_key(|(_, l)| l[0]);
+        live.into_iter()
+            .map(|(k, l)| (k.clone(), l.len()))
+            .collect()
+    }
+
     /// Whether the id tables are hash tables (false: colliding ids made them sorted lists). For tests.
     pub fn is_hashed(&self) -> bool {
         self.node_ids.is_hashed() && self.edge_ids.is_hashed()
+    }
+
+    /// How many node rows the overlay holds (out and in together); 0 right after a build or a compaction. For tests and
+    /// measurements.
+    pub fn overlay_rows(&self) -> usize {
+        self.out.overlay.len() + self.incoming.overlay.len()
+    }
+
+    /// Whether this index answers every read as `other` does for `graph` (the graph both describe): the same resolved
+    /// edges and ends, the same edges of every node in both directions, the same label lists in the same order, the same
+    /// id lookups. For tests of [`ModelIndex::apply_patch`] against a fresh index.
+    pub fn equivalent(&self, other: &ModelIndex, graph: &Graph) -> Result<(), String> {
+        let same = |what: &str, ok: bool| {
+            if ok {
+                Ok(())
+            } else {
+                Err(format!("differs: {what}"))
+            }
+        };
+        same(
+            "sizes",
+            self.nodes == other.nodes && self.graph_edges == other.graph_edges,
+        )?;
+        same("edges", self.edges == other.edges)?;
+        same("unresolved", self.unresolved == other.unresolved)?;
+        same(
+            "repeated id",
+            self.repeated_node_id == other.repeated_node_id,
+        )?;
+        same("label counts", self.label_counts() == other.label_counts())?;
+        for (label, _) in self.label_counts() {
+            same(
+                "label list",
+                self.nodes_labelled(&label) == other.nodes_labelled(&label),
+            )?;
+        }
+        same("label_of", self.label_of.len() == self.nodes)?;
+        for n in 0..self.nodes as u32 {
+            same("out", self.out.get(n) == other.out.get(n))?;
+            same("in", self.incoming.get(n) == other.incoming.get(n))?;
+            let id = &graph.nodes[n as usize].id;
+            same(
+                "node id",
+                self.node_of(graph, id) == other.node_of(graph, id),
+            )?;
+        }
+        for e in graph.edges.iter() {
+            same(
+                "edge id",
+                self.edge_of(graph, &e.id) == other.edge_of(graph, &e.id),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Carries the index over a patch: `self` describes `old`, `new` is `old` with `patch` applied (changes in place, then
+    /// removals with everything below the removed nodes and the edges at them, then the additions; lists keep their order,
+    /// what is added goes at the end). Costs what the patch touches, plus a pass over the nodes and edges when something is
+    /// removed or the overlay is folded; `Err` when it cannot say that the result describes `new` exactly (a case it does
+    /// not cover, or a graph that is not what the patch should have made): the caller then builds a fresh index and drops
+    /// this one, which may be half changed.
+    ///
+    /// Covered: added nodes and edges, removed nodes and edges, `changeNodes` (the label `kind` is what the index sees),
+    /// `changeEdges` that move ends. Not covered (`Err`): a graph with a repeated node id, a change that makes an edge
+    /// resolved or unresolved, an added node that resolves an edge left out before, and any mismatch of the sizes.
+    pub fn apply_patch(
+        &mut self,
+        old: &Graph,
+        new: &Graph,
+        patch: &arqlet_model::GraphPatch,
+    ) -> Result<Applied, &'static str> {
+        if !self.fits(old) || self.repeated_node_id {
+            return Err("the index does not describe the old graph");
+        }
+        let old_nodes = self.nodes;
+        let added_nodes = patch.nodes.len();
+        // The edges the patch adds are those with a target (the others are counted as omitted and not in the graph).
+        let fresh_edges: Vec<&arqlet_model::Edge> =
+            patch.edges.iter().filter(|e| e.target.is_some()).collect();
+        let removing = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
+        let mut compacted = false;
+        let (kept_nodes, kept_graph_edges);
+        // What `removing` renumbers: the old edge table and the new place of each resolved edge (made after the additions).
+        let mut renumber: Option<(Table, Vec<u32>, usize)> = None;
+
+        // 1. Removals: what stays, in the old order, and where it goes.
+        if removing {
+            kept_nodes = new
+                .nodes
+                .len()
+                .checked_sub(added_nodes)
+                .ok_or("fewer nodes than added")?;
+            kept_graph_edges = new
+                .edges
+                .len()
+                .checked_sub(fresh_edges.len())
+                .ok_or("fewer edges than added")?;
+            let mut node_map = vec![GONE; old_nodes];
+            let mut j = 0usize;
+            for (i, node) in old.nodes.iter().enumerate() {
+                if j < kept_nodes && new.nodes[j].id == node.id {
+                    node_map[i] = j as u32;
+                    j += 1;
+                }
+            }
+            if j != kept_nodes {
+                return Err("the nodes left are not the old ones in order");
+            }
+            let mut graph_edge_map = vec![GONE; old.edges.len()];
+            let mut k = 0usize;
+            for (g, edge) in old.edges.iter().enumerate() {
+                if k < kept_graph_edges && new.edges[k].id == edge.id {
+                    graph_edge_map[g] = k as u32;
+                    k += 1;
+                }
+            }
+            if k != kept_graph_edges {
+                return Err("the edges left are not the old ones in order");
+            }
+            // Resolved edges that stay, renumbered in order.
+            let mut edge_map = vec![GONE; self.edges.len()];
+            let mut kept = Vec::with_capacity(self.edges.len());
+            for (p, &(g, s, t)) in self.edges.iter().enumerate() {
+                let g2 = graph_edge_map[g as usize];
+                if g2 == GONE {
+                    continue;
+                }
+                let (s2, t2) = (node_map[s as usize], node_map[t as usize]);
+                if s2 == GONE || t2 == GONE {
+                    return Err("an edge stays whose end goes");
+                }
+                edge_map[p] = kept.len() as u32;
+                kept.push((g2, s2, t2));
+            }
+            renumber = Some((std::mem::take(&mut self.edge_ids), edge_map, kept.len()));
+            self.edges = kept;
+            self.unresolved = self
+                .unresolved
+                .iter()
+                .filter_map(|&g| match graph_edge_map[g as usize] {
+                    GONE => None,
+                    g2 => Some(g2),
+                })
+                .collect();
+            // Node table: slots are renumbered, nothing but the new ids is hashed.
+            self.node_ids = self.node_ids.renumbered(
+                kept_nodes + added_nodes,
+                kept_nodes,
+                |p| match node_map[p] {
+                    GONE => None,
+                    q => Some(q as usize),
+                },
+                |p| new.nodes[p].id.as_str(),
+            );
+            // Labels.
+            let mut label_of = Vec::with_capacity(kept_nodes + added_nodes);
+            for (i, &m) in node_map.iter().enumerate() {
+                if m != GONE {
+                    label_of.push(self.label_of[i]);
+                }
+            }
+            self.label_of = label_of;
+            for (_, list) in self.postings.iter_mut() {
+                list.retain_mut(|n| match node_map[*n as usize] {
+                    GONE => false,
+                    q => {
+                        *n = q;
+                        true
+                    }
+                });
+            }
+            compacted = true;
+        } else {
+            kept_nodes = old_nodes;
+            kept_graph_edges = old.edges.len();
+        }
+        if new.nodes.len() != kept_nodes + added_nodes
+            || new.edges.len() != kept_graph_edges + fresh_edges.len()
+        {
+            return Err("the new graph has other sizes than the patch makes");
+        }
+
+        // 2. Changes of nodes in place: a changed kind moves the node between label lists. (The table answers for the nodes
+        // that stay, whether or not the added ones are in it yet.)
+        for change in &patch.change_nodes {
+            let Some(i) = self
+                .node_of(new, &change.id)
+                .filter(|&p| (p as usize) < kept_nodes)
+            else {
+                return Err("a changed node is not in the new graph");
+            };
+            let to = self.label_place(&new.nodes[i as usize].kind);
+            let from = self.label_of[i as usize] as usize;
+            if from == to {
+                continue;
+            }
+            let list = &mut self.postings[from].1;
+            match list.binary_search(&i) {
+                Ok(at) => {
+                    list.remove(at);
+                }
+                Err(_) => return Err("a node is not in the list of its label"),
+            }
+            let list = &mut self.postings[to].1;
+            if let Err(at) = list.binary_search(&i) {
+                list.insert(at, i);
+            }
+            self.label_of[i as usize] = to as u32;
+        }
+
+        // 3. Added nodes.
+        if !removing {
+            self.node_ids = self
+                .node_ids
+                .extended(new.nodes.len(), old_nodes, |p| new.nodes[p].id.as_str());
+        }
+        self.nodes = new.nodes.len();
+        for (k, node) in patch.nodes.iter().enumerate() {
+            let at = kept_nodes + k;
+            if new.nodes[at].id != node.id
+                || self.node_ids.get(&node.id, |p| new.nodes[p].id.as_str()) != Some(at)
+            {
+                return Err("an added node is not where the patch puts it");
+            }
+            let place = self.label_place(&new.nodes[at].kind);
+            self.postings[place].1.push(at as u32);
+            self.label_of.push(place as u32);
+        }
+
+        // 4. Added edges, and the edge table.
+        let edges_before = self.edges.len();
+        for (k, edge) in fresh_edges.iter().enumerate() {
+            let g = kept_graph_edges + k;
+            if new.edges[g].id != edge.id {
+                return Err("an added edge is not where the patch puts it");
+            }
+            let source = self.node_of(new, &new.edges[g].source);
+            let target = new.edges[g]
+                .target
+                .as_deref()
+                .and_then(|t| self.node_of(new, t));
+            match (source, target) {
+                (Some(s), Some(t)) => self.edges.push((g as u32, s, t)),
+                _ => self.unresolved.push(g as u32),
+            }
+        }
+        let table = {
+            let edges = &self.edges;
+            let id_of = |p: usize| new.edges[edges[p].0 as usize].id.as_str();
+            match renumber {
+                Some((table, edge_map, _)) => table.renumbered(
+                    edges.len(),
+                    edges_before,
+                    |p| match edge_map[p] {
+                        GONE => None,
+                        q => Some(q as usize),
+                    },
+                    id_of,
+                ),
+                None => self.edge_ids.extended(edges.len(), edges_before, id_of),
+            }
+        };
+        self.edge_ids = table;
+        // An added node may end an edge that was left out before: that edge would now be in the store and take a place
+        // among the others, which this does not do.
+        if added_nodes > 0 {
+            for &g in &self.unresolved {
+                if (g as usize) >= kept_graph_edges {
+                    continue; // the patch's own, resolved against the new nodes above
+                }
+                let e = &new.edges[g as usize];
+                let source = self.node_of(new, &e.source);
+                let target = e.target.as_deref().and_then(|t| self.node_of(new, t));
+                if source.is_some() && target.is_some() {
+                    return Err("an added node resolves an edge that was left out");
+                }
+            }
+        }
+
+        // 5. Rows: a folded CSR already has the added edges; otherwise they go to the end of their nodes' rows.
+        if compacted {
+            self.fold_rows();
+        } else {
+            for q in edges_before..self.edges.len() {
+                let (_, s, t) = self.edges[q];
+                self.out.edit(s).push(q as u32);
+                self.incoming.edit(t).push(q as u32);
+            }
+        }
+
+        // 6. Edges whose ends changed.
+        for change in &patch.change_edges {
+            if change.source.is_none() && change.target.is_none() {
+                continue;
+            }
+            let Some(q) = self.edge_of(new, &change.id) else {
+                return Err("a changed edge is not in the store");
+            };
+            let g = self.edges[q].0 as usize;
+            let e = &new.edges[g];
+            let source = self.node_of(new, &e.source);
+            let target = e.target.as_deref().and_then(|t| self.node_of(new, t));
+            let (Some(s2), Some(t2)) = (source, target) else {
+                return Err("a changed edge is no longer resolved");
+            };
+            let (_, s, t) = self.edges[q];
+            if (s, t) == (s2, t2) {
+                continue;
+            }
+            self.edges[q] = (g as u32, s2, t2);
+            let q = q as u32;
+            if s != s2 {
+                let row = self.out.edit(s);
+                if let Ok(at) = row.binary_search(&q) {
+                    row.remove(at);
+                }
+                let row = self.out.edit(s2);
+                if let Err(at) = row.binary_search(&q) {
+                    row.insert(at, q);
+                }
+            }
+            if t != t2 {
+                let row = self.incoming.edit(t);
+                if let Ok(at) = row.binary_search(&q) {
+                    row.remove(at);
+                }
+                let row = self.incoming.edit(t2);
+                if let Err(at) = row.binary_search(&q) {
+                    row.insert(at, q);
+                }
+            }
+        }
+
+        // 7. Fold the overlay into the CSR when it holds many rows.
+        let limit = overlay_limit(self.nodes);
+        if !compacted && (self.out.overlay.len() > limit || self.incoming.overlay.len() > limit) {
+            self.fold_rows();
+            compacted = true;
+        }
+        if self.edges.len() + self.unresolved.len() != new.edges.len() {
+            return Err("the edges of the index do not add up to the new graph's");
+        }
+        self.graph_edges = new.edges.len();
+        self.address = new as *const Graph as usize;
+        Ok(if compacted {
+            Applied::Compacted
+        } else {
+            Applied::Overlay
+        })
     }
 }
 
@@ -362,7 +834,7 @@ impl<'a> ModelStore<'a> {
 
     /// The id of an edge of the graph.
     pub fn edge_id(&self, edge: EdgeId) -> &str {
-        &self.graph.edges[self.index.edges[edge.0 as usize].0].id
+        &self.graph.edges[self.index.edges[edge.0 as usize].0 as usize].id
     }
 }
 
@@ -395,11 +867,11 @@ impl GraphStore for ModelStore<'_> {
     }
 
     fn edge_type(&self, edge: EdgeId) -> &str {
-        &self.graph.edges[self.index.edges[edge.0 as usize].0].kind
+        &self.graph.edges[self.index.edges[edge.0 as usize].0 as usize].kind
     }
 
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
-        let e = &self.graph.edges[self.index.edges[edge.0 as usize].0];
+        let e = &self.graph.edges[self.index.edges[edge.0 as usize].0 as usize];
         match key {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
@@ -438,17 +910,10 @@ impl GraphStore for ModelStore<'_> {
     }
 
     fn label_counts(&self) -> Option<Vec<(String, usize)>> {
-        Some(
-            self.index
-                .postings
-                .iter()
-                .map(|(label, list)| (label.clone(), list.len()))
-                .collect(),
-        )
+        Some(self.index.label_counts())
     }
 
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
-        let n = node.0 as usize;
         let at = |e: u32, outgoing: bool| {
             let (_, source, target) = self.index.edges[e as usize];
             EdgeRef {
@@ -457,11 +922,17 @@ impl GraphStore for ModelStore<'_> {
             }
         };
         match direction {
-            Direction::Out => out.extend(self.index.out[n].iter().map(|&e| at(e, true))),
-            Direction::In => out.extend(self.index.incoming[n].iter().map(|&e| at(e, false))),
+            Direction::Out => out.extend(self.index.out.get(node.0).iter().map(|&e| at(e, true))),
+            Direction::In => out.extend(
+                self.index
+                    .incoming
+                    .get(node.0)
+                    .iter()
+                    .map(|&e| at(e, false)),
+            ),
             Direction::Both => {
                 // Merge the two ascending lists by edge id; a self-loop is in both and is listed once.
-                let (a, b) = (&self.index.out[n], &self.index.incoming[n]);
+                let (a, b) = (self.index.out.get(node.0), self.index.incoming.get(node.0));
                 let (mut i, mut j) = (0, 0);
                 while i < a.len() || j < b.len() {
                     let next_a = a.get(i).copied().unwrap_or(u32::MAX);

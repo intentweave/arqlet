@@ -265,7 +265,15 @@ fn a_kept_query_store_answers_like_a_fresh_one_after_every_change() {
     for (i, change) in changes.iter().enumerate() {
         let answer = s.run_value(change);
         assert_eq!(answer["ok"], true, "{answer}");
-        assert!(!s.query_index_kept(), "step {}: {}", i + 1, change["op"]);
+        // A patch and a payload keep the index (#314); everything else drops it.
+        let followed = matches!(change["op"].as_str(), Some("patch" | "payload"));
+        assert_eq!(
+            s.query_index_kept(),
+            followed,
+            "step {}: {}",
+            i + 1,
+            change["op"]
+        );
         check(&mut s, i + 1);
     }
     // Reads keep the store.
@@ -458,4 +466,145 @@ fn a_node_pattern_on_a_null_variable_drops_the_row() {
         q(&format!("{head}MATCH (m), (k:package) RETURN count(*)")),
         json!([[2]])
     );
+}
+
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// #314: random sequences of `patch` (additions, removals, `changeNodes`, `changeEdges`), `change`, applied `diff` and
+/// `payload`, with deferred layouts and reads in between: a session that carries its query index over every patch answers
+/// every query as its twin that builds the index afresh, byte for byte (the answers include the count of ignored content).
+#[test]
+fn a_carried_query_index_answers_like_a_fresh_one_after_random_changes() {
+    const KINDS: [&str; 3] = ["fn", "type", "mod"];
+    let queries = [
+        "MATCH (n) RETURN n.kind AS k, count(*) AS c ORDER BY k",
+        "MATCH (x)-[r]->(y) RETURN x.id, r.id, y.id ORDER BY r.id",
+        "MATCH (x)-[r]-(y) RETURN x.id, y.id ORDER BY x.id, y.id, r.id LIMIT 200",
+        "MATCH (n:fn) WHERE n.loc > 3 RETURN n.id, n.loc ORDER BY n.id",
+        "MATCH (a {id: 'n3'})-[*1..3]->(b) RETURN count(DISTINCT b)",
+    ];
+    let mut carried_steps = 0;
+    let mut steps = 0;
+    for seed in 0..12u64 {
+        let mut rng = 4000 + seed;
+        let mut serial = 0usize;
+        let nodes: Vec<Value> = (0..30)
+            .map(|i| {
+                let mut n = json!({"id": format!("n{i}"), "kind": KINDS[splitmix(&mut rng) as usize % 3], "label": format!("l{i}")});
+                if i > 4 && i % 3 == 0 {
+                    n["parentId"] = json!(format!("n{}", i % 5));
+                }
+                n
+            })
+            .collect();
+        let edges: Vec<Value> = (0..60)
+            .map(|e| {
+                let a = splitmix(&mut rng) % 30;
+                let b = splitmix(&mut rng) % 30;
+                json!({"id": format!("e{e}"), "kind": if e % 2 == 0 {"calls"} else {"uses"}, "source": format!("n{a}"), "target": format!("n{b}")})
+            })
+            .collect();
+        let mut t = Twins::new(
+            json!({"op": "import", "graph": {"nodes": nodes, "edges": edges},
+            "limit": 1000, "options": {"levelOfDetail": {"depth": 0}}, "scene": false}),
+        );
+        for step in 0..30 {
+            let snapshot = ok(t.both(&json!({"op": "export"})))["snapshot"].clone();
+            let source = &snapshot["sourceGraph"];
+            let source = if source.is_null() {
+                &snapshot["graph"]
+            } else {
+                source
+            };
+            let ids = |part: &str| -> Vec<String> {
+                source[part]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n["id"].as_str().unwrap().to_string())
+                    .collect()
+            };
+            let (nids, eids) = (ids("nodes"), ids("edges"));
+            serial += 1;
+            let new_node = format!("x{serial}");
+            let state = std::cell::Cell::new(rng);
+            let roll = || {
+                let mut s = state.get();
+                let v = splitmix(&mut s);
+                state.set(s);
+                v
+            };
+            let pick = |v: &Vec<String>| v[roll() as usize % v.len()].clone();
+
+            let request = match roll() % 9 {
+                0 => {
+                    json!({"op": "patch", "patch": {"nodes": [{"id": new_node, "kind": KINDS[serial % 3], "label": "x"}],
+                    "edges": [{"id": format!("y{serial}"), "kind": "calls", "source": new_node, "target": pick(&nids)}]}})
+                }
+                1 if nids.len() > 6 => {
+                    json!({"op": "patch", "patch": {"removeNodes": [pick(&nids)]}})
+                }
+                2 if eids.len() > 6 => {
+                    json!({"op": "patch", "patch": {"removeEdges": [pick(&eids), pick(&eids)]}})
+                }
+                3 => {
+                    json!({"op": "patch", "patch": {"changeNodes": [{"id": pick(&nids), "kind": KINDS[serial % 3]}]}})
+                }
+                4 if !eids.is_empty() => {
+                    json!({"op": "patch", "patch": {"changeEdges": [{"id": pick(&eids), "target": pick(&nids)}]}})
+                }
+                5 => {
+                    json!({"op": "change", "patch": {"nodes": [{"id": new_node, "kind": "fn", "label": "x"}]},
+                    "payload": {"set": {"nodes": {new_node.clone(): {"loc": 9}, pick(&nids): {"loc": 5}}}}})
+                }
+                6 => {
+                    let mut next = source.clone();
+                    next["nodes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id": new_node, "kind": "type", "label": "x"}));
+                    next["edges"].as_array_mut().unwrap().push(json!({"id": format!("d{serial}"), "kind": "uses", "source": new_node, "target": pick(&nids)}));
+                    json!({"op": "diff", "graph": next, "apply": true})
+                }
+                7 => {
+                    json!({"op": "payload", "set": {"nodes": {pick(&nids): {"loc": (roll() % 8) as i64},
+                    format!("x{}", serial + 1): {"loc": 4}}, "edges": {pick(&eids): {"w": 1}}}})
+                }
+                _ => {
+                    json!({"op": "layoutMode", "mode": if serial % 2 == 0 { "onDemand" } else { "immediate" }})
+                }
+            };
+            rng = state.get();
+            let mut request = request;
+            request["scene"] = json!(false);
+            t.both(&request);
+            steps += 1;
+            if t.kept.query_index_kept() {
+                carried_steps += 1;
+            }
+            if step % 3 == 0 {
+                t.both(&json!({"op": "scene"}));
+            }
+            for q in queries {
+                t.query(json!({"query": q}));
+            }
+        }
+        // The twin that keeps its index built it once and carried it over the patches; the other built it for every query.
+        let stats = t.kept.query_index_stats();
+        assert!(
+            stats.carried > 5 && stats.builds * 3 < stats.carried + stats.builds,
+            "{stats:?}"
+        );
+        assert_eq!(stats.dropped, 0, "{stats:?}");
+    }
+    assert!(steps > 300);
+    // Most changes are carried (the first query of a session builds the index; some patches are refused).
+    println!("index kept after {carried_steps} of {steps} steps");
+    assert!(carried_steps * 10 > steps * 8, "{carried_steps} of {steps}");
 }

@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+Query store (#314, first part; provisional): the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
+offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for
+touched rows, and a `patch` (also inside `change` and an applied `diff`) carries it over instead of dropping it: added and
+removed nodes and edges, `changeNodes` and `changeEdges` change the id tables, label lists and rows by what the patch
+touches; a case it does not cover (a repeated node id, a change that resolves or unresolves an edge, an added node that
+resolves an edge left out before, any size mismatch) drops the index and the next query builds it. `payload` keeps it too
+(the content revision is checked on use). Answers are byte-identical to a fresh index (tests `crates/query-model/tests/patch.rs`,
+`a_carried_query_index_answers_like_a_fresh_one_after_random_changes`). Measurements: `benchmarks/results/query-index-carry-20261130.md`.
+
 ## 0.12.0 — 2026-11-30
 
 A release about holding the graph in memory next to the host's database, and about large graphs. A session is a cache per

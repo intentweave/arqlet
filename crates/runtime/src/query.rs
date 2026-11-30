@@ -74,32 +74,79 @@ fn content_of(v: &Value) -> Result<Content, String> {
     })
 }
 
-/// Provisional (#318): what a session keeps of the query store between queries, so that a query does not index the whole
-/// graph again: the structural index of the source graph and the count of content entries that name ids it does not have.
-/// The session drops it with every request that could change the source graph or its content, and builds it again lazily
-/// at the next query; the content revision it was counted for is checked on every use.
+/// Provisional (#318, #314): what a session keeps of the query store between queries, so that a query does not index the
+/// whole graph again: the structural index of the source graph and the count of content entries that name ids it does not
+/// have. A request that may change the source graph or its content in a way the index cannot follow drops it, and the next
+/// query builds it again lazily. A `patch` carries it over ([`QueryCache::carry`]) instead of dropping it: the index is
+/// changed by what the patch touches. It is used only while it describes the very source graph the session holds (the same
+/// `Arc`, which the cache keeps alive, so that its address cannot be taken by another graph) at the same snapshot revision,
+/// and the content revision it was counted for is checked on every use: any doubt builds it again.
 #[cfg(not(feature = "query"))]
 #[derive(Default)]
-pub struct QueryCache;
+pub struct QueryCache {
+    stats: CacheStats,
+}
+
+/// How often the index was built from scratch and how patches went (tests and measurements).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub builds: usize,
+    pub carried: usize,
+    pub dropped: usize,
+}
 
 #[cfg(feature = "query")]
 #[derive(Default)]
 pub struct QueryCache {
     kept: Option<Kept>,
+    stats: CacheStats,
 }
 
 #[cfg(feature = "query")]
 struct Kept {
     index: arqlet_query_model::ModelIndex,
     ignored: usize,
+    /// Whether `ignored` must be counted again before use (a patch removed ids).
+    recount: bool,
     content_revision: u64,
     snapshot_revision: u64,
+    /// The source graph the index describes, when the snapshot holds one in an `Arc`.
+    source: Option<std::sync::Arc<arqlet_model::Graph>>,
+}
+
+/// What a `patch` is about to change in the query store: the graph and snapshot revision the index describes, when it
+/// describes the session's current ones ([`QueryCache::hold`]).
+#[derive(Default)]
+pub struct Held {
+    #[cfg(feature = "query")]
+    old: Option<(std::sync::Arc<arqlet_model::Graph>, u64)>,
+}
+
+/// What became of the kept index at a patch, for measurements and tests (`QueryCache::last_carry`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Carried {
+    /// No index was kept (or it did not describe the session's graph): nothing to carry.
+    #[default]
+    Nothing,
+    /// Carried over in place; touched rows are in the overlay.
+    Overlay,
+    /// Carried over in place; the CSR was folded.
+    Compacted,
+    /// The index could not say it describes the new graph; it was dropped (the next query builds it).
+    Dropped,
 }
 
 impl QueryCache {
     /// Forgets the index (the source graph or the content may have changed).
     pub fn clear(&mut self) {
+        let stats = self.stats;
         *self = QueryCache::default();
+        self.stats = stats;
+    }
+
+    /// Builds, carried patches and dropped indexes so far.
+    pub fn stats(&self) -> CacheStats {
+        self.stats
     }
 
     /// Whether an index is kept (tests and the memory report).
@@ -116,6 +163,111 @@ impl QueryCache {
         return self.kept.as_ref().map_or(0, |k| k.index.heap_bytes());
         #[cfg(not(feature = "query"))]
         0
+    }
+
+    /// Before a patch: remembers the graph and revision the kept index describes, when they are the snapshot's own.
+    pub fn hold(&self, snapshot: Option<&Snapshot>) -> Held {
+        #[cfg(feature = "query")]
+        {
+            let old = self
+                .kept
+                .as_ref()
+                .zip(snapshot)
+                .and_then(|(kept, snapshot)| {
+                    let source = kept.source.as_ref()?;
+                    let current = snapshot.source_graph.as_ref()?;
+                    (std::sync::Arc::ptr_eq(source, current)
+                        && kept.snapshot_revision == snapshot.revision
+                        && kept.index.fits(source))
+                    .then(|| (source.clone(), snapshot.revision))
+                });
+            Held { old }
+        }
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = (self, snapshot);
+            Held::default()
+        }
+    }
+
+    /// After a patch that was applied: carries the kept index over it, or drops it when that cannot be done exactly.
+    pub fn carry(
+        &mut self,
+        held: Held,
+        snapshot: Option<&Snapshot>,
+        patch: &arqlet_model::GraphPatch,
+        content: &Content,
+    ) -> Carried {
+        #[cfg(feature = "query")]
+        {
+            let outcome = self.carry_over(held, snapshot, patch, content);
+            match outcome {
+                Carried::Overlay | Carried::Compacted => self.stats.carried += 1,
+                Carried::Dropped => self.stats.dropped += 1,
+                Carried::Nothing => {}
+            }
+            if matches!(outcome, Carried::Dropped)
+                || (outcome == Carried::Nothing && self.kept.is_some())
+            {
+                self.clear();
+            }
+            outcome
+        }
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = (held, snapshot, patch, content);
+            self.clear();
+            Carried::Nothing
+        }
+    }
+
+    #[cfg(feature = "query")]
+    fn carry_over(
+        &mut self,
+        held: Held,
+        snapshot: Option<&Snapshot>,
+        patch: &arqlet_model::GraphPatch,
+        content: &Content,
+    ) -> Carried {
+        use arqlet_query_model::Applied;
+        let (Some((old, _)), Some(snapshot), Some(kept)) = (held.old, snapshot, self.kept.as_mut())
+        else {
+            return Carried::Nothing;
+        };
+        let Some(new) = snapshot.source_graph.as_ref() else {
+            return Carried::Dropped;
+        };
+        if std::sync::Arc::ptr_eq(&old, new) {
+            // Nothing of the graph changed (a patch that moves no geometry and no structure): only the revision moved.
+            kept.snapshot_revision = snapshot.revision;
+            return Carried::Overlay;
+        }
+        let outcome = match kept.index.apply_patch(&old, new, patch) {
+            Ok(Applied::Overlay) => Carried::Overlay,
+            Ok(Applied::Compacted) => Carried::Compacted,
+            Err(_) => return Carried::Dropped,
+        };
+        // The content entries that name an id: what the patch adds stops being ignored (a patch that removes ids recounts).
+        if !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty() {
+            kept.recount = true;
+        } else if !kept.recount {
+            let mut known = 0usize;
+            for node in &patch.nodes {
+                known += usize::from(content.node(&node.id).is_some());
+            }
+            for edge in patch.edges.iter().filter(|e| e.target.is_some()) {
+                if content.edge(&edge.id).is_some() && kept.index.has_edge(new, &edge.id) {
+                    known += 1;
+                }
+            }
+            match kept.ignored.checked_sub(known) {
+                Some(rest) => kept.ignored = rest,
+                None => kept.recount = true,
+            }
+        }
+        kept.source = Some(new.clone());
+        kept.snapshot_revision = snapshot.revision;
+        outcome
     }
 }
 
@@ -233,21 +385,33 @@ fn answer_on(
         None => arqlet_query_json::run(graph, &source, v)?,
         Some(cache) => {
             let revision = content.map_or(0, |c| c.revision);
-            let stale = cache.kept.as_ref().is_none_or(|k| !k.index.fits(graph));
+            let stale = cache.kept.as_ref().is_none_or(|k| {
+                !k.index.fits(graph)
+                    || k.snapshot_revision != snapshot.revision
+                    || match (&k.source, snapshot.source_graph.as_ref()) {
+                        (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
+                        (None, None) => false,
+                        _ => true,
+                    }
+            });
             if stale {
+                cache.stats.builds += 1;
                 let index = arqlet_query_model::ModelIndex::new(graph);
                 let ignored = index.ignored_payload(graph, &source);
                 cache.kept = Some(Kept {
                     index,
                     ignored,
+                    recount: false,
                     content_revision: revision,
                     snapshot_revision: snapshot.revision,
+                    source: snapshot.source_graph.clone(),
                 });
             }
             let kept = cache.kept.as_mut().expect("just built");
-            if kept.content_revision != revision {
+            if kept.content_revision != revision || kept.recount {
                 kept.ignored = kept.index.ignored_payload(graph, &source);
                 kept.content_revision = revision;
+                kept.recount = false;
             }
             arqlet_query_json::run_indexed(graph, &kept.index, kept.ignored, &source, v)?
         }
