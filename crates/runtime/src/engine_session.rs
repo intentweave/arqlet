@@ -147,6 +147,11 @@ impl EngineSession {
         self.query_cache.is_built()
     }
 
+    /// Provisional (#314): how often the query index was built from scratch, carried over a patch, or dropped at one.
+    pub fn query_index_stats(&self) -> crate::query::CacheStats {
+        self.query_cache.stats()
+    }
+
     /// Whether a deferred layout is pending (`layoutPending` of the answers).
     pub fn layout_pending(&self) -> bool {
         self.pending.is_some()
@@ -239,7 +244,7 @@ impl EngineSession {
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
         // (`run_value` decides again for what goes the general way; a large request is never a read: skip peeking at it.)
         if input.len() > 1 << 16
-            || !reads_only(
+            || !keeps_query_index(
                 crate::protocol::peek_field(input, "op")
                     .as_ref()
                     .and_then(Value::as_str),
@@ -415,7 +420,7 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
-        if !reads_only(v["op"].as_str()) {
+        if !keeps_query_index(v["op"].as_str()) {
             self.query_cache.clear();
         }
         // Provisional (phase timings), as `dispatch` adds them.
@@ -1093,6 +1098,24 @@ impl EngineSession {
     /// An operation on the session's snapshot, with the session's versions unless the request names its own (then a stale
     /// request is refused as always).
     fn edit(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        if v["op"].as_str() != Some("patch") {
+            return self.edit_inner(v, with_scene);
+        }
+        // Provisional (#314): a patch carries the kept query index over instead of dropping it. A refused patch leaves the
+        // snapshot as it was (and with it the index's graph); anything else the index cannot follow is dropped at the next use.
+        let held = self.query_cache.hold(self.snapshot.as_ref());
+        let answer = self.edit_inner(v, with_scene)?;
+        match serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone()) {
+            Ok(patch) => {
+                self.query_cache
+                    .carry(held, self.snapshot.as_ref(), &patch, &self.content);
+            }
+            Err(_) => self.query_cache.clear(),
+        }
+        Ok(answer)
+    }
+
+    fn edit_inner(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
         // A patch derives the structure of the changed graph itself (`patch_snapshot`): the earlier one is not held beside it.
         if v["op"].as_str() == Some("patch") && self.snapshot.is_some() {
             let defer = self.wants_defer(v)?;
@@ -1393,6 +1416,13 @@ impl EngineSession {
         }
         Ok(answer)
     }
+}
+
+/// Whether a request leaves the query store's index usable: a read, or an operation that the store follows (#314): `patch`
+/// (also inside `change` and an applied `diff`) carries the index over, and `payload` changes only the content, whose
+/// revision the query checks. Anything else drops it.
+fn keeps_query_index(op: Option<&str>) -> bool {
+    reads_only(op) || matches!(op, Some("patch" | "change" | "diff" | "payload"))
 }
 
 /// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
