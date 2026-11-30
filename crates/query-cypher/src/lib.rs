@@ -38,6 +38,7 @@ pub const MAX_QUERY_BYTES: usize = 64 * 1024;
 /// A function that is not listed is rejected, not passed on: decypher accepts any name.
 pub const FUNCTIONS: &[&str] = &[
     "avg",
+    "btrim",
     "coalesce",
     "collect",
     "count",
@@ -171,14 +172,6 @@ fn reject(element: &SyntaxElement) -> Option<String> {
                 .find(|c| c.kind() == K::FUNCTION_NAME)
                 .map(|c| c.text().to_string())
                 .unwrap_or_default();
-            // `trim([LEADING | TRAILING | BOTH] [character] FROM source)` is parsed as a call of `trim`; the layer has
-            // no form that takes a character, so it is refused by name here rather than reaching the lowering.
-            if node.children_with_tokens().any(|c| c.kind() == K::KW_FROM) {
-                return Some(format!(
-                    "`{}(… FROM …)` is not supported; use trim, ltrim or rtrim with one argument",
-                    name.trim()
-                ));
-            }
             if FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name.trim())) {
                 return None;
             }
@@ -333,25 +326,22 @@ mod tests {
     }
 
     #[test]
-    fn trim_from_is_rejected_by_name() {
+    fn trim_from_passes_the_guard_and_lowers() {
+        // decypher lowers `trim(… FROM …)` to `btrim`, `ltrim` or `rtrim` with the source and, if written, the character.
         for q in [
             "RETURN trim(LEADING 'x' FROM 'xxaxx')",
             "RETURN trim(TRAILING 'x' FROM 'xxaxx')",
+            "RETURN trim(BOTH 'x' FROM 'xxaxx')",
+            "RETURN trim('x' FROM 'xax')",
             "RETURN trim(LEADING FROM '  a  ')",
             "RETURN trim(TRAILING FROM '  a  ')",
             "RETURN trim(BOTH FROM '  a  ')",
-            "RETURN trim('x' FROM 'xax')",
-        ] {
-            let e = check(q).unwrap_err();
-            assert_eq!(e.class, ErrorClass::Unsupported, "{q}");
-            assert!(e.message.contains("trim(… FROM …)"), "{q}: {}", e.message);
-        }
-        for q in [
+            "RETURN btrim('xax', 'x')",
             "RETURN trim('  a  ')",
-            "RETURN ltrim('  a')",
             "WITH 'x' AS both RETURN trim(both)",
         ] {
             assert!(check(q).is_ok(), "{q}");
+            assert!(lower(q).is_ok(), "{q}");
         }
     }
 

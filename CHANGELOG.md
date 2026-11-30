@@ -5,6 +5,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: `trim(… FROM …)` runs.** `trim([BOTH | LEADING | TRAILING] [character] FROM source)` in every form is answered
+  instead of refused as `unsupported` (0.11.0). decypher lowers it to `btrim`, `ltrim` or `rtrim`, so `trim`, `btrim` (new
+  name for `trim`), `ltrim` and `rtrim` take an optional second argument: the character to remove, which must be exactly
+  one character (any other length is a runtime error, as in Neo4j 5 and GQL); without it they remove whitespace as before.
+  Oracle cases `fn-19` and `fn-20`; the ratchet of supported cases is 92.
 - **Query: a faster variable-length step (#300, first part; provisional).** The executor reads the edges of a node from the
   store once per run into a lazy adjacency (`arqlet-query`, `adjacency.rs`: one flat array, no `Vec` per step; `GraphStore`
   gains the default method `edges_into`, which `ModelStore` overrides, so other stores work unchanged). A `*0..` or `*1..`

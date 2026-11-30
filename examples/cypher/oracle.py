@@ -227,6 +227,8 @@ def cases():
     add("fn-16", "spike", "RETURN toUpper(null) AS a, size(null) AS b, replace('a', null, 'b') AS c, substring(null, 1) AS d, split(null, ',') AS e, coalesce(null, null) AS f", "supported", lambda g: [[None] * 6], ["a", "b", "c", "d", "e", "f"], payload=P)
     add("fn-17", "spike", "MATCH (n:Person) RETURN n.name ORDER BY size(n.name), toLower(n.name) DESC", "supported", lambda g: [[p["name"]] for p in sorted(sorted(people(g), key=lambda p: p["name"].lower(), reverse=True), key=lambda p: len(p["name"]))], ["n.name"], ordered=True, payload=P, note="functions as sort keys")
     add("fn-18", "spike", "RETURN toInteger('1') AS x", "rejected", error="unsupported", note="not in the function table")
+    add("fn-19", "spike", "RETURN trim(LEADING 'x' FROM 'xxaxx') AS a, trim(TRAILING 'x' FROM 'xxaxx') AS b, trim(BOTH 'x' FROM 'xxaxx') AS c, trim('x' FROM 'xax') AS d", "supported", lambda g: [["xxaxx".lstrip("x"), "xxaxx".rstrip("x"), "xxaxx".strip("x"), "xax".strip("x")]], ["a", "b", "c", "d"], payload=P, note="trim(... FROM ...) with a character")
+    add("fn-20", "spike", "RETURN trim(LEADING FROM '  a  ') AS a, trim(TRAILING FROM '  a  ') AS b, trim(BOTH FROM '  a  ') AS c", "supported", lambda g: [["  a  ".lstrip(), "  a  ".rstrip(), "  a  ".strip()]], ["a", "b", "c"], payload=P, note="trim(... FROM ...) without a character trims whitespace")
 
     def older(g, limit):
         return [p["name"] for p in people(g) if p["age"] > limit]

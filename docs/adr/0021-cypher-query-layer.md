@@ -393,7 +393,8 @@ first version. Names are matched without regard to case. Besides the aggregates 
 | `size(x)`, `reverse(x)` | of a string (counted in characters, Unicode code points) or a list |
 | `coalesce(a, …)` | the first argument that is not null; later ones are not evaluated |
 | `toString(x)` | of a string, boolean, integer, or a float that is 0 or of magnitude from 0.001 up to 10 000 000 |
-| `toUpper`, `toLower`, `trim`, `ltrim`, `rtrim` | whitespace is Unicode White_Space |
+| `toUpper`, `toLower` | |
+| `trim`, `btrim`, `ltrim`, `rtrim` (`s[, c]`), `trim([BOTH \| LEADING \| TRAILING] [c] FROM s)` | whitespace is Unicode White_Space; with `c`, only that character, which must be one character |
 | `replace(s, search, with)`, `split(s, delimiter)` | one delimiter, not empty; empty parts are kept |
 | `substring(s, start[, length])`, `left(s, n)`, `right(s, n)` | positions from 0; a null or negative position or length is an error |
 
@@ -488,8 +489,11 @@ outcomes follow, both recorded in `tests/pinned.tsv`:
 Two more changes of 0.4.0 need handling. `||` falls to the lowering's refusal of unknown operators (lowering it as `+`
 would add numbers that `||` refuses). `trim(… FROM …)` is parsed as a call of `trim`, whose arguments the lowering would
 otherwise take for those of `ltrim` or `rtrim` (both are in the function table since 0.10.0) and answer wrongly or with a
-misleading syntax error; the guard refuses every form of it by name as `unsupported`, like `RETURN *`. Supporting the
-forms is possible later, with tests and oracle cases. The `SET` and `REMOVE` changes are behind the rejection of writes.
+misleading syntax error; 0.11.0 refused every form of it by name as `unsupported`, like `RETURN *`. Since then the forms
+run: the HIR has `trim(LEADING c FROM s)` as `ltrim(s, c)`, `TRAILING` as `rtrim`, `BOTH` (or no keyword) as `btrim`, and
+without `c` the one-argument call, so `trim`, `btrim`, `ltrim` and `rtrim` take an optional character to remove (exactly
+one character, as in Neo4j 5 and GQL; any other length is a runtime error). The `SET` and `REMOVE` changes are behind the
+rejection of writes.
 
 decypher 0.4.1 (pinned since 2026-11-27) fixes three defects found in review of the upgrade (upstream #154 to #156):
 

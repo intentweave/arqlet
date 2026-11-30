@@ -110,6 +110,8 @@ ok:1b089370e54c3390	MATCH (n:Person) RETURN coalesce(sum(n.missing), 0) + count(
 ok:4bd221c999a83e28	RETURN toUpper(null) AS a, size(null) AS b, replace('a', null, 'b') AS c, substring(null, 1) AS d, split(null, ',') AS e, coalesce(null, null) AS f
 ok:f5879167c2fa1824	MATCH (n:Person) RETURN n.name ORDER BY size(n.name), toLower(n.name) DESC
 unsupported	RETURN toInteger('1') AS x
+ok:2608c79120eadf9a	RETURN trim(LEADING 'x' FROM 'xxaxx') AS a, trim(TRAILING 'x' FROM 'xxaxx') AS b, trim(BOTH 'x' FROM 'xxaxx') AS c, trim('x' FROM 'xax') AS d
+ok:13561ac85deac8a9	RETURN trim(LEADING FROM '  a  ') AS a, trim(TRAILING FROM '  a  ') AS b, trim(BOTH FROM '  a  ') AS c
 ok:5a45727c36b200b2	MATCH (n:Person) WHERE n.age > 28 RETURN n.name AS x UNION MATCH (n:Person) WHERE n.age < 35 RETURN n.name AS x
 ok:fb8f53621b20fe45	MATCH (n:Person) WHERE n.age > 28 RETURN n.name AS x UNION ALL MATCH (n:Person) WHERE n.age < 35 RETURN n.name AS x
 ok:5087fc4db4854d74	RETURN 1 AS x UNION ALL RETURN 2 AS x UNION ALL RETURN 1 AS x

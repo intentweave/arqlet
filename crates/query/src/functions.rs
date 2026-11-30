@@ -53,6 +53,19 @@ fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str, QueryError> {
     }
 }
 
+/// The character to trim: a string of exactly one character, as in Neo4j and GQL.
+fn one_char(v: &Value, name: &str) -> Result<char, QueryError> {
+    let s = text(v, name)?;
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Ok(c),
+        _ => Err(QueryError::runtime(format!(
+            "`{name}` trims a single character, not {} characters",
+            s.chars().count()
+        ))),
+    }
+}
+
 /// A position or a length: an integer of 0 or more. Null is an error, as in Cypher.
 fn count(v: &Value, name: &str) -> Result<usize, QueryError> {
     match v {
@@ -97,6 +110,20 @@ pub(crate) fn call(function: Function, args: Vec<Value>) -> Result<Value, QueryE
         (Function::Trim, [s]) => string(text(s, name)?.trim().to_string()),
         (Function::LTrim, [s]) => string(text(s, name)?.trim_start().to_string()),
         (Function::RTrim, [s]) => string(text(s, name)?.trim_end().to_string()),
+        // With a character, as `trim(LEADING 'x' FROM s)` lowers: only that character is removed.
+        (Function::Trim, [s, c]) => {
+            string(text(s, name)?.trim_matches(one_char(c, name)?).to_string())
+        }
+        (Function::LTrim, [s, c]) => string(
+            text(s, name)?
+                .trim_start_matches(one_char(c, name)?)
+                .to_string(),
+        ),
+        (Function::RTrim, [s, c]) => string(
+            text(s, name)?
+                .trim_end_matches(one_char(c, name)?)
+                .to_string(),
+        ),
         (Function::Replace, [s, search, with]) => {
             let (s, search, with) = (text(s, name)?, text(search, name)?, text(with, name)?);
             // The size of the result before it is built. An empty `search` matches before every character and at the end.
