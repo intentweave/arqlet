@@ -1,7 +1,7 @@
 # ADR 0032: Partial-graph sessions: scope, frontier, block loading, completeness
 
 Date: 2026-11-30.
-Status: proposed (draft). Provisional; nothing here is built. Issue #326 (milestone 0.14). Builds on
+Status: proposed; direction agreed, building deferred (see the owner's position below). Provisional; nothing here is built. Issue #326 (milestone 0.14). Builds on
 [ADR 0031](0031-in-memory-graph-for-views.md) (the session as a cache per source; section 8 left "a partly loaded structure"
 open), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (primary store, change stream, S2 recovery, the demand
 protocol addendum), [ADR 0019](0019-engine-interface.md) (columnar data path, interned ids; decision 4 and the #262
@@ -10,6 +10,18 @@ addendum), [ADR 0021](0021-cypher-query-layer.md) (`GraphStore`, read-only queri
 
 Related issues: #314 (CSR on interned ids and block loading via demand), #304 (columnar content), #279 (sources stuck to
 pods, warm start; #305 built), #262 (interned ids), #278/#301 (demand protocol for properties), #250/#308 (session recovery).
+
+**Owner's position (2026-11-30): the direction is agreed, building it is deferred.**
+
+- Until a session reaches its memory limit, the answer to a graph that does not fit is the **backing store**: global and
+  very large questions go to the host's database, and a session holds what fits. Memory per session can be raised a long
+  way (#304, #314 and larger hosts) before partial sessions are needed.
+- Partial sessions are built only when measurements show that limit is near for real sources (section 7), and then from
+  the use cases known by then. Real sources already show natural cut points (separate subgraphs and the transitions
+  between them), so the first scope kinds are expected to follow those rather than generic ones.
+- Until then this ADR fixes the rules any partial session must keep (never answer silently from an incomplete graph,
+  one source revision per session, demands in the envelope of the property protocol), so that nothing built meanwhile
+  contradicts them.
 
 ## Context
 
