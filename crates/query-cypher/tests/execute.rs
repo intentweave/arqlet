@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// How many of the supported cases pass today. Raised by every stage that makes more of them pass.
-const MIN_PASSING: usize = 92;
+const MIN_PASSING: usize = 100;
 
 fn fixture(path: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -402,25 +402,6 @@ fn a_variable_without_a_value_is_refused_not_read_as_null() {
     ] {
         assert_eq!(refused(query), ErrorClass::Unsupported, "{query}");
     }
-}
-
-/// After a projection the parser replaces text that reads like a projected item, also inside a comprehension that means
-/// its own variable by it: such a name is refused instead of answered from the column.
-#[test]
-fn a_comprehension_variable_may_not_be_named_like_a_variable_outside() {
-    for query in [
-        "UNWIND [1, 2] AS x WITH x, count(*) AS c WHERE [x IN [7] | x][0] = 7 RETURN x, c",
-        "UNWIND [1, 2] AS x RETURN DISTINCT x ORDER BY [x IN [0] | x][0], x DESC",
-        "MATCH (a:Person) RETURN a.name AS n, count(*) AS c ORDER BY [a IN [{name: 'z'}] | a.name], n DESC",
-        "WITH 7 AS x RETURN [x IN [1, 2] | x] AS l, x",
-    ] {
-        assert_eq!(refused(query), ErrorClass::Unsupported, "{query}");
-    }
-    // Comprehensions may share a name among themselves, nested or side by side.
-    assert_eq!(
-        spike("RETURN [x IN [1] | x] + [x IN [2] | [x IN [x] | x * 10]] AS l"),
-        Ok(serde_json::json!([[[1, [20]]]]))
-    );
 }
 
 #[test]
