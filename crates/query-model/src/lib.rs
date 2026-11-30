@@ -18,6 +18,7 @@
 //!   edges, as the engine's content refuses it.
 #![forbid(unsafe_code)]
 
+use arqlet_model::ids::Table;
 use arqlet_model::Graph;
 use arqlet_query::{Direction, EdgeId, EdgeRef, GraphStore, NodeId, Value};
 use std::collections::BTreeMap;
@@ -153,16 +154,6 @@ pub fn value_of(json: &serde_json::Value) -> Result<Value, String> {
     })
 }
 
-/// Deterministic 64-bit hash of an id (FNV-1a), for the sorted id tables of [`ModelIndex`]; never platform dependent.
-fn hash_id(id: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in id.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 /// The structural index of a graph that a [`ModelStore`] reads through: which edges are resolved, their ends, the edges of
 /// every node in the order of their ids, and sorted tables of id hashes (to find a node or a resolved edge by id without
 /// copying the ids). It owns no reference to the graph, so a host (a session) may keep it beside the graph for as long as
@@ -175,28 +166,25 @@ pub struct ModelIndex {
     /// For each node, the resolved edges that start and that end at it, ascending.
     out: Vec<Vec<u32>>,
     incoming: Vec<Vec<u32>>,
-    /// `(hash of the id, node index)`, ascending; ids that occur twice resolve to the last node, as a map of the nodes would.
-    node_ids: Vec<(u64, u32)>,
-    /// `(hash of the id, index into the graph's edges)` of the resolved edges, ascending.
-    edge_ids: Vec<(u64, u32)>,
+    /// Node ids to positions (an id that occurs twice resolves to the last node, as a map of the nodes would), and the
+    /// ids of the resolved edges to their place in `edges`. `arqlet_model::ids` tables: bounded under colliding ids.
+    node_ids: Table,
+    edge_ids: Table,
     nodes: usize,
     graph_edges: usize,
+    /// Where the graph it was built from lived (see [`ModelIndex::fits`]).
+    address: usize,
 }
 
 impl ModelIndex {
-    /// Indexes the graph. Cost: one pass over the nodes and the edges, and a sort of the id tables.
+    /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
     pub fn new(graph: &Graph) -> ModelIndex {
-        let mut node_ids: Vec<(u64, u32)> = graph
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (hash_id(&n.id), i as u32))
-            .collect();
-        node_ids.sort_unstable();
+        let (node_ids, _) = Table::last(graph.nodes.len(), |i| graph.nodes[i].id.as_str());
         let mut index = ModelIndex {
             node_ids,
             nodes: graph.nodes.len(),
             graph_edges: graph.edges.len(),
+            address: graph as *const Graph as usize,
             ..ModelIndex::default()
         };
         index.out = vec![Vec::new(); graph.nodes.len()];
@@ -209,39 +197,36 @@ impl ModelIndex {
             };
             let id = index.edges.len() as u32;
             index.edges.push((i, source, target));
-            index.edge_ids.push((hash_id(&edge.id), i as u32));
             index.out[source as usize].push(id);
             index.incoming[target as usize].push(id);
         }
-        index.edge_ids.sort_unstable();
+        let (edge_ids, _) = Table::first(index.edges.len(), |p| {
+            graph.edges[index.edges[p].0].id.as_str()
+        });
+        index.edge_ids = edge_ids;
         index
     }
 
-    /// Whether the index describes a graph of this size (a cheap check against using it for another graph; it does not
-    /// prove that the graph is the one it was built from).
+    /// Whether the index may describe this graph: the same object (address) of the same size. A host that keeps an index
+    /// checks this on every use, so that an invalidation it missed rebuilds instead of answering for another graph; it
+    /// still drops the index when it changes the graph (an edit in place keeps address and size).
     pub fn fits(&self, graph: &Graph) -> bool {
-        self.nodes == graph.nodes.len() && self.graph_edges == graph.edges.len()
+        self.address == graph as *const Graph as usize
+            && self.nodes == graph.nodes.len()
+            && self.graph_edges == graph.edges.len()
     }
 
     /// The last node with this id.
     fn node_of(&self, graph: &Graph, id: &str) -> Option<u32> {
-        let h = hash_id(id);
-        let end = self.node_ids.partition_point(|&(x, _)| x <= h);
-        self.node_ids[..end]
-            .iter()
-            .rev()
-            .take_while(|&&(x, _)| x == h)
-            .map(|&(_, i)| i)
-            .find(|&i| graph.nodes[i as usize].id == id)
+        self.node_ids
+            .get(id, |p| graph.nodes[p].id.as_str())
+            .map(|p| p as u32)
     }
 
     fn has_resolved_edge(&self, graph: &Graph, id: &str) -> bool {
-        let h = hash_id(id);
-        let start = self.edge_ids.partition_point(|&(x, _)| x < h);
-        self.edge_ids[start..]
-            .iter()
-            .take_while(|&&(x, _)| x == h)
-            .any(|&(_, i)| graph.edges[i as usize].id == id)
+        self.edge_ids
+            .get(id, |p| graph.edges[self.edges[p].0].id.as_str())
+            .is_some()
     }
 
     /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
@@ -260,7 +245,13 @@ impl ModelIndex {
         self.edges.capacity() * size_of::<(usize, u32, u32)>()
             + lists(&self.out)
             + lists(&self.incoming)
-            + (self.node_ids.capacity() + self.edge_ids.capacity()) * size_of::<(u64, u32)>()
+            + self.node_ids.heap_bytes()
+            + self.edge_ids.heap_bytes()
+    }
+
+    /// Whether the id tables are hash tables (false: colliding ids made them sorted lists). For tests.
+    pub fn is_hashed(&self) -> bool {
+        self.node_ids.is_hashed() && self.edge_ids.is_hashed()
     }
 }
 
@@ -437,5 +428,71 @@ mod tests {
         // Only these names: others, also in another case, are the host's.
         let json = serde_json::json!({"nodes": {"x": {"Label": 1, "parent": 2}}});
         assert!(Payload::from_json(&json).is_ok());
+    }
+
+    /// 16-byte ASCII ids that all have one `arqlet_model::ids::hash_id` (the hash is unseeded and its steps invertible).
+    fn colliding_ids(count: usize) -> Vec<String> {
+        const K: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut inverse: u64 = 1;
+        for _ in 0..6 {
+            inverse = inverse.wrapping_mul(2u64.wrapping_sub(K.wrapping_mul(inverse)));
+        }
+        let target: u64 = 0x0123_4567_89ab_cdef;
+        let h0 = 16u64.wrapping_mul(K);
+        let mut out = Vec::new();
+        let mut c: u64 = 0;
+        while out.len() < count {
+            c += 1;
+            let mut w1 = 0u64;
+            for k in 0..8 {
+                w1 |= ((c >> (7 * k)) & 0x7f) << (8 * k);
+            }
+            let h1 = (h0.rotate_left(5) ^ w1).wrapping_mul(K);
+            let w2 = target.wrapping_mul(inverse) ^ h1.rotate_left(5);
+            if w2.to_le_bytes().iter().all(|b| *b < 0x80) {
+                let mut bytes = w1.to_le_bytes().to_vec();
+                bytes.extend_from_slice(&w2.to_le_bytes());
+                out.push(String::from_utf8(bytes).expect("ascii"));
+            }
+        }
+        out
+    }
+
+    /// #318 review: ids made to collide neither slow the build nor a lookup, and a repeated node id is still the last node.
+    #[test]
+    fn colliding_ids_stay_bounded_and_a_repeated_node_id_is_the_last_node() {
+        let ids = colliding_ids(20_000);
+        let h = arqlet_model::ids::hash_id(&ids[0]);
+        assert!(ids.iter().all(|i| arqlet_model::ids::hash_id(i) == h));
+        let mut nodes: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|i| serde_json::json!({"id": i, "kind": "k", "label": i}))
+            .collect();
+        // The first id again: edges to it must reach the last node of that id (index 20 000).
+        nodes.push(serde_json::json!({"id": ids[0], "kind": "k", "label": "again"}));
+        let edges: Vec<serde_json::Value> = (0..20_000)
+            .map(|e| {
+                serde_json::json!({"id": format!("e{e}"), "kind": "r", "source": ids[e], "target": ids[(e + 1) % 20_000]})
+            })
+            .collect();
+        let graph: Graph =
+            serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap();
+        let start = std::time::Instant::now();
+        let index = ModelIndex::new(&graph);
+        let payload = Payload::from_json(&serde_json::json!({"nodes": {
+            ids[7].clone(): {"a": 1}, "nope": {"a": 1}}, "edges": {"e5": {"a": 1}, "zz": {"a": 1}}}))
+        .unwrap();
+        assert_eq!(index.ignored_payload(&graph, &payload), 2);
+        assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+        assert!(
+            !index.is_hashed(),
+            "the collisions gave way to a sorted list"
+        );
+        // Edge e0 starts at ids[0] (the last node of that id) and e19999 ends at it.
+        let store = ModelStore::with_index(&graph, &index, &payload, 2);
+        let out = store.edges_of(NodeId(20_000), Direction::Out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(store.edge_id(out[0].edge), "e0");
+        assert!(store.edges_of(NodeId(0), Direction::Both).is_empty());
     }
 }

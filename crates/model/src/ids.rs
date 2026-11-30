@@ -172,6 +172,11 @@ impl Table {
         Self::build_keep(len, id_of, Keep::First)
     }
 
+    /// `first`, but the last position of an id that repeats wins (what collecting into a map gives).
+    pub fn last<'s>(len: usize, id_of: impl Fn(usize) -> &'s str) -> (Table, Option<usize>) {
+        Self::build_keep(len, id_of, Keep::Last)
+    }
+
     fn build_keep<'s>(
         len: usize,
         id_of: impl Fn(usize) -> &'s str,

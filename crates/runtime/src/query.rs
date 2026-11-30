@@ -93,6 +93,7 @@ struct Kept {
     index: arqlet_query_model::ModelIndex,
     ignored: usize,
     content_revision: u64,
+    snapshot_revision: u64,
 }
 
 impl QueryCache {
@@ -240,6 +241,7 @@ fn answer_on(
                     index,
                     ignored,
                     content_revision: revision,
+                    snapshot_revision: snapshot.revision,
                 });
             }
             let kept = cache.kept.as_mut().expect("just built");
