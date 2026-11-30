@@ -170,6 +170,14 @@ pub struct ModelIndex {
     /// ids of the resolved edges to their place in `edges`. `arqlet_model::ids` tables: bounded under colliding ids.
     node_ids: Table,
     edge_ids: Table,
+    /// Whether two nodes have the same id (then an id seek is not offered; the scan finds them all).
+    repeated_node_id: bool,
+    /// Postings per label (#322): the nodes that have the label, ascending (graph order, so a scan over them meets the
+    /// nodes in the order the full scan does). Labels in the order of their first node. A node set of several labels
+    /// (#303) adds its node to each of its labels' lists.
+    postings: Vec<(String, Vec<u32>)>,
+    /// Label to its place in `postings`.
+    label_at: std::collections::HashMap<String, usize>,
     nodes: usize,
     graph_edges: usize,
     /// Where the graph it was built from lived (see [`ModelIndex::fits`]).
@@ -179,14 +187,28 @@ pub struct ModelIndex {
 impl ModelIndex {
     /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
     pub fn new(graph: &Graph) -> ModelIndex {
-        let (node_ids, _) = Table::last(graph.nodes.len(), |i| graph.nodes[i].id.as_str());
+        let (node_ids, repeat) = Table::last(graph.nodes.len(), |i| graph.nodes[i].id.as_str());
         let mut index = ModelIndex {
             node_ids,
+            repeated_node_id: repeat.is_some(),
             nodes: graph.nodes.len(),
             graph_edges: graph.edges.len(),
             address: graph as *const Graph as usize,
             ..ModelIndex::default()
         };
+        for (i, node) in graph.nodes.iter().enumerate() {
+            let at = match index.label_at.get(node.kind.as_str()) {
+                Some(&at) => at,
+                None => {
+                    index.postings.push((node.kind.clone(), Vec::new()));
+                    index
+                        .label_at
+                        .insert(node.kind.clone(), index.postings.len() - 1);
+                    index.postings.len() - 1
+                }
+            };
+            index.postings[at].1.push(i as u32);
+        }
         index.out = vec![Vec::new(); graph.nodes.len()];
         index.incoming = vec![Vec::new(); graph.nodes.len()];
         for (i, edge) in graph.edges.iter().enumerate() {
@@ -247,6 +269,25 @@ impl ModelIndex {
             + lists(&self.incoming)
             + self.node_ids.heap_bytes()
             + self.edge_ids.heap_bytes()
+            + self.postings.capacity() * size_of::<(String, Vec<u32>)>()
+            + self
+                .postings
+                .iter()
+                .map(|(label, list)| label.capacity() + list.capacity() * 4)
+                .sum::<usize>()
+            // the label map: its keys again and a slot per label (an estimate)
+            + self
+                .label_at
+                .keys()
+                .map(|k| k.capacity() + size_of::<(String, usize)>() + 8)
+                .sum::<usize>()
+    }
+
+    /// The nodes that have the label, ascending (empty for a label no node has).
+    pub fn nodes_labelled(&self, label: &str) -> &[u32] {
+        self.label_at
+            .get(label)
+            .map_or(&[][..], |&at| &self.postings[at].1)
     }
 
     /// Whether the id tables are hash tables (false: colliding ids made them sorted lists). For tests.
@@ -371,6 +412,39 @@ impl GraphStore for ModelStore<'_> {
         let mut out = Vec::new();
         self.edges_into(node, direction, &mut out);
         out
+    }
+
+    fn nodes_by_id(&self, id: &str) -> Option<Vec<NodeId>> {
+        if self.index.repeated_node_id {
+            return None; // the scan finds every node of the id
+        }
+        Some(
+            self.index
+                .node_of(self.graph, id)
+                .map(NodeId)
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    fn nodes_labelled(&self, label: &str) -> Option<Vec<NodeId>> {
+        Some(
+            self.index
+                .nodes_labelled(label)
+                .iter()
+                .map(|&n| NodeId(n))
+                .collect(),
+        )
+    }
+
+    fn label_counts(&self) -> Option<Vec<(String, usize)>> {
+        Some(
+            self.index
+                .postings
+                .iter()
+                .map(|(label, list)| (label.clone(), list.len()))
+                .collect(),
+        )
     }
 
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {

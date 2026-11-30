@@ -296,6 +296,8 @@ pub struct Watching<'a> {
     known_node: &'a dyn Fn(NodeId, &str) -> bool,
     known_edge: &'a dyn Fn(EdgeId, &str) -> bool,
     missed: RefCell<Missed>,
+    /// Keys the host declares known for every node (see [`Watching::declare_known`]).
+    known_everywhere: &'a [&'a str],
 }
 
 impl<'a> Watching<'a> {
@@ -309,7 +311,16 @@ impl<'a> Watching<'a> {
             known_node,
             known_edge,
             missed: RefCell::new(Missed::default()),
+            known_everywhere: &[],
         }
+    }
+
+    /// Declares that these keys (the model's own, such as `id` and `kind`) are known for every node. Only then does the
+    /// store offer the id seek (`id`) and the label counts (`kind`): a scan would ask `known_node` for each node it reads,
+    /// so without the declaration the executor scans and the demand is the scan's.
+    pub fn declare_known(mut self, keys: &'a [&'a str]) -> Self {
+        self.known_everywhere = keys;
+        self
     }
 
     /// What was read and not known so far.
@@ -361,6 +372,26 @@ impl GraphStore for Watching<'_> {
 
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         self.inner.edges_into(node, direction, out);
+    }
+
+    // A seek or a count that reads the model's own keys skips the scan's `known_node` asks, so it is offered only when the
+    // host declared the key known for every node. The label list reads no property (a scan checks `node_label`).
+    fn nodes_by_id(&self, id: &str) -> Option<Vec<NodeId>> {
+        if !self.known_everywhere.contains(&"id") {
+            return None;
+        }
+        self.inner.nodes_by_id(id)
+    }
+
+    fn nodes_labelled(&self, label: &str) -> Option<Vec<NodeId>> {
+        self.inner.nodes_labelled(label)
+    }
+
+    fn label_counts(&self) -> Option<Vec<(String, usize)>> {
+        if !self.known_everywhere.contains(&"kind") {
+            return None;
+        }
+        self.inner.label_counts()
     }
 }
 

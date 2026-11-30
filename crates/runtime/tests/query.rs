@@ -423,3 +423,47 @@ fn exists_and_pattern_predicates_run_through_the_operation() {
         json!([["main"], ["parse"]])
     );
 }
+
+/// #322: the seek, the label postings and the top-k sort of a kept store answer like a store built anew, after changes that
+/// move ids, kinds and counts (the postings are part of the kept index and must not outlive a change).
+#[test]
+fn seeks_label_counts_and_top_k_of_a_kept_store_follow_every_change() {
+    let mut t = Twins::new(json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}));
+    ok(t.both(&json!({"op": "payload", "set": {"nodes": {"a": {"loc": 4, "t": 1}, "b": {"loc": 4}, "x": {"loc": 9}}}})));
+    let ask = |t: &mut Twins| {
+        for id in ["a", "b", "x", "y", "pkg", "nope"] {
+            for q in [
+                "MATCH (n {id: $x}) RETURN n.id, n.kind, n.loc",
+                "MATCH (n:fn {id: $x}) RETURN n.label",
+                "MATCH (n:fn) WHERE n.id = $x RETURN n.label",
+                "MATCH (n) WHERE $x = n.id AND n.loc > 3 RETURN n.id",
+                "MATCH (n {id: $x})-[r]-(m) RETURN m.id, r.id ORDER BY m.id",
+            ] {
+                let a = t.query(json!({"query": q, "params": {"x": id}}));
+                assert_eq!(a["ok"], true, "{a}");
+            }
+        }
+        for q in [
+            "MATCH (n) RETURN labels(n) AS l, count(*) AS c",
+            "MATCH (n) RETURN n.kind AS k, count(n) AS c",
+            "MATCH (n:fn) RETURN count(*)",
+            "MATCH (n:ghost) RETURN count(*)",
+            "MATCH (n) RETURN n.id ORDER BY n.loc, n.id DESC SKIP 1 LIMIT 2",
+            "MATCH (n) RETURN n.id ORDER BY n.loc LIMIT 2",
+            "MATCH (n) RETURN n.id ORDER BY n.loc DESC LIMIT 0",
+        ] {
+            let a = t.query(json!({"query": q}));
+            assert_eq!(a["ok"], true, "{a}");
+        }
+    };
+    ask(&mut t);
+    // A node that repeats an id (the seek stands down and the scan finds both), a new kind, a changed kind, a removal.
+    ok(t.both(&json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "y", "kind": "fn", "label": "y"}]}})));
+    ask(&mut t);
+    ok(t.both(&json!({"op": "patch", "scene": false, "patch": {"changeNodes": [{"id": "y", "kind": "module"}]}})));
+    ask(&mut t);
+    ok(t.both(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["a"]}})));
+    ask(&mut t);
+    ok(t.both(&json!({"op": "import", "graph": graph(), "limit": 100, "scene": false})));
+    ask(&mut t);
+}
