@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query fix: a node pattern on a null variable matches nothing.** A bare pattern on a bound variable (`MATCH (b)`,
+  `MATCH (b), (c)`, `MATCH (b) WHERE true`) was a no-op, so a variable left null by an `OPTIONAL MATCH` still produced rows:
+  on `org-chart.json`, `MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)` gave 71
+  where openCypher gives 12. The lowering now emits a node check for a bound variable that may be null (bound by an
+  `OPTIONAL MATCH`, a projection or `UNWIND`); one bound by a scan or an expansion outside an `OPTIONAL MATCH` keeps its plan.
+  Oracle cases `null-01` to `null-05`; the ratchet of supported cases is 105; `pinned.tsv` only gains five queries.
+
 - **Query: a comprehension variable may share a name with a variable outside it; `list[..]` is a named refusal.** The
   refusal of a list-comprehension variable named like a variable or alias outside it is lifted: decypher 0.4.1 no longer
   replaces such text by a projected column (upstream #156). Oracle cases `shadow-01` to `shadow-08` (after `WITH`, in
