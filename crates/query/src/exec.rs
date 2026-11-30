@@ -151,9 +151,9 @@ impl Run<'_> {
 
     /// `n` steps of the work budget, one after the other: where a scan would have counted them one by one, it stops at
     /// the same step with the same message.
-    fn tick_each(&self, n: usize) -> Result<(), QueryError> {
+    fn tick_each(&self, n: u64) -> Result<(), QueryError> {
         let steps = self.steps.get();
-        if steps.saturating_add(n as u64) > self.limits.max_steps {
+        if steps.saturating_add(n) > self.limits.max_steps {
             let at = self.limits.max_steps.saturating_add(1);
             self.steps.set(at);
             return Err(QueryError::limit(format!(
@@ -161,7 +161,7 @@ impl Run<'_> {
                 self.limits.max_steps
             )));
         }
-        self.steps.set(steps + n as u64);
+        self.steps.set(steps + n);
         Ok(())
     }
 
@@ -255,7 +255,7 @@ impl Run<'_> {
             let mut charged = 0usize;
             for c in &candidates {
                 let p = c.0 as usize;
-                self.tick_each(p + 1 - charged)?;
+                self.tick_each((p + 1 - charged) as u64)?;
                 charged = p + 1;
                 if self.node_matches(*c, label, props, row)? {
                     let mut next = row.clone();
@@ -266,7 +266,7 @@ impl Run<'_> {
                     out.push(next);
                 }
             }
-            self.tick_each(n - charged)?;
+            self.tick_each((n - charged) as u64)?;
         }
         if !fuse {
             return Ok((out, 1));
@@ -274,14 +274,17 @@ impl Run<'_> {
         // The scan alone would have handed on `per_row` rows for every row, then the filter ticked once for each.
         self.within_row_limit(per_row.saturating_mul(rows.len()))?;
         let filter = filter.expect("fused with a filter");
-        let mut charged = 0usize;
+        let mut charged = 0u64;
         let mut result = Vec::new();
         let mut at = 0;
         for r in 0..rows.len() {
             while at < kept.len() && kept[at].0 == r {
                 let (_, index, rank) = kept[at];
                 at += 1;
-                let target = per_row * r + rank;
+                // u64 and saturating: usize is 32-bit on wasm32, and the row count times the label count is request-sized.
+                let target = (per_row as u64)
+                    .saturating_mul(r as u64)
+                    .saturating_add(rank as u64);
                 self.tick_each(target - charged)?;
                 charged = target;
                 if truth(&self.eval(filter, &out[index])?, "WHERE")? == Some(true) {
@@ -289,7 +292,7 @@ impl Run<'_> {
                 }
             }
         }
-        self.tick_each(per_row.saturating_mul(rows.len()) - charged)?;
+        self.tick_each((per_row as u64).saturating_mul(rows.len() as u64) - charged)?;
         Ok((result, 2))
     }
 
@@ -345,8 +348,8 @@ impl Run<'_> {
         if matched > self.limits.max_rows {
             return Ok(None);
         }
-        self.tick_each(n)?;
-        self.tick_each(matched)?;
+        self.tick_each(n as u64)?;
+        self.tick_each(matched as u64)?;
         let count = |k: usize| Value::Int(k as i64);
         let mut out = Vec::new();
         if !by_label {

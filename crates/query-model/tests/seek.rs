@@ -122,6 +122,13 @@ fn queries() -> Vec<String> {
         "MATCH (a:a), (b:b {id: $x}) RETURN a.id, b.id",
         "MATCH (a:a) MATCH (b:b) WHERE b.id = $x RETURN a.id, b.id",
         "MATCH (a:a) OPTIONAL MATCH (b {id: $x}) RETURN a.id, b.id",
+        "MATCH (a:a) WITH a LIMIT 3 MATCH (n {id: $x}) RETURN a.id, n.id",
+        "MATCH (a:a) WITH a LIMIT 3 MATCH (n:a) WHERE n.id = $x RETURN a.id, n.id",
+        "MATCH (n:a) WITH n LIMIT 3 MATCH (n) WHERE n.id = $x RETURN n.id",
+        "MATCH (n:a) WITH n ORDER BY n.id LIMIT 2 MATCH (n {id: $x}) RETURN n.id",
+        "MATCH (n) WITH n SKIP 2 LIMIT 5 MATCH (m) WHERE m.id = $x RETURN n.id, m.id",
+        "UNWIND [1, 2, 3] AS u MATCH (n {id: $x}) RETURN u, n.id",
+        "UNWIND [1, 2, 3] AS u MATCH (n:b) WHERE n.id = $x RETURN u, n.id",
         "MATCH (n:b) RETURN n.id",
         "MATCH (n:solo) RETURN n.id",
         "MATCH (n:zzz) RETURN n.id",
@@ -296,7 +303,8 @@ fn a_seek_raises_the_demand_the_scan_raises() {
     let edge_known = |_: EdgeId, _: &str| true;
     for q in queries() {
         for p in cases(&graph) {
-            let a = Watching::new(&store, &node_known, &edge_known);
+            let declared = ["id", "kind", "label", "parentId"];
+            let a = Watching::new(&store, &node_known, &edge_known).declare_known(&declared);
             let b = Watching::new(&plain, &node_known, &edge_known);
             let fast = run(&q, &a, &p, Limits::default());
             let slow = run(&q, &b, &p, Limits::default());
@@ -367,6 +375,95 @@ fn a_top_k_page_is_the_page_of_the_full_sort() {
                     assert_eq!(format!("{got:?}"), format!("{want:?}"), "{page}");
                 }
             }
+        }
+    }
+}
+
+/// The host does not declare `id` (or `kind`) known for every node, and knows them for some nodes only: the store offers no
+/// seek and no counts, so the demand is the scan's (every node whose `id` is unknown is missed).
+#[test]
+fn without_a_declaration_the_demand_is_the_scans() {
+    let (graph, payload) = world(13, 30, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let node_known = |n: NodeId, key: &str| match key {
+        "id" | "kind" => n.0 % 3 != 0,
+        "label" | "parentId" => true,
+        _ => n.0 % 2 == 0,
+    };
+    let edge_known = |_: EdgeId, _: &str| true;
+    let mut missed_any = false;
+    for q in queries() {
+        for p in cases(&graph) {
+            let a = Watching::new(&store, &node_known, &edge_known);
+            assert!(a.nodes_by_id("n1").is_none() && a.label_counts().is_none());
+            let b = Watching::new(&plain, &node_known, &edge_known);
+            let fast = run(&q, &a, &p, Limits::default());
+            let slow = run(&q, &b, &p, Limits::default());
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {p:?}");
+            assert_eq!(a.missed(), b.missed(), "demand differs: {q} {p:?}");
+            missed_any |= a.missed().nodes.contains_key("id");
+        }
+    }
+    assert!(missed_any, "the scan misses `id` where it is not known");
+}
+
+/// `matched > max_rows` hands the counts to the plain operations, which stop on the row limit: the boundary is pinned.
+#[test]
+fn the_count_shortcut_stands_down_exactly_at_the_row_limit() {
+    let (graph, payload) = world(17, 40, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let n = graph.nodes.len();
+    let a = store
+        .label_counts()
+        .unwrap()
+        .iter()
+        .find(|(l, _)| l == "a")
+        .unwrap()
+        .1;
+    for (q, matched) in [
+        ("MATCH (n) RETURN count(*)", n),
+        ("MATCH (n) RETURN n.kind AS k, count(*) AS c", n),
+        ("MATCH (n:a) RETURN count(*)", a),
+    ] {
+        for max_rows in [matched - 1, matched, matched + 1] {
+            let limits = Limits {
+                max_rows,
+                ..Limits::default()
+            };
+            let none = BTreeMap::new();
+            let fast = run(q, &store, &none, limits);
+            let slow = run(q, &plain, &none, limits);
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            // The scan stops with a limit error below `matched` rows (the aggregation's own rows are fewer).
+            assert_eq!(fast.is_err(), max_rows < matched, "{q} {max_rows}");
+        }
+    }
+}
+
+/// Step targets are computed in u64: a budget near u64::MAX with many rows gives the plain answer (on wasm32 a usize product
+/// would have wrapped; on a 64-bit host this checks the same path).
+#[test]
+fn a_huge_budget_with_many_rows_gives_the_plain_answer() {
+    let (graph, payload) = world(19, 300, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let x = BTreeMap::from([("x".to_string(), Value::String("n7".into()))]);
+    for q in [
+        "MATCH (a:a) MATCH (n:a) WHERE n.id = $x RETURN a.id, n.id",
+        "MATCH (a) MATCH (n) WHERE n.id = $x RETURN a.id, n.id",
+    ] {
+        for steps in [u64::MAX, u64::MAX / 2, 1 << 40] {
+            let limits = Limits {
+                max_steps: steps,
+                max_rows: usize::MAX,
+                ..Limits::default()
+            };
+            let fast = run(q, &store, &x, limits);
+            let slow = run(q, &plain, &x, limits);
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {steps}");
+            assert!(fast.is_ok());
         }
     }
 }
