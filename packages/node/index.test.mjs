@@ -5,12 +5,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
 import {loadEngine, loadNativeEngine, nativeAvailable, nativeLoadError, platformKey} from './index.js';
 import {createEngine} from '../engine-client/wasm-client.js';
 import {createSession} from '../engine-client/session.js';
+import {syntheticGraph} from '../engine-client/synthetic-graph.mjs';
 
 const root = join(import.meta.dirname, '../..');
 const wasmFile = join(root, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm');
@@ -212,4 +213,53 @@ test('loadEngine chooses native or WASM', {skip: skipWasm}, async () => {
   assert.match(fallback.fallbackReason, /No native Arqlet module/);
   const request = script(25)[0];
   assert.deepEqual(await native(request), wasm(request));
+});
+
+// #319: export then load round-trips on the native module, also for a resident session whose client holds no snapshot.
+async function nativeRoundTrip(n) {
+  const run = loadNativeEngine();
+  const {graph: big, payload} = syntheticGraph(n);
+  const session = createSession(run);
+  assert.equal(await session.exportSnapshot(), null, 'no graph yet');
+  assert.equal((await session.import(big, {limit: 400, options: {levelOfDetail: {depth: 0}}})).ok, true);
+  assert.equal((await session.payload({set: payload})).ok, true);
+  const exported = await session.exportSnapshot();
+  assert.ok(exported && exported.schemaVersion !== undefined);
+  const other = createSession(run);
+  const loaded = await other.load(exported, {reset: true});
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.deepEqual(await other.exportSnapshot(), exported);
+  assert.deepEqual(await other.scene(), await session.scene());
+  await session.close();
+  await other.close();
+  assert.deepEqual(run.sessions().sessions, []);
+}
+
+test('export and load round-trip on the native module (#319)', {skip: skipNative}, async () => {
+  await nativeRoundTrip(2000);
+});
+
+test('export and load at 200000 nodes on the native module (#319)', {skip: skipNative || !process.env.ARQLET_LARGE, timeout: 600000}, async () => {
+  await nativeRoundTrip(200000);
+});
+
+// #319: after the last session.close() nothing of the module keeps the process alive.
+test('the process exits after the last session is closed (#319)', {skip: skipNative}, () => {
+  const loader = join(import.meta.dirname, 'index.js');
+  const client = join(import.meta.dirname, '../engine-client/session.js');
+  const code = `
+    const {loadNativeEngine} = await import(${JSON.stringify(loader)});
+    const {createSession} = await import(${JSON.stringify(client)});
+    const run = loadNativeEngine();
+    const session = createSession(run);
+    const nodes = Array.from({length: 30}, (_, i) => ({id: 'n' + i, kind: 'k', label: 'n' + i}));
+    const edges = nodes.slice(1).map((n, i) => ({id: 'e' + i, kind: 'x', source: nodes[i].id, target: n.id}));
+    if (!(await session.import({nodes, edges})).ok) throw Error('import');
+    await session.exportSnapshot();
+    await session.close();
+    console.log('closed');`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {encoding: 'utf8', timeout: 30000});
+  assert.equal(result.error, undefined, `the process did not exit within the timeout: ${result.error?.message}`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /closed/);
 });

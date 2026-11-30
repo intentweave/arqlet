@@ -398,9 +398,7 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
                         .iter()
                         .find(|key| properties.contains_key(**key))
                     {
-                        return Err(format!(
-                            "payload key {key} is a property of the model itself (on {id}); use another name"
-                        ));
+                        return Err(crate::content::reserved_key_error(key, id));
                     }
                 }
                 Ok(table

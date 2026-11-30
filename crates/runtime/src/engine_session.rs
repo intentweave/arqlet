@@ -553,6 +553,14 @@ impl EngineSession {
                 Ok(answer)
             }
             Some("load") => {
+                // A missing or null snapshot is a host's mistake (typically the answer of an `export` that was refused, or a
+                // client that had nothing to export): say so instead of a serde message about a struct.
+                if !v["snapshot"].is_object() {
+                    return Err(
+                        "load needs `snapshot`: the whole snapshot that `export` answered (it is missing or not an object; was the export refused?)"
+                            .into(),
+                    );
+                }
                 let mut snapshot: Snapshot =
                     serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
                 let source = match v.get("source").filter(|g| !g.is_null()) {
