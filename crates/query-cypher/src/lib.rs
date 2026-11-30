@@ -83,13 +83,28 @@ fn checked(query: &str) -> Result<HirQuery, QueryError> {
     }
     let parsed = decypher::parse_cst(query);
     if let Some(first) = parsed.errors.first() {
-        return Err(QueryError::syntax(first.to_string()));
+        return Err(QueryError::syntax(syntax_message(&first.to_string())));
     }
     guard(&parsed.tree)?;
     // The AST and the HIR are built from the same tree and can still refuse what the tree accepts.
-    let hir = decypher::analyze(query).map_err(|e| QueryError::syntax(e.to_string()))?;
+    let hir =
+        decypher::analyze(query).map_err(|e| QueryError::syntax(syntax_message(&e.to_string())))?;
     guard_patterns(&hir)?;
     Ok(hir)
+}
+
+/// A syntax error's text for the caller. decypher answers a slice without a bound, `list[..]`, with an internal error
+/// ("missing rhs", upstream sunsided/decypher#213); that is named here as what it is, a slice the parser does not read.
+fn syntax_message(parser: &str) -> String {
+    if parser.contains("missing rhs") {
+        format!(
+            "a slice without a bound, `list[..]`, is not supported: the parser does not read it (decypher issue #213); \
+             give a bound or leave the slice out. Parser message: {}",
+            parser.lines().next().unwrap_or("")
+        )
+    } else {
+        parser.to_string()
+    }
 }
 
 /// Rejects the first pattern of a `MATCH` or `OPTIONAL MATCH` that uses what the executor does not run yet.
@@ -208,6 +223,26 @@ mod tests {
     fn a_variable_length_path_is_not_a_quantified_path() {
         assert_eq!(class("MATCH (a)-[:K*2..4]->(b) RETURN b"), None);
         assert_eq!(class("MATCH (a)-[:K*]->(b) RETURN b"), None);
+    }
+
+    /// decypher still fails on a slice without a bound (upstream sunsided/decypher#213) and we name the refusal. When
+    /// this test fails the parser reads `list[..]`: lift the refusal (`syntax_message`), add the cases to the oracle (a
+    /// slice without bounds is the whole list) and update the ADR 0021 section on maps and lists.
+    #[test]
+    fn a_slice_without_a_bound_is_a_named_refusal_until_the_parser_reads_it() {
+        for q in ["RETURN [1, 2][..] AS a", "WITH [1] AS l RETURN l[..]"] {
+            let parsed = decypher::parse_cst(q);
+            assert!(
+                !parsed.errors.is_empty() || decypher::analyze(q).is_err(),
+                "decypher parses `list[..]` now (#213): lift the refusal and add oracle cases"
+            );
+            let e = check(q).unwrap_err();
+            assert_eq!(e.class, ErrorClass::Syntax, "{q}");
+            assert!(
+                e.message.contains("slice without a bound") && e.message.contains("#213"),
+                "{q}: {e}"
+            );
+        }
     }
 
     #[test]

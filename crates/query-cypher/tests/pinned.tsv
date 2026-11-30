@@ -135,6 +135,16 @@ ok:7638c948ab53446c	MATCH (n:Person) RETURN n['na' + 'me'] AS name, n['nope'] AS
 ok:2927a567598370b7	MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [a.name, count(*)] AS l
 ok:45475aafd8061c54	MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, a.name + ':' + toString(count(*)) AS s
 ok:ddd14461a3674fb8	MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [x IN collect(b.name) WHERE x <> a.name | x + '<' + a.name] AS l
+ok:f5ef284cdef73c16	WITH [1, 2] AS x RETURN [x IN x | x + 1] AS a, x
+ok:e129f65e4c2c7439	UNWIND [1, 2] AS x WITH x, count(*) AS c WHERE [x IN [7] | x][0] = 7 RETURN x, c
+ok:b5171c5d2eb44cfb	UNWIND [1, 2] AS x RETURN DISTINCT x ORDER BY [x IN [0] | x][0], x DESC
+ok:9605ed11c5a103a3	MATCH (a:Person) RETURN a.name AS n, count(*) AS c ORDER BY [a IN [{name: 'z'}] | a.name], n DESC
+ok:b124344d79b1b961	WITH 7 AS x RETURN [x IN [1, 2] | x] AS l, x
+ok:845f52e3ab4817e4	WITH [1, 2] AS x RETURN [x IN x | [x IN [x, x * 10] | x + 1]] AS l
+ok:c4c0ed0348424f0f	MATCH (n:Person) RETURN n.name AS m, [n IN [1, 2] | n * 2] AS l
+ok:48092dea8368fac2	WITH 3 AS x, [1, 2] AS l RETURN [y IN l | [x IN [y] | x + y]] AS a, x, [x IN l WHERE x > 1] AS b
+unsupported	WITH 5 AS x RETURN any(x IN [1, 2] WHERE x > 1) AS a, all(x IN [1, 2] WHERE x > 0) AS b, none(x IN [1, 2] WHERE x > 5) AS c, single(x IN [1, 2] WHERE x > 1) AS d, x
+unsupported	WITH [1, 2, 3] AS x, 10 AS s RETURN reduce(s = 0, x IN x | s + x) AS r, s, x
 ok:49341b0210635492	MATCH (a:Person) WITH a.name AS l ORDER BY l LIMIT 1 WHERE l <> 'Ann' RETURN l
 ok:4aaee6e442f0e8e2	MATCH (a:Person) WITH a.name AS l ORDER BY l SKIP 1 LIMIT 2 WHERE l <> 'Bob' RETURN l
 ok:1ac31bae1dd5b4b0	MATCH (a:Person) WITH a ORDER BY a.age DESC LIMIT 2 WHERE a.name <> 'Ann' RETURN a.name

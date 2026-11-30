@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: a comprehension variable may share a name with a variable outside it; `list[..]` is a named refusal.** The
+  refusal of a list-comprehension variable named like a variable or alias outside it is lifted: decypher 0.4.1 no longer
+  replaces such text by a projected column (upstream #156). Oracle cases `shadow-01` to `shadow-08` (after `WITH`, in
+  `ORDER BY`, nested, side by side) and `shadow-09`/`shadow-10` (quantifiers and `reduce`, still `later`); the ratchet of
+  supported cases is 100. `list[..]` without a bound stays refused, now as a syntax error that names it and decypher issue
+  #213 instead of "internal error: missing rhs"; a test fails once the parser reads it. No plan of `pinned.tsv` changes.
+
 - **Large resident sessions (#319).** `session.exportSnapshot()` of a resident session always asks the engine (it answered
   `null` when the client held no snapshot of its own, so an import that answered only the state could not be exported); it
   returns `null` only for a session without a graph. `load` without a snapshot (missing or `null`, typically the result of
