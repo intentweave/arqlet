@@ -4,15 +4,21 @@
 // `node packages/node/build.mjs --profile fast`).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {loadNativeEngine, nativeAvailable} from './index.js';
 import {createSession} from '@arqlet/engine-client/session.js';
-import {loadEngine} from '@arqlet/engine-client/engine.js';
+import {createEngine} from '@arqlet/engine-client/wasm-client.js';
 import {makeGraph, json, steps, runSteps} from '../engine-client/recovery-scenario.mjs';
 
+// The WASM baseline is the build in `target/` (as in index.test.mjs): the release workflow builds that one, not the
+// package's copy (`packages/engine-client/arqlet.wasm`, made by apps/playground/build.sh).
+const wasmFile = join(import.meta.dirname, '../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm');
 const skip = !nativeAvailable();
+const skipWasm = skip || (existsSync(wasmFile) ? false : 'no WASM build in target/');
 
-test('native: a session dropped for the byte limit between every two requests answers as a never-evicted one', {skip}, async () => {
-  const wasm = await loadEngine();
+test('native: a session dropped for the byte limit between every two requests answers as a never-evicted one', {skip: skipWasm}, async () => {
+  const wasm = await createEngine(readFileSync(wasmFile));
   const baseline = await runSteps(createSession(wasm, {recovery: true}));
   // A limit of 1 byte: whenever another session runs, this one is dropped.
   const run = loadNativeEngine({sessionBytes: 1});
