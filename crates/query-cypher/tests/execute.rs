@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// How many of the supported cases pass today. Raised by every stage that makes more of them pass.
-const MIN_PASSING: usize = 90;
+const MIN_PASSING: usize = 92;
 
 fn fixture(path: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -302,6 +302,38 @@ fn function_names_ignore_case_and_coalesce_stops_at_the_first_value() {
     assert_eq!(
         spike("MATCH (n {name: 'Ann'}) RETURN coalesce(n.name, toUpper(n.age)) AS x"),
         Ok(serde_json::json!([["Ann"]]))
+    );
+}
+
+#[test]
+fn trim_from_removes_whitespace_or_the_given_character() {
+    assert_eq!(
+        spike(
+            "RETURN trim(LEADING 'x' FROM 'xxaxx'), trim(TRAILING 'x' FROM 'xxaxx'), \
+             trim(BOTH 'x' FROM 'xxaxx'), trim('x' FROM 'xax'), \
+             trim(LEADING FROM '  a  '), trim(TRAILING FROM '  a  '), trim(BOTH FROM '  a  '), \
+             btrim('xax', 'x'), ltrim('xxa', 'x'), rtrim('axx', 'x'), trim('xax', 'x')"
+        ),
+        Ok(serde_json::json!([[
+            "axx", "xxa", "a", "a", "a  ", "  a", "a", "a", "a", "a", "a"
+        ]]))
+    );
+    // A null source or character gives null, as for the other string functions.
+    assert_eq!(
+        spike("RETURN trim(LEADING null FROM 'xa'), trim('x' FROM null), trim(BOTH null FROM 'a')"),
+        Ok(serde_json::json!([[null, null, null]]))
+    );
+    // The character must be exactly one character (Neo4j and GQL refuse the others too).
+    for query in [
+        "RETURN trim('xy' FROM 'xya') AS x",
+        "RETURN trim(LEADING '' FROM 'a') AS x",
+    ] {
+        assert_eq!(refused(query), ErrorClass::Runtime, "{query}");
+    }
+    // A character known not to be a string is decypher's type error.
+    assert_eq!(
+        refused("RETURN trim(TRAILING 1 FROM 'a') AS x"),
+        ErrorClass::Syntax
     );
 }
 
