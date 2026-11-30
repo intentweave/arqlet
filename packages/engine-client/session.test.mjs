@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
 import {createSession, createOverviewSession, workerRun, httpRun} from './session.js';
 import {createEngine} from './wasm-client.js';
+import {syntheticGraph} from './synthetic-graph.mjs';
 
 // The engine shipped beside this module, or a release build of the workspace.
 const shipped = new URL('./arqlet.wasm', import.meta.url);
@@ -762,4 +763,62 @@ test('a read that made the layout moves the session state on, so the next change
     const toggled = await session.toggle('root');
     assert.equal(toggled.ok, true, toggled.error);
   }
+});
+
+// #319: a resident session always asks the engine for its snapshot; null only before any graph; export then load round-trips.
+async function roundTrip(run, n) {
+  const {graph: big, payload} = syntheticGraph(n);
+  const session = createSession(run);
+  assert.equal(await session.exportSnapshot(), null, 'no graph yet');
+  const imported = await session.import(big, {limit: 400, options: {levelOfDetail: {depth: 0}}});
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal((await session.payload({set: payload})).ok, true);
+  const exported = await session.exportSnapshot();
+  assert.ok(exported && exported.schemaVersion !== undefined, 'a whole snapshot');
+  const other = createSession(run);
+  const loaded = await other.load(exported, {reset: true});
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.deepEqual(await other.exportSnapshot(), exported, 'the same snapshot after the round trip');
+  assert.deepEqual(await other.scene(), await session.scene(), 'the same drawing');
+  await session.close();
+  await other.close();
+}
+
+test('exportSnapshot of a resident session asks the engine, and its answer loads again (#319)', {skip: !engine}, async () => {
+  await roundTrip(engine, 2000);
+});
+
+test('a resident session exports a snapshot the client does not hold (#319)', {skip: !engine}, async () => {
+  const session = createSession(engine);
+  await session.import(graph);
+  // The engine's session is taken over by a load that the client side never saw: the client's own state cannot be judged by.
+  const exported = await session.exportSnapshot();
+  const fresh = createSession(engine);
+  assert.equal(await fresh.exportSnapshot(), null);
+  await fresh.load(exported, {reset: true});
+  assert.deepEqual(await fresh.exportSnapshot(), exported);
+});
+
+test('load without a snapshot says what is missing (#319)', {skip: !engine}, async () => {
+  const raw = engine.openSession();
+  for (const request of [{op: 'load'}, {op: 'load', snapshot: null}]) {
+    const answer = raw.run(request);
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, /load needs `snapshot`/);
+  }
+  raw.close();
+});
+
+test('reserved content keys are refused with the whole list (#319)', {skip: !engine}, async () => {
+  const session = createSession(engine);
+  await session.import(graph);
+  const answer = await session.payload({set: {nodes: {a: {parentId: 'x'}}}});
+  assert.equal(answer.ok, false);
+  assert.match(answer.error, /property of the model itself/);
+  assert.match(answer.error, /reserved keys: id, kind, label, parentId, weight/);
+});
+
+// The large case (about 200k nodes, 45 MB of snapshot): opt-in, `ARQLET_LARGE=1`.
+test('export and load at 200000 nodes (#319)', {skip: !engine || !process.env.ARQLET_LARGE, timeout: 600000}, async () => {
+  await roundTrip(engine, 200000);
 });

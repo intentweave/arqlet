@@ -714,6 +714,11 @@ A resident session can also keep them as **content** (provisional, ADR 0023 step
 `contentRevision`; `details` then answers `properties`, and `find(query, {key: 'owner'})` searches one property. Layout
 never reads content, so it changes no drawing. The query layer of ADR 0021 will read the same content.
 
+**Reserved keys.** A content property may not be named `id`, `kind`, `label`, `parentId` or `weight` (`VIRTUAL_KEYS` in
+`crates/runtime/src/content.rs`), on a node or on an edge: queries and `details` read those from the model itself, so such a
+key in `payload`, `change` or `diff` is refused with an error that names the key and lists all five (the request changes
+nothing). Pick another name (`owner`, `title`, `parent`). The same list applies to the `content` of `query`.
+
 ### Querying the current view in the browser (provisional)
 
 `session.query(text, {view: true})` runs an openCypher query (ADR 0021) over the session's source graph and its content

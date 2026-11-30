@@ -13,6 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The keys a query sees from the model itself; content may not use them.
 pub const VIRTUAL_KEYS: [&str; 5] = ["id", "kind", "label", "parentId", "weight"];
 
+/// The refusal of a payload key that is one of `VIRTUAL_KEYS`: it names the key, the node or edge, and the whole list.
+pub(crate) fn reserved_key_error(key: &str, id: &str) -> String {
+    format!(
+        "payload key {key} is a property of the model itself (on {id}); use another name (reserved keys: {})",
+        VIRTUAL_KEYS.join(", ")
+    )
+}
+
 /// Properties by id: id → key → value. Values are JSON (null, boolean, integer, float, string, list, map); an integer stays
 /// an integer.
 pub type Properties = BTreeMap<String, BTreeMap<String, Value>>;
@@ -359,9 +367,7 @@ impl Content {
                     })?;
                     for (key, value) in properties {
                         if VIRTUAL_KEYS.contains(&key.as_str()) {
-                            return Err(format!(
-                                "payload key {key} is a property of the model itself (on {id}); use another name"
-                            ));
+                            return Err(reserved_key_error(key, id));
                         }
                         let entry = table.entry(id.clone()).or_default();
                         if entry.get(key) != Some(value) {
