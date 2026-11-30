@@ -54,4 +54,24 @@ pub trait GraphStore {
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         out.extend(self.edges_of(node, direction));
     }
+
+    /// Seek (provisional, #322): every node whose property `id` equals `id`, ascending, or `None` when the store cannot say
+    /// (the executor then scans). A store that answers must answer completely: all nodes with that id, none missed, and it
+    /// answers the same for every call. The default knows nothing.
+    fn nodes_by_id(&self, _id: &str) -> Option<Vec<NodeId>> {
+        None
+    }
+
+    /// Label index (provisional, #322): every node that has `label`, ascending, or `None` when the store keeps no such
+    /// list. The executor still checks each node it gets, so a list that is too long only costs time; a list that misses a
+    /// node would change answers and is a bug.
+    fn nodes_labelled(&self, _label: &str) -> Option<Vec<NodeId>> {
+        None
+    }
+
+    /// Each label with the number of nodes that have it, ordered by the first node that has it (the order a scan meets
+    /// them in), or `None`. A label that no node has is not listed. The default knows nothing.
+    fn label_counts(&self) -> Option<Vec<(String, usize)>> {
+        None
+    }
 }

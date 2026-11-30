@@ -338,6 +338,21 @@ impl GraphStore for Watching<'_> {
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         self.inner.edges_into(node, direction, out);
     }
+
+    // The seek and label index read the model's own keys (`id`, `kind`), which a host declares known (see the doc of this
+    // type), so a seek never skips a demand the scan would have raised: the scan reads no other property of a node it
+    // leaves out.
+    fn nodes_by_id(&self, id: &str) -> Option<Vec<NodeId>> {
+        self.inner.nodes_by_id(id)
+    }
+
+    fn nodes_labelled(&self, label: &str) -> Option<Vec<NodeId>> {
+        self.inner.nodes_labelled(label)
+    }
+
+    fn label_counts(&self) -> Option<Vec<(String, usize)>> {
+        self.inner.label_counts()
+    }
 }
 
 #[cfg(test)]

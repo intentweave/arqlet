@@ -104,12 +104,340 @@ impl Run<'_> {
     /// The rows after the last operation of `plan`.
     fn rows(&mut self, plan: &Plan) -> Result<Vec<Row>, QueryError> {
         let mut rows: Vec<Row> = vec![vec![Value::Null; self.slots]];
-        for (i, op) in plan.ops.iter().enumerate() {
+        let mut i = 0;
+        while i < plan.ops.len() {
+            let op = &plan.ops[i];
             let reach = matches!(op, Op::Expand(_)) && reach_only(plan, i);
-            rows = self.apply_op(op, rows, reach)?;
+            // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
+            let (next, used) = match op {
+                Op::ScanNodes { slot, label, props } => {
+                    if i == 0 {
+                        if let Some(Op::Aggregate { keys, aggregates }) = plan.ops.get(1) {
+                            if let Some(out) =
+                                self.counts_from_index(*slot, label, props, keys, aggregates)?
+                            {
+                                rows = out;
+                                self.within_row_limit(rows.len())?;
+                                i += 2;
+                                continue;
+                            }
+                        }
+                    }
+                    let filter = match plan.ops.get(i + 1) {
+                        Some(Op::Filter(e)) => Some(e),
+                        _ => None,
+                    };
+                    self.scan_nodes(*slot, label, props, filter, rows)?
+                }
+                Op::Sort(keys) => {
+                    let (skip, limit) = match (plan.ops.get(i + 1), plan.ops.get(i + 2)) {
+                        (Some(Op::Skip(s)), Some(Op::Limit(l))) => (Some(s), Some(l)),
+                        (Some(Op::Limit(l)), _) => (None, Some(l)),
+                        _ => (None, None),
+                    };
+                    match limit {
+                        Some(limit) => self.sort_top(keys, skip, limit, rows)?,
+                        None => (self.sort(keys, rows)?, 1),
+                    }
+                }
+                _ => (self.apply_op(op, rows, reach)?, 1),
+            };
+            rows = next;
             self.within_row_limit(rows.len())?;
+            i += used;
         }
         Ok(rows)
+    }
+
+    /// `n` steps of the work budget, one after the other: where a scan would have counted them one by one, it stops at
+    /// the same step with the same message.
+    fn tick_each(&self, n: usize) -> Result<(), QueryError> {
+        let steps = self.steps.get();
+        if steps.saturating_add(n as u64) > self.limits.max_steps {
+            let at = self.limits.max_steps.saturating_add(1);
+            self.steps.set(at);
+            return Err(QueryError::limit(format!(
+                "stopped after {at} steps (the work budget is {})",
+                self.limits.max_steps
+            )));
+        }
+        self.steps.set(steps + n as u64);
+        Ok(())
+    }
+
+    /// A constant (a literal or a parameter) that is a string, for an id seek; `None` for anything else, so that the scan
+    /// decides (it also owns every error a bad parameter gives).
+    fn anchor_string(&self, expr: &Expr) -> Option<String> {
+        if !matches!(expr, Expr::Literal(_) | Expr::Param(_)) {
+            return None;
+        }
+        match self.eval(expr, &vec![Value::Null; self.slots]) {
+            Ok(Value::String(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// `MATCH (n[:L] {id: X})` and `MATCH (n[:L]) WHERE n.id = X [AND …]` (X a literal or parameter), and label scans:
+    /// visits only the candidate nodes (the nodes of that id, the nodes of that label), in the order of the scan, and
+    /// counts the steps the full scan would have counted, so rows, order, errors and the budget are the scan's. Returns the
+    /// rows and how many operations it took (2 when the `WHERE` filter was fused in).
+    fn scan_nodes(
+        &mut self,
+        slot: Slot,
+        label: &Option<String>,
+        props: &[(String, Expr)],
+        filter: Option<&Expr>,
+        rows: Vec<Row>,
+    ) -> Result<(Vec<Row>, usize), QueryError> {
+        let n = self.store.node_count();
+        // The first condition on `id` (as property, or as the leftmost conjunct of the WHERE): the seek.
+        let mut seek: Option<(Vec<NodeId>, bool)> = None;
+        if let Some((key, expr)) = props.first() {
+            if key == "id" {
+                if let Some(found) = self
+                    .anchor_string(expr)
+                    .and_then(|id| self.store.nodes_by_id(&id))
+                {
+                    seek = Some((found, false));
+                }
+            }
+        } else if let Some(filter) = filter {
+            if let Some(expr) = id_conjunct(filter, slot) {
+                if let Some(found) = self
+                    .anchor_string(expr)
+                    .and_then(|id| self.store.nodes_by_id(&id))
+                {
+                    seek = Some((found, true));
+                }
+            }
+        }
+        // The label list, to count the rows a fused filter would have seen and to scan a label.
+        let labelled = match label {
+            Some(l) => self.store.nodes_labelled(l),
+            None => None,
+        };
+        let fuse = match &seek {
+            Some((_, true)) => label.is_none() || labelled.is_some(),
+            _ => false,
+        };
+        let candidates: Option<Vec<NodeId>> = match seek {
+            Some((found, _)) => Some(found),
+            None => labelled.clone(),
+        };
+        let Some(candidates) = candidates else {
+            // No index to use: the scan as it was.
+            let mut out = Vec::new();
+            for row in &rows {
+                for i in 0..n {
+                    self.tick(1)?;
+                    let node = NodeId(i as u32);
+                    if self.node_matches(node, label, props, row)? {
+                        let mut next = row.clone();
+                        next[slot] = Value::Node(node);
+                        out.push(next);
+                    }
+                }
+            }
+            return Ok((out, 1));
+        };
+        // Rows the scan produces, with the position of the node in the order of its label (for the filter's step count).
+        let rank = |p: usize| match (&labelled, label) {
+            (Some(list), Some(_)) => list.partition_point(|c| (c.0 as usize) <= p),
+            _ => p + 1,
+        };
+        let per_row = match (&labelled, label) {
+            (Some(list), Some(_)) => list.len(),
+            _ => n,
+        };
+        let mut out = Vec::new();
+        let mut kept: Vec<(usize, usize, usize)> = Vec::new(); // (row, out index, rank), for a fused filter
+        for (r, row) in rows.iter().enumerate() {
+            let mut charged = 0usize;
+            for c in &candidates {
+                let p = c.0 as usize;
+                self.tick_each(p + 1 - charged)?;
+                charged = p + 1;
+                if self.node_matches(*c, label, props, row)? {
+                    let mut next = row.clone();
+                    next[slot] = Value::Node(*c);
+                    if fuse {
+                        kept.push((r, out.len(), rank(p)));
+                    }
+                    out.push(next);
+                }
+            }
+            self.tick_each(n - charged)?;
+        }
+        if !fuse {
+            return Ok((out, 1));
+        }
+        // The scan alone would have handed on `per_row` rows for every row, then the filter ticked once for each.
+        self.within_row_limit(per_row.saturating_mul(rows.len()))?;
+        let filter = filter.expect("fused with a filter");
+        let mut charged = 0usize;
+        let mut result = Vec::new();
+        let mut at = 0;
+        for r in 0..rows.len() {
+            while at < kept.len() && kept[at].0 == r {
+                let (_, index, rank) = kept[at];
+                at += 1;
+                let target = per_row * r + rank;
+                self.tick_each(target - charged)?;
+                charged = target;
+                if truth(&self.eval(filter, &out[index])?, "WHERE")? == Some(true) {
+                    result.push(std::mem::take(&mut out[index]));
+                }
+            }
+        }
+        self.tick_each(per_row.saturating_mul(rows.len()) - charged)?;
+        Ok((result, 2))
+    }
+
+    /// `MATCH (n) RETURN labels(n) | n.kind, count(*) | count(n)` and `MATCH (n:L) RETURN count(*)`, first operations of the
+    /// plan, read from the store's label counts. The groups come in the order a scan meets them, and the steps are those
+    /// of the scan and the aggregation. `None` when it does not apply (the operations run as they are).
+    fn counts_from_index(
+        &mut self,
+        slot: Slot,
+        label: &Option<String>,
+        props: &[(String, Expr)],
+        keys: &[(Expr, Slot)],
+        aggregates: &[Aggregate],
+    ) -> Result<Option<Vec<Row>>, QueryError> {
+        if !props.is_empty() {
+            return Ok(None);
+        }
+        let counts_only = aggregates.iter().all(|a| {
+            a.func == AggFunc::Count
+                && !a.distinct
+                && match &a.arg {
+                    None => true,
+                    Some(Expr::Slot(s)) => *s == slot,
+                    _ => false,
+                }
+        });
+        let by_label = match keys {
+            [] => false,
+            [(Expr::Property(base, key), _)]
+                if label.is_none() && key == "kind" && **base == Expr::Slot(slot) =>
+            {
+                true
+            }
+            [(Expr::Call(Function::Labels, args), _)]
+                if label.is_none() && args.as_slice() == [Expr::Slot(slot)] =>
+            {
+                true
+            }
+            _ => return Ok(None),
+        };
+        if !counts_only {
+            return Ok(None);
+        }
+        let Some(counts) = self.store.label_counts() else {
+            return Ok(None);
+        };
+        let n = self.store.node_count();
+        let matched = match label {
+            Some(l) => counts.iter().find(|(c, _)| c == l).map_or(0, |(_, k)| *k),
+            None => n,
+        };
+        // The scan alone would stop at this many rows; let the operations say so.
+        if matched > self.limits.max_rows {
+            return Ok(None);
+        }
+        self.tick_each(n)?;
+        self.tick_each(matched)?;
+        let count = |k: usize| Value::Int(k as i64);
+        let mut out = Vec::new();
+        if !by_label {
+            let mut row = vec![Value::Null; self.slots];
+            for a in aggregates {
+                row[a.slot] = count(matched);
+            }
+            out.push(row);
+        } else {
+            let key = match &keys[0].0 {
+                Expr::Call(..) => 1,
+                _ => 0,
+            };
+            for (name, k) in counts {
+                let mut row = vec![Value::Null; self.slots];
+                row[keys[0].1] = if key == 1 {
+                    Value::List(vec![Value::String(name)])
+                } else {
+                    Value::String(name)
+                };
+                for a in aggregates {
+                    row[a.slot] = count(k);
+                }
+                out.push(row);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// `ORDER BY … [SKIP s] LIMIT k` as one step when fewer than all rows are kept: a bounded heap of the `s + k` best
+    /// rows, ties broken by the order the rows came in (what the stable sort of all rows gives). The key values are
+    /// computed in the same order and with the same steps as in the sort. Returns the rows and how many operations it took;
+    /// when it does not apply (a bad count, or nothing to cut) it runs the plain sort and takes one.
+    fn sort_top(
+        &mut self,
+        sort_keys: &[SortKey],
+        skip: Option<&Expr>,
+        limit: &Expr,
+        rows: Vec<Row>,
+    ) -> Result<(Vec<Row>, usize), QueryError> {
+        let steps = self.steps.get();
+        let counts = (|| -> Result<(usize, usize), QueryError> {
+            let s = match skip {
+                Some(e) => self.count(e, "SKIP")?,
+                None => 0,
+            };
+            Ok((s, self.count(limit, "LIMIT")?))
+        })();
+        // A count that is wrong is reported after the sort has run, as ever; so the plain operations decide.
+        let kept = match counts {
+            Ok((s, k)) if s.saturating_add(k) < rows.len() => Some((s, s + k)),
+            _ => None,
+        };
+        self.steps.set(steps);
+        let Some((skipped, kept)) = kept else {
+            return Ok((self.sort(sort_keys, rows)?, 1));
+        };
+        let used = if skip.is_some() { 3 } else { 2 };
+        let mut heap: std::collections::BinaryHeap<Ranked> =
+            std::collections::BinaryHeap::with_capacity(kept + 1);
+        for (seq, row) in rows.into_iter().enumerate() {
+            self.tick(1)?;
+            let mut values = Vec::with_capacity(sort_keys.len());
+            for key in sort_keys {
+                values.push(self.eval(&key.expr, &row)?);
+            }
+            let item = Ranked {
+                keys: sort_keys,
+                values,
+                seq,
+                row,
+            };
+            if heap.len() < kept {
+                heap.push(item);
+            } else if heap.peek().is_some_and(|worst| item < *worst) {
+                heap.pop();
+                heap.push(item);
+            }
+        }
+        // The steps and the limits of the operations after the sort: the same counts, evaluated again.
+        let out: Vec<Row> = heap
+            .into_sorted_vec()
+            .into_iter()
+            .skip(skipped)
+            .map(|r| r.row)
+            .collect();
+        if let Some(e) = skip {
+            self.count(e, "SKIP")?;
+        }
+        self.count(limit, "LIMIT")?;
+        Ok((out, used))
     }
 
     fn within_row_limit(&self, rows: usize) -> Result<(), QueryError> {
@@ -169,19 +497,7 @@ impl Run<'_> {
     fn apply_op(&mut self, op: &Op, rows: Vec<Row>, reach: bool) -> Result<Vec<Row>, QueryError> {
         match op {
             Op::ScanNodes { slot, label, props } => {
-                let mut out = Vec::new();
-                for row in &rows {
-                    for i in 0..self.store.node_count() {
-                        self.tick(1)?;
-                        let node = NodeId(i as u32);
-                        if self.node_matches(node, label, props, row)? {
-                            let mut next = row.clone();
-                            next[*slot] = Value::Node(node);
-                            out.push(next);
-                        }
-                    }
-                }
-                Ok(out)
+                Ok(self.scan_nodes(*slot, label, props, None, rows)?.0)
             }
             Op::CheckNode { slot, label, props } => {
                 let mut out = Vec::new();
@@ -1254,6 +1570,64 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         (Value::Node(x), Value::Node(y)) => x.cmp(y),
         (Value::Edge(x), Value::Edge(y)) => x.cmp(y),
         _ => order(a, b).unwrap_or(Ordering::Equal),
+    }
+}
+
+/// A row of a top-k sort with the key values and its place in the input: the order of the stable sort.
+struct Ranked<'k> {
+    keys: &'k [SortKey],
+    values: Vec<Value>,
+    seq: usize,
+    row: Row,
+}
+
+impl Ord for Ranked<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        for (i, key) in self.keys.iter().enumerate() {
+            let c = null_last(&self.values[i], &other.values[i]);
+            let c = if key.descending { c.reverse() } else { c };
+            if c != Ordering::Equal {
+                return c;
+            }
+        }
+        self.seq.cmp(&other.seq)
+    }
+}
+
+impl PartialOrd for Ranked<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranked<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Ranked<'_> {}
+
+/// The expression `X` of the leftmost conjunct `n.id = X` (or `X = n.id`) of a `WHERE`, for the variable in `slot`. When
+/// that conjunct is false the whole condition is false and nothing after it is evaluated, so a row it rejects needs no
+/// evaluation of the rest.
+fn id_conjunct(filter: &Expr, slot: Slot) -> Option<&Expr> {
+    match filter {
+        Expr::Binary(BinOp::And, left, _) => id_conjunct(left, slot),
+        Expr::Compare(a, links) => {
+            let [(CmpOp::Eq, b)] = links.as_slice() else {
+                return None;
+            };
+            let is_id = |e: &Expr| matches!(e, Expr::Property(base, key) if key == "id" && **base == Expr::Slot(slot));
+            if is_id(a) {
+                Some(b)
+            } else if is_id(b) {
+                Some(a)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
