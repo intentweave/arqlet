@@ -353,6 +353,31 @@ answer alone.
 `weight` is the sum of theirs, for a cluster with many leaving edges: fewer routes, each weighted. The graph then differs
 from `structuredExcerpt`'s. Provisional, as the overview.
 
+### Overview into scene into SVG, one view (provisional)
+
+`createZoomViewer` from `@arqlet/viewer/zoom-viewer.js` shows the cluster overview and, when a structured cluster's disc
+covers the view, hands over to that cluster's scene view (the GPU from afar, SVG or your own layer up close) and back on
+zoom-out, without rebuilding that logic:
+
+```js
+import {openZoomViewer} from '@arqlet/viewer/zoom-viewer.js';
+const zoom = await openZoomViewer(canvas, {
+  overview: overviewModel(answer),
+  overviewOptions: {labels: labelsCanvas},          // createOverviewRenderer's options
+  candidates: () => structuredIds,                  // clusters drawn structured now
+  sceneFor: async (id, {revision}) => layoutOfExcerpt(id),   // a cluster's scene (see above); cached per revision
+  near: {svg: true, budget: 400},                   // or {layer: yourOwnNearLayer}, e.g. React Flow
+  onEnter: (id) => ..., onLeave: (id) => ..., onSelect: (id) => ..., onStale: (info) => ...,
+});
+zoom.setRevision(n);   // the layout changed: cached scenes are dropped, an open scene view hands back
+zoom.pause(); zoom.resume(); zoom.destroy();
+```
+
+A scene whose request belongs to an older revision (or that `sceneRevision(scene)` puts in another one) is discarded and
+reported through `onStale`, never drawn. A host that draws in a worker uses the pure decisions of `zoom-handover.js`
+(`coverage`, `enterDecision`, `leaveDecision`, `isStale`, `zoomAt`, `pinchView`, `keyView`) and keeps the renderers
+itself. The playground's overview page is built on it.
+
 ### Choosing the community algorithm (provisional)
 
 The engine finds communities with Louvain by default. `communityAlgorithm: 'leiden'` finds them with Leiden (Traag,
@@ -688,6 +713,11 @@ A resident session can also keep them as **content** (provisional, ADR 0023 step
 {id: {owner: 'Ann'}}}})` (or `controller.payload`) stores properties beside the snapshot, never in it, with their own
 `contentRevision`; `details` then answers `properties`, and `find(query, {key: 'owner'})` searches one property. Layout
 never reads content, so it changes no drawing. The query layer of ADR 0021 will read the same content.
+
+**Reserved keys.** A content property may not be named `id`, `kind`, `label`, `parentId` or `weight` (`VIRTUAL_KEYS` in
+`crates/runtime/src/content.rs`), on a node or on an edge: queries and `details` read those from the model itself, so such a
+key in `payload`, `change` or `diff` is refused with an error that names the key and lists all five (the request changes
+nothing). Pick another name (`owner`, `title`, `parent`). The same list applies to the `content` of `query`.
 
 ### Querying the current view in the browser (provisional)
 

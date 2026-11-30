@@ -37,7 +37,13 @@ export interface SessionResult {
   unchanged?: boolean;
 }
 
-/** Provisional (ADR 0023, R1): one change of a session's content. Values are JSON; an integer stays an integer. */
+/**
+ * Provisional (ADR 0023, R1): one change of a session's content. Values are JSON; an integer stays an integer.
+ *
+ * Reserved keys: a property may not be named `id`, `kind`, `label`, `parentId` or `weight` (on a node or an edge): a query
+ * and `details` read those from the model itself, so a content key of that name is refused (naming the key and the list)
+ * rather than silently overridden. Use another name (`owner`, `title`, `parent`, ...).
+ */
 export interface PayloadChange {
   set?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
   unset?: {nodes?: Record<string, string[]>; edges?: Record<string, string[]>};
@@ -417,7 +423,11 @@ export interface Session {
    * you keep); through a worker they are copies transferred once; otherwise they are built from the scene.
    */
   columns(): Promise<SceneColumns>;
-  /** The whole snapshot: the current one, or with `resident` the one the engine keeps (for saving or hand-over). */
+  /**
+   * The whole snapshot: the current one, or with `resident` the one the engine keeps (for saving or hand-over). A resident
+   * session always asks the engine (also when the import answered only the state); `null` only when the session has no
+   * graph yet (nothing imported or loaded). Throws the engine's error otherwise. `load` takes the result back.
+   */
   exportSnapshot(): Promise<Snapshot | null>;
   /** Whether the snapshot stays in the engine. */
   readonly resident: boolean;

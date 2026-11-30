@@ -5,6 +5,30 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Large resident sessions (#319).** `session.exportSnapshot()` of a resident session always asks the engine (it answered
+  `null` when the client held no snapshot of its own, so an import that answered only the state could not be exported); it
+  returns `null` only for a session without a graph. `load` without a snapshot (missing or `null`, typically the result of
+  such an export) now answers "load needs `snapshot`: ..." instead of "expected struct Snapshot". The export of a 200 000-node
+  resident session (ten container kinds, 2.2 edges per node, ten scalar properties per node as payload, `levelOfDetail`
+  depth 0; 45 MB of snapshot) loads again on WASM and the native module (tests at 2 000 nodes in CI, the large case with
+  `ARQLET_LARGE=1`). The reserved content keys (`id`, `kind`, `label`, `parentId`, `weight`) are documented in
+  `session.d.ts` and the integration guide, and the refusal of `payload`, `change` and `diff` lists them. A test checks
+  that a Node process exits after the last `session.close()` of the native module (the hang was not reproduced, see the PR).
+
+- **Viewer: overview to scene to SVG near as one component (#306; provisional).** `@arqlet/viewer/zoom-viewer.js`:
+  `createZoomViewer(canvas, options)` (and `openZoomViewer`, which asks for the best backend) owns the overview renderer,
+  the scene view of a structured cluster (GPU from afar, SVG or the host's own near layer up close) and the hand-over
+  between them that lived in the playground's overview page: the scene view takes over when a cluster's disc covers the
+  view (1.05) and hands back below 0.95, at exactly the view that matches (`sceneViewOf`, `overviewViewOf`). One
+  navigation serves both (wheel, drag, pinch, arrow keys and `+`/`-`), `pause()`/`resume()`, `destroy()`. The host
+  supplies `candidates()` and `sceneFor(clusterId, {revision})`; scenes are cached per revision, and a scene whose request
+  belongs to an older revision, or that `sceneRevision` places in another one, is discarded and reported (`onStale`), never
+  applied. Events: `onEnter`, `onLeave`, `onSelect`, `onHover`, `onView`. The decisions are pure functions in
+  `zoom-handover.js` (coverage, enter and leave with hysteresis, who draws, staleness, wheel, pinch and key views) with
+  Node tests; the component is tested with fake renderers (`zoom-viewer.test.mjs`). The playground's overview page now
+  uses it and keeps only the UI; its behaviour is unchanged apart from pinch and the arrow keys with the canvas focused
+  (also while the scene view is shown). A missing or failing scene is asked once per revision until `invalidate(id)`;
+  `setOverview` clears the cache and drops an open scene view with `onLeave(id, {reason: 'replaced'})`.
 - **Query: `trim(… FROM …)` runs.** `trim([BOTH | LEADING | TRAILING] [character] FROM source)` in every form is answered
   instead of refused as `unsupported` (0.11.0). decypher lowers it to `btrim`, `ltrim` or `rtrim`, so `trim`, `btrim` (new
   name for `trim`), `ltrim` and `rtrim` take an optional second argument: the character to remove, which must be exactly

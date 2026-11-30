@@ -4,14 +4,8 @@
 // zoom (`representationsOf`). Only a decision of the user makes a structured cluster grow and its neighbours make room;
 // what the zoom or a rule structures is fitted into the disc it has, so that zooming never makes the drawing jump.
 // Stale replies are dropped.
-import {overviewModel, viewOf, viewOfNodes, pathOf, revealPathDecisions, structuredExcerpt, resolvedEdgeIds, frameOf, representationsOf, flowDirectionOf, nameOf, OUTLINES, sceneViewOf, overviewViewOf} from '@arqlet/viewer/overview.js';
-import {createOverviewRenderer, bindOverviewNavigation} from '@arqlet/viewer/overview-gl.js';
-import {sceneBackend, bindSceneNavigation} from '@arqlet/viewer/scene-renderer.js';
-import {openSceneView} from '@arqlet/viewer/scene-view.js';
-// The renderer's backend (ADR 0025 O2): WebGPU where the browser offers it, else WebGL 2, else WebGL 1; `?backend=webgl`
-// keeps WebGL.
-const gpu = new URLSearchParams(globalThis.location?.search ?? '').get('backend') === 'webgl' ? null : await sceneBackend().catch(() => null);
-const gpuOptions = gpu?.kind === 'webgpu' ? {device: gpu.device} : {};
+import {overviewModel, viewOf, viewOfNodes, pathOf, revealPathDecisions, structuredExcerpt, resolvedEdgeIds, frameOf, representationsOf, flowDirectionOf, nameOf, OUTLINES} from '@arqlet/viewer/overview.js';
+import {openZoomViewer} from '@arqlet/viewer/zoom-viewer.js';
 import {coarseGraph, bloomStart} from './progressive.js';
 import {createEngineWorker} from '@arqlet/engine-client/engine.js';
 import {createOverviewSession, workerRun, httpRun} from '@arqlet/engine-client/session.js';
@@ -21,7 +15,25 @@ const $ = id => document.getElementById(id);
 const MORPH = 480, FADE = 240;
 const status = text => { $('status').textContent = text; };
 let workerEngine = null, backendEngine = null;
-let graph = null, model = null, renderer = null, unbind = null, focus = -1, selected = -1;
+// The overview, the scene views of its structured clusters and the hand-over between them are one component
+// (`@arqlet/viewer`, ADR 0025 O4, #306); the page keeps the UI. Backend (ADR 0025 O2): WebGPU where the browser offers
+// it, else WebGL 2, else WebGL 1; `?backend=webgl` keeps WebGL.
+let revision = 0;
+const zoom = await openZoomViewer($('canvas'), {
+  prefer: new URLSearchParams(globalThis.location?.search ?? '').get('backend') === 'webgl' ? 'webgl2' : undefined,
+  revision,
+  // The clusters drawn structured now; their layered layouts are the scenes the scene view draws.
+  candidates: () => shown.keys(),
+  sceneFor: id => scenes.get(sceneKey(id)),
+  enabled: () => $('continuous').checked,
+  near: {svg: true},
+  scene: {hostId: 'scene-zoom', hostBackground: 'rgb(12,16,24)', background: [0.047, 0.063, 0.094, 1]},
+  onSelect: (_, i, e) => select(i, e),
+  onHover: (_, i, e) => hover(i, e),
+  onEnter: (id, {backend}) => status(`${nameOf(model, model.index.get(id))}: scene view (${backend}); zoom out to return to the overview`),
+  onLeave: id => status(`${nameOf(model, model.index.get(id))}: back in the overview`),
+});
+let graph = null, model = null, renderer = null, focus = -1, selected = -1;
 // `epoch` changes with every new overview: replies for an older one are dropped.
 let epoch = 0;
 /** The user's decisions (node id → collapsed, organic or structured) and flow directions (node id → lr, rl, tb, bt). */
@@ -152,7 +164,7 @@ function request(extra = {}) {
 async function layOut(fresh = true) {
   const ticket = ++epoch;
   $('run').disabled = $('relayout').disabled = true;
-  scenes.clear(); failed.clear(); shown = new Map(); grown = new Set(); collapsed = new Set(); roomKey = '';
+  scenes.clear(); zoom.setRevision(++revision); failed.clear(); shown = new Map(); grown = new Set(); collapsed = new Set(); roomKey = '';
   if (fresh) { decisions.clear(); directions.clear(); undo.length = 0; redo.length = 0; selected = -1; }
   try {
     if (!graph) { graph = await (await fetch($('source').value)).json(); await loadConfig(); }
@@ -213,10 +225,11 @@ function show(overview, keep = false, anchor = -1, showWhole = -1) {
     crumbs();
     return;
   }
-  unbind?.(); renderer?.destroy();
   model = next;
-  renderer = createOverviewRenderer($('canvas'), model, {...gpuOptions, labels: $('labels'), onView: () => { schedule(); handOver(); }, shapes, background: canvasBackground(), edgeFade: edgeFade(), galaxy: $('galaxy').checked, structured: $('scene-look').checked ? 'scene' : 'cluster'});
-  unbind = bindOverviewNavigation($('canvas'), renderer, {onClick: select, onHover: hover, onDoubleClick: zoomInto, onNodeDrag: dragNode, draggable, lens: lensSettings, idle: idleSettings()});
+  renderer = zoom.setOverview(model, {
+    renderer: {labels: $('labels'), onView: () => schedule(), shapes, background: canvasBackground(), edgeFade: edgeFade(), galaxy: $('galaxy').checked, structured: $('scene-look').checked ? 'scene' : 'cluster'},
+    navigation: {onDoubleClick: zoomInto, onNodeDrag: dragNode, draggable, lens: lensSettings, idle: idleSettings()},
+  });
   if ($('orbit').checked) renderer.setOrbit({yaw: 0.35, pitch: 0.25});
   renderer.setNames({nodes: $('node-names').checked, details: $('node-details').checked});
   focus = -1;
@@ -228,10 +241,11 @@ function show(overview, keep = false, anchor = -1, showWhole = -1) {
 
 /** The rough overview (`coarseGraph`), drawn while the whole one is laid out; it takes no clicks. */
 function showRough(overview, roughGraph, cut) {
-  unbind?.(); renderer?.destroy();
   model = overviewModel(overview, resolvedEdgeIds(roughGraph));
-  renderer = createOverviewRenderer($('canvas'), model, {...gpuOptions, labels: $('labels'), onView: () => {}, shapes, background: canvasBackground(), edgeFade: edgeFade(), galaxy: $('galaxy').checked, structured: $('scene-look').checked ? 'scene' : 'cluster', edgeAlpha: 0.5});
-  unbind = bindOverviewNavigation($('canvas'), renderer, {});
+  renderer = zoom.setOverview(model, {
+    renderer: {labels: $('labels'), onView: () => {}, shapes, background: canvasBackground(), edgeFade: edgeFade(), galaxy: $('galaxy').checked, structured: $('scene-look').checked ? 'scene' : 'cluster', edgeAlpha: 0.5},
+    navigation: {}, handOver: false, interactive: false,
+  });
   // The view that holds every disc (the extent of the places, not the root's radius: the radii a host set for the cut
   // containers can reach past it).
   const c = $('canvas'), o = model.overview;
@@ -271,61 +285,8 @@ function radiusOf(id, key) {
 let timer = 0, busy = false, dirty = false, pointer = null, zoomAfter = null, roomKey = '';
 function schedule() { clearTimeout(timer); timer = setTimeout(evaluate, 140); }
 
-// Continuous zoom (ADR 0025 O4): when a structured cluster's disc covers the whole view (the view's diagonal inside it),
-// the scene view of that cluster takes over, exactly where the overview shows it (`sceneViewOf`), drawn as the overview's
-// scene look draws it; when the scene view zooms out until the disc would no longer cover the view, the overview takes
-// back at the matching view (`overviewViewOf`). Not under the orbit, the galaxy style or the lens. While the scene view
-// covers it, the overview renderer is paused.
-const HAND_OVER = 1.05, HAND_BACK = 0.95;
-let handed = null;
-// How well the disc of cluster i covers a view: the room from the view's centre to the disc's rim, on the screen, over
-// half the view's diagonal; at least 1 when all four corners of the view lie in the disc.
-const coverage = (i, view) => {
-  const c = $('canvas'), o = model.overview;
-  return (o.r[i] - Math.hypot(view.centreX - o.x[i], view.centreY - o.y[i])) * view.scale / (Math.hypot(c.clientWidth, c.clientHeight) / 2);
-};
-async function handOver() {
-  if (handed || !model || !renderer || !$('continuous').checked || renderer.orbit || renderer.galaxy || renderer.lens) return;
-  const v = renderer.view;
-  for (const [id, key] of shown) {
-    const scene = scenes.get(key), i = model.index.get(id);
-    if (!scene || i === undefined || coverage(i, v) < HAND_OVER) continue;
-    const host = document.createElement('div');
-    host.id = 'scene-zoom';
-    host.dataset.cluster = id;
-    host.style.cssText = 'position:absolute;inset:0;opacity:0;transition:opacity 200ms linear;background:rgb(12,16,24)';
-    $('stage').append(host);
-    handed = {id, i, scene, host, view: null, unbind: null};
-    // The overview draws the cluster as the scene view does, so the hand-over changes nothing but who draws.
-    renderer.setStructured('scene');
-    const view = await openSceneView(host, scene, {view: sceneViewOf(model, i, scene, v), background: [0.047, 0.063, 0.094, 1], ...(gpu ? {backend: gpu} : {}),
-      onView: next => handBack(next)});
-    if (!handed || handed.host !== host) { view.destroy(); host.remove(); return; }
-    handed.view = view;
-    handed.unbind = bindSceneNavigation(host, view);
-    requestAnimationFrame(() => { host.style.opacity = '1'; });
-    // Once the scene view covers it, the overview stops drawing (idle breathing included) until it takes back.
-    const covered = renderer;
-    setTimeout(() => { if (handed?.host === host) covered.pause(); }, 220);
-    status(`${nameOf(model, i)}: scene view (${view.backend}); zoom out to return to the overview`);
-    return;
-  }
-}
-function handBack(view) {
-  if (!handed?.view) return;
-  const {i, scene} = handed;
-  if (coverage(i, overviewViewOf(model, i, scene, view)) >= HAND_BACK) return;
-  const back = handed;
-  handed = null;
-  renderer.setView(overviewViewOf(model, back.i, back.scene, view));
-  renderer.setStructured($('scene-look').checked ? 'scene' : 'cluster');
-  // Drawn once, with the view and look above, and going on with what ran before the pause.
-  renderer.resume();
-  back.unbind?.();
-  back.host.style.opacity = '0';
-  setTimeout(() => { back.view.destroy(); back.host.remove(); }, 220);
-  status(`${nameOf(model, back.i)}: back in the overview`);
-}
+// Continuous zoom (ADR 0025 O4): the zoom viewer hands over to the scene view of a structured cluster that covers the view
+// and back (`zoomViewer`, `candidates`, `sceneFor` above); the page keeps the switch in the panel.
 
 async function evaluate() {
   if (!model) return;
@@ -359,6 +320,7 @@ async function evaluate() {
         if (ticket !== epoch) return;
         if (!scene) { failed.add(key); continue; }
         scenes.set(key, scene);
+        zoom.invalidate(id);
       }
       next.set(id, key);
     }
@@ -791,15 +753,14 @@ function idleSettings() {
 for (const id of ['breathe', 'breathe-after', 'breathe-amplitude']) {
   $(id).addEventListener('change', () => {
     if (!renderer) return;
-    unbind?.();
-    unbind = bindOverviewNavigation($('canvas'), renderer, {onClick: select, onHover: hover, onDoubleClick: zoomInto, onNodeDrag: dragNode, draggable, lens: lensSettings, idle: idleSettings()});
+    zoom.setNavigation({idle: idleSettings()});
   });
 }
 
 // The galaxy style with looser forces: less gravity, more repulsion and a wider gap let the clusters fray out into clouds
 // instead of round discs. Fields the user changed are left alone; turning the style off gives the defaults back.
 const GALAXY_FORCES = {gravity: 0.05, charge: 0.1, gap: 3};
-$('scene-look').onchange = () => renderer?.setStructured($('scene-look').checked ? 'scene' : 'cluster');
+$('scene-look').onchange = () => zoom.setLook($('scene-look').checked ? 'scene' : 'cluster');
 // A light host theme: the canvas takes a light clear colour (the renderer then draws texts dark and the galaxy in ink).
 function canvasBackground() { return $('light-canvas').checked ? [0.965, 0.973, 0.984, 1] : undefined; }
 $('light-canvas').onchange = () => renderer?.setBackground(canvasBackground());
