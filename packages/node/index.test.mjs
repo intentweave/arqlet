@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import {join, relative} from 'node:path';
 import {loadEngine, loadNativeEngine, nativeAvailable, nativeLoadError, platformKey} from './index.js';
 import {createEngine} from '../engine-client/wasm-client.js';
@@ -245,8 +246,9 @@ test('export and load at 200000 nodes on the native module (#319)', {skip: skipN
 
 // #319: after the last session.close() nothing of the module keeps the process alive.
 test('the process exits after the last session is closed (#319)', {skip: skipNative}, () => {
-  const loader = join(import.meta.dirname, 'index.js');
-  const client = join(import.meta.dirname, '../engine-client/session.js');
+  // As URLs: on Windows `import()` of an absolute path (`d:\\...`) is refused, only `file://` URLs load.
+  const loader = pathToFileURL(join(import.meta.dirname, 'index.js')).href;
+  const client = pathToFileURL(join(import.meta.dirname, '../engine-client/session.js')).href;
   const code = `
     const {loadNativeEngine} = await import(${JSON.stringify(loader)});
     const {createSession} = await import(${JSON.stringify(client)});
