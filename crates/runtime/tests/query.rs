@@ -634,3 +634,31 @@ fn a_carried_query_index_answers_like_a_fresh_one_after_random_changes() {
     println!("index kept after {carried_steps} of {steps} steps");
     assert!(carried_steps * 10 > steps * 8, "{carried_steps} of {steps}");
 }
+
+/// #314: a `change` whose patch is applied and then undone because its payload is refused leaves the kept index describing
+/// the graph that was put back (or rebuilt), never the patched one: queries after it and after a later patch equal a fresh one.
+#[test]
+fn a_change_whose_payload_is_refused_rolls_back_the_kept_index() {
+    for mode in ["immediate", "onDemand"] {
+        let mut t =
+            Twins::new(json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}));
+        ok(t.both(&json!({"op": "layoutMode", "mode": mode})));
+        ok(t.both(
+            &json!({"op": "payload", "set": {"nodes": {"a": {"loc": 4}, "n1": {"loc": 2}}}}),
+        ));
+        t.queries();
+        let refused = t.both(&json!({"op": "change", "scene": false,
+            "patch": {"nodes": [{"id": "n1", "kind": "fn", "label": "n"}],
+                      "edges": [{"id": "n1a", "kind": "calls", "source": "n1", "target": "a"}],
+                      "removeNodes": ["b"]},
+            "payload": {"set": {"nodes": {"a": {"label": "not allowed"}}}}}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        t.queries();
+        // Another patch that adds ids of the refused one, then a payload naming them, and the queries again.
+        ok(t.both(&json!({"op": "patch", "scene": false,
+            "patch": {"nodes": [{"id": "n1", "kind": "type", "label": "other"}], "removeEdges": ["xa"]}})));
+        t.queries();
+        ok(t.both(&json!({"op": "payload", "set": {"nodes": {"n1": {"loc": 8}}}})));
+        t.queries();
+    }
+}

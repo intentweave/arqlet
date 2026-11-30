@@ -325,8 +325,35 @@ impl ModelIndex {
         self.postings.len() - 1
     }
 
+    /// Forgets the labels no node has (a patch left their lists empty), so that the label tables stay bounded by the labels
+    /// in use. Done when the rows are folded; order of the others is kept (`label_counts` orders by first node anyway).
+    fn drop_unused_labels(&mut self) {
+        if self.postings.iter().all(|(_, l)| !l.is_empty()) {
+            return;
+        }
+        let mut place = vec![u32::MAX; self.postings.len()];
+        let mut kept = Vec::with_capacity(self.postings.len());
+        for (at, entry) in std::mem::take(&mut self.postings).into_iter().enumerate() {
+            if !entry.1.is_empty() {
+                place[at] = kept.len() as u32;
+                kept.push(entry);
+            }
+        }
+        self.postings = kept;
+        self.label_at = self
+            .postings
+            .iter()
+            .enumerate()
+            .map(|(at, (k, _))| (k.clone(), at))
+            .collect();
+        for l in self.label_of.iter_mut() {
+            *l = place[*l as usize];
+        }
+    }
+
     /// The CSR built again from `edges`, the overlay empty.
     fn fold_rows(&mut self) {
+        self.drop_unused_labels();
         self.out = Rows::build(self.nodes, &self.edges, |e| e.1);
         self.incoming = Rows::build(self.nodes, &self.edges, |e| e.2);
     }
@@ -391,6 +418,10 @@ impl ModelIndex {
                 .keys()
                 .map(|k| k.capacity() + size_of::<(String, usize)>() + 8)
                 .sum::<usize>()
+            // the hash tables' own slots (an estimate: capacity, plus a control byte each)
+            + self.label_at.capacity() * (size_of::<(String, usize)>() + 1)
+            + self.out.overlay.capacity() * (size_of::<(u32, Vec<u32>)>() + 1)
+            + self.incoming.overlay.capacity() * (size_of::<(u32, Vec<u32>)>() + 1)
     }
 
     /// The nodes that have the label, ascending (empty for a label no node has).

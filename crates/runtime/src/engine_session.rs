@@ -1418,8 +1418,6 @@ impl EngineSession {
     }
 }
 
-/// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
-/// query store through them. Any other operation (and any unknown one) drops it.
 /// Whether a request leaves the query store's index usable: a read, or an operation that the store follows (#314): `patch`
 /// (also inside `change` and an applied `diff`) carries the index over, and `payload` changes only the content, whose
 /// revision the query checks. Anything else drops it.
@@ -1427,6 +1425,8 @@ fn keeps_query_index(op: Option<&str>) -> bool {
     reads_only(op) || matches!(op, Some("patch" | "change" | "diff" | "payload"))
 }
 
+/// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
+/// query store through them. Any other operation (and any unknown one) drops it.
 fn reads_only(op: Option<&str>) -> bool {
     matches!(
         op,

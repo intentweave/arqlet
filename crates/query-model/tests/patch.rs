@@ -260,6 +260,32 @@ fn graph_of(v: &Value) -> Box<Graph> {
     Box::new(serde_json::from_value(v.clone()).unwrap())
 }
 
+/// A payload naming ids that were there, are gone, or come later: ignored counts must agree with a fresh index (a stale id
+/// table entry for a removed id would count it as known).
+fn universe(size: usize) -> Payload {
+    let mut nodes = serde_json::Map::new();
+    for i in 0..size {
+        nodes.insert(format!("n{i}"), json!({"a": 1}));
+    }
+    let mut edges = serde_json::Map::new();
+    for e in 0..size * 2 {
+        edges.insert(format!("e{e}"), json!({"a": 1}));
+    }
+    for k in 1..400 {
+        nodes.insert(format!("x{k}"), json!({"a": 1}));
+        edges.insert(format!("y{k}"), json!({"a": 1}));
+    }
+    nodes.insert("ghost".into(), json!({"a": 1}));
+    Payload::from_json(&json!({"nodes": nodes, "edges": edges})).unwrap()
+}
+
+fn assert_same_ignored(index: &ModelIndex, fresh: &ModelIndex, graph: &Graph, payload: &Payload) {
+    assert_eq!(
+        index.ignored_payload(graph, payload),
+        fresh.ignored_payload(graph, payload)
+    );
+}
+
 fn assert_same_reads(index: &ModelIndex, fresh: &ModelIndex, graph: &Graph) {
     let payload = Payload::default();
     let (a, b) = (
@@ -284,6 +310,7 @@ fn a_carried_index_equals_a_fresh_one_after_every_random_patch() {
     let mut errors = std::collections::BTreeMap::new();
     for seed in 0..40u64 {
         let mut rng = 1000 + seed;
+        let payload = universe([12, 40, 200, 1500][seed as usize % 4]);
         let mut serial = 0usize;
         let size = [12, 40, 200, 1500][seed as usize % 4];
         let mut json = start(&mut rng, size);
@@ -315,6 +342,7 @@ fn a_carried_index_equals_a_fresh_one_after_every_random_patch() {
                 panic!("seed {seed} step {step}: {e}\n{patch}");
             }
             assert_same_reads(&index, &fresh, &next_graph);
+            assert_same_ignored(&index, &fresh, &next_graph, &payload);
             json = next_json;
             graph = next_graph;
         }
@@ -373,4 +401,187 @@ fn many_small_patches_fold_the_overlay() {
     }
     assert!(folded, "more touched rows than the limit fold the overlay");
     index.equivalent(&ModelIndex::new(&graph), &graph).unwrap();
+}
+
+/// Runs `patch` through `index` (carried: it must be), and checks it against a fresh one, ignored counts included.
+fn step(
+    index: &mut ModelIndex,
+    json: &mut Value,
+    graph: &mut Box<Graph>,
+    patch: Value,
+    payload: &Payload,
+) {
+    let next_json = apply(json, &patch);
+    let next = graph_of(&next_json);
+    let parsed: GraphPatch = serde_json::from_value(patch.clone()).unwrap();
+    index
+        .apply_patch(graph, &next, &parsed)
+        .unwrap_or_else(|e| panic!("{e}: {patch}"));
+    let fresh = ModelIndex::new(&next);
+    index.equivalent(&fresh, &next).unwrap();
+    assert_same_reads(index, &fresh, &next);
+    assert_same_ignored(index, &fresh, &next, payload);
+    *json = next_json;
+    *graph = next;
+}
+
+fn payload_of(nodes: &[&str], edges: &[&str]) -> Payload {
+    let n: serde_json::Map<String, Value> = nodes
+        .iter()
+        .map(|i| (i.to_string(), json!({"a": 1})))
+        .collect();
+    let e: serde_json::Map<String, Value> = edges
+        .iter()
+        .map(|i| (i.to_string(), json!({"a": 1})))
+        .collect();
+    Payload::from_json(&json!({"nodes": n, "edges": e})).unwrap()
+}
+
+#[test]
+fn a_node_and_an_edge_removed_and_added_again_in_one_patch_or_across_patches() {
+    let mut json = json!({"nodes": [
+        {"id": "a", "kind": "k", "label": "a"}, {"id": "b", "kind": "k", "label": "b", "parentId": "a"},
+        {"id": "c", "kind": "m", "label": "c"}, {"id": "d", "kind": "m", "label": "d"}],
+        "edges": [{"id": "ab", "kind": "r", "source": "a", "target": "b"},
+                  {"id": "cd", "kind": "r", "source": "c", "target": "d"},
+                  {"id": "dd", "kind": "r", "source": "d", "target": "d"}]});
+    let mut graph = graph_of(&json);
+    let mut index = ModelIndex::new(&graph);
+    let payload = payload_of(&["a", "b", "c", "d"], &["ab", "cd", "dd"]);
+    // One patch: c goes (its edge cd with it) and c and cd come back, with other ends and another kind.
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({
+        "removeNodes": ["c"], "removeEdges": ["dd"],
+        "nodes": [{"id": "c", "kind": "k", "label": "again"}],
+        "edges": [{"id": "cd", "kind": "r", "source": "d", "target": "c"}, {"id": "dd", "kind": "r", "source": "c", "target": "c"}]}),
+        &payload,
+    );
+    // Across patches: removed, queried (ignored count), added again.
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"removeNodes": ["d"]}),
+        &payload,
+    );
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"removeNodes": ["a"]}),
+        &payload,
+    );
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"nodes": [{"id": "d", "kind": "m", "label": "d"}, {"id": "a", "kind": "z", "label": "a"}],
+        "edges": [{"id": "ab", "kind": "r", "source": "a", "target": "d"}]}),
+        &payload,
+    );
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"removeEdges": ["ab"]}),
+        &payload,
+    );
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"edges": [{"id": "ab", "kind": "r", "source": "d", "target": "a"}]}),
+        &payload,
+    );
+}
+
+/// 16-byte ASCII ids that all have one `arqlet_model::ids::hash_id` (the hash is unseeded and its steps invertible).
+fn colliding_ids(count: usize) -> Vec<String> {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut inverse: u64 = 1;
+    for _ in 0..6 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(K.wrapping_mul(inverse)));
+    }
+    let target: u64 = 0x0123_4567_89ab_cdef;
+    let h0 = 16u64.wrapping_mul(K);
+    let mut out = Vec::new();
+    let mut c: u64 = 0;
+    while out.len() < count {
+        c += 1;
+        let mut w1 = 0u64;
+        for k in 0..8 {
+            w1 |= ((c >> (7 * k)) & 0x7f) << (8 * k);
+        }
+        let h1 = (h0.rotate_left(5) ^ w1).wrapping_mul(K);
+        let w2 = target.wrapping_mul(inverse) ^ h1.rotate_left(5);
+        if w2.to_le_bytes().iter().all(|b| *b < 0x80) {
+            let mut bytes = w1.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&w2.to_le_bytes());
+            out.push(String::from_utf8(bytes).expect("ascii"));
+        }
+    }
+    out
+}
+
+#[test]
+fn colliding_ids_go_through_renumbered_and_extended_tables() {
+    let ids = colliding_ids(8_000);
+    let (node_ids, edge_ids) = (&ids[..4_000], &ids[4_000..]);
+    let nodes: Vec<Value> = node_ids
+        .iter()
+        .map(|i| json!({"id": i, "kind": "k", "label": "n"}))
+        .collect();
+    let edges: Vec<Value> = (0..4_000)
+        .map(|e| json!({"id": edge_ids[e], "kind": "r", "source": node_ids[e], "target": node_ids[(e + 1) % 4_000]}))
+        .collect();
+    let mut json = json!({"nodes": nodes, "edges": edges});
+    let mut graph = graph_of(&json);
+    let mut index = ModelIndex::new(&graph);
+    assert!(
+        !index.is_hashed(),
+        "the collisions gave way to sorted lists"
+    );
+    // Ids that are in the graph, were removed, or are not there at all.
+    let all: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let payload = payload_of(&all, &all);
+    let fresh_ids = colliding_ids(8_004);
+    let (new_node, new_edge) = (&fresh_ids[8_000], &fresh_ids[8_001]);
+    // extended: an addition only.
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"nodes": [{"id": new_node, "kind": "k", "label": "x"}],
+        "edges": [{"id": new_edge, "kind": "r", "source": new_node, "target": node_ids[5]}]}),
+        &payload,
+    );
+    // renumbered: removals, then the same ids back, in one patch and across.
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"removeNodes": [node_ids[10], node_ids[11]], "removeEdges": [edge_ids[40]],
+        "nodes": [{"id": node_ids[10], "kind": "m", "label": "back"}]}),
+        &payload,
+    );
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"removeNodes": [node_ids[10]]}),
+        &payload,
+    );
+    step(
+        &mut index,
+        &mut json,
+        &mut graph,
+        json!({"nodes": [{"id": node_ids[10], "kind": "k", "label": "again"}, {"id": node_ids[11], "kind": "k", "label": "again"}],
+        "edges": [{"id": edge_ids[40], "kind": "r", "source": node_ids[10], "target": node_ids[11]}],
+        "changeNodes": [{"id": node_ids[3], "kind": "m"}]}),
+        &payload,
+    );
+    assert!(!index.is_hashed());
 }
