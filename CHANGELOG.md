@@ -12,10 +12,13 @@ source (`createSourceCache`, ADR 0031): a new revision of the source is compared
 `changeNodes` and `changeEdges` change nodes and edges in place; layout can be deferred until a drawing is asked for
 (`onDemand`); properties can stay in the host's database and are demanded by `query`, `details` and `find` through a
 protocol with marks; a large hierarchical source keeps its structure through `levelOfDetail`. Sessions start from a stored
-snapshot (warm start: 0.67 s `load` against 5.6 s `import` at 1M nodes) and recover after an eviction from what the client
-kept; `exportSnapshot` and `load` of a resident session are fixed. Performance, measured on one machine: interned ids
-(a 1M-node import 8.7 to 3.4 s), a bounded large import 3 to 6 times faster, breadth-first variable-length traversal in
-Cypher, the query store kept per session, and id seek, label index and top-k in the executor. Viewer: one zoom component
+snapshot (warm start: 0.67 s `load` against 5.6 s `import` at 1M nodes, `benchmarks/results/warm-start-20261129.md`) and
+recover after an eviction from what the client kept; `exportSnapshot` and `load` of a resident session are fixed.
+Performance, measured on one machine: interned ids (a 1M-node import 5.35 to 3.41 s in step 2, 8.71 to 4.96 s in step 1;
+`benchmarks/results/interned-ids-20261129.md`, `interned-ids-step2-20261129.md`). Not yet measured on an idle machine,
+so given without figures: the bounded first view of a large hierarchical graph no longer pairs every active route in two
+sweeps (#311), breadth-first variable-length traversal in Cypher, the query store kept per session, and id seek, label index and top-k
+in the executor. Viewer: one zoom component
 from the overview through the scene to the SVG near view. Query: `trim(... FROM ...)` runs (decypher 0.4.2) and a
 comprehension variable may share a name with one outside it. Default layouts are unchanged: against the 0.11.0 file the
 reference fingerprints differ in metadata only.
