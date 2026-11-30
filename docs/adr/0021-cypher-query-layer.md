@@ -121,11 +121,12 @@ product.
    |---|---|---|
    | `MATCH`, `OPTIONAL MATCH`, `WHERE`, `RETURN`, `WITH`, `UNWIND`, `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT`, `UNION` | `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `FOREACH`, `LOAD CSV` | `shortestPath`, `allShortestPaths` |
    | directed, reversed, undirected relationships; type alternatives; self-loops; parallel edges; relationship uniqueness per pattern | `CALL { }` subqueries and procedures other than the ones we define | quantified paths and path patterns |
-   | variable length `*m..n` | | `EXISTS { }`, `COUNT { }`, `COLLECT { }` subqueries |
+   | variable length `*m..n` | | `COUNT { }`, `COLLECT { }` subqueries |
    | aggregation with grouping; `count`, `sum`, `min`, `max`, `avg`, `collect` | | search and similarity (item 7) |
    | expressions: three-valued logic, `CASE`, list and map literals, list comprehension, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS` | | structure similarity and graph comparison |
    | | | regular expressions (`=~`): Cypher's are Java's and the `regex` crates differ (no back-references, no look-around); needs a decision on `regex-lite`, with its record and a size measurement, because `arqlet-query` has no third-party dependency |
    | parameters | | `WHERE` inside node and relationship patterns |
+   | pattern predicates in `WHERE` (`(n)-[:K]->()`, `NOT`, `exists((pattern))`) and `EXISTS { MATCH … [WHERE …] }` / `EXISTS { (pattern) }` (#313, section *EXISTS and pattern predicates*) | | |
 
 6. **Semantics we fix now.** Logical edge direction is kept in every result. An undirected relationship matches a
    self-loop once. Within one pattern a relationship is used once per path. Null follows three-valued logic. Where the
@@ -244,7 +245,7 @@ Each stage ends with a check that can fail. M0 is this document and the preparat
 | M5b | Engine integration: operation through `dispatch` with `ViewMap`, WASM feature, napi path, results in the platform parity run, size of the WASM engine before and after, the cost of `ViewMap` per query (item 10) | gates (a) and (d) of item 8; identical digests on all platforms; the size difference recorded |
 | M5c | Decision on a query-only WASM and npm artifact, a crate without the runtime (item 12) | its size measured against the engine's; the decision recorded (done: section *M5c: the query-only module*) |
 | M6 | Differential run against Grafeo 0.6.2 (pinned, tooling only), a TCK subset | gates (b) and (c) of item 8 |
-| After | `shortestPath`, quantified paths, `WHERE` inside patterns, `EXISTS { }` subqueries, the search operator, a SQL adapter | each its own decision |
+| After | `shortestPath`, quantified paths, `WHERE` inside patterns, `COUNT { }` and `COLLECT { }` subqueries, the search operator, a SQL adapter | each its own decision |
 
 How the graph is shared between functions, processes and backend and browser is ADR 0023 and is not decided here; M5b
 needs only the read-only view trait of the last section. A measurement of throughput, if we want to state one,
@@ -516,6 +517,53 @@ decypher 0.4.1 (pinned since 2026-11-27) fixes three defects found in review of 
   was therefore lifted, with its own oracle cases (`shadow-*`).
 
 No plan in `tests/pinned.tsv` changes.
+
+## EXISTS and pattern predicates (#313, 2026-11-30)
+
+Provisional. What decypher 0.4.2 represents, and what the layer runs of it:
+
+| Form | HIR | Here |
+|---|---|---|
+| `WHERE (n)-[:K]->()`, `WHERE NOT (n)<-[:K]-()` | `PatternExpr` (a pattern without parts; every variable must be bound: decypher refuses `(n)-->(m)` with a new `m` as an unresolved variable) | runs |
+| `exists((n)-->())` | the same as `EXISTS { (n)-->() }` | runs |
+| `EXISTS { (pattern) [WHERE …] }`, `EXISTS { MATCH … [WHERE …] }`, nested `EXISTS` | `ExistsSubquery` with a HIR of its own and the imported outer bindings | runs |
+| `exists(n.prop)` (property existence) | a function call | refused by the guard, named: write `n.prop IS NOT NULL` |
+| `EXISTS { … RETURN count(x) … }`, `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT`, `UNION` inside the body | operations of the subquery's HIR | refused by the guard, named: the body may hold `MATCH`, `OPTIONAL MATCH`, `WHERE`, `UNWIND`, and `WITH`/`RETURN` of plain expressions |
+| `shortestPath`, quantified paths, `WHERE` inside a pattern, a path variable inside the body | the pattern's parts | refused by the guard as outside, because the guard also walks the HIR of every subquery |
+| `COUNT { }`, `COLLECT { }` | | still Later |
+
+**Plan.** `Expr::Exists(Exists { plan, imports })`: a sub-plan with slots of its own (`plan.slots`) that runs on a fresh row
+into which the outer variables it reads are copied (`imports`: outer slot, inner slot). Only the variables the body names are
+imported, so a variable that an aggregation took out of scope is not read by accident. The lowering is that of an
+`OPTIONAL MATCH` body (the same `pattern` function), so a pattern means the same in both.
+
+**Semantics.**
+- Existential, never null: true when the body gives one row, false otherwise. A parallel edge does not repeat the outer row.
+- Correlated: the body sees the variables of the outer row. A variable that is null there matches nothing (a pattern cannot
+  start at, or end at, null), so `EXISTS` is false and `NOT EXISTS` true for it. Decided here, not taken from a reference
+  implementation; the oracle cases `exists-20` and `exists-21` record it.
+- Relationship uniqueness holds inside the body (one relationship is not used twice, a self-loop cannot be both edges of
+  `(n)-[:K]->(n)-[:K]->(n)`) and against a relationship variable the body names (`EXISTS { (a)-[r]->(b)-[:K]->(b) }` with `r`
+  bound outside: `r` is that edge, and the later edge must differ). It does not hold against edges the outer `MATCH` bound and
+  the body does not name: `MATCH (a)-[r:K]->(b) WHERE (a)-[:K]->(b)` finds `r` itself (the body is its own pattern; a
+  correlated `WHERE id(r2) <> id(r)` asks for another one, `exists-09`, `exists-10`).
+- A `WHERE` in the body reads unloaded properties like one in an `OPTIONAL MATCH`: the static demand walks the body with the
+  outer slots typed as they are outside, and the run's own reads (the `Watching` store) are demanded by id. `EXISTS` stops at
+  the first row, so it may read fewer elements than the `OPTIONAL MATCH` formulation, never more. Test:
+  `crates/query-json/tests/demand.rs`.
+
+**Execution.** Depth first, one row at a time (`exists_from`): a scan, check, filter or one-hop step takes one candidate,
+continues with it, and returns true at the first row that gets through the last operation. A variable-length step that nothing
+after it reads (`exists_reach`: later steps and filters do not name its relationship slot or must differ from it) goes breadth
+first (the #312 fast path), and a last one stops at its first end node. Budget: one step for the test, one per candidate looked
+at (scanned node, edge, filter) as everywhere; the count depends on the store's order only. The executor's methods take
+`&self` since an expression now runs operations (the adjacency sits in a `RefCell`; borrows never overlap).
+
+**Tests.** Oracle cases `exists-01` to `exists-32` and `spike-12` (positive and negative patterns, correlated variables,
+self-loops, parallel edges, cycles, `NOT`, `OR`, `EXISTS` with `WHERE`, nested, null, in `OPTIONAL MATCH`, three graphs, the
+named refusals); `crates/query-cypher/tests/exists.rs`: equality with `OPTIONAL MATCH … WITH n, count(x) AS k WHERE k = 0`
+(and `k > 0`) on seeded random graphs with loops, parallel edges and cycles (ten pattern forms, all four spellings), early stop
+and deterministic budget, null variables; the demand test above. Measurement: `benchmarks/results/query-exists-20261130.md`.
 
 ## Not decided here
 

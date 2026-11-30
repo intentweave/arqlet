@@ -177,7 +177,7 @@ fn every_supported_case_gives_the_same_answer_when_its_properties_arrive_in_step
             demanded += 1;
         }
     }
-    assert!(compared >= 100, "only {compared} cases compared");
+    assert!(compared >= 128, "only {compared} cases compared");
     assert!(demanded >= 20, "only {demanded} cases demanded something");
     assert!(errors >= 1, "no case ends in an error");
 }
@@ -303,4 +303,56 @@ fn extras_never_push_a_small_demand_over_the_limit() {
     .unwrap()
     .answer;
     assert_eq!(a["demand"]["columns"].as_array().unwrap().len(), 2, "{a}");
+}
+
+/// #313: a property read inside `EXISTS` or a pattern predicate raises the same demand as the same read in an equivalent
+/// `OPTIONAL MATCH`, and the stepped run ends in the answer the all-loaded run gives.
+#[test]
+fn a_property_read_inside_exists_demands_what_an_optional_match_would() {
+    let g: Graph = serde_json::from_str(&fixture("graphs/spike.json")).unwrap();
+    let all: Payload =
+        Payload::from_json(&serde_json::from_str(&fixture("payloads/spike.json")).unwrap())
+            .unwrap();
+    let pairs = [
+        (
+            "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE m.age > 35 } RETURN n.id AS i",
+            "MATCH (n:Person) OPTIONAL MATCH (n)-[:KNOWS]->(m) WHERE m.age > 35 WITH n, count(m) AS k WHERE k > 0 RETURN n.id AS i",
+        ),
+        (
+            "MATCH (n:Person) WHERE NOT (n)-[:KNOWS {since: 2020}]->(:Person {name: 'Bob'}) RETURN n.id AS i",
+            "MATCH (n:Person) OPTIONAL MATCH (n)-[:KNOWS {since: 2020}]->(m:Person {name: 'Bob'}) WITH n, count(m) AS k WHERE k = 0 RETURN n.id AS i",
+        ),
+        (
+            "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { (m)-[:KNOWS]->(k) WHERE k.age > 35 } } RETURN n.id AS i",
+            "MATCH (n:Person) OPTIONAL MATCH (n)-[:KNOWS]->(m) OPTIONAL MATCH (m)-[:KNOWS]->(k) WHERE k.age > 35 WITH n, count(k) AS c WHERE c > 0 RETURN n.id AS i",
+        ),
+    ];
+    let source = || Stepped {
+        all: all.clone(),
+        nodes: Default::default(),
+        edges: Default::default(),
+        rows: Default::default(),
+    };
+    for (exists, optional) in pairs {
+        let first = |q: &str| {
+            let a = run(&g, &source(), &json!({"query": q})).unwrap().answer;
+            assert_eq!(a["ok"], json!(false), "{q}: {a}");
+            a["demand"]["columns"].clone()
+        };
+        let (mut e, mut o) = (first(exists), first(optional));
+        let sorted = |v: &mut serde_json::Value| {
+            let mut items = v.as_array().unwrap().clone();
+            items.sort_by_key(|c| c.to_string());
+            *v = json!(items);
+        };
+        sorted(&mut e);
+        sorted(&mut o);
+        assert_eq!(e, o, "{exists}");
+        assert!(!e.as_array().unwrap().is_empty(), "{exists}");
+        let done = |q: &str| run_stepped(&g, &all, json!({"query": q})).0.unwrap();
+        let (a, b) = (done(exists), done(optional));
+        assert_eq!(a["rows"], b["rows"], "{exists}");
+        let direct = run(&g, &all, &json!({"query": exists})).unwrap().answer;
+        assert_eq!(direct["rows"], a["rows"], "{exists}");
+    }
 }

@@ -243,6 +243,30 @@ impl Walker<'_> {
                     *self.dynamic = true;
                 }
             }
+            // The sub-plan of an existence test reads like an `OPTIONAL MATCH` with the same pattern: its own slots are
+            // typed by how it binds them, and an imported one keeps what the outer plan knows of it.
+            Expr::Exists(x) => {
+                let mut slots: Vec<Option<Slot>> = vec![None; x.plan.slots];
+                for (from, to) in &x.imports {
+                    slots[*to] = self.slots.get(*from).cloned().flatten();
+                }
+                let mut bind = |slot: usize, how: Slot| {
+                    if let Some(cell) = slots.get_mut(slot) {
+                        *cell = Some(match cell.take() {
+                            None => how,
+                            Some(_) => Slot::Other,
+                        });
+                    }
+                };
+                bindings(&x.plan.ops, &mut bind);
+                let mut inner = Walker {
+                    slots: &slots,
+                    params: self.params,
+                    found: &mut *self.found,
+                    dynamic: &mut *self.dynamic,
+                };
+                inner.ops(&x.plan.ops);
+            }
             _ => {}
         }
         e.for_each_child(&mut |child| self.expr(child));

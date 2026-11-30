@@ -172,7 +172,7 @@ def cases():
     add("spike-10", "spike", "MATCH (n:Person) WHERE n.nick = 'x' RETURN n.name", "supported", lambda g: [], ["n.name"], payload=P, note="comparing null gives null, which filters the row out")
     add("spike-11", "spike", "MATCH (n:Person) WHERE n.name STARTS WITH 'A' OR n.name =~ 'B.*' RETURN n.name", "later", lambda g: names(g, lambda p: p["name"].startswith("A") or p["name"].startswith("B")), ["n.name"], payload=P, error="unsupported", note="`=~` is in ADR 0021's Later column: Cypher's regular expressions are Java's, and `arqlet-query` has no third-party dependency")
     add("spike-20", "spike", "MATCH (n:Person) WHERE n.name STARTS WITH 'A' OR n.name ENDS WITH 'b' OR n.name CONTAINS 'i' RETURN n.name", "supported", lambda g: names(g, lambda p: p["name"].startswith("A") or p["name"].endswith("b") or "i" in p["name"]), ["n.name"], payload=P, note="the string operators that stay in the first release: Ann starts with A, Bob ends with b, Cid contains i")
-    add("spike-12", "spike", "MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name", "later", lambda g: [[p["name"]] for p in g.nodes.values() if any(e["source"] == p["id"] and g.nodes[e["target"]]["age"] > 35 for e in g.of_kind("KNOWS"))], ["a.name"], payload=P, error="unsupported")
+    add("spike-12", "spike", "MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name", "supported", lambda g: [[p["name"]] for p in g.nodes.values() if any(e["source"] == p["id"] and g.nodes[e["target"]]["age"] > 35 for e in g.of_kind("KNOWS"))], ["a.name"], payload=P, note="EXISTS subquery (#313)")
     add("spike-13", "spike", "UNWIND [1, 2, 3] AS x RETURN x * 2", "supported", lambda g: [[2], [4], [6]], ["x * 2"], payload=P)
     add("spike-14", "spike", "MATCH (n:Person) RETURN n.name ORDER BY n.age DESC SKIP 1 LIMIT 2", "supported", lambda g: [[p["name"]] for p in sorted(g.nodes.values(), key=lambda p: -p["age"])][1:3], ["n.name"], ordered=True, payload=P)
     add("spike-15", "spike", "MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)", "later", lambda g: count(2), ["length(p)"], payload=P, error="unsupported", note="Dee -> Ann -> Bob")
@@ -359,6 +359,91 @@ def cases():
     add("repeat-03", "spike", "MATCH (a)-->(b), (c)-->(a {name: 'Bob'}) RETURN b.name, c.name", "supported", into_bob, ["b.name", "c.name"], payload=P, note="the repeated node ends the second relationship")
     add("repeat-04", "spike", "MATCH (f)-[:FOLLOWS]->(a) OPTIONAL MATCH (a)-[:KNOWS]->(c), (c {name: 'Bob'})-[:KNOWS]->(d) RETURN c.name, d.name", "supported", optional_through_bob, ["c.name", "d.name"], payload=P)
     add("repeat-05", "spike", "MATCH (a)-[:FOLLOWS]->(b), (b {name: 'Nobody'})-[:KNOWS*1..2]->(c) RETURN count(*)", "supported", lambda g: count(0), ["count(*)"], payload=P, note="the same before a path of variable length")
+
+    # Pattern predicates and EXISTS (#313). A pattern predicate / EXISTS is existential (a parallel edge does not repeat the
+    # row), correlated with the variables of the outer row, never null (a null variable matches nothing), and its pattern
+    # uses no relationship twice; it is not tied to the edges the outer MATCH bound unless it names them.
+    def out_of(g, node, kinds=None):
+        return [e for e in g.edges if e["source"] == node and (kinds is None or e["kind"] in kinds)]
+
+    def into(g, node, kinds=None):
+        return [e for e in g.edges if e["target"] == node and (kinds is None or e["kind"] in kinds)]
+
+    def who(g, pred):
+        return [[p["name"]] for p in people(g) if pred(g, p["id"])]
+
+    def closed_trails(g, node, length):
+        """Walks of `length` distinct KNOWS edges that start and end at `node`."""
+        found = []
+
+        def go(at, used):
+            if len(used) == length:
+                if at == node:
+                    found.append(list(used))
+                return
+            for e in out_of(g, at, ["KNOWS"]):
+                if e["id"] not in used:
+                    go(e["target"], used + [e["id"]])
+
+        go(node, [])
+        return found
+
+    def within_two_knows(g, node, ok):
+        seen = set()
+        frontier = [(node, [])]
+        for _ in range(2):
+            nxt = []
+            for at, used in frontier:
+                for e in out_of(g, at, ["KNOWS"]):
+                    if e["id"] not in used:
+                        seen.add(e["target"])
+                        nxt.append((e["target"], used + [e["id"]]))
+            frontier = nxt
+        return any(ok(g.nodes[t]) for t in seen)
+
+    def knows_cid_after_optional(g):
+        rows = []
+        for p in people(g):
+            ms = [g.nodes[e["target"]] for e in out_of(g, p["id"], ["KNOWS"])]
+            ms = [m for m in ms if any(e["target"] == "cid" for e in out_of(g, m["id"], ["KNOWS"]))]
+            rows += [[p["name"], m["name"]] for m in ms] or [[p["name"], None]]
+        return rows
+
+    def nested(g, n):
+        return any(any(e2["target"] == "ann" for e2 in out_of(g, e["target"], ["KNOWS"])) for e in out_of(g, n, ["KNOWS"]))
+
+    add("exists-01", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS]->() RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["KNOWS"])), ["n.name"], payload=P, note="a pattern predicate; Ann has two parallel KNOWS edges and still one row")
+    add("exists-02", "spike", "MATCH (n:Person) WHERE (n)<-[:KNOWS]-() RETURN n.name", "supported", lambda g: who(g, lambda g, n: into(g, n, ["KNOWS"])), ["n.name"], payload=P, note="the other direction")
+    add("exists-03", "spike", "MATCH (n:Person) WHERE NOT (n)<-[:FOLLOWS]-() RETURN n.name", "supported", lambda g: who(g, lambda g, n: not into(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="NOT: nodes without an incoming edge of a type")
+    add("exists-04", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS]-() AND NOT (n)-[:FOLLOWS]-() RETURN n.name", "supported", lambda g: who(g, lambda g, n: (out_of(g, n, ["KNOWS"]) or into(g, n, ["KNOWS"])) and not (out_of(g, n, ["FOLLOWS"]) or into(g, n, ["FOLLOWS"]))), ["n.name"], payload=P, note="undirected; two predicates")
+    add("exists-05", "spike", "MATCH (n:Person) WHERE NOT (n)-[:KNOWS]->() RETURN n.name", "supported", lambda g: who(g, lambda g, n: not out_of(g, n, ["KNOWS"])), ["n.name"], payload=P)
+    add("exists-06", "spike", "MATCH (n:Person) WHERE exists((n)-[:KNOWS]->()) RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["KNOWS"])), ["n.name"], payload=P, note="the function form")
+    add("exists-07", "spike", "MATCH (a:Person), (b:Person) WHERE (a)-[:KNOWS]->(b) RETURN a.name, b.name", "supported", lambda g: [[g.nodes[a]["name"], g.nodes[b]["name"]] for a in sorted(g.nodes) for b in sorted(g.nodes) if any(e["target"] == b for e in out_of(g, a, ["KNOWS"]))], ["a.name", "b.name"], payload=P, note="both ends correlated with the outer row: one row per pair, not per edge (Ann-Bob has two edges)")
+    add("exists-08", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS]->(n) RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(e["target"] == n for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="a self-loop")
+    add("exists-09", "spike", "MATCH (a)-[r:KNOWS]->(b) WHERE (a)-[:KNOWS]->(b) RETURN count(*)", "supported", lambda g: count(len(g.of_kind("KNOWS"))), ["count(*)"], payload=P, note="the predicate is not tied to the edge the MATCH bound: every edge finds itself")
+    add("exists-10", "spike", "MATCH (a)-[r:KNOWS]->(b) WHERE EXISTS { MATCH (a)-[r2:KNOWS]->(b) WHERE id(r2) <> id(r) } RETURN id(r)", "supported", lambda g: [[e["id"]] for e in g.of_kind("KNOWS") if any(f["id"] != e["id"] and f["source"] == e["source"] and f["target"] == e["target"] for f in g.of_kind("KNOWS"))], ["id(r)"], payload=P, note="a parallel edge, found through a correlated EXISTS with its own WHERE")
+    add("exists-11", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS]->()-[:KNOWS]->(n) RETURN n.name", "supported", lambda g: who(g, lambda g, n: closed_trails(g, n, 2)), ["n.name"], payload=P, note="a cycle of two edges; a self-loop used twice does not count (Cid also has the cycle through Ann)")
+    add("exists-12", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS]->(n)-[:KNOWS]->(n) RETURN n.name", "supported", lambda g: [], ["n.name"], payload=P, note="relationship uniqueness inside the pattern: one self-loop cannot be both edges")
+    add("exists-13", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS*2]->(n) RETURN n.name", "supported", lambda g: who(g, lambda g, n: closed_trails(g, n, 2)), ["n.name"], payload=P, note="a variable-length pattern predicate")
+    add("exists-14", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS*1..2]->(m) WHERE m.age > 35 } RETURN n.name", "supported", lambda g: who(g, lambda g, n: within_two_knows(g, n, lambda m: m["age"] > 35)), ["n.name"], payload=P, note="reachability within two hops, with a filter on the end node")
+    add("exists-15", "spike", "MATCH (n:Person) WHERE (n)-[:FOLLOWS]->() OR (n)<-[:FOLLOWS]-() RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["FOLLOWS"]) or into(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="OR")
+    add("exists-16", "spike", "MATCH (n:Person) WHERE NOT ((n)-[:FOLLOWS]->() OR (n)<-[:FOLLOWS]-()) RETURN n.name", "supported", lambda g: who(g, lambda g, n: not (out_of(g, n, ["FOLLOWS"]) or into(g, n, ["FOLLOWS"]))), ["n.name"], payload=P, note="NOT over OR")
+    add("exists-17", "spike", "MATCH (n:Person) WHERE n.age > 20 AND (n)-[:KNOWS {since: 2020}]->() RETURN n.name", "supported", lambda g: who(g, lambda g, n: g.nodes[n]["age"] > 20 and any(e["props"].get("since") == 2020 for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="a property of the relationship in the predicate")
+    add("exists-18", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(g.nodes[e["target"]]["name"] == "Bob" for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="the pattern form of EXISTS, with a property of the far node")
+    add("exists-19", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name", "supported", lambda g: who(g, nested), ["n.name"], payload=P, note="EXISTS inside the WHERE of an EXISTS")
+    add("exists-20", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name", "supported", lambda g: [["Dee"]], ["n.name"], payload=P, note="a null variable matches nothing: the rows without m are dropped, Dee's m is Ann")
+    add("exists-21", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE NOT (m)-[:KNOWS]->() RETURN n.name", "supported", lambda g: [["Ann"], ["Bob"], ["Cid"]], ["n.name"], payload=P, note="and so NOT of it is true for the rows without m (decided here: EXISTS is false, not null, for a null variable)")
+    add("exists-22", "spike", "MATCH (n:Person) RETURN n.name, EXISTS { (n)-[:FOLLOWS]->() } AS f", "supported", lambda g: [[p["name"], bool(out_of(g, p["id"], ["FOLLOWS"]))] for p in people(g)], ["n.name", "f"], payload=P, note="EXISTS as a value: true or false, never null")
+    add("exists-23", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { (m)-[:KNOWS]->(:Person {name: 'Cid'}) } RETURN n.name, m.name", "supported", knows_cid_after_optional, ["n.name", "m.name"], payload=P, note="in the WHERE of an OPTIONAL MATCH: it belongs to the optional pattern; Dee keeps one row with null")
+    add("exists-24", "spike", "MATCH (a)-[r:KNOWS]->(b) WHERE EXISTS { (a)-[r]->(b)-[:KNOWS]->(b) } RETURN id(r)", "supported", lambda g: [[e["id"]] for e in g.of_kind("KNOWS") if any(f["source"] == e["target"] == f["target"] and f["id"] != e["id"] for f in g.of_kind("KNOWS"))], ["id(r)"], payload=P, note="r is named in the subquery: the same edge, and the self-loop after it must be another edge")
+    add("exists-25", "spike", "MATCH (n:Person) WHERE (n)-[:FOLLOWS]-() RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["FOLLOWS"]) or into(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="undirected")
+    add("exists-26", "layerweave-code", "MATCH (n:function) WHERE NOT (n)<-[:calls]-() RETURN count(n)", "supported", lambda g: count(sum(1 for p in g.nodes_of("function") if not any(e["target"] == p["id"] for e in g.of_kind("calls")))), ["count(n)"], note="functions nobody calls")
+    add("exists-27", "network-vlan", "MATCH (f:firewall) WHERE (f)-[:deny]->(:switch) AND NOT (f)-[:allow]->(:switch) RETURN count(f)", "supported", lambda g: count(sum(1 for p in g.nodes_of("firewall") if any(e["source"] == p["id"] and g.nodes[e["target"]]["kind"] == "switch" for e in g.of_kind("deny")) and not any(e["source"] == p["id"] and g.nodes[e["target"]]["kind"] == "switch" for e in g.of_kind("allow")))), ["count(f)"], note="a label on the far node")
+    add("exists-28", "spike", "MATCH (n:Person) WHERE (n)-[:KNOWS]->(m) RETURN n.name", "invalid", error="syntax", note="a pattern predicate cannot introduce a variable")
+    add("exists-29", "spike", "MATCH (n:Person) WHERE exists(n.nick) RETURN n.name", "rejected", error="unsupported", note="exists(property) is the old property test: write IS NOT NULL")
+    add("exists-30", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN count(m) AS c } RETURN n.name", "rejected", error="unsupported", note="an aggregation inside EXISTS is refused (it would always give a row)")
+    add("exists-31", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN m ORDER BY m.age LIMIT 1 } RETURN n.name", "rejected", error="unsupported", note="ORDER BY and LIMIT inside EXISTS are refused")
+    add("exists-32", "spike", "MATCH (n:Person) WHERE COUNT { (n)-[:KNOWS]->() } > 1 RETURN n.name", "later", lambda g: who(g, lambda g, n: len(out_of(g, n, ["KNOWS"])) > 1), ["n.name"], payload=P, error="unsupported", note="COUNT subqueries stay in Later")
     return C
 
 

@@ -12,9 +12,10 @@
 use crate::adjacency::Adjacency;
 use crate::functions::{self, weight};
 use crate::plan::{
-    AggFunc, Aggregate, BinOp, CmpOp, Column, Expand, Expr, Function, Op, Plan, Slot, SortKey,
+    AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Slot,
+    SortKey,
 };
-use crate::store::{Direction, GraphStore};
+use crate::store::{Direction, EdgeRef, GraphStore};
 use crate::value::{EdgeId, NodeId, Value};
 use crate::QueryError;
 use std::cell::{Cell, RefCell};
@@ -59,14 +60,15 @@ pub fn execute(
     params: &BTreeMap<String, Value>,
     limits: Limits,
 ) -> Result<ResultSet, QueryError> {
-    let mut run = Run {
+    let run = Run {
         store,
         params,
         limits,
         steps: Cell::new(0),
-        slots: plan.slots,
+        slots: Cell::new(plan.slots),
         locals: RefCell::new(Vec::new()),
-        adj: Adjacency::new(store.node_count()),
+        adj: RefCell::new(Adjacency::new(store.node_count())),
+        first_only: Cell::new(false),
     };
     run.run(plan)
 }
@@ -77,15 +79,17 @@ struct Run<'a> {
     limits: Limits,
     /// Counted in a cell: an expression that goes through a list counts too.
     steps: Cell<u64>,
-    slots: usize,
+    slots: Cell<usize>,
     /// The variables of the comprehensions being evaluated, innermost last: each with its slot and its current item.
     locals: RefCell<Vec<(usize, Value)>>,
     /// The edges of the nodes the traversals touched, read from the store once.
-    adj: Adjacency,
+    adj: RefCell<Adjacency>,
+    /// Set while the last step of an existence test runs: a variable-length step may stop at its first end node.
+    first_only: Cell<bool>,
 }
 
 impl Run<'_> {
-    fn run(&mut self, plan: &Plan) -> Result<ResultSet, QueryError> {
+    fn run(&self, plan: &Plan) -> Result<ResultSet, QueryError> {
         let rows = self.rows(plan)?;
         Ok(ResultSet {
             columns: plan.columns.iter().map(|c| c.name.clone()).collect(),
@@ -102,8 +106,8 @@ impl Run<'_> {
     }
 
     /// The rows after the last operation of `plan`.
-    fn rows(&mut self, plan: &Plan) -> Result<Vec<Row>, QueryError> {
-        let mut rows: Vec<Row> = vec![vec![Value::Null; self.slots]];
+    fn rows(&self, plan: &Plan) -> Result<Vec<Row>, QueryError> {
+        let mut rows: Vec<Row> = vec![vec![Value::Null; self.slots.get()]];
         for (i, op) in plan.ops.iter().enumerate() {
             let reach = matches!(op, Op::Expand(_)) && reach_only(plan, i);
             rows = self.apply_op(op, rows, reach)?;
@@ -124,14 +128,14 @@ impl Run<'_> {
     }
 
     /// `UNION`: every branch under the same budget, one after the other.
-    fn union(&mut self, branches: &[Plan], distinct: bool) -> Result<Vec<Row>, QueryError> {
-        let slots = self.slots;
+    fn union(&self, branches: &[Plan], distinct: bool) -> Result<Vec<Row>, QueryError> {
+        let slots = self.slots.get();
         let mut seen = HashSet::new(); // only to find a row seen before; never iterated
         let mut out: Vec<Row> = Vec::new();
         for branch in branches {
-            self.slots = branch.slots;
+            self.slots.set(branch.slots);
             let rows = self.rows(branch);
-            self.slots = slots;
+            self.slots.set(slots);
             for row in rows? {
                 self.tick(1)?;
                 let mut next = vec![Value::Null; slots];
@@ -148,6 +152,104 @@ impl Run<'_> {
         Ok(out)
     }
 
+    fn adj_range(&self, node: NodeId, direction: Direction) -> (usize, usize) {
+        self.adj.borrow_mut().range(self.store, node, direction)
+    }
+
+    fn adj_edge(&self, direction: Direction, position: usize) -> EdgeRef {
+        self.adj.borrow().edge(direction, position)
+    }
+
+    /// `EXISTS`: whether the sub-plan gives a row for `outer`. Depth first, one row at a time, so that it stops at the
+    /// first row that gets through every operation; the steps counted are those of the candidates looked at, which
+    /// depend on the store's order only.
+    fn exists(&self, e: &Exists, outer: &Row) -> Result<bool, QueryError> {
+        self.tick(1)?;
+        let mut row = vec![Value::Null; e.plan.slots];
+        for (from, to) in &e.imports {
+            row[*to] = outer[*from].clone();
+        }
+        let before = self.slots.replace(e.plan.slots);
+        let found = self.exists_from(&e.plan, 0, row);
+        self.slots.set(before);
+        found
+    }
+
+    fn exists_from(&self, plan: &Plan, i: usize, row: Row) -> Result<bool, QueryError> {
+        let Some(op) = plan.ops.get(i) else {
+            return Ok(true);
+        };
+        match op {
+            Op::ScanNodes { slot, label, props } => {
+                for n in 0..self.store.node_count() {
+                    self.tick(1)?;
+                    let node = NodeId(n as u32);
+                    if self.node_matches(node, label, props, &row)? {
+                        let mut next = row.clone();
+                        next[*slot] = Value::Node(node);
+                        if self.exists_from(plan, i + 1, next)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            Op::CheckNode { slot, label, props } => {
+                self.tick(1)?;
+                match &row[*slot] {
+                    Value::Node(node) if self.node_matches(*node, label, props, &row)? => {
+                        self.exists_from(plan, i + 1, row)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            Op::Filter(expr) => {
+                self.tick(1)?;
+                if truth(&self.eval(expr, &row)?, "WHERE")? == Some(true) {
+                    self.exists_from(plan, i + 1, row)
+                } else {
+                    Ok(false)
+                }
+            }
+            Op::Expand(x) if x.hops.is_none() => {
+                let Value::Node(from) = &row[x.from] else {
+                    return Ok(false);
+                };
+                let (start, len) = self.adj_range(*from, x.direction);
+                for position in start..start + len {
+                    let found = self.adj_edge(x.direction, position);
+                    self.tick(1)?;
+                    if !self.edge_fits(x, found.edge, &row, &[])? {
+                        continue;
+                    }
+                    let mut out = Vec::new();
+                    self.arrive(x, &row, found.other, &[found.edge], false, &mut out)?;
+                    for next in out {
+                        if self.exists_from(plan, i + 1, next)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            // A variable-length step, `OPTIONAL MATCH`, `UNWIND` and a projection give their rows at once. A step nobody
+            // observes goes breadth first, and the last one stops at its first end node.
+            other => {
+                let reach = matches!(other, Op::Expand(_)) && exists_reach(plan, i);
+                let last = i + 1 == plan.ops.len();
+                let before = self.first_only.replace(last && reach);
+                let rows = self.apply_op(other, vec![row], reach);
+                self.first_only.set(before);
+                for next in rows? {
+                    if self.exists_from(plan, i + 1, next)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
     fn tick(&self, n: usize) -> Result<(), QueryError> {
         let steps = self.steps.get().saturating_add(n as u64);
         self.steps.set(steps);
@@ -160,13 +262,13 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn apply(&mut self, op: &Op, rows: Vec<Row>) -> Result<Vec<Row>, QueryError> {
+    fn apply(&self, op: &Op, rows: Vec<Row>) -> Result<Vec<Row>, QueryError> {
         self.apply_op(op, rows, false)
     }
 
     /// `reach`: the operation is an `Expand` whose paths and row multiplicity nothing after it can observe (see
     /// [`reach_only`]), so a variable-length step may visit each end node once.
-    fn apply_op(&mut self, op: &Op, rows: Vec<Row>, reach: bool) -> Result<Vec<Row>, QueryError> {
+    fn apply_op(&self, op: &Op, rows: Vec<Row>, reach: bool) -> Result<Vec<Row>, QueryError> {
         match op {
             Op::ScanNodes { slot, label, props } => {
                 let mut out = Vec::new();
@@ -205,9 +307,9 @@ impl Run<'_> {
                     };
                     match x.hops {
                         None => {
-                            let (start, len) = self.adj.range(self.store, *from, x.direction);
+                            let (start, len) = self.adj_range(*from, x.direction);
                             for position in start..start + len {
-                                let found = self.adj.edge(x.direction, position);
+                                let found = self.adj_edge(x.direction, position);
                                 self.tick(1)?;
                                 if !self.edge_fits(x, found.edge, row, &[])? {
                                     continue;
@@ -330,8 +432,8 @@ impl Run<'_> {
     }
 
     /// The non-negative integer of a `SKIP` or `LIMIT`.
-    fn count(&mut self, expr: &Expr, what: &str) -> Result<usize, QueryError> {
-        let empty = vec![Value::Null; self.slots];
+    fn count(&self, expr: &Expr, what: &str) -> Result<usize, QueryError> {
+        let empty = vec![Value::Null; self.slots.get()];
         match self.eval(expr, &empty)? {
             Value::Int(n) if n >= 0 => Ok(usize::try_from(n).unwrap_or(usize::MAX)),
             Value::Int(_) => Err(QueryError::runtime(format!(
@@ -421,7 +523,7 @@ impl Run<'_> {
     /// it stops the query with a limit error instead of being cut off silently.
     #[allow(clippy::too_many_arguments)]
     fn walk(
-        &mut self,
+        &self,
         x: &Expand,
         row: &Row,
         node: NodeId,
@@ -430,6 +532,9 @@ impl Run<'_> {
         max: Option<u64>,
         out: &mut Vec<Row>,
     ) -> Result<(), QueryError> {
+        if self.first_only.get() && !out.is_empty() {
+            return Ok(());
+        }
         let depth = path.len() as u64;
         if depth >= min {
             self.tick(1)?;
@@ -439,9 +544,9 @@ impl Run<'_> {
             return Ok(());
         }
         let cap = u64::from(self.limits.max_hops);
-        let (start, len) = self.adj.range(self.store, node, x.direction);
+        let (start, len) = self.adj_range(node, x.direction);
         for position in start..start + len {
-            let found = self.adj.edge(x.direction, position);
+            let found = self.adj_edge(x.direction, position);
             self.tick(1)?;
             if !self.edge_fits(x, found.edge, row, path)? {
                 continue;
@@ -468,7 +573,7 @@ impl Run<'_> {
     /// distance `<= max`. The start itself is an end node at 0 edges (`min` 0), or through a closed walk of at least one
     /// edge, which [`Run::closed_walk`] finds. Only the order and the number of rows differ.
     fn reach(
-        &mut self,
+        &self,
         x: &Expand,
         row: &Row,
         from: NodeId,
@@ -490,15 +595,18 @@ impl Run<'_> {
         let mut fitting: HashSet<u32> = HashSet::new();
         let mut cut = false;
         while next < queue.len() {
+            if self.first_only.get() && !out.is_empty() {
+                return Ok(());
+            }
             let (node, depth) = queue[next];
             next += 1;
             if max == Some(depth) {
                 cut = true;
                 continue;
             }
-            let (start, len) = self.adj.range(self.store, node, x.direction);
+            let (start, len) = self.adj_range(node, x.direction);
             for position in start..start + len {
-                let found = self.adj.edge(x.direction, position);
+                let found = self.adj_edge(x.direction, position);
                 self.tick(1)?;
                 if !self.edge_fits(x, found.edge, row, &[])? {
                     continue;
@@ -541,17 +649,17 @@ impl Run<'_> {
     /// `None` when there is none within `max` edges. Only for `Both`, where the way back must not be the edge that led
     /// out: for every edge of `from`, a shortest path from its far end back to `from` that avoids that edge.
     fn closed_trail(
-        &mut self,
+        &self,
         x: &Expand,
         row: &Row,
         from: NodeId,
         max: Option<u64>,
         seen: &mut HashSet<u32>,
     ) -> Result<Option<u64>, QueryError> {
-        let (start, len) = self.adj.range(self.store, from, Direction::Both);
+        let (start, len) = self.adj_range(from, Direction::Both);
         let mut best: Option<u64> = None;
         for position in start..start + len {
-            let first = self.adj.edge(Direction::Both, position);
+            let first = self.adj_edge(Direction::Both, position);
             self.tick(1)?;
             if !self.edge_fits(x, first.edge, row, &[])? {
                 continue;
@@ -572,9 +680,9 @@ impl Run<'_> {
                 if limit.is_some_and(|l| depth >= l) {
                     continue;
                 }
-                let (s, n) = self.adj.range(self.store, node, Direction::Both);
+                let (s, n) = self.adj_range(node, Direction::Both);
                 for p in s..s + n {
-                    let found = self.adj.edge(Direction::Both, p);
+                    let found = self.adj_edge(Direction::Both, p);
                     self.tick(1)?;
                     if found.edge == first.edge || !self.edge_fits(x, found.edge, row, &[])? {
                         continue;
@@ -607,7 +715,7 @@ impl Run<'_> {
         Ok(true)
     }
 
-    fn sort(&mut self, sort_keys: &[SortKey], rows: Vec<Row>) -> Result<Vec<Row>, QueryError> {
+    fn sort(&self, sort_keys: &[SortKey], rows: Vec<Row>) -> Result<Vec<Row>, QueryError> {
         let mut keyed = Vec::with_capacity(rows.len());
         for row in rows {
             self.tick(1)?;
@@ -632,7 +740,7 @@ impl Run<'_> {
     }
 
     fn aggregate(
-        &mut self,
+        &self,
         keys: &[(Expr, usize)],
         aggregates: &[Aggregate],
         rows: Vec<Row>,
@@ -684,7 +792,7 @@ impl Run<'_> {
         }
         let mut out = Vec::with_capacity(groups.len());
         for group in groups {
-            let mut row = vec![Value::Null; self.slots];
+            let mut row = vec![Value::Null; self.slots.get()];
             for ((_, slot), value) in keys.iter().zip(group.keys) {
                 row[*slot] = value;
             }
@@ -744,6 +852,7 @@ impl Run<'_> {
                 Value::List(values)
             }
             Expr::Call(function, args) => self.call(*function, args, row)?,
+            Expr::Exists(e) => Value::Bool(self.exists(e, row)?),
             Expr::Not(x) => match truth(&self.eval(x, row)?, "NOT")? {
                 None => Value::Null,
                 Some(b) => Value::Bool(!b),
@@ -1624,6 +1733,35 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
     false
 }
 
+/// Whether the variable-length step at `i` of an existence test may go breadth first: nothing after it reads the edges of
+/// its path (the rest are steps and filters that neither name its relationship slot nor must differ from it).
+fn exists_reach(plan: &Plan, i: usize) -> bool {
+    let Op::Expand(x) = &plan.ops[i] else {
+        return false;
+    };
+    let Some((min, _)) = x.hops else {
+        return false;
+    };
+    if min > 1 || x.rel_bound {
+        return false;
+    }
+    let mentions = |e: &Expr| {
+        let mut found = false;
+        expr_slots(e, &mut |s| found |= s == x.rel);
+        found
+    };
+    plan.ops[i + 1..].iter().all(|op| match op {
+        Op::Filter(e) => !mentions(e),
+        Op::CheckNode { props, .. } => props.iter().all(|(_, e)| !mentions(e)),
+        Op::Expand(y) => {
+            y.rel != x.rel
+                && !y.distinct_from.contains(&x.rel)
+                && y.props.iter().chain(&y.to_props).all(|(_, e)| !mentions(e))
+        }
+        _ => false,
+    })
+}
+
 /// Calls `f` on every slot an expression reads.
 fn expr_slots(e: &Expr, f: &mut dyn FnMut(Slot)) {
     if let Expr::Slot(s) = e {
@@ -1631,6 +1769,9 @@ fn expr_slots(e: &Expr, f: &mut dyn FnMut(Slot)) {
     }
     if let Expr::Comprehension { slot, .. } = e {
         f(*slot);
+    }
+    if let Expr::Exists(x) = e {
+        x.imports.iter().for_each(|(from, _)| f(*from));
     }
     e.for_each_child(&mut |c| expr_slots(c, f));
 }

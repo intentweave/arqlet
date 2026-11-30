@@ -15,6 +15,7 @@ mod lower;
 pub use lower::lower;
 
 use arqlet_query::{execute, GraphStore, Limits, QueryError, ResultSet, Value};
+use decypher::hir::expr::ExprKind;
 use decypher::hir::ops::Operation;
 use decypher::hir::pattern::{GraphPattern, PathSelector};
 use decypher::hir::HirQuery;
@@ -116,6 +117,34 @@ fn guard_patterns(hir: &HirQuery) -> Result<(), QueryError> {
             _ => {}
         }
     }
+    // The subqueries of `EXISTS { … }` have a HIR of their own, in the expressions of this one.
+    for (_, expr) in hir.arenas.expressions.iter() {
+        if let ExprKind::ExistsSubquery(sub) = &expr.kind {
+            guard_patterns(&sub.query)?;
+            guard_exists_body(&sub.query)?;
+        }
+    }
+    Ok(())
+}
+
+/// What may stand in the body of `EXISTS { … }`: matching, filtering and plain projections. An aggregation, a sort, a
+/// cut or a `DISTINCT` would make the subquery a query of its own, whose rows the test does not count.
+fn guard_exists_body(query: &HirQuery) -> Result<(), QueryError> {
+    for op in query.parts.iter().flat_map(|p| &p.operations) {
+        let what = match op {
+            Operation::Aggregate(_) => "an aggregation",
+            Operation::Sort(_) => "ORDER BY",
+            Operation::Skip(_) => "SKIP",
+            Operation::Limit(_) => "LIMIT",
+            Operation::Union(_) => "UNION",
+            Operation::Project(p) if p.distinct => "DISTINCT",
+            _ => continue,
+        };
+        return Err(QueryError::unsupported(format!(
+            "{what} inside EXISTS is not supported yet (only MATCH, OPTIONAL MATCH, WHERE, UNWIND and WITH or RETURN of \
+             plain expressions run inside EXISTS)"
+        )));
+    }
     Ok(())
 }
 
@@ -168,8 +197,8 @@ fn reject(element: &SyntaxElement) -> Option<String> {
             "CALL (a procedure or a subquery) is outside the first release; no procedure is defined yet"
         }
         // The ADR's "Later" column.
-        K::EXISTS_SUBQUERY | K::COUNT_SUBQUERY | K::COLLECT_SUBQUERY => {
-            "EXISTS, COUNT and COLLECT subqueries are not supported yet (ADR 0021, Later)"
+        K::COUNT_SUBQUERY | K::COLLECT_SUBQUERY => {
+            "COUNT and COLLECT subqueries are not supported yet (ADR 0021, Later)"
         }
         K::TILDE_EQ => "regular expressions (=~) are not supported yet (ADR 0021, Later)",
         K::STAR => {
@@ -189,6 +218,13 @@ fn reject(element: &SyntaxElement) -> Option<String> {
                 .unwrap_or_default();
             if FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name.trim())) {
                 return None;
+            }
+            if name.trim().eq_ignore_ascii_case("exists") {
+                return Some(
+                    "`exists(n.prop)` (property existence) is not supported: write `n.prop IS NOT NULL` \
+                     (`exists((pattern))` and `EXISTS { … }` are supported)"
+                        .to_string(),
+                );
             }
             return Some(format!("the function `{}` is not in the function table", name.trim()));
         }
@@ -347,11 +383,53 @@ mod tests {
             "MERGE (n:Person {id: 1})",
             "MATCH (n) REMOVE n.x",
             "CALL db.index.vector.queryNodes('e', 5, $v) YIELD node RETURN node",
-            "MATCH (a) WHERE EXISTS { MATCH (a)-[:K]->(b) } RETURN a",
+            "MATCH (a) WHERE COUNT { (a)-[:K]->() } > 1 RETURN a",
+            "MATCH (a) RETURN COLLECT { MATCH (a)-[:K]->(b) RETURN b } AS bs",
             "MATCH (n) WHERE n.name =~ 'B.*' RETURN n",
         ] {
             assert_eq!(class(q), Some(ErrorClass::Unsupported), "{q}");
         }
+    }
+
+    #[test]
+    fn exists_and_pattern_predicates_pass_and_are_guarded_inside() {
+        for q in [
+            "MATCH (n) WHERE (n)-[:K]->() RETURN n",
+            "MATCH (n) WHERE NOT (n)<-[:K]-() RETURN n",
+            "MATCH (n) WHERE exists((n)-->()) RETURN n",
+            "MATCH (n) WHERE EXISTS { (n)-->() } RETURN n",
+            "MATCH (n) WHERE EXISTS { MATCH (n)-->(m) WHERE m.x > 1 } RETURN n",
+            "MATCH (n) WHERE EXISTS { MATCH (n)-->(m) WHERE EXISTS { (m)-->() } } RETURN n",
+        ] {
+            assert_eq!(class(q), None, "{q}");
+        }
+        // What the executor does not run is refused inside the subquery as it is outside.
+        unsupported_naming(
+            "MATCH (n) WHERE EXISTS { MATCH p = shortestPath((n)-[*]-(m)) } RETURN n",
+            "path selectors",
+        );
+        unsupported_naming(
+            "MATCH (n) WHERE EXISTS { MATCH (n)-[:K]->{1,2}(m) } RETURN n",
+            "quantified paths",
+        );
+        unsupported_naming(
+            "MATCH (n) WHERE EXISTS { MATCH (n)-->(m WHERE m.x = 1) } RETURN n",
+            "WHERE inside a node",
+        );
+        unsupported_naming(
+            "MATCH (n) WHERE EXISTS { MATCH (n)-->(m) RETURN count(m) AS c } RETURN n",
+            "an aggregation inside EXISTS",
+        );
+        unsupported_naming(
+            "MATCH (n) WHERE EXISTS { MATCH (n)-->(m) RETURN m LIMIT 1 } RETURN n",
+            "LIMIT inside EXISTS",
+        );
+        unsupported_naming("MATCH (n) WHERE exists(n.x) RETURN n", "property existence");
+        // decypher itself refuses a pattern predicate that introduces a variable.
+        assert_eq!(
+            class("MATCH (n) WHERE (n)-->(m) RETURN n"),
+            Some(ErrorClass::Syntax)
+        );
     }
 
     #[test]
