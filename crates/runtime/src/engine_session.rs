@@ -57,6 +57,9 @@ pub struct EngineSession {
     pending: Option<Pending>,
     /// Provisional (#294): the session mode `layoutMode: "onDemand"`: patches defer unless a request says `layout: "now"`.
     on_demand: bool,
+    /// Provisional (#318): the query store's index, kept while the source graph and the content stay as they are; see
+    /// `crate::query::QueryCache`. Dropped by every request that is not known to leave both alone.
+    query_cache: crate::query::QueryCache,
 }
 
 /// A snapshot that left its source out (`sourceDigest`, no `sourceGraph`) gets it back from `source` for a session's `load`
@@ -139,6 +142,11 @@ impl EngineSession {
         self.snapshot.as_ref()
     }
 
+    /// Provisional (#318): whether the query store's index is kept (it is built by the first query after a change).
+    pub fn query_index_kept(&self) -> bool {
+        self.query_cache.is_built()
+    }
+
     /// Whether a deferred layout is pending (`layoutPending` of the answers).
     pub fn layout_pending(&self) -> bool {
         self.pending.is_some()
@@ -146,6 +154,7 @@ impl EngineSession {
 
     /// Starts the session on a snapshot (a hand-over from another engine, or a saved one).
     pub fn load(&mut self, snapshot: Snapshot) {
+        self.query_cache.clear();
         self.snapshot = Some(snapshot);
         self.columns = None;
         self.pending = None;
@@ -228,6 +237,16 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
+        // (`run_value` decides again for what goes the general way; a large request is never a read: skip peeking at it.)
+        if input.len() > 1 << 16
+            || !reads_only(
+                crate::protocol::peek_field(input, "op")
+                    .as_ref()
+                    .and_then(Value::as_str),
+            )
+        {
+            self.query_cache.clear();
+        }
         // An import read in one pass, without a JSON value of the whole graph (which takes several times the graph's own
         // memory and, in WASM, stays as the high-water mark of the linear memory). The same request as the general way;
         // anything the one-pass reading refuses goes the general way, with the errors it has always given.
@@ -396,6 +415,9 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
+        if !reads_only(v["op"].as_str()) {
+            self.query_cache.clear();
+        }
         // Provisional (phase timings), as `dispatch` adds them.
         if v.get("timings").and_then(Value::as_bool) == Some(true) {
             let mut plain = v.clone();
@@ -616,7 +638,13 @@ impl EngineSession {
             Some("find") => crate::find::find_on_with(self.current()?, v, Some(&self.content)),
             Some("peek") => crate::peek::peek_on(self.current()?, v),
             // Provisional (ADR 0021, M5b): a query over the source graph and the session's content.
-            Some("query") => crate::query::query_on(self.current()?, Some(&self.content), v),
+            Some("query") => {
+                let snapshot = self
+                    .snapshot
+                    .as_ref()
+                    .ok_or("The session has no view yet: import or load one first.")?;
+                crate::query::query_cached(snapshot, Some(&self.content), &mut self.query_cache, v)
+            }
             Some("digest") => Ok(crate::find::digest_on(self.current()?)),
             Some("compactBookmark") => crate::bookmark::compact_on(self.current()?, v),
             Some("readBookmark") => crate::bookmark::read_on(self.current()?, v),
@@ -644,6 +672,7 @@ impl EngineSession {
             + self.columns.as_ref().map_or(0, memory::columns)
             + self.overview.heap_estimate()
             + self.kept_estimate()
+            + self.query_cache.heap_bytes()
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);
         if let Some(s) = &self.snapshot {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
@@ -1364,6 +1393,30 @@ impl EngineSession {
         }
         Ok(answer)
     }
+}
+
+/// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
+/// query store through them. Any other operation (and any unknown one) drops it.
+fn reads_only(op: Option<&str>) -> bool {
+    matches!(
+        op,
+        Some(
+            "query"
+                | "details"
+                | "find"
+                | "peek"
+                | "trace"
+                | "neighbourhood"
+                | "digest"
+                | "scene"
+                | "content"
+                | "memory"
+                | "export"
+                | "intent"
+                | "compactBookmark"
+                | "readBookmark"
+        )
+    )
 }
 
 fn scene_of(snapshot: &Snapshot) -> Result<Value, String> {

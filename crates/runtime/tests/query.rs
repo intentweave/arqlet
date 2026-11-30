@@ -217,3 +217,183 @@ fn stateless_dispatch_answers_the_same_as_the_session() {
     );
     assert_eq!(in_session["rows"], json!([["parse", 120]]));
 }
+
+/// #318: a session keeps the query store between queries and drops it with every change; its answers are those of a store
+/// built for each query (the stateless `dispatch` on the exported snapshot and content).
+#[test]
+fn a_kept_query_store_answers_like_a_fresh_one_after_every_change() {
+    let queries = [
+        "MATCH (n) RETURN count(*)",
+        "MATCH (x)-[r:calls]->(f) RETURN x.id, f.id, r.since ORDER BY x.id, f.id",
+        "MATCH (n:fn) WHERE n.loc > 0 RETURN n.id, n.loc ORDER BY n.id",
+    ];
+    let changes = [
+        json!({"op": "payload", "set": {"nodes": {"a": {"loc": 5}, "ghost": {"loc": 1}}, "edges": {"xa": {"since": 3}}}}),
+        json!({"op": "patch", "patch": {"nodes": [{"id": "c", "kind": "fn", "label": "new", "parentId": "pkg"}],
+            "edges": [{"id": "bc", "kind": "calls", "source": "b", "target": "c"}]}}),
+        json!({"op": "payload", "set": {"nodes": {"c": {"loc": 9}}}}),
+        // A node that the payload named before becomes known: it is no longer ignored.
+        json!({"op": "patch", "patch": {"nodes": [{"id": "ghost", "kind": "fn", "label": "g"}]}}),
+        json!({"op": "toggle", "nodeId": "pkg"}),
+        json!({"op": "patch", "patch": {"removeNodes": ["b"]}}),
+        json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}),
+    ];
+    let mut s = session();
+    let check = |s: &mut EngineSession, step: usize| {
+        let snapshot = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+        let content = ok(s.run_value(&json!({"op": "content"})));
+        for q in queries {
+            let kept = s.run_value(&json!({"op": "query", "query": q}));
+            let again = s.run_value(&json!({"op": "query", "query": q}));
+            assert!(s.query_index_kept());
+            let fresh = arqlet_runtime::dispatch(
+                &json!({"op": "query", "query": q, "snapshot": snapshot,
+                    "content": {"nodes": content["nodes"], "edges": content["edges"]}})
+                .to_string(),
+            );
+            let fresh: Value = serde_json::from_str(&fresh).unwrap();
+            let mut kept_cmp = kept.clone();
+            let mut fresh_cmp = fresh.clone();
+            // The stateless request has no content revision.
+            kept_cmp.as_object_mut().unwrap().remove("contentRevision");
+            fresh_cmp.as_object_mut().unwrap().remove("contentRevision");
+            assert_eq!(kept_cmp, fresh_cmp, "step {step}, {q}");
+            assert_eq!(kept, again, "step {step}, {q}");
+        }
+    };
+    check(&mut s, 0);
+    for (i, change) in changes.iter().enumerate() {
+        let answer = s.run_value(change);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(!s.query_index_kept(), "step {}: {}", i + 1, change["op"]);
+        check(&mut s, i + 1);
+    }
+    // Reads keep the store.
+    ok(s.run_value(&json!({"op": "details", "nodeId": "a"})));
+    assert!(s.query_index_kept());
+}
+
+/// A session whose query store is dropped before every query (an unknown operation drops it) is the oracle for a twin that
+/// keeps it: both get the same requests and must answer the same, byte for byte, to every query, whatever came before.
+struct Twins {
+    kept: EngineSession,
+    fresh: EngineSession,
+    steps: usize,
+}
+
+impl Twins {
+    fn new(request: Value) -> Twins {
+        let mut t = Twins {
+            kept: EngineSession::new(),
+            fresh: EngineSession::new(),
+            steps: 0,
+        };
+        t.both(&request);
+        t
+    }
+    /// The same request to both; their answers must be equal.
+    fn both(&mut self, request: &Value) -> Value {
+        self.steps += 1;
+        let a = self.kept.run_value(request);
+        let b = self.fresh.run_value(request);
+        assert_eq!(a, b, "step {}: {request}", self.steps);
+        a
+    }
+    fn query(&mut self, request: Value) -> Value {
+        let mut request = request;
+        request["op"] = json!("query");
+        let _ = self.fresh.run_value(&json!({"op": "dropQueryStore"}));
+        let fresh = self.fresh.run_value(&request);
+        let kept = self.kept.run_value(&request);
+        let again = self.kept.run_value(&request);
+        assert_eq!(kept, fresh, "step {}: {request}", self.steps);
+        assert_eq!(kept, again, "step {}: {request}", self.steps);
+        kept
+    }
+    fn queries(&mut self) {
+        for q in [
+            "MATCH (n) RETURN count(*)",
+            "MATCH (x)-[r]->(f) RETURN x.id, f.id, r.since ORDER BY x.id, f.id",
+            "MATCH (n:fn) WHERE n.loc > 0 RETURN n.id, n.loc ORDER BY n.id",
+        ] {
+            self.query(json!({"query": q}));
+        }
+    }
+}
+
+#[test]
+fn a_kept_query_store_survives_diff_change_load_keep_recall_and_deferred_layouts() {
+    let mut t = Twins::new(json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}));
+    ok(t.both(&json!({"op": "payload", "set": {"nodes": {"a": {"loc": 4}, "x": {"loc": 2}, "gone": {"loc": 1}}}})));
+    t.queries();
+    // diff: a whole new revision of the graph.
+    let mut next = graph();
+    next["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "y", "kind": "fn", "label": "y", "parentId": "pkg"}));
+    next["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "yb", "kind": "calls", "source": "y", "target": "b"}));
+    ok(t.both(&json!({"op": "diff", "graph": next, "apply": true, "scene": false})));
+    t.queries();
+    // change: patch (changeNodes, changeEdges) and payload as one group.
+    ok(t.both(&json!({"op": "change", "scene": false,
+        "patch": {"changeNodes": [{"id": "y", "parentId": null}], "changeEdges": [{"id": "yb", "target": "a"}]},
+        "payload": {"set": {"nodes": {"y": {"loc": 8}}}}})));
+    t.queries();
+    // keep, a change, recall.
+    let mark = ok(t.both(&json!({"op": "keep", "scene": false})))["mark"].clone();
+    ok(t.both(&json!({"op": "patch", "patch": {"removeNodes": ["y"]}, "scene": false})));
+    t.queries();
+    let recalled = t.both(&json!({"op": "recall", "mark": mark, "scene": false}));
+    let _ = recalled;
+    t.queries();
+    // export and load into the same sessions (a restore), with and without the content.
+    let snapshot = ok(t.kept.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    let content = ok(t.kept.run_value(&json!({"op": "content"})));
+    ok(t.both(&json!({"op": "load", "snapshot": snapshot, "content": content, "scene": false})));
+    t.queries();
+    // A deferred layout (on demand) with pending patches, read by scene and details, then queried.
+    ok(t.both(&json!({"op": "layoutMode", "mode": "onDemand"})));
+    t.both(
+        &json!({"op": "patch", "patch": {"nodes": [{"id": "z", "kind": "fn", "label": "z"}],
+        "edges": [{"id": "zx", "kind": "calls", "source": "z", "target": "x"}]}, "scene": false}),
+    );
+    t.queries();
+    t.both(&json!({"op": "scene"}));
+    ok(t.both(&json!({"op": "details", "nodeId": "z"})));
+    t.queries();
+    ok(t.both(&json!({"op": "payload", "set": {"nodes": {"z": {"loc": 3}}}})));
+    t.queries();
+}
+
+#[test]
+fn a_kept_query_store_answers_demands_like_a_fresh_one() {
+    let mut t = Twins::new(json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}));
+    ok(t.both(&json!({"op": "payload", "loaded": {}})));
+    let q = "MATCH (x)-[r:calls]->(f:fn) WHERE f.loc > 10 RETURN x.id, f.id, r.since ORDER BY f.id";
+    // Nothing loaded: a demand; the same one from both.
+    let d = t.query(json!({"query": q}));
+    assert_eq!(d["ok"], false, "{d}");
+    t.both(
+        &json!({"op": "payload", "set": {"nodes": {"a": {"loc": 120}, "b": {"loc": 7}},
+        "edges": {"xa": {"since": 2024}, "ab": {"since": 2020}}},
+        "loaded": {"columns": [{"on": "nodes", "key": "loc", "kinds": ["fn"]},
+            {"on": "edges", "key": "since"}]}}),
+    );
+    let a = t.query(json!({"query": q}));
+    assert_eq!(a["ok"], true, "{a}");
+    // A patch adds a node and an edge: they are exceptions to the column marks, so they are demanded again.
+    t.both(
+        &json!({"op": "patch", "patch": {"nodes": [{"id": "y", "kind": "fn", "label": "y"}],
+        "edges": [{"id": "yb", "kind": "calls", "source": "y", "target": "b"}]}, "scene": false}),
+    );
+    let d = t.query(json!({"query": q}));
+    ok(t.both(&json!({"op": "payload", "set": {"nodes": {"y": {"loc": 50}}, "edges": {"yb": {"since": 1999}}},
+        "loaded": {"rows": {"nodes": ["y"], "edges": ["yb"]}}})));
+    let a = t.query(json!({"query": q}));
+    assert_eq!(a["ok"], true, "{a} after {d}");
+    t.query(json!({"query": "MATCH (n) RETURN count(*)"}));
+}
