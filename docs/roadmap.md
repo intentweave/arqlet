@@ -110,6 +110,13 @@ engine choice rerouting everything with the channel router, open). The SVG viewe
    ADR 0019 for large answers.
 6. The overview toward 1M: levels computed when opened, independent clusters in parallel.
 
+### 0.14+ candidate: partial-graph sessions
+
+[ADR 0032](adr/0032-partial-graph-sessions.md) (proposed, #326): a session that holds a declared part of a source (scope),
+marks the frontier as stubs with boundary counts, loads structural blocks through the demand protocol and states in every
+answer whether it depends on an incomplete part. Gated by a measurement first: how far one full session reaches at 1M, 5M and
+10M nodes with #262, #304 and #314. Not built; non-goal: distributed queries across sessions or pods.
+
 ## Open decisions (not blocking the scaffold)
 
 - Final project name and package availability.
