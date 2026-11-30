@@ -428,10 +428,17 @@ negative, null outside), `list[from..to]` (`to` excluded, bounds clamped, null w
 - Two maps are equal with the same keys and equal values (null with a null value). `ORDER BY`, `min` and `max` put maps
   before lists, and compare maps by their keys, then their values; where maps rank is provisional, as the order of mixed
   values is.
-- Refused: a map with a key twice; `list[..]` without a bound (decypher does not parse it; it answers a syntax error);
-  a comprehension variable named like a variable or alias outside it. After a projection decypher replaces text that
-  reads like a projected item by that item's column, also inside a comprehension that means its own variable by it, so
-  the query would answer from the column. To be reported upstream; until then the name is refused.
+- Refused: a map with a key twice; `list[..]` without a bound (decypher's HIR builder fails on it with an internal error,
+  "missing rhs", upstream sunsided/decypher#213; we answer a syntax error that names the slice and the issue, and
+  `a_slice_without_a_bound_is_a_named_refusal_until_the_parser_reads_it` fails once decypher reads it, as the signal to
+  lift the refusal and add oracle cases).
+- A comprehension variable may be named like a variable or alias outside it. Until decypher 0.4.1 the HIR replaced, after
+  a projection, text that reads like a projected item by that item's column, also inside a comprehension that means its own
+  variable by it, so the lowering refused the name; it was fixed upstream (#156, see *decypher 0.4.1*) and the refusal is
+  lifted. Oracle cases `shadow-01` to `shadow-08` cover a variable named like a projected alias, a `MATCH` variable and
+  a grouping column, in `WITH ... WHERE`, `ORDER BY` of a `DISTINCT` projection and of an aggregation, nested and side by
+  side. The quantifier predicates and `reduce` are not in the function table; `shadow-09` and `shadow-10` record their
+  rows as `later` cases.
 - The work budget counts the items a comprehension visits, not the size of the values it copies or scans, so a query can
   spend much time within its budget. Open, with the limit on the memory of a whole query.
 
@@ -506,7 +513,7 @@ decypher 0.4.1 (pinned since 2026-11-27) fixes three defects found in review of 
   lowering reordered them itself (#184); it now takes the operations in the HIR's order.
 - Text inside a comprehension, quantifier or `reduce` that names the construct's own variable is no longer replaced by a
   projected column. The refusal of a comprehension variable named like a variable outside it (under *Maps and lists*)
-  is therefore no longer needed; lifting it is left to a follow-up with its own cases.
+  was therefore lifted, with its own oracle cases (`shadow-*`).
 
 No plan in `tests/pinned.tsv` changes.
 

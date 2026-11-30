@@ -291,6 +291,24 @@ def cases():
     add("expr-15", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, a.name + ':' + toString(count(*)) AS s", "supported", lambda g: [[k, f"{k}:{len(v)}"] for k, v in knows_by_source(g).items()], ["n", "s"], payload=P)
     add("expr-16", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [x IN collect(b.name) WHERE x <> a.name | x + '<' + a.name] AS l", "supported", lambda g: [[k, [f"{x}<{k}" for x in v if x != k]] for k, v in knows_by_source(g).items()], ["n", "l"], payload=P, note="a comprehension over an aggregate that uses the grouping expression")
 
+    # A comprehension variable may be named like a variable or alias outside it: inside, the name means the variable;
+    # outside, it keeps its value (decypher 0.4.1 stopped replacing the text by a projected column, upstream #156).
+    def by_name_count(g):
+        return sorted(([p["name"], 1] for p in people(g)), key=lambda r: r[0], reverse=True)
+
+    add("shadow-01", "spike", "WITH [1, 2] AS x RETURN [x IN x | x + 1] AS a, x", "supported", lambda g: [[[2, 3], [1, 2]]], ["a", "x"], payload=P, note="the collection is the outer x, the variable is a new x")
+    add("shadow-02", "spike", "UNWIND [1, 2] AS x WITH x, count(*) AS c WHERE [x IN [7] | x][0] = 7 RETURN x, c", "supported", lambda g: [[1, 1], [2, 1]], ["x", "c"], payload=P, note="after a projection that has x as a column")
+    add("shadow-03", "spike", "UNWIND [1, 2] AS x RETURN DISTINCT x ORDER BY [x IN [0] | x][0], x DESC", "supported", lambda g: [[2], [1]], ["x"], ordered=True, payload=P, note="in the ORDER BY of a DISTINCT projection")
+    add("shadow-04", "spike", "MATCH (a:Person) RETURN a.name AS n, count(*) AS c ORDER BY [a IN [{name: 'z'}] | a.name], n DESC", "supported", by_name_count, ["n", "c"], ordered=True, payload=P, note="in the ORDER BY of an aggregation; a is also a MATCH variable")
+    add("shadow-05", "spike", "WITH 7 AS x RETURN [x IN [1, 2] | x] AS l, x", "supported", lambda g: [[[1, 2], 7]], ["l", "x"], payload=P, note="the outer x keeps its value beside the comprehension")
+    add("shadow-06", "spike", "WITH [1, 2] AS x RETURN [x IN x | [x IN [x, x * 10] | x + 1]] AS l", "supported", lambda g: [[[[2, 11], [3, 21]]]], ["l"], payload=P, note="nested: each inner x reads the x one level out")
+    add("shadow-07", "spike", "MATCH (n:Person) RETURN n.name AS m, [n IN [1, 2] | n * 2] AS l", "supported", per_person(lambda p: [p["name"], [2, 4]]), ["m", "l"], payload=P, note="the name of a MATCH variable")
+    add("shadow-08", "spike", "WITH 3 AS x, [1, 2] AS l RETURN [y IN l | [x IN [y] | x + y]] AS a, x, [x IN l WHERE x > 1] AS b", "supported", lambda g: [[[[2], [4]], 3, [2]]], ["a", "x", "b"], payload=P, note="side by side: one comprehension reads the outer x, another declares its own")
+
+    # The same through a quantifier and reduce: the function table does not have them yet (later).
+    add("shadow-09", "spike", "WITH 5 AS x RETURN any(x IN [1, 2] WHERE x > 1) AS a, all(x IN [1, 2] WHERE x > 0) AS b, none(x IN [1, 2] WHERE x > 5) AS c, single(x IN [1, 2] WHERE x > 1) AS d, x", "later", lambda g: [[True, True, True, True, 5]], ["a", "b", "c", "d", "x"], payload=P, error="unsupported", note="a quantifier variable named like a projected alias")
+    add("shadow-10", "spike", "WITH [1, 2, 3] AS x, 10 AS s RETURN reduce(s = 0, x IN x | s + x) AS r, s, x", "later", lambda g: [[6, 10, [1, 2, 3]]], ["r", "s", "x"], payload=P, error="unsupported", note="reduce: the accumulator and the variable are named like projected aliases")
+
     # The WHERE of a WITH applies after its ORDER BY, SKIP and LIMIT (#184).
     def first_names(g, key, n, skip=0, reverse=False):
         return [p["name"] for p in sorted(people(g), key=key, reverse=reverse)][skip : skip + n]

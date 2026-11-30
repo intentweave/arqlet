@@ -390,34 +390,6 @@ impl Lowering<'_> {
         Ok(regroup(self.expr(id)?, &self.grouped))
     }
 
-    /// Refuses a comprehension variable that is named like a variable outside it. After a projection the HIR replaces
-    /// text that reads like a projected item by that item's column, also inside a comprehension whose own variable the
-    /// text means, and the query would answer from the column. Comprehensions may share a name among themselves.
-    fn own_name(&self, variable: BindingId) -> Result<(), QueryError> {
-        let name = &self.arenas.bindings.get(variable).name;
-        let comprehensions: BTreeSet<usize> = self
-            .arenas
-            .expressions
-            .iter()
-            .filter_map(|(_, e)| match &e.kind {
-                ExprKind::ListComprehension(c) => Some(c.variable.0),
-                _ => None,
-            })
-            .collect();
-        let taken = self
-            .arenas
-            .bindings
-            .iter()
-            .any(|(id, b)| b.name == *name && !comprehensions.contains(&id.0));
-        if taken {
-            return Err(QueryError::unsupported(format!(
-                "the comprehension variable `{name}` has the name of a variable outside it, which the parser can \
-                 mistake for it; give it another name"
-            )));
-        }
-        Ok(())
-    }
-
     fn optional(&self, id: Option<ExprId>) -> Result<Option<Box<Expr>>, QueryError> {
         id.map(|id| self.expr(id).map(Box::new)).transpose()
     }
@@ -732,15 +704,12 @@ impl Lowering<'_> {
                 self.optional(*start)?,
                 self.optional(*end)?,
             ),
-            ExprKind::ListComprehension(c) => {
-                self.own_name(c.variable)?;
-                Expr::Comprehension {
-                    slot: c.variable.0,
-                    list: Box::new(self.expr(c.collection)?),
-                    filter: self.optional(c.filter)?,
-                    map: self.optional(c.map)?,
-                }
-            }
+            ExprKind::ListComprehension(c) => Expr::Comprehension {
+                slot: c.variable.0,
+                list: Box::new(self.expr(c.collection)?),
+                filter: self.optional(c.filter)?,
+                map: self.optional(c.map)?,
+            },
             ExprKind::IsNull { operand, negated } => {
                 Expr::IsNull(Box::new(self.expr(*operand)?), *negated)
             }
