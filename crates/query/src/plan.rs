@@ -231,6 +231,7 @@ impl Function {
             Function::Coalesce => (1, usize::MAX),
             Function::Replace => (3, 3),
             Function::Substring => (2, 3),
+            Function::Trim | Function::LTrim | Function::RTrim => (1, 2),
             Function::Left | Function::Right | Function::Split => (2, 2),
             _ => (1, 1),
         }

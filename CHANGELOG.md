@@ -29,6 +29,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   uses it and keeps only the UI; its behaviour is unchanged apart from pinch and the arrow keys with the canvas focused
   (also while the scene view is shown). A missing or failing scene is asked once per revision until `invalidate(id)`;
   `setOverview` clears the cache and drops an open scene view with `onLeave(id, {reason: 'replaced'})`.
+- **Query: `trim(… FROM …)` runs.** `trim([BOTH | LEADING | TRAILING] [character] FROM source)` in every form is answered
+  instead of refused as `unsupported` (0.11.0). decypher lowers it to `btrim`, `ltrim` or `rtrim`, so `trim`, `btrim` (new
+  name for `trim`), `ltrim` and `rtrim` take an optional second argument: the character to remove, which must be exactly
+  one character (any other length is a runtime error, as in Neo4j 5 and GQL); without it they remove whitespace as before.
+  Oracle cases `fn-19` and `fn-20`; the ratchet of supported cases is 92. Uses decypher 0.4.2 (was 0.4.1), which reads
+  the trim spec before any character (`trim(LEADING null FROM s)`, `trim(BOTH 1 FROM s)`, `trim(FROM s)`; upstream #159);
+  a character that starts with `(` or `[` is still a call or an index of `BOTH`, `LEADING` or `TRAILING`.
 - **Query: a faster variable-length step (#300, first part; provisional).** The executor reads the edges of a node from the
   store once per run into a lazy adjacency (`arqlet-query`, `adjacency.rs`: one flat array, no `Vec` per step; `GraphStore`
   gains the default method `edges_into`, which `ModelStore` overrides, so other stores work unchanged). A `*0..` or `*1..`

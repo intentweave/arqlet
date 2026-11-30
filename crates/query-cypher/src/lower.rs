@@ -918,7 +918,8 @@ fn scalar(name: &str) -> Option<Function> {
         "tostring" => Function::ToString,
         "toupper" => Function::ToUpper,
         "tolower" => Function::ToLower,
-        "trim" => Function::Trim,
+        // `trim(… FROM …)` lowers to `btrim`, `ltrim` or `rtrim` with the source and, if written, the character.
+        "trim" | "btrim" => Function::Trim,
         "ltrim" => Function::LTrim,
         "rtrim" => Function::RTrim,
         "replace" => Function::Replace,

@@ -50,8 +50,8 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
   or relationship) and `+` on lists. In an answer a map is `{map: {…}}`, as a node is `{node: id}`. The variable of a
   comprehension needs a name that no variable or alias outside it has.
 - `id`, `elementId` (both give the string id; openCypher's `id` is an integer), `type`, `labels`, `size`, `coalesce`,
-  `toString`, `toUpper`, `toLower`, `trim`, `ltrim`, `rtrim`, `replace`, `substring`, `left`, `right`, `split`,
-  `reverse`. Text is counted in characters. `toString` of a float is limited to 0 and magnitudes from 0.001 up to
+  `toString`, `toUpper`, `toLower`, `trim`, `btrim`, `ltrim`, `rtrim` (each with an optional character to remove, and
+  `trim([BOTH | LEADING | TRAILING] [c] FROM s)`), `replace`, `substring`, `left`, `right`, `split`, `reverse`. Text is counted in characters. `toString` of a float is limited to 0 and magnitudes from 0.001 up to
   10 000 000.
 
 Not supported: writing, other functions (number conversions, list and mathematical functions), `[..]` without a bound,
