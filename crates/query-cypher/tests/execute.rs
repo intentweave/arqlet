@@ -320,8 +320,8 @@ fn trim_from_removes_whitespace_or_the_given_character() {
     );
     // A null source or character gives null, as for the other string functions.
     assert_eq!(
-        spike("WITH null AS c RETURN trim(LEADING c FROM 'xa'), trim('x' FROM c)"),
-        Ok(serde_json::json!([[null, null]]))
+        spike("RETURN trim(LEADING null FROM 'xa'), trim('x' FROM null), trim(BOTH null FROM 'a')"),
+        Ok(serde_json::json!([[null, null, null]]))
     );
     // The character must be exactly one character (Neo4j and GQL refuse the others too).
     for query in [
@@ -332,7 +332,7 @@ fn trim_from_removes_whitespace_or_the_given_character() {
     }
     // A character known not to be a string is decypher's type error.
     assert_eq!(
-        refused("WITH 1 AS c RETURN trim(TRAILING c FROM 'a') AS x"),
+        refused("RETURN trim(TRAILING 1 FROM 'a') AS x"),
         ErrorClass::Syntax
     );
 }

@@ -492,8 +492,10 @@ otherwise take for those of `ltrim` or `rtrim` (both are in the function table s
 misleading syntax error; 0.11.0 refused every form of it by name as `unsupported`, like `RETURN *`. Since then the forms
 run: the HIR has `trim(LEADING c FROM s)` as `ltrim(s, c)`, `TRAILING` as `rtrim`, `BOTH` (or no keyword) as `btrim`, and
 without `c` the one-argument call, so `trim`, `btrim`, `ltrim` and `rtrim` take an optional character to remove (exactly
-one character, as in Neo4j 5 and GQL; any other length is a runtime error). The `SET` and `REMOVE` changes are behind the
-rejection of writes.
+one character, as in Neo4j 5 and GQL; any other length is a runtime error). decypher 0.4.2 (pinned since 2026-11-30) reads
+the spec before any character, so `trim(LEADING null FROM s)` and `trim(FROM s)` parse too (upstream #159); a character
+that starts with `(` or `[` is still a call or an index of `BOTH`, `LEADING` or `TRAILING`. The `SET` and `REMOVE` changes
+are behind the rejection of writes.
 
 decypher 0.4.1 (pinned since 2026-11-27) fixes three defects found in review of the upgrade (upstream #154 to #156):
 

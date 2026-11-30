@@ -457,11 +457,13 @@ layout scheduling.
 A dependency of `arqlet-query-cypher` since stage M1 began (ADR 0021 accepted 2026-11-21). It was recorded here first, as
 the project rules ask before third-party code is taken in. The `Cargo.lock` pins the crates below.
 
-- `decypher` 0.4.1 (exact; `EUPL-1.2 OR MIT OR Apache-2.0`, used under `MIT OR Apache-2.0`;
+- `decypher` 0.4.2 (exact; `EUPL-1.2 OR MIT OR Apache-2.0`, used under `MIT OR Apache-2.0`;
   https://github.com/sunsided/decypher), a Rust parser for openCypher with a lossless syntax tree, a typed AST and a
-  scope-resolved HIR. Upstream revision `1a6e02625fc23b91777f99a75c0ff47aee047f15` (tag `v0.4.1`, 2026-11-27; the revision
+  scope-resolved HIR. Upstream revision `f7b864fbf5fe26b34d8699e283180e9ee429d08d` (tag `v0.4.2`, 2026-11-30; the revision
   is what the crate's `.cargo_vcs_info.json` names). crates.io checksum
-  `f67fafc43c4107ba8b9cfc28e318ef6ae39aad1178d1082b36604b4256b10772`. Before it: 0.4.0, revision
+  `cf8195e2f9210a42664a14868c18f71580158a2bdbbdd9bf521a0b5e1be815e8`. Before it: 0.4.1, revision
+  `1a6e02625fc23b91777f99a75c0ff47aee047f15`, checksum `f67fafc43c4107ba8b9cfc28e318ef6ae39aad1178d1082b36604b4256b10772`;
+  0.4.0, revision
   `88c74b064fc73aa0a567e4ce8e504c9f96f4d09c`, checksum `f921cb0f868e9a961613782974cc4a60a76648a3e4f7719991cbdd53d35eaeed`;
   0.3.0, revision
   `6b4d0e48c384ae824a3aaed240e7c3b38bba9ee1`, checksum `ecc716d11c4e78ddf6c7c11d350a9b55d3ca440b88fe71f86ce491f09110a4ba`;
