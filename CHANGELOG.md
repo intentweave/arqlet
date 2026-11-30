@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Large resident sessions (#319).** `session.exportSnapshot()` of a resident session always asks the engine (it answered
+  `null` when the client held no snapshot of its own, so an import that answered only the state could not be exported); it
+  returns `null` only for a session without a graph. `load` without a snapshot (missing or `null`, typically the result of
+  such an export) now answers "load needs `snapshot`: ..." instead of "expected struct Snapshot". The export of a 200 000-node
+  resident session (ten container kinds, 2.2 edges per node, ten scalar properties per node as payload, `levelOfDetail`
+  depth 0; 45 MB of snapshot) loads again on WASM and the native module (tests at 2 000 nodes in CI, the large case with
+  `ARQLET_LARGE=1`). The reserved content keys (`id`, `kind`, `label`, `parentId`, `weight`) are documented in
+  `session.d.ts` and the integration guide, and the refusal of `payload`, `change` and `diff` lists them. A test checks
+  that a Node process exits after the last `session.close()` of the native module (the hang was not reproduced, see the PR).
+
 - **Viewer: overview to scene to SVG near as one component (#306; provisional).** `@arqlet/viewer/zoom-viewer.js`:
   `createZoomViewer(canvas, options)` (and `openZoomViewer`, which asks for the best backend) owns the overview renderer,
   the scene view of a structured cluster (GPU from afar, SVG or the host's own near layer up close) and the hand-over

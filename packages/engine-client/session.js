@@ -129,6 +129,8 @@ const pendingOf = answer => (answer.layoutPending === true
 // Provisional (#250, ADR 0023 S2): what every engine (the WASM module and its worker, `@arqlet/node`, the backend's session
 // API) answers for a session it no longer has: evicted for the byte limit, lost in a restart, recycled.
 const UNKNOWN_SESSION = 'Unknown session';
+// What the engine answers to a request for the view of a session that has none yet (nothing imported or loaded).
+const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
 const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content']);
@@ -946,12 +948,20 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       return columnsOfScene(await this.scene());
     },
 
-    /** The whole snapshot: the current one, or with `resident` the one the engine keeps (for saving or hand-over). */
+    /**
+     * The whole snapshot: the current one, or with `resident` the one the engine keeps (for saving or hand-over). A resident
+     * session always asks the engine; `null` only when the session has no graph yet (nothing imported or loaded).
+     */
     async exportSnapshot() {
-      if (!snapshot) return null;
       if (!resident) return snapshot;
+      // A resident session asks the engine whatever the client holds (#319): an import that answered only the state, or a
+      // `load` that took a snapshot over, leaves nothing here to judge by. Only a session without a view gives null.
+      await queue;
       const answer = adopt(await engineRun({op: 'export'}));
-      if (!answer.ok) throw Error(answer.error);
+      if (!answer.ok) {
+        if (!snapshot && NO_VIEW.test(answer.error ?? '')) return null;
+        throw Error(answer.error);
+      }
       return answer.snapshot;
     },
 
