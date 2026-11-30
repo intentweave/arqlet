@@ -552,6 +552,19 @@ imported, so a variable that an aggregation took out of scope is not read by acc
   the first row, so it may read fewer elements than the `OPTIONAL MATCH` formulation, never more. Test:
   `crates/query-json/tests/demand.rs`.
 
+**Scope.** Only variables in scope at the test are the body's: after a `WITH` or an aggregation, only what it projects. In
+`EXISTS { }` a name that is out of scope is a new variable inside the subquery (`MATCH (a) WITH a AS n WHERE EXISTS { MATCH
+(n)-->(a) }`: `a` is fresh); reading one as a value is refused ("has no value here"). A pattern predicate has no variables
+of its own and names only variables in scope, else a syntax error ("not defined here"). A bare node pattern on a variable
+that may be null (`EXISTS { MATCH (b) }`, `MATCH (b), (c)`, after an `UNWIND`) matches nothing, as outside a body (the fix
+of the bound-null case: `crates/query-cypher/src/lower.rs`, `sure`). An alias in the body's `RETURN`/`WITH` that has the name
+of an outer variable shadows it inside the body only; nothing leaks out, so it is not refused.
+
+**Early stop and errors.** `EXISTS` stops at the first row, so a runtime error (a type error in a `WHERE`, the hop limit of an
+unbounded `*`, a value limit) that a later candidate would raise is never raised, where the `OPTIONAL MATCH … count(x)`
+formulation looks at every candidate and raises it. The answer is deterministic (the store's order fixes which candidate is
+first) and the same on every run and platform; it is not the answer of the formulation when that one fails.
+
 **Execution.** Depth first, one row at a time (`exists_from`): a scan, check, filter or one-hop step takes one candidate,
 continues with it, and returns true at the first row that gets through the last operation. A variable-length step that nothing
 after it reads (`exists_reach`: later steps and filters do not name its relationship slot or must differ from it) goes breadth

@@ -444,6 +444,35 @@ def cases():
     add("exists-30", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN count(m) AS c } RETURN n.name", "rejected", error="unsupported", note="an aggregation inside EXISTS is refused (it would always give a row)")
     add("exists-31", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN m ORDER BY m.age LIMIT 1 } RETURN n.name", "rejected", error="unsupported", note="ORDER BY and LIMIT inside EXISTS are refused")
     add("exists-32", "spike", "MATCH (n:Person) WHERE COUNT { (n)-[:KNOWS]->() } > 1 RETURN n.name", "later", lambda g: who(g, lambda g, n: len(out_of(g, n, ["KNOWS"])) > 1), ["n.name"], payload=P, error="unsupported", note="COUNT subqueries stay in Later")
+    # A node pattern on a variable that is null matches nothing (a pattern needs a node): the row is dropped, whether the
+    # pattern stands alone, beside another one or under a `WHERE`.
+    def dotted_rows(g):
+        return len(g.of_kind("dotted line"))
+
+    NULLB = "MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b "
+    add("null-01", "org-chart", NULLB + "MATCH (b) RETURN count(*)", "supported", lambda g: count(dotted_rows(g)), ["count(*)"], note="b is null for the persons without a dotted line: those rows are dropped")
+    add("null-02", "org-chart", NULLB + "MATCH (b), (c:person) RETURN count(*)", "supported", lambda g: count(dotted_rows(g) * len(g.nodes_of("person"))), ["count(*)"])
+    add("null-03", "org-chart", NULLB + "MATCH (b) WHERE true RETURN count(*)", "supported", lambda g: count(dotted_rows(g)), ["count(*)"])
+    add("null-04", "org-chart", NULLB + "MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) RETURN count(*)", "supported", lambda g: count(sum(max(1, sum(1 for f in g.of_kind("reports to") if f["source"] == e["target"])) for e in g.of_kind("dotted line"))), ["count(*)"], note="the rows without b are gone before the optional match")
+    add("null-05", "org-chart", "MATCH (a:person)-[:`reports to`]->(b) MATCH (b) RETURN count(*)", "supported", lambda g: count(sum(1 for e in g.of_kind("reports to") if g.nodes[e["source"]]["kind"] == "person")), ["count(*)"], note="a variable bound by a pattern is never null: the bare pattern keeps every row")
+
+    # EXISTS over a variable that may be null, and over variables out of scope (#313).
+    EXB = "MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { %s } RETURN count(*)"
+    for n, body, note in [
+        ("33", "MATCH (b)", "a bare node pattern on a null variable matches nothing: false, the row goes"),
+        ("34", "MATCH (b) WHERE true", "the same under a WHERE"),
+        ("35", "MATCH (b), (c:person)", "and beside another pattern"),
+        ("36", "UNWIND [1] AS u MATCH (b)", "after an UNWIND"),
+        ("37", "MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m)", "before an OPTIONAL MATCH"),
+    ]:
+        add(f"exists-{n}", "org-chart", EXB % body, "supported", lambda g: count(dotted_rows(g)), ["count(*)"], note=note)
+
+    def with_out_edge(g):
+        return count(len({e["source"] for e in g.edges}))
+
+    add("exists-38", "org-chart", "MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->(a) } RETURN count(*)", "supported", with_out_edge, ["count(*)"], note="`a` was projected away: inside the subquery it is a new variable, not the stale outer one")
+    add("exists-39", "org-chart", "MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->() } RETURN count(*)", "supported", with_out_edge, ["count(*)"], note="the projected name is in scope")
+    add("exists-40", "org-chart", "MATCH (a) WITH a.id AS i, count(*) AS k WHERE EXISTS { MATCH (a)-->() } RETURN count(*)", "supported", lambda g: count(len(g.nodes)), ["count(*)"], note="after an aggregation `a` is a new variable in the subquery: any edge will do, so every group stays")
     return C
 
 

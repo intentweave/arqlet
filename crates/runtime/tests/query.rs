@@ -467,3 +467,21 @@ fn seeks_label_counts_and_top_k_of_a_kept_store_follow_every_change() {
     ok(t.both(&json!({"op": "import", "graph": graph(), "limit": 100, "scene": false})));
     ask(&mut t);
 }
+
+#[test]
+fn a_node_pattern_on_a_null_variable_drops_the_row() {
+    let mut s = session();
+    let mut q =
+        |text: &str| ok(s.run_value(&json!({"op": "query", "query": text})))["rows"].clone();
+    // `x` calls `a` only; `a` and `b` have no caller of their own, so `m` is null for the other rows.
+    let head = "MATCH (n:fn) OPTIONAL MATCH (n)-[:calls]->(m) WITH n, m ";
+    assert_eq!(q(&format!("{head}MATCH (m) RETURN count(*)")), json!([[2]]));
+    assert_eq!(
+        q(&format!("{head}MATCH (m) WHERE true RETURN count(*)")),
+        json!([[2]])
+    );
+    assert_eq!(
+        q(&format!("{head}MATCH (m), (k:package) RETURN count(*)")),
+        json!([[2]])
+    );
+}

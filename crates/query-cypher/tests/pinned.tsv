@@ -187,6 +187,19 @@ unsupported	MATCH (n:Person) WHERE exists(n.nick) RETURN n.name
 unsupported	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN count(m) AS c } RETURN n.name
 unsupported	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN m ORDER BY m.age LIMIT 1 } RETURN n.name
 unsupported	MATCH (n:Person) WHERE COUNT { (n)-[:KNOWS]->() } > 1 RETURN n.name
+ok:c546302a6606e5b1	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)
+ok:6b714678ad22b075	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b), (c:person) RETURN count(*)
+ok:e263152822e00e29	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) WHERE true RETURN count(*)
+ok:724acc3d5b412d37	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) RETURN count(*)
+ok:bdfccbf403550a89	MATCH (a:person)-[:`reports to`]->(b) MATCH (b) RETURN count(*)
+ok:bef8550d576dd602	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) } RETURN count(*)
+ok:0f65275d1602ae4a	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) WHERE true } RETURN count(*)
+ok:75b2b36ee353f927	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b), (c:person) } RETURN count(*)
+ok:6297568af4d28eb7	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { UNWIND [1] AS u MATCH (b) } RETURN count(*)
+ok:639275689671d285	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) } RETURN count(*)
+ok:ab8c67c0ae991f10	MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->(a) } RETURN count(*)
+ok:da134bd98d2eef5e	MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->() } RETURN count(*)
+ok:748bcf633143af07	MATCH (a) WITH a.id AS i, count(*) AS k WHERE EXISTS { MATCH (a)-->() } RETURN count(*)
 ok:f3f534807a4250b2	MATCH (a)-->(b) RETURN b
 unsupported	MATCH (a)-->(b WHERE b.label = 'Parse') RETURN b
 ok:d991503f967591d7	MATCH (a)<--(b) RETURN b

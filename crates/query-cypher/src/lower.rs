@@ -71,6 +71,8 @@ fn single(hir: &HirQuery) -> Result<Plan, QueryError> {
         arenas: &hir.arenas,
         next_slot: slots,
         bound: BTreeSet::new(),
+        sure: BTreeSet::new(),
+        in_optional: false,
         ops: Vec::new(),
         aliases: BTreeMap::new(),
         grouped: Vec::new(),
@@ -304,6 +306,10 @@ struct Lowering<'a> {
     next_slot: usize,
     /// The slots bound so far: a node pattern for a bound slot checks, one for a fresh slot scans.
     bound: BTreeSet<usize>,
+    /// The bound slots that hold a node or edge for certain: bound by a scan or an expansion outside an `OPTIONAL MATCH`.
+    /// Any other bound variable may be null, and a node pattern on it must drop the row then.
+    sure: BTreeSet<usize>,
+    in_optional: bool,
     ops: Vec<Op>,
     /// The aliases of the current part's projections: name to slot, for the columns.
     aliases: BTreeMap<String, usize>,
@@ -332,6 +338,7 @@ impl Lowering<'_> {
             Operation::OptionalMatch(m) => {
                 // Its operations run as a sub-plan per row; its WHERE belongs to it, not to the rows around it.
                 let outer = std::mem::take(&mut self.ops);
+                let was = std::mem::replace(&mut self.in_optional, true);
                 let result = self.pattern(&m.pattern).and_then(|()| {
                     for predicate in &m.predicates {
                         let e = self.expr(*predicate)?;
@@ -339,6 +346,7 @@ impl Lowering<'_> {
                     }
                     Ok(())
                 });
+                self.in_optional = was;
                 let inner = std::mem::replace(&mut self.ops, outer);
                 result?;
                 self.ops.push(Op::Optional(inner));
@@ -358,13 +366,22 @@ impl Lowering<'_> {
             }
             Operation::Project(p) => {
                 let mut items = Vec::new();
+                // After a projection only its columns are in scope (an `EXISTS` or a pattern predicate in the `WHERE` that
+                // follows may not name what it left out), and a column that copies a variable that is certain stays so.
+                let (mut visible, mut certain) = (BTreeSet::new(), BTreeSet::new());
                 for item in &p.items {
                     let slot = item.alias.0;
-                    items.push((self.after(item.expression)?, slot));
-                    self.bound.insert(slot);
+                    let expr = self.after(item.expression)?;
+                    if matches!(&expr, Expr::Slot(s) if self.sure.contains(s)) {
+                        certain.insert(slot);
+                    }
+                    items.push((expr, slot));
+                    visible.insert(slot);
                     self.aliases
                         .insert(self.arenas.bindings.get(item.alias).name.clone(), slot);
                 }
+                self.bound = visible;
+                self.sure = certain;
                 self.ops.push(Op::Project {
                     items,
                     distinct: p.distinct,
@@ -383,6 +400,7 @@ impl Lowering<'_> {
                 }
                 // After an aggregation a row holds only the keys and the aggregates.
                 self.bound.clear();
+                self.sure.clear();
                 for (_, slot) in &keys {
                     self.bound.insert(*slot);
                 }
@@ -605,6 +623,10 @@ impl Lowering<'_> {
             touched[to] = true;
             self.bound.insert(node_slots[to]);
             self.bound.insert(rel_slot);
+            if !self.in_optional {
+                self.sure.insert(node_slots[to]);
+                self.sure.insert(rel_slot);
+            }
             rel_slots.push(rel_slot);
         }
 
@@ -619,7 +641,18 @@ impl Lowering<'_> {
     /// A node of a pattern on its own: checked when its variable is bound, else scanned.
     fn node(&mut self, node: &NodePattern, slot: usize) -> Result<(), QueryError> {
         if self.bound.contains(&slot) {
-            self.check(node, slot)
+            let before = self.ops.len();
+            self.check(node, slot)?;
+            // A bare `(b)` on a variable that may be null (bound by an `OPTIONAL MATCH`, a projection, `UNWIND`) still
+            // matches nothing when it is: a pattern needs a node.
+            if self.ops.len() == before && !self.sure.contains(&slot) {
+                self.ops.push(Op::CheckNode {
+                    slot,
+                    label: None,
+                    props: Vec::new(),
+                });
+            }
+            Ok(())
         } else {
             self.start(node, slot)
         }
@@ -628,6 +661,9 @@ impl Lowering<'_> {
     fn start(&mut self, node: &NodePattern, slot: usize) -> Result<(), QueryError> {
         let (label, props) = self.node_constraints(node)?;
         self.bound.insert(slot);
+        if !self.in_optional {
+            self.sure.insert(slot);
+        }
         self.ops.push(Op::ScanNodes { slot, label, props });
         Ok(())
     }
@@ -839,6 +875,8 @@ impl Lowering<'_> {
             arenas,
             next_slot: arenas.bindings.iter().count(),
             bound,
+            sure: BTreeSet::new(),
+            in_optional: false,
             ops: Vec::new(),
             aliases: BTreeMap::new(),
             grouped: Vec::new(),
@@ -858,6 +896,17 @@ impl Lowering<'_> {
             .chain(pattern.relationships.iter().filter_map(|r| r.binding))
             .map(|b| b.0)
             .collect();
+        if let Some(gone) = slots.iter().find(|s| !self.bound.contains(s)) {
+            let name = self
+                .arenas
+                .bindings
+                .iter()
+                .find(|(id, _)| id.0 == *gone)
+                .map_or("?", |(_, b)| b.name.as_str());
+            return Err(QueryError::syntax(format!(
+                "variable `{name}` is not defined here: a pattern predicate names only variables in scope (after a WITH or an aggregation, only what it projects)"
+            )));
+        }
         let mut inner = self.inner(self.arenas, slots.clone());
         inner.pattern(pattern)?;
         let plan = Plan {
@@ -887,6 +936,9 @@ impl Lowering<'_> {
             .iter()
             .filter(|(id, _)| id.0 < sub.imported_bindings.len())
             .filter_map(|(id, b)| outer.get(b.name.as_str()).map(|from| (*from, id.0)))
+            // decypher imports every variable it has seen; only those in scope here are the subquery's (the others are
+            // new variables inside it, or undefined)
+            .filter(|(from, _)| self.bound.contains(from))
             .collect();
         let mut inner = self.inner(arenas, imported.iter().map(|(_, to)| *to).collect());
         for part in &sub.query.parts {

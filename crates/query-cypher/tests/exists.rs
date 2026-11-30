@@ -289,3 +289,34 @@ fn a_null_variable_matches_nothing_and_the_test_is_never_null() {
         ]]
     );
 }
+
+#[test]
+fn a_pattern_predicate_names_only_variables_in_scope() {
+    let store = hub(3);
+    let run_q = |q: &str| run(q, &store, &BTreeMap::new(), Limits::default());
+    // `a` is not projected: the predicate cannot name it (the rows would read a stale slot).
+    let e = run_q("MATCH (a) WITH a.id AS i WHERE (a)-->() RETURN count(*) AS c").unwrap_err();
+    assert_eq!(e.class, ErrorClass::Syntax, "{e}");
+    assert!(e.message.contains("not defined here"), "{e}");
+    // After an aggregation decypher refuses it as unresolved.
+    let e = run_q("MATCH (a) WITH a.id AS i, count(*) AS k WHERE (a)-->() RETURN i").unwrap_err();
+    assert_eq!(e.class, ErrorClass::Syntax, "{e}");
+    // A projected name is in scope.
+    let r = run_q("MATCH (a) WITH a AS n WHERE (n)-->() RETURN count(*) AS c").unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(1)]]);
+    // In `EXISTS { }` a name that is out of scope is a new variable of the subquery.
+    let r = run_q("MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->(a) } RETURN count(*) AS c")
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(1)]]);
+    // A subquery that reads an outer variable that is out of scope as a value is refused, not read as null.
+    let e = run_q("MATCH (a) WITH a.id AS i WHERE EXISTS { MATCH (x) WHERE x.id = a.id } RETURN i")
+        .unwrap_err();
+    assert_eq!(e.class, ErrorClass::Unsupported, "{e}");
+    // A bare node pattern on a null variable inside the body matches nothing.
+    let r = run_q(
+        "MATCH (n:A) OPTIONAL MATCH (n)<-[:K]-(m) WITH n, m \
+         RETURN EXISTS { MATCH (m) } AS a, EXISTS { UNWIND [1] AS u MATCH (m), (k) } AS b",
+    )
+    .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Bool(false), Value::Bool(false)]]);
+}

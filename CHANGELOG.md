@@ -15,10 +15,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   aggregation, `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT` or `UNION` inside the body. `COUNT { }` and `COLLECT { }` stay Later,
   as do `shortestPath` and `min >= 2` of #313. Inner filters that read unloaded properties raise the demand an equivalent
   `OPTIONAL MATCH` raises (`EXISTS` may read fewer elements). Oracle cases `exists-01` to `exists-32` and `spike-12` (now
-  supported; corpus `c14` too); the ratchet of supported cases is 128 (execute.rs, query-model fixtures, demand, WASM test).
+  supported; corpus `c14` too); the ratchet of supported cases is 141 with the null-variable fix (execute.rs, query-model fixtures, demand, WASM test).
+  Scope: a pattern predicate names only variables in scope (after a `WITH` only its columns; else a syntax error), and in
+  `EXISTS { }` an out-of-scope name is a new variable of the body, not the stale outer slot. `EXISTS` stops at the first match,
+  so it may skip a runtime error a later candidate would raise (documented in ADR 0021).
   `pinned.tsv`: 35 queries added and three whose outcome went from `unsupported` to `ok`. Equality with the
   `OPTIONAL MATCH … count(x)` formulation on seeded random graphs (`crates/query-cypher/tests/exists.rs`). Measurement:
   `benchmarks/results/query-exists-20261130.md`.
+- **Query fix: a node pattern on a null variable matches nothing.** A bare pattern on a bound variable (`MATCH (b)`,
+  `MATCH (b), (c)`, `MATCH (b) WHERE true`) was a no-op, so a variable left null by an `OPTIONAL MATCH` still produced rows:
+  on `org-chart.json`, `MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)` gave 71
+  where openCypher gives 12. The lowering now emits a node check for a bound variable that may be null (bound by an
+  `OPTIONAL MATCH`, a projection or `UNWIND`); one bound by a scan or an expansion outside an `OPTIONAL MATCH` keeps its plan.
+  Oracle cases `null-01` to `null-05`; the ratchet of supported cases is 105; `pinned.tsv` only gains five queries.
 
 - **Query: a comprehension variable may share a name with a variable outside it; `list[..]` is a named refusal.** The
   refusal of a list-comprehension variable named like a variable or alias outside it is lifted: decypher 0.4.1 no longer
