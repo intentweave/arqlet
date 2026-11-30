@@ -359,6 +359,18 @@ def cases():
     add("repeat-03", "spike", "MATCH (a)-->(b), (c)-->(a {name: 'Bob'}) RETURN b.name, c.name", "supported", into_bob, ["b.name", "c.name"], payload=P, note="the repeated node ends the second relationship")
     add("repeat-04", "spike", "MATCH (f)-[:FOLLOWS]->(a) OPTIONAL MATCH (a)-[:KNOWS]->(c), (c {name: 'Bob'})-[:KNOWS]->(d) RETURN c.name, d.name", "supported", optional_through_bob, ["c.name", "d.name"], payload=P)
     add("repeat-05", "spike", "MATCH (a)-[:FOLLOWS]->(b), (b {name: 'Nobody'})-[:KNOWS*1..2]->(c) RETURN count(*)", "supported", lambda g: count(0), ["count(*)"], payload=P, note="the same before a path of variable length")
+
+    # A node pattern on a variable that is null matches nothing (a pattern needs a node): the row is dropped, whether the
+    # pattern stands alone, beside another one or under a `WHERE`.
+    def dotted_rows(g):
+        return len(g.of_kind("dotted line"))
+
+    NULLB = "MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b "
+    add("null-01", "org-chart", NULLB + "MATCH (b) RETURN count(*)", "supported", lambda g: count(dotted_rows(g)), ["count(*)"], note="b is null for the persons without a dotted line: those rows are dropped")
+    add("null-02", "org-chart", NULLB + "MATCH (b), (c:person) RETURN count(*)", "supported", lambda g: count(dotted_rows(g) * len(g.nodes_of("person"))), ["count(*)"])
+    add("null-03", "org-chart", NULLB + "MATCH (b) WHERE true RETURN count(*)", "supported", lambda g: count(dotted_rows(g)), ["count(*)"])
+    add("null-04", "org-chart", NULLB + "MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) RETURN count(*)", "supported", lambda g: count(sum(max(1, sum(1 for f in g.of_kind("reports to") if f["source"] == e["target"])) for e in g.of_kind("dotted line"))), ["count(*)"], note="the rows without b are gone before the optional match")
+    add("null-05", "org-chart", "MATCH (a:person)-[:`reports to`]->(b) MATCH (b) RETURN count(*)", "supported", lambda g: count(sum(1 for e in g.of_kind("reports to") if g.nodes[e["source"]]["kind"] == "person")), ["count(*)"], note="a variable bound by a pattern is never null: the bare pattern keeps every row")
     return C
 
 

@@ -155,6 +155,11 @@ ok:fa9db99b5e0c31ec	MATCH (a)-->(b), (b {name: 'Cid'})-->(c) RETURN a.name, c.na
 ok:f97a17e815a67578	MATCH (a)-->(b), (c)-->(a {name: 'Bob'}) RETURN b.name, c.name
 ok:2e19dd755375c53a	MATCH (f)-[:FOLLOWS]->(a) OPTIONAL MATCH (a)-[:KNOWS]->(c), (c {name: 'Bob'})-[:KNOWS]->(d) RETURN c.name, d.name
 ok:6bdc34d23300108a	MATCH (a)-[:FOLLOWS]->(b), (b {name: 'Nobody'})-[:KNOWS*1..2]->(c) RETURN count(*)
+ok:c546302a6606e5b1	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)
+ok:6b714678ad22b075	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b), (c:person) RETURN count(*)
+ok:e263152822e00e29	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) WHERE true RETURN count(*)
+ok:724acc3d5b412d37	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) RETURN count(*)
+ok:bdfccbf403550a89	MATCH (a:person)-[:`reports to`]->(b) MATCH (b) RETURN count(*)
 ok:f3f534807a4250b2	MATCH (a)-->(b) RETURN b
 unsupported	MATCH (a)-->(b WHERE b.label = 'Parse') RETURN b
 ok:d991503f967591d7	MATCH (a)<--(b) RETURN b
