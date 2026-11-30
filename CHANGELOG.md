@@ -5,14 +5,31 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
-Query store (#314, first part; provisional): the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
-offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for
-touched rows, and a `patch` (also inside `change` and an applied `diff`) carries it over instead of dropping it: added and
-removed nodes and edges, `changeNodes` and `changeEdges` change the id tables, label lists and rows by what the patch
-touches; a case it does not cover (a repeated node id, a change that resolves or unresolves an edge, an added node that
-resolves an edge left out before, any size mismatch) drops the index and the next query builds it. `payload` keeps it too
-(the content revision is checked on use). Answers are byte-identical to a fresh index (tests `crates/query-model/tests/patch.rs`,
-`a_carried_query_index_answers_like_a_fresh_one_after_random_changes`). Measurements: `benchmarks/results/query-index-carry-20261130.md`.
+- **Query: pattern predicates and `EXISTS { }` (#313, part; provisional).** `WHERE (n)-[:K]->()`, `WHERE NOT (n)<-[:K]-()`,
+  `exists((n)-->())`, `EXISTS { (pattern) [WHERE …] }` and `EXISTS { MATCH … [WHERE …] }`, also nested and in `RETURN`: an
+  existence test that is correlated with the outer row, never null (a null variable matches nothing, so `NOT EXISTS` is true
+  for it), uses no relationship twice inside the body or against one it names, and stops at the first match (depth first, one
+  row at a time; a variable-length step nobody observes goes breadth first, the last one stops at its first end node). New
+  plan expression `Exists { plan, imports }`; the executor's methods take `&self` (the adjacency is in a `RefCell`). The guard
+  now also walks the HIR of every `EXISTS` subquery and refuses, named: `exists(n.prop)` (write `IS NOT NULL`), and an
+  aggregation, `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT` or `UNION` inside the body. `COUNT { }` and `COLLECT { }` stay Later,
+  as do `shortestPath` and `min >= 2` of #313. Inner filters that read unloaded properties raise the demand an equivalent
+  `OPTIONAL MATCH` raises (`EXISTS` may read fewer elements). Oracle cases `exists-01` to `exists-32` and `spike-12` (now
+  supported; corpus `c14` too); the ratchet of supported cases is 141 with the null-variable fix (execute.rs, query-model fixtures, demand, WASM test).
+  Scope: a pattern predicate names only variables in scope (after a `WITH` only its columns; else a syntax error), and in
+  `EXISTS { }` an out-of-scope name is a new variable of the body, not the stale outer slot. `EXISTS` stops at the first match,
+  so it may skip a runtime error a later candidate would raise (documented in ADR 0021).
+  `pinned.tsv`: 35 queries added and three whose outcome went from `unsupported` to `ok`. Equality with the
+  `OPTIONAL MATCH … count(x)` formulation on seeded random graphs (`crates/query-cypher/tests/exists.rs`). Measurement:
+  `benchmarks/results/query-exists-20261130.md`.
+- **Query store (#314, first part; provisional).** the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
+  offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for
+  touched rows, and a `patch` (also inside `change` and an applied `diff`) carries it over instead of dropping it: added and
+  removed nodes and edges, `changeNodes` and `changeEdges` change the id tables, label lists and rows by what the patch
+  touches; a case it does not cover (a repeated node id, a change that resolves or unresolves an edge, an added node that
+  resolves an edge left out before, any size mismatch) drops the index and the next query builds it. `payload` keeps it too
+  (the content revision is checked on use). Answers are byte-identical to a fresh index (tests `crates/query-model/tests/patch.rs`,
+  `a_carried_query_index_answers_like_a_fresh_one_after_random_changes`). Measurements: `benchmarks/results/query-index-carry-20261130.md`.
 
 ## 0.12.0 — 2026-11-30
 

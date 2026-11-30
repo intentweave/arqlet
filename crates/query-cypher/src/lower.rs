@@ -6,12 +6,14 @@
 //! The columns of the answer come from the HIR too: the `RETURN` names its columns in output order.
 
 use arqlet_query::plan::{
-    AggFunc, Aggregate, BinOp, CmpOp, Column, Expand, Expr, Function, Op, Plan, SortKey,
+    AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, SortKey,
 };
 use arqlet_query::Direction;
 use arqlet_query::{QueryError, Value};
 use decypher::hir::arena::{BindingId, ExprId, HirArenas};
-use decypher::hir::expr::{BinaryOp, ComparisonOperator, ExprKind, Literal, UnaryOp};
+use decypher::hir::expr::{
+    BinaryOp, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
+};
 use decypher::hir::ops::{AggregateItem, Operation, SortDirection, UnionOp};
 use decypher::hir::pattern::{
     GraphPattern, LabelExpr, NodePattern, RelationshipDirection, RelationshipLength,
@@ -127,6 +129,14 @@ fn check_expr(expr: &Expr, there: &BTreeSet<usize>, arenas: &HirArenas) -> Resul
     if let Expr::Slot(slot) = expr {
         return read(*slot, there, arenas);
     }
+    // The sub-plan of an existence test was checked when it was lowered, with its imports there; the imports are read
+    // from this row.
+    if let Expr::Exists(x) = expr {
+        return x
+            .imports
+            .iter()
+            .try_for_each(|(from, _)| read(*from, there, arenas));
+    }
     // The variable of a comprehension is there inside its filter and its map, not in its list.
     if let Expr::Comprehension {
         slot,
@@ -241,6 +251,55 @@ fn regroup(mut expr: Expr, grouped: &[(Expr, usize)]) -> Expr {
     expr
 }
 
+/// Every slot an operation names: a variable it reads or binds, or an expression reads.
+fn mentioned(ops: &[Op], out: &mut BTreeSet<usize>) {
+    fn expr(e: &Expr, out: &mut BTreeSet<usize>) {
+        if let Expr::Slot(s) = e {
+            out.insert(*s);
+        }
+        if let Expr::Exists(x) = e {
+            out.extend(x.imports.iter().map(|(from, _)| *from));
+        }
+        e.for_each_child(&mut |c| expr(c, out));
+    }
+    for op in ops {
+        match op {
+            Op::ScanNodes { slot, props, .. } | Op::CheckNode { slot, props, .. } => {
+                out.insert(*slot);
+                props.iter().for_each(|(_, e)| expr(e, out));
+            }
+            Op::Expand(x) => {
+                out.extend([x.from, x.rel, x.to]);
+                out.extend(&x.distinct_from);
+                x.props
+                    .iter()
+                    .chain(&x.to_props)
+                    .for_each(|(_, e)| expr(e, out));
+            }
+            Op::Optional(inner) => mentioned(inner, out),
+            Op::Filter(e) | Op::Skip(e) | Op::Limit(e) => expr(e, out),
+            Op::Unwind { expr: e, slot } => {
+                out.insert(*slot);
+                expr(e, out);
+            }
+            Op::Project { items, .. } => items.iter().for_each(|(e, slot)| {
+                out.insert(*slot);
+                expr(e, out);
+            }),
+            Op::Aggregate { keys, aggregates } => {
+                keys.iter().for_each(|(e, _)| expr(e, out));
+                aggregates
+                    .iter()
+                    .filter_map(|a| a.arg.as_ref())
+                    .for_each(|e| expr(e, out));
+            }
+            Op::Distinct(slots) => out.extend(slots),
+            Op::Sort(keys) => keys.iter().for_each(|k| expr(&k.expr, out)),
+            Op::Union { .. } => {}
+        }
+    }
+}
+
 struct Lowering<'a> {
     arenas: &'a HirArenas,
     /// The next slot for something the HIR gives no binding (an anonymous node).
@@ -307,13 +366,22 @@ impl Lowering<'_> {
             }
             Operation::Project(p) => {
                 let mut items = Vec::new();
+                // After a projection only its columns are in scope (an `EXISTS` or a pattern predicate in the `WHERE` that
+                // follows may not name what it left out), and a column that copies a variable that is certain stays so.
+                let (mut visible, mut certain) = (BTreeSet::new(), BTreeSet::new());
                 for item in &p.items {
                     let slot = item.alias.0;
-                    items.push((self.after(item.expression)?, slot));
-                    self.bound.insert(slot);
+                    let expr = self.after(item.expression)?;
+                    if matches!(&expr, Expr::Slot(s) if self.sure.contains(s)) {
+                        certain.insert(slot);
+                    }
+                    items.push((expr, slot));
+                    visible.insert(slot);
                     self.aliases
                         .insert(self.arenas.bindings.get(item.alias).name.clone(), slot);
                 }
+                self.bound = visible;
+                self.sure = certain;
                 self.ops.push(Op::Project {
                     items,
                     distinct: p.distinct,
@@ -381,6 +449,9 @@ impl Lowering<'_> {
                 self.return_columns = Some(r.columns.clone());
                 Ok(())
             }
+            // The end of an `EXISTS { MATCH … }` body (a query without RETURN); at the top level the missing RETURN is
+            // refused when the columns are read.
+            Operation::Finish => Ok(()),
             Operation::Union(_) => Err(QueryError::unsupported(
                 "a UNION inside a query is not supported",
             )),
@@ -783,6 +854,8 @@ impl Lowering<'_> {
                 }
                 all.unwrap_or(Expr::Literal(Value::Bool(true)))
             }
+            ExprKind::PatternExpr(pattern) => self.pattern_predicate(pattern)?,
+            ExprKind::ExistsSubquery(sub) => self.exists_subquery(sub)?,
             other => {
                 return Err(QueryError::unsupported(format!(
                     "the expression {} is not built yet",
@@ -793,6 +866,130 @@ impl Lowering<'_> {
                 )))
             }
         })
+    }
+
+    /// A lowering of its own over the same variables, for the sub-plan of an existence test: its anonymous nodes take the
+    /// slots after the variables of the query, and `bound` are the variables it reads from the row under test.
+    fn inner<'b>(&self, arenas: &'b HirArenas, bound: BTreeSet<usize>) -> Lowering<'b> {
+        Lowering {
+            arenas,
+            next_slot: arenas.bindings.iter().count(),
+            bound,
+            sure: BTreeSet::new(),
+            in_optional: false,
+            ops: Vec::new(),
+            aliases: BTreeMap::new(),
+            grouped: Vec::new(),
+            distinct_return: false,
+            return_columns: None,
+        }
+    }
+
+    /// A pattern predicate, `(a)-[:K]->()`: an existence test of the pattern, every variable of which is one of the
+    /// query (decypher refuses a pattern predicate that introduces a variable).
+    fn pattern_predicate(&self, pattern: &GraphPattern) -> Result<Expr, QueryError> {
+        crate::pattern_support(pattern)?;
+        let slots: BTreeSet<usize> = pattern
+            .nodes
+            .iter()
+            .filter_map(|n| n.binding)
+            .chain(pattern.relationships.iter().filter_map(|r| r.binding))
+            .map(|b| b.0)
+            .collect();
+        if let Some(gone) = slots.iter().find(|s| !self.bound.contains(s)) {
+            let name = self
+                .arenas
+                .bindings
+                .iter()
+                .find(|(id, _)| id.0 == *gone)
+                .map_or("?", |(_, b)| b.name.as_str());
+            return Err(QueryError::syntax(format!(
+                "variable `{name}` is not defined here: a pattern predicate names only variables in scope (after a WITH or an aggregation, only what it projects)"
+            )));
+        }
+        let mut inner = self.inner(self.arenas, slots.clone());
+        inner.pattern(pattern)?;
+        let plan = Plan {
+            slots: inner.next_slot,
+            ops: inner.ops,
+            columns: Vec::new(),
+        };
+        check_ops(&plan.ops, &mut slots.clone(), self.arenas)?;
+        Ok(Expr::Exists(Box::new(Exists {
+            plan,
+            imports: slots.into_iter().map(|s| (s, s)).collect(),
+        })))
+    }
+
+    /// `EXISTS { … }`: the subquery has arenas of its own; the variables of the outer query that it reads are copied in.
+    fn exists_subquery(&self, sub: &ExistsSubquery) -> Result<Expr, QueryError> {
+        crate::guard_patterns(&sub.query)?;
+        let arenas = &sub.query.arenas;
+        // The outer variables are the first bindings of the subquery, in the order of `imported_bindings`; matched by name.
+        let outer: BTreeMap<&str, usize> = sub
+            .imported_bindings
+            .iter()
+            .map(|id| (self.arenas.bindings.get(*id).name.as_str(), id.0))
+            .collect();
+        let imported: Vec<(usize, usize)> = arenas
+            .bindings
+            .iter()
+            .filter(|(id, _)| id.0 < sub.imported_bindings.len())
+            .filter_map(|(id, b)| outer.get(b.name.as_str()).map(|from| (*from, id.0)))
+            // decypher imports every variable it has seen; only those in scope here are the subquery's (the others are
+            // new variables inside it, or undefined)
+            .filter(|(from, _)| self.bound.contains(from))
+            .collect();
+        let mut inner = self.inner(arenas, imported.iter().map(|(_, to)| *to).collect());
+        for part in &sub.query.parts {
+            inner.aliases.clear();
+            for op in &part.operations {
+                inner.op(op)?;
+            }
+        }
+        if let Some(op) = inner.ops.iter().find(|op| {
+            !matches!(
+                op,
+                Op::ScanNodes { .. }
+                    | Op::CheckNode { .. }
+                    | Op::Expand(_)
+                    | Op::Optional(_)
+                    | Op::Filter(_)
+                    | Op::Unwind { .. }
+                    | Op::Project {
+                        distinct: false,
+                        ..
+                    }
+            )
+        }) {
+            let what = match op {
+                Op::Aggregate { .. } => "an aggregation",
+                Op::Sort(_) => "ORDER BY",
+                Op::Skip(_) => "SKIP",
+                Op::Limit(_) => "LIMIT",
+                Op::Union { .. } => "UNION",
+                _ => "DISTINCT",
+            };
+            return Err(QueryError::unsupported(format!(
+                "{what} inside EXISTS is not supported yet (only MATCH, OPTIONAL MATCH, WHERE, UNWIND and WITH or \
+                 RETURN of plain expressions run inside EXISTS)"
+            )));
+        }
+        let plan = Plan {
+            slots: inner.next_slot,
+            ops: inner.ops,
+            columns: Vec::new(),
+        };
+        let mut there: BTreeSet<usize> = imported.iter().map(|(_, to)| *to).collect();
+        check_ops(&plan.ops, &mut there, arenas)?;
+        // Only the outer variables the subquery names are copied.
+        let mut named = BTreeSet::new();
+        mentioned(&plan.ops, &mut named);
+        let imports = imported
+            .into_iter()
+            .filter(|(_, to)| named.contains(to))
+            .collect();
+        Ok(Expr::Exists(Box::new(Exists { plan, imports })))
     }
 
     fn binary(&self, op: BinaryOp, left: ExprId, right: ExprId) -> Result<Expr, QueryError> {

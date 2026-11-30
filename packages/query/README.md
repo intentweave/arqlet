@@ -45,6 +45,9 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
 - Node and relationship patterns: direction, type alternatives, properties, several patterns, variable-length paths.
 - `MATCH`, `OPTIONAL MATCH`, `WHERE`, `WITH`, `UNWIND`, `RETURN [DISTINCT]`, `ORDER BY`, `SKIP`, `LIMIT`,
   `UNION [ALL]`, parameters, `CASE`, `IN`, `IS NULL`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`.
+- `WHERE` with pattern predicates (`(n)-[:K]->()`, `NOT (n)<-[:K]-()`, `exists((n)-->())`) and `EXISTS { MATCH … [WHERE …] }` /
+  `EXISTS { (pattern) }`, also nested: true when the pattern matches at least once for the row, never null; a variable that
+  is null matches nothing. The body holds `MATCH`, `OPTIONAL MATCH`, `WHERE`, `UNWIND` and plain `WITH`/`RETURN`.
 - The aggregates `count`, `sum`, `min`, `max`, `avg`, `collect`.
 - List and map literals, `[x IN list WHERE … | …]`, `list[i]`, `list[from..to]`, `map.key`, `map['key']` (also on a node
   or relationship) and `+` on lists. In an answer a map is `{map: {…}}`, as a node is `{node: id}`. The variable of a
@@ -56,7 +59,7 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
 
 Not supported: writing, other functions (number conversions, list and mathematical functions), `[..]` without a bound,
 map projection (`n {.name}`), pattern comprehension, `all`/`any`/`none`/`single`, the power operator, path variables,
-`RETURN *`, label expressions, `shortestPath`, quantified paths, patterns inside `WHERE` and `EXISTS { }`. A query that
+`RETURN *`, label expressions, `shortestPath`, quantified paths, `COUNT { }` and `COLLECT { }` subqueries, `exists(n.prop)` (write `n.prop IS NOT NULL`), and an aggregation, `ORDER BY`, `SKIP`, `LIMIT` or `DISTINCT` inside `EXISTS`. A query that
 uses one of these is answered with an error, never with a partial result.
 
 ## Limits and cost
