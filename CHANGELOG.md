@@ -5,23 +5,6 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
-- **Query: pattern predicates and `EXISTS { }` (#313, part; provisional).** `WHERE (n)-[:K]->()`, `WHERE NOT (n)<-[:K]-()`,
-  `exists((n)-->())`, `EXISTS { (pattern) [WHERE …] }` and `EXISTS { MATCH … [WHERE …] }`, also nested and in `RETURN`: an
-  existence test that is correlated with the outer row, never null (a null variable matches nothing, so `NOT EXISTS` is true
-  for it), uses no relationship twice inside the body or against one it names, and stops at the first match (depth first, one
-  row at a time; a variable-length step nobody observes goes breadth first, the last one stops at its first end node). New
-  plan expression `Exists { plan, imports }`; the executor's methods take `&self` (the adjacency is in a `RefCell`). The guard
-  now also walks the HIR of every `EXISTS` subquery and refuses, named: `exists(n.prop)` (write `IS NOT NULL`), and an
-  aggregation, `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT` or `UNION` inside the body. `COUNT { }` and `COLLECT { }` stay Later,
-  as do `shortestPath` and `min >= 2` of #313. Inner filters that read unloaded properties raise the demand an equivalent
-  `OPTIONAL MATCH` raises (`EXISTS` may read fewer elements). Oracle cases `exists-01` to `exists-32` and `spike-12` (now
-  supported; corpus `c14` too); the ratchet of supported cases is 141 with the null-variable fix (execute.rs, query-model fixtures, demand, WASM test).
-  Scope: a pattern predicate names only variables in scope (after a `WITH` only its columns; else a syntax error), and in
-  `EXISTS { }` an out-of-scope name is a new variable of the body, not the stale outer slot. `EXISTS` stops at the first match,
-  so it may skip a runtime error a later candidate would raise (documented in ADR 0021).
-  `pinned.tsv`: 35 queries added and three whose outcome went from `unsupported` to `ok`. Equality with the
-  `OPTIONAL MATCH … count(x)` formulation on seeded random graphs (`crates/query-cypher/tests/exists.rs`). Measurement:
-  `benchmarks/results/query-exists-20261130.md`.
 - **Query store (#314, first part; provisional).** the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
   offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for
   touched rows, and a `patch` (also inside `change` and an applied `diff`) carries it over instead of dropping it: added and
@@ -46,7 +29,7 @@ so given without figures: the bounded first view of a large hierarchical graph n
 sweeps (#311), breadth-first variable-length traversal in Cypher, the query store kept per session, and id seek, label index and top-k
 in the executor. Viewer: one zoom component
 from the overview through the scene to the SVG near view. Query: `trim(... FROM ...)` runs (decypher 0.4.2) and a
-comprehension variable may share a name with one outside it. Default layouts are unchanged: against the 0.11.0 file the
+comprehension variable may share a name with one outside it; pattern predicates and `EXISTS { }` run. Default layouts are unchanged: against the 0.11.0 file the
 reference fingerprints differ in metadata only.
 
 ### Upgrading from 0.11
@@ -94,7 +77,8 @@ reference fingerprints differ in metadata only.
   pinch and the arrow keys work there too, also while the scene view is shown. `onLeave(id, {reason})` has a new reason,
   `'replaced'`, when `setOverview` drops an open scene view (besides `'zoom-out'` and `'api'`); a scene whose request belongs
   to an older revision is discarded and reported through `onStale`.
-- **Cypher answers that change:** `trim(... FROM ...)` is answered instead of `unsupported`; `trim`, `btrim` (new name),
+- **Cypher answers that change:** pattern predicates in `WHERE`, `exists((n)-->())` and `EXISTS { }` are answered instead of
+  `unsupported`; `trim(... FROM ...)` is answered instead of `unsupported`; `trim`, `btrim` (new name),
   `ltrim` and `rtrim` take an optional character, which must be exactly one character (any other length is a runtime error);
   a list-comprehension variable named like a variable or alias outside it is accepted (it was refused); `list[..]` without a
   bound is refused as a syntax error that names decypher issue #213 instead of "internal error: missing rhs"; a
@@ -102,6 +86,24 @@ reference fingerprints differ in metadata only.
   the path walk would. Rows, their order and the errors of every other plan are unchanged (id seek, label index and top-k are
   byte-identical to the scan, also under budgets). decypher is 0.4.2 (was 0.4.1). A bare node pattern on a variable that
   is null (`MATCH (b)` after an `OPTIONAL MATCH` left `b` null) now drops the row; it used to keep it.
+
+- **Query: pattern predicates and `EXISTS { }` (#313, part; provisional).** `WHERE (n)-[:K]->()`, `WHERE NOT (n)<-[:K]-()`,
+  `exists((n)-->())`, `EXISTS { (pattern) [WHERE …] }` and `EXISTS { MATCH … [WHERE …] }`, also nested and in `RETURN`: an
+  existence test that is correlated with the outer row, never null (a null variable matches nothing, so `NOT EXISTS` is true
+  for it), uses no relationship twice inside the body or against one it names, and stops at the first match (depth first, one
+  row at a time; a variable-length step nobody observes goes breadth first, the last one stops at its first end node). New
+  plan expression `Exists { plan, imports }`; the executor's methods take `&self` (the adjacency is in a `RefCell`). The guard
+  now also walks the HIR of every `EXISTS` subquery and refuses, named: `exists(n.prop)` (write `IS NOT NULL`), and an
+  aggregation, `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT` or `UNION` inside the body. `COUNT { }` and `COLLECT { }` stay Later,
+  as do `shortestPath` and `min >= 2` of #313. Inner filters that read unloaded properties raise the demand an equivalent
+  `OPTIONAL MATCH` raises (`EXISTS` may read fewer elements). Oracle cases `exists-01` to `exists-32` and `spike-12` (now
+  supported; corpus `c14` too); the ratchet of supported cases is 141 with the null-variable fix (execute.rs, query-model fixtures, demand, WASM test).
+  Scope: a pattern predicate names only variables in scope (after a `WITH` only its columns; else a syntax error), and in
+  `EXISTS { }` an out-of-scope name is a new variable of the body, not the stale outer slot. `EXISTS` stops at the first match,
+  so it may skip a runtime error a later candidate would raise (documented in ADR 0021).
+  `pinned.tsv`: 35 queries added and three whose outcome went from `unsupported` to `ok`. Equality with the
+  `OPTIONAL MATCH … count(x)` formulation on seeded random graphs (`crates/query-cypher/tests/exists.rs`). Measurement:
+  `benchmarks/results/query-exists-20261130.md`.
 
 - **Query fix: a node pattern on a null variable matches nothing.** A bare pattern on a bound variable (`MATCH (b)`,
   `MATCH (b), (c)`, `MATCH (b) WHERE true`) was a no-op, so a variable left null by an `OPTIONAL MATCH` still produced rows:
