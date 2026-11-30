@@ -353,6 +353,31 @@ answer alone.
 `weight` is the sum of theirs, for a cluster with many leaving edges: fewer routes, each weighted. The graph then differs
 from `structuredExcerpt`'s. Provisional, as the overview.
 
+### Overview into scene into SVG, one view (provisional)
+
+`createZoomViewer` from `@arqlet/viewer/zoom-viewer.js` shows the cluster overview and, when a structured cluster's disc
+covers the view, hands over to that cluster's scene view (the GPU from afar, SVG or your own layer up close) and back on
+zoom-out, without rebuilding that logic:
+
+```js
+import {openZoomViewer} from '@arqlet/viewer/zoom-viewer.js';
+const zoom = await openZoomViewer(canvas, {
+  overview: overviewModel(answer),
+  overviewOptions: {labels: labelsCanvas},          // createOverviewRenderer's options
+  candidates: () => structuredIds,                  // clusters drawn structured now
+  sceneFor: async (id, {revision}) => layoutOfExcerpt(id),   // a cluster's scene (see above); cached per revision
+  near: {svg: true, budget: 400},                   // or {layer: yourOwnNearLayer}, e.g. React Flow
+  onEnter: (id) => ..., onLeave: (id) => ..., onSelect: (id) => ..., onStale: (info) => ...,
+});
+zoom.setRevision(n);   // the layout changed: cached scenes are dropped, an open scene view hands back
+zoom.pause(); zoom.resume(); zoom.destroy();
+```
+
+A scene whose request belongs to an older revision (or that `sceneRevision(scene)` puts in another one) is discarded and
+reported through `onStale`, never drawn. A host that draws in a worker uses the pure decisions of `zoom-handover.js`
+(`coverage`, `enterDecision`, `leaveDecision`, `isStale`, `zoomAt`, `pinchView`, `keyView`) and keeps the renderers
+itself. The playground's overview page is built on it.
+
 ### Choosing the community algorithm (provisional)
 
 The engine finds communities with Louvain by default. `communityAlgorithm: 'leiden'` finds them with Leiden (Traag,
