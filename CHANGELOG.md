@@ -11,6 +11,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `ORDER BY`, nested, side by side) and `shadow-09`/`shadow-10` (quantifiers and `reduce`, still `later`); the ratchet of
   supported cases is 100. `list[..]` without a bound stays refused, now as a syntax error that names it and decypher issue
   #213 instead of "internal error: missing rhs"; a test fails once the parser reads it. No plan of `pinned.tsv` changes.
+- **Query executor: id seek, label index, top-k (#322; provisional).** Three executor steps with answers byte-identical to
+  the plain scan and sort (rows, order, errors, the work budget and the demand of the protocol). `GraphStore` gains the
+  optional methods `nodes_by_id`, `nodes_labelled` and `label_counts` (default: none, the executor scans); `ModelStore`
+  answers them from the kept `ModelIndex`, which now holds postings per label (graph order; the label sets of #303 only add
+  entries, counted in `heap_bytes`). A node pattern `{id: X}` or a `WHERE n.id = X [AND ...]` (X a literal or parameter
+  holding a string; a graph with a repeated node id keeps the scan) reads the node from the id table; a label scan visits
+  the label's postings; `MATCH (n) RETURN labels(n) | n.kind, count(*) | count(n)` and `MATCH (n:L) RETURN count(*)` read
+  the counts. The steps the scan would have counted are still counted (in one step), so a budget stops at the same step
+  as before. `ORDER BY ... [SKIP s] LIMIT k` keeps a bounded heap of `s + k` rows, ties by input order, when that cuts
+  rows. Not done: seeks of relationships by id (no relationship scan in the plan IR). Tests:
+  `crates/query-model/tests/seek.rs` (seeded random graphs, index against a store without it, under small budgets and
+  row limits, demand recorded by `Watching`, top-k against the full sort) and a runtime twin test.
 
 - **Large resident sessions (#319).** `session.exportSnapshot()` of a resident session always asks the engine (it answered
   `null` when the client held no snapshot of its own, so an import that answered only the state could not be exported); it

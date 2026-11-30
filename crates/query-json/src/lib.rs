@@ -319,7 +319,7 @@ fn run_on_demand(
     let edge_known = |e: EdgeId, key: &str| {
         VIRTUAL_KEYS.contains(&key) || payload.edge_known(store.edge_id(e), store.edge_type(e), key)
     };
-    let watching = Watching::new(store, &node_known, &edge_known);
+    let watching = Watching::new(store, &node_known, &edge_known).declare_known(&VIRTUAL_KEYS);
     let result = execute(plan, &watching, params, limits);
     let missed = watching.missed();
     if missed.is_empty() {

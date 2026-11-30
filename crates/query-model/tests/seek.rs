@@ -1,0 +1,469 @@
+//! #322: the id seek, the label index and the top-k sort give the answers of the plain scan. Every query runs over seeded
+//! random graphs twice, over the `ModelStore` (index in use) and over a wrapper that hides the index (the executor's
+//! default: scan and full sort), and the whole result (rows, order, errors) is compared, under the default limits and
+//! under budgets small enough to stop inside a scan. A `Watching` store must also record the same demand either way.
+use arqlet_model::Graph;
+use arqlet_query::demand::Watching;
+use arqlet_query::{Direction, EdgeId, EdgeRef, GraphStore, Limits, NodeId, Value};
+use arqlet_query_cypher::run;
+use arqlet_query_model::{ModelIndex, ModelStore, Payload};
+use std::collections::BTreeMap;
+
+/// A store that knows nothing of the seam: every optional method is the default.
+struct Plain<'a>(&'a dyn GraphStore);
+
+impl GraphStore for Plain<'_> {
+    fn node_count(&self) -> usize {
+        self.0.node_count()
+    }
+    fn node_label(&self, node: NodeId) -> &str {
+        self.0.node_label(node)
+    }
+    fn node_property(&self, node: NodeId, key: &str) -> Value {
+        self.0.node_property(node, key)
+    }
+    fn edge_count(&self) -> usize {
+        self.0.edge_count()
+    }
+    fn edge_type(&self, edge: EdgeId) -> &str {
+        self.0.edge_type(edge)
+    }
+    fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
+        self.0.edge_property(edge, key)
+    }
+    fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
+        self.0.edges_of(node, direction)
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// A graph of `n` nodes of kinds a, b, c (and a few of kind `solo`), ids that look alike (`n1`, `n1 `, `N1`), optionally
+/// with an id that occurs twice, some unresolved edges, and a payload with ties and missing values.
+fn world(seed: u64, n: usize, repeat_an_id: bool) -> (Graph, Payload) {
+    let mut rng = Rng(seed);
+    let mut nodes = Vec::new();
+    for i in 0..n {
+        let kind = ["a", "b", "c", "a"][rng.below(4)];
+        let id = match rng.below(12) {
+            0 => format!("n{i} "),
+            1 => format!("N{i}"),
+            _ => format!("n{i}"),
+        };
+        let kind = if i == 3 { "solo" } else { kind };
+        nodes.push(serde_json::json!({"id": id, "kind": kind,
+            "label": format!("l{}", rng.below(4))}));
+    }
+    if repeat_an_id && n > 2 {
+        let again = nodes[1]["id"].clone();
+        nodes.push(serde_json::json!({"id": again, "kind": "b", "label": "again"}));
+    }
+    let mut edges = Vec::new();
+    for e in 0..n * 2 {
+        let a = rng.below(nodes.len());
+        let b = rng.below(nodes.len());
+        let target = if e % 11 == 0 {
+            serde_json::json!("missing")
+        } else {
+            nodes[b]["id"].clone()
+        };
+        let kind = ["r", "s"][rng.below(2)];
+        edges.push(serde_json::json!({"id": format!("e{e}"), "kind": kind,
+            "source": nodes[a]["id"], "target": target}));
+    }
+    let graph: Graph =
+        serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap();
+    let mut payload = Payload::default();
+    for node in &graph.nodes {
+        let mut props = BTreeMap::new();
+        if rng.below(5) != 0 {
+            props.insert("score".to_string(), Value::Int(rng.below(4) as i64));
+        }
+        if rng.below(3) == 0 {
+            props.insert(
+                "tag".to_string(),
+                Value::String(format!("t{}", rng.below(3))),
+            );
+        }
+        payload.nodes.insert(node.id.clone(), props);
+    }
+    (graph, payload)
+}
+
+fn queries() -> Vec<String> {
+    let mut q: Vec<String> = [
+        "MATCH (n {id: $x}) RETURN n.id, n.label",
+        "MATCH (n:a {id: $x}) RETURN n.id",
+        "MATCH (n:zzz {id: $x}) RETURN n.id",
+        "MATCH (n {id: $x, score: 2}) RETURN n.id",
+        "MATCH (n {id: 'n5'}) RETURN n.id",
+        "MATCH (n:a) WHERE n.id = $x RETURN n.id",
+        "MATCH (n) WHERE $x = n.id RETURN n.id",
+        "MATCH (n) WHERE n.id = $x AND n.score > 1 RETURN n.id",
+        "MATCH (n:a) WHERE n.id = $x AND n.score > 1 RETURN n.id",
+        "MATCH (n:a) WHERE n.id = $x AND n.tag + 1 > 2 RETURN n.id",
+        "MATCH (n) WHERE n.score > 1 AND n.id = $x RETURN n.id",
+        "MATCH (n) WHERE n.id = $x OR n.score = 3 RETURN n.id",
+        "MATCH (n:b) WHERE n.id = n.id RETURN n.id",
+        "MATCH (a {id: $x})-[r]-(b) RETURN b.id, r.id",
+        "MATCH (a:a) MATCH (b {id: $x}) RETURN a.id, b.id",
+        "MATCH (a:a), (b:b {id: $x}) RETURN a.id, b.id",
+        "MATCH (a:a) MATCH (b:b) WHERE b.id = $x RETURN a.id, b.id",
+        "MATCH (a:a) OPTIONAL MATCH (b {id: $x}) RETURN a.id, b.id",
+        "MATCH (a:a) WITH a LIMIT 3 MATCH (n {id: $x}) RETURN a.id, n.id",
+        "MATCH (a:a) WITH a LIMIT 3 MATCH (n:a) WHERE n.id = $x RETURN a.id, n.id",
+        "MATCH (n:a) WITH n LIMIT 3 MATCH (n) WHERE n.id = $x RETURN n.id",
+        "MATCH (n:a) WITH n ORDER BY n.id LIMIT 2 MATCH (n {id: $x}) RETURN n.id",
+        "MATCH (n) WITH n SKIP 2 LIMIT 5 MATCH (m) WHERE m.id = $x RETURN n.id, m.id",
+        "UNWIND [1, 2, 3] AS u MATCH (n {id: $x}) RETURN u, n.id",
+        "UNWIND [1, 2, 3] AS u MATCH (n:b) WHERE n.id = $x RETURN u, n.id",
+        "MATCH (n:b) RETURN n.id",
+        "MATCH (n:solo) RETURN n.id",
+        "MATCH (n:zzz) RETURN n.id",
+        "MATCH (n:b) RETURN count(*)",
+        "MATCH (n:b) RETURN count(n) AS c, count(*) AS d",
+        "MATCH (n:zzz) RETURN count(*)",
+        "MATCH (n) RETURN count(*)",
+        "MATCH (n) RETURN labels(n) AS l, count(*) AS c",
+        "MATCH (n) RETURN n.kind AS k, count(n) AS c, count(*) AS d",
+        "MATCH (n) RETURN n.kind AS k, count(*) AS c ORDER BY c DESC, k LIMIT 2",
+        "MATCH (n) RETURN n.kind AS k, count(DISTINCT n.label) AS c",
+        "MATCH (n:a) RETURN n.kind AS k, count(*) AS c",
+        "MATCH (n) WHERE n.score > 0 RETURN n.kind AS k, count(*) AS c",
+        "MATCH (n) RETURN n.id, n.score ORDER BY n.score",
+        "MATCH (n) RETURN n.id, n.score ORDER BY n.score DESC, n.id",
+        "MATCH (n) RETURN n.id, n.label ORDER BY n.label, n.score DESC",
+        "MATCH (n) RETURN n.tag AS t, n.score AS s ORDER BY t DESC, s",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for order in [
+        "ORDER BY n.score",
+        "ORDER BY n.score DESC",
+        "ORDER BY n.label, n.score DESC",
+        "ORDER BY n.tag",
+        "ORDER BY n.kind DESC",
+    ] {
+        for page in [
+            "LIMIT 0",
+            "LIMIT 1",
+            "LIMIT 4",
+            "LIMIT 1000",
+            "SKIP 0 LIMIT 3",
+            "SKIP 2 LIMIT 3",
+            "SKIP 5 LIMIT 0",
+            "SKIP 1000 LIMIT 3",
+            "SKIP $s LIMIT $k",
+            "SKIP 3",
+            "LIMIT $k",
+            "LIMIT $bad",
+            "SKIP $bad LIMIT 2",
+            "SKIP 2 LIMIT $neg",
+            "SKIP $nul LIMIT 2",
+        ] {
+            q.push(format!(
+                "MATCH (n) RETURN n.id AS i, n.score AS s {order} {page}"
+            ));
+        }
+    }
+    q.push("MATCH (n) WITH n.score AS s, n.id AS i ORDER BY s DESC, i LIMIT 3 RETURN i, s".into());
+    q.push("MATCH (a:a)-[r]->(b) RETURN a.id, b.id ORDER BY b.score, a.id SKIP 1 LIMIT 4".into());
+    q.push("MATCH (n) RETURN DISTINCT n.score AS s ORDER BY s LIMIT 2".into());
+    q.push("MATCH (n) RETURN n.id ORDER BY n.id.x LIMIT 2".into());
+    q
+}
+
+fn params(x: Value, s: i64, k: i64) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("x".to_string(), x),
+        ("s".to_string(), Value::Int(s)),
+        ("k".to_string(), Value::Int(k)),
+        ("bad".to_string(), Value::String("2".into())),
+        ("neg".to_string(), Value::Int(-1)),
+        ("nul".to_string(), Value::Null),
+    ])
+}
+
+fn cases(graph: &Graph) -> Vec<BTreeMap<String, Value>> {
+    let known = |i: usize| match graph.nodes.len() {
+        0 => Value::String("n0".into()),
+        len => Value::String(graph.nodes[i % len].id.clone()),
+    };
+    vec![
+        params(known(5), 2, 3),
+        params(known(1), 0, 0),
+        params(known(0), 100, 2),
+        params(Value::String("nope".into()), 1, 1),
+        params(Value::String("n3 ".into()), 4, 2),
+        params(Value::String("N3".into()), 1, 5),
+        params(Value::Null, 0, 1),
+        params(Value::Int(5), 0, 1),
+        params(Value::List(vec![]), 0, 1),
+    ]
+}
+
+fn same_everywhere(seed: u64, n: usize, repeat: bool) {
+    let (graph, payload) = world(seed, n, repeat);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let budgets = [5u64, 17, 40, 77, 150, 400, 1_500, 20_000_000];
+    for q in queries() {
+        for p in cases(&graph) {
+            for steps in budgets {
+                for rows in [3usize, 2_000_000] {
+                    let limits = Limits {
+                        max_steps: steps,
+                        max_rows: rows,
+                        ..Limits::default()
+                    };
+                    let fast = run(&q, &store, &p, limits);
+                    let slow = run(&q, &plain, &p, limits);
+                    assert_eq!(
+                        format!("{fast:?}"),
+                        format!("{slow:?}"),
+                        "seed {seed} n {n} repeat {repeat}: {q} with {p:?} under {limits:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_index_gives_the_answers_of_the_scan() {
+    for (seed, n, repeat) in [
+        (1, 0, false),
+        (2, 1, false),
+        (3, 6, false),
+        (4, 14, false),
+        (5, 14, true),
+        (6, 30, false),
+        (7, 30, true),
+    ] {
+        same_everywhere(seed, n, repeat);
+    }
+}
+
+#[test]
+fn the_label_postings_keep_graph_order_and_a_kept_index_gives_the_same_store() {
+    let (graph, payload) = world(9, 40, false);
+    let index = ModelIndex::new(&graph);
+    let kept = ModelStore::with_index(&graph, &index, &payload, 0);
+    let fresh = ModelStore::new(&graph, &payload);
+    for label in ["a", "b", "c", "solo", "zzz"] {
+        let want: Vec<u32> = (0..graph.nodes.len() as u32)
+            .filter(|&i| graph.nodes[i as usize].kind == label)
+            .collect();
+        assert_eq!(index.nodes_labelled(label), want.as_slice(), "{label}");
+        assert_eq!(kept.nodes_labelled(label), fresh.nodes_labelled(label));
+    }
+    // The counts are in the order of the first node of each label.
+    let counts = kept.label_counts().unwrap();
+    let mut seen: Vec<&str> = Vec::new();
+    for node in &graph.nodes {
+        if !seen.contains(&node.kind.as_str()) {
+            seen.push(&node.kind);
+        }
+    }
+    assert_eq!(
+        counts.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+        seen
+    );
+    assert_eq!(
+        counts.iter().map(|(_, c)| c).sum::<usize>(),
+        graph.nodes.len()
+    );
+    assert!(index.heap_bytes() > 0);
+}
+
+#[test]
+fn a_seek_raises_the_demand_the_scan_raises() {
+    let (graph, payload) = world(11, 30, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    // Only `score` of nodes with an even position is loaded; `tag` is loaded nowhere.
+    let node_known = |n: NodeId, key: &str| match key {
+        "id" | "kind" | "label" | "parentId" => true,
+        "score" => n.0 % 2 == 0,
+        _ => false,
+    };
+    let edge_known = |_: EdgeId, _: &str| true;
+    for q in queries() {
+        for p in cases(&graph) {
+            let declared = ["id", "kind", "label", "parentId"];
+            let a = Watching::new(&store, &node_known, &edge_known).declare_known(&declared);
+            let b = Watching::new(&plain, &node_known, &edge_known);
+            let fast = run(&q, &a, &p, Limits::default());
+            let slow = run(&q, &b, &p, Limits::default());
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {p:?}");
+            assert_eq!(a.missed(), b.missed(), "demand differs: {q} {p:?}");
+        }
+    }
+}
+
+/// Top-k against the full sort: `ORDER BY … SKIP s LIMIT k` must be the rows of `ORDER BY …` without the page, cut by hand
+/// (the stable sort of all rows), and stop at the same step when the budget runs out.
+#[test]
+fn a_top_k_page_is_the_page_of_the_full_sort() {
+    let orders = [
+        "n.score",
+        "n.score DESC",
+        "n.label, n.score DESC",
+        "n.tag",
+        "n.tag DESC, n.score",
+        "n.kind DESC",
+        "n.kind",
+    ];
+    for (seed, n) in [(21, 0), (22, 1), (23, 9), (24, 40), (25, 120)] {
+        let (graph, payload) = world(seed, n, false);
+        let store = ModelStore::new(&graph, &payload);
+        for order in orders {
+            let base =
+                format!("MATCH (n) RETURN n.id AS i, n.score AS s, n.tag AS t ORDER BY {order}");
+            for steps in [7u64, 60, 250, 20_000_000] {
+                let limits = Limits {
+                    max_steps: steps,
+                    ..Limits::default()
+                };
+                let none = BTreeMap::new();
+                let full = run(&base, &store, &none, limits);
+                for (skip, limit) in [
+                    (0usize, 0usize),
+                    (0, 1),
+                    (0, 5),
+                    (3, 0),
+                    (3, 4),
+                    (7, 1000),
+                    (1000, 3),
+                    (n.saturating_sub(1), 2),
+                    (0, n),
+                    (n, 1),
+                ] {
+                    let page = format!("{base} SKIP {skip} LIMIT {limit}");
+                    let got = run(&page, &store, &none, limits);
+                    let want = full.clone().map(|mut r| {
+                        r.rows = r.rows.into_iter().skip(skip).take(limit).collect();
+                        r
+                    });
+                    assert_eq!(
+                        format!("{got:?}"),
+                        format!("{want:?}"),
+                        "{page} (seed {seed}, budget {steps})"
+                    );
+                    if skip == 0 {
+                        let page = format!("{base} LIMIT {limit}");
+                        let got = run(&page, &store, &none, limits);
+                        assert_eq!(format!("{got:?}"), format!("{want:?}"), "{page}");
+                    }
+                    // The same through parameters.
+                    let p = params(Value::Null, skip as i64, limit as i64);
+                    let page = format!("{base} SKIP $s LIMIT $k");
+                    let got = run(&page, &store, &p, limits);
+                    assert_eq!(format!("{got:?}"), format!("{want:?}"), "{page}");
+                }
+            }
+        }
+    }
+}
+
+/// The host does not declare `id` (or `kind`) known for every node, and knows them for some nodes only: the store offers no
+/// seek and no counts, so the demand is the scan's (every node whose `id` is unknown is missed).
+#[test]
+fn without_a_declaration_the_demand_is_the_scans() {
+    let (graph, payload) = world(13, 30, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let node_known = |n: NodeId, key: &str| match key {
+        "id" | "kind" => n.0 % 3 != 0,
+        "label" | "parentId" => true,
+        _ => n.0 % 2 == 0,
+    };
+    let edge_known = |_: EdgeId, _: &str| true;
+    let mut missed_any = false;
+    for q in queries() {
+        for p in cases(&graph) {
+            let a = Watching::new(&store, &node_known, &edge_known);
+            assert!(a.nodes_by_id("n1").is_none() && a.label_counts().is_none());
+            let b = Watching::new(&plain, &node_known, &edge_known);
+            let fast = run(&q, &a, &p, Limits::default());
+            let slow = run(&q, &b, &p, Limits::default());
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {p:?}");
+            assert_eq!(a.missed(), b.missed(), "demand differs: {q} {p:?}");
+            missed_any |= a.missed().nodes.contains_key("id");
+        }
+    }
+    assert!(missed_any, "the scan misses `id` where it is not known");
+}
+
+/// `matched > max_rows` hands the counts to the plain operations, which stop on the row limit: the boundary is pinned.
+#[test]
+fn the_count_shortcut_stands_down_exactly_at_the_row_limit() {
+    let (graph, payload) = world(17, 40, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let n = graph.nodes.len();
+    let a = store
+        .label_counts()
+        .unwrap()
+        .iter()
+        .find(|(l, _)| l == "a")
+        .unwrap()
+        .1;
+    for (q, matched) in [
+        ("MATCH (n) RETURN count(*)", n),
+        ("MATCH (n) RETURN n.kind AS k, count(*) AS c", n),
+        ("MATCH (n:a) RETURN count(*)", a),
+    ] {
+        for max_rows in [matched - 1, matched, matched + 1] {
+            let limits = Limits {
+                max_rows,
+                ..Limits::default()
+            };
+            let none = BTreeMap::new();
+            let fast = run(q, &store, &none, limits);
+            let slow = run(q, &plain, &none, limits);
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            // The scan stops with a limit error below `matched` rows (the aggregation's own rows are fewer).
+            assert_eq!(fast.is_err(), max_rows < matched, "{q} {max_rows}");
+        }
+    }
+}
+
+/// Step targets are computed in u64: a budget near u64::MAX with many rows gives the plain answer (on wasm32 a usize product
+/// would have wrapped; on a 64-bit host this checks the same path).
+#[test]
+fn a_huge_budget_with_many_rows_gives_the_plain_answer() {
+    let (graph, payload) = world(19, 300, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let x = BTreeMap::from([("x".to_string(), Value::String("n7".into()))]);
+    for q in [
+        "MATCH (a:a) MATCH (n:a) WHERE n.id = $x RETURN a.id, n.id",
+        "MATCH (a) MATCH (n) WHERE n.id = $x RETURN a.id, n.id",
+    ] {
+        for steps in [u64::MAX, u64::MAX / 2, 1 << 40] {
+            let limits = Limits {
+                max_steps: steps,
+                max_rows: usize::MAX,
+                ..Limits::default()
+            };
+            let fast = run(q, &store, &x, limits);
+            let slow = run(q, &plain, &x, limits);
+            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {steps}");
+            assert!(fast.is_ok());
+        }
+    }
+}
