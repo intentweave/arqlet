@@ -171,6 +171,19 @@ pub enum Expr {
         filter: Option<Box<Expr>>,
         map: Option<Box<Expr>>,
     },
+    /// `EXISTS { … }` and the pattern predicate `(a)-[:K]->()` (provisional, #313): true when the sub-plan gives at least
+    /// one row for the current row, false otherwise, never null. See [`Exists`].
+    Exists(Box<Exists>),
+}
+
+/// The sub-plan of an existence test. It runs on a row of its own (`plan.slots` slots, all null) into which the slots of
+/// `imports` are copied from the row under test, `(slot of the outer row, slot of the sub-plan)`: the variables of the
+/// outer query the sub-plan reads. It stops at the first row it can produce. `plan.columns` is empty. A null import
+/// matches nothing (a pattern cannot start at, or end at, null).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exists {
+    pub plan: Plan,
+    pub imports: Vec<(Slot, Slot)>,
 }
 
 /// A scalar function (ADR 0021, "The function table").
@@ -242,7 +255,7 @@ impl Expr {
     /// Calls `f` on every expression directly inside this one (read only; the order is that of `for_each_child_mut`).
     pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
         match self {
-            Expr::Literal(_) | Expr::Param(_) | Expr::Slot(_) => {}
+            Expr::Literal(_) | Expr::Param(_) | Expr::Slot(_) | Expr::Exists(_) => {}
             Expr::Property(x, _)
             | Expr::Not(x)
             | Expr::Neg(x)
@@ -286,7 +299,7 @@ impl Expr {
     /// Calls `f` on every expression directly inside this one.
     pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {
-            Expr::Literal(_) | Expr::Param(_) | Expr::Slot(_) => {}
+            Expr::Literal(_) | Expr::Param(_) | Expr::Slot(_) | Expr::Exists(_) => {}
             Expr::Property(x, _)
             | Expr::Not(x)
             | Expr::Neg(x)

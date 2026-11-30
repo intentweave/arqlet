@@ -11,8 +11,8 @@ ok:ea43b749b8f77cc8	UNWIND [1, 2, 3] AS x RETURN x * 2
 ok:a851ffc7f39c3fd2	MATCH (n) RETURN CASE WHEN n.age < 18 THEN 'minor' ELSE 'adult' END
 unsupported	RETURN [x IN range(1, 10) WHERE x % 2 = 0 | x * x]
 unsupported	MATCH (a) RETURN [(a)-[:KNOWS]->(b) | b.name]
-unsupported	MATCH (a) WHERE exists((a)-[:KNOWS]->()) RETURN a
-unsupported	MATCH (a) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 3 } RETURN a
+ok:b0d978d16c7e058d	MATCH (a) WHERE exists((a)-[:KNOWS]->()) RETURN a
+ok:e9fd027e514b26f8	MATCH (a) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 3 } RETURN a
 ok:bb805f4e4783e61a	MATCH (n) WHERE n.id = $id AND n.name STARTS WITH $prefix RETURN n
 unsupported	MATCH (n) WHERE n.name =~ '(?i)an.*' AND n.name CONTAINS 'n' RETURN n
 ok:5283c338ad9a2ff3	MATCH (n) WHERE n.x IN [1, 2, 3] AND n.y IS NOT NULL RETURN n
@@ -84,7 +84,7 @@ ok:174233c872db88b5	MATCH (n:Person) WHERE n.nick IS NULL RETURN n.name
 ok:09664dd153cee11f	MATCH (n:Person) WHERE n.nick = 'x' RETURN n.name
 unsupported	MATCH (n:Person) WHERE n.name STARTS WITH 'A' OR n.name =~ 'B.*' RETURN n.name
 ok:51adf77ac370c314	MATCH (n:Person) WHERE n.name STARTS WITH 'A' OR n.name ENDS WITH 'b' OR n.name CONTAINS 'i' RETURN n.name
-unsupported	MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name
+ok:0685b2df8e1c0bfb	MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name
 ok:ea43b749b8f77cc8	UNWIND [1, 2, 3] AS x RETURN x * 2
 ok:8881460b4e035e19	MATCH (n:Person) RETURN n.name ORDER BY n.age DESC SKIP 1 LIMIT 2
 unsupported	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)
@@ -155,11 +155,51 @@ ok:fa9db99b5e0c31ec	MATCH (a)-->(b), (b {name: 'Cid'})-->(c) RETURN a.name, c.na
 ok:f97a17e815a67578	MATCH (a)-->(b), (c)-->(a {name: 'Bob'}) RETURN b.name, c.name
 ok:2e19dd755375c53a	MATCH (f)-[:FOLLOWS]->(a) OPTIONAL MATCH (a)-[:KNOWS]->(c), (c {name: 'Bob'})-[:KNOWS]->(d) RETURN c.name, d.name
 ok:6bdc34d23300108a	MATCH (a)-[:FOLLOWS]->(b), (b {name: 'Nobody'})-[:KNOWS*1..2]->(c) RETURN count(*)
+ok:2cc90ca643621e47	MATCH (n:Person) WHERE (n)-[:KNOWS]->() RETURN n.name
+ok:7e99b8705c71239a	MATCH (n:Person) WHERE (n)<-[:KNOWS]-() RETURN n.name
+ok:ad4f1c2c94f1a974	MATCH (n:Person) WHERE NOT (n)<-[:FOLLOWS]-() RETURN n.name
+ok:ee8740085a84ba57	MATCH (n:Person) WHERE (n)-[:KNOWS]-() AND NOT (n)-[:FOLLOWS]-() RETURN n.name
+ok:f0cb9c73ca3d379f	MATCH (n:Person) WHERE NOT (n)-[:KNOWS]->() RETURN n.name
+ok:4dc06349fed4b954	MATCH (n:Person) WHERE exists((n)-[:KNOWS]->()) RETURN n.name
+ok:c0960feb9983359c	MATCH (a:Person), (b:Person) WHERE (a)-[:KNOWS]->(b) RETURN a.name, b.name
+ok:6abd8c573200e16e	MATCH (n:Person) WHERE (n)-[:KNOWS]->(n) RETURN n.name
+ok:1b1671a76e9397a7	MATCH (a)-[r:KNOWS]->(b) WHERE (a)-[:KNOWS]->(b) RETURN count(*)
+ok:70c9dc5c48c3e4ae	MATCH (a)-[r:KNOWS]->(b) WHERE EXISTS { MATCH (a)-[r2:KNOWS]->(b) WHERE id(r2) <> id(r) } RETURN id(r)
+ok:c5765cc6277fb0b4	MATCH (n:Person) WHERE (n)-[:KNOWS]->()-[:KNOWS]->(n) RETURN n.name
+ok:a24162ad642951df	MATCH (n:Person) WHERE (n)-[:KNOWS]->(n)-[:KNOWS]->(n) RETURN n.name
+ok:5c2231ada9ce1705	MATCH (n:Person) WHERE (n)-[:KNOWS*2]->(n) RETURN n.name
+ok:5fc7b62599372b7a	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS*1..2]->(m) WHERE m.age > 35 } RETURN n.name
+ok:00bc1f071ab819ea	MATCH (n:Person) WHERE (n)-[:FOLLOWS]->() OR (n)<-[:FOLLOWS]-() RETURN n.name
+ok:961f1085ee755ccc	MATCH (n:Person) WHERE NOT ((n)-[:FOLLOWS]->() OR (n)<-[:FOLLOWS]-()) RETURN n.name
+ok:34b736076b2412db	MATCH (n:Person) WHERE n.age > 20 AND (n)-[:KNOWS {since: 2020}]->() RETURN n.name
+ok:1041c8f85da3fd55	MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name
+ok:e73c3d9e9eb00388	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name
+ok:3592b2f76a220184	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name
+ok:10e0b30e9069d09e	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE NOT (m)-[:KNOWS]->() RETURN n.name
+ok:3b6807d1e11fb864	MATCH (n:Person) RETURN n.name, EXISTS { (n)-[:FOLLOWS]->() } AS f
+ok:88ea5237a33502f4	MATCH (n:Person) OPTIONAL MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { (m)-[:KNOWS]->(:Person {name: 'Cid'}) } RETURN n.name, m.name
+ok:17226245509fcc1c	MATCH (a)-[r:KNOWS]->(b) WHERE EXISTS { (a)-[r]->(b)-[:KNOWS]->(b) } RETURN id(r)
+ok:19699cca92f48c98	MATCH (n:Person) WHERE (n)-[:FOLLOWS]-() RETURN n.name
+ok:782dc70a5874a6f8	MATCH (n:function) WHERE NOT (n)<-[:calls]-() RETURN count(n)
+ok:b48bfb6f0c35ebcb	MATCH (f:firewall) WHERE (f)-[:deny]->(:switch) AND NOT (f)-[:allow]->(:switch) RETURN count(f)
+syntax	MATCH (n:Person) WHERE (n)-[:KNOWS]->(m) RETURN n.name
+unsupported	MATCH (n:Person) WHERE exists(n.nick) RETURN n.name
+unsupported	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN count(m) AS c } RETURN n.name
+unsupported	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN m ORDER BY m.age LIMIT 1 } RETURN n.name
+unsupported	MATCH (n:Person) WHERE COUNT { (n)-[:KNOWS]->() } > 1 RETURN n.name
 ok:c546302a6606e5b1	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)
 ok:6b714678ad22b075	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b), (c:person) RETURN count(*)
 ok:e263152822e00e29	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) WHERE true RETURN count(*)
 ok:724acc3d5b412d37	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) RETURN count(*)
 ok:bdfccbf403550a89	MATCH (a:person)-[:`reports to`]->(b) MATCH (b) RETURN count(*)
+ok:bef8550d576dd602	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) } RETURN count(*)
+ok:0f65275d1602ae4a	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) WHERE true } RETURN count(*)
+ok:75b2b36ee353f927	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b), (c:person) } RETURN count(*)
+ok:6297568af4d28eb7	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { UNWIND [1] AS u MATCH (b) } RETURN count(*)
+ok:639275689671d285	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) } RETURN count(*)
+ok:ab8c67c0ae991f10	MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->(a) } RETURN count(*)
+ok:da134bd98d2eef5e	MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->() } RETURN count(*)
+ok:748bcf633143af07	MATCH (a) WITH a.id AS i, count(*) AS k WHERE EXISTS { MATCH (a)-->() } RETURN count(*)
 ok:f3f534807a4250b2	MATCH (a)-->(b) RETURN b
 unsupported	MATCH (a)-->(b WHERE b.label = 'Parse') RETURN b
 ok:d991503f967591d7	MATCH (a)<--(b) RETURN b

@@ -398,6 +398,32 @@ fn a_kept_query_store_answers_demands_like_a_fresh_one() {
     t.query(json!({"query": "MATCH (n) RETURN count(*)"}));
 }
 
+#[test]
+fn exists_and_pattern_predicates_run_through_the_operation() {
+    let mut s = session();
+    ok(s.run_value(
+        &json!({"op": "payload", "set": {"nodes": {"b": {"loc": 7}, "a": {"loc": 120}}}}),
+    ));
+    // Functions nobody calls (`x`), functions that call something, an existence test over a property of the far node.
+    let mut q = |text: &str| {
+        let a = ok(s.run_value(&json!({"op": "query", "query": text})));
+        a["rows"].clone()
+    };
+    assert_eq!(
+        q("MATCH (n:fn) WHERE NOT (n)<-[:calls]-() RETURN n.label"),
+        json!([["main"]])
+    );
+    assert_eq!(
+        q("MATCH (n:fn) WHERE EXISTS { MATCH (n)-[:calls]->(m) WHERE m.loc < 10 } RETURN n.label"),
+        json!([["parse"]])
+    );
+    // The unresolved edge `lost` is not there for a test either.
+    assert_eq!(
+        q("MATCH (n:fn) WHERE (n)-[:calls]->() RETURN n.label ORDER BY n.label"),
+        json!([["main"], ["parse"]])
+    );
+}
+
 /// #322: the seek, the label postings and the top-k sort of a kept store answer like a store built anew, after changes that
 /// move ids, kinds and counts (the postings are part of the kept index and must not outlive a change).
 #[test]

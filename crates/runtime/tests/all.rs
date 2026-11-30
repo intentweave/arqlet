@@ -136,6 +136,8 @@ mod pinned_overlap;
 mod pins;
 #[path = "query.rs"]
 mod query;
+#[path = "query_exists_bench.rs"]
+mod query_exists_bench;
 #[path = "query_store_bench.rs"]
 mod query_store_bench;
 #[path = "reference.rs"]
