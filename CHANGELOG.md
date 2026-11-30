@@ -5,6 +5,74 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.12.0 — 2026-11-30
+
+A release about holding the graph in memory next to the host's database, and about large graphs. A session is a cache per
+source (`createSourceCache`, ADR 0031): a new revision of the source is compared by id (`diff`) and applied as one patch;
+`changeNodes` and `changeEdges` change nodes and edges in place; layout can be deferred until a drawing is asked for
+(`onDemand`); properties can stay in the host's database and are demanded by `query`, `details` and `find` through a
+protocol with marks; a large hierarchical source keeps its structure through `levelOfDetail`. Sessions start from a stored
+snapshot (warm start: 0.67 s `load` against 5.6 s `import` at 1M nodes) and recover after an eviction from what the client
+kept; `exportSnapshot` and `load` of a resident session are fixed. Performance, measured on one machine: interned ids
+(a 1M-node import 8.7 to 3.4 s), a bounded large import 3 to 6 times faster, breadth-first variable-length traversal in
+Cypher, the query store kept per session, and id seek, label index and top-k in the executor. Viewer: one zoom component
+from the overview through the scene to the SVG near view. Query: `trim(... FROM ...)` runs (decypher 0.4.2) and a
+comprehension variable may share a name with one outside it. Default layouts are unchanged: against the 0.11.0 file the
+reference fingerprints differ in metadata only.
+
+### Upgrading from 0.11
+
+- **The engine version is `0.12.0`**: edits of a snapshot from an earlier engine are refused, so import the graph again.
+  Default layouts of the reference views are unchanged; the reference fingerprints are
+  `fingerprints-20261130-default-0.12.0.jsonl` (the 14 views of the 0.11.0 file differ from it only in metadata, the engine
+  version and, for the bounded imports, `sourceBounded`; `layerweave-code`, generated from the source and now 1 849 nodes
+  and 4 246 edges, has the same geometry fingerprint as a release build of v0.11.0 on the same graph).
+- **A bounded import records `sourceBounded` in its snapshot** (an import whose selection dropped nodes): the full snapshot
+  of such a view differs from 0.11 in that field (boxes and routes do not). A session that imported a selection answers a
+  `diff` as not expressible (`expressible: false`) and applies nothing: import the revision again.
+- **`createSourceCache` changes its defaults** (`@arqlet/engine-client`, provisional): its sessions are put in
+  `layoutMode: 'onDemand'` when the engine supports it (pass `'immediate'` to keep 0.11's behaviour), so a `patch`, `change`
+  or `diff` answers `layoutPending: true` without a scene, and the layout is made by the next request that needs the
+  drawing; a hierarchical source with more nodes than `importLimit` (10 000) is imported with `levelOfDetail: {nodes: limit}`
+  instead of being cut (`importOptions` wins as a whole, `{}` opts out); recovery of an evicted source is on (`recovery`
+  option, `info.how: 'recovered'`); a source with `loadProperties` and no payload is put in the demand mode, and
+  `cache.query/details/find` satisfy demands through `loadProperties`, up to `maxRounds` (error `demand`).
+- **Sessions with `recovery`** (off by default): `keepSource` is false where a `source` callback is given, and a checkpoint is
+  then lean (the host's graph is checked against its digest). A resident `session.load(snapshot)` now sends the snapshot (it
+  was dropped from the request before). `keep` marks are never reused after a recovery, and `recall` of a mark kept before
+  the checkpoint answers `evicted`.
+- **`diff` answers with `changed: true`** (with `sequence` and `contentRevision`, `applied` stays false) when it only
+  completes the payload marks of a session in the demand mode; a client that treated "not applied" as "nothing changed"
+  must read `changed`.
+- **`session.exportSnapshot()` of a resident session always asks the engine** (it answered `null` when the client held no
+  snapshot of its own) and returns `null` only for a session without a graph. `load` without a snapshot (missing or `null`)
+  answers "load needs `snapshot`: ..." instead of "expected struct Snapshot". The refusal of `payload`, `change` and `diff`
+  lists the reserved content keys (`id`, `kind`, `label`, `parentId`, `weight`); an error text that a host matched changes.
+- **New request fields, off by default and serialized only when set:** `layout: "defer"` and `{op: "layout"}`, `changeNodes`,
+  `changeEdges` and `omittedUnresolvedEdges` in a patch, `loaded` in `payload` (the demand protocol), `omitSource` and
+  `haveDigest` in `export`, `marks` and `nextMark` in `content`, `load` and `import`. `layout: "defer"` through `dispatch`
+  is refused (a resident session only).
+- **Rust users** (provisional API): `arqlet-model`'s `NodeLookup::Shared` holds a hash table of positions (`ids::Table`);
+  `NodeLookup::get` returns `Option<usize>` (was `Option<&usize>`), `values()` sorts (not for hot paths), and the
+  `Index<&str>` impl is gone. `GraphPatch` has new fields (`change_nodes`, `change_edges`, `omitted_unresolved_edges`), which
+  code building one field by field must set. `validate` rejects a graph of more than 2^32 - 2 nodes or edges.
+  `EngineSession::snapshot()` takes `&mut self` (it makes a pending deferred layout first). `GraphStore` (`arqlet-query`)
+  gains the optional methods `nodes_by_id`, `nodes_labelled`, `label_counts` and `edges_into`, all with defaults, so other
+  stores compile unchanged.
+- **Viewer** (`@arqlet/viewer/zoom-viewer.js`, new): with `keyboard` not `false` the component sets `tabindex="0"` on the
+  canvas (when it has none) and on the scene view's host, and arrow keys and `+`/`-` move the view while they have the
+  focus; `pinch` (default on) sets `touch-action: none` on the scene host. The playground's overview page now uses it, so
+  pinch and the arrow keys work there too, also while the scene view is shown. `onLeave(id, {reason})` has a new reason,
+  `'replaced'`, when `setOverview` drops an open scene view (besides `'zoom-out'` and `'api'`); a scene whose request belongs
+  to an older revision is discarded and reported through `onStale`.
+- **Cypher answers that change:** `trim(... FROM ...)` is answered instead of `unsupported`; `trim`, `btrim` (new name),
+  `ltrim` and `rtrim` take an optional character, which must be exactly one character (any other length is a runtime error);
+  a list-comprehension variable named like a variable or alias outside it is accepted (it was refused); `list[..]` without a
+  bound is refused as a syntax error that names decypher issue #213 instead of "internal error: missing rhs"; a
+  variable-length step that qualifies for the breadth-first path no longer stops at the hop limit or the work budget when only
+  the path walk would. Rows, their order and the errors of every other plan are unchanged (id seek, label index and top-k are
+  byte-identical to the scan, also under budgets). decypher is 0.4.2 (was 0.4.1).
+
 - **Query: a comprehension variable may share a name with a variable outside it; `list[..]` is a named refusal.** The
   refusal of a list-comprehension variable named like a variable or alias outside it is lifted: decypher 0.4.1 no longer
   replaces such text by a projected column (upstream #156). Oracle cases `shadow-01` to `shadow-08` (after `WITH`, in
