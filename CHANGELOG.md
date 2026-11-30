@@ -74,7 +74,15 @@ reference fingerprints differ in metadata only.
   bound is refused as a syntax error that names decypher issue #213 instead of "internal error: missing rhs"; a
   variable-length step that qualifies for the breadth-first path no longer stops at the hop limit or the work budget when only
   the path walk would. Rows, their order and the errors of every other plan are unchanged (id seek, label index and top-k are
-  byte-identical to the scan, also under budgets). decypher is 0.4.2 (was 0.4.1).
+  byte-identical to the scan, also under budgets). decypher is 0.4.2 (was 0.4.1). A bare node pattern on a variable that
+  is null (`MATCH (b)` after an `OPTIONAL MATCH` left `b` null) now drops the row; it used to keep it.
+
+- **Query fix: a node pattern on a null variable matches nothing.** A bare pattern on a bound variable (`MATCH (b)`,
+  `MATCH (b), (c)`, `MATCH (b) WHERE true`) was a no-op, so a variable left null by an `OPTIONAL MATCH` still produced rows:
+  on `org-chart.json`, `MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)` gave 71
+  where openCypher gives 12. The lowering now emits a node check for a bound variable that may be null (bound by an
+  `OPTIONAL MATCH`, a projection or `UNWIND`); one bound by a scan or an expansion outside an `OPTIONAL MATCH` keeps its plan.
+  Oracle cases `null-01` to `null-05`; the ratchet of supported cases is 105; `pinned.tsv` only gains five queries.
 
 - **Query: a comprehension variable may share a name with a variable outside it; `list[..]` is a named refusal.** The
   refusal of a list-comprehension variable named like a variable or alias outside it is lifted: decypher 0.4.1 no longer
