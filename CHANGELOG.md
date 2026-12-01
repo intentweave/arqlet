@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Progressive details in the view controller (#336; provisional).** `createViewController(session, {resolveDemand})` keeps
+  the selection of a node or edge on a session in demand mode (#278), where `details` answers a demand: `state.details` is the
+  structure from the scene at once (`properties: 'loading'`), then the full details once `resolveDemand(demand)` has loaded the
+  properties (bounded by `demandRounds`); a result for another selection, revision or view is discarded; a failing load publishes
+  `properties: 'error'` with `propertiesError` and keeps the selection. `hover` prefetches the element under the pointer
+  (`prefetchDelay`), `view.prefetch({nodeIds, edgeIds})` and the option `prefetchVisible` (off by default) load rows ahead, once
+  per revision. `cache.resolve(sourceId, demand)` of the source cache is the matching `resolveDemand`. Sessions with full
+  content are unchanged. The playground shows properties in its details line and has a demo page (`demand.html`).
+
 - **Query store (#314, first part; provisional).** the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
   offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for
   touched rows, and a `patch` (also inside `change` and an applied `diff`) carries it over instead of dropping it: added and

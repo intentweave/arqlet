@@ -1138,6 +1138,37 @@ await cache.use('orders', s => s.scene());                      // info.how === 
   stick-to-pod routing (consistent hashing on the source id) so each pod keeps its own sources.
 
 
+### Progressive details in the view controller (provisional, #336)
+
+On a session in demand mode (`payload({loaded: {}})`, or a source cache session of a source with `loadProperties`), `details`
+answers a demand while the element's properties are not loaded. A view controller without help drops the selection then.
+Give it `resolveDemand` and it shows the element at once and fills in the properties when they arrive:
+
+```js
+const session = await cache.use('orders', s => s);
+const view = createViewController(session, {
+  resolveDemand: demand => cache.resolve('orders', demand),   // loads through source.loadProperties, as query/details do
+  prefetchDelay: 150,                                         // ms of rest on a hover before its element is loaded ahead
+  prefetchVisible: false,                                     // true or {maxNodes: 200, batchSize: 50}: the visible nodes, in batches
+});
+await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (structure from the scene), then the full details
+```
+
+- `state.details` is first the structural details (`structural: true`, `properties: 'loading'`): only what the scene or the
+  search knows (id, kind, label, box; for an edge source and target). A missing field is unknown, not empty. Containers, edge
+  counts and the properties come with the full answer (no `properties` field).
+- `select` (and `focus`) resolve **at once** with the structural details; the load runs in the background. `view.whenLoaded()`
+  resolves with the full details, or `{ok: false, cancelled: true}` when the selection or view changed first (never an error). If
+  the session's revision moves during the load (a cache refresh), the details are asked again, so the panel never stays at 'loading'.
+- A failing `loadProperties` publishes the structure with `properties: 'error'` and `propertiesError`; the selection stays and
+  selecting again asks again. At most `demandRounds` (default 4) demands are resolved for one request; `cache.resolve` refuses
+  a demand over `maxIds` (default 10000).
+- `hover` prefetches the element under the pointer (debounced, drawn elements only), `view.prefetch({nodeIds, edgeIds})` a list
+  (at most `maxPrefetchIds`), `prefetchVisible` (off by default) the visible nodes in batches; all once per view and revision.
+  A prefetch asks the engine (`details`) which rows it would demand and resolves only those, so a session with full content never
+  calls `resolveDemand` (the published states are the same as without the option).
+- `apps/playground/demand.html` is a small demo (synthetic delaying source, tooltip and details panel).
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
