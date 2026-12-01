@@ -144,6 +144,8 @@ mod query;
 mod query_exists_bench;
 #[path = "query_store_bench.rs"]
 mod query_store_bench;
+#[path = "reads.rs"]
+mod reads;
 #[path = "reference.rs"]
 mod reference;
 #[path = "reference_corpus.rs"]

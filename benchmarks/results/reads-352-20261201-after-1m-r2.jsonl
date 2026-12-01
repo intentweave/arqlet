@@ -1,0 +1,14 @@
+{"mode": "machine", "cpu": "Apple M3", "cores": 8, "memory": "17179869184", "platform": "macOS-26.0-arm64-arm-64bit-Mach-O", "revision": "859f6fe", "dirty": false, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "build": "release (lto thin)", "load": [17.49072265625, 17.759765625, 13.994140625], "utc": "2026-12-01T16:51:53+00:00", "binary": "target/reads352/layout-command-new2"}
+{"mode": "setup", "size": 1000000, "step": "import", "seconds": 2.99, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "payload", "seconds": 1.27, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "first-query", "seconds": 0.001, "ok": false}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "neighbourhood-1", "calls": 7, "medianMs": 0.31, "minMs": 0.26, "maxMs": 209.96, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "neighbourhood-2", "calls": 7, "medianMs": 0.29, "minMs": 0.27, "maxMs": 0.48, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "neighbourhood-out-calls", "calls": 7, "medianMs": 0.25, "minMs": 0.24, "maxMs": 0.39, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "details-symbol", "calls": 7, "medianMs": 0.09, "minMs": 0.07, "maxMs": 0.51, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "details-file", "calls": 7, "medianMs": 0.1, "minMs": 0.06, "maxMs": 0.12, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "details-edge", "calls": 7, "medianMs": 0.04, "minMs": 0.03, "maxMs": 0.05, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "find-label", "calls": 7, "medianMs": 19.46, "minMs": 18.0, "maxMs": 20.47, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "find-id", "calls": 7, "medianMs": 15.52, "minMs": 15.15, "maxMs": 15.74, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "find-team", "calls": 7, "medianMs": 1.84, "minMs": 1.83, "maxMs": 135.28, "load": [16.25, 17.5, 13.92]}
+{"mode": "read", "scenario": "", "size": 1000000, "op": "find-team-exact", "calls": 7, "medianMs": 5.89, "minMs": 1.39, "maxMs": 6.57, "load": [16.25, 17.5, 13.92]}

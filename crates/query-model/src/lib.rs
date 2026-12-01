@@ -478,6 +478,41 @@ impl ModelIndex {
         self.has_resolved_edge(graph, id)
     }
 
+    /// Provisional (#352): the position in the graph of the node with this id (the last one, as a map of the nodes gives).
+    pub fn node_position(&self, graph: &Graph, id: &str) -> Option<u32> {
+        self.node_of(graph, id)
+    }
+
+    /// Whether two nodes of the graph have the same id (then a position found by id is the last node's).
+    pub fn has_repeated_node_id(&self) -> bool {
+        self.repeated_node_id
+    }
+
+    /// Provisional (#352): the resolved edge with this id: its position in `graph.edges`, the positions of its source and
+    /// of its target. `None` for an id no edge has, and for an unresolved edge (see [`ModelIndex::unresolved_edges`]).
+    pub fn resolved_edge(&self, graph: &Graph, id: &str) -> Option<(u32, u32, u32)> {
+        self.edge_of(graph, id).map(|p| self.edges[p])
+    }
+
+    /// Provisional (#352): the resolved edges that start at node `node` (a position in the graph), each as its position in
+    /// `graph.edges`, its source and its target; in the order of their positions. A self-loop is also in `edges_in`.
+    pub fn edges_out(&self, node: u32) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
+        self.out.get(node).iter().map(|&e| self.edges[e as usize])
+    }
+
+    /// Provisional (#352): the resolved edges that end at node `node`, as `edges_out` lists them.
+    pub fn edges_in(&self, node: u32) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
+        self.incoming
+            .get(node)
+            .iter()
+            .map(|&e| self.edges[e as usize])
+    }
+
+    /// Provisional (#352): the positions in `graph.edges` of the edges that are not resolved (an end is missing), ascending.
+    pub fn unresolved_edges(&self) -> &[u32] {
+        &self.unresolved
+    }
+
     /// The place in `edges` of the resolved edge with this id.
     fn edge_of(&self, graph: &Graph, id: &str) -> Option<usize> {
         self.edge_ids

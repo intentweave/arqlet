@@ -1,0 +1,29 @@
+{"mode": "machine", "cpu": "Apple M3", "cores": 8, "memory": "17179869184", "platform": "macOS-26.0-arm64-arm-64bit-Mach-O", "revision": "1537e9b", "dirty": true, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "build": "release (lto thin)", "load": [13.56787109375, 9.4853515625, 7.44580078125], "utc": "2026-12-01T14:40:44+00:00", "binary": "target/reads352/layout-command-main"}
+{"mode": "setup", "size": 200000, "step": "import", "seconds": 1.71, "ok": true}
+{"mode": "setup", "size": 200000, "step": "payload", "seconds": 0.42, "ok": true}
+{"mode": "setup", "size": 200000, "step": "first-query", "seconds": 0.115, "ok": true}
+{"mode": "read", "size": 200000, "op": "neighbourhood-1", "calls": 7, "medianMs": 304.51, "minMs": 291.45, "maxMs": 354.98, "load": [13.36, 9.51, 7.47]}
+{"mode": "read", "size": 200000, "op": "neighbourhood-2", "calls": 7, "medianMs": 308.99, "minMs": 284.7, "maxMs": 354.11, "load": [13.36, 9.51, 7.47]}
+{"mode": "read", "size": 200000, "op": "neighbourhood-out-calls", "calls": 7, "medianMs": 334.84, "minMs": 317.24, "maxMs": 395.49, "load": [13.25, 9.55, 7.49]}
+{"mode": "read", "size": 200000, "op": "details-symbol", "calls": 7, "medianMs": 200.91, "minMs": 185.21, "maxMs": 226.96, "load": [13.25, 9.55, 7.49]}
+{"mode": "read", "size": 200000, "op": "details-file", "calls": 7, "medianMs": 189.54, "minMs": 175.91, "maxMs": 207.13, "load": [13.25, 9.55, 7.49]}
+{"mode": "read", "size": 200000, "op": "details-edge", "calls": 7, "medianMs": 112.45, "minMs": 97.19, "maxMs": 1336.7, "load": [13.47, 9.66, 7.54]}
+{"mode": "read", "size": 200000, "op": "find-label", "calls": 7, "medianMs": 186.24, "minMs": 151.41, "maxMs": 277.53, "load": [13.47, 9.66, 7.54]}
+{"mode": "read", "size": 200000, "op": "find-id", "calls": 7, "medianMs": 167.76, "minMs": 155.8, "maxMs": 175.53, "load": [13.47, 9.66, 7.54]}
+{"mode": "read", "size": 200000, "op": "find-team", "calls": 7, "medianMs": 207.18, "minMs": 189.39, "maxMs": 234.72, "load": [13.27, 9.68, 7.56]}
+{"mode": "read", "size": 200000, "op": "find-team-exact", "calls": 7, "medianMs": 235.29, "minMs": 193.02, "maxMs": 254.1, "load": [13.27, 9.68, 7.56]}
+{"mode": "read", "size": 200000, "op": "query-anchored", "calls": 7, "medianMs": 1.87, "minMs": 1.82, "maxMs": 4.07, "load": [13.27, 9.68, 7.56]}
+{"mode": "setup", "size": 1000000, "step": "import", "seconds": 4.93, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "payload", "seconds": 1.47, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "first-query", "seconds": 0.381, "ok": true}
+{"mode": "read", "size": 1000000, "op": "neighbourhood-1", "calls": 7, "medianMs": 822.4, "minMs": 799.85, "maxMs": 899.51, "load": [10.88, 9.43, 7.53]}
+{"mode": "read", "size": 1000000, "op": "neighbourhood-2", "calls": 7, "medianMs": 872.8, "minMs": 842.09, "maxMs": 1033.92, "load": [10.41, 9.35, 7.52]}
+{"mode": "read", "size": 1000000, "op": "neighbourhood-out-calls", "calls": 7, "medianMs": 906.3, "minMs": 881.74, "maxMs": 969.05, "load": [9.97, 9.28, 7.5]}
+{"mode": "read", "size": 1000000, "op": "details-symbol", "calls": 7, "medianMs": 554.18, "minMs": 521.13, "maxMs": 576.93, "load": [9.5, 9.19, 7.48]}
+{"mode": "read", "size": 1000000, "op": "details-file", "calls": 7, "medianMs": 523.26, "minMs": 507.15, "maxMs": 700.53, "load": [8.98, 9.09, 7.46]}
+{"mode": "read", "size": 1000000, "op": "details-edge", "calls": 7, "medianMs": 306.64, "minMs": 302.4, "maxMs": 360.01, "load": [8.98, 9.09, 7.46]}
+{"mode": "read", "size": 1000000, "op": "find-label", "calls": 7, "medianMs": 468.05, "minMs": 461.87, "maxMs": 473.33, "load": [9.06, 9.1, 7.47]}
+{"mode": "read", "size": 1000000, "op": "find-id", "calls": 7, "medianMs": 482.8, "minMs": 471.63, "maxMs": 508.66, "load": [8.73, 9.04, 7.46]}
+{"mode": "read", "size": 1000000, "op": "find-team", "calls": 7, "medianMs": 593.54, "minMs": 572.53, "maxMs": 641.37, "load": [8.73, 9.04, 7.46]}
+{"mode": "read", "size": 1000000, "op": "find-team-exact", "calls": 7, "medianMs": 595.76, "minMs": 581.0, "maxMs": 618.71, "load": [8.35, 8.95, 7.44]}
+{"mode": "read", "size": 1000000, "op": "query-anchored", "calls": 7, "medianMs": 7.83, "minMs": 7.64, "maxMs": 8.93, "load": [8.35, 8.95, 7.44]}

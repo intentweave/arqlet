@@ -28,10 +28,10 @@ pub mod patch;
 pub mod peek;
 pub mod port_edit;
 pub mod property_columns;
-#[cfg(feature = "query")]
 mod property_index;
 pub mod protocol;
 pub mod query;
+pub(crate) mod reads;
 pub mod session;
 pub mod session_store;
 pub mod settle;

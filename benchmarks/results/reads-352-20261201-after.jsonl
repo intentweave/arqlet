@@ -1,0 +1,29 @@
+{"mode": "machine", "cpu": "Apple M3", "cores": 8, "memory": "17179869184", "platform": "macOS-26.0-arm64-arm-64bit-Mach-O", "revision": "1537e9b", "dirty": true, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "build": "release (lto thin)", "load": [8.35302734375, 8.951171875, 7.43505859375], "utc": "2026-12-01T14:42:07+00:00", "binary": "target/reads352/layout-command-new"}
+{"mode": "setup", "size": 200000, "step": "import", "seconds": 0.98, "ok": true}
+{"mode": "setup", "size": 200000, "step": "payload", "seconds": 0.26, "ok": true}
+{"mode": "setup", "size": 200000, "step": "first-query", "seconds": 0.05, "ok": true}
+{"mode": "read", "size": 200000, "op": "neighbourhood-1", "calls": 7, "medianMs": 2.28, "minMs": 2.16, "maxMs": 6.08, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "neighbourhood-2", "calls": 7, "medianMs": 2.24, "minMs": 2.1, "maxMs": 2.54, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "neighbourhood-out-calls", "calls": 7, "medianMs": 2.27, "minMs": 2.24, "maxMs": 2.4, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "details-symbol", "calls": 7, "medianMs": 1.63, "minMs": 1.59, "maxMs": 1.72, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "details-file", "calls": 7, "medianMs": 1.59, "minMs": 1.54, "maxMs": 1.71, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "details-edge", "calls": 7, "medianMs": 1.57, "minMs": 1.48, "maxMs": 9.69, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "find-label", "calls": 7, "medianMs": 5.85, "minMs": 5.13, "maxMs": 6.22, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "find-id", "calls": 7, "medianMs": 5.44, "minMs": 4.99, "maxMs": 5.55, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "find-team", "calls": 7, "medianMs": 2.3, "minMs": 2.27, "maxMs": 20.45, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "find-team-exact", "calls": 7, "medianMs": 3.22, "minMs": 2.12, "maxMs": 3.38, "load": [7.92, 8.85, 7.41]}
+{"mode": "read", "size": 200000, "op": "query-anchored", "calls": 7, "medianMs": 0.12, "minMs": 0.11, "maxMs": 0.19, "load": [7.92, 8.85, 7.41]}
+{"mode": "setup", "size": 1000000, "step": "import", "seconds": 3.37, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "payload", "seconds": 1.49, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "first-query", "seconds": 0.411, "ok": true}
+{"mode": "read", "size": 1000000, "op": "neighbourhood-1", "calls": 7, "medianMs": 3.49, "minMs": 3.35, "maxMs": 21.95, "load": [7.61, 8.77, 7.39]}
+{"mode": "read", "size": 1000000, "op": "neighbourhood-2", "calls": 7, "medianMs": 3.49, "minMs": 3.36, "maxMs": 3.66, "load": [7.61, 8.77, 7.39]}
+{"mode": "read", "size": 1000000, "op": "neighbourhood-out-calls", "calls": 7, "medianMs": 3.44, "minMs": 3.33, "maxMs": 3.61, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "details-symbol", "calls": 7, "medianMs": 2.74, "minMs": 2.68, "maxMs": 3.83, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "details-file", "calls": 7, "medianMs": 2.78, "minMs": 2.73, "maxMs": 2.87, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "details-edge", "calls": 7, "medianMs": 2.68, "minMs": 2.65, "maxMs": 2.89, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "find-label", "calls": 7, "medianMs": 23.2, "minMs": 22.2, "maxMs": 24.24, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "find-id", "calls": 7, "medianMs": 18.7, "minMs": 17.95, "maxMs": 19.16, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "find-team", "calls": 7, "medianMs": 5.0, "minMs": 4.85, "maxMs": 104.58, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "find-team-exact", "calls": 7, "medianMs": 9.88, "minMs": 4.33, "maxMs": 11.39, "load": [7.24, 8.68, 7.36]}
+{"mode": "read", "size": 1000000, "op": "query-anchored", "calls": 7, "medianMs": 0.37, "minMs": 0.34, "maxMs": 1.86, "load": [7.24, 8.68, 7.36]}

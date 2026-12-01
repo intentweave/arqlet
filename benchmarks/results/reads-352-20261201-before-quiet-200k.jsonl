@@ -1,0 +1,15 @@
+{"mode": "machine", "cpu": "Apple M3", "cores": 8, "memory": "17179869184", "platform": "macOS-26.0-arm64-arm-64bit-Mach-O", "revision": "1537e9b", "dirty": false, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "build": "release (lto thin)", "load": [3.91259765625, 5.43994140625, 6.49609375], "utc": "2026-12-01T14:20:44+00:00", "binary": "target/reads352/layout-command-main"}
+{"mode": "setup", "size": 200000, "step": "import", "seconds": 0.9, "ok": true}
+{"mode": "setup", "size": 200000, "step": "payload", "seconds": 0.24, "ok": true}
+{"mode": "setup", "size": 200000, "step": "first-query", "seconds": 0.052, "ok": true}
+{"mode": "read", "size": 200000, "op": "neighbourhood-1", "calls": 7, "medianMs": 133.34, "minMs": 131.16, "maxMs": 141.89, "load": [3.84, 5.4, 6.48]}
+{"mode": "read", "size": 200000, "op": "neighbourhood-2", "calls": 7, "medianMs": 133.75, "minMs": 132.31, "maxMs": 134.96, "load": [3.84, 5.4, 6.48]}
+{"mode": "read", "size": 200000, "op": "neighbourhood-out-calls", "calls": 7, "medianMs": 129.71, "minMs": 128.88, "maxMs": 131.25, "load": [3.84, 5.4, 6.48]}
+{"mode": "read", "size": 200000, "op": "details-symbol", "calls": 7, "medianMs": 84.81, "minMs": 84.07, "maxMs": 87.95, "load": [3.84, 5.4, 6.48]}
+{"mode": "read", "size": 200000, "op": "details-file", "calls": 7, "medianMs": 83.46, "minMs": 83.06, "maxMs": 83.86, "load": [3.84, 5.4, 6.48]}
+{"mode": "read", "size": 200000, "op": "details-edge", "calls": 7, "medianMs": 50.84, "minMs": 50.11, "maxMs": 592.72, "load": [3.69, 5.34, 6.45]}
+{"mode": "read", "size": 200000, "op": "find-label", "calls": 7, "medianMs": 76.96, "minMs": 76.42, "maxMs": 77.72, "load": [3.69, 5.34, 6.45]}
+{"mode": "read", "size": 200000, "op": "find-id", "calls": 7, "medianMs": 77.71, "minMs": 77.02, "maxMs": 78.22, "load": [3.69, 5.34, 6.45]}
+{"mode": "read", "size": 200000, "op": "find-team", "calls": 7, "medianMs": 88.91, "minMs": 88.4, "maxMs": 89.66, "load": [3.69, 5.34, 6.45]}
+{"mode": "read", "size": 200000, "op": "find-team-exact", "calls": 7, "medianMs": 90.85, "minMs": 88.44, "maxMs": 92.98, "load": [3.69, 5.34, 6.45]}
+{"mode": "read", "size": 200000, "op": "query-anchored", "calls": 7, "medianMs": 1.36, "minMs": 1.35, "maxMs": 1.43, "load": [3.69, 5.34, 6.45]}

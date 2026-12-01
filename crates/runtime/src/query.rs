@@ -72,19 +72,6 @@ fn content_of(v: &Value) -> Result<Content, String> {
     Ok(content)
 }
 
-/// Provisional (#318, #314): what a session keeps of the query store between queries, so that a query does not index the
-/// whole graph again: the structural index of the source graph and the count of content entries that name ids it does not
-/// have. A request that may change the source graph or its content in a way the index cannot follow drops it, and the next
-/// query builds it again lazily. A `patch` carries it over ([`QueryCache::carry`]) instead of dropping it: the index is
-/// changed by what the patch touches. It is used only while it describes the very source graph the session holds (the same
-/// `Arc`, which the cache keeps alive, so that its address cannot be taken by another graph) at the same snapshot revision,
-/// and the content revision it was counted for is checked on every use: any doubt builds it again.
-#[cfg(not(feature = "query"))]
-#[derive(Default)]
-pub struct QueryCache {
-    stats: CacheStats,
-}
-
 /// How often the index was built from scratch and how patches went (tests and measurements).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
@@ -94,21 +81,30 @@ pub struct CacheStats {
     /// Property indexes carried over patches (#344), and how often the row maps were carried.
     pub indexes_carried: usize,
     pub row_maps_carried: usize,
+    /// Reads (`neighbourhood`, `details`, `find`, #352) answered from the kept structures, not by the whole-graph path.
+    pub reads_kept: usize,
 }
 
-#[cfg(feature = "query")]
+/// Provisional (#318, #314): what a session keeps of the query store between queries, so that a query does not index the
+/// whole graph again: the structural index of the source graph and the count of content entries that name ids it does not
+/// have. A request that may change the source graph or its content in a way the index cannot follow drops it, and the next
+/// query builds it again lazily. A `patch` carries it over ([`QueryCache::carry`]) instead of dropping it: the index is
+/// changed by what the patch touches. It is used only while it describes the very source graph the session holds (the same
+/// `Arc`, which the cache keeps alive, so that its address cannot be taken by another graph) at the same snapshot revision,
+/// and the content revision it was counted for is checked on every use: any doubt builds it again.
 #[derive(Default)]
 pub struct QueryCache {
     kept: Option<Kept>,
     stats: CacheStats,
 }
 
-#[cfg(feature = "query")]
 struct Kept {
     index: arqlet_query_model::ModelIndex,
     ignored: usize,
     /// Whether `ignored` must be counted again before use (a patch removed ids).
     recount: bool,
+    /// Read by the query's count of ignored content (the cargo feature `query`).
+    #[cfg_attr(not(feature = "query"), allow(dead_code))]
     content_revision: u64,
     snapshot_revision: u64,
     /// The source graph the index describes, when the snapshot holds one in an `Arc`.
@@ -119,10 +115,21 @@ struct Kept {
     /// Property indexes (#304), built on first use of a key: the nodes that have a value of the key, ordered by it. Each says
     /// which state of the column and of the row assignment it describes.
     orders: std::collections::HashMap<String, OrderEntry>,
+    /// Provisional (#352): the tree of the nodes (parent and children by position), for `details`, `find` and `neighbourhood`.
+    /// Made on first use; dropped by a patch (it is made again from the graph when a read needs it).
+    tree: Option<crate::reads::Tree>,
+    /// Provisional (#352): the structure of the view when it differs from the source graph (communities, groups, rests of a
+    /// partial reveal, a compacting filter), for a snapshot that holds none, and the tree of its nodes. Valid while it is the
+    /// structure `structure_of_parts` gives for the snapshot's source and options.
+    structure: Option<(
+        std::sync::Arc<arqlet_model::ViewStructure>,
+        crate::reads::Tree,
+    )>,
+    /// Provisional (#352): the view's data (visible nodes, drawn edges) a read maps onto, dropped by a patch.
+    views: std::cell::RefCell<Option<std::sync::Arc<crate::trace::ViewData>>>,
 }
 
 /// The content row of every node and edge of a graph (`NONE`: the id has no row), for the layouts of the content it was made for.
-#[cfg(feature = "query")]
 struct RowMaps {
     node_layout: u64,
     edge_layout: u64,
@@ -130,17 +137,52 @@ struct RowMaps {
     edges: Vec<u32>,
 }
 
-#[cfg(feature = "query")]
 use crate::property_index::{build_order, NONE};
 
-#[cfg(feature = "query")]
 struct OrderEntry {
     layout: u64,
     stamp: u64,
     order: std::sync::Arc<arqlet_query_model::NodeOrder>,
 }
 
-#[cfg(feature = "query")]
+/// The index of `key` over the nodes (made on first use, kept in `orders` while the column and the row assignment stay), when
+/// the session can use one: the content is complete, the column is of one type, and the row maps exist for `nodes` nodes.
+fn order_of(
+    orders: &mut std::collections::HashMap<String, OrderEntry>,
+    content: &Content,
+    maps: &RowMaps,
+    key: &str,
+    nodes: usize,
+) -> Option<(
+    std::sync::Arc<arqlet_query_model::NodeOrder>,
+    crate::content::Kind,
+)> {
+    if content.loaded.is_some() {
+        return None;
+    }
+    let side = content.side(true);
+    let column = side.column(key)?;
+    let kind = column.kind()?;
+    if maps.nodes.len() != nodes {
+        return None;
+    }
+    if let Some(e) = orders.get(key) {
+        if e.layout == side.layout() && e.stamp == column.stamp() {
+            return Some((e.order.clone(), kind));
+        }
+    }
+    let order = std::sync::Arc::new(build_order(column, kind, &maps.nodes));
+    orders.insert(
+        key.to_string(),
+        OrderEntry {
+            layout: side.layout(),
+            stamp: column.stamp(),
+            order: order.clone(),
+        },
+    );
+    Some((order, kind))
+}
+
 impl RowMaps {
     fn new(graph: &arqlet_model::Graph, content: &Content) -> RowMaps {
         let (n, e) = (content.side(true), content.side(false));
@@ -163,7 +205,6 @@ impl RowMaps {
     }
 }
 
-#[cfg(feature = "query")]
 impl Kept {
     /// Carries the row maps and the property indexes over a patch that took the graph from `old` to `new` (#344). What a patch
     /// does to the lists of nodes and edges is what `ModelIndex::apply_patch` relies on: those that stay keep their order, the
@@ -284,7 +325,6 @@ impl Kept {
 /// describes the session's current ones ([`QueryCache::hold`]).
 #[derive(Default)]
 pub struct Held {
-    #[cfg(feature = "query")]
     old: Option<(std::sync::Arc<arqlet_model::Graph>, u64)>,
 }
 
@@ -310,6 +350,137 @@ impl QueryCache {
         self.stats = stats;
     }
 
+    /// Whether the kept index (if any) does not describe `graph` of this snapshot: another object, another revision.
+    fn is_stale(&self, graph: &arqlet_model::Graph, snapshot: &Snapshot) -> bool {
+        self.kept.as_ref().is_none_or(|k| {
+            !k.index.fits(graph)
+                || k.snapshot_revision != snapshot.revision
+                || match (&k.source, snapshot.whole_arc()) {
+                    (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
+                    (None, None) => false,
+                    _ => true,
+                }
+        })
+    }
+
+    /// Provisional (#352): makes sure the index and the tree describe the snapshot's graph (building them when they do not,
+    /// the first read of a session), and gives the structures a read answers from. `None` without the cargo feature `query`,
+    /// and for a graph in which two nodes have one id: the reads then take their whole-graph path.
+    pub(crate) fn reads<'a>(
+        &'a mut self,
+        snapshot: &'a Snapshot,
+    ) -> Option<crate::reads::Reads<'a>> {
+        self.reads_counted(snapshot, true)
+    }
+
+    fn reads_counted<'a>(
+        &'a mut self,
+        snapshot: &'a Snapshot,
+        count: bool,
+    ) -> Option<crate::reads::Reads<'a>> {
+        {
+            let graph = crate::reads::graph_of(snapshot);
+            if self.is_stale(graph, snapshot) {
+                self.stats.builds += 1;
+                let index = arqlet_query_model::ModelIndex::new(graph);
+                self.kept = Some(Kept {
+                    index,
+                    ignored: 0,
+                    // Counted by the first query that needs it.
+                    recount: true,
+                    content_revision: 0,
+                    snapshot_revision: snapshot.revision,
+                    source: snapshot.whole_arc().cloned(),
+                    rows: None,
+                    orders: std::collections::HashMap::new(),
+                    tree: None,
+                    structure: None,
+                    views: Default::default(),
+                });
+            }
+            let kept = self.kept.as_mut()?;
+            if kept.index.has_repeated_node_id() {
+                return None;
+            }
+            if kept.tree.is_none() {
+                kept.tree = Some(crate::reads::Tree::new(graph, &kept.index));
+            }
+            // The view's structure, when it is not the graph the index describes: a view that is a selection of the whole import
+            // (#349: the tree above its boxes is the selection's), or a derived one.
+            let options = &snapshot.options;
+            let selection = snapshot.full_graph.is_some();
+            let own = !selection && crate::reads::structure_is_source(options, kept.tree.as_ref()?);
+            if !own {
+                let source = snapshot.source_graph.as_ref()?;
+                let given = snapshot
+                    .structure
+                    .clone()
+                    .or_else(|| kept.structure.as_ref().map(|(s, _)| s.clone()));
+                let (_, made, _) = crate::structure_of_parts(
+                    Some(source),
+                    &snapshot.graph,
+                    given.as_ref(),
+                    options,
+                )
+                .ok()?;
+                let made = made?;
+                if kept
+                    .structure
+                    .as_ref()
+                    .is_none_or(|(k, _)| !std::sync::Arc::ptr_eq(k, &made))
+                {
+                    let tree = crate::reads::Tree::of_view(&made.index);
+                    kept.structure = Some((made, tree));
+                }
+            }
+            let view = if own {
+                None
+            } else {
+                let (structure, tree) = kept.structure.as_ref()?;
+                Some(crate::reads::ViewParts {
+                    graph: &structure.view,
+                    index: &structure.index,
+                    tree,
+                })
+            };
+            self.stats.reads_kept += usize::from(count);
+            Some(crate::reads::Reads::new(
+                graph,
+                &kept.index,
+                kept.tree.as_ref()?,
+                view,
+                &kept.views,
+            ))
+        }
+    }
+
+    /// Provisional (#352): the index of the nodes' values of `key` (made on first use, kept like the query's) and the type of
+    /// the column, for a `find` by key; `None` when the session cannot use one (see `ContentSource::order`).
+    pub(crate) fn key_order(
+        &mut self,
+        snapshot: &Snapshot,
+        content: &Content,
+        key: &str,
+    ) -> Option<(
+        std::sync::Arc<crate::reads::NodeOrder>,
+        crate::content::Kind,
+    )> {
+        {
+            self.reads_counted(snapshot, false)?;
+            let graph = crate::reads::graph_of(snapshot);
+            let kept = self.kept.as_mut()?;
+            if content.loaded.is_some() {
+                return None;
+            }
+            if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, content)) {
+                kept.rows = Some(RowMaps::new(graph, content));
+                kept.orders.clear();
+            }
+            let maps = kept.rows.as_ref()?;
+            order_of(&mut kept.orders, content, maps, key, graph.nodes.len())
+        }
+    }
+
     /// Builds, carried patches and dropped indexes so far.
     pub fn stats(&self) -> CacheStats {
         self.stats
@@ -317,34 +488,33 @@ impl QueryCache {
 
     /// Whether an index is kept (tests and the memory report).
     pub fn is_built(&self) -> bool {
-        #[cfg(feature = "query")]
-        return self.kept.is_some();
-        #[cfg(not(feature = "query"))]
-        false
+        self.kept.is_some()
     }
 
     /// Approximate heap bytes of the kept index.
     pub fn heap_bytes(&self) -> usize {
-        #[cfg(feature = "query")]
-        return self.kept.as_ref().map_or(0, |k| {
+        self.kept.as_ref().map_or(0, |k| {
             k.index.heap_bytes()
                 + k.rows
                     .as_ref()
                     .map_or(0, |r| (r.nodes.capacity() + r.edges.capacity()) * 4)
+                + k.tree.as_ref().map_or(0, |t| t.heap_bytes())
+                // A structure kept for a snapshot that holds none (#352): its view graph (counted whole, an upper bound where
+                // it shares nodes with the source), its index and the tree of its nodes.
+                + k.structure.as_ref().map_or(0, |(s, t)| {
+                    crate::memory::graph(&s.view) + crate::memory::index(&s.index) + t.heap_bytes()
+                })
                 + k.orders
                     .values()
                     .map(|o| o.order.heap_bytes())
                     .sum::<usize>()
-        });
-        #[cfg(not(feature = "query"))]
-        0
+        })
     }
 
     /// Provisional (tests and debugging, #344): whether what the cache kept of the row maps and the property indexes is what a
     /// build from the session's graph and content gives now. `Err` names the first difference.
     #[doc(hidden)]
     pub fn verify(&self, snapshot: &Snapshot, content: &Content) -> Result<(), String> {
-        #[cfg(feature = "query")]
         {
             let Some(kept) = self.kept.as_ref() else {
                 return Ok(());
@@ -374,16 +544,10 @@ impl QueryCache {
             }
             Ok(())
         }
-        #[cfg(not(feature = "query"))]
-        {
-            let _ = (self, snapshot, content);
-            Ok(())
-        }
     }
 
     /// Before a patch: remembers the graph and revision the kept index describes, when they are the snapshot's own.
     pub fn hold(&self, snapshot: Option<&Snapshot>) -> Held {
-        #[cfg(feature = "query")]
         {
             let old = self
                 .kept
@@ -399,11 +563,6 @@ impl QueryCache {
                 });
             Held { old }
         }
-        #[cfg(not(feature = "query"))]
-        {
-            let _ = (self, snapshot);
-            Held::default()
-        }
     }
 
     /// After a patch that was applied: carries the kept index over it, or drops it when that cannot be done exactly.
@@ -414,7 +573,6 @@ impl QueryCache {
         patch: &arqlet_model::GraphPatch,
         content: &Content,
     ) -> Carried {
-        #[cfg(feature = "query")]
         {
             let outcome = self.carry_over(held, snapshot, patch, content);
             match outcome {
@@ -429,15 +587,8 @@ impl QueryCache {
             }
             outcome
         }
-        #[cfg(not(feature = "query"))]
-        {
-            let _ = (held, snapshot, patch, content);
-            self.clear();
-            Carried::Nothing
-        }
     }
 
-    #[cfg(feature = "query")]
     fn carry_over(
         &mut self,
         held: Held,
@@ -456,6 +607,7 @@ impl QueryCache {
         if std::sync::Arc::ptr_eq(&old, new) {
             // Nothing of the graph changed (a patch that moves no geometry and no structure): only the revision moved.
             kept.snapshot_revision = snapshot.revision;
+            *kept.views.borrow_mut() = None;
             return Carried::Overlay;
         }
         let outcome = match kept.index.apply_patch(&old, new, patch) {
@@ -465,6 +617,9 @@ impl QueryCache {
         };
         // Positions moved: the row maps and the property indexes follow them (#344), or are made again when a query needs
         // them.
+        kept.tree = None;
+        kept.structure = None;
+        *kept.views.borrow_mut() = None;
         let (rows, indexes) = kept.carry_columns(&old, new, patch, content);
         self.stats.row_maps_carried += usize::from(rows);
         self.stats.indexes_carried += indexes;
@@ -630,33 +785,13 @@ fn answer_on(
         /// The index of `key` over the nodes (made on first use, kept while the column and the row assignment stay), when the
         /// session can use one: the content is complete, the column is of one type, and the row maps exist.
         fn order(&self, key: &str, nodes: usize) -> Option<(std::sync::Arc<NodeOrder>, Kind)> {
-            let content = self.content?;
-            if content.loaded.is_some() {
-                return None;
-            }
-            let maps = self.rows?;
-            let side = content.side(true);
-            let column = side.column(key)?;
-            let kind = column.kind()?;
-            if maps.nodes.len() != nodes {
-                return None;
-            }
-            let mut orders = self.orders.borrow_mut();
-            if let Some(e) = orders.get(key) {
-                if e.layout == side.layout() && e.stamp == column.stamp() {
-                    return Some((e.order.clone(), kind));
-                }
-            }
-            let order = std::sync::Arc::new(build_order(column, kind, &maps.nodes));
-            orders.insert(
-                key.to_string(),
-                OrderEntry {
-                    layout: side.layout(),
-                    stamp: column.stamp(),
-                    order: order.clone(),
-                },
-            );
-            Some((order, kind))
+            order_of(
+                &mut self.orders.borrow_mut(),
+                self.content?,
+                self.rows?,
+                key,
+                nodes,
+            )
         }
     }
     /// The positions of a slice of an index, ascending: sorted, or read off a bitmap when the slice is a good part of the nodes.
@@ -808,15 +943,7 @@ fn answer_on(
         None => arqlet_query_json::run(graph, &plain, v)?,
         Some(cache) => {
             let revision = content.map_or(0, |c| c.revision);
-            let stale = cache.kept.as_ref().is_none_or(|k| {
-                !k.index.fits(graph)
-                    || k.snapshot_revision != snapshot.revision
-                    || match (&k.source, snapshot.whole_arc()) {
-                        (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
-                        (None, None) => false,
-                        _ => true,
-                    }
-            });
+            let stale = cache.is_stale(graph, snapshot);
             if stale {
                 cache.stats.builds += 1;
                 let index = arqlet_query_model::ModelIndex::new(graph);
@@ -830,6 +957,9 @@ fn answer_on(
                     source: snapshot.whole_arc().cloned(),
                     rows: None,
                     orders: HashMap::new(),
+                    tree: None,
+                    structure: None,
+                    views: Default::default(),
                 });
             }
             let kept = cache.kept.as_mut().expect("just built");

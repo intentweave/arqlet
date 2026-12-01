@@ -1,0 +1,20 @@
+{"mode": "machine", "cpu": "Apple M3", "cores": 8, "memory": "17179869184", "platform": "macOS-26.0-arm64-arm-64bit-Mach-O", "revision": "f5bce8e", "dirty": true, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "build": "release (lto thin)", "load": [29.51904296875, 13.056640625, 10.34521484375], "utc": "2026-12-01T15:48:47+00:00", "binary": "target/reads352/layout-command-main"}
+{"mode": "setup", "size": 1000000, "step": "import", "seconds": 6.71, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "payload", "seconds": 4.12, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "reveal", "count": 3, "seconds": 11.43, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "first-query", "seconds": 0.927, "ok": true}
+{"mode": "read", "scenario": "partial-reveal", "size": 1000000, "op": "neighbourhood-1", "calls": 3, "medianMs": 2232.81, "minMs": 2070.88, "maxMs": 4870.98, "load": [36.65, 17.03, 11.93]}
+{"mode": "read", "scenario": "partial-reveal", "size": 1000000, "op": "details-symbol", "calls": 3, "medianMs": 1276.89, "minMs": 1257.54, "maxMs": 1411.85, "load": [35.07, 17.03, 11.96]}
+{"mode": "read", "scenario": "partial-reveal", "size": 1000000, "op": "details-edge", "calls": 3, "medianMs": 1745.23, "minMs": 1458.26, "maxMs": 3612.57, "load": [35.63, 17.44, 12.13]}
+{"mode": "read", "scenario": "partial-reveal", "size": 1000000, "op": "find-label", "calls": 3, "medianMs": 775.62, "minMs": 661.42, "maxMs": 840.48, "load": [32.86, 17.17, 12.07]}
+{"mode": "read", "scenario": "partial-reveal", "size": 1000000, "op": "find-team", "calls": 3, "medianMs": 1769.35, "minMs": 1384.1, "maxMs": 2673.54, "load": [30.62, 16.97, 12.03]}
+{"mode": "machine", "cpu": "Apple M3", "cores": 8, "memory": "17179869184", "platform": "macOS-26.0-arm64-arm-64bit-Mach-O", "revision": "f5bce8e", "dirty": true, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "build": "release (lto thin)", "load": [30.62451171875, 16.96826171875, 12.025390625], "utc": "2026-12-01T15:49:47+00:00", "binary": "target/reads352/layout-command-main"}
+{"mode": "setup", "size": 1000000, "step": "import", "seconds": 14.27, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "payload", "seconds": 3.3, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "reveal", "count": 3, "seconds": 12.18, "ok": true}
+{"mode": "setup", "size": 1000000, "step": "first-query", "seconds": 1.413, "ok": true}
+{"mode": "read", "scenario": "communities-100-reveal", "size": 1000000, "op": "neighbourhood-1", "calls": 3, "medianMs": 8515.93, "minMs": 4670.98, "maxMs": 8814.83, "load": [32.85, 19.68, 13.35]}
+{"mode": "read", "scenario": "communities-100-reveal", "size": 1000000, "op": "details-symbol", "calls": 3, "medianMs": 4477.13, "minMs": 4054.58, "maxMs": 5927.05, "load": [30.71, 19.86, 13.52]}
+{"mode": "read", "scenario": "communities-100-reveal", "size": 1000000, "op": "details-edge", "calls": 3, "medianMs": 3466.03, "minMs": 3159.21, "maxMs": 3777.18, "load": [28.73, 19.78, 13.57]}
+{"mode": "read", "scenario": "communities-100-reveal", "size": 1000000, "op": "find-label", "calls": 3, "medianMs": 3545.73, "minMs": 2431.81, "maxMs": 3724.8, "load": [27.77, 19.87, 13.67]}
+{"mode": "read", "scenario": "communities-100-reveal", "size": 1000000, "op": "find-team", "calls": 3, "medianMs": 2391.2, "minMs": 2149.94, "maxMs": 2577.5, "load": [27.06, 19.86, 13.71]}
