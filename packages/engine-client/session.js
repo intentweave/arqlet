@@ -130,6 +130,9 @@ const pendingOf = answer => (answer.layoutPending === true
 // API) answers for a session it no longer has: evicted for the byte limit, lost in a restart, recycled.
 const UNKNOWN_SESSION = 'Unknown session';
 // What the engine answers to a request for the view of a session that has none yet (nothing imported or loaded).
+// How often a recovery (the rebuild, and the request repeated on the rebuilt session) starts again when the engine drops the
+// session once more meanwhile (#328); a session that keeps being lost is reported.
+const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
@@ -265,7 +268,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const base = rec.base;
     if (!base) throw Error(rec.failed ?? 'Nothing is kept to recover from');
     const need = (answer, what) => {
-      if (!answer.ok) throw Error(`${what}: ${answer.error ?? 'refused'}`);
+      if (!answer.ok) throw Object.assign(Error(`${what}: ${answer.error ?? 'refused'}`), {gone: isUnknown(answer)});
       return answer;
     };
     if (base.mode) need(await fresh.run({op: 'layoutMode', mode: base.mode}), 'layoutMode');
@@ -308,17 +311,21 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const started = Date.now();
     const work = (async () => {
       Promise.resolve(old.close?.()).catch(() => {});
-      const fresh = await run.openSession();
-      try {
-        const done = await rebuild(fresh);
-        rec.recoveries++;
-        rec.last = {...done, ms: Date.now() - started};
-        onRecover?.({...rec.last});
-      } catch (error) {
-        await Promise.resolve(fresh.close?.()).catch(() => {});
-        throw error;
+      // The rebuilt session is idle between two replayed requests, so the engine may drop it for its byte limit while other
+      // sessions run (#328): a rebuild that finds its session gone starts again, a few times (the replay is deterministic).
+      for (let attempt = 1; ; attempt++) {
+        const fresh = await run.openSession();
+        try {
+          const done = await rebuild(fresh);
+          rec.recoveries++;
+          rec.last = {...done, ms: Date.now() - started};
+          onRecover?.({...rec.last});
+          return fresh;
+        } catch (error) {
+          await Promise.resolve(fresh.close?.()).catch(() => {});
+          if (!error.gone || attempt >= RECOVERY_ATTEMPTS) throw error;
+        }
       }
-      return fresh;
     })();
     // After a failed recovery the dead handle stays: its answers are unknown, and no request tries again.
     opened = work.catch(() => old);
@@ -333,10 +340,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     let answer = await handle.run(request);
     const ms = performance.now() - started;
     if (recovers && isUnknown(answer)) {
-      const outcome = await reopen(seen, handle);
-      if (!outcome.ok) return lost(outcome.error);
-      answer = await (await opened).run(request);
-      if (isUnknown(answer)) return lost('The session was lost again right after it was recovered; the request was not repeated again');
+      // The recovered session can be dropped again before the request reaches it (#328, the limit is shared with sessions
+      // running meanwhile): recover and repeat, up to `RECOVERY_ATTEMPTS` times, then report it.
+      let from = seen;
+      let dead = handle;
+      for (let attempt = 1; isUnknown(answer); attempt++) {
+        if (attempt > RECOVERY_ATTEMPTS) return lost('The session was lost again right after it was recovered; the request was not repeated again');
+        const outcome = await reopen(from, dead);
+        if (!outcome.ok) return lost(outcome.error);
+        dead = await opened;
+        from = rec.epoch;
+        answer = await dead.run(request);
+      }
     }
     if (recovers && answer.ok) record(request, answer, ms);
     return answer;

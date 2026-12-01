@@ -211,9 +211,9 @@ test('content, the change log and its number survive: payload, change and the co
   assert.equal(await play(true), await play(false));
 });
 
-test('a second failure is reported, not retried: the session lost again right after recovery', {skip}, async () => {
-  // The second session opened loses itself after the layout mode, the import and the replay: the repeated request fails.
-  const eng = evictable({dieAfter: {1: 1}});
+test('a session lost again and again right after recovery is reported after a few attempts', {skip}, async () => {
+  // Every session opened after the first loses itself after its import: the repeated request fails each time.
+  const eng = evictable({dieAfter: {1: 1, 2: 1, 3: 1, 4: 1}});
   const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
   await session.import(makeGraph(), {limit: 100});
   eng.evict();
@@ -222,7 +222,25 @@ test('a second failure is reported, not retried: the session lost again right af
   assert.equal(answer.recoveryFailed, true);
   assert.equal(answer.evicted, true);
   assert.match(answer.error, /lost again/);
-  assert.equal(eng.opened, 2, 'one new session, no more');
+  assert.equal(eng.opened, 4, 'three new sessions, no more');
+});
+
+test('a session dropped once more while its replay runs (#328) is rebuilt again and answers as a never-evicted one', {skip}, async () => {
+  const run = async eng => {
+    const session = createSession(eng, {recovery: {checkpoint: 'manual'}});
+    await session.import(makeGraph(), {limit: 100});
+    const out = [json(await session.toggle('g0'))];
+    eng.evict();
+    out.push(json(await session.toggle('g0')), json(await session.toggle('g1')));
+    return {out, recoveries: session.recovery.recoveries};
+  };
+  // The second session opened is dropped by the engine at its first replayed request, the third is not.
+  const eng = evictable({dieAfter: {1: 1}});
+  const got = await run(eng);
+  const baseline = await run(evictable());
+  assert.deepEqual(got.out, baseline.out);
+  assert.equal(eng.opened, 3, 'the rebuild started again once');
+  assert.equal(got.recoveries, 1);
 });
 
 test('a recovery that fails is reported once and not tried again for every request', {skip}, async () => {
