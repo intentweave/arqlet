@@ -5,6 +5,24 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Memory of an edit: in place in a session, and one pass for a lean stateless request (#248, #247); the estimate is
+  recalibrated (model 2).** A session's edit works on the session's snapshot itself instead of a deep copy of it (the copy
+  was the one duplicate held through an edit): the request is read against an empty snapshot first, the snapshot moves in,
+  and a refused edit hands it back with its columns (not for `add`, and not for a snapshot with bus lines, which clone as
+  before). 5 to 7 % off the peak of a session's edits on views of 100 to 3 300 nodes, in WASM too. A stateless edit whose
+  snapshot left its source out (`omitSource`, the graph beside it as `source`) is read into its types in one pass instead of
+  into a JSON value of the whole request first (`split_typed_two`), and the source graph a stateless edit reads is trimmed to
+  its length: a large graph with a small view peaks at 47.9 MB instead of 120.7 MB natively (WASM 42.7 against 106.4 MB);
+  where the layout is the peak nothing changes. Answers are byte-identical (platform parity: the same digests as main for
+  every request but the four `estimate` ones). **Measurement correction:** `request-peak` took the base of a stateless edit
+  before freeing the JSON value its text was built from, so the native stateless peaks were too low (synthetic-114k
+  `direction`: 339 MB measured, 583 MB corrected; the session's 541 MB was then no excess but 472 MB against 583 MB). The
+  first calibration of `estimate` rested on those rows: it was below the peak on 54 of 508 native rows (down to 0.39 of
+  it) and on 4 of 432 WASM rows after the code changes since. `estimate` is recalibrated on a new sweep of both targets
+  (`MODEL_VERSION` 2; the answers of `estimate` change, nothing else), and the shapes left out of the fit are covered less
+  than the first results file said (0.79 natively and 0.57 in WASM without the code indexes). Results:
+  `benchmarks/results/memory-estimate-20261201.md`.
+
 - **Progressive details in the view controller (#336; provisional).** `createViewController(session, {resolveDemand})` keeps
   the selection of a node or edge on a session in demand mode (#278), where `details` answers a demand: `state.details` is the
   structure from the scene at once (`properties: 'loading'`), then the full details once `resolveDemand(demand)` has loaded the

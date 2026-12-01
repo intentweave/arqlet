@@ -2,7 +2,8 @@
 
 The operation `estimate` (ADR 0024 step C3, `crates/runtime/src/estimate.rs`) is a calibrated estimate, not a guarantee.
 Its coefficients come from measured peaks, and this folder holds the tools that measure them and fit the coefficients.
-The current calibration and its error are in `benchmarks/results/memory-estimate-20261127.md`.
+The current calibration and its error are in `benchmarks/results/memory-estimate-20261201.md` (model 2; the first calibration,
+`memory-estimate-20261127.md`, measured the native dispatch edits too low, see there).
 
 **Rule: recalibrate whenever layout code changes.** The estimate's layout part stands for the peak of the layout code, so
 any change to layering, ordering, placement, routing or their data structures can raise the peaks. The change does not
@@ -42,10 +43,14 @@ Without a recalibration the estimate may fall below the peaks of the changed cod
 - `sweep.py`: runs every configuration through `request-peak` (native, counted heap) or `wasm-peak.mjs` (WASM, linear
   memory and `heapPeakBytes`). Each run has a time limit and is retried once. Rows are appended as they finish, each
   with the machine's load.
-- `wasm-peak.mjs`: one fresh WASM instance per request.
+- `wasm-peak.mjs`: one fresh WASM instance per request. `WASM_PEAK_LEAN=1`: the stateless edits of a host that keeps the
+  source graph (`omitSource` on the import, the graph beside the snapshot as `source`), the request #247 reads in one pass.
 - `rss.py`: the resident memory of `layout-command` per request, next to the estimate. Natively the estimate stands for
   the counted heap, and the resident memory can be several times that.
 - `check_tables.py FIT_OUTPUT`: checks that the tables in `estimate.rs` are what `fit.py report` printed.
 - `fit.py`: the layout model, the coefficients per kind of operation, place and target, the structural floor, the margin
   (`MARGIN`, as in the engine), and the reports.
-- `../session-memory/src/bin/request-peak.rs`: the native measurement, with a counting allocator.
+- `../session-memory/src/bin/request-peak.rs`: the native measurement, with a counting allocator. The base of a stateless
+  edit is taken once its request text is built and the JSON value it was built from is freed (taking it before understated
+  the peak by that value's size, #248); the text counts. `REQUEST_PEAK_MODE=dispatch|session` runs one way only (the
+  sweep's `--env`), `REQUEST_PEAK_LEAN=1` as `WASM_PEAK_LEAN` above.

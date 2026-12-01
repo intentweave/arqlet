@@ -127,7 +127,7 @@ export interface SessionMemory {
  * not a guarantee: measured at or above the peak on the calibration graphs with a margin of 1.15, it can fall below on
  * graph shapes it was not calibrated on, and natively the resident memory can be up to 3 times the counted heap it
  * estimates (macOS). It does not validate the request (a stale revision is estimated all the same). See
- * `benchmarks/results/memory-estimate-20261127.md`.
+ * `benchmarks/results/memory-estimate-20261201.md`.
  */
 export interface MemoryEstimate {
   ok: true;
