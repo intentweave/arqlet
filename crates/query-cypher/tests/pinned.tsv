@@ -236,10 +236,10 @@ ok:762dca11a55a7252	LET a = 1 RETURN a
 ok:84040c0711f88482	MATCH (n:Person) LET k = n.nick RETURN n.name, k
 ok:92440ffdcb69f78e	MATCH (a)-[:KNOWS]->(b) WITH a, count(*) AS c LET d = c * 10 RETURN a.name, d
 ok:4f12563f7a837590	FOR x IN [1, 2, 3] FILTER x > 1 LET y = x * x RETURN x, y
-ok:6fed3d952301143e	MATCH (n:Person) LET n = 1 RETURN n
-ok:0ae3c310c1a6a30a	LET a = 1 LET a = 2 RETURN a
+syntax	MATCH (n:Person) LET n = 1 RETURN n
+syntax	LET a = 1 LET a = 2 RETURN a
 syntax	MATCH (n:Person) LET a = n.age, b = a + 1 RETURN b
-ok:30bb9854da8a4449	MATCH (n:Person) LET c = count(*) RETURN c
+unsupported	MATCH (n:Person) LET c = count(*) RETURN c
 ok:de679c13d9d4bc5a	MATCH (n:Person) RETURN count(*) AS c NEXT RETURN c * 2 AS d
 ok:ff4b8ad9f90fd6e5	MATCH (n:Person) RETURN n.name AS name NEXT RETURN name, size(name) AS l
 ok:3547df218a64c554	MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c NEXT FILTER c > 1 RETURN adult, c
@@ -277,7 +277,7 @@ ok:9e0a08b45dffe754	MATCH (n:Person) RETURN n.age AS a, count(*) AS c GROUP BY a
 ok:fd260b11f62cd564	MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'old' ELSE 'young' END AS g, count(*) AS c GROUP BY g
 ok:99974cc687186bb2	MATCH (n:Person) RETURN n.age AS a GROUP BY a
 syntax	MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, b.name AS b, count(*) AS c GROUP BY a
-syntax	MATCH (a)-[:KNOWS]->(b) RETURN count(*) AS c GROUP BY a.name
+unsupported	MATCH (a)-[:KNOWS]->(b) RETURN count(*) AS c GROUP BY a.name
 ok:7f62c56638c4bfed	MATCH (n:Person) RETURN CASE n.age WHEN 17, 40 THEN 'a' WHEN 25 THEN 'b' END AS c
 ok:583360bc7648e88b	MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'a' ELSE 'b' END AS c
 ok:ac76e2e585c3c58e	MATCH (n:Person) RETURN CASE n.age WHEN > 26, < 20 THEN 'a' ELSE 'b' END AS c

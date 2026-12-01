@@ -638,10 +638,10 @@ def cases():
     add("c25-let-04", "spike", "MATCH (n:Person) LET k = n.nick RETURN n.name, k", "supported", lambda g: [[r["n"]["name"], r["k"]] for r in op_let(table(g), "k", lambda r: r["n"].get("nick"))], ["n.name", "k"], payload=P, note="a null value is kept in the row")
     add("c25-let-05", "spike", "MATCH (a)-[:KNOWS]->(b) WITH a, count(*) AS c LET d = c * 10 RETURN a.name, d", "supported", lambda g: [[g.nodes[r["a"]]["name"], r["d"]] for r in op_let(op_group(edge_rows(g, "KNOWS"), {"a": lambda r: r["a"]["id"]}, {"c": len}), "d", lambda r: r["c"] * 10)], ["a.name", "d"], payload=P, note="after an aggregation")
     add("c25-let-06", "spike", "FOR x IN [1, 2, 3] FILTER x > 1 LET y = x * x RETURN x, y", "supported", lambda g: out(op_let(op_filter(op_for([{}], "x", lambda r: [1, 2, 3]), lambda r: compare(">", r["x"], 1)), "y", lambda r: r["x"] * r["x"]), "x", "y"), ["x", "y"], payload=P, note="the three together")
-    add("c25-let-07", "spike", "MATCH (n:Person) LET n = 1 RETURN n", "open", payload=P, note="MISMATCH: GQL and Cypher 25 refuse a LET of a name that is already in scope (as `WITH *, 1 AS n` is refused in openCypher); Arqlet runs it and gives four rows of 1 (the name is replaced)")
-    add("c25-let-08", "spike", "LET a = 1 LET a = 2 RETURN a", "open", payload=P, note="MISMATCH: the same for a name from an earlier LET; Arqlet gives one row with 2")
+    add("c25-let-07", "spike", "MATCH (n:Person) LET n = 1 RETURN n", "invalid", error="syntax", payload=P, note="GQL and Cypher 25 refuse a LET of a name that is already in scope, as openCypher refuses `WITH *, 1 AS n`; decypher's HIR let the new column replace the variable, the guard now refuses it")
+    add("c25-let-08", "spike", "LET a = 1 LET a = 2 RETURN a", "invalid", error="syntax", payload=P, note="the same for a name from an earlier LET")
     add("c25-let-09", "spike", "MATCH (n:Person) LET a = n.age, b = a + 1 RETURN b", "open", payload=P, note="whether a binding of one LET may read an earlier binding of the same LET is not settled here; Arqlet refuses it (unresolved variable `a`, class syntax)")
-    add("c25-let-10", "spike", "MATCH (n:Person) LET c = count(*) RETURN c", "open", payload=P, note="MISMATCH, probably: an aggregate in LET is refused in GQL (it is not an aggregating statement); Arqlet reads LET as `WITH *, count(*) AS c`, which groups by n and gives four rows of 1")
+    add("c25-let-10", "spike", "MATCH (n:Person) LET c = count(*) RETURN c", "rejected", error="unsupported", payload=P, note="GQL does not define an aggregate in LET; read as `WITH *, count(*) AS c` it would group by every variable, so the guard refuses it")
 
     # NEXT (linear composition): the next linear query sees only the returned columns
     add("c25-next-01", "spike", "MATCH (n:Person) RETURN count(*) AS c NEXT RETURN c * 2 AS d", "supported", lambda g: [[r["c"] * 2] for r in op_group(table(g), {}, {"c": len})], ["d"], payload=P, note="an aggregation before NEXT")
@@ -656,7 +656,7 @@ def cases():
     add("c25-next-10", "spike", "MATCH (n:Person) RETURN DISTINCT n.age > 20 AS adult NEXT RETURN count(*) AS c", "supported", lambda g: count(len({p["age"] > 20 for p in people(g)})), ["c"], payload=P, note="DISTINCT before NEXT: two rows")
     add("c25-next-11", "spike", "RETURN [1, 2] AS l NEXT FOR x IN l RETURN x", "supported", lambda g: out(op_for([{"l": [1, 2]}], "x", lambda r: r["l"]), "x"), ["x"], payload=P)
     add("c25-next-12", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n.name AS x, m IS NULL AS no NEXT FILTER no RETURN x", "supported", lambda g: who(g, lambda g, n: not out_of(g, n, ["FOLLOWS"])), ["x"], payload=P, note="a boolean column carried through NEXT")
-    add("c25-next-13", "spike", "{RETURN 1 AS x UNION ALL RETURN 1 AS x} NEXT RETURN x + 1 AS y", "open", lambda g: [[2], [2]], ["y"], payload=P, note="NEXT after a braced UNION: the lowering refuses it at run time (`a UNION inside a query is not supported`, class unsupported; the guard accepts it, so this is not `later`); Neo4j and GQL run it")
+    add("c25-next-13", "spike", "{RETURN 1 AS x UNION ALL RETURN 1 AS x} NEXT RETURN x + 1 AS y", "later", lambda g: [[2], [2]], ["y"], payload=P, error="unsupported", note="NEXT after a braced UNION: refused (a UNION must be the whole query); Neo4j and GQL run it")
     add("c25-next-14", "spike", "RETURN 1 AS x NEXT YIELD x RETURN x", "invalid", error="syntax", note="GQL's NEXT YIELD: decypher 0.5.0 gives a syntax error")
 
     # Braced queries and UNION between them
@@ -668,7 +668,7 @@ def cases():
     add("c25-brace-06", "spike", "{{RETURN 1 AS x}}", "supported", lambda g: [[1]], ["x"], payload=P, note="braces nest")
     add("c25-brace-07", "spike", "{MATCH (n:Person) RETURN n.name AS x ORDER BY n.age DESC LIMIT 1} UNION ALL {MATCH (n:Person) RETURN n.name AS x ORDER BY n.age LIMIT 1}", "supported", lambda g: [[max(people(g), key=lambda p: p["age"])["name"]], [min(people(g), key=lambda p: p["age"])["name"]]], ["x"], payload=P, note="ORDER BY and LIMIT belong to their braces")
     add("c25-brace-08", "spike", "{MATCH (n:Person) FILTER n.age > 20 RETURN n.name AS x} NEXT RETURN count(*) AS c", "supported", lambda g: count(len(op_filter(table(g), lambda r: compare(">", r["n"]["age"], 20)))), ["c"], payload=P, note="braces, FILTER and NEXT together")
-    add("c25-brace-09", "spike", "{RETURN 1 AS x UNION RETURN 2 AS x} UNION RETURN 2 AS x", "open", lambda g: [[1], [2]], ["x"], payload=P, note="a UNION inside the braces and another outside: the lowering refuses it (`a UNION inside a query is not supported`, class unsupported; the guard accepts it); Neo4j and GQL run it")
+    add("c25-brace-09", "spike", "{RETURN 1 AS x UNION RETURN 2 AS x} UNION RETURN 2 AS x", "later", lambda g: [[1], [2]], ["x"], payload=P, error="unsupported", note="a UNION inside the braces and another outside: refused (a UNION must be the whole query, its parts without one); Neo4j and GQL run it")
     add("c25-brace-10", "spike", "{RETURN 1 AS x", "invalid", error="syntax", note="unclosed brace")
     add("c25-brace-11", "spike", "{}", "invalid", error="syntax", note="empty braces")
 
@@ -691,7 +691,7 @@ def cases():
     add("c25-group-10", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'old' ELSE 'young' END AS g, count(*) AS c GROUP BY g", "supported", lambda g: out(op_group(table(g), {"g": lambda r: case_simple(r["n"]["age"], [([t_cmp(">", 26)], "old")], "young")}, {"c": len}), "g", "c"), ["g", "c"], payload=P, note="a key that is an extended CASE")
     add("c25-group-11", "spike", "MATCH (n:Person) RETURN n.age AS a GROUP BY a", "supported", lambda g: [[p["age"]] for p in people(g)], ["a"], payload=P, note="GROUP BY without an aggregate is DISTINCT")
     add("c25-group-12", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, b.name AS b, count(*) AS c GROUP BY a", "invalid", error="syntax", note="b is returned and is neither a key nor aggregated")
-    add("c25-group-13", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN count(*) AS c GROUP BY a.name", "open", lambda g: [[v] for v in collections.Counter(r["a"]["name"] for r in known(g)).values()], ["c"], payload=P, note="a key that is not returned is valid GQL (one count per group); Arqlet refuses it as a syntax error (`GROUP BY with keys other than the non-aggregating items`); `unsupported` would be the class that says it is a construct not run")
+    add("c25-group-13", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN count(*) AS c GROUP BY a.name", "later", lambda g: [[v] for v in collections.Counter(r["a"]["name"] for r in known(g)).values()], ["c"], payload=P, error="unsupported", note="a key that is not returned is valid GQL (one count per group); decypher's HIR does not carry it, so it is refused as unsupported")
 
     # The extended simple CASE: several operands per WHEN, a comparison, IS [NOT] NULL
     AGES = lambda g: [p["age"] for p in people(g)]

@@ -534,6 +534,16 @@ unknown expressions and the function table; planner hints are not in the HIR and
 `SEARCH` and local definitions are refused by decypher's HIR. No outcome in `tests/pinned.tsv` changes; the two new
 oracle cases are added to it.
 
+Oracle cases `c25-*` (examples/cypher) then tightened three things, so that the guard and the lowering agree with GQL and
+Cypher 25 and nothing runs with another meaning: a `LET` (or `WITH *`) that names a variable already in scope is refused
+as a syntax error (decypher's HIR gives the star's copy and the new column the same name and let the new one replace the
+old); an aggregate inside `LET` is refused as `unsupported` (read as `WITH *, count(*)` it would group by every variable,
+and GQL defines no such thing); and what decypher's HIR reports as an unsupported production, such as `GROUP BY` on a key
+that is not returned, is class `unsupported` instead of `syntax`. A `UNION` is run only when it is the whole query and
+its parts have none (`{ A UNION B }`, `{ A } UNION { B }`); with a `NEXT` or a second `UNION` around it, the guard now
+refuses it, where the lowering did before. Whether one `LET` may read an earlier binding of the same `LET` is not
+settled; it is refused (`c25-let-09`, `open`).
+
 ## EXISTS and pattern predicates (#313, 2026-11-30)
 
 Provisional. What decypher 0.4.2 represents, and what the layer runs of it:
