@@ -634,7 +634,10 @@ export interface OverviewSession {
    * arranges those containers anew inside their discs and keeps every other place (`fill` in the answer, ask each
    * time). Provisional (#239): `start: {carry: true}` continues by id from the last overview, also after `groups` (or
    * the graph, with `open`) changed: nodes whose container changed start from their earlier places, and the answer
-   * says how far the nodes moved (`movement`, ask each time). */
+   * says how far the nodes moved (`movement`, ask each time). Provisional (#355): `options.groups` steps may be
+   * `{id, label?}` (a group with an id of its own), `options.compressGroups: true` shows a chain of single-child groups as
+   * one (`a/b/c`), `shownBy: true` answers per node the overview node that shows it (`shownBy`, ask each time), and
+   * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;

@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overview: group ids, compressed chains, `shownBy`, compact `ignored` (#355; provisional, all opt-in).** A step of a path in
+  the option `groups` may be `{id, label?}`: the group node gets that id, so two groups with the same label no longer collide
+  and a group maps back to the host's entity (`GroupStep`; an id of a graph node, or one used with another container, parent or
+  label, is refused). `options.compressGroups: true` shows a chain of single-child groups as one (`a/b/c`, the innermost's id).
+  `shownBy: true` answers per node the overview node that shows it under the request's representation (`Overview::shown_by`);
+  `ignoredSamples: n` cuts the lists of ignored ids to `n` samples with the totals in `ignoredCounts`. Without them the answers
+  are unchanged (the platform-parity requests of `tools/platform-parity.mjs` cover the new ones). The request's `groups` type in
+  `@arqlet/contracts` is now `Record<string, GroupStep[]>` (`GroupStep = string | {id, label?}`).
+
 - **Reads of one native session run at the same time (#353; provisional, ADR 0033, addendum).** `query`, `neighbourhood`, `details` and
   `find` on one session are answered with the session held shared (`SharedSessionStore` keeps each session in an `RwLock`;
   `EngineSession::run_shared`), so N clients on one view no longer queue behind each other, and a slow read no longer holds up

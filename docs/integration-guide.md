@@ -432,6 +432,30 @@ const leiden = run({op: 'overview', graph, options: {communities: 0, groups: {
   simulation), `radii`, `intent` and the level of detail of a `configSet` work as without `groups`. A session lays out
   again on the clusters it has while `groups` (with `communities`, `satellites`, `hubs`) stays the same.
 
+**Groups with ids of your own, compressed chains, where a node is shown, a short ignored report (provisional, #355).** All
+opt-in; without them the answer is byte for byte what it was.
+
+```js
+// A step of a path is a name, or {id, label?}: the id is the overview node's id verbatim, so two groups with the same
+// label do not collide and a group maps back to the host's entity (the label is the id when left out).
+const o = run({op: 'overview', graph, shownBy: true, ignoredSamples: 3, options: {communities: 0, compressGroups: true,
+  groups: {'mod/parse': [{id: 'team:7', label: 'core'}, 'c7'], 'mod/http': [{id: 'team:9', label: 'core'}, 'c2']}}}).overview;
+o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
+```
+
+- **`{id, label?}` steps.** An id that a node of the graph has is refused, and so is one used with another container,
+  parent group or label. A name step still gets `group:<container>:<path>`; mixing both in one path is fine.
+- **`compressGroups: true`** shows a chain of groups that each hold nothing but the next one as one group: label
+  `a/b/c`, the id of the innermost, parent of the outermost. A group that holds a node or two groups stays. Part of the
+  clusters' key: a session builds its hierarchy again when it changes.
+- **`shownBy: true`** answers `shownBy`, one index per node (as `ids`): the outermost ancestor that the request's
+  representation collapses (`intent.decisions` by id, else the rule of its kind), else the node itself. The viewer's zoom
+  (`auto`) is not applied: the engine does not know it.
+- **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
+  answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
+
+Tests: `crates/runtime/tests/overview_355.rs`.
+
 **Switching between two partitions of the same nodes.** Send the other partition as `groups` and the places of the last
 answer, with their parents, as `start.nodes` (the `places` function above). A session needs `start.nodes` too: a
 `start` without positions after a change of `groups` is refused (`clusters changed`). What happens
