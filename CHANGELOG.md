@@ -1,9 +1,18 @@
 # Changelog
 
-Arqlet is a prototype: every release may change the API, the JSON protocol and the snapshot format. Versions follow
+Arqlet is a prototype: every release may change the API, the JSON protocol and the snapshot format (see the [stability policy](docs/stability.md)). Versions follow
 `0.x`; a minor version adds or changes capabilities.
 
 ## Unreleased
+
+- **Overview: group ids, compressed chains, `shownBy`, compact `ignored` (#355; provisional, all opt-in).** A step of a path in
+  the option `groups` may be `{id, label?}`: the group node gets that id, so two groups with the same label no longer collide
+  and a group maps back to the host's entity (`GroupStep`; an id of a graph node, or one used with another container, parent or
+  label, is refused). `options.compressGroups: true` shows a chain of single-child groups as one (`a/b/c`, the innermost's id).
+  `shownBy: true` answers per node the overview node that shows it under the request's representation (`Overview::shown_by`);
+  `ignoredSamples: n` cuts the lists of ignored ids to `n` samples with the totals in `ignoredCounts`. Without them the answers
+  are unchanged (the platform-parity requests of `tools/platform-parity.mjs` cover the new ones). The request's `groups` type in
+  `@arqlet/contracts` is now `Record<string, GroupStep[]>` (`GroupStep = string | {id, label?}`).
 
 - **Reads of one native session run at the same time (#353; provisional, ADR 0033, addendum).** `query`, `neighbourhood`, `details` and
   `find` on one session are answered with the session held shared (`SharedSessionStore` keeps each session in an `RwLock`;
@@ -196,6 +205,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   resolves an edge left out before, any size mismatch) drops the index and the next query builds it. `payload` keeps it too
   (the content revision is checked on use). Answers are byte-identical to a fresh index (tests `crates/query-model/tests/patch.rs`,
   `a_carried_query_index_answers_like_a_fresh_one_after_random_changes`). Measurements: `benchmarks/results/query-index-carry-20261130.md`.
+
+### Upgrading from 0.12
+
+- **The type of `groups` in the overview request changes (#355).** Rust: `OverviewLayoutOptions.groups` is
+  `Option<BTreeMap<String, Vec<GroupStep>>>` (was `Vec<String>`; `GroupStep::Name(String)` is the old step), and the struct
+  has the new field `compress_groups`, so a struct literal needs it (`..Default::default()`); `OverviewRequest` has
+  `shown_by` and `ignored_samples`, `Overview` has `shown_by` and `ignored_counts`, `OverviewPositions` has
+  `ignored_counts`. TypeScript (`@arqlet/contracts`): `groups?: { [key: string]: Array<GroupStep> }` with
+  `GroupStep = string | GroupIdentity`. JSON requests with paths of names are unchanged and answered as before.
 
 ## 0.12.0 — 2026-11-30
 

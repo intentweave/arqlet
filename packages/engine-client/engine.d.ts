@@ -31,7 +31,7 @@ export function sceneOf(run: Run, snapshot: Snapshot): Scene;
 
 /**
  * Provisional: the groups and communities the view of `graph` adds with `options` (`groups`, `communities`,
- * `communityHubs`), as the `groups` option takes them: node id → path of labels. Given back as `options.groups`, the view
+ * `communityHubs`), as the `groups` option takes them: node id → path of labels (the option also takes `{id, label?}` steps, #355). Given back as `options.groups`, the view
  * gets the same containers (of kind `group`) without computing communities again. Throws the engine's error.
  */
 export function communityGroups(

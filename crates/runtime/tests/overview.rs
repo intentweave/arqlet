@@ -518,7 +518,14 @@ fn every_answer_is_the_typed_overview_contract() {
             chains: Some(true),
             bus_rows: Some(true),
             ticks: Some(50),
-            groups: Some([("g0/f0".to_string(), vec!["A".to_string()])].into()),
+            groups: Some(
+                [(
+                    "g0/f0".to_string(),
+                    vec![arqlet_model::GroupStep::Name("A".to_string())],
+                )]
+                .into(),
+            ),
+            compress_groups: Some(true),
             hubs: Some(arqlet_model::CommunityHubs {
                 min_links: Some(10),
                 top: None,

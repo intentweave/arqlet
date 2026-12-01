@@ -432,6 +432,32 @@ const leiden = run({op: 'overview', graph, options: {communities: 0, groups: {
   simulation), `radii`, `intent` and the level of detail of a `configSet` work as without `groups`. A session lays out
   again on the clusters it has while `groups` (with `communities`, `satellites`, `hubs`) stays the same.
 
+**Groups with ids of your own, compressed chains, where a node is shown, a short ignored report (provisional, #355).** All
+opt-in; without them the answer is byte for byte what it was.
+
+```js
+// A step of a path is a name, or {id, label?}: the id is the overview node's id verbatim, so two groups with the same
+// label do not collide and a group maps back to the host's entity (the label is the id when left out).
+const o = run({op: 'overview', graph, shownBy: true, ignoredSamples: 3, options: {communities: 0, compressGroups: true,
+  groups: {'mod/parse': [{id: 'team:7', label: 'core'}, 'c7'], 'mod/http': [{id: 'team:9', label: 'core'}, 'c2']}}}).overview;
+o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
+```
+
+- **`{id, label?}` steps.** An id that a node of the graph has is refused, and so is one used with another container,
+  parent group or label. A name step still gets `group:<container>:<path>`; mixing both in one path is fine.
+- **`compressGroups: true`** shows a chain of groups that each hold nothing but the next one as one group: label
+  `a/b/c`, the id of the innermost, parent of the outermost. A group that holds a node or two groups stays. Part of the
+  clusters' key: a session builds its hierarchy again when it changes. Only the innermost id survives: the ids of the outer groups of a chain disappear from the answer, so places
+  carried for them in `start.nodes` are ignored (listed in `continuation.ignored`) and the inner group continues alone.
+- **`shownBy: true`** answers `shownBy`, one index per node (as `ids`): the outermost ancestor that the request's
+  representation collapses (`intent.decisions` by id, else the rule of its kind), else the node itself. Applied in the viewer's order:
+  `intent.decisions`, then the rules by kind (`collapsed` and `organic` decide, `structured` does not), then the config
+  set's `levelOfDetail` (`depth`, `kinds`). Not applied: the zoom (`auto`) and the budgets `nodes` and `edges`. A `positionsOnly` request with `shownBy` is answered whole.
+- **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
+  answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
+
+Tests: `crates/runtime/tests/overview_355.rs`.
+
 **Switching between two partitions of the same nodes.** Send the other partition as `groups` and the places of the last
 answer, with their parents, as `start.nodes` (the `places` function above). A session needs `start.nodes` too: a
 `start` without positions after a change of `groups` is refused (`clusters changed`). What happens
@@ -1244,6 +1270,91 @@ await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (
   calls `resolveDemand` (the published states are the same as without the option).
 - `apps/playground/demand.html` is a small demo (synthetic delaying source, tooltip and details panel).
 
+### Using a session as a graph cache next to a database (0.13)
+
+The pieces below are provisional and ship in 0.13 (they are under *Unreleased* in the [CHANGELOG](../CHANGELOG.md) until
+then). Together they let a Node server hold a large graph next to its database, answer reads from memory, and reload
+cheaply. The example assumes `session` is a resident session of `@arqlet/engine-client` on `loadEngine()` of `@arqlet/node`.
+
+1. **Ids of a traversal: sort them.** A variable-length step whose paths nobody reads goes breadth first (one row per end
+   node), but only when the order and the number of paths cannot show: the id needs an `ORDER BY`. Without it the query
+   walks paths and may hit the step or row limit
+   ([#351](../CHANGELOG.md): *Query: breadth-first end nodes for returned ids*).
+
+   ```js
+   const reach = await session.query(
+     'MATCH (a {id: $id})-[*1..6]->(b) RETURN DISTINCT id(b) AS i ORDER BY i', {params: {id: 'svc/a'}});
+   // `RETURN DISTINCT id(b)` without the ORDER BY keeps the path walk.
+   ```
+
+2. **Partial answers.** With `overBudget: 'answer'` a query whose work budget or row limit runs out in an expansion
+   answers the rows found so far (the nearest end nodes first) with `truncated: true`, instead of the limit error.
+
+   ```js
+   const r = await session.query(text, {maxSteps: 200000, overBudget: 'answer'});
+   if (r.truncated) showMore(r.rows);    // partial: the nearest end nodes
+   ```
+
+3. **Import without the first layout** ([#350](../CHANGELOG.md): *`import` without its first layout*). `layout: 'defer'`
+   (or `layoutMode: 'onDemand'` set before the import) builds the graph and the indexes and leaves the drawing for the
+   first request that needs it; `query`, `payload`, `diff` (without `apply`) and `neighbourhood` answer without it.
+
+   ```js
+   await session.layoutMode('onDemand');
+   const imported = await session.import(graph, {layout: 'defer'});
+   imported.layoutPending;               // true: no scene yet; `session.layout()` or any drawing request lays out
+   ```
+
+4. **A bounded import keeps the whole graph** ([#349](../CHANGELOG.md)). With a `limit` smaller than the graph, queries,
+   `neighbourhood`, `find`, `patch` and `diff` see all of it; only the drawing is bounded, and the answer says what it
+   left out.
+
+   ```js
+   const imported = await session.import(graph, {limit: 5000});
+   imported.kept;     // {roots, nodes, edges} of the drawing
+   imported.dropped;  // {roots, nodes, edges} the view left out (absent when nothing was dropped)
+   ```
+
+5. **Cheap unchanged reloads: `revisionKey`** ([#354](../CHANGELOG.md): *`diff` finds "nothing changed"*). Record an opaque
+   key for the content of the source graph; a later `diff` that names the key and no graph is answered from the session
+   when the key is the one held, and refused (`Unknown revisionKey: ...`) otherwise, so the host reads its database only
+   when the key moved.
+
+   ```js
+   await session.revisionKey(`${table}@${version}`);        // after an import of that content
+   const d = await session.diff(undefined, {revisionKey: `${table}@${newVersion}`});
+   if (!d.ok) { const graph = await loadFromDatabase(); await session.diff(graph, {apply: true, revisionKey: `${table}@${newVersion}`}); }
+   ```
+
+6. **Parallel reads on a native session** ([#353](../CHANGELOG.md): *Reads of one native session run at the same time*).
+   `query`, `neighbourhood`, `details` and `find` on one session are answered with the session held shared, so concurrent
+   clients no longer queue behind each other; writes stay one at a time and the answers equal those of the exclusive way.
+   Reads use libuv pool threads (`UV_THREADPOOL_SIZE`); WASM is unchanged.
+
+   ```js
+   const [a, b] = await Promise.all([session.query(q1), session.query(q2)]);   // overlap on a native session
+   ```
+
+7. **Property indexes** ([#304](../CHANGELOG.md): *Content in columns, and property indexes*; [#344](../CHANGELOG.md): *range
+   seeks*). The session keeps properties as columns and builds an ordered index on first use of a key. Served by a seek,
+   with the scan's answer: `n.k = v`, `n.k IN [...]`, `n.k < v`, `<=`, `>`, `>=`, `n.k STARTS WITH p`, and
+   `ORDER BY n.k [DESC] [SKIP s] LIMIT k`. A seek needs a column of one type and content that is complete (a session that
+   loads on demand scans); a `patch` keeps the indexes.
+
+   ```js
+   await session.query("MATCH (n:svc) WHERE n.tier IN ['gold', 'silver'] RETURN n.id");
+   await session.query('MATCH (n) WHERE n.score >= 10 RETURN n.id ORDER BY n.score DESC LIMIT 20');
+   ```
+
+Measurements behind these (machine, build and revision are recorded in each file; nothing here is a general claim):
+[`query-reach-ids-20261201.md`](../benchmarks/results/query-reach-ids-20261201.md),
+[`import-modes-20261201.md`](../benchmarks/results/import-modes-20261201.md),
+[`graph-diff-20261201.md`](../benchmarks/results/graph-diff-20261201.md),
+[`concurrent-reads-20261201.md`](../benchmarks/results/concurrent-reads-20261201.md),
+[`content-columns-20261201.md`](../benchmarks/results/content-columns-20261201.md),
+[`index-carry-range-20261201.md`](../benchmarks/results/index-carry-range-20261201.md). What may change in a release, and
+what a host can store, is in the [stability policy](stability.md).
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
@@ -1315,4 +1426,5 @@ such as a group's common owner or distribution of statuses need an explicit aggr
 - [ADR 0023](https://github.com/intentweave/arqlet/pull/85) (proposed): a primary store, replicas and a change
   stream between backend and browser, and the layout hand-over.
 - [Specification](specification.md), section 8: the status of every capability.
+- [Stability policy](stability.md): what is provisional, what a snapshot or bookmark survives, engine-version rules.
 - `packages/engine-client/*.d.ts`: the JavaScript API with its provisional markers.

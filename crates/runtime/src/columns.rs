@@ -498,6 +498,9 @@ impl OverviewColumns {
             if let Some(movement) = &overview.movement {
                 meta["movement"] = serde_json::to_value(movement).unwrap_or_default();
             }
+            if let Some(counts) = &overview.ignored_counts {
+                meta["ignoredCounts"] = serde_json::to_value(counts).unwrap_or_default();
+            }
             meta
         } else {
             let mut whole = serde_json::to_value(&overview).unwrap_or_default();

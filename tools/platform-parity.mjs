@@ -247,6 +247,14 @@ requests.push(
   ['overview switching partitions, carried, 4 threads', {op: 'overview', graph: large, options: {groups: dealt(2)}, start: {nodes: fromA, carry: true}, threads: 4}],
   ['overview switching partitions, carried over its budget', {op: 'overview', graph: large, options: {groups: dealt(2)}, start: {nodes: fromA, carry: true}, workBudget: 3000000}],
 );
+// Groups with ids of their own, compressed chains, `shownBy` and a compact ignored report (#355).
+const identified = Object.fromEntries(leaves.map((n, i) => [n.id, [{id: `team:${i % 3}`, label: 'team'}, `sub${i % 2}`]]));
+const chained = Object.fromEntries(leaves.map(n => [n.id, ['p', 'q', 'r']]));
+requests.push(
+  ['overview with identified groups', {op: 'overview', graph: large, options: {communities: 0, groups: identified}, shownBy: true}],
+  ['overview with compressed groups, ignored samples', {op: 'overview', graph: large, options: {communities: 0, groups: chained, compressGroups: true},
+    start: {nodes: {gone1: {x: 0, y: 0, r: 4}, gone2: {x: 0, y: 0, r: 4}, gone3: {x: 0, y: 0, r: 4}}}, ignoredSamples: 1}],
+);
 // The long form of a view that changed its source graph (#195), read against the view as imported: its digest is found
 // again by writing the bookmark's decisions into that graph, with the same answer natively and in WASM.
 const ask = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
