@@ -297,3 +297,78 @@ test('grow respects circle and square contours and restores their exact earlier 
     }finally{await session.close();}
   }
 });
+
+test('a settle overtaking a pending inside request restores the geometry actually on screen', {skip}, async () => {
+  for (const mode of ['grow', 'rows']) {
+    const real = createSession(engine, {resident: true});
+    let hold = false, release, entered;
+    const waiting = new Promise(resolve => { entered = resolve; });
+    const session = new Proxy(real, {get(target, key) {
+      if (key === 'content') return async options => {
+        if (hold && options.nodeIds.length) {
+          hold = false;
+          entered();
+          await new Promise(resolve => { release = resolve; });
+        }
+        return target.content(options);
+      };
+      const value = target[key];
+      return typeof value === 'function' ? value.bind(target) : value;
+    }});
+    const view = createViewController(session, {measureText: () => ({width: 700})});
+    try {
+      await view.import(graph);
+      await view.payload({set: {nodes: data}});
+      const original = (await real.exportSnapshot()).options ?? {};
+      const originalBounds = view.getState().scene.nodes.map(n => [n.id, n.bounds.width, n.bounds.height]);
+      assert.equal((await view.showProperties({keys: ['owner'], mode})).ok, true);
+      hold = true;
+      const pending = view.showProperties({keys: ['owner'], mode: 'inside'});
+      await waiting;
+      await view.payload({set: {nodes: {out: {owner: 'Updated'}}}});
+      for (let n = 0; n < 100; n++) {
+        if (JSON.stringify(view.getState().scene.nodes.map(n => [n.id, n.bounds.width, n.bounds.height]))
+          === JSON.stringify(originalBounds)) break;
+        await tick();
+      }
+      release();
+      assert.equal((await pending).stale, true);
+      const exported = await real.exportSnapshot(); assert.ok(exported.graph);
+      const restored = exported.options ?? {};
+      assert.deepEqual(restored.nodeSizes ?? {}, original.nodeSizes ?? {}, mode);
+      assert.deepEqual(restored.nodeRows ?? {}, original.nodeRows ?? {}, mode);
+      assert.equal(view.getState().properties.mode, 'inside');
+      assert.equal((await view.showProperties(null)).ok, true);
+      const off = (await real.exportSnapshot()).options ?? {};
+      assert.deepEqual(off.nodeSizes ?? {}, original.nodeSizes ?? {});
+      assert.deepEqual(off.nodeRows ?? {}, original.nodeRows ?? {});
+    } finally { release?.(); await real.close(); }
+  }
+});
+
+test('engine-expanded square bounds do not become an authored size during a grow refresh', {skip}, async () => {
+  const session = createSession(engine, {resident: true});
+  const view = createViewController(session, {measureText: () => ({width: 320, height: 16})});
+  try {
+    await view.import({nodes: [{id: 'a', kind: 'service', label: 'A'}], edges: []});
+    await view.payload({set: {nodes: {a: {owner: 'team'}}}});
+    const original = (await session.exportSnapshot()).options ?? {};
+    await view.showProperties({keys: ['owner'], mode: 'grow'});
+    const measured = (await session.exportSnapshot()).options.nodeSizes.a;
+    assert.notEqual(measured.width, measured.height);
+    const grownVersion = session.snapshot.layoutVersion;
+    await view.apply({op: 'shape', nodeId: 'a', shape: 'square'});
+    for (let n = 0; n < 100; n++) {
+      if (view.getState().snapshot.layoutVersion >= grownVersion + 2 && !view.getState().busy) break;
+      await tick();
+    }
+    assert.equal(view.getState().scene.nodes[0].bounds.width, view.getState().scene.nodes[0].bounds.height);
+    assert.equal((await view.showProperties(null)).ok, true);
+    const exported = await session.exportSnapshot(); assert.ok(exported.graph);
+    const restored = exported.options ?? {};
+    assert.deepEqual(restored.nodeSizes ?? {}, original.nodeSizes ?? {});
+    assert.equal(view.getState().scene.nodes[0].shape, 'square', 'the host shape edit survives');
+    const bounds = view.getState().scene.nodes[0].bounds;
+    assert.ok(bounds.width < measured.width, 'the grown size was not captured as the base');
+  } finally { await session.close(); }
+});

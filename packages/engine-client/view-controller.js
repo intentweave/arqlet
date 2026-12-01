@@ -677,12 +677,20 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     const sizes = new Map();
     const baseSizes = new Map(propertyBaseSizes);
     const geometryRevisions = new Map(propertyGeometryRevisions);
+    let sizeSnapshot;
     for (const node of nodes) {
       const appliedSize = propertyAppliedSizes.get(node.id);
       if (appliedSize && (node.bounds.width !== appliedSize.width || node.bounds.height !== appliedSize.height)) {
-        const externalSize = {width: node.bounds.width, height: node.bounds.height};
-        baseSizes.set(node.id, externalSize);
-        propertiesBase.nodeSizes[node.id] = externalSize;
+        // Bounds can be expanded by the engine (for example after a shape change). Only an actual change to
+        // the size option transfers ownership to the host; resolved bounds are not evidence of an external resize.
+        sizeSnapshot ??= session.snapshot?.graph ? session.snapshot : await session.exportSnapshot();
+        if (!current()) return {ok: false, stale: true};
+        const authored = sizeSnapshot?.options?.nodeSizes?.[node.id];
+        if (!samePropertyGeometry(authored, appliedSize)) {
+          baseSizes.set(node.id, {width: node.bounds.width, height: node.bounds.height});
+          if (authored) propertiesBase.nodeSizes[node.id] = {...authored};
+          else delete propertiesBase.nodeSizes[node.id];
+        }
       }
       if (!baseSizes.has(node.id)) {
         const bounds = propertiesBase.bounds[node.id] ?? node.bounds;
@@ -808,7 +816,9 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     resume(details);
     return {ok: true, snapshot: session.snapshot, scene: rendered};
   };
-  const applyProperties = async (config, data, previousMode, current) => {
+  const appliedPropertyMode = () => propertyRowsApplied ? 'rows' : propertyAppliedSizes.size ? 'grow' : 'inside';
+  const applyProperties = async (config, data, current) => {
+    const previousMode = appliedPropertyMode();
     if (!data.ok) return data;
     if (!current()) return {ok: false, cancelled: true};
     const expected = session.snapshot;
@@ -887,7 +897,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
           || session.snapshot?.revision !== expected?.revision
           || (session.snapshot?.layoutVersion ?? 0) !== (expected?.layoutVersion ?? 0)) return {ok: false, stale: true};
         const stillCurrent = () => current() && token === propertiesToken && mine === generation;
-        const applied = await applyProperties(config, data, config.mode, stillCurrent);
+        const applied = await applyProperties(config, data, stillCurrent);
         if (!applied.ok && !applied.stale && !applied.cancelled) publish({error: applied.error ?? 'The property change was refused.'});
         return applied;
       });
@@ -1102,7 +1112,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
       if (!config) return enqueue(async alive => {
         const valid = () => alive() && current();
         if (!valid()) return {ok: false, cancelled: true};
-        if (previous?.mode === 'grow' || previous?.mode === 'rows') {
+        if (appliedPropertyMode() !== 'inside') {
           const restored = await restorePropertyGeometry(valid);
           if (!restored.ok) { if (valid()) propertiesConfig = previous; return restored; }
         }
@@ -1130,9 +1140,9 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
             const valid = () => alive() && current();
             if (!valid() || session.snapshot?.revision !== prepared.expected?.revision
               || (session.snapshot?.layoutVersion ?? 0) !== (prepared.expected?.layoutVersion ?? 0)) return {ok: false, stale: true};
-            if (config.mode !== 'inside' || previous?.mode === 'grow' || previous?.mode === 'rows') stopRefinement('cancelled');
+            if (config.mode !== 'inside' || appliedPropertyMode() !== 'inside') stopRefinement('cancelled');
             let result;
-            try { result = await applyProperties(config, data, previous?.mode, valid); }
+            try { result = await applyProperties(config, data, valid); }
             catch (error) { result = {ok: false, error: error.message ?? String(error)}; }
             if (!result.ok && valid()) {
               propertiesConfig = previous;

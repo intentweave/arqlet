@@ -18,7 +18,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 - **Properties on visible nodes (#338, provisional).** `view.showProperties({keys, mode})` displays selected keys
   (or `keys: 'all'`) inside leaves, grows them with one batch of host text measurements, or appends engine rows. Turning
   it off restores geometry owned by the display; an unchanged view reuses kept geometry, including organic layouts.
-  Measurements keep their revision high-water marks. Visible-node and optional property/line caps report omissions;
+  Concurrent view changes restore the geometry actually applied, and engine-expanded bounds are not mistaken for
+  host size edits. Measurements keep their revision high-water marks. Visible-node and optional property/line caps report omissions;
   demand-mode sessions resolve only requested cells or rows. New `session.content({nodeIds, keys})` returns a bounded
   subset and demands missing data; the unfiltered resync export is unchanged. SVG and the React Flow example render the
   lines with clipping and full-value titles. `view.showAll(id, {maxChildren})` separately opens all hidden **direct**
