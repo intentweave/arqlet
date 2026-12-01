@@ -57,7 +57,7 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
   `trim([BOTH | LEADING | TRAILING] [c] FROM s)`), `replace`, `substring`, `left`, `right`, `split`, `reverse`. Text is counted in characters. `toString` of a float is limited to 0 and magnitudes from 0.001 up to
   10 000 000.
 
-Not supported: writing, other functions (number conversions, list and mathematical functions), `[..]` without a bound,
+Not supported: writing, other functions (number conversions, list and mathematical functions),
 map projection (`n {.name}`), pattern comprehension, `all`/`any`/`none`/`single`, the power operator, path variables,
 `RETURN *`, label expressions, `shortestPath`, quantified paths, `COUNT { }` and `COLLECT { }` subqueries, `exists(n.prop)` (write `n.prop IS NOT NULL`), and an aggregation, `ORDER BY`, `SKIP`, `LIMIT` or `DISTINCT` inside `EXISTS`. A query that
 uses one of these is answered with an error, never with a partial result.

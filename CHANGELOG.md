@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: decypher 0.5.0 (was 0.4.2).** A slice without bounds, `list[..]`, runs and is the whole list: decypher reads it
+  now (upstream sunsided/decypher#213), so its named refusal is lifted (oracle cases `expr-17`, `expr-18`). The rest of the
+  Cypher 25 / GQL release needed no API change: its new syntax either runs as its openCypher equivalent (`FILTER`, `LET`,
+  `FOR`, `NEXT`, `GROUP BY`, braced queries) or is refused; the guard newly refuses `MATCH REPEATABLE ELEMENTS`, the path
+  modes `WALK` and `ACYCLIC`, and `EXPLAIN`, `PROFILE` and `CYPHER` options, which would otherwise have run with the
+  default meaning (ADR 0021). `ryu` is no longer linked.
+
 - **Property indexes follow patches, and range seeks (#344; provisional).** A `patch` no longer drops the
   query store's row maps and property indexes: the positions are renumbered as `ModelIndex::apply_patch` renumbers the
   structure (nodes that stay keep their order, removed ones go, added ones come last, those with a value are merged in) while the

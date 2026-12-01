@@ -177,7 +177,7 @@ fn every_supported_case_gives_the_same_answer_when_its_properties_arrive_in_step
             demanded += 1;
         }
     }
-    assert!(compared >= 141, "only {compared} cases compared");
+    assert!(compared >= 143, "only {compared} cases compared");
     assert!(demanded >= 20, "only {demanded} cases demanded something");
     assert!(errors >= 1, "no case ends in an error");
 }
