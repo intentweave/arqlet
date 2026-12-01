@@ -6,7 +6,7 @@
 //!
 //! Request: `query` (text), optional `params` (object of `$name` values), optional `maxSteps`, `maxRows`, `maxHops`
 //! (the execution limits of ADR 0021 item 11), optional `overBudget` (`"error"`, the default, or `"answer"`, provisional,
-//! #351: when the work budget `maxSteps` (or `maxRows`) runs out in a variable-length step, answer with the rows found so far instead of
+//! #351: when the work budget `maxSteps` (or `maxRows`) runs out in an expansion of the main pipeline, answer with the rows found so far instead of
 //! the error, see [`arqlet_query::execute_partial`]; the answer then has `truncated`, `true` or `false`, and only then).
 //! Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
 //! `{"edge": id}`, maps as `{"map": {key: value}}`; every object in a row is one of the three), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what

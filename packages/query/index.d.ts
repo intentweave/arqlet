@@ -30,10 +30,13 @@ export interface QueryInit {
   maxRows?: number;
   maxHops?: number;
   /**
-   * Provisional (#351): what happens when the work budget (`maxSteps`) runs out in a variable-length step. `'error'`
-   * (the default) is the limit error. `'answer'` answers with the rows found so far (breadth first where the query allows
-   * it: the nearest end nodes first) and `truncated: true`; each operation after it runs on them with a fresh budget, so a
-   * count or a list is of what was found. The same budget gives the same answer.
+   * Provisional (#351): what happens when the work budget (`maxSteps`) or the rows limit (`maxRows`) runs out in an
+   * expansion (a variable-length or a one-hop step) of the main pipeline. `'error'` (the default) is the limit error.
+   * `'answer'` answers with the rows that step had found (breadth first where the query allows it: the nearest end nodes
+   * first) and `truncated: true`; the operations after it run on them within one further allowance, so that the budget of
+   * the whole query is three times `maxSteps` (a second expansion that runs out after the cut, a budget that runs out in
+   * another operation or inside an `EXISTS`, and the hop limit are errors). A count or a list is of what was found. The
+   * same budget gives the same answer.
    */
   overBudget?: 'error' | 'answer';
 }

@@ -63,18 +63,21 @@ pub fn execute(
     run_plan(plan, store, params, limits, false).map(|(result, _)| result)
 }
 
-/// [`execute`] that answers with what it has when the work budget (`Limits::max_steps`) runs out in a variable-length step
-/// of the query's main pipeline (provisional, #351), instead of failing. The result is then `(rows, true)`:
+/// [`execute`] that answers with what it has when the work budget (`Limits::max_steps`) or the rows limit runs out in an
+/// expansion (any `Expand`, fixed or variable length) of the query's main pipeline (provisional, #351), instead of failing.
+/// The result is then `(rows, true)`:
 ///
-/// - the rows the step had produced when the budget ran out, in the order it produced them (breadth first for a step that
-///   goes by [`reach_only`]: the nearest end nodes first), are the step's rows; so are the first `max_rows` of them when
-///   the step finds more than the rows limit allows (a walk over many paths);
-/// - each operation after it runs on them with a fresh budget of `max_steps` (a later variable-length step may be cut in its
-///   turn), so that the answer is the query's own shape (its projection, sort, aggregation) over what was found; a count or a
-///   list is then of what was found, not complete.
+/// - the rows the expansion had produced when the budget ran out, in the order it produced them (breadth first for a step
+///   that goes by [`reach_only`]: the nearest end nodes first), are its rows; so are the first `max_rows` of them when it
+///   finds more than the rows limit allows (a walk over many paths);
+/// - the operations after it run on those rows within one further allowance: from the cut on the budget of the whole query
+///   is three times `max_steps` (the cut used about one, so the rest share at least two). Only the first cut is made;
 ///
-/// For a given budget the answer is the same every time. The hop limit of an unbounded `*`, an error of the query itself, a step in a branch of `UNION`, `OPTIONAL MATCH` or `EXISTS`, or an operation that is not a variable-length step running out of its own budget, is the error as
-/// before. A query that stays within its budget gives exactly the result of `execute`, with `false`.
+/// so the answer has the query's own shape (projection, sort, aggregation) over what was found; a count or a list is of
+/// what was found, not complete. For a given budget the answer is the same every time. Everything else is the error as
+/// before: the hop limit of an unbounded `*`, an error of the query itself, a budget that runs out in another operation, in a
+/// second expansion after the cut, in a branch of `UNION` or `OPTIONAL MATCH`, or inside an `EXISTS` (also one evaluated by
+/// the expansion's own filter). A query that stays within its budget gives exactly the result of `execute`, with `false`.
 pub fn execute_partial(
     plan: &Plan,
     store: &dyn GraphStore,
@@ -92,6 +95,8 @@ fn run_plan(
     partial: bool,
 ) -> Result<(ResultSet, bool), QueryError> {
     let run = Run {
+        budget: Cell::new(limits.max_steps),
+        nested: Cell::new(0),
         partial,
         truncated: Cell::new(false),
         over_steps: Cell::new(false),
@@ -109,6 +114,10 @@ fn run_plan(
 }
 
 struct Run<'a> {
+    /// The work budget in force: `limits.max_steps`, and after the cut of a partial answer three times that in all.
+    budget: Cell<u64>,
+    /// How deep inside an `EXISTS` the run is: its exhaustion is no cut of the step that evaluates it.
+    nested: Cell<u32>,
     /// Whether a variable-length step may answer with the rows it has when the work budget runs out.
     partial: bool,
     /// Set when it did.
@@ -196,10 +205,6 @@ impl Run<'_> {
             };
             rows = next;
             self.within_row_limit(rows.len())?;
-            if main && self.truncated.get() {
-                // After a cut every operation has a budget of its own: each is linear in the rows it is given.
-                self.steps.set(0);
-            }
             i += used;
         }
         Ok(rows)
@@ -209,13 +214,13 @@ impl Run<'_> {
     /// the same step with the same message.
     fn tick_each(&self, n: u64) -> Result<(), QueryError> {
         let steps = self.steps.get();
-        if steps.saturating_add(n) > self.limits.max_steps {
-            let at = self.limits.max_steps.saturating_add(1);
+        if steps.saturating_add(n) > self.budget.get() {
+            let at = self.budget.get().saturating_add(1);
             self.steps.set(at);
-            self.over_steps.set(true);
+            self.over_steps.set(self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {at} steps (the work budget is {})",
-                self.limits.max_steps
+                self.budget.get()
             )));
         }
         self.steps.set(steps + n);
@@ -553,7 +558,7 @@ impl Run<'_> {
             total = total.saturating_add(at_sort as u64);
         }
         total = total.saturating_add(at_sort as u64);
-        if self.steps.get().saturating_add(total) > self.limits.max_steps
+        if self.steps.get().saturating_add(total) > self.budget.get()
             || after_scan > self.limits.max_rows
             || at_sort > self.limits.max_rows
         {
@@ -776,7 +781,9 @@ impl Run<'_> {
             row[*to] = outer[*from].clone();
         }
         let before = self.slots.replace(e.plan.slots);
+        self.nested.set(self.nested.get() + 1);
         let found = self.exists_from(&e.plan, 0, row);
+        self.nested.set(self.nested.get() - 1);
         self.slots.set(before);
         found
     }
@@ -859,11 +866,11 @@ impl Run<'_> {
     fn tick(&self, n: usize) -> Result<(), QueryError> {
         let steps = self.steps.get().saturating_add(n as u64);
         self.steps.set(steps);
-        if steps > self.limits.max_steps {
-            self.over_steps.set(true);
+        if steps > self.budget.get() {
+            self.over_steps.set(self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {steps} steps (the work budget is {})",
-                self.limits.max_steps
+                self.budget.get()
             )));
         }
         Ok(())
@@ -1031,8 +1038,8 @@ impl Run<'_> {
     }
 
     /// [`Run::expand`] for a run that may answer partially (see [`execute_partial`]): when the work budget runs out inside
-    /// the step, the rows it has found are its rows, the budget starts afresh for the operations after it, and the answer
-    /// is marked truncated. Any other error is returned as it is.
+    /// the step, the rows it has found are its rows, the budget of the query becomes three times `max_steps` for the operations after it, and the
+    /// answer is marked truncated; only the first cut is made. Any other error is returned as it is.
     fn expand_partial(
         &self,
         x: &Expand,
@@ -1040,18 +1047,21 @@ impl Run<'_> {
         reach: bool,
     ) -> Result<Vec<Row>, QueryError> {
         let mut out = Vec::new();
+        let first = !self.truncated.get();
+        self.over_steps.set(false);
         let cut = match self.expand(x, &rows, reach, &mut out) {
             Ok(()) => false,
-            Err(_) if self.over_steps.get() => true,
+            Err(_) if first && self.over_steps.get() => true,
             Err(e) => return Err(e),
         };
         // The rows held reached their limit before (or as) the budget did: a walk finds many paths. The first ones.
-        let held = out.len() > self.limits.max_rows;
+        let held = first && out.len() > self.limits.max_rows;
         if cut || held {
             out.truncate(self.limits.max_rows);
             self.truncated.set(true);
             self.over_steps.set(false);
-            self.steps.set(0);
+            // One allowance for everything after the cut: the query's total is at most three times `max_steps`.
+            self.budget.set(self.limits.max_steps.saturating_mul(3));
         }
         Ok(out)
     }
@@ -3910,7 +3920,7 @@ mod tests {
         };
         assert!(bigger.len() >= some.len());
         // The path-by-path walk answers partially as well, with the rows of its first paths (here counted); each operation
-        // after the step has a budget of its own.
+        // after the step shares the allowance of the cut.
         let dense = Gen::complete(8);
         let (walk, _) = id_query(6, 1, Some(12), Direction::Out, true);
         let budget = Limits {
@@ -3930,5 +3940,69 @@ mod tests {
         assert!(execute(&many, &dense, &params, rows_only).is_err());
         let (some, truncated) = execute_partial(&many, &dense, &params, rows_only).unwrap();
         assert!(truncated && !some.rows.is_empty() && some.rows.len() <= 10);
+    }
+
+    #[test]
+    fn a_budget_that_runs_out_inside_an_exists_is_no_cut_of_the_step() {
+        use crate::plan::Exists;
+        let graph = Gen::complete(8);
+        // `MATCH (a)-[r*1..3 {w: EXISTS { (a)-->() }}]->(b) RETURN count(*)`, the test evaluated by the step's own filter.
+        let sub = Plan {
+            slots: 3,
+            ops: vec![Op::Expand(expand(0, 1, 2, Direction::Out, &[]))],
+            columns: vec![],
+        };
+        let mut x = expand(0, 1, 2, Direction::Out, &[]);
+        x.hops = Some((1, Some(3)));
+        x.props = vec![(
+            "w".into(),
+            Expr::Exists(Box::new(Exists {
+                plan: sub,
+                imports: vec![(0, 0)],
+            })),
+        )];
+        let plan = Plan {
+            slots: 5,
+            ops: vec![
+                scan(0),
+                Op::Expand(x),
+                Op::Aggregate {
+                    keys: vec![],
+                    aggregates: vec![Aggregate {
+                        func: AggFunc::Count,
+                        arg: None,
+                        distinct: false,
+                        slot: 3,
+                    }],
+                },
+            ],
+            columns: vec![Column {
+                name: "n".into(),
+                slot: 3,
+            }],
+        };
+        let params = BTreeMap::new();
+        let (mut cut, mut error) = (0, 0);
+        for max_steps in 9..300 {
+            let limits = Limits {
+                max_steps,
+                ..Limits::default()
+            };
+            if execute(&plan, &graph, &params, limits).is_ok() {
+                continue;
+            }
+            match execute_partial(&plan, &graph, &params, limits) {
+                Ok((_, truncated)) => {
+                    assert!(truncated);
+                    cut += 1;
+                }
+                Err(e) => {
+                    assert_eq!(e.class, crate::ErrorClass::Limit);
+                    error += 1;
+                }
+            }
+        }
+        // Some budgets run out in the step itself (a cut), others inside the test it evaluates (the error as before).
+        assert!(cut > 0 && error > 0, "cut {cut}, error {error}");
     }
 }

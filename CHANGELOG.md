@@ -10,17 +10,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   per path, also for `RETURN DISTINCT id(b) ... ORDER BY` (and `elementId(b)`, `b.id`, also on the start nodes), for
   `WITH DISTINCT id(b) AS i ORDER BY i RETURN collect(i)` (an aggregation of the sorted distinct rows), and for `WITH id(b)
   AS i ORDER BY i RETURN collect(DISTINCT i)` and `count(DISTINCT i)` (no grouping key; the sort's primary key is the id).
-  The order and the number of paths must not show: `RETURN DISTINCT id(b)` without the sort, `collect(DISTINCT id(b))`
-  without it, and `collect(i)` that is not distinct keep the path walk. The store's `id` must be a string (documented on
+  The order and the number of paths must not show, so the id needs a sort: `RETURN DISTINCT id(b) AS i ORDER BY i` is
+  breadth first, but `RETURN DISTINCT b.id` (or `id(b)`) without the `ORDER BY`, `collect(DISTINCT id(b))` without a
+  sort before it, and `collect(i)` that is not distinct keep the path walk (their rows come in the walk's order). The store's `id` must be a string (documented on
   `GraphStore::node_property`), so the `1`/`1.0` caveat does not apply. Rows and their order equal the path walk's
   (differential tests on random multigraphs with self-loops, parallel edges, cycles, both directions, `min` 0 and 1,
   typed relationship lists, repeated ids). On a generated graph with a high-degree start and 6 hops the old plans stopped
   with the row or step limit and no rows; now they answer (200k and 1M nodes, `benchmarks/results/query-reach-ids-20261201.md`).
   New: the request field `overBudget` (`"error"`, the default, or `"answer"`) of `query` (`arqlet-query-json`, the runtime,
   `@arqlet/query`, `session.query` of `@arqlet/engine-client`) and `arqlet_query::execute_partial`: when the work budget
-  (or the rows held) runs out in a variable-length step of the main pipeline, the answer holds the rows found so far
-  (breadth first: the nearest end nodes first), each operation after it runs on them with a fresh budget, and the answer has
-  `truncated: true`; with the option the answer has `truncated` (`true` or `false`), without it nothing changes, byte for
+  (or the rows held) runs out in an expansion (a variable-length or a one-hop step) of the main pipeline, the answer holds the
+  rows that step had found (breadth first: the nearest end nodes first), the operations after it run on them within one
+  further allowance (the whole query is bounded by three times `maxSteps`; only the first cut is made, and a budget that runs
+  out inside an `EXISTS` or in another operation is the error), and the answer has `truncated: true`; with the option the answer has `truncated` (`true` or `false`), without it nothing changes, byte for
   byte. The same budget gives the same answer. The hop limit and errors of the query itself stay errors. Reached edges
   (the issue's optional part) are not done.
 

@@ -234,7 +234,10 @@ export interface QueryInit {
   maxHops?: number;
   /**
    * Provisional (#351): `'answer'` answers with the rows found so far and `truncated: true` when the work budget
-   * (`maxSteps`) runs out in a variable-length step, instead of the limit error (`'error'`, the default).
+   * (`maxSteps`) or the rows limit (`maxRows`) runs out in an expansion (a variable-length or a one-hop step) of the main
+   * pipeline, instead of the limit error (`'error'`, the default). The operations after the cut run within one further
+   * allowance: the whole query is then bounded by three times `maxSteps`. Only the first cut is made; the hop limit and a
+   * budget that runs out elsewhere (another operation, inside an `EXISTS`) stay errors.
    */
   overBudget?: 'error' | 'answer';
   /** Provisional (#278): see {@link DemandInit}. */
@@ -271,6 +274,8 @@ export interface QueryAnswer {
   contentRevision?: number;
   /** Content for ids the graph does not have (kept, ignored by the query). */
   ignoredContent?: number;
+  /** Only with `overBudget: 'answer'`: whether the rows are partial because a limit ran out (see {@link QueryInit}). */
+  truncated?: boolean;
   /** Content values the query layer has no type for (an integer beyond 64 bits), read as null. */
   skippedValues?: number;
   /** With `view: true`: the box that shows each node and the drawn line that carries each edge (null when none). */
