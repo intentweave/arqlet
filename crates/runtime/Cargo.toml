@@ -28,7 +28,7 @@ path = "tests/timings.rs"
 [features]
 benchmark-timings = ["arqlet-layout/benchmark-timings"]
 # The operation `query` (ADR 0021, M5b; provisional). Off by default; the query crates are published as provisional.
-query = ["dep:arqlet-query", "dep:arqlet-query-model", "dep:arqlet-query-json"]
+query = ["dep:arqlet-query-json"]
 
 [dependencies]
 arqlet-model = { workspace = true }
@@ -39,8 +39,10 @@ arqlet-scene = { workspace = true }
 arqlet-view = { workspace = true }
 arqlet-reference = { workspace = true }
 arqlet-elk = { workspace = true }
-arqlet-query = { workspace = true, optional = true }
-arqlet-query-model = { workspace = true, optional = true }
+# The reads (`neighbourhood`, `details`, `find`) answer from the query index (#352): the neutral query crate and the adapter,
+# without a front end and without a third-party crate (`tools/check-query-isolation.mjs`); only the Cypher text of `query` is behind the feature.
+arqlet-query = { workspace = true }
+arqlet-query-model = { workspace = true }
 arqlet-query-json = { workspace = true, optional = true }
 
 [dev-dependencies]

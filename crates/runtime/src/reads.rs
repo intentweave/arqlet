@@ -4,9 +4,11 @@
 //! An answer then costs what it lists (and the view, which the answer maps onto), not the size of the graph.
 //!
 //! The answers are those of the whole-graph functions of `trace`, `details` and `find`, which remain as the path for what this
-//! module does not cover: a build without the cargo feature `query`, a graph in which two nodes have one id, a view whose
-//! structure differs from the source (derived groups, a grouping priority, a compacting filter: `structure_is_source`), and a
-//! graph with buses given as data. The twin tests (`tests/reads.rs`) compare both paths.
+//! module does not cover: a graph in which two nodes have one id, graphs with buses given as data, a snapshot without a shared
+//! source graph under a derived structure, and `details` of a node under a grouping priority (its groupings need the owners of
+//! the whole graph). The view's structure (communities, groups, rests of a partial reveal, a compacting filter) is read from the
+//! session's structure (`ViewStructure`: the snapshot's own, or the one the cache keeps for a snapshot that has none), with a tree
+//! of its nodes kept beside it. The twin tests (`tests/reads.rs`) compare both paths.
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
 use arqlet_view::{Neighbourhood, Reach};
 
@@ -15,40 +17,28 @@ pub(crate) fn graph_of(snapshot: &Snapshot) -> &Graph {
     snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph)
 }
 
-/// Whether `structured` could give a view whose tree is not the source graph's (given groups, rests of partly shown
-/// containers, a grouping priority, a compacting filter), or one whose derived communities cannot be ruled out here: the
-/// request asks for them with an invalid resolution (an error `structured` gives first). What is left is the case where
-/// the view's structure is the source's unless a container is over the communities' threshold (`Tree::has_container_over`).
-pub(crate) fn structure_may_be_source(options: &LayoutOptions) -> bool {
+/// Whether the view's structure for `options` is the source graph itself, given the source's tree: nothing is derived, which
+/// with communities is so when no container is over their threshold (`structured` then hands the source graph on as it is).
+pub(crate) fn structure_is_source(options: &LayoutOptions, tree: &Tree) -> bool {
     options.groups.is_empty()
         && options.partial.is_empty()
         && arqlet_model::grouping::is_default(&options.grouping_priority)
         && !options.hidden.compacts()
-        && (options.communities == 0
-            || crate::detection_of(options.community_algorithm, options.community_resolution)
-                .is_ok())
+        && (options.communities == 0 || !tree.has_container_over(options.communities))
 }
 
-#[cfg(feature = "query")]
+/// Whether the options can be read at all: communities need a valid detection (`structured` refuses it first, even where it
+/// divides nothing), and the refusal is the whole-graph path's to give.
+pub(crate) fn options_readable(options: &LayoutOptions) -> bool {
+    options.communities == 0
+        || crate::detection_of(options.community_algorithm, options.community_resolution).is_ok()
+}
+
 pub(crate) use arqlet_query_model::NodeOrder;
-/// Without the cargo feature `query` there is no index of values, and none is ever given.
-#[cfg(not(feature = "query"))]
-pub(crate) struct NodeOrder {
-    pub(crate) order: Vec<u32>,
-}
-#[cfg(not(feature = "query"))]
-impl NodeOrder {
-    pub(crate) fn starts_run(&self, _: usize) -> bool {
-        true
-    }
-}
-
-#[cfg(feature = "query")]
 const NONE: u32 = u32::MAX;
 
 /// The nodes as a tree, by position in the node list: the parent of each (`NONE`: no parent, or one the graph does not have)
 /// and the children of each, ascending.
-#[cfg(feature = "query")]
 pub(crate) struct Tree {
     parent: Vec<u32>,
     off: Vec<u32>,
@@ -58,10 +48,8 @@ pub(crate) struct Tree {
     max_children: usize,
 }
 
-#[cfg(feature = "query")]
 impl Tree {
     pub(crate) fn new(graph: &Graph, index: &arqlet_query_model::ModelIndex) -> Tree {
-        let n = graph.nodes.len();
         let parent: Vec<u32> = graph
             .nodes
             .iter()
@@ -72,6 +60,22 @@ impl Tree {
                     .unwrap_or(NONE)
             })
             .collect();
+        Tree::of_parents(parent)
+    }
+
+    /// The tree of nodes whose parents are given by position (`NONE`: none).
+    pub(crate) fn of_view(index: &arqlet_model::GraphIndex) -> Tree {
+        Tree::of_parents(
+            index
+                .parent
+                .iter()
+                .map(|p| p.map_or(NONE, |p| p as u32))
+                .collect(),
+        )
+    }
+
+    fn of_parents(parent: Vec<u32>) -> Tree {
+        let n = parent.len();
         let mut off = vec![0u32; n + 1];
         for &p in parent.iter().filter(|&&p| p != NONE) {
             off[p as usize + 1] += 1;
@@ -116,82 +120,55 @@ impl Tree {
     }
 }
 
-/// The structures a read answers from (see the module). Without the cargo feature `query` none is ever made.
+/// The structures a read answers from (see the module).
 pub(crate) struct Reads<'a> {
     pub(crate) graph: &'a Graph,
-    #[cfg(feature = "query")]
     index: &'a arqlet_query_model::ModelIndex,
-    #[cfg(feature = "query")]
     tree: &'a Tree,
-    #[cfg(not(feature = "query"))]
-    _never: std::marker::PhantomData<&'a ()>,
+    /// The view's structure when it is not the source graph itself: its graph, its index and the tree of its nodes.
+    view: Option<ViewParts<'a>>,
+    /// The session's kept `ViewData` of the snapshot (#352), made on the first read after a change.
+    views: &'a std::cell::RefCell<Option<std::sync::Arc<crate::trace::ViewData>>>,
 }
 
-/// Without the cargo feature `query` no `Reads` is ever made (`QueryCache::reads` gives `None`): these are never called.
-#[cfg(not(feature = "query"))]
-impl Reads<'_> {
-    pub(crate) fn structure_is_source(&self, _: &LayoutOptions) -> bool {
-        false
-    }
-    pub(crate) fn node(&self, _: &str) -> Option<u32> {
-        None
-    }
-    pub(crate) fn id_at(&self, _: u32) -> &str {
-        ""
-    }
-    pub(crate) fn children_of(&self, _: u32) -> &[u32] {
-        &[]
-    }
-    pub(crate) fn parent_id_of(&self, _: &str) -> Option<&str> {
-        None
-    }
-    pub(crate) fn edge_ends(&self, _: &str) -> Option<(&str, &str)> {
-        None
-    }
-    pub(crate) fn edge(&self, _: &str) -> Option<usize> {
-        None
-    }
-    pub(crate) fn parents(&self, _: u32) -> Vec<String> {
-        Vec::new()
-    }
-    pub(crate) fn children(&self, _: u32) -> usize {
-        0
-    }
-    pub(crate) fn descendants(&self, _: u32) -> usize {
-        0
-    }
-    pub(crate) fn degree(&self, _: u32) -> (usize, usize) {
-        (0, 0)
-    }
-    pub(crate) fn edges_at(&self, _: impl IntoIterator<Item = u32>) -> Vec<usize> {
-        Vec::new()
-    }
-    pub(crate) fn neighbourhood(
-        &self,
-        _: &[&str],
-        _: usize,
-        _: Reach,
-        _: impl Fn(&arqlet_model::Edge) -> bool,
-    ) -> Result<Neighbourhood, String> {
-        Err(String::new())
-    }
+/// A structure of the view that differs from the source graph, with the tree of its nodes.
+#[derive(Clone, Copy)]
+pub(crate) struct ViewParts<'a> {
+    pub(crate) graph: &'a Graph,
+    pub(crate) index: &'a arqlet_model::GraphIndex,
+    pub(crate) tree: &'a Tree,
 }
 
-#[cfg(feature = "query")]
 impl<'a> Reads<'a> {
     pub(crate) fn new(
         graph: &'a Graph,
         index: &'a arqlet_query_model::ModelIndex,
         tree: &'a Tree,
+        view: Option<ViewParts<'a>>,
+        views: &'a std::cell::RefCell<Option<std::sync::Arc<crate::trace::ViewData>>>,
     ) -> Reads<'a> {
-        Reads { graph, index, tree }
+        Reads {
+            graph,
+            index,
+            tree,
+            view,
+            views,
+        }
     }
 
-    /// Whether the view's structure for `options` is the source graph itself: nothing is derived, which with communities is so
-    /// when no container is over their threshold (`structured` then hands the source graph on as it is).
-    pub(crate) fn structure_is_source(&self, options: &LayoutOptions) -> bool {
-        structure_may_be_source(options)
-            && (options.communities == 0 || !self.tree.has_container_over(options.communities))
+    /// The view data of the snapshot: the kept one when it describes it, else made by `make` and kept.
+    pub(crate) fn view_data(
+        &self,
+        snapshot: &Snapshot,
+        make: impl FnOnce(&Snapshot) -> crate::trace::ViewData,
+    ) -> std::sync::Arc<crate::trace::ViewData> {
+        let mut kept = self.views.borrow_mut();
+        if let Some(data) = kept.as_ref().filter(|d| d.describes(snapshot)) {
+            return data.clone();
+        }
+        let data = std::sync::Arc::new(make(snapshot));
+        *kept = Some(data.clone());
+        data
     }
 
     /// The position of the node with this id.
@@ -205,10 +182,53 @@ impl<'a> Reads<'a> {
         graph.nodes[node as usize].id.as_str()
     }
 
-    /// The parent id of the node with this id (as the node names it, whether or not the graph has that node).
+    /// The parent of the node with this id in the view's structure (the node's own `parent_id` when that is the source graph; a
+    /// parent the structure does not have is none).
     pub(crate) fn parent_id_of(&self, id: &str) -> Option<&'a str> {
-        let graph: &'a Graph = self.graph;
-        graph.nodes[self.node(id)? as usize].parent_id.as_deref()
+        match self.view {
+            None => {
+                let graph: &'a Graph = self.graph;
+                graph.nodes[self.node(id)? as usize].parent_id.as_deref()
+            }
+            Some(v) => {
+                let v: ViewParts<'a> = v;
+                let at = v.index.node.get(id)?;
+                Some(v.graph.nodes[v.index.parent[at]?].id.as_str())
+            }
+        }
+    }
+
+    /// The position in the view's structure of the node with this id.
+    pub(crate) fn view_node(&self, id: &str) -> Option<u32> {
+        match self.view {
+            None => self.node(id),
+            Some(v) => v.index.node.get(id).map(|p| p as u32),
+        }
+    }
+
+    /// The id of the node of the view's structure at a position.
+    pub(crate) fn view_id(&self, node: u32) -> &'a str {
+        match self.view {
+            None => self.id_at(node),
+            Some(v) => v.graph.nodes[node as usize].id.as_str(),
+        }
+    }
+
+    /// The children of a node of the view's structure (positions in it).
+    pub(crate) fn view_children(&self, node: u32) -> &'a [u32] {
+        let tree: &'a Tree = match self.view {
+            None => self.tree,
+            Some(v) => v.tree,
+        };
+        tree.children(node)
+    }
+
+    /// The node of the source graph that a node of the view's structure is (none for a container the view made).
+    pub(crate) fn source_of_view(&self, node: u32) -> Option<u32> {
+        match self.view {
+            None => Some(node),
+            Some(_) => self.node(self.view_id(node)),
+        }
     }
 
     /// The ends of the resolved edge with this id.
@@ -298,11 +318,6 @@ impl<'a> Reads<'a> {
         edges.sort_unstable();
         edges.dedup();
         edges
-    }
-
-    /// The children of a node (positions).
-    pub(crate) fn children_of(&self, node: u32) -> &[u32] {
-        self.tree.children(node)
     }
 
     /// `arqlet_view::neighbourhood` over the edge rows: the same nodes (in the graph's order), edges (in the edge list's order)

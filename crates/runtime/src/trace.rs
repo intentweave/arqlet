@@ -118,15 +118,13 @@ pub(crate) fn kept_reads<'a>(
     if !reads_apply(snapshot) {
         return None;
     }
-    cache
-        .reads(snapshot)
-        .filter(|reads| reads.structure_is_source(&snapshot.options))
+    cache.reads(snapshot)
 }
 
-/// Whether a read of this snapshot may answer from the structures of the source graph (see `kept_reads`), as far as the
-/// snapshot alone says (the graph has no buses given as data, the options derive no other structure).
+/// Whether a read of this snapshot may answer from the session's structures (see `kept_reads`), as far as the snapshot alone
+/// says: the graph has no buses given as data, and the options can be read (`reads::options_readable`).
 pub(crate) fn reads_apply(snapshot: &Snapshot) -> bool {
-    crate::reads::structure_may_be_source(&snapshot.options)
+    crate::reads::options_readable(&snapshot.options)
         && matches!(navigable(snapshot), std::borrow::Cow::Borrowed(_))
 }
 
@@ -135,10 +133,23 @@ pub(crate) fn reads_apply(snapshot: &Snapshot) -> bool {
 /// `neighbourhood`, `details`).
 pub(crate) struct ViewMap<'a> {
     parent: Parents<'a>,
-    pub(crate) visible: BTreeSet<String>,
-    collapsed: BTreeSet<String>,
     /// The ends of every edge of the source graph (with buses as nodes).
     ends: Ends<'a>,
+    data: std::sync::Arc<ViewData>,
+}
+
+impl std::ops::Deref for ViewMap<'_> {
+    type Target = ViewData;
+    fn deref(&self) -> &ViewData {
+        &self.data
+    }
+}
+
+/// What of the snapshot's view a `ViewMap` reads (not the source graph): the visible nodes, what is collapsed, the drawn edges.
+/// A session keeps it between reads (#352), while the snapshot is the one it was made from (`ViewKey`).
+pub(crate) struct ViewData {
+    pub(crate) visible: BTreeSet<String>,
+    collapsed: BTreeSet<String>,
     /// The drawn edges (and taps of drawn bus lines) by id: their visible ends, and their kinds.
     pub(crate) drawn: BTreeMap<String, (String, String)>,
     drawn_kind: BTreeMap<String, String>,
@@ -146,6 +157,41 @@ pub(crate) struct ViewMap<'a> {
     pairs: BTreeMap<(String, String), Vec<String>>,
     trunk_taps: BTreeSet<String>,
     hub_refs: BTreeSet<String>,
+    /// The visible nodes next to each node through the drawn edges, both ways (made when a distance is asked for).
+    next: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
+    key: ViewKey,
+}
+
+/// What identifies the snapshot a `ViewData` was made from, beside the session dropping it at every change it cannot follow.
+#[derive(PartialEq, Eq)]
+struct ViewKey(Vec<usize>);
+
+impl ViewData {
+    /// Whether this was made from a snapshot like `snapshot` (see `ViewKey`).
+    pub(crate) fn describes(&self, snapshot: &Snapshot) -> bool {
+        self.key == ViewKey::of(snapshot)
+    }
+}
+
+impl ViewKey {
+    fn of(snapshot: &Snapshot) -> ViewKey {
+        ViewKey(vec![
+            snapshot.revision as usize,
+            snapshot.layout_version as usize,
+            snapshot
+                .source_graph
+                .as_ref()
+                .map_or(0, |a| std::sync::Arc::as_ptr(a) as usize),
+            snapshot.graph.nodes.len(),
+            snapshot.graph.edges.len(),
+            snapshot.graph.buses.len(),
+            snapshot.boxes.len(),
+            snapshot.routes.len(),
+            snapshot.collapsed_ids.len(),
+            snapshot.hub_refs.len(),
+            snapshot.bus_lines.len(),
+        ])
+    }
 }
 
 /// The parent of every node of the view's structure: a map made for the request, or (#352) the kept tree of the source graph
@@ -189,7 +235,11 @@ impl<'a> ViewMap<'a> {
         snapshot: &Snapshot,
         reads: &'a crate::reads::Reads<'a>,
     ) -> Result<ViewMap<'a>, String> {
-        Self::build(snapshot, Parents::Kept(reads), Ends::Kept(reads))
+        Ok(ViewMap {
+            parent: Parents::Kept(reads),
+            ends: Ends::Kept(reads),
+            data: reads.view_data(snapshot, ViewData::of),
+        })
     }
 
     fn build(
@@ -197,6 +247,16 @@ impl<'a> ViewMap<'a> {
         parent: Parents<'a>,
         ends: Ends<'a>,
     ) -> Result<ViewMap<'a>, String> {
+        Ok(ViewMap {
+            parent,
+            ends,
+            data: std::sync::Arc::new(ViewData::of(snapshot)),
+        })
+    }
+}
+
+impl ViewData {
+    fn of(snapshot: &Snapshot) -> ViewData {
         // A drawn bus line (`Bus::taps`) is shown as its bus node is, its taps as the bus's edges.
         let lines: Vec<&arqlet_model::Bus> = snapshot
             .graph
@@ -254,38 +314,55 @@ impl<'a> ViewMap<'a> {
             .collect();
         // A reference to a hub (`hubRefs`) is drawn as a stub with the edge's id.
         let hub_refs = snapshot.hub_refs.iter().map(|r| r.edge.clone()).collect();
-        Ok(ViewMap {
-            parent,
+        ViewData {
             visible,
             collapsed: snapshot.collapsed_ids.iter().cloned().collect(),
-            ends,
             drawn,
             drawn_kind,
             pairs,
             trunk_taps,
             hub_refs,
-        })
+            next: std::sync::OnceLock::new(),
+            key: ViewKey::of(snapshot),
+        }
     }
 
-    /// Provisional (#352): the nodes (positions) whose box is `owner`'s, or a superset of them: its descendants, down a collapsed
-    /// box all of them, else only through nodes the view does not show (a shown node is its own box, or is held by a collapsed
-    /// one). Every one is checked with `owner` by the caller.
+    /// The nodes next to each node through the drawn edges, both ways.
+    fn adjacency(&self) -> &BTreeMap<String, Vec<String>> {
+        self.next.get_or_init(|| {
+            let mut next: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (s, t) in self.drawn.values() {
+                next.entry(s.clone()).or_default().push(t.clone());
+                next.entry(t.clone()).or_default().push(s.clone());
+            }
+            next
+        })
+    }
+}
+
+impl<'a> ViewMap<'a> {
+    /// Provisional (#352): the nodes of the source graph (positions) whose box is `owner`'s, or a superset of them: the
+    /// descendants of `owner` in the view's structure, down a collapsed box all of them, else only through nodes the view does
+    /// not show (a shown node is its own box, or is held by a collapsed one). Every one is checked with `owner` by the caller.
     pub(crate) fn region(&self, reads: &crate::reads::Reads, owner: &str) -> Vec<u32> {
-        let Some(root) = reads.node(owner) else {
+        let Some(root) = reads.view_node(owner) else {
             return Vec::new();
         };
         let collapsed = self.collapsed.contains(owner);
-        let mut out = vec![root];
+        let mut found = vec![root];
         let mut stack = vec![root];
         while let Some(v) = stack.pop() {
-            for &c in reads.children_of(v) {
-                if collapsed || !self.visible.contains(reads.id_at(c)) {
-                    out.push(c);
+            for &c in reads.view_children(v) {
+                if collapsed || !self.visible.contains(reads.view_id(c)) {
+                    found.push(c);
                     stack.push(c);
                 }
             }
         }
-        out
+        found
+            .into_iter()
+            .filter_map(|v| reads.source_of_view(v))
+            .collect()
     }
 
     /// The parent of a node of the view's structure.
@@ -387,7 +464,7 @@ pub(crate) fn on_view_with(
         .iter()
         .filter_map(|e| map.route_of(e, kinds))
         .collect();
-    let (visible, drawn) = (&map.visible, &map.drawn);
+    let visible = &map.visible;
     // Hops from the path through the drawn edges (both ways), for fading: the path's visible nodes and the containers
     // around them are 0; nodes the path cannot reach are left out.
     let mut distance: BTreeMap<String, usize> = BTreeMap::new();
@@ -402,17 +479,13 @@ pub(crate) fn on_view_with(
             at = map.parent_of(n);
         }
     }
-    let mut next: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (s, t) in drawn.values() {
-        next.entry(s.as_str()).or_default().push(t.as_str());
-        next.entry(t.as_str()).or_default().push(s.as_str());
-    }
+    let next = map.adjacency();
     while let Some(n) = queue.pop_front() {
         let d = distance[&n];
-        for &m in next.get(n.as_str()).map(Vec::as_slice).unwrap_or(&[]) {
-            if !distance.contains_key(m) {
-                distance.insert(m.to_string(), d + 1);
-                queue.push_back(m.to_string());
+        for m in next.get(n.as_str()).map(Vec::as_slice).unwrap_or(&[]) {
+            if !distance.contains_key(m.as_str()) {
+                distance.insert(m.clone(), d + 1);
+                queue.push_back(m.clone());
             }
         }
     }

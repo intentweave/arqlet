@@ -50,7 +50,10 @@ fn details_with(
     content: Option<&crate::content::Content>,
     cache: Option<&mut crate::query::QueryCache>,
 ) -> Result<Value, String> {
-    let reads = kept_reads(snapshot, cache);
+    // The groupings of a node under a grouping priority need the owners of the whole graph (`groupings`).
+    let whole = v["nodeId"].is_string()
+        && !arqlet_model::grouping::is_default(&snapshot.options.grouping_priority);
+    let reads = kept_reads(snapshot, cache.filter(|_| !whole));
     // Provisional (#278): on a session that loads properties on demand, the properties of the element are asked for first.
     if let Some(content) = content.filter(|c| c.loaded.is_some()) {
         if let Some(demand) = demand_of(snapshot, v, content, reads.as_ref())? {

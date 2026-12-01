@@ -76,6 +76,10 @@ def main():
     p.add_argument("--profile", help="profile this operation (a key of the table) with sample")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--no-payload", action="store_true")
+    p.add_argument("--import-options", default="{}", help="JSON merged over the first view's options, for example {\"communities\": 100}")
+    p.add_argument("--reveal", type=int, default=0, help="reveal this many of the targets first (partial reveals, the drill-down)")
+    p.add_argument("--ops", nargs="*", help="only these reads")
+    p.add_argument("--label", default="", help="a name for the scenario in the rows")
     a = p.parse_args()
     out = open(a.out, "a")
 
@@ -97,7 +101,7 @@ def main():
             return seconds, answer
 
         raw = path.read_text()
-        line = f'{{"session":{sid},"request":{{"op":"import","graph":{raw},"limit":10000,"options":{json.dumps(FIRST_VIEW)},"scene":false}}}}'
+        line = f'{{"session":{sid},"request":{{"op":"import","graph":{raw},"limit":10000,"options":{json.dumps({**FIRST_VIEW, **json.loads(a.import_options)})},"scene":false}}}}'
         t0 = time.perf_counter()
         _, answer, _ = s.send(line, a.timeout)
         write({"mode": "setup", "size": n, "step": "import", "seconds": round(time.perf_counter() - t0, 2),
@@ -108,11 +112,18 @@ def main():
             seconds, answer = send({"op": "payload", "scene": False, "set": {"nodes": nodes}})
             write({"mode": "setup", "size": n, "step": "payload", "seconds": round(seconds, 2),
                    "ok": json.loads(answer).get("ok")})
+        if a.reveal:
+            symbols = targets(graph, a.calls)[0][: a.reveal]
+            t0 = time.perf_counter()
+            for sym in symbols:
+                seconds, answer = send({"op": "reveal", "nodeIds": [sym], "scene": False})
+            write({"mode": "setup", "size": n, "step": "reveal", "count": len(symbols),
+                   "seconds": round(time.perf_counter() - t0, 2), "ok": json.loads(answer).get("ok")})
         # One query first, so that the kept index exists when the reads are timed (the build is its own row).
         seconds, answer = send(ops["query-anchored"][0])
         write({"mode": "setup", "size": n, "step": "first-query", "seconds": round(seconds, 3),
                "ok": json.loads(answer).get("ok")})
-        selected = [a.profile] if a.profile else list(ops)
+        selected = [a.profile] if a.profile else (a.ops or list(ops))
         for name in selected:
             times, digest = [], None
             if a.profile:
@@ -133,11 +144,11 @@ def main():
                 seconds, answer = send(request)
                 value = json.loads(answer)
                 if not value.get("ok"):
-                    write({"mode": "error", "size": n, "op": name, "answer": answer[:300]})
+                    write({"mode": "error", "size": n, "op": name, "answer": answer[:300].decode(errors="replace")})
                     break
                 times.append(seconds)
             if times:
-                write({"mode": "read", "size": n, "op": name, "calls": len(times),
+                write({"mode": "read", "scenario": a.label, "size": n, "op": name, "calls": len(times),
                        "medianMs": round(statistics.median(times) * 1000, 2),
                        "minMs": round(min(times) * 1000, 2), "maxMs": round(max(times) * 1000, 2),
                        "load": [round(x, 2) for x in os.getloadavg()]})

@@ -3,8 +3,9 @@
 //! (`EngineSession::read_whole_graph`, the functions that build what they need for the request). Seeded random sessions (a
 //! graph with a hierarchy, cycles, self-loops, parallel and unresolved edges, a partial first view, payloads of every type,
 //! patches that add and remove, toggles and reveals, on-demand loading) take random reads; every answer, errors and demands
-//! included, must be the same text. Without the cargo feature `query` the session has nothing to keep and both are the whole-graph
-//! path (the test then only checks that); with it, it checks that the kept path was taken.
+//! included, must be the same text. The session counts the reads it answered from its kept structures
+//! (`query_index_stats().reads_kept`), and every scenario asserts how many that were: a read that silently took the whole-graph
+//! path would otherwise pass. The structures are not behind the cargo feature `query`, so this runs in the default build.
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 
@@ -20,9 +21,11 @@ fn pick<T: Clone>(rng: &mut u64, list: &[T]) -> T {
 }
 
 const WORDS: [&str; 8] = ["alpha", "beta", "Alpha", "gamma", "", "épsilon", "a-b", "b"];
-const KEYS: [&str; 6] = ["k_int", "k_str", "k_bool", "k_float", "k_mixed", "k_sparse"];
+const KEYS: [&str; 7] = [
+    "k_int", "k_str", "k_bool", "k_float", "k_mixed", "k_sparse", "k_num",
+];
 
-fn graph(rng: &mut u64) -> Value {
+fn graph(rng: &mut u64, variant: &str) -> Value {
     let mut nodes = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for d in 0..4 {
@@ -68,7 +71,32 @@ fn graph(rng: &mut u64) -> Value {
             edges.push(json!({"id": format!("e{e}b"), "kind": "calls", "source": source, "target": target}));
         }
     }
-    json!({"nodes": nodes, "edges": edges})
+    let mut g = json!({"nodes": nodes, "edges": edges});
+    match variant {
+        // Memberships: a dimension the grouping priority can put first.
+        "priority" => {
+            g["memberships"] = json!({"dimensions": [{"id": "team", "label": "Team", "groups": [
+                {"id": "red", "label": "Red", "members": ["s1", "s2", "s3", "f1"]},
+                {"id": "blue", "label": "Blue", "members": ["s4", "s5", "s2"]}]}]});
+        }
+        // A bus given as members (no edges): the graph the reads take the whole-graph path for.
+        "bus" => {
+            let taps: Vec<Value> = (0..4)
+                .map(|i| json!({"edge": format!("t{i}"), "node": format!("s{}", i + 6), "toBus": true, "kind": "connects"}))
+                .collect();
+            g["buses"] =
+                json!([{"id": "can", "edges": [], "label": "CAN", "kind": "bus", "taps": taps}]);
+        }
+        // A bus drawn as one shared line (edges and taps): the graph stays the source.
+        "trunk" => {
+            let taps: Vec<Value> = (0..3)
+                .map(|i| json!({"edge": format!("e{}", i * 4), "node": format!("s{}", i + 1), "toBus": true, "kind": "calls"}))
+                .collect();
+            g["buses"] = json!([{"id": "can", "edges": ["e0", "e4", "e8"], "label": "CAN", "kind": "bus", "taps": taps}]);
+        }
+        _ => {}
+    }
+    g
 }
 
 fn value(key: &str, rng: &mut u64) -> Value {
@@ -78,6 +106,14 @@ fn value(key: &str, rng: &mut u64) -> Value {
         "k_str" => json!(w),
         "k_bool" => json!(next(rng) % 2 == 0),
         "k_float" => json!(pick(rng, &[0.0, -0.0, 1.5, 2.5, -3.25])),
+        // Whole numbers and fractions in one column: no typed index, the scan answers.
+        "k_num" => {
+            if next(rng) % 2 == 0 {
+                json!(next(rng) % 5)
+            } else {
+                json!(0.5 + (next(rng) % 3) as f64)
+            }
+        }
         "k_mixed" => pick(
             rng,
             &[json!(1), json!("one"), json!(1.5), Value::Null, json!([1])],
@@ -246,14 +282,35 @@ fn reads(s: &mut EngineSession, rng: &mut u64) -> Vec<Value> {
 }
 
 /// One seed's session: an import with a partial view (`limit`), options per seed, then steps.
-fn run(seed: u64, options: Value, ondemand: bool) -> (usize, bool, [usize; 5]) {
+fn run(seed: u64, options: Value, ondemand: bool, variant: &str) -> (usize, usize, [usize; 5]) {
     let mut rng = seed * 7919 + 13;
-    let g = graph(&mut rng);
+    let g = graph(&mut rng, variant);
     let mut s = EngineSession::new();
     let a = s.run_value(
         &json!({"op": "import", "graph": g, "limit": 18, "options": options, "scene": false}),
     );
-    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a["ok"], true, "{variant}: {a}");
+    if variant == "nosource" || variant == "dangling" {
+        // A snapshot with no shared source graph, or whose source names a parent it lacks: loaded as a host may.
+        let mut snapshot = s.snapshot().expect("a snapshot").clone();
+        if variant == "dangling" {
+            let source =
+                std::sync::Arc::make_mut(snapshot.source_graph.as_mut().expect("a source graph"));
+            for node in source
+                .nodes
+                .iter_mut()
+                .filter(|n| n.id.ends_with('3') || n.id == "s7")
+            {
+                node.parent_id = Some("missing-parent".into());
+            }
+        } else {
+            snapshot.source_graph = None;
+            snapshot.structure = None;
+        }
+        let mut fresh = EngineSession::new();
+        fresh.load(snapshot);
+        s = fresh;
+    }
     if ondemand {
         let a = s.run_value(&json!({"op": "payload", "scene": false,
             "loaded": {"columns": [{"on": "nodes", "key": "k_int", "kinds": ["symbol"]}]}}));
@@ -261,7 +318,6 @@ fn run(seed: u64, options: Value, ondemand: bool) -> (usize, bool, [usize; 5]) {
     }
     let mut serial = 0u64;
     let mut compared = 0usize;
-    let mut kept = false;
     // What the answers covered: neighbourhoods of more than one node, lines that carry edges, nodes with children, finds by key
     // with matches, demands.
     let mut seen = [0usize; 5];
@@ -278,7 +334,7 @@ fn run(seed: u64, options: Value, ondemand: bool) -> (usize, bool, [usize; 5]) {
                 let _ = s.run_value(&p);
             }
             3 => {
-                let _ = s.run_value(&json!({"op": "reveal", "nodeId": nodes[next(&mut rng) as usize % nodes.len()], "scene": false}));
+                let _ = s.run_value(&json!({"op": "reveal", "nodeIds": [nodes[next(&mut rng) as usize % nodes.len()]], "scene": false}));
             }
             _ => {
                 let _ = s.run_value(&json!({"op": "toggle", "nodeId": nodes[next(&mut rng) as usize % nodes.len()], "scene": false}));
@@ -311,40 +367,131 @@ fn run(seed: u64, options: Value, ondemand: bool) -> (usize, bool, [usize; 5]) {
             );
             seen[4] += usize::from(fast["demand"].is_object());
         }
-        kept |= s.query_index_kept();
         s.verify_query_index()
             .expect("the kept index equals a fresh one");
     }
-    (compared, kept, seen)
+    (compared, s.query_index_stats().reads_kept, seen)
 }
 
 #[test]
 fn kept_reads_answer_as_the_whole_graph_does() {
+    // (options, graph variant, on demand, whether the reads are answered from the kept structures)
+    let scenarios: Vec<(Value, &str, bool, Option<bool>)> = vec![
+        (json!({}), "plain", false, Some(true)),
+        // Communities above any container: the source is the structure.
+        (json!({"communities": 1000}), "plain", false, Some(true)),
+        // Communities that divide: a derived structure, read from the session's structure.
+        (json!({"communities": 3}), "plain", false, Some(true)),
+        (
+            json!({"communities": 3, "levelOfDetail": {"depth": 1}}),
+            "plain",
+            true,
+            Some(true),
+        ),
+        (
+            json!({"levelOfDetail": {"depth": 1}}),
+            "plain",
+            false,
+            Some(true),
+        ),
+        // A compacting filter and a plain one.
+        (
+            json!({"hidden": {"nodeKinds": ["type"], "compact": true}}),
+            "plain",
+            false,
+            Some(true),
+        ),
+        (
+            json!({"hidden": {"nodeKinds": ["type"], "nodes": ["s2"]}}),
+            "plain",
+            false,
+            Some(true),
+        ),
+        // Given groups.
+        (
+            json!({"groups": {"s1": ["Alpha"], "s2": ["Alpha"], "s3": ["Alpha", "Inner"], "s9": ["Beta"]}}),
+            "plain",
+            false,
+            Some(true),
+        ),
+        // A grouping priority (the groupings of a node are the whole-graph path's).
+        (
+            json!({"groupingPriority": [{"by": "team"}, {"by": "parent"}]}),
+            "priority",
+            false,
+            Some(true),
+        ),
+        // A snapshot with no shared source graph; a source with a dangling parent.
+        (json!({}), "nosource", false, Some(true)),
+        (json!({"communities": 3}), "dangling", false, Some(true)),
+        // A bus drawn as one shared line; buses given as members (the whole-graph path).
+        (json!({"busStyle": "trunk"}), "trunk", false, None),
+        (json!({}), "bus", false, Some(false)),
+    ];
     let mut compared = 0;
     let mut seen = [0usize; 5];
-    for seed in 0..12u64 {
-        // Plain options; communities above any container (derives nothing, the source is the structure); communities that do
-        // divide (the structure is derived: the whole-graph path); on-demand loading.
-        let options = match seed % 4 {
-            0 => json!({}),
-            1 => json!({"communities": 1000}),
-            2 => json!({"communities": 3}),
-            _ => json!({"levelOfDetail": {"depth": 1}}),
-        };
-        let (n, kept, covered) = run(seed, options, seed % 6 == 5);
+    for (seed, (options, variant, ondemand, kept)) in scenarios.into_iter().enumerate() {
+        let (n, answered, covered) = run(seed as u64, options.clone(), ondemand, variant);
         compared += n;
         for (total, c) in seen.iter_mut().zip(covered) {
             *total += c;
         }
-        if cfg!(feature = "query") && seed % 4 != 2 {
+        if kept == Some(true) {
+            // Most requests are reads of a known element; a few are refused before they read.
             assert!(
-                kept,
-                "seed {seed}: the reads did not use the kept structures"
+                answered * 2 > n,
+                "{variant} {options}: {answered} of {n} reads came from the kept structures"
+            );
+        } else if kept == Some(false) {
+            assert_eq!(
+                answered, 0,
+                "{variant} {options}: expected the whole-graph path"
             );
         }
     }
     assert!(compared > 1000, "{compared}");
     assert!(seen.iter().all(|&c| c > 20), "covered too little: {seen:?}");
+}
+
+/// Partial reveals (the drill-down) and communities together, many of them: the structure the session reads is the one the view
+/// was made from, and the reads equal the whole-graph path after every reveal and toggle.
+#[test]
+fn reveals_and_communities_read_the_sessions_structure() {
+    let mut partial = 0;
+    for seed in 200..206u64 {
+        let mut rng = seed * 17 + 3;
+        let g = graph(&mut rng, "plain");
+        let options = if seed % 2 == 0 {
+            json!({"communities": 3})
+        } else {
+            json!({})
+        };
+        let mut s = EngineSession::new();
+        let a = s.run_value(
+            &json!({"op": "import", "graph": g, "limit": 12, "options": options, "scene": false}),
+        );
+        assert_eq!(a["ok"], true, "{a}");
+        for step in 0..10 {
+            let (nodes, _) = live(&mut s);
+            let id = nodes[next(&mut rng) as usize % nodes.len()].clone();
+            let op = if step % 3 == 0 { "toggle" } else { "reveal" };
+            let _ = s.run_value(&if op == "reveal" {
+                json!({"op": op, "nodeIds": [id], "scene": false})
+            } else {
+                json!({"op": op, "nodeId": id, "scene": false})
+            });
+            partial += usize::from(s.snapshot().is_some_and(|x| !x.options.partial.is_empty()));
+            for request in reads(&mut s, &mut rng) {
+                assert_eq!(
+                    s.run_value(&request).to_string(),
+                    s.read_whole_graph(&request).to_string(),
+                    "seed {seed} step {step}: {request}"
+                );
+            }
+        }
+        assert!(s.query_index_stats().reads_kept > 100);
+    }
+    assert!(partial > 10, "too few views shown in part: {partial}");
 }
 
 /// A session that answers from kept structures and one that has them dropped before every read (the structures are built
@@ -353,7 +500,7 @@ fn kept_reads_answer_as_the_whole_graph_does() {
 fn reads_after_patches_equal_reads_on_fresh_structures() {
     for seed in 100..104u64 {
         let mut rng = seed * 31 + 5;
-        let g = graph(&mut rng);
+        let g = graph(&mut rng, "plain");
         let new = || EngineSession::new();
         let (mut a, mut b) = (new(), new());
         for s in [&mut a, &mut b] {
