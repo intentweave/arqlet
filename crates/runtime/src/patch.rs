@@ -134,10 +134,27 @@ fn patch_with(
             &staged.edges_added,
             &staged.edges_re_ended,
         );
-        let added: BTreeSet<String> = staged.nodes_added.iter().cloned().collect();
+        let mut selection: BTreeSet<String> = snapshot
+            .source_graph
+            .as_deref()
+            .unwrap_or(&snapshot.graph)
+            .nodes
+            .iter()
+            .map(|n| n.id.clone())
+            .collect();
+        next_selection(
+            &mut selection,
+            &staged.removed,
+            &staged.nodes_added,
+            &staged.nodes_moved,
+            &staged.source,
+            snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT),
+        );
+        let re_ended: BTreeSet<String> = staged.edges_re_ended.iter().cloned().collect();
         return lay_out_bounded(
             snapshot,
-            &added,
+            &selection,
+            &re_ended,
             Laid {
                 source: staged.source,
                 omitted: staged.omitted,
@@ -262,31 +279,94 @@ fn stage_bounded(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, Stri
     stage_with(&whole, patch, false)
 }
 
+/// Provisional (#349): the selection of a bounded view after one patch: the nodes it had, without the removed, plus the added
+/// ones and the containers above them (and above the nodes the patch moved). `full` is the graph after the patch. A patch
+/// cannot grow the view past `limit`: an added node joins, in the order the patch lists them, only while the selection has
+/// fewer than `limit` nodes (the containers above it come with it, so the selection can pass the limit by those), and the
+/// rest stay in the whole graph only. Returns how many added nodes were left out. The same rule serves a patch laid out at
+/// once and one that was deferred (the pending layout keeps the selection and updates it per patch), so the two give the same
+/// view.
+pub(crate) fn next_selection(
+    selection: &mut BTreeSet<String>,
+    removed: &BTreeSet<String>,
+    added: &[String],
+    moved: &[String],
+    full: &Graph,
+    limit: usize,
+) -> usize {
+    selection.retain(|id| !removed.contains(id));
+    let present: std::collections::HashSet<&str> = added.iter().map(String::as_str).collect();
+    let in_full: std::collections::HashSet<&str> = if present.is_empty() {
+        Default::default()
+    } else {
+        full.nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .filter(|id| present.contains(id))
+            .collect()
+    };
+    let mut left_out = 0;
+    let mut start: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for id in added {
+        if !in_full.contains(id.as_str()) || selection.contains(id) {
+            continue;
+        }
+        if selection.len() < limit {
+            selection.insert(id.clone());
+            start.insert(id.clone());
+        } else {
+            left_out += 1;
+        }
+    }
+    start.extend(moved.iter().filter(|id| selection.contains(*id)).cloned());
+    // The containers above them, one pass over the graph per level.
+    let mut frontier = start;
+    while !frontier.is_empty() {
+        let mut next = std::collections::HashSet::new();
+        for n in full.nodes.iter() {
+            if !frontier.contains(&n.id) {
+                continue;
+            }
+            if let Some(parent) = &n.parent_id {
+                if selection.insert(parent.clone()) {
+                    next.insert(parent.clone());
+                }
+            }
+        }
+        frontier = next;
+    }
+    left_out
+}
+
 /// Provisional (#349): the layout of a patched bounded view. The whole graph (`laid.source`) is the patched one; the view
-/// keeps its selection (the nodes of the drawing's source graph, without the removed, with the added and the containers above
-/// them) and is laid out over it as a patch lays out a view (`lay_out`).
+/// keeps `selection` (`next_selection`) and is laid out over it as a patch lays out a view (`lay_out`). The edge share the
+/// incremental patch gates on is counted in the selection (the edges of the view before, and those that changed in it), as for
+/// an unbounded view of the same selection.
 pub(crate) fn lay_out_bounded(
     snapshot: &Snapshot,
-    added: &BTreeSet<String>,
+    selection: &BTreeSet<String>,
+    re_ended: &BTreeSet<String>,
     laid: Laid,
 ) -> Result<Snapshot, String> {
     let full = laid.source.clone();
-    let mut keep: BTreeSet<&str> = snapshot
-        .source_graph
-        .as_deref()
-        .unwrap_or(&snapshot.graph)
-        .nodes
-        .iter()
-        .map(|n| n.id.as_str())
-        .filter(|id| !laid.removed.contains(*id))
-        .collect();
-    keep.extend(added.iter().map(String::as_str));
-    let selection = restrict(&full, &keep);
+    let view = restrict(&full, selection);
+    let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let before: BTreeSet<&str> = old.edges.iter().map(|e| e.id.as_str()).collect();
+    let after: BTreeSet<&str> = view.edges.iter().map(|e| e.id.as_str()).collect();
+    let changed = before.symmetric_difference(&after).count()
+        + re_ended
+            .iter()
+            .filter(|id| before.contains(id.as_str()) && after.contains(id.as_str()))
+            .count();
     let mut result = lay_out(
         snapshot,
         Laid {
-            source: Arc::new(selection),
+            source: Arc::new(view),
             structure: None,
+            edges: EdgeCounts {
+                changed,
+                before: before.len(),
+            },
             ..laid
         },
     )?;
@@ -296,36 +376,16 @@ pub(crate) fn lay_out_bounded(
     Ok(result)
 }
 
-/// The graph of the nodes in `keep` and the containers above them, with the ports at them and the edges between them.
-fn restrict(full: &Graph, keep: &BTreeSet<&str>) -> Graph {
-    let position: std::collections::HashMap<&str, usize> = full
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(at, n)| (n.id.as_str(), at))
-        .collect();
-    let mut kept = vec![false; full.nodes.len()];
-    for id in keep {
-        let mut at = position.get(id).copied();
-        while let Some(i) = at {
-            if kept[i] {
-                break;
-            }
-            kept[i] = true;
-            at = full.nodes[i]
-                .parent_id
-                .as_deref()
-                .and_then(|p| position.get(p).copied());
-        }
-    }
-    let is_kept = |id: &str| position.get(id).is_some_and(|&i| kept[i]);
+/// The graph of the nodes in `selection` (closed under their containers), with the ports at them and the edges between them.
+fn restrict(full: &Graph, selection: &BTreeSet<String>) -> Graph {
+    let keep: std::collections::HashSet<&str> = selection.iter().map(String::as_str).collect();
+    let is_kept = |id: &str| keep.contains(id);
     let mut graph = full.shell();
     graph.nodes = full
         .nodes
         .iter()
-        .zip(&kept)
-        .filter(|(_, &k)| k)
-        .map(|(n, _)| n.clone())
+        .filter(|n| is_kept(&n.id))
+        .cloned()
         .collect();
     graph.ports = full
         .ports
@@ -430,6 +490,10 @@ impl EdgeDelta {
                 .filter(|id| !self.added.contains(*id))
                 .cloned(),
         );
+    }
+
+    pub fn re_ended(&self) -> &BTreeSet<String> {
+        &self.re_ended
     }
 
     pub fn changed(&self) -> usize {

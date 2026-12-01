@@ -7,18 +7,15 @@
 //! limits: above them the view is laid out from scratch).
 use crate::patch::EdgeDelta;
 use crate::PreparedImport;
-use arqlet_model::LayoutOptions;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 /// Provisional (#350): an import that left its first layout for later: the prepared import (without the graph it lays out,
-/// which the session's placeholder snapshot holds), and the limit and options it was made with, for a patch that arrives
-/// before the layout (the import is prepared again from the patched graph).
+/// which the session's placeholder snapshot holds). A patch that arrives before the layout is recorded as any deferred patch;
+/// the first layout is made as the import's, and the patches are laid out from it as one patch.
 #[derive(Clone)]
 pub(crate) struct Initial {
     pub prepared: PreparedImport,
-    pub limit: usize,
-    pub options: LayoutOptions,
 }
 
 impl std::fmt::Debug for Initial {
@@ -46,6 +43,9 @@ pub(crate) struct Pending {
     pub edges_before: usize,
     /// Provisional (#350): set while the first layout of an import is pending; the other fields are then empty.
     pub initial: Option<Box<Initial>>,
+    /// Provisional (#349): of a bounded view, the nodes the view has after the patches recorded so far (`next_selection`),
+    /// set at the first patch from the drawing's selection.
+    pub selection: Option<BTreeSet<String>>,
 }
 
 impl Pending {
@@ -68,6 +68,7 @@ impl Pending {
             edges: EdgeDelta::default(),
             edges_before,
             initial: None,
+            selection: None,
         }
     }
 
@@ -106,6 +107,7 @@ impl Pending {
 
     /// The fields an answer carries while the layout is pending.
     pub fn describe(&self) -> Value {
+        // The first layout of an import is pending: there is no drawing, so no revision it belongs to.
         if self.initial.is_some() {
             return json!({"layoutPending": true, "layoutRevision": null, "pendingPatches": self.patches});
         }

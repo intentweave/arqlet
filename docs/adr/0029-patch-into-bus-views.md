@@ -341,13 +341,22 @@ runs; and a cap on the number of pending patches (today none: the set is as larg
 validates the graph, makes the selection, the structure and the first view's projection (`prepare_import`) and leaves the
 layout (`layout_prepared`). The session holds a **placeholder snapshot** (the graph the import would lay out, the source graph,
 the options, collapsed containers, the counts of what was left out; no boxes or routes) and a pending first layout
-(`Pending::initial`: the prepared import without the graph, the limit and the options). Everything that reads the graph answers
-from the placeholder as it would from an import's snapshot (`Snapshot::whole_graph`). A request that needs the drawing (the list
-above) makes the layout through `layout_prepared`, and the snapshot is the immediate import's (revision 0, layout version 0, or
-the revision the patches before it advanced to); a refused layout hands the placeholder back unchanged. A `patch`, `change` or
-`diff` before it applies to the graph, and the import is prepared again from the patched graph with the same limit and
-options (`patch_first`): no layout work, the revision advances by one per patch, `pendingPatches` counts them, and
-`layoutRevision` is `null` (no drawing exists). The pending layout does not hand an undo to a request that is refused after it
-(the layout is what an immediate import gave). `dispatch` (stateless) refuses `layout: "defer"` on `import`. Not done: `trace`,
-`neighbourhood`, `details`, `find` and `peek` still make the layout, because they report the visible boxes and routes of the
-view; answering them from the placeholder (graph only, `shownAs` unknown) would change their answers.
+(`Pending::initial`: the prepared import without the graph). Everything that reads the graph answers from the placeholder as it
+would from an import's snapshot (`Snapshot::whole_graph`). `neighbourhood`, `trace` and `find` read only the graph and the
+visible nodes and edges of the view's projection, so they answer from the placeholder too, with the answers they give after the
+layout (not for a view with buses or hub references, whose lines and stubs come from the layout, and not once a patch is
+pending, when the view is the earlier one); `details` of a node does the same but cannot give the node's bounds, so its answer
+lacks `bounds` and says `layoutPending`. A request that needs the drawing makes the layout through `layout_prepared`, and the
+snapshot is the immediate import's (revision 0, layout version 0); a refused layout hands the placeholder back unchanged. A
+`patch`, `change` or `diff` before it is recorded like any deferred patch (`Pending::record`; the placeholder's source graph
+moves on, its view graph is the import's): the first layout is made as the import's, then the patches are laid out from it as
+one patch (`lay_out_first`, then the coalesced layout above), so with one patch the snapshot equals the immediate session's.
+The pending layout does not hand an undo to a request that is refused after it (the layout is what an immediate import gave).
+`dispatch` (stateless) refuses `layout: "defer"` on `import`.
+
+**Bounded views (#349).** The whole graph is `Snapshot::full_graph`; patches change it, and the selection the view is drawn from
+is kept as a set of node ids that every patch updates by one rule (`next_selection`): the nodes without the removed, plus the
+added (in the patch's order, only while the selection has fewer than the view limit, `droppedFromView` counts the rest) and the
+containers above the added and the moved nodes. A deferred patch updates the pending selection at record time and an immediate
+patch the selection of the snapshot, by the same function, so coalescing does not change the view. The share limits above are
+counted on the selection's edges.

@@ -1051,7 +1051,11 @@ Rules:
   (absent when nothing was dropped; an edge counts when it has a target). A patch on a bounded view applies to the whole
   graph and the drawing is laid out again over the same selection (the nodes it had, minus the removed, plus the added and the
   containers above them), from the earlier drawing where the incremental patch allows it, else from the start; collapsed
-  containers and options stay. A view edit that changes the source graph (`shape`, `port`, `direction`, `add`, `restore`)
+  containers and options stay. The view cannot grow past its `limit` by a patch: an added node joins, in the order the patch
+  lists the nodes, only while the selection has fewer than `limit` nodes (the containers above it come along, so the count can
+  pass the limit by those); the others are in the whole graph only, and the answer of the patch says how many
+  (`droppedFromView`). The incremental patch's share limits are counted in the view (its edges before, and those that changed
+  in it), not in the whole graph. A view edit that changes the source graph (`shape`, `port`, `direction`, `add`, `restore`)
   follows in the whole graph. Cost: the session holds the whole graph as well as the selection, and a patch copies the
   whole graph's lists (about the graph's size in time); `memory` has the part `fullGraph`. Through `dispatch` the snapshot
   of a bounded import carries `fullGraph` (never lean: `omitSource` leaves it in), so it is as large as the graph; a host that
@@ -1061,11 +1065,14 @@ Rules:
   indexes and leaves the first layout for the first request that needs the drawing, as deferred patches do (the list of requests
   in ADR 0029's addendum). The answer carries `layoutPending: true` and no scene. `query` on the graph, `payload`, `content`,
   `changesSince`, `memory`, `estimate`, `diff` without `apply` and `layout` with `compute: false` answer without a layout, as
-  they do after an import with one (the same answers); `neighbourhood`, `trace`, `details`, `find` and `peek` report what the
-  view shows and so lay out first (answers identical). The first drawing request lays out once and gives the snapshot and
+  they do after an import with one (the same answers); `neighbourhood`, `trace` and `find` read the graph and the view's
+  projection, which the placeholder has, and answer without a layout (the same answers as after it; not for a view with buses or
+  hub references, and not once a patch is pending); `details` of a node answers without its `bounds` and with `layoutPending:
+  true` (the one answer that differs, by those fields); `details` of an edge, `peek` and the drawing requests lay out first. The first drawing request lays out once and gives the snapshot and
   scene an immediate import gives (`export` equal byte for byte). A `patch`, `change` or `diff` that defers before the first
-  layout applies to the graph and prepares the import again from it (no layout work, the revision advances); the first drawing
-  is then the import's of the patched graph (a patch without `layout: "defer"` in an immediate session makes it at once). A
+  layout is recorded as any deferred patch (no layout work, the revision advances); the first drawing is then the import's, and
+  the patches are laid out from it as one patch, so with one patch the snapshot equals the immediate session's byte for byte
+  (a patch without `layout: "defer"` in an immediate session makes both at once). A
   request refused after the first layout was made keeps the layout. A request through `dispatch` with `layout: "defer"`
   is refused (nothing to defer in). `session.import(graph, {layout: 'defer'})` in `@arqlet/engine-client`.
 - **Budget and eviction.** Admission by `estimate` of the import, then the measured size; idle sources are evicted least

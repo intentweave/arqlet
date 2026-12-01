@@ -14,8 +14,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   bounded. A bounded import's answer carries `kept` and `dropped`, each `{roots, nodes, edges}` (an edge counts when it has a
   target; absent when nothing was dropped, so unbounded answers are unchanged). A patch (also `change` and an applied `diff`) on a
   bounded view applies to the whole graph and the view is laid out again over the same selection (its nodes without the removed,
-  plus the added and their containers), from the earlier drawing where the incremental patch's share limits allow, else from the
-  start; a view edit that changes the source graph (`shape`, `port`, `direction`, `add`, `restore`) follows in the whole graph.
+  plus the added and their containers, and the containers above moved nodes), from the earlier drawing where the incremental
+  patch's share limits (counted in the view's edges, not the whole graph's) allow, else from the start. A patch cannot grow the
+  view past its `limit`: an added node joins, in the patch's order, only while the selection has fewer than `limit` nodes; the
+  rest are in the whole graph only and the answer says how many (`droppedFromView`). The selection evolves per patch by one
+  rule, so patches deferred and laid out together give the view that applying them one by one gives; a view edit that changes the source graph (`shape`, `port`, `direction`, `add`, `restore`) follows in the whole graph.
   `diff` against a bounded session compares with the whole graph (it used to answer `expressible: false`). Stateless and split
   hosts: the snapshot of a bounded import carries `fullGraph` and is never lean (`omitSource` leaves it in), so it is as large as
   the graph (a host that cannot send that sends its selection as the graph, or uses a session); a snapshot of an earlier engine
@@ -33,10 +36,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   indexes and leaves the first layout for the first request that needs the drawing, with the machinery of deferred patches
   (#294): the answer has `layoutPending: true`, `layoutRevision: null` and no scene. `query` on the graph, `payload`, `content`,
   `changesSince`, `memory`, `estimate`, `diff` without `apply` and `layout` with `compute: false` answer without a layout and as
-  after an import with one; `neighbourhood`, `trace`, `details`, `find`, `peek` and every drawing request lay out first, once, and the
-  snapshot, scene and `export` are the immediate import's byte for byte. A deferring `patch`, `change` or `diff` before the first
-  layout applies to the graph and prepares the import again from it (no layout work); the first drawing is then the import's of
-  the patched graph. `dispatch` refuses `layout: "defer"`. `session.import(graph, {layout: 'defer'})` in
+  after an import with one; `neighbourhood`, `trace` and `find` answer from the placeholder, without a layout, with the answers they give after it (a view
+  with buses or hub references, and a session with a patch pending, lay out first as before); `details` of a node answers
+  without its `bounds` and with `layoutPending: true`; `details` of an edge, `peek` and every drawing request lay out first,
+  once, and the snapshot, scene and `export` are the immediate import's byte for byte. A deferring `patch`, `change` or `diff`
+  before the first layout is recorded like any deferred patch (no layout work); the first drawing is the import's, and the
+  patches are laid out from it as one patch, so with one patch the snapshot equals the immediate session's. `dispatch` refuses `layout: "defer"`. `session.import(graph, {layout: 'defer'})` in
   `@arqlet/engine-client`. **The source cache's sessions** (they are put in `onDemand` before the import) therefore import
   without a layout: the first `scene()` pays for it, and a source refreshed by `diff` before it was first drawn is drawn as an
   import of the latest revision, not as the older drawing patched. Measured at 100k and 1M generated nodes with many roots

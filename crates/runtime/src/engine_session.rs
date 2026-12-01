@@ -389,6 +389,13 @@ impl EngineSession {
             source.shrink_to_fit();
             load.snapshot.source_graph = Some(std::sync::Arc::new(source));
         }
+        // The whole graph of a bounded view (#349) is trimmed the same way.
+        if let Some(full) = load.snapshot.full_graph.take() {
+            let mut full =
+                std::sync::Arc::try_unwrap(full).unwrap_or_else(|shared| (*shared).clone());
+            full.shrink_to_fit();
+            load.snapshot.full_graph = Some(std::sync::Arc::new(full));
+        }
         self.snapshot = Some(load.snapshot);
         self.columns = None;
         self.pending = None;
@@ -498,11 +505,7 @@ impl EngineSession {
         let Some(mut placeholder) = self.snapshot.take() else {
             return Err("The session has no view yet".into());
         };
-        let crate::deferred::Initial {
-            mut prepared,
-            limit,
-            options,
-        } = *initial;
+        let mut prepared = initial.prepared;
         let shell = placeholder.graph.shell();
         prepared.put_laid_out(std::mem::replace(&mut placeholder.graph, shell));
         match crate::layout_prepared_keeping(prepared) {
@@ -510,16 +513,13 @@ impl EngineSession {
                 snapshot.revision = placeholder.revision;
                 snapshot.base_revision = placeholder.base_revision;
                 self.snapshot = Some(snapshot);
+                self.pending = Some(pending);
                 self.columns = None;
                 Ok(())
             }
             Err((error, mut prepared)) => {
                 placeholder.graph = prepared.take_laid_out();
-                pending.initial = Some(Box::new(crate::deferred::Initial {
-                    prepared,
-                    limit,
-                    options,
-                }));
+                pending.initial = Some(Box::new(crate::deferred::Initial { prepared }));
                 self.snapshot = Some(placeholder);
                 self.pending = Some(pending);
                 Err(error)
@@ -602,6 +602,24 @@ impl EngineSession {
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
         // drawing before), so that is checked first; the layout then makes the next version, which the request takes.
         // The layout is undone when the request itself is then refused (a bad argument), so a refused request changes nothing.
+        // Provisional (#350): a read that needs only the graph and the view's projection answers from the placeholder of a
+        // deferred import without making the first layout.
+        if self.reads_from_placeholder(v) {
+            let snapshot = self.current()?;
+            let op = v["op"].as_str().unwrap_or_default();
+            let answer = match op {
+                "neighbourhood" => crate::trace::neighbourhood_on(snapshot, v)?,
+                "trace" => crate::trace::trace_on(snapshot, v)?,
+                "find" => crate::find::find_on_with(snapshot, v, Some(&self.content))?,
+                _ => crate::details::details_on_with(snapshot, v, Some(&self.content))?,
+            };
+            // The boxes of a node are not known yet: `details` says the drawing is pending.
+            return Ok(if op == "details" {
+                self.with_pending(answer)
+            } else {
+                answer
+            });
+        }
         if self.pending.is_some() && needs_layout(v) {
             self.check_expected(v)?;
             let undo = self.lay_out_pending()?;
@@ -948,6 +966,29 @@ impl EngineSession {
         self.with_pending(answer)
     }
 
+    /// Provisional (#350): whether `v` is a read of a deferred import's placeholder that gives the answer it gives once the
+    /// layout exists, so it does not need the layout: `neighbourhood`, `trace` and `find` read the graph and the visible
+    /// nodes and edges of the view's projection (which the placeholder has), and `details` of a node reads those and adds the
+    /// node's bounds, which it leaves out (`layoutPending` says so). Not after a patch (the view is then the earlier one), and
+    /// not for a view with buses (their lines come from the layout) or hub references.
+    fn reads_from_placeholder(&self, v: &Value) -> bool {
+        let (Some(pending), Some(snapshot)) = (&self.pending, &self.snapshot) else {
+            return false;
+        };
+        if pending.initial.is_none()
+            || pending.patches > 0
+            || !snapshot.graph.buses.is_empty()
+            || snapshot.options.hub_refs.is_some()
+        {
+            return false;
+        }
+        match v["op"].as_str() {
+            Some("neighbourhood" | "trace" | "find") => true,
+            Some("details") => v.get("edgeId").is_none_or(Value::is_null),
+            _ => false,
+        }
+    }
+
     /// `answer` with the fields that say the layout is pending (`layoutPending`, `layoutRevision`, `pendingPatches`), when it
     /// is; as it is otherwise.
     fn with_pending(&self, mut answer: Value) -> Value {
@@ -991,12 +1032,42 @@ impl EngineSession {
         let Some(pending) = self.pending.as_ref() else {
             return Ok(None);
         };
-        // Provisional (#350): the first layout of an import. A request refused after it keeps the layout (it is what an
-        // immediate import gave), so nothing is handed back to undo.
+        // Provisional (#350): the first layout of an import is made as the import makes it. Patches recorded before it are
+        // laid out from it, as one patch (what a session that imported with a layout and then deferred them does); a request
+        // refused after it keeps the layout, so nothing is handed back to undo.
         if pending.initial.is_some() {
+            let patched = self.snapshot.as_ref().map(|s| {
+                (
+                    s.source_graph.clone(),
+                    s.full_graph.clone(),
+                    s.structure.clone(),
+                    s.revision,
+                    s.omitted_unresolved_edges,
+                )
+            });
+            let patches = pending.patches;
             self.lay_out_first()?;
-            return Ok(None);
+            if patches == 0 {
+                self.pending = None;
+                return Ok(None);
+            }
+            if let (Some(s), Some((source, full, structure, revision, omitted))) =
+                (self.snapshot.as_mut(), patched)
+            {
+                if s.full_graph.is_some() {
+                    // The selection's graph stays the drawing's; the patches changed the whole graph.
+                    s.full_graph = full;
+                } else {
+                    s.source_graph = source;
+                    s.structure = structure;
+                }
+                s.revision = revision;
+                s.omitted_unresolved_edges = omitted;
+            }
         }
+        let Some(pending) = self.pending.as_ref() else {
+            return Ok(None);
+        };
         let snapshot = self.current()?;
         let source = snapshot
             .source_graph
@@ -1023,7 +1094,18 @@ impl EngineSession {
             patch_omitted: None,
         };
         let result = if bounded.is_some() {
-            crate::patch::lay_out_bounded(snapshot, &pending.added, laid)?
+            let selection = match &pending.selection {
+                Some(selection) => selection.clone(),
+                None => snapshot
+                    .source_graph
+                    .as_deref()
+                    .unwrap_or(&snapshot.graph)
+                    .nodes
+                    .iter()
+                    .map(|n| n.id.clone())
+                    .collect(),
+            };
+            crate::patch::lay_out_bounded(snapshot, &selection, pending.edges.re_ended(), laid)?
         } else {
             crate::patch::lay_out(snapshot, laid)?
         };
@@ -1129,11 +1211,6 @@ impl EngineSession {
             }
             return self.summary(with_scene).map(Some);
         }
-        // Provisional (#350): before the first layout of an import a patch changes the graph, and the import is prepared
-        // again from it (the drawing is made once, for the graph as it is then).
-        if self.pending.as_ref().is_some_and(|p| p.initial.is_some()) {
-            return self.patch_first(&patch, defer, with_scene).map(Some);
-        }
         self.release_structure_unless_patchable(true);
         let staged = crate::patch::stage(self.current()?, &patch)?;
         let stash = self.stash();
@@ -1148,7 +1225,34 @@ impl EngineSession {
         let pending = self
             .pending
             .get_or_insert_with(|| Pending::new(snapshot.revision, staged.edges_before));
+        // The first patch before the first layout of an import: the drawing it will be laid out from is the import's.
+        if pending.initial.is_some() && pending.patches == 0 {
+            pending.layout_revision = snapshot.revision;
+            pending.edges_before = staged.edges_before;
+        }
         pending.record(&staged);
+        // Provisional (#349): the selection of a bounded view evolves per patch, as when each patch is laid out at once.
+        let mut left_out = 0;
+        if snapshot.full_graph.is_some() {
+            let selection = pending.selection.get_or_insert_with(|| {
+                snapshot
+                    .source_graph
+                    .as_deref()
+                    .unwrap_or(&snapshot.graph)
+                    .nodes
+                    .iter()
+                    .map(|n| n.id.clone())
+                    .collect()
+            });
+            left_out = crate::patch::next_selection(
+                selection,
+                &staged.removed,
+                &staged.nodes_added,
+                &staged.nodes_moved,
+                &staged.source,
+                snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT),
+            );
+        }
         snapshot.omitted_unresolved_edges =
             patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
         // Provisional (#349): on a bounded view the patch changes the whole graph; the selection's graph and structure stay
@@ -1169,53 +1273,12 @@ impl EngineSession {
                 return Err(error);
             }
         }
-        self.summary(with_scene).map(Some)
-    }
-
-    /// Provisional (#350): a patch before the first layout of a deferred import. No layout work: the patched graph is imported
-    /// again up to its layout (`defer_import`, with the limit and options of the import), the revision advances, and the layout
-    /// stays pending unless the patch asks for it (`layout: "now"`, which makes it).
-    fn patch_first(
-        &mut self,
-        patch: &arqlet_model::GraphPatch,
-        defer: bool,
-        with_scene: bool,
-    ) -> Result<Value, String> {
-        let staged = crate::patch::stage(self.current()?, patch)?;
-        let (limit, options) = {
-            let initial = self
-                .pending
-                .as_ref()
-                .and_then(|p| p.initial.as_ref())
-                .ok_or("No first layout is pending")?;
-            (initial.limit, initial.options.clone())
-        };
-        let revision = self
-            .current()?
-            .revision
-            .checked_add(1)
-            .ok_or("Revision overflow")?;
-        let omitted = patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
-        let graph = std::sync::Arc::try_unwrap(staged.source).unwrap_or_else(|a| (*a).clone());
-        let (mut snapshot, mut initial) = crate::defer_import(graph, limit, &options)?;
-        snapshot.revision = revision;
-        snapshot.omitted_unresolved_edges = omitted;
-        initial.prepared.set_omitted(omitted);
-        let backup = (!defer).then(|| (self.snapshot.take(), self.pending.clone()));
-        let mut pending = self.pending.take().ok_or("No first layout is pending")?;
-        pending.patches += 1;
-        pending.initial = Some(Box::new(initial));
-        self.snapshot = Some(snapshot);
-        self.pending = Some(pending);
-        self.columns = None;
-        if let Some((before, pending)) = backup {
-            if let Err(error) = self.lay_out_first() {
-                self.snapshot = before;
-                self.pending = pending;
-                return Err(error);
-            }
+        let mut answer = self.summary(with_scene)?;
+        // Provisional (#349): added nodes the view's limit left out of the drawing (they are in the whole graph).
+        if left_out > 0 {
+            answer["droppedFromView"] = json!(left_out);
         }
-        self.summary(with_scene)
+        Ok(Some(answer))
     }
 
     /// The kept snapshots (`keep`): their view graphs, boxes and routes, and a source graph only when it is not the one
@@ -1539,7 +1602,6 @@ impl EngineSession {
         // A patch that defers its layout changes the source graph, the structure and the revision only: those are put back
         // when the payload is refused, without a copy of the whole snapshot (#294).
         let light = defer
-            && !self.pending.as_ref().is_some_and(|p| p.initial.is_some())
             && has_patch
             && self.snapshot.as_ref().is_some_and(|s| {
                 serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())

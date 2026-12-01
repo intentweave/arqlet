@@ -337,12 +337,44 @@ fn a_deferred_import_answers_the_graph_requests_like_an_immediate_one() {
         );
         assert!(deferred.layout_pending(), "a query does not lay out");
     }
-    let a = reached(&mut deferred, "p39f4", 2);
+    // Reads of the graph and the projection answer from the placeholder: no layout, and the answer an immediate import gives.
+    let near = json!({"op": "neighbourhood", "nodeId": "p39f4", "hops": 2});
+    let a = ok(deferred.run_value(&near));
     assert!(
-        !deferred.layout_pending(),
-        "a neighbourhood reports what the view shows"
+        deferred.layout_pending(),
+        "a neighbourhood needs no drawing"
     );
-    assert_eq!(a, reached(&mut immediate, "p39f4", 2));
+    assert_eq!(a, ok(immediate.run_value(&near)));
+    for request in [
+        json!({"op": "trace", "from": "p0f0", "to": "p0f3"}),
+        json!({"op": "find", "query": "fn 3."}),
+    ] {
+        let a = deferred.run_value(&request);
+        assert!(deferred.layout_pending(), "{request}");
+        assert_eq!(a, immediate.run_value(&request), "{request}");
+    }
+    // `details` of a node leaves its bounds out and says the drawing is pending; everything else is the immediate answer.
+    let request = json!({"op": "details", "nodeId": "p0f1"});
+    let mut a = ok(deferred.run_value(&request));
+    assert!(deferred.layout_pending());
+    assert_eq!(a["layoutPending"], true);
+    let mut b = ok(immediate.run_value(&request));
+    for answer in [&mut a, &mut b] {
+        let node = answer["node"].as_object_mut().unwrap();
+        node.remove("bounds");
+        let map = answer.as_object_mut().unwrap();
+        map.remove("layoutPending");
+        map.remove("layoutRevision");
+        map.remove("pendingPatches");
+    }
+    assert_eq!(a, b);
+    // A drawing request makes the layout.
+    ok(deferred.run_value(&json!({"op": "find", "query": "x", "key": null, "limit": 1})));
+    let first = ok(deferred.run_value(&json!({"op": "scene"})));
+    assert!(
+        first.get("laidOut").is_some() || !deferred.layout_pending(),
+        "{first}"
+    );
     assert_eq!(export(&mut deferred), export(&mut immediate));
 }
 
@@ -358,26 +390,15 @@ fn a_patch_before_the_first_layout_does_no_layout_work() {
     assert_eq!(a["revision"], 1);
     assert!(deferred.layout_pending());
     // The graph is the patched one for what reads it.
-    let (mut twin, _) = {
-        let mut g = graph.clone();
-        g["nodes"]
-            .as_array_mut()
-            .unwrap()
-            .extend(patch["nodes"].as_array().unwrap().clone());
-        g["edges"]
-            .as_array_mut()
-            .unwrap()
-            .extend(patch["edges"].as_array().unwrap().clone());
-        import(&g, 1000, json!({}))
-    };
-    assert_eq!(reached(&mut deferred, "z", 2), reached(&mut twin, "z", 2));
-    // The same drawing as an import of the patched graph; only the revision differs.
-    let geometry = |s: &mut EngineSession| {
-        let mut scene = ok(s.run_value(&json!({"op": "scene"})))["scene"].clone();
-        scene.as_object_mut().unwrap().remove("revision");
-        scene
-    };
-    assert_eq!(geometry(&mut deferred), geometry(&mut twin));
+    let (mut immediate, _) = import(&graph, 1000, json!({}));
+    ok(immediate.run_value(&json!({"op": "patch", "patch": patch, "scene": false})));
+    assert_eq!(
+        reached(&mut deferred, "z", 2),
+        reached(&mut immediate, "z", 2)
+    );
+    // The first drawing is the import's, and the patch laid out from it: the immediate session's snapshot, byte for byte.
+    assert_eq!(export(&mut deferred), export(&mut immediate));
+    assert!(!deferred.layout_pending());
     // A change whose payload is refused leaves the pending import as it was.
     let (mut s, _) = import(&graph, 1000, json!({"layout": "defer"}));
     let refused = s.run_value(
@@ -386,13 +407,159 @@ fn a_patch_before_the_first_layout_does_no_layout_work() {
     assert_eq!(refused["ok"], false, "{refused}");
     assert!(s.layout_pending());
     assert_eq!(s.run_value(&json!({"op": "memory"}))["nodes"], 30);
-    // A patch that does not defer lays the first drawing out, for the patched graph.
+    // A patch that does not defer lays the first drawing out and the patch after it.
     let now = ok(s.run_value(&json!({"op": "patch", "patch": patch, "scene": false})));
     assert!(
         now.get("layoutPending").is_none() && !s.layout_pending(),
         "{now}"
     );
-    assert_eq!(geometry(&mut s), geometry(&mut twin));
+    assert_eq!(export(&mut s), export(&mut immediate));
+}
+
+fn view_of(s: &mut EngineSession) -> (Value, Value, Value) {
+    let e = export(s);
+    (
+        e["sourceGraph"]["nodes"].clone(),
+        e["graph"]["nodes"].clone(),
+        e["fullGraph"].clone(),
+    )
+}
+
+#[test]
+fn a_bounded_deferred_import_keeps_the_view_the_immediate_one_keeps() {
+    let graph = many_roots(GRAPH.0, GRAPH.1);
+    let (mut probe, _) = import(&graph, 60, json!({}));
+    let kept: Vec<String> = export(&mut probe)["sourceGraph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let root = (0..GRAPH.0)
+        .map(|r| format!("p{r}"))
+        .find(|id| !kept.contains(id))
+        .expect("a root the view dropped");
+    let other = (0..GRAPH.0)
+        .map(|r| format!("p{r}"))
+        .filter(|id| !kept.contains(id) && *id != root)
+        .last()
+        .unwrap();
+    let inside = kept.iter().find(|id| id.contains('f')).unwrap().clone();
+    let z = json!({"nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": root}]});
+    let steps = [
+        z.clone(),
+        json!({"removeNodes": ["z"]}),
+        // A node moves out of its container and back.
+        json!({"changeNodes": [{"id": inside, "parentId": other}]}),
+        json!({"changeNodes": [{"id": inside, "parentId": kept.iter().find(|k| k.starts_with('p') && !k.contains('f')).unwrap()}]}),
+    ];
+    // One patch before the first layout: the session's whole snapshot equals the immediate one's.
+    for step in [&steps[0], &steps[2]] {
+        let (mut deferred, _) = import(&graph, 60, json!({"layout": "defer"}));
+        let (mut immediate, _) = import(&graph, 60, json!({}));
+        let r = ok(deferred
+            .run_value(&json!({"op": "patch", "patch": step, "layout": "defer", "scene": false})));
+        assert_eq!(r["layoutPending"], true);
+        ok(immediate.run_value(&json!({"op": "patch", "patch": step, "scene": false})));
+        assert_eq!(export(&mut deferred), export(&mut immediate), "{step}");
+    }
+    // Several patches, laid out together or one by one: the same view (the selection and the whole graph).
+    for upto in [2, 4] {
+        let (mut deferred, _) = import(&graph, 60, json!({"layout": "defer"}));
+        let (mut immediate, _) = import(&graph, 60, json!({}));
+        for step in &steps[..upto] {
+            ok(deferred.run_value(
+                &json!({"op": "patch", "patch": step, "layout": "defer", "scene": false}),
+            ));
+            ok(immediate.run_value(&json!({"op": "patch", "patch": step, "scene": false})));
+        }
+        assert_eq!(
+            view_of(&mut deferred),
+            view_of(&mut immediate),
+            "{upto} patches"
+        );
+        // And once more with the first drawing made before the patches.
+        let (mut warm, _) = import(&graph, 60, json!({}));
+        for step in &steps[..upto] {
+            ok(warm.run_value(
+                &json!({"op": "patch", "patch": step, "layout": "defer", "scene": false}),
+            ));
+        }
+        assert_eq!(
+            view_of(&mut warm),
+            view_of(&mut immediate),
+            "{upto} patches, drawn first"
+        );
+    }
+}
+
+#[test]
+fn a_patch_cannot_grow_a_bounded_view_past_its_limit() {
+    let graph = many_roots(GRAPH.0, GRAPH.1);
+    let (mut s, _) = import(&graph, 60, json!({}));
+    let before = export(&mut s)["sourceGraph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .len();
+    let nodes: Vec<Value> = (0..40)
+        .map(|i| json!({"id": format!("new{i}"), "kind": "fn", "label": "n", "parentId": "p39"}))
+        .collect();
+    let a = ok(s.run_value(&json!({"op": "patch", "patch": {"nodes": nodes}, "scene": false})));
+    let e = export(&mut s);
+    let after = e["sourceGraph"]["nodes"].as_array().unwrap().len();
+    assert!(after <= before + 1, "{before} -> {after}");
+    assert!(a["droppedFromView"].as_u64().unwrap() > 0, "{a}");
+    // They are in the whole graph.
+    assert_eq!(e["fullGraph"]["nodes"].as_array().unwrap().len(), 240 + 40);
+    assert!(
+        reached(&mut s, "new39", 1)["nodes"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 1
+    );
+}
+
+#[test]
+fn the_edge_share_of_a_patch_is_counted_in_the_view() {
+    let mut graph = many_roots(GRAPH.0, GRAPH.1);
+    graph["defaultStrategy"] = json!("organic");
+    let (mut s, _) = import(&graph, 60, json!({"options": {"incrementalPatch": true}}));
+    let kept: Vec<String> = export(&mut s)["sourceGraph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    // Fifty edges outside the view (a quarter of the whole graph's) and none inside.
+    let outside: Vec<String> = (0..GRAPH.0)
+        .flat_map(|r| (1..GRAPH.1).map(move |f| (r, f)))
+        .filter(|(r, f)| {
+            !kept.contains(&format!("p{r}f{f}")) && !kept.contains(&format!("p{r}f{}", f - 1))
+        })
+        .map(|(r, f)| format!("c{r}-{f}"))
+        .take(50)
+        .collect();
+    assert_eq!(outside.len(), 50);
+    ok(s.run_value(&json!({"op": "patch", "patch": {"removeEdges": outside,
+        "nodes": [{"id": "q", "kind": "fn", "label": "q", "parentId": kept.iter().find(|k| !k.contains('f')).unwrap()}]},
+        "scene": false})));
+    let notes: Vec<String> = export(&mut s)["layoutDiagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d.as_str().unwrap().to_string())
+        .collect();
+    let incremental: Vec<&String> = notes
+        .iter()
+        .filter(|d| d.contains("incrementalPatch"))
+        .collect();
+    assert!(
+        incremental
+            .iter()
+            .any(|d| d.contains("incrementalPatch: local")),
+        "{incremental:?}"
+    );
 }
 
 #[test]

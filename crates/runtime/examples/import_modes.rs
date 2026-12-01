@@ -89,9 +89,32 @@ fn main() {
     let mode = args.get(2).map(String::as_str).expect("MODE");
     let limit: usize = args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10_000);
     let (graph, node_count, edge_count) = graph_text(nodes);
+    // The whole-graph copy a view edit of a bounded view makes (`arqlet_model::follow_source`), timed alone: a selection of
+    // the first 10 000 nodes, one shape changed, followed in the whole graph.
+    if mode == "follow" {
+        let full: arqlet_model::Graph = serde_json::from_str(&graph).unwrap();
+        let mut before = full.shell();
+        before.nodes = full.nodes.iter().take(limit).cloned().collect();
+        let mut after = before.clone();
+        after.nodes[1].shape = arqlet_model::NodeShape::Circle;
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let started = Instant::now();
+            let followed = arqlet_model::follow_source(&before, &after, &full);
+            times.push(((started.elapsed().as_secs_f64() * 1000. * 10.).round() / 10.));
+            assert_eq!(followed.nodes.len(), full.nodes.len());
+        }
+        println!(
+            "{}",
+            serde_json::json!({"nodes": node_count, "mode": mode, "followMs": times, "ok": true})
+        );
+        return;
+    }
     let layout = match mode {
         "immediate" => String::new(),
         "defer" | "defer-scene" => ",\"layout\":\"defer\"".to_string(),
+        // An import with its layout, then one interactive edit of the bounded view, timed alone.
+        "edit-shape" | "edit-direction" | "edit-patch" => String::new(),
         other => panic!("unknown mode {other}"),
     };
     let request = format!(
@@ -120,6 +143,32 @@ fn main() {
             row["memoryOpMs"] =
                 ((started.elapsed().as_secs_f64() * 1000. * 10.).round() / 10.).into();
             row["memoryNodes"] = memory["nodes"].clone();
+        }
+        if let Some(edit) = mode.strip_prefix("edit-") {
+            let (revision, version, node) = {
+                let snapshot = session.snapshot().expect("a snapshot");
+                (
+                    snapshot.revision,
+                    snapshot.layout_version,
+                    snapshot
+                        .graph
+                        .nodes
+                        .iter()
+                        .find(|n| n.parent_id.is_some())
+                        .map(|n| n.id.clone())
+                        .unwrap(),
+                )
+            };
+            let request = match edit {
+                "shape" => format!("{{\"op\":\"shape\",\"nodeId\":\"{node}\",\"shape\":\"circle\",\"expectedRevision\":{revision},\"expectedLayoutVersion\":{version},\"scene\":false}}"),
+                "direction" => format!("{{\"op\":\"direction\",\"direction\":\"tb\",\"expectedRevision\":{revision},\"expectedLayoutVersion\":{version},\"scene\":false}}"),
+                _ => "{\"op\":\"patch\",\"patch\":{\"nodes\":[{\"id\":\"zz\",\"kind\":\"fn\",\"label\":\"z\",\"parentId\":\"r5\"}]},\"scene\":false}".to_string(),
+            };
+            let started = Instant::now();
+            let answer: serde_json::Value = serde_json::from_str(&session.run(&request)).unwrap();
+            row["editMs"] = ((started.elapsed().as_secs_f64() * 1000. * 10.).round() / 10.).into();
+            row["editOk"] = answer["ok"].clone();
+            row["editError"] = answer["error"].clone();
         }
         if mode == "defer-scene" {
             let started = Instant::now();

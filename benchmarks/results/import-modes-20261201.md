@@ -69,3 +69,29 @@ identical in every fingerprint; `layerweave-code` (1 849 nodes at limit 100) and
 are bounded imports, so their full snapshot differs in metadata (the new `fullGraph` and `viewLimit`); `layerweave-code`
 reports "input changed" against the stored file on a regenerated dataset (the known drift) and "metadata only" against
 `7d676f8`.
+
+## Interactive edits of a bounded view (review follow-up, same day)
+
+One edit after an import with its layout (`import_modes NODES edit-shape|edit-direction|edit-patch`; rows in
+`import-edits-20261201.jsonl`), the edit's wall time alone, one run each, **on a machine under heavy load** (1-minute load 3
+to 17, in the rows). "Before" is the branch as first pushed (`3858468`), "after" the follow-up (selection set, in-place order
+of ports, no hash sets over the whole graph).
+
+| nodes | edit | before | after |
+|---|---|---|---|
+| 100k | shape | 12.4 s | 11.5 s |
+| 100k | direction | 11.7 s | 11.8 s |
+| 100k | patch | 10.8 s | 11.2 s |
+| 1M | shape | 11.8 s | 24.5 s |
+| 1M | direction | 31.2 s | 28.2 s |
+| 1M | patch | 11.3 s | 11.6 s |
+
+These do not show a cost of the whole graph that stands out of the noise, nor a gain: the layout of the 11 145-node view takes
+about 11 s in each row and dominates, and the 1M shape row (24.5 s against 11.8 s at similar load) and the 1M direction rows
+(28 to 31 s) are slower than their 100k rows by amounts the run-to-run variation under that load cannot explain or exclude. The
+part that is the whole graph's, `arqlet_model::follow_source` alone (`import_modes 1000000 follow`: 10 000-node selection, one
+shape changed, followed in the whole graph, three runs, load 10 to 20), takes **225 to 351 ms at 1M and 14 to 17 ms at 100k**.
+A `patch` still copies the whole graph's lists and validates the whole graph once (`patched_whole`); that was not separated
+from the layout here. An edit of a bounded view is therefore O(whole graph) in time and a transient copy in memory, not
+incremental in the whole graph; making it incremental needs the whole graph's lists shared (the nodes are a plain `Vec`) and a
+structure kept for the whole graph.

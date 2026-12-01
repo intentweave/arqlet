@@ -1061,14 +1061,7 @@ pub(crate) fn defer_import(
     let mut prepared = prepare_import(graph, limit, options)?;
     let laid_out = prepared.take_laid_out();
     let snapshot = prepared.placeholder(laid_out);
-    Ok((
-        snapshot,
-        deferred::Initial {
-            prepared,
-            limit,
-            options: options.clone(),
-        },
-    ))
+    Ok((snapshot, deferred::Initial { prepared }))
 }
 
 /// What an import lays out, prepared without laying it out: the selection, the structure and the projection of the first
@@ -1132,15 +1125,6 @@ impl PreparedImport {
         match self {
             PreparedImport::Projected { projected, .. } => *projected = graph,
             PreparedImport::Plain { graph: slot, .. } => *slot = graph,
-        }
-    }
-
-    /// Sets the count of edges left out for want of a target (a patch says it).
-    pub(crate) fn set_omitted(&mut self, count: usize) {
-        match self {
-            PreparedImport::Projected { omitted, .. } | PreparedImport::Plain { omitted, .. } => {
-                *omitted = count
-            }
         }
     }
 
@@ -1613,7 +1597,10 @@ pub fn add_node(
         .unwrap_or(&snapshot.graph)
         .clone();
     let id = format!("local:{}", snapshot.revision + 1);
-    if graph.nodes.iter().any(|n| n.id == id) {
+    // Also in the whole graph of a bounded view (#349).
+    if graph.nodes.iter().any(|n| n.id == id)
+        || snapshot.whole_graph().nodes.iter().any(|n| n.id == id)
+    {
         return Err("Local node ID collision".into());
     }
     // The parent in the source graph: in the view it may be a community, which only the view has.

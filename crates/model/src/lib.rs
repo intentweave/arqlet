@@ -5975,17 +5975,16 @@ mod validate_oracle_tests {
 }
 
 /// Provisional (#349): the whole graph after a view edit changed the selection's graph from `before` to `after` (a shape, a
-/// port, a direction, a local node): the same changes, by id, and `after`'s other fields. Costs a copy of the whole
-/// graph's lists, so only a view edit of a bounded view pays it.
+/// port, a direction, a local node): the same changes, by id, in the order an unbounded session's graph would have (a changed
+/// entry stays where it was, a removed one goes, a new one comes last), and `after`'s other fields. The sets it builds are
+/// the selection's, not the whole graph's; the lists are copied once (the whole graph is shared with the snapshot it came from).
 pub fn follow_source(before: &Graph, after: &Graph, full: &Graph) -> Graph {
-    let mut out = after.clone();
-    out.nodes = Vec::new();
-    out.ports = Vec::new();
-    out.edge_ports = Vec::new();
-    let was: std::collections::HashMap<&str, &Node> =
-        before.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let now: std::collections::HashMap<&str, &Node> =
-        after.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    use std::collections::HashMap;
+    let mut out = after.shell();
+    // Nodes.
+    let was: HashMap<&str, &Node> = before.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let now: HashMap<&str, &Node> = after.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    out.nodes = Vec::with_capacity(full.nodes.len());
     for n in &full.nodes {
         match (was.get(n.id.as_str()), now.get(n.id.as_str())) {
             (Some(_), None) => {}
@@ -5993,54 +5992,78 @@ pub fn follow_source(before: &Graph, after: &Graph, full: &Graph) -> Graph {
             _ => out.nodes.push(n.clone()),
         }
     }
-    let known: std::collections::HashSet<&str> = full.nodes.iter().map(|n| n.id.as_str()).collect();
     out.nodes.extend(
         after
             .nodes
             .iter()
-            .filter(|n| !known.contains(n.id.as_str()))
+            .filter(|n| !was.contains_key(n.id.as_str()))
             .cloned(),
     );
-    // Ports of the selection's nodes are replaced by the selection's; those of the other nodes stay.
-    out.ports = full
-        .ports
-        .iter()
-        .filter(|p| !now.contains_key(p.node_id.as_str()) && !was.contains_key(p.node_id.as_str()))
-        .cloned()
-        .chain(after.ports.iter().cloned())
-        .collect();
-    let now_edges: std::collections::HashMap<&str, &Edge> =
-        after.edges.iter().map(|e| (e.id.as_str(), e)).collect();
-    let was_edges: std::collections::HashSet<&str> =
-        before.edges.iter().map(|e| e.id.as_str()).collect();
+    // Ports, by id: a port the selection dropped goes, one it changed stays in place, a new one comes last.
+    let was_ports: HashMap<&str, &Port> = before.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    let now_ports: HashMap<&str, &Port> = after.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    out.ports = Vec::with_capacity(full.ports.len());
+    for p in &full.ports {
+        match (was_ports.get(p.id.as_str()), now_ports.get(p.id.as_str())) {
+            (Some(_), None) => {}
+            (Some(b), Some(a)) if a != b => out.ports.push((*a).clone()),
+            _ => out.ports.push(p.clone()),
+        }
+    }
+    out.ports.extend(
+        after
+            .ports
+            .iter()
+            .filter(|p| !was_ports.contains_key(p.id.as_str()))
+            .cloned(),
+    );
+    // Edges.
+    let was_edges: HashMap<&str, &Edge> = before.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let now_edges: HashMap<&str, &Edge> = after.edges.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut edges: Vec<Edge> = Vec::with_capacity(full.edges.len());
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for e in full.edges.iter() {
-        seen.insert(e.id.as_str());
-        if was_edges.contains(e.id.as_str()) {
-            if let Some(a) = now_edges.get(e.id.as_str()) {
-                edges.push((*a).clone());
-            }
-        } else {
-            edges.push(e.clone());
+        match (was_edges.get(e.id.as_str()), now_edges.get(e.id.as_str())) {
+            (Some(_), None) => {}
+            (Some(b), Some(a)) if a != b => edges.push((*a).clone()),
+            _ => edges.push(e.clone()),
         }
     }
     edges.extend(
         after
             .edges
             .iter()
-            .filter(|e| !seen.contains(e.id.as_str()))
+            .filter(|e| !was_edges.contains_key(e.id.as_str()))
             .cloned(),
     );
     out.edges = edges.into();
-    out.edge_ports = full
+    // Edge ports, by edge id.
+    let was_bind: HashMap<&str, &EdgePorts> = before
         .edge_ports
         .iter()
-        .filter(|b| {
-            !was_edges.contains(b.edge_id.as_str()) && !now_edges.contains_key(b.edge_id.as_str())
-        })
-        .cloned()
-        .chain(after.edge_ports.iter().cloned())
+        .map(|b| (b.edge_id.as_str(), b))
         .collect();
+    let now_bind: HashMap<&str, &EdgePorts> = after
+        .edge_ports
+        .iter()
+        .map(|b| (b.edge_id.as_str(), b))
+        .collect();
+    out.edge_ports = Vec::with_capacity(full.edge_ports.len());
+    for b in &full.edge_ports {
+        match (
+            was_bind.get(b.edge_id.as_str()),
+            now_bind.get(b.edge_id.as_str()),
+        ) {
+            (Some(_), None) => {}
+            (Some(x), Some(a)) if a != x => out.edge_ports.push((*a).clone()),
+            _ => out.edge_ports.push(b.clone()),
+        }
+    }
+    out.edge_ports.extend(
+        after
+            .edge_ports
+            .iter()
+            .filter(|b| !was_bind.contains_key(b.edge_id.as_str()))
+            .cloned(),
+    );
     out
 }
