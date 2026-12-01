@@ -62,6 +62,16 @@ test('errors are answers, and a refused load keeps what was loaded', {skip}, asy
   assert.match(engine.query('MATCH (n RETURN n').error, /^query syntax:/);
   assert.match(engine.query('CREATE (n)').error, /^query unsupported:/);
   assert.match(engine.query('MATCH (a), (b), (c) RETURN count(*)', {maxSteps: 5}).error, /^query limit:/);
+  // Opt in: the rows found so far instead of the error, marked; without the option nothing changes.
+  const walk = 'MATCH (a)-[r*1..6]-(b) WHERE size(r) >= 0 RETURN count(*) AS n';
+  assert.match(engine.query(walk, {maxSteps: 5}).error, /^query limit:/);
+  const partial = engine.query(walk, {maxSteps: 5, overBudget: 'answer'});
+  assert.equal(partial.ok, true, partial.error);
+  assert.deepEqual(engine.query(walk, {maxSteps: 5, overBudget: 'answer'}), partial, 'deterministic');
+  assert.equal(partial.truncated, true);
+  assert.equal(engine.query('MATCH (n) RETURN count(*)', {overBudget: 'answer'}).truncated, false);
+  assert.equal('truncated' in engine.query('MATCH (n) RETURN count(*)'), false);
+  assert.match(engine.query('RETURN 1', {overBudget: 'sometimes'}).error, /overBudget/);
   assert.match(engine.load(graph, {payload: {nodes: {main: {label: 'x'}}}}).error, /`label` is a property of the model/);
   assert.equal(engine.load({nodes: 3}).ok, false);
   assert.deepEqual(engine.query('MATCH (n) RETURN count(*)').rows, [[3]]);

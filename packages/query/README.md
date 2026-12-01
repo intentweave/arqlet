@@ -57,15 +57,26 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
   `trim([BOTH | LEADING | TRAILING] [c] FROM s)`), `replace`, `substring`, `left`, `right`, `split`, `reverse`. Text is counted in characters. `toString` of a float is limited to 0 and magnitudes from 0.001 up to
   10 000 000.
 
-Not supported: writing, other functions (number conversions, list and mathematical functions), `[..]` without a bound,
+Not supported: writing, other functions (number conversions, list and mathematical functions),
 map projection (`n {.name}`), pattern comprehension, `all`/`any`/`none`/`single`, the power operator, path variables,
 `RETURN *`, label expressions, `shortestPath`, quantified paths, `COUNT { }` and `COLLECT { }` subqueries, `exists(n.prop)` (write `n.prop IS NOT NULL`), and an aggregation, `ORDER BY`, `SKIP`, `LIMIT` or `DISTINCT` inside `EXISTS`. A query that
-uses one of these is answered with an error, never with a partial result.
+uses one of these is answered with an error. A query that runs out of its limits is an error too, unless it opts in to a
+partial answer (`overBudget`, below).
 
 ## Limits and cost
 
 - A query stops at `maxSteps` (default 20 000 000 steps of work), `maxRows` (2 000 000 rows held) or `maxHops` (64, for
   an unbounded `*`). The defaults are provisional and not yet measured against time.
+- `overBudget: 'answer'` (provisional) answers, where `maxSteps` or `maxRows` runs out in an expansion of the main pipeline
+  (a variable-length step, or a one-hop step), with the rows that step had found and `truncated: true` instead of the error.
+  The operations after it run on those rows within one further allowance: the budget of the whole query is then three times
+  `maxSteps`. Only the first cut is made; a later expansion, another operation or an `EXISTS` that runs out, and the hop limit,
+  are errors. A count or list is of what was found. The default, `'error'`, is the limit error; the same budget gives the
+  same answer.
+- A variable-length step goes breadth first (one row per end node, so it stays cheap on dense graphs) when the order and the
+  number of paths cannot show, which for ids needs a sort on the id: `MATCH (a {id: 'x'})-[*1..6]-(b) RETURN DISTINCT id(b) AS i
+  ORDER BY i` is breadth first, while `... RETURN DISTINCT b.id` without the `ORDER BY` walks every path (its rows come in the
+  order of the walk). Also breadth first: `WITH id(b) AS i ORDER BY i RETURN collect(DISTINCT i)` and `count(DISTINCT id(b))`.
 - A query text is at most 65 536 bytes, and the parser refuses deep nesting (brackets, `NOT`, long operator chains).
 - A computed value holds at most 16 MiB. The memory of a query as a whole (many rows of large values) is not limited,
   and the step budget counts the items a list comprehension visits, not the size of the values it copies.

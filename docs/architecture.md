@@ -470,11 +470,13 @@ uses the index only when both still match; the content revision is checked as be
 A dependency of `arqlet-query-cypher` since stage M1 began (ADR 0021 accepted 2026-11-21). It was recorded here first, as
 the project rules ask before third-party code is taken in. The `Cargo.lock` pins the crates below.
 
-- `decypher` 0.4.2 (exact; `EUPL-1.2 OR MIT OR Apache-2.0`, used under `MIT OR Apache-2.0`;
+- `decypher` 0.5.0 (exact; `EUPL-1.2 OR MIT OR Apache-2.0`, used under `MIT OR Apache-2.0`;
   https://github.com/sunsided/decypher), a Rust parser for openCypher with a lossless syntax tree, a typed AST and a
-  scope-resolved HIR. Upstream revision `f7b864fbf5fe26b34d8699e283180e9ee429d08d` (tag `v0.4.2`, 2026-11-30; the revision
+  scope-resolved HIR. Upstream revision `eecb87c0aa87556c41628042f1ed121e8bad6f78` (tag `v0.5.0`, 2026-12-01; the revision
   is what the crate's `.cargo_vcs_info.json` names). crates.io checksum
-  `cf8195e2f9210a42664a14868c18f71580158a2bdbbdd9bf521a0b5e1be815e8`. Before it: 0.4.1, revision
+  `29517062670db678a73304d9372ff84ece52d72775e493d09cef12d69192fbf3`. Before it: 0.4.2, revision
+  `f7b864fbf5fe26b34d8699e283180e9ee429d08d`, checksum `cf8195e2f9210a42664a14868c18f71580158a2bdbbdd9bf521a0b5e1be815e8`;
+  0.4.1, revision
   `1a6e02625fc23b91777f99a75c0ff47aee047f15`, checksum `f67fafc43c4107ba8b9cfc28e318ef6ae39aad1178d1082b36604b4256b10772`;
   0.4.0, revision
   `88c74b064fc73aa0a567e4ce8e504c9f96f4d09c`, checksum `f921cb0f868e9a961613782974cc4a60a76648a3e4f7719991cbdd53d35eaeed`;
@@ -489,7 +491,7 @@ the project rules ask before third-party code is taken in. The `Cargo.lock` pins
 - Its runtime dependencies with default features, with their license expressions as `cargo tree` printed them on
   2026-11-21: `rowan` 0.17.0 (`MIT OR Apache-2.0`), `countme` 3.0.1 (`MIT OR Apache-2.0`), `hashbrown` 0.14.5
   (`MIT OR Apache-2.0`), `memoffset` 0.9.1 (`MIT`), `rustc-hash` 1.1.0 (`Apache-2.0/MIT`), `ryu` 1.0.23
-  (`Apache-2.0 OR BSL-1.0`), `text-size` 1.1.1 (`MIT OR Apache-2.0`) and `unicode-ident` 1.0.27
+  (`Apache-2.0 OR BSL-1.0`; no longer a dependency since decypher 0.5.0), `text-size` 1.1.1 (`MIT OR Apache-2.0`) and `unicode-ident` 1.0.27
   (`(MIT OR Apache-2.0) AND Unicode-3.0`). Check the `Unicode-3.0` notice of `unicode-ident` at adoption.
 - Notices: the MIT and Apache-2.0 licenses these crates are used under require their copyright and license notices to
   accompany a distribution (confirm per crate at adoption, as some offer other options). For the npm package of the
@@ -499,7 +501,7 @@ the project rules ask before third-party code is taken in. The `Cargo.lock` pins
   npm package `@arqlet/query` links these crates and gets its notices the same way; every one of them ships its license
   files (checked 2026-11-25). The project distributes no native binaries today; if it does, they need the same.
 - The defects that shaped its use (upstream issues #132 to #134: constructs dropped between the syntax tree and the HIR)
-  are fixed in 0.3.0, 0.4.0 gives the column order in the HIR, and 0.4.1 orders a `WITH`'s `WHERE` after its `ORDER BY`, `SKIP` and `LIMIT`; ADR 0021 records them and how the guard changed. The fallback front end is https://github.com/a-poor/open-cypher (0.5.0, Apache-2.0); it is not a
+  are fixed in 0.3.0, 0.4.0 gives the column order in the HIR, 0.4.1 orders a `WITH`'s `WHERE` after its `ORDER BY`, `SKIP` and `LIMIT`, and 0.5.0 reads `list[..]` (#213) and adds Cypher 25 syntax (match and path modes and query options, which the guard refuses); ADR 0021 records them and how the guard changed. The fallback front end is https://github.com/a-poor/open-cypher (0.5.0, Apache-2.0); it is not a
   dependency, and the same record is made before it would become one.
 
 ## Dependency of the native Node adapter (ADR 0030)

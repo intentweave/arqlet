@@ -33,7 +33,9 @@ pub trait GraphStore {
     fn node_label(&self, node: NodeId) -> &str;
 
     /// A property of a node: a virtual one (`id`, `kind`, `label`, `parentId`) or one of the payload. `Value::Null` when
-    /// the node has none.
+    /// the node has none. The `id` is a string (or null for a store that has none): the executor relies on it to visit a
+    /// node once where a projection of `id(b)` could not tell the walks to it apart (#351); two values that group together
+    /// but print differently, such as `1` and `1.0`, must not occur there.
     fn node_property(&self, node: NodeId, key: &str) -> Value;
 
     /// The number of edges.
