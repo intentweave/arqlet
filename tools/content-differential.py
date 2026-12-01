@@ -6,7 +6,7 @@ at the first answer that differs byte for byte. Answers that report memory are n
     python3 tools/content-differential.py OLD_BIN NEW_BIN [seeds] [steps]
 
 The messages: an import, then payloads (set, unset, dropKeys, clear, refused ones, marks of what is loaded for sessions that
-load on demand), patches (added nodes, kind changes, removals), changes, and between them `content`, `details`, `find`,
+load on demand), patches (added nodes, kind changes, removals), changes, and between them `content`, `details`, `find`, `neighbourhood` (#352),
 `query` (equality, IN, ORDER BY pages, budgets), `changesSince` (the change log a replica reads), `export`, and a checkpoint round trip (`content` into `load`).
 """
 import json
@@ -157,6 +157,22 @@ def messages(seed, steps):
             yield {"session": 1, "request": {"op": "details", "nodeId": f"n{r.randrange(NODES)}"}}
             yield {"session": 1, "request": {"op": "details", "edgeId": f"e{r.randrange(160)}"}}
             yield {"session": 1, "request": {"op": "find", "query": "a", "key": r.choice(["k_str", "k_int", "k_mixed"]), "limit": 1000}}
+            # #352: the reads from the session's kept structures (neighbourhood, details of nodes and lines, find by label, id
+            # and key, with kinds and limits); an old binary answers them over the whole graph, so they must agree.
+            hood = {"op": "neighbourhood", "hops": r.randrange(4), "direction": r.choice(["out", "in", "both"])}
+            if r.randrange(2):
+                hood["nodeId"] = node_id(r)
+            else:
+                hood["nodeIds"] = [node_id(r), node_id(r)]
+            if r.randrange(3) == 0:
+                hood["edgeKinds"] = [r.choice(["uses", "calls"])]
+            yield {"session": 1, "request": hood}
+            yield {"session": 1, "request": {"op": "details", "nodeId": "pkg" if r.randrange(4) == 0 else node_id(r)}}
+            yield {"session": 1, "request": {"op": "details", "edgeId": edge_id(r), "limit": r.choice([1, 5, 50])}}
+            yield {"session": 1, "request": {"op": "find", "query": r.choice(["node 1", "n1", "PKG", "é", "kind", "2"]),
+                                             "limit": r.choice([0, 3, 1000])}}
+            yield {"session": 1, "request": {"op": "find", "query": r.choice(WORDS + ["1", "-0", "1.5"]) or "a",
+                                             "key": r.choice(KEYS), "nodeKinds": [f"kind{r.randrange(3)}"], "limit": 7}}
             for q, params in queries(r):
                 req = {"op": "query", "query": q, "params": params}
                 roll = r.randrange(4)

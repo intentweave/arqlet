@@ -118,6 +118,9 @@ struct Kept {
     /// Property indexes (#304), built on first use of a key: the nodes that have a value of the key, ordered by it. Each says
     /// which state of the column and of the row assignment it describes.
     orders: std::collections::HashMap<String, OrderEntry>,
+    /// Provisional (#352): the tree of the nodes (parent and children by position), for `details`, `find` and `neighbourhood`.
+    /// Made on first use; dropped by a patch (it is made again from the graph when a read needs it).
+    tree: Option<crate::reads::Tree>,
 }
 
 /// The content row of every node and edge of a graph (`NONE`: the id has no row), for the layouts of the content it was made for.
@@ -137,6 +140,45 @@ struct OrderEntry {
     layout: u64,
     stamp: u64,
     order: std::sync::Arc<arqlet_query_model::NodeOrder>,
+}
+
+/// The index of `key` over the nodes (made on first use, kept in `orders` while the column and the row assignment stay), when
+/// the session can use one: the content is complete, the column is of one type, and the row maps exist for `nodes` nodes.
+#[cfg(feature = "query")]
+fn order_of(
+    orders: &mut std::collections::HashMap<String, OrderEntry>,
+    content: &Content,
+    maps: &RowMaps,
+    key: &str,
+    nodes: usize,
+) -> Option<(
+    std::sync::Arc<arqlet_query_model::NodeOrder>,
+    crate::content::Kind,
+)> {
+    if content.loaded.is_some() {
+        return None;
+    }
+    let side = content.side(true);
+    let column = side.column(key)?;
+    let kind = column.kind()?;
+    if maps.nodes.len() != nodes {
+        return None;
+    }
+    if let Some(e) = orders.get(key) {
+        if e.layout == side.layout() && e.stamp == column.stamp() {
+            return Some((e.order.clone(), kind));
+        }
+    }
+    let order = std::sync::Arc::new(build_order(column, kind, &maps.nodes));
+    orders.insert(
+        key.to_string(),
+        OrderEntry {
+            layout: side.layout(),
+            stamp: column.stamp(),
+            order: order.clone(),
+        },
+    );
+    Some((order, kind))
 }
 
 #[cfg(feature = "query")]
@@ -309,6 +351,99 @@ impl QueryCache {
         self.stats = stats;
     }
 
+    /// Whether the kept index (if any) does not describe `graph` of this snapshot: another object, another revision.
+    #[cfg(feature = "query")]
+    fn is_stale(&self, graph: &arqlet_model::Graph, snapshot: &Snapshot) -> bool {
+        self.kept.as_ref().is_none_or(|k| {
+            !k.index.fits(graph)
+                || k.snapshot_revision != snapshot.revision
+                || match (&k.source, snapshot.source_graph.as_ref()) {
+                    (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
+                    (None, None) => false,
+                    _ => true,
+                }
+        })
+    }
+
+    /// Provisional (#352): makes sure the index and the tree describe the snapshot's graph (building them when they do not,
+    /// the first read of a session), and gives the structures a read answers from. `None` without the cargo feature `query`,
+    /// and for a graph in which two nodes have one id: the reads then take their whole-graph path.
+    pub(crate) fn reads<'a>(
+        &'a mut self,
+        snapshot: &'a Snapshot,
+    ) -> Option<crate::reads::Reads<'a>> {
+        #[cfg(feature = "query")]
+        {
+            let graph = crate::reads::graph_of(snapshot);
+            if self.is_stale(graph, snapshot) {
+                self.stats.builds += 1;
+                let index = arqlet_query_model::ModelIndex::new(graph);
+                self.kept = Some(Kept {
+                    index,
+                    ignored: 0,
+                    // Counted by the first query that needs it.
+                    recount: true,
+                    content_revision: 0,
+                    snapshot_revision: snapshot.revision,
+                    source: snapshot.source_graph.clone(),
+                    rows: None,
+                    orders: std::collections::HashMap::new(),
+                    tree: None,
+                });
+            }
+            let kept = self.kept.as_mut()?;
+            if kept.index.has_repeated_node_id() {
+                return None;
+            }
+            if kept.tree.is_none() {
+                kept.tree = Some(crate::reads::Tree::new(graph, &kept.index));
+            }
+            Some(crate::reads::Reads::new(
+                graph,
+                &kept.index,
+                kept.tree.as_ref()?,
+            ))
+        }
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = snapshot;
+            None
+        }
+    }
+
+    /// Provisional (#352): the index of the nodes' values of `key` (made on first use, kept like the query's) and the type of
+    /// the column, for a `find` by key; `None` when the session cannot use one (see `ContentSource::order`).
+    pub(crate) fn key_order(
+        &mut self,
+        snapshot: &Snapshot,
+        content: &Content,
+        key: &str,
+    ) -> Option<(
+        std::sync::Arc<crate::reads::NodeOrder>,
+        crate::content::Kind,
+    )> {
+        #[cfg(feature = "query")]
+        {
+            self.reads(snapshot)?;
+            let graph = crate::reads::graph_of(snapshot);
+            let kept = self.kept.as_mut()?;
+            if content.loaded.is_some() {
+                return None;
+            }
+            if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, content)) {
+                kept.rows = Some(RowMaps::new(graph, content));
+                kept.orders.clear();
+            }
+            let maps = kept.rows.as_ref()?;
+            order_of(&mut kept.orders, content, maps, key, graph.nodes.len())
+        }
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = (snapshot, content, key);
+            None
+        }
+    }
+
     /// Builds, carried patches and dropped indexes so far.
     pub fn stats(&self) -> CacheStats {
         self.stats
@@ -330,6 +465,7 @@ impl QueryCache {
                 + k.rows
                     .as_ref()
                     .map_or(0, |r| (r.nodes.capacity() + r.edges.capacity()) * 4)
+                + k.tree.as_ref().map_or(0, |t| t.heap_bytes())
                 + k.orders
                     .values()
                     .map(|o| o.order.heap_bytes())
@@ -464,6 +600,7 @@ impl QueryCache {
         };
         // Positions moved: the row maps and the property indexes follow them (#344), or are made again when a query needs
         // them.
+        kept.tree = None;
         let (rows, indexes) = kept.carry_columns(&old, new, patch, content);
         self.stats.row_maps_carried += usize::from(rows);
         self.stats.indexes_carried += indexes;
@@ -629,33 +766,13 @@ fn answer_on(
         /// The index of `key` over the nodes (made on first use, kept while the column and the row assignment stay), when the
         /// session can use one: the content is complete, the column is of one type, and the row maps exist.
         fn order(&self, key: &str, nodes: usize) -> Option<(std::sync::Arc<NodeOrder>, Kind)> {
-            let content = self.content?;
-            if content.loaded.is_some() {
-                return None;
-            }
-            let maps = self.rows?;
-            let side = content.side(true);
-            let column = side.column(key)?;
-            let kind = column.kind()?;
-            if maps.nodes.len() != nodes {
-                return None;
-            }
-            let mut orders = self.orders.borrow_mut();
-            if let Some(e) = orders.get(key) {
-                if e.layout == side.layout() && e.stamp == column.stamp() {
-                    return Some((e.order.clone(), kind));
-                }
-            }
-            let order = std::sync::Arc::new(build_order(column, kind, &maps.nodes));
-            orders.insert(
-                key.to_string(),
-                OrderEntry {
-                    layout: side.layout(),
-                    stamp: column.stamp(),
-                    order: order.clone(),
-                },
-            );
-            Some((order, kind))
+            order_of(
+                &mut self.orders.borrow_mut(),
+                self.content?,
+                self.rows?,
+                key,
+                nodes,
+            )
         }
     }
     /// The positions of a slice of an index, ascending: sorted, or read off a bitmap when the slice is a good part of the nodes.
@@ -807,15 +924,7 @@ fn answer_on(
         None => arqlet_query_json::run(graph, &plain, v)?,
         Some(cache) => {
             let revision = content.map_or(0, |c| c.revision);
-            let stale = cache.kept.as_ref().is_none_or(|k| {
-                !k.index.fits(graph)
-                    || k.snapshot_revision != snapshot.revision
-                    || match (&k.source, snapshot.source_graph.as_ref()) {
-                        (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
-                        (None, None) => false,
-                        _ => true,
-                    }
-            });
+            let stale = cache.is_stale(graph, snapshot);
             if stale {
                 cache.stats.builds += 1;
                 let index = arqlet_query_model::ModelIndex::new(graph);
@@ -829,6 +938,7 @@ fn answer_on(
                     source: snapshot.source_graph.clone(),
                     rows: None,
                     orders: HashMap::new(),
+                    tree: None,
                 });
             }
             let kept = cache.kept.as_mut().expect("just built");

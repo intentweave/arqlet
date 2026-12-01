@@ -1,7 +1,8 @@
 //! Provisional (search): the `find` operation. The nodes of the source graph whose label or id contains a query, best
 //! first, with the box of the current view that shows each, so that a host can find a node the view hides and `reveal`
 //! it. Read only: the snapshot is not changed.
-use crate::trace::{answered, navigable, ViewMap};
+use crate::reads::Reads;
+use crate::trace::{answered, kept_reads, navigable, reads_apply, ViewMap};
 use arqlet_model::{FindAnswer, FindMatch, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +76,33 @@ fn demand_of(
         (column, scope)
     };
     crate::demand::answer("find", vec![column], vec![], vec![], cells, v).map(Some)
+}
+
+/// `find_on_with` for a session (#352): answered from the structures the session keeps (`reads`, and with `key` the property
+/// index of that key) where it can; the answer is the one `find_on_with` gives. A label or id is still looked for in every node
+/// (a part of a word cannot be looked up), but with no copy of the graph, and a property is looked for once per distinct value.
+pub fn find_cached(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+    cache: &mut crate::query::QueryCache,
+) -> Result<Value, String> {
+    // Provisional (#278): on a session that loads properties on demand, the searched key is asked for first.
+    if content.loaded.is_some() {
+        if let Some(demand) = demand_of(snapshot, v, content)? {
+            return Ok(demand);
+        }
+    }
+    // The index of the key first (it needs the cache for itself), then the structures borrowed from it.
+    let order = match v["key"].as_str() {
+        Some(key) if reads_apply(snapshot) => cache.key_order(snapshot, content, key),
+        _ => None,
+    };
+    let Some(reads) = kept_reads(snapshot, Some(cache)) else {
+        return find_answer_on_with(snapshot, v, Some(content))
+            .and_then(|answer| answered(&answer));
+    };
+    find_answer_kept(snapshot, v, content, &reads, order).and_then(|answer| answered(&answer))
 }
 
 pub fn find_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {
@@ -218,6 +246,180 @@ pub fn find_answer_on_with(
         matches,
         total,
         content_revision: key.and(content.map(|c| c.revision)),
+    })
+}
+
+/// Whether `text` (any case) ranks as `rank(text.to_lowercase(), query)`: for ASCII text and query without a copy of the text.
+fn rank_of(text: &str, query: &str) -> Option<u8> {
+    if !(text.is_ascii() && query.is_ascii()) {
+        return rank(&text.to_lowercase(), query);
+    }
+    let (t, q) = (text.as_bytes(), query.as_bytes());
+    if t.len() == q.len() && t.eq_ignore_ascii_case(q) {
+        return Some(0);
+    }
+    if t.len() >= q.len() && t[..q.len()].eq_ignore_ascii_case(q) {
+        return Some(1);
+    }
+    // The occurrences `match_indices` finds: leftmost, not overlapping.
+    let mut best = None;
+    let mut from = 0usize;
+    while from + q.len() <= t.len() {
+        let Some(off) = t[from..]
+            .windows(q.len())
+            .position(|w| w.eq_ignore_ascii_case(q))
+        else {
+            break;
+        };
+        let at = from + off;
+        let word_start = at == 0 || !(t[at - 1] as char).is_alphanumeric();
+        let r = if word_start { 2 } else { 3 };
+        best = Some(best.map_or(r, |b: u8| b.min(r)));
+        if r == 2 {
+            break;
+        }
+        from = at + q.len();
+    }
+    best
+}
+
+/// `find_answer_on_with` from the session's structures (#352). `order`: the index of the request's `key`, when the session has one.
+fn find_answer_kept(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+    reads: &Reads,
+    order: Option<(
+        std::sync::Arc<crate::reads::NodeOrder>,
+        crate::content::Kind,
+    )>,
+) -> Result<FindAnswer, String> {
+    let key = v["key"].as_str();
+    let query = v["query"]
+        .as_str()
+        .ok_or("Missing query")?
+        .trim()
+        .to_lowercase();
+    if query.is_empty() {
+        return Err("Find needs a query".into());
+    }
+    let limit = match v.get("limit") {
+        None | Some(Value::Null) => DEFAULT_LIMIT,
+        Some(l) => l
+            .as_u64()
+            .ok_or("Find limit must be a whole number")?
+            .min(usize::MAX as u64) as usize,
+    };
+    let kinds: Option<BTreeSet<String>> = match v.get("nodeKinds") {
+        None | Some(Value::Null) => None,
+        Some(k) => Some(
+            serde_json::from_value(k.clone())
+                .map_err(|_| "Find nodeKinds must be a list of node kinds")?,
+        ),
+    };
+    let graph = reads.graph;
+    let in_scope = |p: u32| {
+        kinds
+            .as_ref()
+            .is_none_or(|k| k.contains(&graph.nodes[p as usize].kind))
+    };
+    // Ranked as (rank, label in lower case, position); the id breaks the ties as the whole-graph path's tuple does (ids are unique here).
+    let mut found: Vec<(u8, String, u32)> = Vec::new();
+    match (key, &order) {
+        (Some(key), Some((order, kind))) => {
+            // By run of equal values of the index: a value is ranked once, and every node of a matching run is a match.
+            let side = content.side(true);
+            let value_rank = |p: u32| -> Option<u8> {
+                let value = side.value(&graph.nodes[p as usize].id, key)?;
+                rank(&searchable(&value)?, &query)
+            };
+            let list = &order.order;
+            let mut i = 0;
+            while i < list.len() {
+                let mut j = i + 1;
+                while j < list.len() && !order.starts_run(j) {
+                    j += 1;
+                }
+                // `0.0` and `-0.0` share a run and read differently: floats are ranked one by one.
+                let shared = (*kind != crate::content::Kind::Float).then(|| value_rank(list[i]));
+                for &p in &list[i..j] {
+                    if !in_scope(p) {
+                        continue;
+                    }
+                    let best = match shared {
+                        Some(r) => r,
+                        None => value_rank(p),
+                    };
+                    if let Some(best) = best {
+                        found.push((best, graph.nodes[p as usize].label.to_lowercase(), p));
+                    }
+                }
+                i = j;
+            }
+        }
+        (Some(key), None) => {
+            let side = content.side(true);
+            for (p, n) in graph.nodes.iter().enumerate() {
+                if !in_scope(p as u32) {
+                    continue;
+                }
+                let Some(value) = side.value(&n.id, key) else {
+                    continue;
+                };
+                let Some(text) = searchable(&value) else {
+                    continue;
+                };
+                if let Some(best) = rank(&text, &query) {
+                    found.push((best, n.label.to_lowercase(), p as u32));
+                }
+            }
+        }
+        (None, _) => {
+            for (p, n) in graph.nodes.iter().enumerate() {
+                if !in_scope(p as u32) {
+                    continue;
+                }
+                let best = match (rank_of(&n.label, &query), rank_of(&n.id, &query)) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => continue,
+                };
+                found.push((best, n.label.to_lowercase(), p as u32));
+            }
+        }
+    }
+    let by = |a: &(u8, String, u32), b: &(u8, String, u32)| {
+        (a.0, &a.1, &graph.nodes[a.2 as usize].id).cmp(&(b.0, &b.1, &graph.nodes[b.2 as usize].id))
+    };
+    let total = found.len();
+    if found.len() > limit {
+        if limit == 0 {
+            found.clear();
+        } else {
+            found.select_nth_unstable_by(limit - 1, by);
+            found.truncate(limit);
+        }
+    }
+    found.sort_by(by);
+    let map = ViewMap::kept(snapshot, reads)?;
+    let matches = found
+        .into_iter()
+        .map(|(_, _, p)| {
+            let n = &graph.nodes[p as usize];
+            FindMatch {
+                id: n.id.clone(),
+                label: n.label.clone(),
+                kind: n.kind.clone(),
+                parents: reads.parents(p),
+                shown_as: map.owner(&n.id),
+                value: key.and_then(|key| content.side(true).value(&n.id, key)),
+            }
+        })
+        .collect();
+    Ok(FindAnswer {
+        matches,
+        total,
+        content_revision: key.map(|_| content.revision),
     })
 }
 

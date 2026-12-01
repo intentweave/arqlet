@@ -60,6 +60,10 @@ pub struct EngineSession {
     /// Provisional (#318): the query store's index, kept while the source graph and the content stay as they are; see
     /// `crate::query::QueryCache`. Dropped by every request that is not known to leave both alone.
     query_cache: crate::query::QueryCache,
+    /// Provisional (#352): the weight of everything but the query store (`heap_estimate`), kept from one estimate to the next
+    /// while only requests ran that leave the source graph and the content alone (`reads_only`, with no layout pending), so
+    /// that weighing a session after a read does not pass over the graph again. Reset by every other entry that may change it.
+    weight_rest: std::cell::Cell<Option<usize>>,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -147,6 +151,7 @@ impl EngineSession {
     /// snapshot is always one whole drawing of its graph, never the new source graph beside an older drawing; `None` when
     /// that layout fails (the session keeps its state). `layout_pending` tells without making it.
     pub fn snapshot(&mut self) -> Option<&Snapshot> {
+        self.weight_rest.set(None);
         if self.lay_out_pending().is_err() {
             return None;
         }
@@ -173,6 +178,23 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#352; tests and debugging): `neighbourhood`, `details` and `find` answered over the whole graph, by the
+    /// functions that build what they need for the request, with the session's snapshot and content: what the session's own
+    /// answer from its kept structures must equal, byte for byte. Any other operation is refused.
+    #[doc(hidden)]
+    pub fn read_whole_graph(&self, v: &Value) -> Value {
+        let result = match (self.snapshot.as_ref(), v["op"].as_str()) {
+            (None, _) => Err("The session has no view yet: import or load one first.".to_string()),
+            (Some(s), Some("neighbourhood")) => crate::trace::neighbourhood_on(s, v),
+            (Some(s), Some("details")) => {
+                crate::details::details_on_with(s, v, Some(&self.content))
+            }
+            (Some(s), Some("find")) => crate::find::find_on_with(s, v, Some(&self.content)),
+            _ => Err("Not a read of this kind".to_string()),
+        };
+        result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+    }
+
     /// Provisional (#344; tests): forgets the query store's index, so that the next query builds it from scratch.
     #[doc(hidden)]
     pub fn drop_query_index(&mut self) {
@@ -186,6 +208,7 @@ impl EngineSession {
 
     /// Starts the session on a snapshot (a hand-over from another engine, or a saved one).
     pub fn load(&mut self, snapshot: Snapshot) {
+        self.weight_rest.set(None);
         self.query_cache.clear();
         self.snapshot = Some(snapshot);
         self.columns = None;
@@ -269,6 +292,16 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
+        if input.len() > 1 << 16
+            || self.pending.is_some()
+            || !reads_only(
+                crate::protocol::peek_field(input, "op")
+                    .as_ref()
+                    .and_then(Value::as_str),
+            )
+        {
+            self.weight_rest.set(None);
+        }
         // (`run_value` decides again for what goes the general way; a large request is never a read: skip peeking at it.)
         if input.len() > 1 << 16
             || !keeps_query_index(
@@ -450,6 +483,9 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
+        if !reads_only(v["op"].as_str()) || self.pending.is_some() {
+            self.weight_rest.set(None);
+        }
         if !keeps_query_index(v["op"].as_str()) {
             self.query_cache.clear();
         }
@@ -701,11 +737,27 @@ impl EngineSession {
                 Ok(self.overview.run(v, threads))
             }
             Some("trace") => crate::trace::trace_on(self.current()?, v),
-            Some("neighbourhood") => crate::trace::neighbourhood_on(self.current()?, v),
-            Some("details") => {
-                crate::details::details_on_with(self.current()?, v, Some(&self.content))
+            Some("neighbourhood") => {
+                let snapshot = self
+                    .snapshot
+                    .as_ref()
+                    .ok_or("The session has no view yet: import or load one first.")?;
+                crate::trace::neighbourhood_cached(snapshot, v, &mut self.query_cache)
             }
-            Some("find") => crate::find::find_on_with(self.current()?, v, Some(&self.content)),
+            Some("details") => {
+                let snapshot = self
+                    .snapshot
+                    .as_ref()
+                    .ok_or("The session has no view yet: import or load one first.")?;
+                crate::details::details_cached(snapshot, v, &self.content, &mut self.query_cache)
+            }
+            Some("find") => {
+                let snapshot = self
+                    .snapshot
+                    .as_ref()
+                    .ok_or("The session has no view yet: import or load one first.")?;
+                crate::find::find_cached(snapshot, v, &self.content, &mut self.query_cache)
+            }
             Some("peek") => crate::peek::peek_on(self.current()?, v),
             // Provisional (ADR 0021, M5b): a query over the source graph and the session's content.
             Some("query") => {
@@ -735,13 +787,31 @@ impl EngineSession {
     /// view and index, the view graph, boxes, routes, content, change log, columns and overview, without the layered plans
     /// and the rest of the snapshot. For a store that weighs its sessions after every message (`SessionStore`).
     pub fn heap_estimate(&self) -> usize {
+        let rest = match self.weight_rest.get() {
+            Some(rest) => rest,
+            None => {
+                let rest = self.heap_estimate_rest();
+                self.weight_rest.set(Some(rest));
+                rest
+            }
+        };
+        rest + self.query_cache.heap_bytes()
+    }
+
+    /// `heap_estimate` made again from the session's parts, whatever was kept (tests).
+    #[doc(hidden)]
+    pub fn heap_estimate_fresh(&self) -> usize {
+        self.heap_estimate_rest() + self.query_cache.heap_bytes()
+    }
+
+    /// The parts of `heap_estimate` that only a request that is not `reads_only` changes.
+    fn heap_estimate_rest(&self) -> usize {
         use crate::memory;
         let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
             + self.overview.heap_estimate()
             + self.kept_estimate()
-            + self.query_cache.heap_bytes()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);
         if let Some(s) = &self.snapshot {

@@ -2,7 +2,8 @@
 //! view and the host cannot see in the scene: the containers above a node, what a collapsed box holds, the box that shows
 //! a hidden node, and for a drawn line the edges of the source graph it stands for in either direction. Domain attributes
 //! stay with the host, which looks them up by id. Read only: the snapshot is not changed.
-use crate::trace::{answered, navigable, ViewMap};
+use crate::reads::Reads;
+use crate::trace::{answered, kept_reads, navigable, ViewMap};
 use arqlet_model::math::PortableMath;
 use arqlet_model::{DetailsAnswer, EdgeDetails, LineDetails, NodeDetails, Rect, Snapshot};
 use serde_json::{json, Value};
@@ -29,13 +30,34 @@ pub fn details_on_with(
     v: &Value,
     content: Option<&crate::content::Content>,
 ) -> Result<Value, String> {
+    details_with(snapshot, v, content, None)
+}
+
+/// `details_on_with` for a session (#352): answered from the structures the session keeps (`reads`) where it can, so that the
+/// cost follows the answer (and the view) and not the graph; the answer is the one `details_on_with` gives.
+pub fn details_cached(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+    cache: &mut crate::query::QueryCache,
+) -> Result<Value, String> {
+    details_with(snapshot, v, Some(content), Some(cache))
+}
+
+fn details_with(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: Option<&crate::content::Content>,
+    cache: Option<&mut crate::query::QueryCache>,
+) -> Result<Value, String> {
+    let reads = kept_reads(snapshot, cache);
     // Provisional (#278): on a session that loads properties on demand, the properties of the element are asked for first.
     if let Some(content) = content.filter(|c| c.loaded.is_some()) {
-        if let Some(demand) = demand_of(snapshot, v, content)? {
+        if let Some(demand) = demand_of(snapshot, v, content, reads.as_ref())? {
             return Ok(demand);
         }
     }
-    details_answer_on_with(snapshot, v, content).and_then(|answer| answered(&answer))
+    details_answer_with(snapshot, v, content, reads.as_ref()).and_then(|answer| answered(&answer))
 }
 
 /// The demand of a `details` request: every property of the node or edge, when it is in the source graph and not loaded.
@@ -43,18 +65,27 @@ fn demand_of(
     snapshot: &Snapshot,
     v: &Value,
     content: &crate::content::Content,
+    reads: Option<&Reads>,
 ) -> Result<Option<Value>, String> {
-    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let graph = crate::reads::graph_of(snapshot);
     let loaded = content.loaded.as_ref();
     let missing = |nodes: bool, id: &str| loaded.is_some_and(|l| !l.row_loaded(nodes, id));
+    let has_node = |id: &str| match reads {
+        Some(r) => r.node(id).is_some(),
+        None => graph.nodes.iter().any(|n| n.id == id),
+    };
+    let has_edge = |id: &str| match reads {
+        Some(r) => r.edge(id).is_some(),
+        None => graph.edges.iter().any(|e| e.id == id),
+    };
     if let Some(id) = v["nodeId"].as_str() {
-        if graph.nodes.iter().any(|n| n.id == id) && missing(true, id) {
+        if has_node(id) && missing(true, id) {
             return crate::demand::answer("details", vec![], vec![id.into()], vec![], 0, v)
                 .map(Some);
         }
     }
     if let Some(id) = v["edgeId"].as_str() {
-        if graph.edges.iter().any(|e| e.id == id) && missing(false, id) {
+        if has_edge(id) && missing(false, id) {
             return crate::demand::answer("details", vec![], vec![], vec![id.into()], 0, v)
                 .map(Some);
         }
@@ -81,6 +112,15 @@ pub fn details_answer_on_with(
     v: &Value,
     content: Option<&crate::content::Content>,
 ) -> Result<DetailsAnswer, String> {
+    details_answer_with(snapshot, v, content, None)
+}
+
+fn details_answer_with(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: Option<&crate::content::Content>,
+    reads: Option<&Reads>,
+) -> Result<DetailsAnswer, String> {
     let node_id = v["nodeId"].as_str();
     let edge_id = v["edgeId"].as_str();
     if node_id.is_some() == edge_id.is_some() {
@@ -95,17 +135,26 @@ pub fn details_answer_on_with(
     };
     let navigable = navigable(snapshot);
     let canonical = navigable.as_ref();
-    let map = ViewMap::new(snapshot, canonical)?;
+    let map = match reads {
+        Some(reads) => ViewMap::kept(snapshot, reads)?,
+        None => ViewMap::new(snapshot, canonical)?,
+    };
     let mut answer = DetailsAnswer::default();
     if let Some(id) = node_id {
-        let mut node = node_details(snapshot, canonical, &map, id)?;
+        let mut node = match reads {
+            Some(reads) => node_details_kept(snapshot, reads, &map, id)?,
+            None => node_details(snapshot, canonical, &map, id)?,
+        };
         if let Some(properties) = content.and_then(|c| c.node(id)) {
             node.properties = properties;
         }
         answer.node = Some(node);
     }
     if let Some(id) = edge_id {
-        let edge = canonical.edges.iter().find(|e| e.id == id);
+        let edge = match reads {
+            Some(reads) => reads.edge(id).map(|e| &reads.graph.edges[e]),
+            None => canonical.edges.iter().find(|e| e.id == id),
+        };
         let carried = edge.and_then(|_| map.route_of(id, &None));
         answer.edge = edge.map(|e| EdgeDetails {
             id: e.id.clone(),
@@ -122,7 +171,7 @@ pub fn details_answer_on_with(
             carried
         };
         answer.route = match line {
-            Some(line) => route_details(snapshot, canonical, &map, &line, limit),
+            Some(line) => route_details(snapshot, canonical, &map, &line, limit, reads),
             None => None,
         };
         if answer.edge.is_none() && answer.route.is_none() {
@@ -131,6 +180,37 @@ pub fn details_answer_on_with(
     }
     answer.content_revision = content.filter(|c| !c.is_empty()).map(|c| c.revision);
     Ok(answer)
+}
+
+/// `node_details` from the session's structures (#352); the view's structure is the source graph's, so there are no groupings.
+fn node_details_kept(
+    snapshot: &Snapshot,
+    reads: &Reads,
+    map: &ViewMap,
+    id: &str,
+) -> Result<NodeDetails, String> {
+    let at = reads
+        .node(id)
+        .ok_or_else(|| format!("Unknown node: {id}"))?;
+    let node = &reads.graph.nodes[at as usize];
+    let (incoming, outgoing) = reads.degree(at);
+    let shown_as = map.owner(id);
+    let bounds = shown_as.as_deref().and_then(|s| absolute(snapshot, s));
+    Ok(NodeDetails {
+        id: node.id.clone(),
+        kind: node.kind.clone(),
+        label: node.label.clone(),
+        parents: reads.parents(at),
+        shown_as,
+        bounds,
+        collapsed: snapshot.collapsed_ids.iter().any(|c| c == id),
+        children: reads.children(at),
+        descendants: reads.descendants(at),
+        incoming,
+        outgoing,
+        properties: BTreeMap::new(),
+        groupings: Vec::new(),
+    })
 }
 
 fn node_details(
@@ -280,11 +360,16 @@ fn route_details(
     map: &ViewMap,
     id: &str,
     limit: usize,
+    reads: Option<&Reads>,
 ) -> Option<LineDetails> {
     let route = snapshot.routes.iter().find(|r| r.id == id);
+    let source_edge = |id: &str| match reads {
+        Some(reads) => reads.edge(id).map(|e| &reads.graph.edges[e]),
+        None => canonical.edges.iter().find(|e| e.id == id),
+    };
     let (source, target) = map.drawn.get(id).cloned().or_else(|| {
         // A line without a drawn edge of its id (a hub stub): the ends of the source edge as the view shows them.
-        let e = canonical.edges.iter().find(|e| e.id == id)?;
+        let e = source_edge(id)?;
         Some((map.owner(&e.source)?, map.owner(e.target.as_deref()?)?))
     })?;
     let kind = snapshot
@@ -292,7 +377,7 @@ fn route_details(
         .edges
         .iter()
         .find(|e| e.id == id)
-        .or_else(|| canonical.edges.iter().find(|e| e.id == id))
+        .or_else(|| source_edge(id))
         .map(|e| e.kind.clone())
         .unwrap_or_default();
     let points = route.map(|r| r.points.as_slice()).unwrap_or(&[]);
@@ -318,7 +403,21 @@ fn route_details(
     // The edges of the source graph it carries, by the direction of their visible ends.
     let (mut edges, mut opposite) = (Vec::new(), Vec::new());
     let (mut edge_count, mut opposite_count) = (0usize, 0usize);
-    for e in &canonical.edges {
+    // The edges a line carries have an end in the box of each of its ends (or are the line's own edge): of the whole list, only
+    // those at the nodes of these boxes are asked (#352), in the list's order.
+    let candidates: Vec<&arqlet_model::Edge> = match reads {
+        None => canonical.edges.iter().collect(),
+        Some(reads) => {
+            let mut at: Vec<u32> = map.region(reads, &source);
+            at.extend(map.region(reads, &target));
+            let mut edges = reads.edges_at(at);
+            edges.extend(reads.edge(id));
+            edges.sort_unstable();
+            edges.dedup();
+            edges.into_iter().map(|e| &reads.graph.edges[e]).collect()
+        }
+    };
+    for e in candidates {
         if map.route_of(&e.id, &None).as_deref() != Some(id) {
             continue;
         }
