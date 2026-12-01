@@ -2,7 +2,7 @@
 //! first, with the box of the current view that shows each, so that a host can find a node the view hides and `reveal`
 //! it. Read only: the snapshot is not changed.
 use crate::reads::Reads;
-use crate::trace::{answered, kept_reads, navigable, reads_apply, ViewMap};
+use crate::trace::{answered, kept_reads, navigable, reads_apply, CacheRef, ViewMap};
 use arqlet_model::{FindAnswer, FindMatch, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,6 +98,44 @@ pub fn find_cached(
         Some(key) if reads_apply(snapshot) => cache.key_order(snapshot, content, key),
         _ => None,
     };
+    find_with(snapshot, v, content, CacheRef::Mut(cache), order)
+}
+
+/// Provisional (#353): `find_cached` on a cache several reads share; `None` when the cache would first have to build something
+/// (the structures, or the index of the key) or the session loads properties on demand. The answer is the one `find_cached` gives.
+pub fn find_shared(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+    cache: &crate::query::QueryCache,
+) -> Option<Result<Value, String>> {
+    if content.loaded.is_some() || !crate::trace::shared_ready(snapshot, cache) {
+        return None;
+    }
+    let order = match v["key"].as_str() {
+        Some(key) if reads_apply(snapshot) => cache.key_order_ref(snapshot, content, key)?,
+        _ => None,
+    };
+    Some(find_with(
+        snapshot,
+        v,
+        content,
+        CacheRef::Shared(cache),
+        order,
+    ))
+}
+
+#[allow(clippy::type_complexity)]
+fn find_with(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+    cache: CacheRef<'_>,
+    order: Option<(
+        std::sync::Arc<crate::reads::NodeOrder>,
+        crate::content::Kind,
+    )>,
+) -> Result<Value, String> {
     let Some(reads) = kept_reads(snapshot, Some(cache)) else {
         return find_answer_on_with(snapshot, v, Some(content))
             .and_then(|answer| answered(&answer));

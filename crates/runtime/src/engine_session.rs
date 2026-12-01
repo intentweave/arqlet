@@ -68,7 +68,7 @@ pub struct EngineSession {
     /// Provisional (#352): the weight of everything but the query store (`heap_estimate`), kept from one estimate to the next
     /// while only requests ran that leave the source graph and the content alone (`reads_only`, with no layout pending), so
     /// that weighing a session after a read does not pass over the graph again. Reset by every other entry that may change it.
-    weight_rest: std::cell::Cell<Option<usize>>,
+    weight_rest: WeightRest,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -85,6 +85,26 @@ struct RevisionKey {
     graph: std::sync::Weak<arqlet_model::Graph>,
     nodes: usize,
     edges: usize,
+}
+
+/// `Cell<Option<usize>>` that is `Sync` (#353: a session is read by several threads at once): the value `usize::MAX` stands for
+/// none (a weight that large does not occur).
+#[derive(Default)]
+struct WeightRest(std::sync::atomic::AtomicUsize);
+
+impl WeightRest {
+    fn get(&self) -> Option<usize> {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            usize::MAX => None,
+            n => Some(n),
+        }
+    }
+    fn set(&self, value: Option<usize>) {
+        self.0.store(
+            value.map_or(usize::MAX, |n| n.min(usize::MAX - 1)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
 }
 
 /// A snapshot that left its source out (`sourceDigest`, no `sourceGraph`) gets it back from `source` for a session's `load`
@@ -307,6 +327,51 @@ impl EngineSession {
             return crate::timed(|| self.run_text(input, true));
         }
         self.run_text(input, false)
+    }
+
+    /// Provisional (#353): whether `input` is a request `run_shared` may answer (a short `query`, `neighbourhood`, `details` or
+    /// `find`, without `timings`). A host that holds the session shared tries this first.
+    pub fn is_shared_read(input: &str) -> bool {
+        input.len() <= 1 << 16
+            && !crate::asks_for_timings(input)
+            && matches!(
+                crate::protocol::peek_field(input, "op")
+                    .as_ref()
+                    .and_then(Value::as_str),
+                Some("query" | "neighbourhood" | "details" | "find")
+            )
+    }
+
+    /// Provisional (#353): `run` for a read, with the session held shared (`&self`), so that several reads run at once on one
+    /// session. The answer is the text `run` gives, byte for byte; `None` when `run` would have to change the session first:
+    /// the request is not a shared read, a layout is pending, nothing is imported yet, or the query store lacks a structure
+    /// the read needs (the first read after a change builds it, exclusively; the reads after it find it). The caller then
+    /// calls `run`. A read changes nothing the next read or the weight of the session could see.
+    pub fn run_shared(&self, input: &str) -> Option<String> {
+        if !Self::is_shared_read(input) || self.pending.is_some() {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let v: Value = serde_json::from_str(input).ok()?;
+        let cache = &self.query_cache;
+        let answer = match v["op"].as_str()? {
+            "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
+            "details" => crate::details::details_shared(snapshot, &v, &self.content, cache)?,
+            "find" => crate::find::find_shared(snapshot, &v, &self.content, cache)?,
+            _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
+        };
+        Some(
+            answer
+                .unwrap_or_else(|error| json!({"ok": false, "error": error}))
+                .to_string(),
+        )
+    }
+
+    /// Provisional (tests and measurements, #353): the query store's counters (reads answered from the kept structures,
+    /// including those answered shared).
+    #[doc(hidden)]
+    pub fn read_stats(&self) -> crate::query::CacheStats {
+        self.query_cache.stats()
     }
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.

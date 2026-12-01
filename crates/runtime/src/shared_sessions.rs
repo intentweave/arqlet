@@ -17,11 +17,11 @@
 use crate::engine_session::EngineSession;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 /// One session and what the store knows about it.
 struct Kept {
-    session: Arc<Mutex<EngineSession>>,
+    session: Arc<RwLock<EngineSession>>,
     /// The weight after its last request.
     bytes: usize,
     /// The request number of its last use (larger is more recent).
@@ -157,7 +157,7 @@ impl SharedSessionStore {
         // The session's lock: one request at a time. A request that panicked poisoned it; that session is given up.
         // A panic in `work` is caught here, so the session leaves the book at once (it is not listed, its weight no
         // longer counts, and it cannot block eviction as an "active" session), and is then passed on to the caller.
-        let outcome = match session.lock() {
+        let outcome = match session.write() {
             Ok(mut guard) => {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut guard))) {
                     Ok(answer) => Ok((answer, guard.heap_estimate())),
@@ -198,9 +198,68 @@ impl SharedSessionStore {
         }
     }
 
+    /// Provisional (#353): runs `work` on session `id` held shared: any number of these run at once, and none runs while a
+    /// `with_session` request holds the session (it waits for it, and the writer waits for the readers). `work` sees the session
+    /// as one revision: nothing changes it while it runs. Nothing is weighed or evicted afterwards (a shared read leaves the
+    /// session as it was). Blocks only while a request holds the session exclusively.
+    pub fn with_session_shared<R>(
+        &self,
+        id: u64,
+        work: impl FnOnce(&EngineSession) -> R,
+    ) -> Result<R, Missing> {
+        let session = {
+            let mut book = self.book();
+            book.clock += 1;
+            let clock = book.clock;
+            let kept = book.open.get_mut(&id).ok_or(Missing::Unknown)?;
+            kept.active += 1;
+            kept.used = clock;
+            Arc::clone(&kept.session)
+        };
+        let outcome = match session.read() {
+            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&guard)))
+                .map_err(Some),
+            Err(_) => Err(None),
+        };
+        let mut book = self.book();
+        match outcome {
+            Ok(answer) => {
+                if let Some(kept) = book.open.get_mut(&id) {
+                    kept.active -= 1;
+                }
+                Ok(answer)
+            }
+            Err(payload) => {
+                if book
+                    .open
+                    .get(&id)
+                    .is_some_and(|k| Arc::ptr_eq(&k.session, &session))
+                {
+                    book.open.remove(&id);
+                }
+                drop(book);
+                if let Some(payload) = payload {
+                    std::panic::resume_unwind(payload);
+                }
+                Err(Missing::Failed)
+            }
+        }
+    }
+
     /// Runs one request given as JSON text on session `id` (`EngineSession::run`) and answers as JSON text. When the
     /// request made other sessions go for the limit, the answer says how many (`evictedSessions`), as `SessionStore`'s.
+    ///
+    /// A read (`EngineSession::is_shared_read`) first tries `EngineSession::run_shared` with the session held shared, so that
+    /// reads run at the same time; the one that finds the query store without a structure it needs (the first after a change)
+    /// takes the exclusive way and builds it. The answers are those of the exclusive way, byte for byte.
     pub fn run(&self, id: u64, request: &str) -> String {
+        if EngineSession::is_shared_read(request) {
+            match self.with_session_shared(id, |session| session.run_shared(request)) {
+                Ok(Some(answer)) => return answer,
+                Ok(None) => {}
+                Err(missing) => return missing.answer(),
+            }
+        }
         match self.with_session(id, |session| session.run(request)) {
             Ok((answer, 0)) => answer,
             Ok((answer, dropped)) => with_field(answer, "evictedSessions", dropped),
@@ -380,5 +439,138 @@ mod tests {
         assert_eq!(store.with_session(a, |_| ()).unwrap_err(), Missing::Unknown);
         assert!(store.run(b, &script(8)[0]).contains("\"ok\":true"));
         assert_eq!(store.ids(), vec![b]);
+    }
+
+    fn assert_sync<T: Sync + Send>() {}
+
+    #[test]
+    fn a_session_can_be_held_by_several_readers() {
+        assert_sync::<SharedSessionStore>();
+        assert_sync::<EngineSession>();
+    }
+
+    /// The reads of the mix, over the graph of `graph(n)`: each of these may be answered shared.
+    fn reads(n: usize, round: usize) -> Vec<String> {
+        let a = (round * 5 + 1) % n;
+        let b = (round * 11 + 2) % n;
+        let mut v = vec![
+            format!(r#"{{"op":"neighbourhood","nodeId":"n{a}","hops":3,"direction":"both"}}"#),
+            format!(
+                r#"{{"op":"neighbourhood","nodeIds":["n{a}","n{b}"],"hops":2,"direction":"out"}}"#
+            ),
+            format!(r#"{{"op":"details","nodeId":"n{b}"}}"#),
+            format!(r#"{{"op":"details","nodeId":"n{a}"}}"#),
+            format!(r#"{{"op":"find","query":"node {a}"}}"#),
+            r#"{"op":"neighbourhood","nodeId":"missing"}"#.into(),
+        ];
+        if cfg!(feature = "query") {
+            v.push(format!(
+                r#"{{"op":"query","query":"MATCH (a {{id: 'n{a}'}})-[:calls*1..3]->(b) RETURN count(DISTINCT b) AS c"}}"#
+            ));
+        }
+        v
+    }
+
+    #[test]
+    fn reads_held_together_answer_as_one_after_the_other() {
+        let n = 400;
+        let import = &script(n)[0];
+        let mut alone = EngineSession::new();
+        alone.run(import);
+        let rounds: Vec<Vec<String>> = (0..12).map(|r| reads(n, r)).collect();
+        let expected: Vec<Vec<String>> = rounds
+            .iter()
+            .map(|reqs| reqs.iter().map(|r| alone.run(r)).collect())
+            .collect();
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, import);
+        for threads in [1usize, 4, 8] {
+            let got: Vec<Vec<Vec<String>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..threads)
+                    .map(|t| {
+                        let (store, rounds) = (&store, &rounds);
+                        scope.spawn(move || {
+                            // Every thread goes through the rounds from another start, so that the reads overlap differently.
+                            let mut out = vec![Vec::new(); rounds.len()];
+                            for k in 0..rounds.len() {
+                                let at = (k + t * 3) % rounds.len();
+                                out[at] = rounds[at].iter().map(|r| store.run(id, r)).collect();
+                            }
+                            out
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for answers in got {
+                assert_eq!(answers, expected, "{threads} threads");
+            }
+        }
+        // They did go the shared way (all but the first read of each kind that built something).
+        let (stats, _) = store.with_session(id, |s| s.read_stats()).unwrap();
+        assert!(stats.reads_kept > 100, "{stats:?}");
+    }
+
+    #[test]
+    fn readers_are_in_the_session_at_the_same_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(20)[0]);
+        let inside = AtomicUsize::new(0);
+        let both = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        store
+                            .with_session_shared(id, |_| {
+                                inside.fetch_add(1, Ordering::SeqCst);
+                                let start = std::time::Instant::now();
+                                while inside.load(Ordering::SeqCst) < 2 {
+                                    if start.elapsed() > std::time::Duration::from_secs(10) {
+                                        return false;
+                                    }
+                                    std::thread::yield_now();
+                                }
+                                true
+                            })
+                            .unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().all(|h| h.join().unwrap())
+        });
+        assert!(both, "two readers were not in the session together");
+    }
+
+    #[test]
+    fn a_read_answers_against_one_revision_while_a_write_publishes_the_next() {
+        let n = 60;
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(n)[0]);
+        let ask = r#"{"op":"neighbourhood","nodeId":"n1","hops":1,"direction":"both"}"#;
+        let before = store.run(id, ask);
+        let patch = r#"{"op":"patch","scene":false,"patch":{"nodes":[{"id":"extra","kind":"service","label":"Extra"}],"edges":[{"id":"ex","kind":"calls","source":"n1","target":"extra"}]}}"#;
+        let mut alone = EngineSession::new();
+        alone.run(&script(n)[0]);
+        alone.run(patch);
+        let after = alone.run(ask);
+        assert_ne!(before, after);
+        let seen: Vec<String> = std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| (0..200).map(|_| store.run(id, ask)).collect::<Vec<_>>()))
+                .collect();
+            let written = store.run(id, patch);
+            assert!(written.contains("\"ok\":true"), "{written}");
+            readers
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        // Every answer is wholly the earlier revision's or wholly the later one's, and the reads after the write see it.
+        assert!(seen.iter().all(|a| *a == before || *a == after));
+        assert_eq!(store.run(id, ask), after);
     }
 }

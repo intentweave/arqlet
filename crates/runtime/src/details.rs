@@ -3,7 +3,7 @@
 //! a hidden node, and for a drawn line the edges of the source graph it stands for in either direction. Domain attributes
 //! stay with the host, which looks them up by id. Read only: the snapshot is not changed.
 use crate::reads::Reads;
-use crate::trace::{answered, kept_reads, navigable, ViewMap};
+use crate::trace::{answered, kept_reads, navigable, CacheRef, ViewMap};
 use arqlet_model::math::PortableMath;
 use arqlet_model::{DetailsAnswer, EdgeDetails, LineDetails, NodeDetails, Rect, Snapshot};
 use serde_json::{json, Value};
@@ -41,14 +41,35 @@ pub fn details_cached(
     content: &crate::content::Content,
     cache: &mut crate::query::QueryCache,
 ) -> Result<Value, String> {
-    details_with(snapshot, v, Some(content), Some(cache))
+    details_with(snapshot, v, Some(content), Some(CacheRef::Mut(cache)))
+}
+
+/// Provisional (#353): `details_cached` on a cache several reads share; `None` when the cache would first have to build something
+/// or the session loads properties on demand (the caller then takes the exclusive way).
+pub fn details_shared(
+    snapshot: &Snapshot,
+    v: &Value,
+    content: &crate::content::Content,
+    cache: &crate::query::QueryCache,
+) -> Option<Result<Value, String>> {
+    let whole = v["nodeId"].is_string()
+        && !arqlet_model::grouping::is_default(&snapshot.options.grouping_priority);
+    if content.loaded.is_some() || !(whole || crate::trace::shared_ready(snapshot, cache)) {
+        return None;
+    }
+    Some(details_with(
+        snapshot,
+        v,
+        Some(content),
+        Some(CacheRef::Shared(cache)),
+    ))
 }
 
 fn details_with(
     snapshot: &Snapshot,
     v: &Value,
     content: Option<&crate::content::Content>,
-    cache: Option<&mut crate::query::QueryCache>,
+    cache: Option<CacheRef<'_>>,
 ) -> Result<Value, String> {
     // The groupings of a node under a grouping priority need the owners of the whole graph (`groupings`).
     let whole = v["nodeId"].is_string()

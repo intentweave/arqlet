@@ -112,13 +112,35 @@ pub(crate) fn navigable(snapshot: &Snapshot) -> std::borrow::Cow<'_, arqlet_mode
 /// has none to give (`QueryCache::reads`); the read then takes the path over the whole graph.
 pub(crate) fn kept_reads<'a>(
     snapshot: &'a Snapshot,
-    cache: Option<&'a mut crate::query::QueryCache>,
+    cache: Option<CacheRef<'a>>,
 ) -> Option<crate::reads::Reads<'a>> {
     let cache = cache?;
     if !reads_apply(snapshot) {
         return None;
     }
-    cache.reads(snapshot)
+    match cache {
+        CacheRef::Mut(cache) => cache.reads(snapshot),
+        CacheRef::Shared(cache) => match cache.reads_ref(snapshot) {
+            crate::query::Readiness::Ready(reads) => {
+                cache.count_shared_read();
+                Some(reads)
+            }
+            _ => None,
+        },
+    }
+}
+
+/// Provisional (#353): the session's query store as a read holds it: exclusively (it may build what is missing), or shared with
+/// other reads (it builds nothing; a read that would need to is refused by `shared_ready` before it starts).
+pub(crate) enum CacheRef<'a> {
+    Mut(&'a mut crate::query::QueryCache),
+    Shared(&'a crate::query::QueryCache),
+}
+
+/// Whether a read of `snapshot` can run on a cache held shared: it needs no structure the cache does not yet hold (a read that
+/// takes the whole-graph path needs none).
+pub(crate) fn shared_ready(snapshot: &Snapshot, cache: &crate::query::QueryCache) -> bool {
+    !reads_apply(snapshot) || !matches!(cache.reads_ref(snapshot), crate::query::Readiness::Cold)
 }
 
 /// Whether a read of this snapshot may answer from the session's structures (see `kept_reads`), as far as the snapshot alone
@@ -538,13 +560,27 @@ pub fn neighbourhood_cached(
     v: &Value,
     cache: &mut crate::query::QueryCache,
 ) -> Result<Value, String> {
-    neighbourhood_answer_with(snapshot, v, Some(cache)).and_then(|answer| answered(&answer))
+    neighbourhood_answer_with(snapshot, v, Some(CacheRef::Mut(cache)))
+        .and_then(|answer| answered(&answer))
+}
+
+/// Provisional (#353): `neighbourhood_cached` on a cache several reads share; `None` when the cache would first have to build
+/// something (the caller then takes the exclusive way). The answer is the one `neighbourhood_cached` gives.
+pub fn neighbourhood_shared(
+    snapshot: &Snapshot,
+    v: &Value,
+    cache: &crate::query::QueryCache,
+) -> Option<Result<Value, String>> {
+    shared_ready(snapshot, cache).then(|| {
+        neighbourhood_answer_with(snapshot, v, Some(CacheRef::Shared(cache)))
+            .and_then(|answer| answered(&answer))
+    })
 }
 
 fn neighbourhood_answer_with(
     snapshot: &Snapshot,
     v: &Value,
-    cache: Option<&mut crate::query::QueryCache>,
+    cache: Option<CacheRef<'_>>,
 ) -> Result<NeighbourhoodAnswer, String> {
     let starts: Vec<&str> = match (v.get("nodeId"), v.get("nodeIds")) {
         (Some(id), None) => vec![id

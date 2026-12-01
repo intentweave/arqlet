@@ -635,6 +635,44 @@ pub fn neighbourhood(
     reach: Reach,
     follow: impl Fn(&Edge) -> bool,
 ) -> Result<Neighbourhood, String> {
+    neighbourhood_bounded(graph, starts, hops, reach, follow, &Bound::default()).map(|(n, _)| n)
+}
+
+/// Provisional (#353): what limits a walk besides its hops. Neither is set by default, and then the walk is the unbounded one.
+#[derive(Clone, Copy, Default)]
+pub struct Bound<'a> {
+    /// The work budget in deterministic steps: the edge ends looked at when a level of the walk is expanded.
+    pub max_steps: Option<u64>,
+    /// Asked every so often; when it answers `true` the walk stops with the error [`CANCELLED`]. The host's cancel flag
+    /// behind it is none of this crate's business.
+    pub stop: Option<&'a dyn Fn() -> bool>,
+}
+
+/// The error text of a walk that was stopped by [`Bound::stop`].
+pub const CANCELLED: &str = "cancelled";
+
+/// Where a bounded walk stopped short of its hops (provisional, #353).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// The steps counted had the level that did not fit been expanded.
+    pub steps: u64,
+    /// The levels that were expanded: the answer is the neighbourhood within this many hops.
+    pub hops: usize,
+}
+
+/// [`neighbourhood`] under a [`Bound`]. The walk goes level by level and counts, before it expands a level, the edge ends of
+/// its nodes (those `follow` accepts, in the direction `reach` allows). A level that would take the count over `max_steps` is
+/// not expanded: the answer is then the neighbourhood within the hops done so far (a whole neighbourhood, not a part of one,
+/// so the same for any order the edges are walked in), and the cut says where it stopped. For a given budget the answer is the
+/// same every time; without a budget it is that of [`neighbourhood`].
+pub fn neighbourhood_bounded(
+    graph: &Graph,
+    starts: &[&str],
+    hops: usize,
+    reach: Reach,
+    follow: impl Fn(&Edge) -> bool,
+    bound: &Bound,
+) -> Result<(Neighbourhood, Option<Cut>), String> {
     let index: BTreeMap<&str, usize> = graph
         .nodes
         .iter()
@@ -665,45 +703,69 @@ pub fn neighbourhood(
         }
     }
     let mut dist = vec![usize::MAX; n];
-    let mut queue = std::collections::VecDeque::new();
+    let mut level: Vec<usize> = Vec::new();
     for &s in &start {
         if dist[s] == usize::MAX {
             dist[s] = 0;
-            queue.push_back(s);
+            level.push(s);
         }
     }
-    while let Some(v) = queue.pop_front() {
-        if dist[v] >= hops {
-            continue;
+    let stopped = || bound.stop.is_some_and(|stop| stop());
+    let mut steps = 0u64;
+    let mut cut = None;
+    let mut done = 0usize;
+    while done < hops && !level.is_empty() {
+        if stopped() {
+            return Err(CANCELLED.into());
         }
-        for &w in &next[v] {
-            if dist[w] == usize::MAX {
-                dist[w] = dist[v] + 1;
-                queue.push_back(w);
+        let cost: u64 = level.iter().map(|&v| next[v].len() as u64).sum();
+        if let Some(max) = bound.max_steps {
+            if steps.saturating_add(cost) > max {
+                cut = Some(Cut {
+                    steps: steps.saturating_add(cost),
+                    hops: done,
+                });
+                break;
             }
         }
+        steps += cost;
+        let mut following = Vec::new();
+        for &v in &level {
+            for &w in &next[v] {
+                if dist[w] == usize::MAX {
+                    dist[w] = done + 1;
+                    following.push(w);
+                }
+            }
+        }
+        level = following;
+        done += 1;
     }
+    let hops = cut.map_or(hops, |c| c.hops);
     let inside = |v: usize| dist[v] < hops;
     let reached = |v: usize| dist[v] != usize::MAX;
     let used = |a: usize, b: usize| {
         (matches!(reach, Reach::Out | Reach::Both) && inside(a) && reached(b))
             || (matches!(reach, Reach::In | Reach::Both) && inside(b) && reached(a))
     };
-    Ok(Neighbourhood {
-        nodes: (0..n)
-            .filter(|&v| reached(v))
-            .map(|v| graph.nodes[v].id.clone())
-            .collect(),
-        edges: edges
-            .iter()
-            .filter(|&&(a, b, _)| used(a, b))
-            .map(|&(_, _, id)| id.to_string())
-            .collect(),
-        hops: (0..n)
-            .filter(|&v| reached(v))
-            .map(|v| (graph.nodes[v].id.clone(), dist[v]))
-            .collect(),
-    })
+    Ok((
+        Neighbourhood {
+            nodes: (0..n)
+                .filter(|&v| reached(v))
+                .map(|v| graph.nodes[v].id.clone())
+                .collect(),
+            edges: edges
+                .iter()
+                .filter(|&&(a, b, _)| used(a, b))
+                .map(|&(_, _, id)| id.to_string())
+                .collect(),
+            hops: (0..n)
+                .filter(|&v| reached(v))
+                .map(|v| (graph.nodes[v].id.clone(), dist[v]))
+                .collect(),
+        },
+        cut,
+    ))
 }
 
 #[cfg(test)]
@@ -1130,5 +1192,85 @@ mod merged_projection_tests {
         }
         // The comparison is not empty: many cases aggregate.
         assert!(taken > 100, "{taken}");
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+
+    fn graph() -> Graph {
+        // a -> b -> c -> d -> e, a -> f -> c, c -> a (cycle), c -> c (loop), b -> c twice (parallel), and a hub h -> a, b, c, d.
+        let ids = ["a", "b", "c", "d", "e", "f", "h"];
+        let edges = [
+            ("ab", "a", "b"),
+            ("bc", "b", "c"),
+            ("bc2", "b", "c"),
+            ("cd", "c", "d"),
+            ("de", "d", "e"),
+            ("af", "a", "f"),
+            ("fc", "f", "c"),
+            ("ca", "c", "a"),
+            ("cc", "c", "c"),
+            ("ha", "h", "a"),
+            ("hb", "h", "b"),
+            ("hc", "h", "c"),
+            ("hd", "h", "d"),
+        ];
+        serde_json::from_value(serde_json::json!({
+            "nodes": ids.iter().map(|id| serde_json::json!({"id": id, "kind": "n", "label": id})).collect::<Vec<_>>(),
+            "edges": edges.iter().map(|(id, s, t)| serde_json::json!({"id": id, "kind": "calls", "source": s, "target": t})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_bounded_walk_answers_the_hops_that_fit_the_budget() {
+        let g = graph();
+        let all = |_: &Edge| true;
+        let none = Bound::default();
+        let (full, cut) = neighbourhood_bounded(&g, &["a"], 4, Reach::Both, all, &none).unwrap();
+        assert_eq!(cut, None);
+        assert_eq!(
+            full,
+            neighbourhood(&g, &["a"], 4, Reach::Both, all).unwrap()
+        );
+        // A budget that holds every level changes nothing; a smaller one stops before the level that does not fit.
+        let huge = Bound {
+            max_steps: Some(1_000),
+            stop: None,
+        };
+        assert_eq!(
+            neighbourhood_bounded(&g, &["a"], 4, Reach::Both, all, &huge).unwrap(),
+            (full.clone(), None)
+        );
+        for max in 0..30 {
+            let bound = Bound {
+                max_steps: Some(max),
+                stop: None,
+            };
+            let (n, cut) = neighbourhood_bounded(&g, &["a"], 4, Reach::Both, all, &bound).unwrap();
+            match cut {
+                // The answer of the walk that was cut is that of the shorter walk, and it is the same every time.
+                Some(c) => {
+                    assert!(c.steps > max && c.hops < 4);
+                    assert_eq!(
+                        n,
+                        neighbourhood(&g, &["a"], c.hops, Reach::Both, all).unwrap()
+                    );
+                }
+                None => assert_eq!(n, full),
+            }
+        }
+        // A stop request ends the walk with its own error.
+        let stop = || true;
+        let stopped = Bound {
+            max_steps: None,
+            stop: Some(&stop),
+        };
+        assert_eq!(
+            neighbourhood_bounded(&g, &["a"], 4, Reach::Both, all, &stopped).unwrap_err(),
+            CANCELLED
+        );
     }
 }

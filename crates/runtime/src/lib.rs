@@ -20,6 +20,7 @@ pub mod estimate;
 pub mod execution;
 pub mod filter;
 pub mod find;
+pub mod guard;
 pub mod hierarchy;
 pub mod history;
 pub mod memory;
