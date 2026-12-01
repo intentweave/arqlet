@@ -4,6 +4,9 @@
 //! the size of the view before and after, the peak of laying out the view after alone, and the engine's own estimate
 //! (`estimate`) with the time it took. One JSON line per request on stdout.
 //!
+//! `REQUEST_PEAK_LEAN=1`: the stateless requests are those of a host that keeps the source graph (`omitSource` on the
+//! import, the graph beside the snapshot as `source` on each edit; #247).
+//!
 //! Usage: `request-peak GRAPH.json LIMIT OPTIONS_JSON [OPS]`, OPS a comma list of `import,toggle,direction,patch,refine,
 //! refine4,overview` (default all). The peak counts heap bytes requested from the allocator above what was live before the
 //! request text was built (so the text is part of it), not resident memory.
@@ -198,8 +201,10 @@ fn main() {
     let mut dispatch = |t: &str| arqlet_runtime::dispatch(t);
 
     // The import, through `dispatch`.
+    let lean = std::env::var("REQUEST_PEAK_LEAN").is_ok();
     let import_text = format!(
-        "{{\"op\":\"import\",\"limit\":{limit},\"options\":{options},\"graph\":{}}}",
+        "{{\"op\":\"import\",\"limit\":{limit},\"options\":{options},{}\"graph\":{}}}",
+        if lean { "\"omitSource\":true," } else { "" },
         text.trim()
     );
     let base = live();
@@ -238,11 +243,16 @@ fn main() {
                 emit(json!({"mode": "dispatch", "op": op, "skipped": "no target"}));
                 continue;
             };
-            let full = with_snapshot(request, &snapshot);
-            let base = live();
-            PEAK.store(base, Relaxed);
+            let mut full = with_snapshot(request, &snapshot);
+            if lean {
+                full["source"] = serde_json::from_str(&text).expect("graph JSON");
+            }
             let request_text = full.to_string();
             drop(full);
+            // The base is taken once the text is built and the JSON value it was built from is freed (#248): a base taken
+            // before freed that value and understated the peak by its size (several times the text). The text counts.
+            let base = live().saturating_sub(request_text.len());
+            PEAK.store(live(), Relaxed);
             let start = Instant::now();
             let answer = arqlet_runtime::dispatch(&request_text);
             let ms = start.elapsed().as_secs_f64() * 1000.0;

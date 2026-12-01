@@ -455,41 +455,72 @@ pub(crate) fn split_typed<T: serde::de::DeserializeOwned>(
     input: &str,
     field: &'static str,
 ) -> Result<(Map<String, Value>, Option<T>), String> {
-    struct Seed<T>(&'static str, std::marker::PhantomData<T>);
-    struct Visitor<T>(&'static str, std::marker::PhantomData<T>);
-    impl<'de, T: serde::de::DeserializeOwned> serde::de::Visitor<'de> for Visitor<T> {
-        type Value = (Map<String, Value>, Option<T>);
+    let (rest, typed, _) = split_typed_two::<T, serde::de::IgnoredAny>(input, field, None)?;
+    Ok((rest, typed))
+}
+
+/// `split_typed` with a second typed field (#247): a snapshot that left its source out is sent with the source graph
+/// beside it (`source`), and both are read into their types without a value of either. With `None` as the second field
+/// nothing is read as one (it stays in the rest as a value).
+pub(crate) fn split_typed_two<A: serde::de::DeserializeOwned, B: serde::de::DeserializeOwned>(
+    input: &str,
+    first: &'static str,
+    second: Option<&'static str>,
+) -> Result<(Map<String, Value>, Option<A>, Option<B>), String> {
+    type Split<A, B> = (Map<String, Value>, Option<A>, Option<B>);
+    struct Seed<A, B>(
+        &'static str,
+        Option<&'static str>,
+        std::marker::PhantomData<(A, B)>,
+    );
+    struct Visitor<A, B>(
+        &'static str,
+        Option<&'static str>,
+        std::marker::PhantomData<(A, B)>,
+    );
+    impl<'de, A: serde::de::DeserializeOwned, B: serde::de::DeserializeOwned>
+        serde::de::Visitor<'de> for Visitor<A, B>
+    {
+        type Value = Split<A, B>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("a JSON object")
         }
-        fn visit_map<A: serde::de::MapAccess<'de>>(
+        fn visit_map<M: serde::de::MapAccess<'de>>(
             self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
             let mut rest = Map::new();
-            let mut typed: Option<T> = None;
+            let mut first: Option<A> = None;
+            let mut second: Option<B> = None;
             while let Some(key) = map.next_key::<String>()? {
                 if key == self.0 {
-                    if typed.is_some() {
+                    if first.is_some() {
                         return Err(serde::de::Error::duplicate_field(self.0));
                     }
-                    typed = Some(map.next_value::<T>()?);
+                    first = Some(map.next_value::<A>()?);
+                } else if self.1 == Some(key.as_str()) {
+                    if second.is_some() {
+                        return Err(serde::de::Error::duplicate_field("second"));
+                    }
+                    second = Some(map.next_value::<B>()?);
                 } else {
                     rest.insert(key, map.next_value::<Value>()?);
                 }
             }
-            Ok((rest, typed))
+            Ok((rest, first, second))
         }
     }
-    impl<'de, T: serde::de::DeserializeOwned> serde::de::DeserializeSeed<'de> for Seed<T> {
-        type Value = (Map<String, Value>, Option<T>);
+    impl<'de, A: serde::de::DeserializeOwned, B: serde::de::DeserializeOwned>
+        serde::de::DeserializeSeed<'de> for Seed<A, B>
+    {
+        type Value = Split<A, B>;
         fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_map(Visitor(self.0, std::marker::PhantomData))
+            d.deserialize_map(Visitor::<A, B>(self.0, self.1, std::marker::PhantomData))
         }
     }
     let mut de = serde_json::Deserializer::from_str(input);
     let split = serde::de::DeserializeSeed::deserialize(
-        Seed::<T>(field, std::marker::PhantomData),
+        Seed::<A, B>(first, second, std::marker::PhantomData),
         &mut de,
     )
     .map_err(|e| e.to_string())?;
@@ -565,6 +596,13 @@ mod peek_tests {
         assert!(!is_object_text("[1]"));
         assert!(is_object_text("  \n{}"));
     }
+}
+
+/// Whether the `op` among a request's other fields names an operation that changes the snapshot it is sent with.
+fn is_snapshot_edit_text(rest: &Map<String, Value>) -> bool {
+    rest.get("op")
+        .and_then(Value::as_str)
+        .is_some_and(is_snapshot_edit)
 }
 
 /// Whether an operation changes the snapshot it is sent with (`Request::edit_on`).
@@ -731,12 +769,55 @@ impl Request {
                 }
             }
         }
+        // An operation on a snapshot that left its source out (`sourceDigest`), with the source graph beside it (what a host
+        // without sessions sends): both read into their types, not into a value (the source graph is the large part of
+        // such a request). The checks are those of `attach_source`; anything this reading refuses goes the general way.
+        if input.contains("\"sourceDigest\"") {
+            if let Ok((mut rest, Some(mut snapshot), Some(source))) =
+                split_typed_two::<Snapshot, Graph>(input, "snapshot", Some("source"))
+            {
+                if let (true, Some(digest)) = (
+                    snapshot.source_graph.is_none() && is_snapshot_edit_text(&rest),
+                    snapshot.source_digest.clone(),
+                ) {
+                    if strip_timings {
+                        rest.remove("timings");
+                    }
+                    let mut graph: Graph = source;
+                    // Read from text, a list grows by doubling and keeps up to twice the room it needs; the graph is
+                    // held through the whole edit, so it is trimmed to its length.
+                    graph.shrink_to_fit();
+                    crate::resolved_source(&mut graph);
+                    if arqlet_model::source_digest(&graph) != digest {
+                        return Err("The source does not match the snapshot's sourceDigest".into());
+                    }
+                    snapshot.source_graph = Some(std::sync::Arc::new(graph));
+                    let v = Value::Object(rest);
+                    if let Ok(request) = Request::edit_on(&v, Box::new(snapshot)) {
+                        let delivery = Delivery {
+                            omit_source: false,
+                            input_nodes: v["graph"]["nodes"].as_array().map_or(0, Vec::len),
+                            digest: Some(digest),
+                        };
+                        return Ok((request, delivery));
+                    }
+                }
+            }
+        }
         // An operation on a snapshot: the snapshot read straight into its type (#247), the rest of the request as a value.
         // Only when the snapshot is whole; a snapshot that left its source out, and anything else the one pass refuses,
         // goes the general way below, which gives the errors the engine has always given.
-        if let Ok((mut rest, Some(snapshot))) = split_typed::<Snapshot>(input, "snapshot") {
+        if let Ok((mut rest, Some(mut snapshot))) = split_typed::<Snapshot>(input, "snapshot") {
             if strip_timings {
                 rest.remove("timings");
+            }
+            // Trimmed as the source graph of an import is (it is held through the whole edit).
+            if let Some(graph) = snapshot
+                .source_graph
+                .as_mut()
+                .and_then(std::sync::Arc::get_mut)
+            {
+                graph.shrink_to_fit();
             }
             let left_out = snapshot.source_digest.is_some() && snapshot.source_graph.is_none();
             if !left_out
@@ -1080,11 +1161,40 @@ pub fn handle(mut request: Request) -> Response {
 }
 
 fn handle_request(request: Request) -> Response {
+    handle_request_keeping(request, &mut None)
+}
+
+/// `handle` for an edit of a snapshot the caller has no other copy of (a session's, #248): the request carries the
+/// snapshot itself instead of a copy of it, and it comes back with the answer in the second place, whether the edit
+/// was answered or refused (`None` for an operation that brings no snapshot, and for `add`, which does not give it back).
+/// Not for a snapshot with bus lines: `handle` turns them into nodes before the edit, and the snapshot given back would
+/// be changed, so a caller sends a copy through `handle` then.
+pub(crate) fn handle_keeping(request: Request) -> (Response, Option<Box<Snapshot>>) {
+    let mut kept = None;
+    let response = match handle_request_keeping(request, &mut kept) {
+        Response::Snapshot(mut snapshot) => {
+            arqlet_layout::apply_bus_lines(&mut snapshot);
+            Response::Snapshot(snapshot)
+        }
+        other => other,
+    };
+    (response, kept)
+}
+
+fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) -> Response {
     use crate::*;
     let snapshot = |r: Result<Snapshot, String>| match r {
         Ok(s) => Response::Snapshot(Box::new(s)),
         Err(e) => Response::Error(e),
     };
+    // An edit of the snapshot in the request: answered, and the snapshot is handed back (`handle_keeping`).
+    macro_rules! edit {
+        ($on:ident, $call:expr) => {{
+            let response = snapshot($call);
+            *kept = Some($on.snapshot);
+            response
+        }};
+    }
     // The handlers that still read their fields from JSON get the request as it came.
     let with_op = |op: &str, body: Map<String, Value>| {
         let mut v = Value::Object(body);
@@ -1116,41 +1226,53 @@ fn handle_request(request: Request) -> Response {
             on,
             node_id,
             direction,
-        } => snapshot(set_direction(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            node_id.as_deref(),
-            direction,
-        )),
+        } => edit!(
+            on,
+            set_direction(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                node_id.as_deref(),
+                direction,
+            )
+        ),
         Request::Strategy {
             on,
             node_id,
             strategy,
-        } => snapshot(set_strategy(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            node_id.as_deref(),
-            strategy,
-        )),
+        } => edit!(
+            on,
+            set_strategy(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                node_id.as_deref(),
+                strategy,
+            )
+        ),
         Request::Routing {
             on,
             node_id,
             routing,
-        } => snapshot(set_routing(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            node_id.as_deref(),
-            routing,
-        )),
-        Request::Move { on, step } => snapshot(move_node(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &step,
-        )),
+        } => edit!(
+            on,
+            set_routing(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                node_id.as_deref(),
+                routing,
+            )
+        ),
+        Request::Move { on, step } => edit!(
+            on,
+            move_node(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &step,
+            )
+        ),
         Request::Add {
             snapshot: s,
             expected_revision,
@@ -1162,122 +1284,161 @@ fn handle_request(request: Request) -> Response {
             &source_id,
             label.as_deref().unwrap_or("New node"),
         )),
-        Request::Toggle { on, node_id } => snapshot(toggle_container(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &node_id,
-        )),
-        Request::Patch { on, patch } => snapshot(crate::patch::patch_snapshot(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &patch,
-        )),
-        Request::Filter { on, hide } => snapshot(crate::filter::filter_view(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            hide,
-        )),
+        Request::Toggle { on, node_id } => edit!(
+            on,
+            toggle_container(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &node_id,
+            )
+        ),
+        Request::Patch { on, patch } => edit!(
+            on,
+            crate::patch::patch_snapshot(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &patch,
+            )
+        ),
+        Request::Filter { on, hide } => edit!(
+            on,
+            crate::filter::filter_view(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                hide,
+            )
+        ),
         Request::Reveal {
             on,
             more: Some(more),
             ..
-        } => snapshot(reveal_more(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &more.container,
-            more.count,
-        )),
+        } => edit!(
+            on,
+            reveal_more(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &more.container,
+                more.count,
+            )
+        ),
         Request::Reveal {
             on,
             node_ids,
             partial,
             more: None,
-        } => snapshot(reveal_nodes(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &node_ids,
-            partial.unwrap_or(true),
-        )),
-        Request::Configure { on, options } => snapshot(configure_snapshot(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &options,
-        )),
+        } => edit!(
+            on,
+            reveal_nodes(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &node_ids,
+                partial.unwrap_or(true),
+            )
+        ),
+        Request::Configure { on, options } => edit!(
+            on,
+            configure_snapshot(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &options,
+            )
+        ),
         Request::Port {
             on,
             edge_id,
             endpoint,
             side,
             offset,
-        } => snapshot(port_edit::set_port(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &edge_id,
-            &endpoint,
-            side.zip(offset),
-        )),
+        } => edit!(
+            on,
+            port_edit::set_port(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &edge_id,
+                &endpoint,
+                side.zip(offset),
+            )
+        ),
         Request::Pin {
             on,
             node_id,
             position,
             unpin,
-        } => snapshot(crate::pin_node(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &node_id,
-            position,
-            unpin,
-        )),
-        Request::Settle { on } => snapshot(settle::settle_snapshot(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-        )),
-        Request::Restore { on, intent } => snapshot(history::restore_intent(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &intent,
-        )),
-        Request::Shape { on, node_id, shape } => snapshot(set_shape(
-            &on.snapshot,
-            on.expected_revision,
-            on.expected_layout_version,
-            &node_id,
-            shape,
-        )),
-        Request::Measure { on, what } => snapshot(match what {
-            Measured::Measurements(m) => measure_contours(
+        } => edit!(
+            on,
+            crate::pin_node(
                 &on.snapshot,
                 on.expected_revision,
                 on.expected_layout_version,
-                m,
-            ),
-            Measured::Sizes(sizes) => measure_snapshot(
+                &node_id,
+                position,
+                unpin,
+            )
+        ),
+        Request::Settle { on } => edit!(
+            on,
+            settle::settle_snapshot(
                 &on.snapshot,
                 on.expected_revision,
                 on.expected_layout_version,
-                sizes,
-            ),
-        }),
+            )
+        ),
+        Request::Restore { on, intent } => edit!(
+            on,
+            history::restore_intent(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &intent,
+            )
+        ),
+        Request::Shape { on, node_id, shape } => edit!(
+            on,
+            set_shape(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                &node_id,
+                shape,
+            )
+        ),
+        Request::Measure { on, what } => edit!(
+            on,
+            match what {
+                Measured::Measurements(m) => measure_contours(
+                    &on.snapshot,
+                    on.expected_revision,
+                    on.expected_layout_version,
+                    m,
+                ),
+                Measured::Sizes(sizes) => measure_snapshot(
+                    &on.snapshot,
+                    on.expected_revision,
+                    on.expected_layout_version,
+                    sizes,
+                ),
+            }
+        ),
         // Without a publication callback the progressive operation is a plain refinement with the same result.
         Request::Refine { on, budget } | Request::RefineProgressive { on, budget } => {
-            snapshot(refine_request(
-                &on.snapshot,
-                on.expected_revision,
-                on.expected_layout_version,
-                threads(budget.threads),
-                budget.budget_ms.as_ref(),
-                budget.work_budget.as_ref(),
-            ))
+            edit!(
+                on,
+                refine_request(
+                    &on.snapshot,
+                    on.expected_revision,
+                    on.expected_layout_version,
+                    threads(budget.threads),
+                    budget.budget_ms.as_ref(),
+                    budget.work_budget.as_ref(),
+                )
+            )
         }
         Request::Intent { snapshot: s } => Response::Intent(Box::new(history::intent_of(&s))),
         Request::Scene { body } => {

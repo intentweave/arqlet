@@ -1,6 +1,6 @@
 //! ADR 0024, step C3: the estimate of a request's peak memory (`estimate`). It finds the view an operation lays out the way
 //! the operation finds it, without the layout; it is deterministic, answers the same through `dispatch` and in a session,
-//! and changes nothing. Its calibration against the counted heap is in `benchmarks/results/memory-estimate-20261127.md`.
+//! and changes nothing. Its calibration against the counted heap is in `benchmarks/results/memory-estimate-20261201.md`.
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 

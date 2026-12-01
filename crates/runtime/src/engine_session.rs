@@ -92,6 +92,14 @@ fn attach_lean_source(
     Ok(())
 }
 
+/// A snapshot with nothing in it, for a request to be read against before the session's own is handed to it (#248).
+fn empty_snapshot() -> Snapshot {
+    serde_json::from_str(
+        r#"{"schemaVersion":1,"engineVersion":"","revision":0,"baseRevision":null,"graph":{"nodes":[],"edges":[]},"boxes":{},"routes":[],"recomputedContainers":[],"omittedUnresolvedEdges":0}"#,
+    )
+    .expect("an empty snapshot reads")
+}
+
 /// What a deferred patch changes in the snapshot, to put back when a later part of the same `change` is refused.
 struct Stash {
     source_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
@@ -1177,8 +1185,30 @@ impl EngineSession {
         if v["expectedLayoutVersion"].is_null() {
             v["expectedLayoutVersion"] = json!(current.layout_version);
         }
-        let request = Request::from_value_on(&v, Box::new(current.clone()))?;
-        self.apply(handle(request), with_scene)
+        // #248: the edit works on the session's snapshot itself, not on a copy of it beside it (a view's routes and
+        // geometry, a share of the peak). The request is read against an empty snapshot first, so one that cannot be read
+        // leaves the session as it is, and the snapshot is handed back when the edit is refused. Not for `add` (its snapshot
+        // does not come back) and not with bus lines (the edit turns them into nodes first, which would change the
+        // snapshot that is kept when the edit is refused): those work on a copy.
+        let in_place = v["op"].as_str() != Some("add") && current.graph.buses.is_empty();
+        if !in_place {
+            let request = Request::from_value_on(&v, Box::new(current.clone()))?;
+            return self.apply(handle(request), with_scene);
+        }
+        let mut request = Request::from_value_on(&v, Box::new(empty_snapshot()))?;
+        let Some(slot) = request.snapshot_mut() else {
+            return Err("Unexpected request".into());
+        };
+        // The columns are the drawing's as it was: let go of them while the edit builds the next one (they are made again
+        // by `columns`), and keep them when the edit is refused.
+        let columns = self.columns.take();
+        *slot = self.snapshot.take().ok_or("The session has no view yet")?;
+        let (response, kept) = crate::protocol::handle_keeping(request);
+        if let Response::Error(_) = response {
+            self.snapshot = kept.map(|snapshot| *snapshot);
+            self.columns = columns;
+        }
+        self.apply(response, with_scene)
     }
 
     /// `diff`: compares the new revision `graph` (and the complete new `payload`, when given) with the session's source
@@ -1867,6 +1897,51 @@ mod tests {
             session.snapshot().unwrap().layout_version,
             0,
             "a refused change leaves the view as it was"
+        );
+    }
+
+    /// #248: an edit works on the session's own snapshot; a refusal of any kind (not readable, not applicable) gives it
+    /// back with its columns, and an edit that is answered is the answer of the same edit on a copy of the snapshot.
+    #[test]
+    fn an_edit_in_place_gives_the_snapshot_back_when_refused() {
+        let mut session = EngineSession::new();
+        session
+            .run_value(&json!({"op": "import", "graph": fixture(), "limit": 100, "scene": false}));
+        let columns = session.run_value(&json!({"op": "columns"}));
+        assert_eq!(columns["ok"], json!(true), "{columns}");
+        assert!(session.columns().is_some());
+        let before = serde_json::to_string(session.snapshot().unwrap()).unwrap();
+        for request in [
+            json!({"op": "toggle"}),
+            json!({"op": "toggle", "nodeId": "nope"}),
+            json!({"op": "direction", "direction": "sideways"}),
+            json!({"op": "patch", "patch": {"nodes": 3}}),
+            json!({"op": "toggle", "nodeId": "root", "expectedRevision": 9}),
+        ] {
+            let refused = session.run_value(&request);
+            assert_eq!(refused["ok"], json!(false), "{request}: {refused}");
+            assert_eq!(
+                serde_json::to_string(session.snapshot().unwrap()).unwrap(),
+                before,
+                "{request}"
+            );
+            assert!(session.columns().is_some(), "{request}");
+        }
+        // An answered edit is that of the same edit through `dispatch` on a copy of the snapshot.
+        let copy = serde_json::to_value(session.snapshot().unwrap()).unwrap();
+        let answered = session.run_value(&json!({"op": "direction", "direction": "lr"}));
+        assert_eq!(answered["ok"], json!(true), "{answered}");
+        let stateless: Value = serde_json::from_str(&crate::dispatch(
+            &json!({"op": "direction", "direction": "lr", "snapshot": copy, "expectedRevision": copy["revision"], "expectedLayoutVersion": copy["layoutVersion"]}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(session.snapshot().unwrap()).unwrap(),
+            stateless["snapshot"]
+        );
+        assert!(
+            session.columns().is_none(),
+            "the columns went with the drawing"
         );
     }
 
