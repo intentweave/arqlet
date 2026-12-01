@@ -202,6 +202,114 @@ ok:639275689671d285	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WI
 ok:ab8c67c0ae991f10	MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->(a) } RETURN count(*)
 ok:da134bd98d2eef5e	MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->() } RETURN count(*)
 ok:748bcf633143af07	MATCH (a) WITH a.id AS i, count(*) AS k WHERE EXISTS { MATCH (a)-->() } RETURN count(*)
+ok:68f6e7a45fcd8350	FOR x IN [1, 2, 3] RETURN x
+ok:9b2f86980d058836	FOR x IN [] RETURN x
+ok:2be580481567e13a	FOR x IN null RETURN x
+ok:12346159c2727ea2	MATCH (n:Person) FOR x IN [1, 2] RETURN n.name, x
+ok:41b245afb6267816	MATCH (n:Nothing) FOR x IN [1, 2] RETURN n.name, x
+ok:95725f40048ce3bd	FOR x IN [1, 2] FOR y IN [10, 20] RETURN x, y
+ok:e507408e1ae704e5	FOR x IN [[1, 2], [], null, [3]] FOR y IN x RETURN x, y
+ok:f3751f80cd2ffece	MATCH (n:Person) FOR x IN [n.age, null] RETURN n.name, x
+ok:bf563d02344fb5cd	FOR x IN [1, 1, 2] RETURN x, count(*) AS c GROUP BY x
+ok:0822ca85231c6cdf	FOR x IN [] RETURN count(*) AS c
+ok:29b682e449e73120	MATCH (n:Person) WITH collect(n.name) AS names FOR x IN names RETURN x
+ok:eb160fed7a69870c	FOR x IN [3, 1, 2] RETURN x ORDER BY x
+syntax	FOR x IN [1, 2] FOR x IN [3] RETURN x
+syntax	MATCH (n:Person) FOR n IN [1] RETURN n
+syntax	FOR x IN [1, 2] WITH ORDINALITY i RETURN x, i
+ok:36950dfee6b0cb82	MATCH (n:Person) FILTER n.age > 20 RETURN n.name
+ok:36950dfee6b0cb82	MATCH (n:Person) FILTER WHERE n.age > 20 RETURN n.name
+ok:e1c9e8ee8d5d34eb	MATCH (n:Person) FILTER n.nick = 'x' RETURN n.name
+ok:af80171cee4b0173	MATCH (n:Person) FILTER NOT (n.nick = 'x') OR n.age > 100 RETURN n.name
+ok:8600221cb6b7dfd8	MATCH (n:Person) FILTER n.nick = 'x' OR n.age > 20 RETURN n.name
+ok:e6e233988c5969f4	MATCH (n:Person) FILTER n.age > 20 FILTER n.age < 40 RETURN n.name
+ok:6b6fec4162a7773b	MATCH (n:Nothing) FILTER n.age > 1 RETURN n.name
+ok:af11532570fbcb30	FOR x IN [] FILTER x > 1 RETURN count(*) AS c
+ok:1e90ce00aeae4c65	MATCH (n:Person) WITH n.age AS age ORDER BY age LIMIT 2 FILTER age > 20 RETURN age
+ok:80e5f12aa9e3b42a	MATCH (n:Person) FILTER EXISTS { (n)-[:FOLLOWS]->() } RETURN n.name
+ok:58a1a82db3cad35a	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS NULL RETURN n.name
+ok:23f495ae8ed9257c	FILTER true RETURN 1 AS x
+ok:1aba49ab92042281	FILTER false RETURN 1 AS x
+ok:f4f0a86db9cf2dc6	MATCH (n:Person) LET a = n.age * 2 RETURN n.name, a
+ok:7e61f12da07d940c	MATCH (n:Person) LET a = n.age LET b = a + 1 RETURN n.name, b
+ok:762dca11a55a7252	LET a = 1 RETURN a
+ok:84040c0711f88482	MATCH (n:Person) LET k = n.nick RETURN n.name, k
+ok:92440ffdcb69f78e	MATCH (a)-[:KNOWS]->(b) WITH a, count(*) AS c LET d = c * 10 RETURN a.name, d
+ok:4f12563f7a837590	FOR x IN [1, 2, 3] FILTER x > 1 LET y = x * x RETURN x, y
+syntax	MATCH (n:Person) LET n = 1 RETURN n
+syntax	LET a = 1 LET a = 2 RETURN a
+syntax	MATCH (n:Person) LET a = n.age, b = a + 1 RETURN b
+unsupported	MATCH (n:Person) LET c = count(*) RETURN c
+ok:de679c13d9d4bc5a	MATCH (n:Person) RETURN count(*) AS c NEXT RETURN c * 2 AS d
+ok:ff4b8ad9f90fd6e5	MATCH (n:Person) RETURN n.name AS name NEXT RETURN name, size(name) AS l
+ok:3547df218a64c554	MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c NEXT FILTER c > 1 RETURN adult, c
+ok:6abd679bc37c55fc	MATCH (n:Nothing) RETURN count(*) AS c NEXT RETURN c + 1 AS d
+ok:6b3166616ad4360f	MATCH (n:Nothing) RETURN n.name AS x NEXT RETURN count(*) AS c
+syntax	MATCH (n:Person) RETURN n.name AS x NEXT RETURN n.name
+ok:d8730c3a0b99dd3d	MATCH (n:Person) RETURN n AS p NEXT MATCH (p)-[:KNOWS]->(q) RETURN p.name, q.name
+ok:168cf1cb7190917e	MATCH (n:Person) RETURN n.age AS a NEXT MATCH (m:Person) FILTER m.age < a RETURN a, m.name
+ok:70e5b0fe93e822e0	RETURN 1 AS x NEXT RETURN x + 1 AS x NEXT RETURN x + 1 AS x
+ok:cc078958ac810994	MATCH (n:Person) RETURN DISTINCT n.age > 20 AS adult NEXT RETURN count(*) AS c
+ok:3f9388934da05c34	RETURN [1, 2] AS l NEXT FOR x IN l RETURN x
+ok:b5f57064788e7dd5	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n.name AS x, m IS NULL AS no NEXT FILTER no RETURN x
+unsupported	{RETURN 1 AS x UNION ALL RETURN 1 AS x} NEXT RETURN x + 1 AS y
+syntax	RETURN 1 AS x NEXT YIELD x RETURN x
+ok:ce18583d3bfc257e	{MATCH (n:Person) RETURN n.name AS x}
+ok:a4db5bfdbcfbf2c2	{RETURN 1 AS x UNION RETURN 2 AS x}
+ok:1f82fe5c886c2f35	{MATCH (n:Person) RETURN n.name AS x} UNION {MATCH (m) RETURN m.id AS x}
+ok:fe29387f96403528	{RETURN 1 AS x} UNION ALL {RETURN 1 AS x}
+ok:66887d89de50ecc5	{RETURN 1 AS x} UNION {RETURN 1 AS x}
+ok:70d3d0eed2f34e4a	{{RETURN 1 AS x}}
+ok:c2ff4f88ad319ebd	{MATCH (n:Person) RETURN n.name AS x ORDER BY n.age DESC LIMIT 1} UNION ALL {MATCH (n:Person) RETURN n.name AS x ORDER BY n.age LIMIT 1}
+ok:fb933ccf3a957660	{MATCH (n:Person) FILTER n.age > 20 RETURN n.name AS x} NEXT RETURN count(*) AS c
+unsupported	{RETURN 1 AS x UNION RETURN 2 AS x} UNION RETURN 2 AS x
+syntax	{RETURN 1 AS x
+syntax	{}
+ok:8dcda5837f10f971	MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c GROUP BY adult
+ok:8dcda5837f10f971	MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c GROUP BY n.age > 20
+ok:d0fe1b661b0f61cc	MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, b.name AS b, count(*) AS c GROUP BY a, b
+ok:865d1aaeb75e4c24	MATCH (a)-[:KNOWS]->(b) RETURN a.name, count(*) AS c GROUP BY a.name
+ok:895e393ba7104258	MATCH (n:Person) RETURN n.nick AS k, count(*) AS c GROUP BY k
+ok:9b3ac51006b50f53	MATCH (n:Person) RETURN n.nick AS k, n.age > 20 AS adult, count(*) AS c GROUP BY k, adult
+ok:c4e8808502bada1e	MATCH (n:Nothing) RETURN n.name AS k, count(*) AS c GROUP BY k
+ok:a8b984b813bb77cc	MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, count(DISTINCT b) AS d GROUP BY a
+ok:9e0a08b45dffe754	MATCH (n:Person) RETURN n.age AS a, count(*) AS c GROUP BY a ORDER BY a DESC SKIP 1 LIMIT 2
+ok:fd260b11f62cd564	MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'old' ELSE 'young' END AS g, count(*) AS c GROUP BY g
+ok:99974cc687186bb2	MATCH (n:Person) RETURN n.age AS a GROUP BY a
+syntax	MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, b.name AS b, count(*) AS c GROUP BY a
+unsupported	MATCH (a)-[:KNOWS]->(b) RETURN count(*) AS c GROUP BY a.name
+ok:7f62c56638c4bfed	MATCH (n:Person) RETURN CASE n.age WHEN 17, 40 THEN 'a' WHEN 25 THEN 'b' END AS c
+ok:583360bc7648e88b	MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'a' ELSE 'b' END AS c
+ok:ac76e2e585c3c58e	MATCH (n:Person) RETURN CASE n.age WHEN > 26, < 20 THEN 'a' ELSE 'b' END AS c
+ok:1e67ba9b78b13c0a	MATCH (n:Person) RETURN CASE n.age WHEN > 35 THEN 'old' WHEN < 20 THEN 'young' END AS c
+ok:7952e6dbe7423f02	MATCH (n:Person) RETURN CASE n.age WHEN >= 30 THEN 'a' WHEN <= 25 THEN 'b' END AS c
+ok:6a1bf04686908ea0	MATCH (n:Person) RETURN CASE n.age WHEN <> 30 THEN 'a' ELSE 'b' END AS c
+ok:0c98f972378c4159	MATCH (n:Person) RETURN CASE n.age WHEN = 30 THEN 'a' ELSE 'b' END AS c
+ok:46a6e9f852069bd4	MATCH (n:Person) RETURN CASE n.age WHEN > 20 THEN 1 WHEN > 10 THEN 2 END AS c
+ok:1a818e28837a5b67	MATCH (n:Person) RETURN CASE n.nick WHEN null, 1 THEN 'x' ELSE 'y' END AS c
+ok:5a8995e0072a9d76	MATCH (n:Person) RETURN CASE n.nick WHEN > 1 THEN 'a' ELSE 'b' END AS c
+ok:5be5832c5c9b2800	MATCH (n:Person) RETURN CASE n.age WHEN IS NULL THEN 'a' ELSE 'b' END AS c
+ok:dc852dadaf5c5102	MATCH (n:Person) RETURN CASE n.nick WHEN IS NULL THEN 'a' ELSE 'b' END AS c
+ok:824dc09a1c565138	MATCH (n:Person) RETURN CASE n.age WHEN IS NOT NULL THEN 'a' END AS c
+ok:0f592a345d13d56b	MATCH (n:Person) RETURN CASE n.age WHEN 17, null THEN 'a' ELSE 'b' END AS c
+ok:86c1048002179af3	MATCH (n:Person) RETURN CASE n.age WHEN 1000, null THEN 'a' END AS c
+ok:cc6cbcef0e136131	MATCH (n:Person) RETURN CASE n.age WHEN 'x', 25 THEN 'a' ELSE 'b' END AS c
+ok:dc8f1ce991a46176	MATCH (n:Person) RETURN CASE n.age WHEN > 'a' THEN 'a' ELSE 'b' END AS c
+ok:06f71bd54f7a5f9f	MATCH (n:Person) RETURN CASE n.name WHEN < 'B' THEN 'first' ELSE 'rest' END AS c
+ok:9111b75bf3e48239	RETURN CASE null WHEN null THEN 'a' ELSE 'b' END AS c
+ok:5a1dfa8d6722c55c	RETURN CASE 1 WHEN 1, 2 THEN 'a' END AS c, CASE 1.0 WHEN 1 THEN 'a' END AS d
+syntax	MATCH (n:Person) RETURN CASE n.age WHEN > 26 AND < 35 THEN 'a' ELSE 'b' END AS c
+ok:5e05376311618639	MATCH (n IS directory) RETURN count(n)
+ok:69e8368c29b3fcff	MATCH (a)-[r IS calls]->(b) RETURN count(r)
+ok:8ae25ae6bbd02405	MATCH (n) WHERE n IS LABELED directory RETURN count(n)
+ok:431eac348d63c36b	MATCH (n) WHERE n IS NOT LABELED directory RETURN count(n)
+ok:8ae25ae6bbd02405	MATCH (n) WHERE n IS directory RETURN count(n)
+ok:c2ca068576c84852	MATCH (n) RETURN n IS LABELED directory AS d, count(*) AS c GROUP BY d
+ok:6c078854ee1db4d9	MATCH (n) WHERE n IS NOT LABELED nothing RETURN count(n)
+ok:9710a70f589e2415	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n.name, m IS LABELED Person AS p, m IS NOT LABELED Person AS q
+ok:a3d44e5dab7e5177	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS LABELED Person RETURN n.name
+syntax	MATCH (n) WHERE n IS :directory RETURN count(n)
+unsupported	MATCH (n) WHERE n IS directory|symbol RETURN count(n)
 ok:f3f534807a4250b2	MATCH (a)-->(b) RETURN b
 unsupported	MATCH (a)-->(b WHERE b.label = 'Parse') RETURN b
 ok:d991503f967591d7	MATCH (a)<--(b) RETURN b

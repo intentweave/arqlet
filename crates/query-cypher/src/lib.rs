@@ -88,9 +88,77 @@ fn checked(query: &str) -> Result<HirQuery, QueryError> {
     }
     guard(&parsed.tree)?;
     // The AST and the HIR are built from the same tree and can still refuse what the tree accepts.
-    let hir = decypher::analyze(query).map_err(|e| QueryError::syntax(e.to_string()))?;
+    let hir = decypher::analyze(query).map_err(|e| {
+        // A construct decypher reads but its HIR does not carry (for example a `GROUP BY` key that is not returned) is a
+        // valid query this layer does not run, not a syntax error.
+        match e.kind() {
+            decypher::ErrorKind::Unsupported { production } => QueryError::unsupported(format!(
+                "{production} is not supported (a Cypher 25 or GQL form this layer does not run)"
+            )),
+            _ => QueryError::syntax(e.to_string()),
+        }
+    })?;
+    guard_union(&hir)?;
+    guard_declarations(&hir)?;
     guard_patterns(&hir)?;
     Ok(hir)
+}
+
+/// The lowering runs a `UNION` that is the whole query, each branch without a `UNION` of its own. A `UNION` after a
+/// `NEXT`, before one, beside other clauses, or inside a branch (`{ A UNION B } UNION C`, `{ A UNION B } NEXT …`) is refused
+/// here, so that the guard and the lowering agree.
+fn guard_union(hir: &HirQuery) -> Result<(), QueryError> {
+    let has_union = |q: &HirQuery| {
+        q.parts
+            .iter()
+            .flat_map(|p| &p.operations)
+            .any(|op| matches!(op, Operation::Union(_)))
+    };
+    if !has_union(hir) {
+        return Ok(());
+    }
+    let alone = matches!(hir.parts.as_slice(), [part] if matches!(part.operations.as_slice(), [Operation::Union(_)]));
+    let nested = hir
+        .parts
+        .iter()
+        .flat_map(|p| &p.operations)
+        .any(|op| matches!(op, Operation::Union(u) if u.branches.iter().any(has_union)));
+    if !alone || nested {
+        return Err(QueryError::unsupported(
+            "a UNION inside a query is not supported: it must be the whole query, and its parts may not contain one (braced \
+             queries and NEXT included)",
+        ));
+    }
+    Ok(())
+}
+
+/// `LET n = …` and `WITH *, … AS n` reach the HIR as two items of one projection with the name `n`: the star's copy of the
+/// variable in scope and the new one. GQL and openCypher refuse that (as decypher does for `WITH n, … AS n`); the lowering
+/// would let the new one replace the old.
+fn guard_declarations(hir: &HirQuery) -> Result<(), QueryError> {
+    for op in hir.parts.iter().flat_map(|p| &p.operations) {
+        match op {
+            Operation::Project(p) => {
+                let mut names = std::collections::BTreeSet::new();
+                for item in &p.items {
+                    let name = &hir.arenas.bindings.get(item.alias).name;
+                    if !names.insert(name.as_str()) {
+                        return Err(QueryError::syntax(format!(
+                            "variable `{name}` is declared twice (LET or WITH * names a variable that is already in scope)"
+                        )));
+                    }
+                }
+            }
+            Operation::Union(u) => u.branches.iter().try_for_each(guard_declarations)?,
+            _ => {}
+        }
+    }
+    for (_, expr) in hir.arenas.expressions.iter() {
+        if let ExprKind::ExistsSubquery(sub) = &expr.kind {
+            guard_declarations(&sub.query)?;
+        }
+    }
+    Ok(())
 }
 
 /// Rejects the first pattern of a `MATCH` or `OPTIONAL MATCH` that uses what the executor does not run yet.
@@ -209,6 +277,25 @@ fn reject(element: &SyntaxElement) -> Option<String> {
                 return None;
             }
         }
+        // `LET a = count(*)` would be read as `WITH *, count(*) AS a`, which groups by every variable; GQL does not define an
+        // aggregate there.
+        K::WITH_CLAUSE => {
+            let node = element.as_node()?;
+            let is_let = node.first_token().is_some_and(|t| t.text().eq_ignore_ascii_case("let"));
+            let aggregate = |n: &SyntaxNode| {
+                n.kind() == K::FUNCTION_INVOCATION
+                    && n.children().find(|c| c.kind() == K::FUNCTION_NAME).is_some_and(|c| {
+                        ["avg", "collect", "count", "max", "min", "sum"]
+                            .iter()
+                            .any(|f| f.eq_ignore_ascii_case(c.text().to_string().trim()))
+                    })
+            };
+            if is_let && node.descendants().any(|n| aggregate(&n)) {
+                "an aggregate inside LET is not supported: GQL does not define it (use RETURN or WITH to aggregate)"
+            } else {
+                return None;
+            }
+        }
         K::FUNCTION_INVOCATION => {
             let node = element.as_node()?;
             let name = node
@@ -289,6 +376,53 @@ mod tests {
             "OPTIONAL MATCH ALL SHORTEST (a)-[*]-(b) RETURN b",
         ] {
             unsupported_naming(q, "path selectors");
+        }
+    }
+
+    #[test]
+    fn let_refuses_a_name_in_scope_and_an_aggregate() {
+        for q in [
+            "MATCH (n) LET n = 1 RETURN n",
+            "LET a = 1 LET a = 2 RETURN a",
+            "MATCH (n) WITH *, 1 AS n RETURN n",
+        ] {
+            assert_eq!(class(q), Some(ErrorClass::Syntax), "{q}");
+        }
+        assert_eq!(class("MATCH (n) WITH n.age AS n RETURN n"), None);
+        assert_eq!(class("MATCH (n) LET a = 1 LET b = a RETURN b"), None);
+        unsupported_naming(
+            "MATCH (n) LET c = count(*) RETURN c",
+            "aggregate inside LET",
+        );
+        unsupported_naming(
+            "MATCH (n) LET c = size(collect(n)) RETURN c",
+            "aggregate inside LET",
+        );
+    }
+
+    #[test]
+    fn group_by_with_an_unreturned_key_is_unsupported() {
+        unsupported_naming("MATCH (n) RETURN count(*) AS c GROUP BY n.name", "GROUP BY");
+        assert_eq!(
+            class("MATCH (n) RETURN n.name AS k, count(*) AS c GROUP BY k"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_union_must_be_the_whole_query() {
+        for q in [
+            "{RETURN 1 AS x UNION RETURN 2 AS x} NEXT RETURN x AS y",
+            "RETURN 1 AS x NEXT RETURN x UNION RETURN 2 AS x",
+            "{RETURN 1 AS x UNION RETURN 2 AS x} UNION RETURN 3 AS x",
+        ] {
+            unsupported_naming(q, "UNION inside a query");
+        }
+        for q in [
+            "{RETURN 1 AS x UNION RETURN 2 AS x}",
+            "{RETURN 1 AS x} UNION ALL {RETURN 2 AS x}",
+        ] {
+            assert_eq!(class(q), None, "{q}");
         }
     }
 
