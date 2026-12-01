@@ -601,11 +601,19 @@ impl Side {
     }
 
     /// `payload`'s `set` of one id: its keys, all or none of them refused beforehand by the caller. Whether anything changed.
-    pub fn set(&mut self, id: &str, properties: &Map<String, Value>) -> bool {
+    pub fn set(
+        &mut self,
+        id: &str,
+        properties: &Map<String, Value>,
+        lives: &mut dyn FnMut(&str, bool),
+    ) -> bool {
         if properties.is_empty() {
             return false;
         }
         let row = self.row_or_create(id);
+        if !self.alive[row] {
+            lives(id, true);
+        }
         self.revive(row);
         let mut changed = false;
         for (key, value) in properties {
@@ -616,7 +624,7 @@ impl Side {
 
     /// `payload`'s `unset` of keys of one id; the id has no row any more when none is left (also when none was there to
     /// remove, as a map that is empty is not kept). Whether a key was removed.
-    pub fn unset(&mut self, id: &str, keys: &[&str]) -> bool {
+    pub fn unset(&mut self, id: &str, keys: &[&str], lives: &mut dyn FnMut(&str, bool)) -> bool {
         let Some(row) = self.row_of(id).filter(|&r| self.alive[r]) else {
             return false;
         };
@@ -632,12 +640,13 @@ impl Side {
         if self.keys[row] == 0 {
             self.alive[row] = false;
             self.live -= 1;
+            lives(id, false);
         }
         changed
     }
 
     /// Forgets `keys` in every row, and the rows that are left with none (also those that were empty). Whether a value went.
-    pub fn drop_keys(&mut self, keys: &[&str]) -> bool {
+    pub fn drop_keys(&mut self, keys: &[&str], lives: &mut dyn FnMut(&str, bool)) -> bool {
         let mut changed = false;
         for key in keys {
             if let Some(col) = self.cols.get_mut(*key) {
@@ -649,10 +658,20 @@ impl Side {
                 self.cols.remove(*key);
             }
         }
+        let mut died = std::collections::HashSet::new();
         for r in 0..self.alive.len() {
             if self.alive[r] && self.keys[r] == 0 {
                 self.alive[r] = false;
                 self.live -= 1;
+                died.insert(r as u32);
+            }
+        }
+        if !died.is_empty() {
+            // The ids of the rows that went (a pass over the table: forgetting a key is not a hot path).
+            for (id, r) in &self.rows {
+                if died.contains(r) {
+                    lives(id, false);
+                }
             }
         }
         changed

@@ -14,7 +14,7 @@ pub use crate::property_columns::{Cell, Kind, Properties};
 use arqlet_model::Graph;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The keys a query sees from the model itself; content may not use them.
 pub const VIRTUAL_KEYS: [&str; 5] = ["id", "kind", "label", "parentId", "weight"];
@@ -25,6 +25,73 @@ pub(crate) fn reserved_key_error(key: &str, id: &str) -> String {
         "payload key {key} is a property of the model itself (on {id}); use another name (reserved keys: {})",
         VIRTUAL_KEYS.join(", ")
     )
+}
+
+/// Provisional (#304): the ids of a source graph's nodes and edges as hash tables (no copy of the ids), so that the session
+/// can ask whether an id with content is one the graph has without a set of all of them for every payload. It describes one
+/// graph (the `Arc` it was made for, which it does not keep alive) and no other.
+#[derive(Clone, Debug)]
+pub struct GraphIds {
+    graph: Weak<Graph>,
+    nodes: arqlet_model::ids::Table,
+    edges: arqlet_model::ids::Table,
+}
+
+impl GraphIds {
+    pub fn new(graph: &Arc<Graph>) -> GraphIds {
+        GraphIds {
+            graph: Arc::downgrade(graph),
+            nodes: arqlet_model::ids::Table::first(graph.nodes.len(), |i| {
+                graph.nodes[i].id.as_str()
+            })
+            .0,
+            edges: arqlet_model::ids::Table::first(graph.edges.len(), |i| {
+                graph.edges[i].id.as_str()
+            })
+            .0,
+        }
+    }
+
+    /// Whether it was made for this very graph.
+    pub fn describes(&self, graph: &Arc<Graph>) -> bool {
+        std::ptr::eq(self.graph.as_ptr(), Arc::as_ptr(graph))
+    }
+
+    fn has(&self, nodes: bool, graph: &Graph, id: &str) -> bool {
+        if nodes {
+            self.nodes.get(id, |p| graph.nodes[p].id.as_str()).is_some()
+        } else {
+            self.edges.get(id, |p| graph.edges[p].id.as_str()).is_some()
+        }
+    }
+
+    /// Heap bytes of the tables.
+    pub fn heap_bytes(&self) -> usize {
+        self.nodes.heap_bytes() + self.edges.heap_bytes()
+    }
+}
+
+/// How many ids with content the graph does not have, kept while payloads change the content, for the graph it was counted
+/// for. Never part of equality.
+#[derive(Clone, Debug, Default)]
+struct Unknown(Option<(Weak<Graph>, usize, usize)>);
+
+impl PartialEq for Unknown {
+    fn eq(&self, _: &Unknown) -> bool {
+        true
+    }
+}
+
+impl Unknown {
+    fn get(&self, ids: &GraphIds) -> Option<(usize, usize)> {
+        self.0
+            .as_ref()
+            .filter(|(g, _, _)| g.ptr_eq(&ids.graph))
+            .map(|(_, n, e)| (*n, *e))
+    }
+    fn set(&mut self, ids: &GraphIds, nodes: usize, edges: usize) {
+        self.0 = Some((ids.graph.clone(), nodes, edges));
+    }
 }
 
 /// The content of a session: properties of nodes and of edges, and the revision of the last change. The two sides are
@@ -38,6 +105,7 @@ pub struct Content {
     /// after an import): the content is complete, and a key an element lacks reads as null. `Some`: a key an element lacks
     /// is *not loaded* unless a mark says it is, and an operation that needs it answers a demand instead.
     pub loaded: Option<Loaded>,
+    unknown: Unknown,
 }
 
 /// One side (nodes or edges) of [`Loaded`].
@@ -279,6 +347,7 @@ impl Content {
             nodes: Arc::new(Side::from_properties(nodes)),
             edges: Arc::new(Side::from_properties(edges)),
             loaded: None,
+            unknown: Unknown::default(),
         }
     }
 
@@ -306,6 +375,7 @@ impl Content {
                 }
                 None => None,
             },
+            unknown: Unknown::default(),
         })
     }
 
@@ -332,6 +402,7 @@ impl Content {
                 |t| Arc::new(Side::from_properties(t)),
             ),
             loaded: None,
+            unknown: Unknown::default(),
         }
     }
 
@@ -453,14 +524,31 @@ impl Content {
     }
 
     /// Changes the properties as the request says (`clear`, `dropKeys`, `set`, `unset`, in that order). Whether anything
-    /// changed. Fails only where `check` could not tell beforehand.
-    fn run(&mut self, v: &Value) -> Result<bool, String> {
+    /// changed. Fails only where `check` could not tell beforehand. `track` is the source graph and its id tables when the count
+    /// of ids with content that the graph lacks is to follow the change (otherwise that count is forgotten).
+    fn run(&mut self, v: &Value, track: Option<(&Graph, &GraphIds)>) -> Result<bool, String> {
+        // The count as of now, for the graph being tracked, as signed numbers (a change lowers it before it raises it).
+        let mut counts: Option<[isize; 2]> = track
+            .and_then(|(_, ids)| self.unknown.get(ids))
+            .map(|(n, e)| [n as isize, e as isize]);
         let mut changed = false;
         if v.get("clear").and_then(Value::as_bool) == Some(true) {
             changed |= !self.is_empty();
             Arc::make_mut(&mut self.nodes).clear();
             Arc::make_mut(&mut self.edges).clear();
+            // Nothing is left that the graph could lack.
+            if track.is_some() {
+                counts = Some([0, 0]);
+            }
         }
+        // What `set` and `unset` do to the count: an id that gains or loses its row, and the graph does not have it.
+        let mut note = |nodes: bool, id: &str, alive: bool| {
+            if let (Some(c), Some((graph, ids))) = (counts.as_mut(), track) {
+                if !ids.has(nodes, graph, id) {
+                    c[usize::from(!nodes)] += if alive { 1 } else { -1 };
+                }
+            }
+        };
         // Keys forgotten on every node and edge (ADR 0023 R7, `release` of content by key).
         if let Some(keys) = v.get("dropKeys") {
             let keys = keys
@@ -469,15 +557,19 @@ impl Content {
                 .iter()
                 .map(|k| k.as_str().ok_or("payload keys are strings"))
                 .collect::<Result<Vec<&str>, _>>()?;
-            for side in [&mut self.nodes, &mut self.edges] {
+            for (nodes, side) in [(true, &mut self.nodes), (false, &mut self.edges)] {
                 // Only a side that holds one of the keys, or an empty row, is touched (the copy of a shared side is not made
                 // for nothing).
                 if keys.iter().any(|k| side.column(k).is_some()) || side.has_empty_row() {
-                    changed |= Arc::make_mut(side).drop_keys(&keys);
+                    changed |= Arc::make_mut(side)
+                        .drop_keys(&keys, &mut |id, alive| note(nodes, id, alive));
                 }
             }
         }
-        for (part, side) in [("nodes", &mut self.nodes), ("edges", &mut self.edges)] {
+        for (part, nodes, side) in [
+            ("nodes", true, &mut self.nodes),
+            ("edges", false, &mut self.edges),
+        ] {
             if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
                 let set = set
                     .as_object()
@@ -491,7 +583,8 @@ impl Content {
                             return Err(reserved_key_error(key, id));
                         }
                     }
-                    changed |= Arc::make_mut(side).set(id, properties);
+                    changed |= Arc::make_mut(side)
+                        .set(id, properties, &mut |id, alive| note(nodes, id, alive));
                 }
             }
             if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
@@ -507,17 +600,32 @@ impl Content {
                             .iter()
                             .map(|k| k.as_str().ok_or("payload keys are strings"))
                             .collect::<Result<Vec<&str>, _>>()?;
-                        changed |= Arc::make_mut(side).unset(id, &keys);
+                        changed |= Arc::make_mut(side)
+                            .unset(id, &keys, &mut |id, alive| note(nodes, id, alive));
                     }
                 }
             }
+        }
+        self.unknown = Unknown::default();
+        if let (Some(c), Some((_, ids))) = (counts, track) {
+            self.unknown
+                .set(ids, c[0].max(0) as usize, c[1].max(0) as usize);
         }
         Ok(changed)
     }
 
     /// Applies a `payload` request (`set`, `unset`, `clear`, optional `expectedContentRevision`) as one change: all of it
     /// or, on an error, nothing. Answers the new revision and the counts against `graph` (the session's source graph).
-    pub fn apply(&mut self, v: &Value, graph: Option<&Graph>) -> Result<Value, String> {
+    ///
+    /// `ids` (provisional, #304) are the id tables of `graph`: with them the count of ids that have content and are not in the
+    /// graph follows the change, instead of being made again from the graph's ids for every request.
+    pub fn apply(
+        &mut self,
+        v: &Value,
+        graph: Option<&Graph>,
+        ids: Option<&GraphIds>,
+    ) -> Result<Value, String> {
+        let track = graph.zip(ids);
         if let Some(expected) = v.get("expectedContentRevision").and_then(Value::as_u64) {
             if expected != self.revision {
                 return Err(format!(
@@ -530,14 +638,14 @@ impl Content {
         if matches!(check, Check::Fast) && self.revision < u64::MAX {
             // Nothing can fail but the description of what was loaded, which is looked at first.
             let loaded = self.marks(v, graph)?;
-            let changed = self.run(v)?;
+            let changed = self.run(v, track)?;
             self.loaded = loaded;
             if changed {
                 self.revision += 1;
             }
         } else {
             let mut next = self.clone();
-            let changed = next.run(v)?;
+            let changed = next.run(v, track)?;
             next.loaded = next.marks(v, graph)?;
             if changed {
                 next.revision = self
@@ -550,19 +658,39 @@ impl Content {
                 self.loaded = next.loaded;
             }
         }
-        Ok(self.summary(graph))
+        Ok(self.summary(graph, ids))
     }
 
-    /// The revision and the counts: ids with properties, keys, and ids the structure does not have (kept, counted).
-    pub fn summary(&self, graph: Option<&Graph>) -> Value {
-        // Only looked up, never iterated: a hash set (the ids of the whole graph are collected at every payload).
-        let node_ids: Option<std::collections::HashSet<&str>> =
-            graph.map(|g| g.nodes.iter().map(|n| n.id.as_str()).collect());
-        let edge_ids: Option<std::collections::HashSet<&str>> =
-            graph.map(|g| g.edges.iter().map(|e| e.id.as_str()).collect());
-        let unknown = |side: &Side, ids: &Option<std::collections::HashSet<&str>>| {
-            ids.as_ref()
-                .map_or(0, |ids| side.ids().filter(|id| !ids.contains(id)).count())
+    /// The revision and the counts: ids with properties, keys, and ids the structure does not have (kept, counted). With the
+    /// id tables of the graph the count of those ids is kept (and made once, here, when it is not known for this graph).
+    pub fn summary(&mut self, graph: Option<&Graph>, ids: Option<&GraphIds>) -> Value {
+        let (unknown_nodes, unknown_edges) = match (graph, ids) {
+            (None, _) => (0, 0),
+            (Some(g), Some(ids)) => match self.unknown.get(ids) {
+                Some(counts) => counts,
+                None => {
+                    let count = |nodes: bool| {
+                        self.side(nodes)
+                            .ids()
+                            .filter(|id| !ids.has(nodes, g, id))
+                            .count()
+                    };
+                    let counts = (count(true), count(false));
+                    self.unknown.set(ids, counts.0, counts.1);
+                    counts
+                }
+            },
+            (Some(g), None) => {
+                // Without tables: a set of the graph's ids, looked up only.
+                let node_ids: std::collections::HashSet<&str> =
+                    g.nodes.iter().map(|n| n.id.as_str()).collect();
+                let edge_ids: std::collections::HashSet<&str> =
+                    g.edges.iter().map(|e| e.id.as_str()).collect();
+                (
+                    self.nodes.ids().filter(|id| !node_ids.contains(id)).count(),
+                    self.edges.ids().filter(|id| !edge_ids.contains(id)).count(),
+                )
+            }
         };
         let keys: BTreeSet<&str> = self.nodes.keys().chain(self.edges.keys()).collect();
         let mut answer = json!({
@@ -571,8 +699,8 @@ impl Content {
             "nodes": self.nodes.len(),
             "edges": self.edges.len(),
             "keys": keys.into_iter().collect::<Vec<_>>(),
-            "unknownNodes": unknown(&self.nodes, &node_ids),
-            "unknownEdges": unknown(&self.edges, &edge_ids),
+            "unknownNodes": unknown_nodes,
+            "unknownEdges": unknown_edges,
         });
         if self.loaded.is_some() {
             answer["onDemand"] = json!(true);

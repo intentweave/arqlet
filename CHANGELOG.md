@@ -20,7 +20,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (otherwise they run as they are and say what stops them); the steps counted are the scan's. Tests:
   `crates/runtime/tests/content_columns.rs` (seeded random requests against a copy of the map form, 4000 equality seeks and
   5000 order seeks compared with the scan, across patches and under budgets), `tools/content-differential.py` (the same
-  messages to the revision before and after: 13 396 answers identical). Measurements: `benchmarks/results/content-columns-20261201.md`.
+  messages to the revision before and after, `changesSince` included: identical answers). A `payload` no longer walks the whole graph: the count of content that names ids the graph lacks (`unknownNodes`, `unknownEdges`) is kept incrementally against id tables of the source graph (made once per graph), and a request read from text moves its parts into the change log instead of copying them (200k nodes, engine only: 4.2 s to 0.67 s to load all content, and a payload of 100 values 381 ms to 0.12 ms). Measurements: `benchmarks/results/content-columns-20261201.md`.
 
 - **Query store (#314, first part; provisional).** the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
   offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for

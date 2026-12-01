@@ -199,6 +199,14 @@ fn value(key: &str, rng: &mut u64) -> Value {
 
 fn id(nodes: bool, rng: &mut u64) -> String {
     let r = next(rng) as usize;
+    // Ids that patches add and remove (the count of content that names ids the graph lacks moves with them).
+    if r % 13 == 0 {
+        return if nodes {
+            format!("p{}", r % 20)
+        } else {
+            format!("pe{}", r % 20)
+        };
+    }
     if nodes {
         if r % 17 == 0 {
             format!("ghost{}", r % 3)
@@ -344,11 +352,38 @@ fn sorted_text(p: &Props) -> String {
 #[test]
 fn content_is_the_same_json_as_the_map_form() {
     let g = graph();
-    let (nodes, edges) = (ids_of(&g, "nodes"), ids_of(&g, "edges"));
     for seed in 0..12u64 {
+        let (mut nodes, mut edges) = (ids_of(&g, "nodes"), ids_of(&g, "edges"));
         let mut rng = seed * 1000 + 1;
         let (mut s, mut r) = start(seed);
         for step in 0..120 {
+            // Patches that add a node with an edge, and remove them again: the session's counts of unknown ids (kept
+            // incrementally) must be the ones a recount over the graph gives.
+            if step % 9 == 8 {
+                let k = (step / 9) % 20;
+                let patch = if step % 18 == 8 {
+                    nodes.insert(format!("p{k}"));
+                    edges.insert(format!("pe{k}"));
+                    json!({"nodes": [{"id": format!("p{k}"), "kind": "kind1", "label": "added"}],
+                        "edges": [{"id": format!("pe{k}"), "kind": "calls", "source": format!("p{k}"), "target": "n1"}]})
+                } else {
+                    nodes.remove(&format!("p{k}"));
+                    edges.remove(&format!("pe{k}"));
+                    json!({"removeEdges": [format!("pe{k}")], "removeNodes": [format!("p{k}")]})
+                };
+                // (A removal of what a patch added earlier; a first removal of a node that is not there is refused.)
+                let a = s.run_value(&json!({"op": "patch", "patch": patch, "scene": false}));
+                if a["ok"] != json!(true) {
+                    nodes = ids_of(
+                        &s.run_value(&json!({"op": "export"}))["snapshot"]["sourceGraph"],
+                        "nodes",
+                    );
+                    edges = ids_of(
+                        &s.run_value(&json!({"op": "export"}))["snapshot"]["sourceGraph"],
+                        "edges",
+                    );
+                }
+            }
             let req = request(&mut rng, r.revision);
             let want = r.apply(&req);
             let mut got = s.run_value(&req);

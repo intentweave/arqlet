@@ -32,20 +32,35 @@ filter) are 8 to 5 times faster: no look-up by id and no JSON conversion.
 
 ## Loading and changing
 
-| 200k nodes | before | after |
-|---|---|---|
-| payload load of all 200k nodes (12 keys each; `query_store_bench`) | 4 536 ms | 1 715 ms |
-| payload load of all 1M nodes | 213 412 ms | 33 047 ms |
-| payload of 100 values on existing nodes (`query_columns_patch_bench`) | 415 ms | 27.6 ms |
-| patch of one added and one changed node | 307.8 ms | 255.3 ms |
-| first equality query after the patch | 65.8 ms | 8.4 ms |
-| first `ORDER BY` page after the patch | 204.7 ms | 10.7 ms |
+Three revisions, back to back on the same machine, release builds, `query_store_bench` with the request text of each chunk of
+10 000 nodes built outside the timed section (only `EngineSession::run` is timed: parsing the text, applying, the change log):
+"before" is origin/main 08513c8, "columns" is ee79bc2 (first commit of the PR), "columns + counts" is the head after the
+commit that follows it (unknown-id counts kept incrementally, change log moved instead of copied). Machine: Apple M3, macOS 26.0,
+rustc 1.99.0; the load average (1, 5, 15 minutes) was 4.1 6.9 8.2 at 200k and 4 to 10 during the 1M runs (other agents were
+working on the machine), so the times are indicative.
 
-The payload of 100 values paid for two copies of the whole content before (`apply` worked on a copy, and `change` kept one to
-restore); it now copies nothing (the sides are shared copy-on-write, and a request is checked before it changes anything).
-The 27.6 ms left is `summary`, which collects the ids of the graph to count the ids it does not have. A patch drops the row
-maps and property indexes (positions move) and the next query makes them again: that is the "first query after the patch" above,
-not a rebuild of the structural index (carried, #314).
+| Payload load of all nodes (12 keys each, engine only) | before | columns | columns + counts |
+|---|---|---|---|
+| 200k nodes | 4 239 ms | 1 180 ms | 670 ms |
+| 1M nodes | 180 728 ms | 31 320 ms | 4 086 ms |
+
+| 200k nodes, payload of 100 values (`query_columns_patch_bench`, load average 5.7 6.6 7.4) | before | columns | columns + counts |
+|---|---|---|---|
+| the first after a patch | 372 ms | 39 ms | 35 ms |
+| the next one, no patch between | 381 ms | 37 ms | 0.12 ms |
+| patch of one added and one changed node | 303 ms | 306 ms | 296 ms |
+
+What is left in the first payload after a patch is the id tables of the new source graph (made once per graph, 200k nodes
+and edges: about 35 ms) and the count of content that names ids the graph lacks, which a patch invalidates and the next payload
+counts again. A payload that follows another one counts only the ids it touches. The tables are heap the session keeps
+(`memory` part `contentIds`): the heap estimate after the queries went from 317 to 330 MB at 200k and from 1 558 to 1 642 MB at 1M.
+The change log still keeps the JSON of each payload (what a replica reads); a request read from text moves its parts into it
+instead of cloning them (`run`); a request passed as a `Value` (`run_value`) is cloned as before.
+
+The queries of the table above were run again on the same three revisions in the same session (same ratios: for example
+equality on a unique string 78.7 ms before, 0.02 ms after at 200k; 967 ms and 0.02 ms at 1M; `ORDER BY name SKIP 5000
+LIMIT 50` 159.8 ms before and 0.03 ms after at 200k, 1 742 ms and 0.04 ms at 1M; first-use index builds 1.7 to 10.6 ms at
+200k, 10 to 80 ms at 1M).
 
 ## Memory of the content (counted heap, B per node)
 

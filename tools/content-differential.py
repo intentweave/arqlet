@@ -7,7 +7,7 @@ at the first answer that differs byte for byte. Answers that report memory are n
 
 The messages: an import, then payloads (set, unset, dropKeys, clear, refused ones, marks of what is loaded for sessions that
 load on demand), patches (added nodes, kind changes, removals), changes, and between them `content`, `details`, `find`,
-`query` (equality, IN, ORDER BY pages, budgets), `export`, and a checkpoint round trip (`content` into `load`).
+`query` (equality, IN, ORDER BY pages, budgets), `changesSince` (the change log a replica reads), `export`, and a checkpoint round trip (`content` into `load`).
 """
 import json
 import random
@@ -141,6 +141,7 @@ def messages(seed, steps):
             yield {"session": 1, "request": {"op": "patch", "patch": patch, "scene": False}}
         if step % 4 == 0:
             yield {"session": 1, "request": {"op": "content"}}
+            yield {"session": 1, "request": {"op": "changesSince", "sequence": max(0, step - 3)}}
             yield {"session": 1, "request": {"op": "details", "nodeId": f"n{r.randrange(NODES)}"}}
             yield {"session": 1, "request": {"op": "details", "edgeId": f"e{r.randrange(160)}"}}
             yield {"session": 1, "request": {"op": "find", "query": "a", "key": r.choice(["k_str", "k_int", "k_mixed"]), "limit": 1000}}
@@ -155,6 +156,7 @@ def messages(seed, steps):
         if step % 15 == 14:
             yield {"session": 1, "request": {"op": "change", "payload": payload(r, ondemand), "scene": False}}
             yield {"session": 1, "request": {"op": "export"}}
+    yield {"session": 1, "request": {"op": "changesSince", "sequence": 0}}
     yield {"session": 1, "request": {"op": "content", "marks": True}}
 
 

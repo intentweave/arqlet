@@ -91,16 +91,21 @@ fn query_store_bench() {
         assert_eq!(a["ok"], true, "{a}");
         let import_ms = t.elapsed().as_secs_f64() * 1e3;
         let mut rng = SEED + 1;
-        let t = Instant::now();
+        // Only the engine is timed: the request text of each chunk of 10 000 nodes is built (and parsed by `run`, which is
+        // part of the engine) outside the timed section.
+        let mut payload_ms = 0.0;
         for chunk in (0..n).collect::<Vec<_>>().chunks(10_000) {
             let nodes: serde_json::Map<String, Value> = chunk
                 .iter()
                 .map(|&i| (format!("n{i}"), properties(i, &mut rng)))
                 .collect();
-            let a = s.run_value(&json!({"op": "payload", "set": {"nodes": nodes}, "scene": false}));
-            assert_eq!(a["ok"], true, "{a}");
+            let text =
+                json!({"op": "payload", "set": {"nodes": nodes}, "scene": false}).to_string();
+            let t = Instant::now();
+            let a = s.run(&text);
+            payload_ms += t.elapsed().as_secs_f64() * 1e3;
+            assert!(a.contains("\"ok\":true"), "{a}");
         }
-        let payload_ms = t.elapsed().as_secs_f64() * 1e3;
         let heap_before = s.heap_estimate();
         let queries: [(&str, String, Value); 11] = [
             ("return 1", "RETURN 1".into(), json!({})),
@@ -369,8 +374,8 @@ fn query_columns_patch_bench() {
         let _ = s.run_value(&eq);
         let _ = s.run_value(&page);
         println!("nodes {n}:");
-        let (mut patch_ms, mut eq_ms, mut page_ms, mut small_ms) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut patch_ms, mut eq_ms, mut page_ms, mut small_ms, mut steady_ms) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut serial = 0usize;
         for _ in 0..runs {
             serial += 1;
@@ -387,6 +392,19 @@ fn query_columns_patch_bench() {
             let a = s.run_value(&json!({"op": "payload", "set": {"nodes": small}, "scene": false}));
             small_ms.push(t.elapsed().as_secs_f64() * 1e3);
             assert_eq!(a["ok"], true, "{a}");
+            // The same again, with no patch in between.
+            let again: serde_json::Map<String, Value> = (0..100)
+                .map(|i| {
+                    (
+                        format!("n{}", (serial * 100 + i + 50) % n),
+                        json!({"uid": (serial * 100 + i) as i64 + 7}),
+                    )
+                })
+                .collect();
+            let t = Instant::now();
+            let a = s.run_value(&json!({"op": "payload", "set": {"nodes": again}, "scene": false}));
+            steady_ms.push(t.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(a["ok"], true, "{a}");
             // A patch: one node added, one kind changed.
             let patch = json!({"nodes": [{"id": format!("p{serial}"), "kind": "kind1", "label": "added",
                 "parentId": "c1"}], "changeNodes": [{"id": format!("n{serial}"), "kind": "kind2"}]});
@@ -402,8 +420,8 @@ fn query_columns_patch_bench() {
             page_ms.push(t.elapsed().as_secs_f64() * 1e3);
         }
         println!(
-            "  payload of 100 values p50 {:.2} ms; patch p50 {:.2} ms; then first equality query p50 {:.2} ms, first ORDER BY page p50 {:.2} ms",
-            p50(small_ms), p50(patch_ms), p50(eq_ms), p50(page_ms)
+            "  payload of 100 values p50 {:.2} ms (the first after a patch), the next with no patch between {:.2} ms; patch p50 {:.2} ms; then first equality query p50 {:.2} ms, first ORDER BY page p50 {:.2} ms",
+            p50(small_ms), p50(steady_ms), p50(patch_ms), p50(eq_ms), p50(page_ms)
         );
     }
 }
