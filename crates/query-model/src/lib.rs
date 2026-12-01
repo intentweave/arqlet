@@ -1033,7 +1033,8 @@ impl GraphStore for ModelStore<'_> {
     }
 
     fn property_reads_cleanly(&self, key: &str) -> bool {
-        VIRTUAL_KEYS.contains(&key)
+        // On a node `weight` is no virtual property (the payload may have it); on an edge it is.
+        matches!(key, "id" | "kind" | "label" | "parentId")
             || (!self.payload.on_demand() && self.payload.key_reads_cleanly(key))
     }
 

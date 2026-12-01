@@ -318,14 +318,21 @@ impl Content {
         }
     }
 
-    /// The nodes' properties as the JSON form (id → key → value).
-    pub fn node_properties(&self) -> Properties {
-        self.nodes.to_properties()
-    }
-
-    /// The edges' properties as the JSON form.
-    pub fn edge_properties(&self) -> Properties {
-        self.edges.to_properties()
+    /// This content with the sides that are given replaced by those tables (no marks, revision 0); a side that is not given is
+    /// shared with this one, not copied.
+    pub fn with_tables(&self, nodes: Option<&Properties>, edges: Option<&Properties>) -> Content {
+        Content {
+            revision: 0,
+            nodes: nodes.map_or_else(
+                || self.nodes.clone(),
+                |t| Arc::new(Side::from_properties(t)),
+            ),
+            edges: edges.map_or_else(
+                || self.edges.clone(),
+                |t| Arc::new(Side::from_properties(t)),
+            ),
+            loaded: None,
+        }
     }
 
     /// Whether the property `key` of the element `id` (kind `kind`) is known: present, or the content is complete, or it
@@ -408,6 +415,12 @@ impl Content {
                     }
                 }
             }
+        }
+        // A request that changes nothing leaves an empty row (one a `content` answer carried) where it was, while `unset` and
+        // `dropKeys` remove it when something else changes: only a copy tells (the old behaviour, exactly).
+        let removes = v.get("dropKeys").is_some() || v.get("unset").is_some();
+        if removes && (self.nodes.has_empty_row() || self.edges.has_empty_row()) {
+            return Ok(Check::Copy);
         }
         Ok(Check::Fast)
     }

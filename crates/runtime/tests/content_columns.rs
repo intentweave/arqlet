@@ -214,6 +214,15 @@ fn id(nodes: bool, rng: &mut u64) -> String {
 
 fn request(rng: &mut u64, revision: u64) -> Value {
     let mut req = Map::new();
+    // A request that changes nothing: empty rows must stay (the revision does not move).
+    match next(rng) % 12 {
+        0 => return json!({"op": "payload", "scene": false, "dropKeys": ["zz"]}),
+        1 => {
+            let id = format!("n{}", 3 * (next(rng) % 40));
+            return json!({"op": "payload", "scene": false, "unset": {"nodes": {id: ["zz"]}, "edges": {"e0": []}}});
+        }
+        _ => {}
+    }
     let roll = next(rng) % 100;
     if roll < 3 {
         req.insert("clear".into(), json!(true));
@@ -233,6 +242,14 @@ fn request(rng: &mut u64, revision: u64) -> Value {
     }
     if next(rng) % 40 == 0 {
         req.insert("unset".into(), json!({"nodes": {"n2": ["k_int", 3]}}));
+    }
+    // Requests that change nothing but may touch empty rows.
+    if next(rng) % 6 == 0 && !req.contains_key("dropKeys") {
+        req.insert("dropKeys".into(), json!(["zz"]));
+    }
+    if next(rng) % 6 == 0 && !req.contains_key("unset") {
+        let id = format!("n{}", 3 * (next(rng) % 40));
+        req.insert("unset".into(), json!({"nodes": {id: ["zz"]}}));
     }
     if next(rng) % 40 == 0 {
         req.insert("unset".into(), json!({"nodes": {"n2": 3}}));
@@ -291,6 +308,35 @@ fn session() -> EngineSession {
     s
 }
 
+/// A session and its reference. For odd seeds both start from content that has empty rows (`"n3": {}`), as a `content` answer
+/// carried into `load` (a resync, a checkpoint) can: such a row stays until a change that changes something removes it.
+fn start(seed: u64) -> (EngineSession, Reference) {
+    let mut s = session();
+    let mut r = Reference::default();
+    if seed % 2 == 1 {
+        let mut nodes = Map::new();
+        for i in 0..NODES {
+            if i % 3 == 0 {
+                nodes.insert(format!("n{i}"), json!({}));
+            } else if i % 7 == 0 {
+                nodes.insert(format!("n{i}"), json!({"k_int": i}));
+            }
+        }
+        nodes.insert("ghost0".into(), json!({}));
+        let edges = json!({"e0": {}, "e1": {"k_str": "x"}, "eghost": {}});
+        let content = json!({"contentRevision": 3, "nodes": nodes, "edges": edges});
+        r.revision = 3;
+        r.nodes = serde_json::from_value(content["nodes"].clone()).unwrap();
+        r.edges = serde_json::from_value(content["edges"].clone()).unwrap();
+        let snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+        let a = s.run_value(
+            &json!({"op": "load", "snapshot": snapshot, "content": content, "scene": false}),
+        );
+        assert_eq!(a["ok"], true, "{a}");
+    }
+    (s, r)
+}
+
 fn sorted_text(p: &Props) -> String {
     serde_json::to_string(p).unwrap()
 }
@@ -301,8 +347,7 @@ fn content_is_the_same_json_as_the_map_form() {
     let (nodes, edges) = (ids_of(&g, "nodes"), ids_of(&g, "edges"));
     for seed in 0..12u64 {
         let mut rng = seed * 1000 + 1;
-        let mut s = session();
-        let mut r = Reference::default();
+        let (mut s, mut r) = start(seed);
         for step in 0..120 {
             let req = request(&mut rng, r.revision);
             let want = r.apply(&req);
@@ -338,20 +383,20 @@ fn content_is_the_same_json_as_the_map_form() {
                 let n = format!("n{}", step % NODES);
                 let d = s.run_value(&json!({"op": "details", "nodeId": n}));
                 match r.nodes.get(&n) {
-                    Some(p) => assert_eq!(
+                    Some(p) if !p.is_empty() => assert_eq!(
                         d["node"]["properties"].to_string(),
                         serde_json::to_string(p).unwrap()
                     ),
-                    None => assert!(d["node"].get("properties").is_none()),
+                    _ => assert!(d["node"].get("properties").is_none()),
                 }
                 let e = format!("e{}", step % 200);
                 let d = s.run_value(&json!({"op": "details", "edgeId": e}));
                 match r.edges.get(&e) {
-                    Some(p) => assert_eq!(
+                    Some(p) if !p.is_empty() => assert_eq!(
                         d["edge"]["properties"].to_string(),
                         serde_json::to_string(p).unwrap()
                     ),
-                    None => assert!(d["edge"].get("properties").is_none()),
+                    _ => assert!(d["edge"].get("properties").is_none()),
                 }
                 // find by key: the value as the map form holds it.
                 let f = s
@@ -561,8 +606,7 @@ mod queries {
         let g = graph();
         for seed in 0..6u64 {
             let mut rng = seed * 77 + 5;
-            let mut s = session();
-            let mut r = Reference::default();
+            let (mut s, mut r) = start(seed);
             let mut serial = 0;
             for step in 0..40 {
                 let req = request(&mut rng, r.revision);

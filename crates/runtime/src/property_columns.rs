@@ -536,6 +536,11 @@ impl Side {
         rows
     }
 
+    /// The ids that have properties (or an empty row), ascending.
+    pub fn sorted_ids(&self) -> Vec<&str> {
+        self.sorted_rows().into_iter().map(|(id, _)| id).collect()
+    }
+
     /// The properties of `id` (None when it has none).
     pub fn get(&self, id: &str) -> Option<BTreeMap<String, Value>> {
         let row = self.row_of(id).filter(|&r| self.alive[r])?;
