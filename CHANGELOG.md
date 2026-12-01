@@ -194,6 +194,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (the content revision is checked on use). Answers are byte-identical to a fresh index (tests `crates/query-model/tests/patch.rs`,
   `a_carried_query_index_answers_like_a_fresh_one_after_random_changes`). Measurements: `benchmarks/results/query-index-carry-20261130.md`.
 
+### Upgrading from 0.12
+
+- **The type of `groups` in the overview request changes (#355).** Rust: `OverviewLayoutOptions.groups` is
+  `Option<BTreeMap<String, Vec<GroupStep>>>` (was `Vec<String>`; `GroupStep::Name(String)` is the old step), and the struct
+  has the new field `compress_groups`, so a struct literal needs it (`..Default::default()`); `OverviewRequest` has
+  `shown_by` and `ignored_samples`, `Overview` has `shown_by` and `ignored_counts`, `OverviewPositions` has
+  `ignored_counts`. TypeScript (`@arqlet/contracts`): `groups?: { [key: string]: Array<GroupStep> }` with
+  `GroupStep = string | GroupIdentity`. JSON requests with paths of names are unchanged and answered as before.
+
 ## 0.12.0 — 2026-11-30
 
 A release about holding the graph in memory next to the host's database, and about large graphs. A session is a cache per

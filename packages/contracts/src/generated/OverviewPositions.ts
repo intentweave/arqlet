@@ -2,6 +2,7 @@
 import type { OverviewBusLine } from "./OverviewBusLine";
 import type { OverviewContinuation } from "./OverviewContinuation";
 import type { OverviewFill } from "./OverviewFill";
+import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
@@ -37,4 +38,8 @@ fill?: OverviewFill,
 /**
  * For a request with `start.carry` (`Overview::movement`).
  */
-movement?: OverviewMovement, };
+movement?: OverviewMovement,
+/**
+ * For a request with `ignoredSamples` (`Overview::ignored_counts`).
+ */
+ignoredCounts?: OverviewIgnoredCounts, };

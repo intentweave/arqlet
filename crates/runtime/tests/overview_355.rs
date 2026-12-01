@@ -185,3 +185,102 @@ fn ignored_samples_cut_the_lists_and_count_them() {
     let r = run(json!({"ignoredSamples": -1}));
     assert_eq!(r["ok"], false);
 }
+
+#[test]
+fn a_misspelt_step_or_a_reserved_own_id_is_refused() {
+    let r = run(json!({"options": {"groups": {"a": [{"id": "x", "lable": "y"}]}}}));
+    assert_eq!(r["ok"], false);
+    assert!(
+        r["error"].as_str().unwrap().contains("no other keys"),
+        "{r}"
+    );
+    for id in ["", "group:#:x", "community:#:0.1", "rest:#"] {
+        let r = run(json!({"options": {"groups": {"a": [{"id": id}]}}}));
+        assert_eq!(r["ok"], false, "{id}");
+        assert!(
+            r["error"].as_str().unwrap().contains("must not be empty"),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn shown_by_and_ignored_counts_survive_a_session_continuation() {
+    use arqlet_runtime::engine_session::EngineSession;
+    let mut s = EngineSession::new();
+    let first = s.run_value(&json!({"op": "overview", "graph": graph(),
+        "options": {"communities": 0, "groups": {"a": ["g"], "b": ["g"]}}}));
+    assert_eq!(first["ok"], true, "{first}");
+    // ignoredCounts come with positions only, and with columns.
+    for columns in [false, true] {
+        let r = s.run_value(
+            &json!({"op": "overview", "start": {}, "positionsOnly": true, "ignoredSamples": 0,
+            "columns": columns, "options": {"communities": 0, "groups": {"a": ["g"], "b": ["g"]}}}),
+        );
+        assert_eq!(r["overview"]["positionsOnly"], true, "{r}");
+        assert_eq!(
+            r["overview"]["ignoredCounts"],
+            json!({"start": 0, "fill": 0, "radii": 0})
+        );
+    }
+    // The same clusters, positions only, but another representation: shownBy is answered whole and current.
+    let r = s.run_value(
+        &json!({"op": "overview", "start": {}, "positionsOnly": true, "shownBy": true,
+        "options": {"communities": 0, "groups": {"a": ["g"], "b": ["g"]}},
+        "intent": {"decisions": {"group:#:g": "collapsed"}}}),
+    );
+    let o = &r["overview"];
+    assert!(o.get("positionsOnly").is_none(), "{r}");
+    assert_eq!(o["shownBy"][index(o, "a")], index(o, "group:#:g") as u64);
+}
+
+#[test]
+fn shown_by_covers_clusters_the_overview_adds_and_names_what_it_applies() {
+    // A rule for the kind `community` collapses the communities that Louvain makes; levelOfDetail is not applied.
+    let nodes: Vec<Value> = (0..60)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+        .collect();
+    let mut edges = Vec::new();
+    for c in 0..6 {
+        for i in 0..10 {
+            for j in (i + 1)..10 {
+                edges.push(json!({"id": format!("e{c}{i}{j}"), "kind": "call",
+                    "source": format!("n{}", c * 10 + i), "target": format!("n{}", c * 10 + j)}));
+            }
+        }
+    }
+    for (a, b) in [(9, 10), (19, 20), (29, 30), (39, 40), (49, 50)] {
+        edges.push(json!({"id": format!("bridge{a}"), "kind": "call", "source": format!("n{a}"), "target": format!("n{b}")}));
+    }
+    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let mut config = preset["configSet"].clone();
+    config["overview"] = json!({"rules": {"community": "collapsed"},
+        "levelOfDetail": {"depth": 0}});
+    let r: Value = serde_json::from_str(&dispatch(
+        &json!({"op": "overview",
+        "graph": {"nodes": nodes, "edges": edges}, "shownBy": true, "configSet": config,
+        "options": {"communities": 20, "satellites": 0.5, "hubs": {"minLinks": 100}}})
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let o = &r["overview"];
+    let shown: Vec<usize> = o["shownBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_u64().unwrap() as usize)
+        .collect();
+    let communities = o["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i.as_str().unwrap().starts_with("community:"))
+        .count();
+    assert!(communities >= 2, "{o}");
+    for i in 0..60 {
+        let parent = o["parent"][index(o, &format!("n{i}"))].as_i64().unwrap();
+        assert!(parent >= 0, "a node lies in a community");
+        assert_eq!(shown[index(o, &format!("n{i}"))], parent as usize);
+    }
+}

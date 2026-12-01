@@ -701,7 +701,7 @@ fn hierarchy_of(
     let groups: BTreeMap<String, Vec<arqlet_model::GroupStep>> = match v["options"].get("groups") {
         Some(g) => serde_json::from_value(g.clone()).map_err(|e| {
             format!(
-                "Overview option groups must map node ids to paths of names or {{id, label?}}: {e}"
+                "Overview option groups must map node ids to paths whose steps are a name or {{id, label?}} (no other keys): {e}"
             )
         })?,
         None => Default::default(),
@@ -713,9 +713,9 @@ fn hierarchy_of(
                 .into_iter()
                 .map(|step| match step {
                     arqlet_model::GroupStep::Name(name) => (None, name),
-                    arqlet_model::GroupStep::Identified { id, label } => {
-                        let name = label.unwrap_or_else(|| id.clone());
-                        (Some(id), name)
+                    arqlet_model::GroupStep::Identified(g) => {
+                        let name = g.label.unwrap_or_else(|| g.id.clone());
+                        (Some(g.id), name)
                     }
                 })
                 .collect();
@@ -1039,6 +1039,12 @@ fn lay_out(
     Ok(overview)
 }
 
+/// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
+/// representation, which may have changed, so the whole overview is answered).
+fn positions_only(v: &Value) -> bool {
+    v["positionsOnly"].as_bool() == Some(true) && v["shownBy"].as_bool() != Some(true)
+}
+
 /// `shownBy` (#355): for every node, the outermost ancestor (or itself) that the representation collapses, else itself.
 fn shown_by_of(
     h: &overview::Hierarchy,
@@ -1191,17 +1197,15 @@ impl OverviewSession {
         let columnar = v["columns"].as_bool() == Some(true);
         match self.overview(v, graph, threads) {
             Ok((overview, same)) if columnar => {
-                let columns = crate::columns::OverviewColumns::of(
-                    overview,
-                    same && v["positionsOnly"].as_bool() == Some(true),
-                );
+                let columns =
+                    crate::columns::OverviewColumns::of(overview, same && positions_only(v));
                 let answer = json!({"ok": true, "overview": columns.describe()});
                 self.columns = Some(columns);
                 answer
             }
             // `positionsOnly`: on the clusters of the last overview, only what moves (`OverviewPositions`); the host keeps
             // the rest from its last answer.
-            Ok((overview, true)) if v["positionsOnly"].as_bool() == Some(true) => {
+            Ok((overview, true)) if positions_only(v) => {
                 json!({"ok": true, "overview": OverviewPositions::of(overview)})
             }
             Ok((overview, _)) => json!({"ok": true, "overview": overview}),

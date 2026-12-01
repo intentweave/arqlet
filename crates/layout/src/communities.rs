@@ -275,6 +275,16 @@ pub fn with_identified_groups(
             if taken.contains(id.as_str()) {
                 return Err(format!("A node of the graph has the id of a group: {id}"));
             }
+            if own.is_some()
+                && (id.is_empty()
+                    || id.starts_with(GROUP_PREFIX)
+                    || id.starts_with("community:")
+                    || id.starts_with(REST_PREFIX))
+            {
+                return Err(format!(
+                    "A group id of its own must not be empty or one the engine makes (group:, community:, rest:): {id:?}"
+                ));
+            }
             match made.get(&id) {
                 None => {
                     made.insert(id.clone(), added.len());

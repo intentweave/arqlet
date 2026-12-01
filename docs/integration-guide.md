@@ -447,10 +447,12 @@ o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
   parent group or label. A name step still gets `group:<container>:<path>`; mixing both in one path is fine.
 - **`compressGroups: true`** shows a chain of groups that each hold nothing but the next one as one group: label
   `a/b/c`, the id of the innermost, parent of the outermost. A group that holds a node or two groups stays. Part of the
-  clusters' key: a session builds its hierarchy again when it changes.
+  clusters' key: a session builds its hierarchy again when it changes. Only the innermost id survives: the ids of the outer groups of a chain disappear from the answer, so places
+  carried for them in `start.nodes` are ignored (listed in `continuation.ignored`) and the inner group continues alone.
 - **`shownBy: true`** answers `shownBy`, one index per node (as `ids`): the outermost ancestor that the request's
-  representation collapses (`intent.decisions` by id, else the rule of its kind), else the node itself. The viewer's zoom
-  (`auto`) is not applied: the engine does not know it.
+  representation collapses (`intent.decisions` by id, else the rule of its kind), else the node itself. Only decisions
+  and rules by kind are applied: neither the zoom (`auto`) nor `levelOfDetail` (depth, kinds, budgets), which a viewer
+  applies. A `positionsOnly` request with `shownBy` is answered whole.
 - **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
   answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
 

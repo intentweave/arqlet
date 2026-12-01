@@ -4205,7 +4205,7 @@ pub struct Overview {
     /// Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
     /// shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
     /// of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is
-    /// collapsed). The zoom (`auto`) is a decision of the viewer and is not applied.
+    /// collapsed). Only decisions and rules by kind are applied: neither the zoom (`auto`) nor `levelOfDetail` (depth, kinds, budgets), which a viewer applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number[]"))]
     pub shown_by: Option<Vec<u32>>,
@@ -4802,6 +4802,10 @@ pub struct OverviewPositions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// For a request with `ignoredSamples` (`Overview::ignored_counts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ignored_counts: Option<OverviewIgnoredCounts>,
 }
 
 impl OverviewPositions {
@@ -4821,6 +4825,7 @@ impl OverviewPositions {
             work: overview.work,
             fill: overview.fill,
             movement: overview.movement,
+            ignored_counts: overview.ignored_counts,
         }
     }
 }
@@ -4959,13 +4964,19 @@ pub struct OverviewRequest {
 #[serde(untagged)]
 pub enum GroupStep {
     Name(String),
-    Identified {
-        id: String,
-        /// The group's label; the id when left out.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        label: Option<String>,
-    },
+    Identified(GroupIdentity),
+}
+
+/// Provisional (#355): a group with an id of its own (`GroupStep::Identified`); other keys are refused.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct GroupIdentity {
+    pub id: String,
+    /// The group's label; the id when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub label: Option<String>,
 }
 
 /// Provisional: the layout options of an overview (defaults in brackets).

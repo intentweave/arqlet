@@ -33,6 +33,7 @@ export * from './Graph';
 export * from './GraphNeighbourhood';
 export * from './GraphPatch';
 export * from './GraphTrace';
+export * from './GroupIdentity';
 export * from './GroupStep';
 export * from './GroupingCriterion';
 export * from './GroupingRendering';

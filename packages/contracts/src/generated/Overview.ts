@@ -101,7 +101,7 @@ movement?: OverviewMovement,
  * Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
  * shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
  * of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is
- * collapsed). The zoom (`auto`) is a decision of the viewer and is not applied.
+ * collapsed). Only decisions and rules by kind are applied: neither the zoom (`auto`) nor `levelOfDetail` (depth, kinds, budgets), which a viewer applies.
  */
 shownBy?: number[],
 /**
