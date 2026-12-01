@@ -160,6 +160,35 @@ fn errors_name_their_class_and_a_limit_stops_the_query() {
         limit["error"].as_str().unwrap().starts_with("query limit:"),
         "{limit}"
     );
+    // Opt in (#351): at the step limit a variable-length step answers with what it found, marked; the default is the
+    // error above, and an answer that did not opt in has no `truncated`.
+    let chain = "MATCH (a)-[*1..6]-(b) RETURN DISTINCT id(b) AS i ORDER BY i";
+    let partial = s.run_value(&json!({
+        "op": "query", "query": chain, "maxSteps": 12, "overBudget": "answer",
+    }));
+    assert_eq!(partial["ok"], true, "{partial}");
+    assert_eq!(partial["truncated"], true, "{partial}");
+    assert_eq!(
+        partial,
+        s.run_value(&json!({
+            "op": "query", "query": chain, "maxSteps": 12, "overBudget": "answer",
+        }))
+    );
+    let whole = s.run_value(&json!({"op": "query", "query": chain, "overBudget": "answer"}));
+    assert_eq!(whole["truncated"], false, "{whole}");
+    let plain = s.run_value(&json!({"op": "query", "query": chain}));
+    assert!(plain.get("truncated").is_none(), "{plain}");
+    assert_eq!(plain["rows"], whole["rows"]);
+    let strict = s.run_value(&json!({"op": "query", "query": chain, "maxSteps": 12}));
+    assert!(
+        strict["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("query limit:"),
+        "{strict}"
+    );
+    let bad = s.run_value(&json!({"op": "query", "query": chain, "overBudget": 1}));
+    assert_eq!(bad["ok"], false);
     // No query text, a bad parameter: refused with a reason.
     assert_eq!(s.run_value(&json!({"op": "query"}))["ok"], false);
     let bad = s.run_value(&json!({"op": "query", "query": "RETURN $p", "params": {"p": u64::MAX}}));

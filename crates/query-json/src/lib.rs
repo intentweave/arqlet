@@ -5,7 +5,10 @@
 //! module (`arqlet-query-wasm`) answers with it as it is.
 //!
 //! Request: `query` (text), optional `params` (object of `$name` values), optional `maxSteps`, `maxRows`, `maxHops`
-//! (the execution limits of ADR 0021 item 11). Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
+//! (the execution limits of ADR 0021 item 11), optional `overBudget` (`"error"`, the default, or `"answer"`, provisional,
+//! #351: when the work budget `maxSteps` (or `maxRows`) runs out in an expansion of the main pipeline, answer with the rows found so far instead of
+//! the error, see [`arqlet_query::execute_partial`]; the answer then has `truncated`, `true` or `false`, and only then).
+//! Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
 //! `{"edge": id}`, maps as `{"map": {key: value}}`; every object in a row is one of the three), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what
 //! the query could see). Errors read `query <class>: message`.
 //!
@@ -20,7 +23,7 @@
 
 use arqlet_model::Graph;
 use arqlet_query::demand::{self, Target, Watching};
-use arqlet_query::{execute, EdgeId, GraphStore, Limits, NodeId, Value as Cell};
+use arqlet_query::{execute, execute_partial, EdgeId, GraphStore, Limits, NodeId, Value as Cell};
 use arqlet_query_model::{value_of, ModelIndex, ModelStore, PayloadSource, VIRTUAL_KEYS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,11 +110,17 @@ fn run_with(
         limits.max_hops = n.min(u32::MAX as u64) as u32;
     }
 
+    let partial = match v.get("overBudget") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) if s == "error" => false,
+        Some(Value::String(s)) if s == "answer" => true,
+        Some(_) => return Err("query overBudget must be \"error\" or \"answer\"".into()),
+    };
     let plan = arqlet_query_cypher::lower(text)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
     let failed = |e: arqlet_query::QueryError| format!("query {}: {}", e.class.as_str(), e.message);
-    let result = if payload.on_demand() {
-        match run_on_demand(&plan, &store, payload, &params, limits, v)? {
+    let (result, truncated) = if payload.on_demand() {
+        match run_on_demand(&plan, &store, payload, &params, limits, partial, v)? {
             Ok(result) => result,
             Err(demanded) => {
                 return Ok(Outcome {
@@ -122,7 +131,14 @@ fn run_with(
             }
         }
     } else {
-        execute(&plan, &store, &params, limits).map_err(failed)?
+        if partial {
+            execute_partial(&plan, &store, &params, limits).map_err(failed)?
+        } else {
+            (
+                execute(&plan, &store, &params, limits).map_err(failed)?,
+                false,
+            )
+        }
     };
 
     /// The ids an answer names, each once, in the order they first appear.
@@ -179,6 +195,9 @@ fn run_with(
         // What the query could see: the graph it was given (resolved edges only).
         "graph": {"nodes": graph.nodes.len(), "edges": store.edge_count()},
     });
+    if partial {
+        answer["truncated"] = json!(truncated);
+    }
     if store.ignored_payload() > 0 {
         answer["ignoredContent"] = json!(store.ignored_payload());
     }
@@ -309,8 +328,9 @@ fn run_on_demand(
     payload: &dyn PayloadSource,
     params: &BTreeMap<String, Cell>,
     limits: Limits,
+    partial: bool,
     v: &Value,
-) -> Result<Result<arqlet_query::ResultSet, Value>, String> {
+) -> Result<Result<(arqlet_query::ResultSet, bool), Value>, String> {
     let request = demand_request(v)?;
     let node_known = |n: NodeId, key: &str| {
         VIRTUAL_KEYS.contains(&key)
@@ -320,7 +340,11 @@ fn run_on_demand(
         VIRTUAL_KEYS.contains(&key) || payload.edge_known(store.edge_id(e), store.edge_type(e), key)
     };
     let watching = Watching::new(store, &node_known, &edge_known).declare_known(&VIRTUAL_KEYS);
-    let result = execute(plan, &watching, params, limits);
+    let result = if partial {
+        execute_partial(plan, &watching, params, limits)
+    } else {
+        execute(plan, &watching, params, limits).map(|r| (r, false))
+    };
     let missed = watching.missed();
     if missed.is_empty() {
         return result

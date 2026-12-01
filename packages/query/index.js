@@ -58,8 +58,8 @@ export async function createQueryEngine(source) {
       return exchange({op: 'load', graph, payload});
     },
     /** Runs an openCypher query over the loaded graph. */
-    query(text, {params, maxSteps, maxRows, maxHops} = {}) {
-      return exchange({op: 'query', query: text, params, maxSteps, maxRows, maxHops});
+    query(text, {params, maxSteps, maxRows, maxHops, overBudget} = {}) {
+      return exchange({op: 'query', query: text, params, maxSteps, maxRows, maxHops, overBudget});
     },
   };
 }
