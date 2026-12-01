@@ -588,3 +588,13 @@ and deterministic budget, null variables; the demand test above. Measurement: `b
 - A native Node binding for queries (section M5c), and a smaller graph-only crate split from `arqlet-model` (item 12).
 - How the graph is shared between functions, processes, backend and browser, and any coordination or replication
   between them (ADR 0023); the payload representation beyond the first table.
+
+**Addendum (#351, provisional): ids of the end nodes, partial answers.** The breadth-first step (`reach_only`) also serves
+projections of the end node's id (`id(b)`, `elementId(b)`, `b.id`; the store's `id` is a string, so equal ids are the same
+value and the `1`/`1.0` caveat does not apply) where the order and the multiplicity of the paths cannot be seen: a distinct
+projection followed at once by a sort that covers it (an aggregation of those sorted rows may follow), or a projection of the
+id, a sort whose primary key is that id, and an aggregation without grouping keys of `collect(DISTINCT i)` or `count(DISTINCT
+i)`. Opt-in partial answers: the request field `overBudget: "answer"` (`execute_partial`) turns the work-budget error (and the
+rows limit) of a variable-length step in the main pipeline into the rows found so far, each later operation on a fresh budget,
+and `truncated: true`; deterministic for a budget; the default is the error, byte for byte. Tests: the twin tests in
+`crates/query/src/exec.rs`, `crates/query-cypher/tests/reach_ids.rs`; measurement: `benchmarks/results/query-reach-ids-20261201.md`.

@@ -15,7 +15,8 @@
 //! The operation exists only with the cargo feature `query`; without it every request is refused with that reason.
 //!
 //! Request: `query` (text), optional `params` (object of `$name` values), optional `maxSteps`, `maxRows`, `maxHops`
-//! (the execution limits of ADR 0021 item 11), optional `view`. A stateless `dispatch` request also carries the `snapshot`
+//! (the execution limits of ADR 0021 item 11), optional `overBudget` (`"answer"`: rows found so far and `truncated` at the
+//! step limit, #351; see `arqlet_query_json`), optional `view`. A stateless `dispatch` request also carries the `snapshot`
 //! and may carry `content` (`{"nodes": {id: {key: value}}, "edges": {…}}`); a session uses its own.
 use crate::content::{Content, VIRTUAL_KEYS};
 use arqlet_model::Snapshot;

@@ -29,6 +29,13 @@ export interface QueryInit {
   maxSteps?: number;
   maxRows?: number;
   maxHops?: number;
+  /**
+   * Provisional (#351): what happens when the work budget (`maxSteps`) runs out in a variable-length step. `'error'`
+   * (the default) is the limit error. `'answer'` answers with the rows found so far (breadth first where the query allows
+   * it: the nearest end nodes first) and `truncated: true`; each operation after it runs on them with a fresh budget, so a
+   * count or a list is of what was found. The same budget gives the same answer.
+   */
+  overBudget?: 'error' | 'answer';
 }
 
 /**
@@ -64,6 +71,8 @@ export interface QueryAnswer {
   graph: {nodes: number; edges: number};
   /** Payload entries for ids the graph does not have (or unresolved edges), ignored by the query. */
   ignoredContent?: number;
+  /** Only with `overBudget: 'answer'`: whether the rows are partial because the work budget ran out. */
+  truncated?: boolean;
 }
 
 /** An error is an answer, not an exception. A query error reads `query <class>: message`. */

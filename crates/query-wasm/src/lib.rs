@@ -7,7 +7,7 @@
 //!   the edges of the graph as given, `unresolvedEdges` those a query does not see (no target, or an end that is no node), so
 //!   a query's `graph.edges` is `edges - unresolvedEdges`. The graph is read straight from the request text, not through a
 //!   JSON value of the whole request first.
-//! - `{"op": "query", "query": "...", "params": {...}, "maxSteps": n, "maxRows": n, "maxHops": n}` answers as the engine's
+//! - `{"op": "query", "query": "...", "params": {...}, "maxSteps": n, "maxRows": n, "maxHops": n, "overBudget": "answer"}` answers as the engine's
 //!   `query` (see `arqlet-query-json`), without the mapping onto a view: there is no view here.
 //!
 //! Everything is synchronous and deterministic; WASM runs on one thread, so a thread-local holds the loaded graph.

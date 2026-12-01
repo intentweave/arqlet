@@ -5,6 +5,25 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: breadth-first end nodes for returned ids, and partial answers at the step limit (#351; provisional).** A
+  variable-length step (`*0..n`, `*1..n`) whose paths nobody reads goes breadth first, one row per end node instead of one
+  per path, also for `RETURN DISTINCT id(b) ... ORDER BY` (and `elementId(b)`, `b.id`, also on the start nodes), for
+  `WITH DISTINCT id(b) AS i ORDER BY i RETURN collect(i)` (an aggregation of the sorted distinct rows), and for `WITH id(b)
+  AS i ORDER BY i RETURN collect(DISTINCT i)` and `count(DISTINCT i)` (no grouping key; the sort's primary key is the id).
+  The order and the number of paths must not show: `RETURN DISTINCT id(b)` without the sort, `collect(DISTINCT id(b))`
+  without it, and `collect(i)` that is not distinct keep the path walk. The store's `id` must be a string (documented on
+  `GraphStore::node_property`), so the `1`/`1.0` caveat does not apply. Rows and their order equal the path walk's
+  (differential tests on random multigraphs with self-loops, parallel edges, cycles, both directions, `min` 0 and 1,
+  typed relationship lists, repeated ids). On a generated graph with a high-degree start and 6 hops the old plans stopped
+  with the row or step limit and no rows; now they answer (200k and 1M nodes, `benchmarks/results/query-reach-ids-20261201.md`).
+  New: the request field `overBudget` (`"error"`, the default, or `"answer"`) of `query` (`arqlet-query-json`, the runtime,
+  `@arqlet/query`, `session.query` of `@arqlet/engine-client`) and `arqlet_query::execute_partial`: when the work budget
+  (or the rows held) runs out in a variable-length step of the main pipeline, the answer holds the rows found so far
+  (breadth first: the nearest end nodes first), each operation after it runs on them with a fresh budget, and the answer has
+  `truncated: true`; with the option the answer has `truncated` (`true` or `false`), without it nothing changes, byte for
+  byte. The same budget gives the same answer. The hop limit and errors of the query itself stay errors. Reached edges
+  (the issue's optional part) are not done.
+
 - **Memory of an edit: in place in a session, and one pass for a lean stateless request (#248, #247); the estimate is
   recalibrated (model 2).** A session's edit works on the session's snapshot itself instead of a deep copy of it (the copy
   was the one duplicate held through an edit): the request is read against an empty snapshot first, the snapshot moves in,

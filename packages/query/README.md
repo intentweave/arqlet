@@ -66,6 +66,9 @@ uses one of these is answered with an error, never with a partial result.
 
 - A query stops at `maxSteps` (default 20 000 000 steps of work), `maxRows` (2 000 000 rows held) or `maxHops` (64, for
   an unbounded `*`). The defaults are provisional and not yet measured against time.
+- `overBudget: 'answer'` (provisional) answers, where the budget runs out in a variable-length step, with the rows found so far
+  and `truncated: true` instead of the error (each later operation runs on them with a budget of its own; a count or list is of
+  what was found). The default, `'error'`, is the limit error. The same budget gives the same answer.
 - A query text is at most 65 536 bytes, and the parser refuses deep nesting (brackets, `NOT`, long operator chains).
 - A computed value holds at most 16 MiB. The memory of a query as a whole (many rows of large values) is not limited,
   and the step budget counts the items a list comprehension visits, not the size of the values it copies.

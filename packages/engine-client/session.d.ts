@@ -232,6 +232,11 @@ export interface QueryInit {
   maxSteps?: number;
   maxRows?: number;
   maxHops?: number;
+  /**
+   * Provisional (#351): `'answer'` answers with the rows found so far and `truncated: true` when the work budget
+   * (`maxSteps`) runs out in a variable-length step, instead of the limit error (`'error'`, the default).
+   */
+  overBudget?: 'error' | 'answer';
   /** Provisional (#278): see {@link DemandInit}. */
   maxDemand?: number;
   maxDemandIds?: number;
