@@ -100,7 +100,7 @@ pub(crate) type OnView = (Vec<String>, BTreeSet<String>, BTreeMap<String, usize>
 /// shape `busLine` and their edges (`arqlet_layout::with_bus_nodes`), so that a path or a neighbourhood crosses them as
 /// it crosses a `busLine` node.
 pub(crate) fn navigable(snapshot: &Snapshot) -> std::borrow::Cow<'_, arqlet_model::Graph> {
-    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let source = snapshot.whole_graph();
     match arqlet_layout::with_bus_nodes(source) {
         Some(graph) => std::borrow::Cow::Owned(graph),
         None => std::borrow::Cow::Borrowed(source),
@@ -130,7 +130,13 @@ impl ViewMap {
         snapshot: &Snapshot,
         canonical: &arqlet_model::Graph,
     ) -> Result<ViewMap, String> {
-        let view = structured(canonical, &snapshot.options)?;
+        // The tree above the visible boxes is the selection's when the view is one (#349): the rest of the graph has no box.
+        let basis = snapshot
+            .source_graph
+            .as_deref()
+            .filter(|_| snapshot.full_graph.is_some())
+            .unwrap_or(canonical);
+        let view = structured(basis, &snapshot.options)?;
         let parent = view
             .nodes
             .iter()

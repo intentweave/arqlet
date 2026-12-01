@@ -93,7 +93,7 @@ fn attach_lean_source(
 }
 
 /// A snapshot with nothing in it, for a request to be read against before the session's own is handed to it (#248).
-fn empty_snapshot() -> Snapshot {
+pub(crate) fn empty_snapshot() -> Snapshot {
     serde_json::from_str(
         r#"{"schemaVersion":1,"engineVersion":"","revision":0,"baseRevision":null,"graph":{"nodes":[],"edges":[]},"boxes":{},"routes":[],"recomputedContainers":[],"omittedUnresolvedEdges":0}"#,
     )
@@ -102,6 +102,7 @@ fn empty_snapshot() -> Snapshot {
 
 /// What a deferred patch changes in the snapshot, to put back when a later part of the same `change` is refused.
 struct Stash {
+    full_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
     source_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
     structure: Option<std::sync::Arc<arqlet_model::ViewStructure>>,
     omitted: usize,
@@ -405,6 +406,7 @@ impl EngineSession {
             op: Option<String>,
             scene: Option<Value>,
             timings: Option<Value>,
+            layout: Option<Value>,
         }
         // An import that names `nextMark` (#250) goes the general way, which takes it out of the request.
         if !input.contains("\"import\"")
@@ -417,19 +419,104 @@ impl EngineSession {
         if head.op.as_deref() != Some("import") || (head.timings.is_some() && !strip_timings) {
             return None;
         }
+        // Provisional (#350): `layout: "defer"`, or the session mode without `layout: "now"`, leaves the first layout for later.
+        let defer = match head.layout {
+            None | Some(Value::Null) => self.on_demand,
+            Some(Value::String(l)) if l == "defer" => true,
+            Some(Value::String(l)) if l == "now" => false,
+            // Anything else is refused by the general way, which says so.
+            Some(_) => return None,
+        };
         self.release_structure();
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
         let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
-        Some(match self.apply(handle(request), with_scene) {
-            Ok(answer) => {
+        let applied = if defer {
+            self.import_deferred(request, with_scene)
+        } else {
+            self.apply(handle(request), with_scene)
+        };
+        Some(match applied {
+            Ok(mut answer) => {
                 self.content = Default::default();
                 self.log.clear();
                 // As the general `import`: the kept snapshots (#148) belong to the graph that was replaced.
                 self.kept.clear();
+                self.add_import_counts(&mut answer);
                 answer
             }
             Err(error) => json!({"ok": false, "error": error}),
         })
+    }
+
+    /// Provisional (#350): an import that builds the source graph, the structure and the indexes and leaves the layout: the
+    /// session holds a placeholder snapshot (the graph the import lays out, no geometry) and a pending first layout.
+    fn import_deferred(&mut self, request: Request, with_scene: bool) -> Result<Value, String> {
+        let Request::Import {
+            graph,
+            limit,
+            options,
+        } = request
+        else {
+            return Err("Unexpected request".into());
+        };
+        let options = match options {
+            Some(patch) => crate::options_from_patch(&patch)?,
+            None => arqlet_model::LayoutOptions::default(),
+        };
+        let (snapshot, initial) = crate::defer_import(*graph, limit as usize, &options)?;
+        self.snapshot = Some(snapshot);
+        self.columns = None;
+        self.pending = Some(Pending::first(initial));
+        self.summary(with_scene)
+    }
+
+    /// Provisional (#350): the first layout of a deferred import, made as the import makes it. The snapshot is the one an
+    /// immediate import gives, with the revision the session has (a patch before it advanced the revision). If the layout is
+    /// refused the session keeps its placeholder and its pending layout.
+    fn lay_out_first(&mut self) -> Result<(), String> {
+        let mut pending = self.pending.take().ok_or("No layout is pending")?;
+        let Some(initial) = pending.initial.take() else {
+            self.pending = Some(pending);
+            return Err("No first layout is pending".into());
+        };
+        let Some(mut placeholder) = self.snapshot.take() else {
+            return Err("The session has no view yet".into());
+        };
+        let crate::deferred::Initial {
+            mut prepared,
+            limit,
+            options,
+        } = *initial;
+        let shell = placeholder.graph.shell();
+        prepared.put_laid_out(std::mem::replace(&mut placeholder.graph, shell));
+        match crate::layout_prepared_keeping(prepared) {
+            Ok((mut snapshot, _)) => {
+                snapshot.revision = placeholder.revision;
+                snapshot.base_revision = placeholder.base_revision;
+                self.snapshot = Some(snapshot);
+                self.columns = None;
+                Ok(())
+            }
+            Err((error, mut prepared)) => {
+                placeholder.graph = prepared.take_laid_out();
+                pending.initial = Some(Box::new(crate::deferred::Initial {
+                    prepared,
+                    limit,
+                    options,
+                }));
+                self.snapshot = Some(placeholder);
+                self.pending = Some(pending);
+                Err(error)
+            }
+        }
+    }
+
+    /// Provisional (#349): an import whose view is a selection says what it keeps and leaves out (`kept`, `dropped`).
+    fn add_import_counts(&self, answer: &mut Value) {
+        let counts = self.snapshot.as_ref().and_then(crate::import_counts);
+        if let (Some(map), Some(Value::Object(extra))) = (answer.as_object_mut(), counts) {
+            map.extend(extra);
+        }
     }
 
     /// Runs one request given as a JSON value.
@@ -456,7 +543,7 @@ impl EngineSession {
     /// The id tables of the source graph for `Content`, made when the session has none for this graph (an `Arc`: a source
     /// graph that is not shared has none, and the content then counts from the graph's ids as it always did).
     fn refresh_graph_ids(&mut self) {
-        let source = self.snapshot.as_ref().and_then(|s| s.source_graph.as_ref());
+        let source = self.snapshot.as_ref().and_then(|s| s.whole_arc());
         match source {
             Some(a) if self.graph_ids.as_ref().is_some_and(|i| i.describes(a)) => {}
             Some(a) => self.graph_ids = Some(crate::content::GraphIds::new(a)),
@@ -468,10 +555,7 @@ impl EngineSession {
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
         let before = self.content.revision;
         self.refresh_graph_ids();
-        let graph = self
-            .snapshot
-            .as_ref()
-            .map(|s| s.source_graph.as_deref().unwrap_or(&s.graph));
+        let graph = self.snapshot.as_ref().map(|s| s.whole_graph());
         let answer = self.content.apply(v, graph, self.graph_ids.as_ref())?;
         // A change of the marks (what the host loaded) goes into the log too, so that a replica answers as the primary does
         // (a demand where the primary has one, null where it is complete): #278.
@@ -540,19 +624,28 @@ impl EngineSession {
                 // Provisional (#250): `nextMark` sets the counter of `keep`'s marks (never lower), so that a session
                 // started again for recovery does not give a mark that the lost one gave for another snapshot.
                 let next_mark = v.get("nextMark").and_then(Value::as_u64);
-                let request = if v.get("nextMark").is_some() {
+                // Provisional (#350): `layout: "defer"`, or the session mode `onDemand` without `layout: "now"`, leaves the first
+                // layout for the first request that needs the drawing.
+                let defer = self.wants_defer(v)?;
+                let request = if v.get("nextMark").is_some() || v.get("layout").is_some() {
                     let mut plain = v.clone();
                     if let Some(map) = plain.as_object_mut() {
                         map.remove("nextMark");
+                        map.remove("layout");
                     }
                     Request::from_value(&plain)?
                 } else {
                     Request::from_value(v)?
                 };
-                let answer = self.apply(handle(request), with_scene)?;
+                let mut answer = if defer {
+                    self.import_deferred(request, with_scene)?
+                } else {
+                    self.apply(handle(request), with_scene)?
+                };
                 self.content = Default::default();
                 self.log.clear();
                 self.kept.clear();
+                self.add_import_counts(&mut answer);
                 if let Some(next) = next_mark {
                     self.next_mark = self.next_mark.max(next);
                 }
@@ -736,6 +829,9 @@ impl EngineSession {
             if s.source_graph.is_some() {
                 total += memory::graph(&s.graph);
             }
+            if let Some(full) = &s.full_graph {
+                total += memory::graph(full);
+            }
             if let Some(structure) = &s.structure {
                 let shared = s
                     .source_graph
@@ -768,8 +864,12 @@ impl EngineSession {
         let mut nodes = 0usize;
         if let Some(s) = &self.snapshot {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
-            nodes = source.nodes.len();
+            nodes = s.whole_graph().nodes.len();
             parts.insert("sourceGraph".into(), json!(memory::graph(source)));
+            // Provisional (#349): the whole graph of a bounded import, beside the selection the view is derived from.
+            if let Some(full) = &s.full_graph {
+                parts.insert("fullGraph".into(), json!(memory::graph(full)));
+            }
             if s.source_graph.is_some() {
                 parts.insert("viewGraph".into(), json!(memory::graph(&s.graph)));
             }
@@ -875,17 +975,25 @@ impl EngineSession {
         let Some(pending) = self.pending.as_ref() else {
             return Ok(None);
         };
+        // Provisional (#350): the first layout of an import. A request refused after it keeps the layout (it is what an
+        // immediate import gave), so nothing is handed back to undo.
+        if pending.initial.is_some() {
+            self.lay_out_first()?;
+            return Ok(None);
+        }
         let snapshot = self.current()?;
         let source = snapshot
             .source_graph
             .clone()
             .ok_or("A deferred layout needs the source graph")?;
+        // Provisional (#349): of a bounded view the patches changed the whole graph, which the layout restricts to the selection.
+        let bounded = snapshot.full_graph.clone();
         let structure = snapshot
             .structure
             .clone()
             .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, &source));
         let laid = crate::patch::Laid {
-            source,
+            source: bounded.clone().unwrap_or(source),
             omitted: snapshot.omitted_unresolved_edges,
             removed: pending.removed.clone(),
             moved: pending.moved.clone(),
@@ -898,7 +1006,11 @@ impl EngineSession {
             base_revision: pending.layout_revision,
             patch_omitted: None,
         };
-        let result = crate::patch::lay_out(snapshot, laid)?;
+        let result = if bounded.is_some() {
+            crate::patch::lay_out_bounded(snapshot, &pending.added, laid)?
+        } else {
+            crate::patch::lay_out(snapshot, laid)?
+        };
         // The snapshot before it and the pending set are handed back, for a caller that may have to undo the layout.
         let before = self.snapshot.replace(result);
         let pending = self.pending.take();
@@ -943,6 +1055,7 @@ impl EngineSession {
     fn stash(&self) -> Option<Stash> {
         let s = self.snapshot.as_ref()?;
         Some(Stash {
+            full_graph: s.full_graph.clone(),
             source_graph: s.source_graph.clone(),
             structure: s.structure.clone(),
             omitted: s.omitted_unresolved_edges,
@@ -954,6 +1067,7 @@ impl EngineSession {
     /// Puts back what `stash` took (the columns, derived from the snapshot, are not restored: a host asks for them again).
     fn unstash(&mut self, stash: Stash) {
         if let Some(s) = self.snapshot.as_mut() {
+            s.full_graph = stash.full_graph;
             s.source_graph = stash.source_graph;
             s.structure = stash.structure;
             s.omitted_unresolved_edges = stash.omitted;
@@ -999,6 +1113,11 @@ impl EngineSession {
             }
             return self.summary(with_scene).map(Some);
         }
+        // Provisional (#350): before the first layout of an import a patch changes the graph, and the import is prepared
+        // again from it (the drawing is made once, for the graph as it is then).
+        if self.pending.as_ref().is_some_and(|p| p.initial.is_some()) {
+            return self.patch_first(&patch, defer, with_scene).map(Some);
+        }
         self.release_structure_unless_patchable(true);
         let staged = crate::patch::stage(self.current()?, &patch)?;
         let stash = self.stash();
@@ -1016,8 +1135,14 @@ impl EngineSession {
         pending.record(&staged);
         snapshot.omitted_unresolved_edges =
             patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
-        snapshot.source_graph = Some(staged.source);
-        snapshot.structure = staged.structure;
+        // Provisional (#349): on a bounded view the patch changes the whole graph; the selection's graph and structure stay
+        // those of the drawing until the layout is made.
+        if snapshot.full_graph.is_some() {
+            snapshot.full_graph = Some(staged.source);
+        } else {
+            snapshot.source_graph = Some(staged.source);
+            snapshot.structure = staged.structure;
+        }
         snapshot.revision = revision;
         self.columns = None;
         if !defer {
@@ -1029,6 +1154,52 @@ impl EngineSession {
             }
         }
         self.summary(with_scene).map(Some)
+    }
+
+    /// Provisional (#350): a patch before the first layout of a deferred import. No layout work: the patched graph is imported
+    /// again up to its layout (`defer_import`, with the limit and options of the import), the revision advances, and the layout
+    /// stays pending unless the patch asks for it (`layout: "now"`, which makes it).
+    fn patch_first(
+        &mut self,
+        patch: &arqlet_model::GraphPatch,
+        defer: bool,
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        let staged = crate::patch::stage(self.current()?, patch)?;
+        let (limit, options) = {
+            let initial = self
+                .pending
+                .as_ref()
+                .and_then(|p| p.initial.as_ref())
+                .ok_or("No first layout is pending")?;
+            (initial.limit, initial.options.clone())
+        };
+        let revision = self
+            .current()?
+            .revision
+            .checked_add(1)
+            .ok_or("Revision overflow")?;
+        let omitted = patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
+        let graph = std::sync::Arc::try_unwrap(staged.source).unwrap_or_else(|a| (*a).clone());
+        let (mut snapshot, mut initial) = crate::defer_import(graph, limit, &options)?;
+        snapshot.revision = revision;
+        snapshot.omitted_unresolved_edges = omitted;
+        initial.prepared.set_omitted(omitted);
+        let backup = (!defer).then(|| (self.snapshot.take(), self.pending.clone()));
+        let mut pending = self.pending.take().ok_or("No first layout is pending")?;
+        pending.patches += 1;
+        pending.initial = Some(Box::new(initial));
+        self.snapshot = Some(snapshot);
+        self.pending = Some(pending);
+        self.columns = None;
+        if let Some((before, pending)) = backup {
+            if let Err(error) = self.lay_out_first() {
+                self.snapshot = before;
+                self.pending = pending;
+                return Err(error);
+            }
+        }
+        self.summary(with_scene)
     }
 
     /// The kept snapshots (`keep`): their view graphs, boxes and routes, and a source graph only when it is not the one
@@ -1166,7 +1337,11 @@ impl EngineSession {
         // A patch derives the structure of the changed graph itself (`patch_snapshot`): the earlier one is not held beside it.
         if v["op"].as_str() == Some("patch") && self.snapshot.is_some() {
             let defer = self.wants_defer(v)?;
-            if defer || self.pending.is_some() {
+            let bounded = self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.full_graph.is_some());
+            if defer || bounded || self.pending.is_some() {
                 if let Some(answer) = self.patch_deferred(v, defer, with_scene)? {
                     return Ok(answer);
                 }
@@ -1348,6 +1523,7 @@ impl EngineSession {
         // A patch that defers its layout changes the source graph, the structure and the revision only: those are put back
         // when the payload is refused, without a copy of the whole snapshot (#294).
         let light = defer
+            && !self.pending.as_ref().is_some_and(|p| p.initial.is_some())
             && has_patch
             && self.snapshot.as_ref().is_some_and(|s| {
                 serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())
@@ -1381,10 +1557,7 @@ impl EngineSession {
             };
             if has_payload {
                 self.refresh_graph_ids();
-                let graph = self
-                    .snapshot
-                    .as_ref()
-                    .map(|s| s.source_graph.as_deref().unwrap_or(&s.graph));
+                let graph = self.snapshot.as_ref().map(|s| s.whole_graph());
                 let content = self
                     .content
                     .apply(&v["payload"], graph, self.graph_ids.as_ref())?;
@@ -1421,8 +1594,9 @@ impl EngineSession {
 
     /// `export`: the whole snapshot. With `omitSource` (provisional, #250) the source graph is left out and its digest
     /// (`sourceDigest`) is given, when the host says it holds that graph: without `haveDigest` it is trusted, with it the
-    /// snapshot is lean only if the digest matches (`lean: true`), otherwise whole. A view of a bounded import (the source
-    /// graph is the selection, `sourceBounded`) is always whole: the host cannot hold what the selection kept.
+    /// snapshot is lean only if the digest matches (`lean: true`), otherwise whole. A view of a bounded import (`sourceBounded`:
+    /// the source graph is the selection, and `fullGraph` the whole graph, #349) is always whole, `fullGraph` included: the
+    /// host cannot hold what the selection kept, and a lean snapshot of it would need a second digest and a second graph.
     fn export(&self, v: &Value) -> Result<Value, String> {
         let snapshot = self.current()?;
         if v["omitSource"].as_bool() != Some(true) {

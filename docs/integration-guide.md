@@ -167,7 +167,8 @@ session.recovery;   // {enabled, base, journal, checkpoints, recoveries, last: {
   The caps apply to all of them. The checkpoint is queued behind the change that made it due: its answer is not held back, the
   next change waits (`session.settled()` resolves after both). Before the first checkpoint the base is the import (recovery
   lays the graph out again). The cost is in `benchmarks/results/session-recovery-20261129.md`. A graph over the import limit is a
-  bounded import (the engine keeps only the selection as its source), so its checkpoint is whole and as small as the selection.
+  bounded import (#349): the engine keeps the whole graph beside the selection the view is drawn from, so the checkpoint of a
+  bounded session is whole too (never lean) and holds that whole graph (`fullGraph`) as well as the selection.
 - **What it costs the client.** The checkpoint is a snapshot as a JavaScript object (the JSON sizes are in the results file: 3
   MB at a 1 100-node view, 11 MB at 3 300) and the content; the import's graph is held by reference. Their heap size was not
   measured. The journal holds the requests since (a `diff` holds its graph); with `maxJournalBytes` it is bounded.
@@ -777,8 +778,10 @@ Rules:
   applies nothing, not even the properties. Its `reasons` name what the patch format cannot carry (ports, edge ports, buses,
   direction/strategy/routing constraints, the order of membership dimensions); import the revision again then. A refused
   or stale request (`expectedRevision`, `expectedSequence`) changes nothing.
-- A session imported with a `limit` (or a budget) that dropped nodes holds only the selection and cannot be diffed:
-  `expressible: false`, reason "bounded import". Import the revision again, or keep a session with the full graph for diffs.
+- A session imported with a `limit` (or a budget) that dropped nodes holds the whole graph beside the selection the view
+  is drawn from (#349, provisional: `fullGraph` in the snapshot), so a revision is diffed against the whole graph and applied
+  to it; the drawing keeps the selection (the nodes it had, without the removed, with the added). Only a snapshot of an engine
+  before #349 (`sourceBounded` without `fullGraph`) answers `expressible: false`, reason "bounded import".
 - The count of edges left out (no target) is part of the change, so a replica of the change log holds it too.
 - A changed or reparented node is removed and added again with its subtree and the edges at it, so one renamed container
   costs its subtree (`nodes.rewritten` counts what is written again only for that). A revision that changes most of the
@@ -1032,8 +1035,8 @@ Rules:
   (ports, buses, constraints), the revision is imported again and the view state of that source (open groups, pins) starts
   over. `info.how` of `use` says which (`load`, `recovered`, `diff`, `import`, `unchanged`, `behind`). Whether a diff can
   carry a revision is the engine's to say, not a node count (#293): a session whose import dropped nodes (a flat graph over
-  the limit; its snapshot has `sourceBounded`, its source graph is only the selection) refuses the diff as not expressible and
-  the cache imports, while a hierarchical graph with a level of detail collapses containers, keeps the whole source graph, and
+  the limit; its snapshot has `sourceBounded`) keeps the whole graph beside the selection (#349) and is refreshed by `diff` as
+  well (a stored snapshot of an engine before that has only the selection, refuses the diff and the cache imports), and a hierarchical graph with a level of detail collapses containers, keeps the whole source graph, and
   is refreshed by `diff` at any size. A
   refused diff leaves the session as it was and the error reaches the caller; an older engine without `diff` is noticed
   once and imports from then on.
@@ -1041,6 +1044,30 @@ Rules:
   mode (`layoutMode: 'onDemand'`, the default; `'immediate'` lays out per refresh; an engine without the mode is noticed once).
   A refresh by `diff` then updates the graph at once and leaves the layout pending; several refreshes are laid out once, by the
   first request that needs the drawing (`session.scene()`, a toggle, `find`, …), which pays for it.
+- **A bounded import keeps the whole graph (#349, provisional).** An import whose graph has more nodes than the view `limit`
+  selects draws the selection and holds the whole graph: `query`, `neighbourhood`, `trace`, `details`, `find`, `payload`,
+  `patch`, `change` and `diff` see every node and edge (a node outside the view is found, with `shownAs: null`). The answer
+  of the import says what the view keeps and leaves out, `{kept: {roots, nodes, edges}, dropped: {roots, nodes, edges}}`
+  (absent when nothing was dropped; an edge counts when it has a target). A patch on a bounded view applies to the whole
+  graph and the drawing is laid out again over the same selection (the nodes it had, minus the removed, plus the added and the
+  containers above them), from the earlier drawing where the incremental patch allows it, else from the start; collapsed
+  containers and options stay. A view edit that changes the source graph (`shape`, `port`, `direction`, `add`, `restore`)
+  follows in the whole graph. Cost: the session holds the whole graph as well as the selection, and a patch copies the
+  whole graph's lists (about the graph's size in time); `memory` has the part `fullGraph`. Through `dispatch` the snapshot
+  of a bounded import carries `fullGraph` (never lean: `omitSource` leaves it in), so it is as large as the graph; a host that
+  cannot send that sends the selection as its graph, or uses a session.
+- **An import without the layout (#350, provisional).** `import` with `layout: "defer"`, or in a session in the mode
+  `layoutMode: 'onDemand'` set before the import (`layout: "now"` lays out), builds the source graph, the structure and the
+  indexes and leaves the first layout for the first request that needs the drawing, as deferred patches do (the list of requests
+  in ADR 0029's addendum). The answer carries `layoutPending: true` and no scene. `query` on the graph, `payload`, `content`,
+  `changesSince`, `memory`, `estimate`, `diff` without `apply` and `layout` with `compute: false` answer without a layout, as
+  they do after an import with one (the same answers); `neighbourhood`, `trace`, `details`, `find` and `peek` report what the
+  view shows and so lay out first (answers identical). The first drawing request lays out once and gives the snapshot and
+  scene an immediate import gives (`export` equal byte for byte). A `patch`, `change` or `diff` that defers before the first
+  layout applies to the graph and prepares the import again from it (no layout work, the revision advances); the first drawing
+  is then the import's of the patched graph (a patch without `layout: "defer"` in an immediate session makes it at once). A
+  request refused after the first layout was made keeps the layout. A request through `dispatch` with `layout: "defer"`
+  is refused (nothing to defer in). `session.import(graph, {layout: 'defer'})` in `@arqlet/engine-client`.
 - **Budget and eviction.** Admission by `estimate` of the import, then the measured size; idle sources are evicted least
   recently used first; a source in use is not; a source alone over the budget is refused (`tooLarge`), a full cache with
   nothing idle refuses the load (`budget`). With WASM, one engine per source (`openEngine`, `closeEngine`) returns memory
@@ -1112,8 +1139,8 @@ await cache.use('orders', s => s.scene());                      // info.how === 
   `cache.stats().snapshots.rejected`: `absent` (nothing stored), `error` (`loadSnapshot` threw), `invalid` (not a snapshot
   with a source graph, or the engine did not take it), `lean` (no source graph), `options` (the record was made with other
   `importOptions` or `importLimit`), `ahead` (the record is a higher revision than the source has now, and `allowRollback`
-  is off), `bounded` (the record is older and is of a selection (`sourceBounded`: the import kept only part of the graph), which
-  a diff cannot continue: it is imported at once. A record of the *current* revision is used all the same; a record of a
+  is off), `bounded` (the record is older and is of a selection of an engine before #349 (`sourceBounded` without `fullGraph`: the
+  import kept only part of the graph), which a diff cannot continue: it is imported at once. A record of the *current* revision is used all the same; a record of a
   hierarchical graph, which has no `sourceBounded`, is caught up by `diff` at any size), `engineVersion` (the record carries another engine version or schema),
   `digest` (the source graph does not hash to the digest in the record: a damaged store. The digest proves that the record
   is intact, not that it matches the database: only the revision ties a record to the source), `refresh` (the catch-up failed).

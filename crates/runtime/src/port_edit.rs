@@ -96,6 +96,7 @@ pub fn set_port(
     }
     let mut changed = snapshot.clone();
     changed.source_graph = Some(source.into());
+    changed.inherit_bounds(snapshot);
     recompute_layout(&changed, &snapshot.options, None)
 }
 

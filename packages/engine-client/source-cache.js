@@ -268,18 +268,21 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     const snap = record.snapshot;
     if (!snap || typeof snap !== 'object' || record.revision === undefined) return reject('invalid');
     if (!snap.sourceGraph) return reject(snap.sourceDigest ? 'lean' : 'invalid');
-    const options = optionsFor(snap.sourceGraph);
+    // Provisional (#349): the snapshot of a bounded import holds the whole graph beside its selection (`fullGraph`).
+    const whole = snap.fullGraph ?? snap.sourceGraph;
+    const options = optionsFor(whole);
     if (stable(record.options) !== stable(options) || record.limit !== importLimit) return reject('options');
     const latest = await source.latestRevision(id);
     const current = latest === record.revision;
     if (!current && lags(latest, record.revision)) return reject('ahead');
     numeric(latest, minRevision, id);
     refuseBelow(latest, minRevision, id);
-    const nodes = snap.sourceGraph.nodes?.length ?? 0;
-    // A snapshot of a selection (`sourceBounded`: its source graph is only what the import kept) cannot be compared with a
-    // newer revision: the engine would refuse the diff, so it is imported rather than loaded first. A hierarchical graph over
-    // the limit has no `sourceBounded` (containers collapse, no node is dropped) and is caught up by diff.
-    if (!current && snap.sourceBounded !== undefined && snap.sourceBounded !== null) return reject('bounded');
+    const nodes = whole.nodes?.length ?? 0;
+    // A snapshot of a selection of an earlier engine (`sourceBounded` without `fullGraph`: its source graph is only what the
+    // import kept) cannot be compared with a newer revision: the engine would refuse the diff, so it is imported rather than
+    // loaded first. A bounded snapshot with its whole graph (#349) and a hierarchical graph over the limit (no `sourceBounded`:
+    // containers collapse, no node is dropped) are caught up by diff.
+    if (!current && snap.sourceBounded !== undefined && snap.sourceBounded !== null && !snap.fullGraph) return reject('bounded');
     let eng;
     let session;
     let undone = false;
@@ -307,7 +310,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       // import whose estimate failed: the view's share of the graph at a conservative size (see `load`).
       const shown = Math.min(nodes, importLimit ?? MAX_VIEW_LIMIT);
       const need = Number.isFinite(record.bytes) ? record.bytes
-        : shown * 2048 + Math.round((snap.sourceGraph.edges?.length ?? 0) * (nodes ? shown / nodes : 0)) * 512;
+        : shown * 2048 + Math.round((whole.edges?.length ?? 0) * (nodes ? shown / nodes : 0)) * 512;
       await admit(id, need);
       const content = record.content && typeof record.content === 'object' ? record.content : undefined;
       const restored = await session.restore(snap, {content, sequence: record.sequence});

@@ -35,6 +35,21 @@ export interface SessionResult {
   stale?: boolean;
   /** `expand`/`collapse`: the container was in that state already; no engine call was made. */
   unchanged?: boolean;
+  /**
+   * Provisional (#349): on the answer of an `import` whose view is a selection of the graph (more nodes than `limit` selects):
+   * what the view keeps and what it leaves out of the whole graph the session holds. Absent when the view kept every node.
+   */
+  kept?: ImportCounts;
+  dropped?: ImportCounts;
+  /** Provisional (#294, #350): the layout is pending (a deferred import or patch); there is no scene in the answer. */
+  layoutPending?: boolean;
+}
+
+/** Provisional (#349): roots (nodes without a parent), nodes and edges (with a target) of the graph. */
+export interface ImportCounts {
+  roots: number;
+  nodes: number;
+  edges: number;
 }
 
 /**
@@ -288,9 +303,13 @@ export interface Session {
   /**
    * Lays out `graph` (nodes with `parentId` are containers) and starts the session on it; changes still under way are
    * dropped. `limit`: the most nodes the first view selects (default: all, at most `MAX_VIEW_LIMIT`). `options`: layout
-   * options.
+   * options. A graph over `limit` is kept whole by the session (queries, `neighbourhood`, `find`, `patch` and `diff` see all
+   * of it); only the view is bounded, and the answer says what it keeps and leaves out (`kept`, `dropped`, #349,
+   * provisional). `layout: 'defer'` (provisional, #350; a resident session only) builds the graph and its structure and
+   * leaves the first layout for the first request that needs the drawing (`scene`, `columns`, `export`, a view operation,
+   * `layout`); `'now'` lays out whatever the session's `layoutMode`.
    */
-  import(graph: Graph, init?: {limit?: number; options?: Record<string, unknown>}): Promise<SessionResult>;
+  import(graph: Graph, init?: {limit?: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'}): Promise<SessionResult>;
   /** Drops the snapshot; changes still under way resolve as stale. */
   /**
    * Provisional: continues from `snapshot` (made by the host), after the changes queued before; with `reset` (another

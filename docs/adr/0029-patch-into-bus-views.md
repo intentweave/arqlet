@@ -334,3 +334,20 @@ incremental structure path costs (`stage`), not a layout; the layout cost moves 
 absent `layoutPending` should be an explicit `false`; whether the scene of the last drawing may be offered beside the
 pending state (a `scene` with `allowStale`, labelled with its revision) for a host that draws something while the layout
 runs; and a cap on the number of pending patches (today none: the set is as large as the net change).
+
+### Addendum (#350, provisional): an import without its first layout
+
+`import` takes the same option: `layout: "defer"`, or the session mode `onDemand` set before the import without `layout: "now"`,
+validates the graph, makes the selection, the structure and the first view's projection (`prepare_import`) and leaves the
+layout (`layout_prepared`). The session holds a **placeholder snapshot** (the graph the import would lay out, the source graph,
+the options, collapsed containers, the counts of what was left out; no boxes or routes) and a pending first layout
+(`Pending::initial`: the prepared import without the graph, the limit and the options). Everything that reads the graph answers
+from the placeholder as it would from an import's snapshot (`Snapshot::whole_graph`). A request that needs the drawing (the list
+above) makes the layout through `layout_prepared`, and the snapshot is the immediate import's (revision 0, layout version 0, or
+the revision the patches before it advanced to); a refused layout hands the placeholder back unchanged. A `patch`, `change` or
+`diff` before it applies to the graph, and the import is prepared again from the patched graph with the same limit and
+options (`patch_first`): no layout work, the revision advances by one per patch, `pendingPatches` counts them, and
+`layoutRevision` is `null` (no drawing exists). The pending layout does not hand an undo to a request that is refused after it
+(the layout is what an immediate import gave). `dispatch` (stateless) refuses `layout: "defer"` on `import`. Not done: `trace`,
+`neighbourhood`, `details`, `find` and `peek` still make the layout, because they report the visible boxes and routes of the
+view; answering them from the placeholder (graph only, `shownAs` unknown) would change their answers.

@@ -44,7 +44,7 @@ fn demand_of(
     v: &Value,
     content: &crate::content::Content,
 ) -> Result<Option<Value>, String> {
-    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let graph = snapshot.whole_graph();
     let loaded = content.loaded.as_ref();
     let missing = |nodes: bool, id: &str| loaded.is_some_and(|l| !l.row_loaded(nodes, id));
     if let Some(id) = v["nodeId"].as_str() {

@@ -90,7 +90,9 @@ fn memberships_move_nothing(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
 /// nothing, only the count of edges left out, or memberships that move nothing). A session that defers the layout runs such
 /// a patch as always, unless a layout is pending already.
 pub(crate) fn needs_no_layout(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
-    patch.is_empty() || patch.omitted_only() || memberships_move_nothing(snapshot, patch)
+    patch.is_empty()
+        || patch.omitted_only()
+        || (snapshot.full_graph.is_none() && memberships_move_nothing(snapshot, patch))
 }
 
 fn patch_with(
@@ -121,6 +123,36 @@ fn patch_with(
             .checked_add(1)
             .ok_or("Layout version overflow")?;
         return Ok(result);
+    }
+    // Provisional (#349): a patch on a bounded view applies to the whole graph, and the drawing is laid out again over the
+    // selection (`lay_out_bounded`).
+    if snapshot.full_graph.is_some() {
+        let staged = stage_bounded(snapshot, patch)?;
+        let mut delta = EdgeDelta::default();
+        delta.record(
+            &staged.edges_dropped,
+            &staged.edges_added,
+            &staged.edges_re_ended,
+        );
+        let added: BTreeSet<String> = staged.nodes_added.iter().cloned().collect();
+        return lay_out_bounded(
+            snapshot,
+            &added,
+            Laid {
+                source: staged.source,
+                omitted: staged.omitted,
+                removed: staged.removed,
+                structure: None,
+                edges: EdgeCounts {
+                    changed: delta.changed(),
+                    before: staged.edges_before,
+                },
+                moved: staged.nodes_moved.into_iter().collect(),
+                revision: snapshot.revision + 1,
+                base_revision: snapshot.revision,
+                patch_omitted: patch.omitted_unresolved_edges,
+            },
+        );
     }
     // A change of memberships only moves nothing (ADR 0022 §5b) as long as no changed dimension can own nodes: a dimension
     // held softly is drawn from the boxes the layout already has, so the view is answered from the layout it has, with the
@@ -214,7 +246,110 @@ pub(crate) struct Staged {
 
 /// The patch applied to the source graph of `snapshot` (validated), without a layout.
 pub(crate) fn stage(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
+    if snapshot.full_graph.is_some() {
+        return stage_bounded(snapshot, patch);
+    }
     stage_with(snapshot, patch, true)
+}
+
+/// Provisional (#349): the patch applied to the whole graph of a bounded view (`Staged::source` is the new whole graph).
+/// The whole-graph path: the structure the snapshot keeps is the selection's.
+fn stage_bounded(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
+    let mut whole = snapshot.clone();
+    whole.source_graph = whole.full_graph.take();
+    whole.structure = None;
+    whole.source_bounded = None;
+    stage_with(&whole, patch, false)
+}
+
+/// Provisional (#349): the layout of a patched bounded view. The whole graph (`laid.source`) is the patched one; the view
+/// keeps its selection (the nodes of the drawing's source graph, without the removed, with the added and the containers above
+/// them) and is laid out over it as a patch lays out a view (`lay_out`).
+pub(crate) fn lay_out_bounded(
+    snapshot: &Snapshot,
+    added: &BTreeSet<String>,
+    laid: Laid,
+) -> Result<Snapshot, String> {
+    let full = laid.source.clone();
+    let mut keep: BTreeSet<&str> = snapshot
+        .source_graph
+        .as_deref()
+        .unwrap_or(&snapshot.graph)
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .filter(|id| !laid.removed.contains(*id))
+        .collect();
+    keep.extend(added.iter().map(String::as_str));
+    let selection = restrict(&full, &keep);
+    let mut result = lay_out(
+        snapshot,
+        Laid {
+            source: Arc::new(selection),
+            structure: None,
+            ..laid
+        },
+    )?;
+    result.source_bounded = Some(full.nodes.len());
+    result.view_limit = snapshot.view_limit;
+    result.full_graph = Some(full);
+    Ok(result)
+}
+
+/// The graph of the nodes in `keep` and the containers above them, with the ports at them and the edges between them.
+fn restrict(full: &Graph, keep: &BTreeSet<&str>) -> Graph {
+    let position: std::collections::HashMap<&str, usize> = full
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(at, n)| (n.id.as_str(), at))
+        .collect();
+    let mut kept = vec![false; full.nodes.len()];
+    for id in keep {
+        let mut at = position.get(id).copied();
+        while let Some(i) = at {
+            if kept[i] {
+                break;
+            }
+            kept[i] = true;
+            at = full.nodes[i]
+                .parent_id
+                .as_deref()
+                .and_then(|p| position.get(p).copied());
+        }
+    }
+    let is_kept = |id: &str| position.get(id).is_some_and(|&i| kept[i]);
+    let mut graph = full.shell();
+    graph.nodes = full
+        .nodes
+        .iter()
+        .zip(&kept)
+        .filter(|(_, &k)| k)
+        .map(|(n, _)| n.clone())
+        .collect();
+    graph.ports = full
+        .ports
+        .iter()
+        .filter(|p| is_kept(&p.node_id))
+        .cloned()
+        .collect();
+    graph.edges = full
+        .edges
+        .iter()
+        .filter(|e| is_kept(&e.source) && e.target.as_deref().is_some_and(is_kept))
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    if !full.edge_ports.is_empty() {
+        let ids: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+        graph.edge_ports = full
+            .edge_ports
+            .iter()
+            .filter(|b| ids.contains(b.edge_id.as_str()))
+            .cloned()
+            .collect();
+    }
+    graph
 }
 
 fn stage_with(

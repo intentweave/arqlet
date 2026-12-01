@@ -129,6 +129,7 @@ pub fn restore_intent(
 
     let mut changed = snapshot.clone();
     changed.source_graph = Some(source.into());
+    changed.inherit_bounds(snapshot);
     changed.collapsed_ids = intent.collapsed_ids.clone();
     changed.gesture = None;
     recompute_layout(&changed, &options, None)
