@@ -164,7 +164,7 @@ pub(crate) struct ViewData {
 
 /// What identifies the snapshot a `ViewData` was made from, beside the session dropping it at every change it cannot follow.
 #[derive(PartialEq, Eq)]
-struct ViewKey(Vec<usize>);
+struct ViewKey(Vec<u64>);
 
 impl ViewData {
     /// Whether this was made from a snapshot like `snapshot` (see `ViewKey`).
@@ -175,21 +175,23 @@ impl ViewData {
 
 impl ViewKey {
     fn of(snapshot: &Snapshot) -> ViewKey {
+        // In u64: revisions and versions must not be cut to 32 bits on wasm32.
+        let n = |x: usize| x as u64;
         ViewKey(vec![
-            snapshot.revision as usize,
-            snapshot.layout_version as usize,
+            snapshot.revision,
+            snapshot.layout_version,
             snapshot
                 .source_graph
                 .as_ref()
-                .map_or(0, |a| std::sync::Arc::as_ptr(a) as usize),
-            snapshot.graph.nodes.len(),
-            snapshot.graph.edges.len(),
-            snapshot.graph.buses.len(),
-            snapshot.boxes.len(),
-            snapshot.routes.len(),
-            snapshot.collapsed_ids.len(),
-            snapshot.hub_refs.len(),
-            snapshot.bus_lines.len(),
+                .map_or(0, |a| std::sync::Arc::as_ptr(a) as usize as u64),
+            n(snapshot.graph.nodes.len()),
+            n(snapshot.graph.edges.len()),
+            n(snapshot.graph.buses.len()),
+            n(snapshot.boxes.len()),
+            n(snapshot.routes.len()),
+            n(snapshot.collapsed_ids.len()),
+            n(snapshot.hub_refs.len()),
+            n(snapshot.bus_lines.len()),
         ])
     }
 }

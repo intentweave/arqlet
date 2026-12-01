@@ -499,6 +499,11 @@ impl QueryCache {
                     .as_ref()
                     .map_or(0, |r| (r.nodes.capacity() + r.edges.capacity()) * 4)
                 + k.tree.as_ref().map_or(0, |t| t.heap_bytes())
+                // A structure kept for a snapshot that holds none (#352): its view graph (counted whole, an upper bound where
+                // it shares nodes with the source), its index and the tree of its nodes.
+                + k.structure.as_ref().map_or(0, |(s, t)| {
+                    crate::memory::graph(&s.view) + crate::memory::index(&s.index) + t.heap_bytes()
+                })
                 + k.orders
                     .values()
                     .map(|o| o.order.heap_bytes())
