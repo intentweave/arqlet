@@ -1,4 +1,5 @@
 import type {BoundaryCrossing, PlacedLabel, Point, Scene, SceneBusLine, SceneHubRef, SceneHull, SceneNode, SceneRoute} from '@arqlet/contracts';
+import type {NodePropertyLine, PropertyScene} from './svg.js';
 
 /** A node's appearance resolved from a style, the theme filled in; the state colours for the host to use. */
 export interface ArqletNodeLook { fill: string; stroke: string; text: string; strokeWidth: number; dash?: string; radius?: number | 'pill'; /** A glyph instead of the box: a dot of `glyphSize` in its middle, the name outside; or (provisional) a tick across its line. */ glyph?: 'dot' | 'tick' | 'pill'; glyphSize?: number; /** A pill's middle, size, border width, angle (degrees, long axis) and where its name goes, relative to the node's box. */ pill?: {cx: number; cy: number; length: number; thickness: number; width: number; angle: number; labelX: number; labelY: number; align: 'left' | 'right' | 'center'; baseline: 'middle' | 'top' | 'bottom'}; /** A tick's stub and where its name goes (canvas `align` and `baseline`), relative to the node's box. */ tick?: {x1: number; y1: number; x2: number; y2: number; width: number; labelX: number; labelY: number; align: 'left' | 'right' | 'center'; baseline: 'middle' | 'top' | 'bottom'}; selectedFill: string; selectedStroke: string; invalid: string }
@@ -27,7 +28,7 @@ export interface ArqletFlowNode {
   deletable: false;
   zIndex: number;
   /** `look`: with the `style` option, the node's resolved appearance. */
-  data: SceneNode & {handles: ArqletFlowHandle[]; showPorts: boolean; look?: ArqletNodeLook};
+  data: SceneNode & {handles: ArqletFlowHandle[]; showPorts: boolean; look?: ArqletNodeLook; propertyLines?: NodePropertyLine[]; propertyMode?: 'inside' | 'grow'};
 }
 
 export interface ArqletFlowEdge {
@@ -92,7 +93,7 @@ export interface ToReactFlowOptions {
  * junction dots and hub-reference stubs are no node or edge: they come back as overlays in flow coordinates, for a host to
  * draw (in a viewport portal, or through the `arqletOverlay` node that `overlayNode` adds).
  */
-export function toReactFlow(scene: Scene, options?: ToReactFlowOptions): {
+export function toReactFlow(scene: Scene | PropertyScene, options?: ToReactFlowOptions): {
   nodes: Array<ArqletFlowNode | ArqletFlowOverlayNode>;
   edges: ArqletFlowEdge[];
   labels: PlacedLabel[];

@@ -74,6 +74,7 @@
     "elk.js",
     "session.js",
     "view-controller.js",
+    "show-all.js",
     "columns.js",
     "source-cache.js",
     "snapshot-record.js",

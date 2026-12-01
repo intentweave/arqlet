@@ -32,8 +32,11 @@ function DiagramNode({data,selected}){
   <div style={{position:'absolute',left:w/2+r+3,top:h/2+r,fontSize:12,whiteSpace:'nowrap',color:look.text}}>{data.label}</div>
   {data.handles.map(hd=><Handle key={hd.id} id={hd.id} type={hd.type} position={sides[hd.side]} isConnectable={false} style={{left:hd.x,top:hd.y,right:'auto',bottom:'auto',transform:'translate(-50%,-50%)',opacity:0}}/>)}</div>;}
  const colours=look?{background:selected?look.selectedFill:look.fill,borderColor:data.invalid?look.invalid:selected?look.selectedStroke:look.stroke,color:look.text,borderWidth:look.strokeWidth,borderStyle:look.dash?'dashed':'solid',...(look.radius!==undefined?{borderRadius:look.radius==='pill'?9999:look.radius}:{})}:undefined;
- return <div className={`lw-node ${data.container?'container':''} ${selected?'selected':''} ${data.invalid?'invalid':''}`} style={colours}>
-  <div className="title">{data.container?'▾ ':data.collapsed?'▸ ':''}{data.label}</div>
+ const propertyTop=data.propertyLines?.length&&data.shape==='circle'?(data.bounds.height-Math.min(data.bounds.height,50+data.propertyLines.length*16))/2:0;
+ return <div className={`lw-node ${data.container?'container':''} ${selected?'selected':''} ${data.invalid?'invalid':''}`} style={{...colours,...(data.propertyLines?.length&&data.shape==='circle'?{borderRadius:'50%',clipPath:'circle(closest-side)'}:{})}} title={data.propertyLines?.map(p=>p.text).join('\n')}>
+  {!data.rows?.length&&<div className="title" style={propertyTop?{transform:`translateY(${propertyTop}px)`,textAlign:'center'}:undefined}>{data.container?'▾ ':data.collapsed?'▸ ':''}{data.label}</div>}
+  {!data.rows?.length&&data.propertyLines?.length>0&&<div className="property-lines" style={data.shape==='circle'?{top:34+propertyTop,textAlign:'center'}:undefined}>{data.propertyLines.map(p=><div key={p.key} title={p.text}>{p.text}</div>)}</div>}
+  {data.rows?.map((row,i)=><div className="node-row" key={row.id} title={row.label} style={{left:row.bounds.x-data.bounds.x,top:row.bounds.y-data.bounds.y,width:row.bounds.width,height:row.bounds.height,fontWeight:i===0?600:400}}>{row.label}</div>)}
   {data.handles.map(h=><Handle key={h.id} id={h.id} type={h.type} position={sides[h.side]} isConnectable={false} style={{left:h.x,top:h.y,right:'auto',bottom:'auto',transform:'translate(-50%,-50%)',opacity:data.showPorts?1:0,background:h.type==='source'?'#7ee1bc':'#9dbaff'}}/>)}
  </div>;
 }

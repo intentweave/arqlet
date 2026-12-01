@@ -1252,6 +1252,63 @@ await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (
 - Unresolved edges are left out of the view and counted (`omittedUnresolvedEdges`); the source graph stays unchanged.
 - Data you must not publish stays out of URLs: a bookmark carries ids and view decisions, not attributes.
 
+## Properties on nodes and loading all children (provisional, #338)
+
+These are two independent actions. Property display needs a resident content session (`createSession` with a resident
+WASM/native engine); it is off by default and does not change the canonical graph. Read the decorated `view.getState().scene`
+when rendering; `session.scene()` remains the plain engine scene. Containers, synthetic aggregations and rest nodes are
+not queried as property-bearing leaves.
+
+```js
+const view = createViewController(session, {
+  resolveDemand: demand => cache.resolve(sourceId, demand), // only needed for demand-mode content
+  measureText: lines => {
+    context.font = '12px system-ui'; // a host-owned canvas text context
+    return {width: Math.max(1, ...lines.map(line => context.measureText(line).width))};
+  },
+});
+await view.showProperties({keys: ['owner', 'status'], mode: 'inside', maxNodes: 200});
+await view.showProperties({keys: 'all', mode: 'grow', maxNodes: 200});
+await view.showProperties({keys: ['owner'], mode: 'rows'});
+await view.showProperties(null);
+
+// A separate action: all direct hidden children of one selected aggregation (also rest:<id>).
+await view.showAll(containerId, {maxChildren: 500});
+```
+
+`inside` publishes `propertyLines` and `propertyMode` on visible leaves without a layout. SVG and the React Flow example
+clip text inside the outline, truncate it and expose its full text in titles. `grow` requires `measureText(lines, node)`
+(text-only dimensions in layout units; may be async); the controller adds 20 horizontal units, 40 header units and 10
+bottom units. Omitted text height means 16 units per line. Circles are enlarged to contain the content rectangle.
+All changed sizes go to one `measure` call. `rows` uses measured rows (a 7-unit-per-character fallback when no callback
+is provided), keeps authored rows and adds a title row for rowless nodes. Switching rows to grow combines the changes
+in one `configure` rather than measuring before removing the rows. No secondary routing or placement runs in the viewer.
+
+`format(key, value, node)` returns a string (null/undefined skips a value). `keys: 'all'` loads full rows for the eligible
+visible leaves and uses sorted keys. `maxNodes` defaults to 200; optional `maxProperties` per node and `maxLines` over the
+whole view bound the display. `state.properties` reports `shownLines`, `omittedLines` and `omittedNodes`. Loading all does
+not override these limits. Data stays in the session cache when the display is hidden. Opens, closes, patches and
+`view.payload` refresh the visible properties; delayed data and text measurements from a superseded view are discarded.
+Geometry switches should go through the controller so it can observe view changes.
+
+Turning off restores sizes/rows still owned by the feature, retaining newer unrelated geometry and measurement revision
+high-water marks. If no other source/view decision changed and the kept snapshot is still present, exact earlier geometry
+is recalled (important for organic warm starts). Otherwise it recomputes from the restored options. `grow` refuses nodes
+with authored rows: use `rows` for them. Grow/rows currently export snapshot options when establishing/restoring geometry;
+for a bounded view of a very large source that export can still be large. Inside mode does not export the source graph.
+
+`session.content({nodeIds, keys})` reads only those node properties, with no edges or full loaded-mark export. Omit `keys`
+for all properties of those nodes. In demand mode it answers the actual missing cells/rows through the normal demand
+protocol (`round`, `maxDemand`); a successful result carries `contentRevision` and `sequence`. `session.content()` with
+no filter is unchanged and remains the full resync export. Unknown source ids are refused.
+
+`showAll` is an explicit alternative to paging with `showRest`: it opens every hidden **direct child** in one engine
+operation and one undo step. `maxChildren` defaults to 500; exceeding it is a refusal, never a partial expansion. Deeper
+groups keep their collapse state and filters remain active. This uses structure already in the session, not a new structural
+block-loading protocol. A synthetic rest/community has `childCount`/`hiddenCount` and view identity, not automatic domain
+properties in the backing store. Real containers may additionally have source properties and `details` counts; summaries
+such as a group's common owner or distribution of statuses need an explicit aggregation policy.
+
 ## Further reading
 
 - [ADR 0019](adr/0019-engine-interface.md): protocol, sessions, state kept in the engine, the columnar data path.

@@ -1,6 +1,10 @@
 import type {PlacedLabel, ResolvedPort, Scene, SceneNode} from '@arqlet/contracts';
 import type {SceneColumnsLike} from './scene-columns.js';
 
+/** Provisional (#338): formatted view content, not part of the engine's portable scene protocol. */
+export interface NodePropertyLine { key: string; text: string }
+export type PropertyScene = Omit<Scene, 'nodes'> & {nodes: Array<SceneNode & {propertyLines?: NodePropertyLine[]; propertyMode?: 'inside' | 'grow'}>};
+
 export interface RenderSvgOptions {
   /** Provisional: the appearance (style.js): a sheet or a resolved style; default the dark theme's colours. */
   style?: import('./style.js').StyleSheet | import('./style.js').ResolvedStyle;
@@ -43,4 +47,4 @@ export interface RenderSvgOptions {
  * reported through the callbacks.
  */
 /** Paints a scene, or the columns of one (`SceneColumnsLike`, ADR 0019 step 4: provisional), which are turned into the scene they stand for first. */
-export function renderSvg(host: SVGSVGElement, scene: Scene | SceneColumnsLike, options?: RenderSvgOptions): void;
+export function renderSvg(host: SVGSVGElement, scene: Scene | PropertyScene | SceneColumnsLike, options?: RenderSvgOptions): void;

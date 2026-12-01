@@ -751,9 +751,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     },
 
     /** Provisional (ADR 0023, R2, read only): the whole content and the log's sequence, for a replica that resyncs. */
-    async content() {
+    async content(options = {}) {
       if (!resident) return {ok: false, error: 'content needs a resident session'};
-      return call({op: 'content'});
+      return call({...options, op: 'content'});
     },
 
     /**
