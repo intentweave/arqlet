@@ -450,9 +450,9 @@ o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
   clusters' key: a session builds its hierarchy again when it changes. Only the innermost id survives: the ids of the outer groups of a chain disappear from the answer, so places
   carried for them in `start.nodes` are ignored (listed in `continuation.ignored`) and the inner group continues alone.
 - **`shownBy: true`** answers `shownBy`, one index per node (as `ids`): the outermost ancestor that the request's
-  representation collapses (`intent.decisions` by id, else the rule of its kind), else the node itself. Only decisions
-  and rules by kind are applied: neither the zoom (`auto`) nor `levelOfDetail` (depth, kinds, budgets), which a viewer
-  applies. A `positionsOnly` request with `shownBy` is answered whole.
+  representation collapses (`intent.decisions` by id, else the rule of its kind), else the node itself. Applied in the viewer's order:
+  `intent.decisions`, then the rules by kind (`collapsed` and `organic` decide, `structured` does not), then the config
+  set's `levelOfDetail` (`depth`, `kinds`). Not applied: the zoom (`auto`) and the budgets `nodes` and `edges`. A `positionsOnly` request with `shownBy` is answered whole.
 - **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
   answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
 

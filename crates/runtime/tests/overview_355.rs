@@ -236,7 +236,7 @@ fn shown_by_and_ignored_counts_survive_a_session_continuation() {
 
 #[test]
 fn shown_by_covers_clusters_the_overview_adds_and_names_what_it_applies() {
-    // A rule for the kind `community` collapses the communities that Louvain makes; levelOfDetail is not applied.
+    // A rule for the kind `community` collapses the communities that Louvain makes; levelOfDetail depth 0 would agree.
     let nodes: Vec<Value> = (0..60)
         .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
         .collect();
@@ -283,4 +283,53 @@ fn shown_by_covers_clusters_the_overview_adds_and_names_what_it_applies() {
         assert!(parent >= 0, "a node lies in a community");
         assert_eq!(shown[index(o, &format!("n{i}"))], parent as usize);
     }
+}
+
+#[test]
+fn shown_by_applies_the_level_of_detail_after_decisions_and_rules() {
+    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let ask = |lod: Value, rules: Value, decisions: Value| {
+        let mut config = preset["configSet"].clone();
+        config["overview"] = json!({"rules": rules, "levelOfDetail": lod});
+        let r = run(
+            json!({"shownBy": true, "configSet": config, "intent": {"decisions": decisions},
+            "options": {"groups": {"a": ["g", "h"], "b": ["g", "h"], "c": ["k"]}}}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        r["overview"].clone()
+    };
+    let at = |o: &Value, id: &str| o["shownBy"][index(o, id)].as_u64().unwrap() as usize;
+    // depth 1: the top level (0) is open, the group inside g (depth 1) is collapsed and shows a.
+    let o = ask(json!({"depth": 1}), json!({}), json!({}));
+    assert_eq!(at(&o, "a"), index(&o, "group:#:g/h"));
+    assert_eq!(at(&o, "group:#:g/h"), index(&o, "group:#:g/h"));
+    assert_eq!(at(&o, "group:#:g"), index(&o, "group:#:g"));
+    assert_eq!(at(&o, "c"), index(&o, "c"));
+    // depth 0: the outermost groups show their members, h included.
+    let o = ask(json!({"depth": 0}), json!({}), json!({}));
+    assert_eq!(at(&o, "a"), index(&o, "group:#:g"));
+    assert_eq!(at(&o, "group:#:g/h"), index(&o, "group:#:g"));
+    assert_eq!(at(&o, "c"), index(&o, "group:#:k"));
+    // kinds: groups collapsed; the rule `organic` for the kind beats the level of detail.
+    let o = ask(json!({"kinds": ["group"]}), json!({}), json!({}));
+    assert_eq!(at(&o, "a"), index(&o, "group:#:g"));
+    let o = ask(
+        json!({"kinds": ["group"]}),
+        json!({"group": "organic"}),
+        json!({}),
+    );
+    assert_eq!(at(&o, "a"), index(&o, "a"));
+    // A decision beats a rule, which beats the level of detail; `structured` does not decide.
+    let o = ask(
+        json!({"depth": 0}),
+        json!({"group": "collapsed"}),
+        json!({"group:#:g": "organic"}),
+    );
+    assert_eq!(at(&o, "group:#:g/h"), index(&o, "group:#:g/h"));
+    let o = ask(
+        json!({"depth": 0}),
+        json!({"group": "structured"}),
+        json!({}),
+    );
+    assert_eq!(at(&o, "a"), index(&o, "group:#:g"));
 }

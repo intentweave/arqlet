@@ -1052,12 +1052,39 @@ fn shown_by_of(
     kind: &[u32],
     representation: &OverviewRepresentation,
 ) -> Vec<u32> {
+    use arqlet_model::Representation::{Collapsed, Organic};
+    // Depth of a node (the top level is 0).
+    let depth = |mut i: usize| {
+        let mut d = 0;
+        while let Some(p) = h.parent[i] {
+            d += 1;
+            i = p;
+        }
+        d
+    };
+    let lod = representation.level_of_detail.as_ref();
     let collapsed = |i: usize| {
-        let decided = representation
+        // The order user, rules, level of detail (as the viewer's): a decision, else the rule of the kind (a
+        // `structured` rule does not decide), else the level of detail's depth and kinds.
+        let kind_name = kinds[kind[i] as usize];
+        match representation
             .decisions
             .get(&h.ids[i])
-            .or_else(|| representation.rules.get(kinds[kind[i] as usize]));
-        decided == Some(&arqlet_model::Representation::Collapsed)
+            .or_else(|| representation.rules.get(kind_name))
+        {
+            Some(&Collapsed) => return true,
+            Some(&Organic) => return false,
+            Some(_) | None => {}
+        }
+        if let Some(l) = lod {
+            if l.depth.is_some_and(|d| depth(i) >= d) {
+                return true;
+            }
+            if l.kinds.iter().any(|k| k == kind_name) {
+                return true;
+            }
+        }
+        false
     };
     (0..h.ids.len())
         .map(|i| {
