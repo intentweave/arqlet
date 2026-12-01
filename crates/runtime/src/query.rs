@@ -90,6 +90,9 @@ pub struct CacheStats {
     pub builds: usize,
     pub carried: usize,
     pub dropped: usize,
+    /// Property indexes carried over patches (#344), and how often the row maps were carried.
+    pub indexes_carried: usize,
+    pub row_maps_carried: usize,
 }
 
 #[cfg(feature = "query")]
@@ -127,7 +130,7 @@ struct RowMaps {
 }
 
 #[cfg(feature = "query")]
-const NONE: u32 = u32::MAX;
+use crate::property_index::{build_order, NONE};
 
 #[cfg(feature = "query")]
 struct OrderEntry {
@@ -156,6 +159,123 @@ impl RowMaps {
             && self.edge_layout == content.side(false).layout()
             && self.nodes.len() == graph.nodes.len()
             && self.edges.len() == graph.edges.len()
+    }
+}
+
+#[cfg(feature = "query")]
+impl Kept {
+    /// Carries the row maps and the property indexes over a patch that took the graph from `old` to `new` (#344). What a patch
+    /// does to the lists of nodes and edges is what `ModelIndex::apply_patch` relies on: those that stay keep their order, the
+    /// removed ones are gone, the added ones come last. The content is not touched by a patch, so a row map is carried only
+    /// while the content's row assignment is the one it was made for, and an index only while its column is the one it was
+    /// made from. What cannot be shown to be so is dropped: the next query makes it again.
+    fn carry_columns(
+        &mut self,
+        old: &arqlet_model::Graph,
+        new: &arqlet_model::Graph,
+        patch: &arqlet_model::GraphPatch,
+        content: &Content,
+    ) -> (bool, usize) {
+        use crate::property_index::{carry_order, renumbering, GONE};
+        let rows = self.rows.take();
+        let orders = std::mem::take(&mut self.orders);
+        let Some(rows) = rows else { return (false, 0) };
+        let (nodes, edges) = (content.side(true), content.side(false));
+        if rows.node_layout != nodes.layout() || rows.edge_layout != edges.layout() {
+            return (false, 0);
+        }
+        if rows.nodes.len() != old.nodes.len() || rows.edges.len() != old.edges.len() {
+            return (false, 0);
+        }
+        let added_edges = patch.edges.iter().filter(|e| e.target.is_some()).count();
+        let (Some(kept_nodes), Some(kept_edges)) = (
+            new.nodes.len().checked_sub(patch.nodes.len()),
+            new.edges.len().checked_sub(added_edges),
+        ) else {
+            return (false, 0);
+        };
+        let removing = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
+        let (node_map, edge_map) = if removing {
+            let n = renumbering(
+                old.nodes.len(),
+                |i| old.nodes[i].id.as_str(),
+                kept_nodes,
+                |i| new.nodes[i].id.as_str(),
+            );
+            let e = renumbering(
+                old.edges.len(),
+                |i| old.edges[i].id.as_str(),
+                kept_edges,
+                |i| new.edges[i].id.as_str(),
+            );
+            let (Some(n), Some(e)) = (n, e) else {
+                return (false, 0);
+            };
+            (Some(n), Some(e))
+        } else {
+            // Nothing removed: the old lists are the start of the new ones.
+            if kept_nodes != old.nodes.len() || kept_edges != old.edges.len() {
+                return (false, 0);
+            }
+            (None, None)
+        };
+        let row_of = |side: &crate::property_columns::Side, id: &str| {
+            side.row_of(id).map_or(NONE, |r| r as u32)
+        };
+        let carry_list = |old_rows: Vec<u32>, map: &Option<Vec<u32>>, kept: usize| -> Vec<u32> {
+            match map {
+                None => old_rows,
+                Some(map) => {
+                    let mut out = vec![NONE; kept];
+                    for (i, &q) in map.iter().enumerate() {
+                        if q != GONE {
+                            out[q as usize] = old_rows[i];
+                        }
+                    }
+                    out
+                }
+            }
+        };
+        let mut node_rows = carry_list(rows.nodes, &node_map, kept_nodes);
+        node_rows.extend(new.nodes[kept_nodes..].iter().map(|x| row_of(nodes, &x.id)));
+        let mut edge_rows = carry_list(rows.edges, &edge_map, kept_edges);
+        edge_rows.extend(new.edges[kept_edges..].iter().map(|x| row_of(edges, &x.id)));
+        // Grown by pushes: trimmed, as the lists the row maps were made as are.
+        node_rows.shrink_to_fit();
+        edge_rows.shrink_to_fit();
+        let mut carried = 0usize;
+        for (key, entry) in orders {
+            let current = nodes.column(&key).filter(|c| {
+                entry.layout == nodes.layout()
+                    && entry.stamp == c.stamp()
+                    && content.loaded.is_none()
+            });
+            let Some(column) = current else { continue };
+            if let Some(order) = carry_order(
+                entry.order,
+                column,
+                node_map.as_deref(),
+                kept_nodes,
+                &node_rows,
+            ) {
+                carried += 1;
+                self.orders.insert(
+                    key,
+                    OrderEntry {
+                        layout: entry.layout,
+                        stamp: entry.stamp,
+                        order: std::sync::Arc::new(order),
+                    },
+                );
+            }
+        }
+        self.rows = Some(RowMaps {
+            node_layout: rows.node_layout,
+            edge_layout: rows.edge_layout,
+            nodes: node_rows,
+            edges: edge_rows,
+        });
+        (true, carried)
     }
 }
 
@@ -217,6 +337,47 @@ impl QueryCache {
         });
         #[cfg(not(feature = "query"))]
         0
+    }
+
+    /// Provisional (tests and debugging, #344): whether what the cache kept of the row maps and the property indexes is what a
+    /// build from the session's graph and content gives now. `Err` names the first difference.
+    #[doc(hidden)]
+    pub fn verify(&self, snapshot: &Snapshot, content: &Content) -> Result<(), String> {
+        #[cfg(feature = "query")]
+        {
+            let Some(kept) = self.kept.as_ref() else {
+                return Ok(());
+            };
+            let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+            let Some(rows) = kept.rows.as_ref().filter(|r| r.fits(graph, content)) else {
+                return Ok(());
+            };
+            let fresh = RowMaps::new(graph, content);
+            if rows.nodes != fresh.nodes || rows.edges != fresh.edges {
+                return Err("the row maps differ from a fresh build".into());
+            }
+            let side = content.side(true);
+            for (key, entry) in &kept.orders {
+                let Some(column) = side.column(key) else {
+                    continue;
+                };
+                if entry.layout != side.layout() || entry.stamp != column.stamp() {
+                    continue;
+                }
+                let Some(kind) = column.kind() else {
+                    return Err(format!("the index of {key} is kept for an untyped column"));
+                };
+                if *entry.order != build_order(column, kind, &fresh.nodes) {
+                    return Err(format!("the index of {key} differs from a fresh build"));
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = (self, snapshot, content);
+            Ok(())
+        }
     }
 
     /// Before a patch: remembers the graph and revision the kept index describes, when they are the snapshot's own.
@@ -301,9 +462,11 @@ impl QueryCache {
             Ok(Applied::Compacted) => Carried::Compacted,
             Err(_) => return Carried::Dropped,
         };
-        // Positions moved: the row maps and the property indexes are made again when a query needs them (#304).
-        kept.rows = None;
-        kept.orders.clear();
+        // Positions moved: the row maps and the property indexes follow them (#344), or are made again when a query needs
+        // them.
+        let (rows, indexes) = kept.carry_columns(&old, new, patch, content);
+        self.stats.row_maps_carried += usize::from(rows);
+        self.stats.indexes_carried += indexes;
         // The content entries that name an id: what the patch adds stops being ignored (a patch that removes ids recounts).
         if !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty() {
             kept.recount = true;
@@ -373,9 +536,10 @@ fn answer_on(
 ) -> Result<Value, String> {
     use crate::content::{Cell as Stored, Kind};
     use arqlet_model::Graph;
-    use arqlet_query::Value as Cell;
+    use arqlet_query::{PropertyRange, Value as Cell};
     use arqlet_query_model::{value_of, NodeOrder, PayloadSource};
     use std::cell::{Cell as Counter, RefCell};
+    use std::cmp::Ordering;
     use std::collections::{BTreeMap, HashMap};
 
     /// The session's content as a payload, read by the position of the node or edge in the graph (the content row is found
@@ -419,6 +583,49 @@ fn answer_on(
                 }),
             }
         }
+        /// How the value of the typed column `key` at a position compares with `value`, when `value` is of the very type of the
+        /// column (the other comparisons, an integer with a float say, are the scan's); a float that is NaN is never asked.
+        fn comparator(
+            &self,
+            key: &str,
+            kind: Kind,
+            value: &Cell,
+        ) -> Option<Box<dyn Fn(u32) -> Ordering + '_>> {
+            let column = self.content?.side(true).column(key)?;
+            let rows = &self.rows?.nodes;
+            let at = move |p: u32| column.cell(rows[p as usize] as usize);
+            Some(match (kind, value) {
+                (Kind::Int, Cell::Int(w)) => {
+                    let w = *w;
+                    Box::new(move |p| match at(p) {
+                        Some(Stored::Int(i)) => i.cmp(&w),
+                        _ => Ordering::Equal,
+                    })
+                }
+                (Kind::Float, Cell::Float(w)) if !w.is_nan() => {
+                    let w = *w;
+                    Box::new(move |p| match at(p) {
+                        Some(Stored::Float(f)) => f.partial_cmp(&w).unwrap_or(Ordering::Equal),
+                        _ => Ordering::Equal,
+                    })
+                }
+                (Kind::Str, Cell::String(w)) => {
+                    let w = w.clone();
+                    Box::new(move |p| match at(p) {
+                        Some(Stored::Str(s)) => s.cmp(w.as_str()),
+                        _ => Ordering::Equal,
+                    })
+                }
+                (Kind::Bool, Cell::Bool(w)) => {
+                    let w = *w;
+                    Box::new(move |p| match at(p) {
+                        Some(Stored::Bool(b)) => b.cmp(&w),
+                        _ => Ordering::Equal,
+                    })
+                }
+                _ => return None,
+            })
+        }
         /// The index of `key` over the nodes (made on first use, kept while the column and the row assignment stay), when the
         /// session can use one: the content is complete, the column is of one type, and the row maps exist.
         fn order(&self, key: &str, nodes: usize) -> Option<(std::sync::Arc<NodeOrder>, Kind)> {
@@ -451,84 +658,26 @@ fn answer_on(
             Some((order, kind))
         }
     }
-    /// Positions of the nodes that have a value of the (typed) column, ascending by value, ties by position.
-    fn build_order(
-        column: &crate::property_columns::Column,
-        kind: Kind,
-        rows: &[u32],
-    ) -> NodeOrder {
-        fn finish<T>(
-            sorted: &[(T, u32)],
-            differs: impl Fn(&T, &T) -> bool,
-            nodes: usize,
-        ) -> NodeOrder {
-            let mut run_start = vec![0u64; sorted.len().div_ceil(64)];
-            let mut present = vec![0u64; nodes.div_ceil(64)];
-            for (i, (value, p)) in sorted.iter().enumerate() {
-                if i == 0 || differs(&sorted[i - 1].0, value) {
-                    run_start[i / 64] |= 1 << (i % 64);
-                }
-                present[*p as usize / 64] |= 1 << (*p as usize % 64);
-            }
-            NodeOrder {
-                order: sorted.iter().map(|(_, p)| *p).collect(),
-                run_start,
-                present,
+    /// The positions of a slice of an index, ascending: sorted, or read off a bitmap when the slice is a good part of the nodes.
+    fn ascending(positions: &[u32], nodes: usize) -> Vec<u32> {
+        if positions.len().saturating_mul(32) < nodes {
+            let mut out = positions.to_vec();
+            out.sort_unstable();
+            return out;
+        }
+        let mut bits = vec![0u64; nodes.div_ceil(64)];
+        for &p in positions {
+            bits[p as usize / 64] |= 1 << (p % 64);
+        }
+        let mut out = Vec::with_capacity(positions.len());
+        for (w, &word) in bits.iter().enumerate() {
+            let mut word = word;
+            while word != 0 {
+                out.push((w * 64) as u32 + word.trailing_zeros());
+                word &= word - 1;
             }
         }
-        let n = rows.len();
-        let present = |p: usize| rows[p] != NONE && column.is_present(rows[p] as usize);
-        match kind {
-            Kind::Int => {
-                let mut v: Vec<(i64, u32)> = (0..n)
-                    .filter(|&p| present(p))
-                    .filter_map(|p| match column.cell(rows[p] as usize) {
-                        Some(Stored::Int(i)) => Some((i, p as u32)),
-                        _ => None,
-                    })
-                    .collect();
-                v.sort_unstable();
-                finish(&v, |a, b| a != b, n)
-            }
-            Kind::Bool => {
-                let mut v: Vec<(bool, u32)> = (0..n)
-                    .filter(|&p| present(p))
-                    .filter_map(|p| match column.cell(rows[p] as usize) {
-                        Some(Stored::Bool(b)) => Some((b, p as u32)),
-                        _ => None,
-                    })
-                    .collect();
-                v.sort_unstable();
-                finish(&v, |a, b| a != b, n)
-            }
-            Kind::Float => {
-                let mut v: Vec<(f64, u32)> = (0..n)
-                    .filter(|&p| present(p))
-                    .filter_map(|p| match column.cell(rows[p] as usize) {
-                        Some(Stored::Float(f)) => Some((f, p as u32)),
-                        _ => None,
-                    })
-                    .collect();
-                // Equal values (0.0 and -0.0 are) tie, and ties keep position order.
-                v.sort_unstable_by(|a, b| {
-                    a.0.partial_cmp(&b.0)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then(a.1.cmp(&b.1))
-                });
-                finish(&v, |a, b| a != b, n)
-            }
-            Kind::Str => {
-                let mut v: Vec<(&str, u32)> = (0..n)
-                    .filter(|&p| present(p))
-                    .filter_map(|p| match column.cell(rows[p] as usize) {
-                        Some(Stored::Str(s)) => Some((s, p as u32)),
-                        _ => None,
-                    })
-                    .collect();
-                v.sort_unstable();
-                finish(&v, |a, b| a != b, n)
-            }
-        }
+        out
     }
     impl PayloadSource for ContentSource<'_> {
         fn on_demand(&self) -> bool {
@@ -564,52 +713,62 @@ fn answer_on(
         }
         fn node_equal(&self, key: &str, value: &Cell, nodes: usize) -> Option<(Vec<u32>, bool)> {
             let (order, kind) = self.order(key, nodes)?;
-            let column = self.content?.side(true).column(key)?;
-            let rows = &self.rows?.nodes;
-            let at = |p: u32| column.cell(rows[p as usize] as usize);
-            // Only a value of the very type of the column: the other comparisons (an integer with a float, say) are the scan's.
-            let compare: Box<dyn Fn(u32) -> std::cmp::Ordering> = match (kind, value) {
-                (Kind::Int, Cell::Int(w)) => {
-                    let w = *w;
-                    Box::new(move |p| match at(p) {
-                        Some(Stored::Int(i)) => i.cmp(&w),
-                        _ => std::cmp::Ordering::Equal,
-                    })
-                }
-                (Kind::Float, Cell::Float(w)) if !w.is_nan() => {
-                    let w = *w;
-                    Box::new(move |p| match at(p) {
-                        Some(Stored::Float(f)) => {
-                            f.partial_cmp(&w).unwrap_or(std::cmp::Ordering::Equal)
-                        }
-                        _ => std::cmp::Ordering::Equal,
-                    })
-                }
-                (Kind::Str, Cell::String(w)) => {
-                    let w = w.clone();
-                    Box::new(move |p| match at(p) {
-                        Some(Stored::Str(s)) => s.cmp(w.as_str()),
-                        _ => std::cmp::Ordering::Equal,
-                    })
-                }
-                (Kind::Bool, Cell::Bool(w)) => {
-                    let w = *w;
-                    Box::new(move |p| match at(p) {
-                        Some(Stored::Bool(b)) => b.cmp(&w),
-                        _ => std::cmp::Ordering::Equal,
-                    })
-                }
-                _ => return None,
-            };
+            let compare = self.comparator(key, kind, value)?;
             let lo = order
                 .order
-                .partition_point(|&p| compare(p) == std::cmp::Ordering::Less);
+                .partition_point(|&p| compare(p) == Ordering::Less);
             let hi = order
                 .order
-                .partition_point(|&p| compare(p) != std::cmp::Ordering::Greater);
-            let mut positions = order.order[lo..hi].to_vec();
-            positions.sort_unstable();
-            Some((positions, order.order.len() == nodes))
+                .partition_point(|&p| compare(p) != Ordering::Greater);
+            Some((
+                ascending(&order.order[lo..hi], nodes),
+                order.order.len() == nodes,
+            ))
+        }
+        fn node_range(
+            &self,
+            key: &str,
+            range: &PropertyRange,
+            nodes: usize,
+        ) -> Option<(Vec<u32>, bool)> {
+            let (order, kind) = self.order(key, nodes)?;
+            let list = &order.order;
+            let (lo, hi) = match range {
+                PropertyRange::Lt(w) | PropertyRange::Ge(w) => {
+                    let below = self.comparator(key, kind, w)?;
+                    let at = list.partition_point(|&p| below(p) == Ordering::Less);
+                    if matches!(range, PropertyRange::Lt(_)) {
+                        (0, at)
+                    } else {
+                        (at, list.len())
+                    }
+                }
+                PropertyRange::Le(w) | PropertyRange::Gt(w) => {
+                    let upto = self.comparator(key, kind, w)?;
+                    let at = list.partition_point(|&p| upto(p) != Ordering::Greater);
+                    if matches!(range, PropertyRange::Le(_)) {
+                        (0, at)
+                    } else {
+                        (at, list.len())
+                    }
+                }
+                PropertyRange::StartsWith(prefix) => {
+                    if kind != Kind::Str {
+                        return None;
+                    }
+                    let column = self.content?.side(true).column(key)?;
+                    let rows = &self.rows?.nodes;
+                    let text = |p: u32| match column.cell(rows[p as usize] as usize) {
+                        Some(Stored::Str(s)) => s,
+                        _ => "",
+                    };
+                    // Strings that start with the prefix are consecutive in byte order, from the first that is not below it.
+                    let lo = list.partition_point(|&p| text(p) < prefix.as_str());
+                    let n = list[lo..].partition_point(|&p| text(p).starts_with(prefix.as_str()));
+                    (lo, lo + n)
+                }
+            };
+            Some((ascending(&list[lo..hi], nodes), list.len() == nodes))
         }
         fn node_order(&self, key: &str, nodes: usize) -> Option<std::sync::Arc<NodeOrder>> {
             self.order(key, nodes).map(|(order, _)| order)

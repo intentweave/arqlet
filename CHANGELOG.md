@@ -44,6 +44,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   11.9 s and 12.0 s (`benchmarks/results/import-modes-20261201.md`, `benchmarks/import-modes.sh`; shared machine, 3 runs at 100k,
   1 at 1M). Default imports with layout are byte-identical: the stored fingerprints of 15 views, and the platform parity digests
   (65 requests, native and WASM) are those of `main`.
+- **Property indexes follow patches, and range seeks (#344; provisional).** A `patch` no longer drops the
+  query store's row maps and property indexes: the positions are renumbered as `ModelIndex::apply_patch` renumbers the
+  structure (nodes that stay keep their order, removed ones go, added ones come last, those with a value are merged in) while the
+  content's row assignment and the column are the ones they were made from; anything else is made again at the next query.
+  `n.k < v`, `<=`, `>`, `>=` (the constant on either side) and `n.k STARTS WITH p` on a typed column are seeks through the
+  sorted index (`GraphStore::nodes_in_range`, `PropertyRange`; `PayloadSource::node_range`; scan defaults) with the scan's step
+  charging, row limits, errors and `skippedValues`. Results: `benchmarks/results/index-carry-range-20261201.md`. Tests:
+  `content_columns.rs` (range queries against the scan over the map form; `carried_indexes_answer_as_fresh_ones`),
+  `tools/content-differential.py`.
 
 - **Memory of an edit: in place in a session, and one pass for a lean stateless request (#248, #247); the estimate is
   recalibrated (model 2).** A session's edit works on the session's snapshot itself instead of a deep copy of it (the copy
