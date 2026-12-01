@@ -1154,16 +1154,19 @@ const view = createViewController(session, {
 await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (structure from the scene), then the full details
 ```
 
-- `state.details` is first the structure the scene knows (id, kind, label, box; for a hidden node the search's match) with
-  `properties: 'loading'` and empty `properties`; then the engine's full answer (no `properties` field). Edge counts and
-  containers of a drawn node come with the full answer.
-- The result of `select` resolves when the full details are published (or `{ok: false, stale: true}`). A result is discarded when
-  the selection, the revision or the view changed meanwhile; a new selection or step starts its own load.
+- `state.details` is first the structural details (`structural: true`, `properties: 'loading'`): only what the scene or the
+  search knows (id, kind, label, box; for an edge source and target). A missing field is unknown, not empty. Containers, edge
+  counts and the properties come with the full answer (no `properties` field).
+- `select` (and `focus`) resolve **at once** with the structural details; the load runs in the background. `view.whenLoaded()`
+  resolves with the full details, or `{ok: false, cancelled: true}` when the selection or view changed first (never an error). If
+  the session's revision moves during the load (a cache refresh), the details are asked again, so the panel never stays at 'loading'.
 - A failing `loadProperties` publishes the structure with `properties: 'error'` and `propertiesError`; the selection stays and
-  selecting again asks again. At most `demandRounds` (default 4) demands are resolved for one request.
-- `hover` prefetches the rows of the element under the pointer once per revision (debounced, drawn elements only); `view.prefetch({nodeIds,
-  edgeIds})` does it for a list. Both are bounded by what the host passes; `prefetchVisible` is off by default.
-- A session with full content never answers a demand: no extra engine call, the published states are the same as without the option.
+  selecting again asks again. At most `demandRounds` (default 4) demands are resolved for one request; `cache.resolve` refuses
+  a demand over `maxIds` (default 10000).
+- `hover` prefetches the element under the pointer (debounced, drawn elements only), `view.prefetch({nodeIds, edgeIds})` a list
+  (at most `maxPrefetchIds`), `prefetchVisible` (off by default) the visible nodes in batches; all once per view and revision.
+  A prefetch asks the engine (`details`) which rows it would demand and resolves only those, so a session with full content never
+  calls `resolveDemand` (the published states are the same as without the option).
 - `apps/playground/demand.html` is a small demo (synthetic delaying source, tooltip and details panel).
 
 ## 12. Checklist

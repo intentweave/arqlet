@@ -8,11 +8,12 @@ export function describeDetails(details) {
   const n = details.node, e = details.edge;
   const own = n?.properties ?? e?.properties ?? {};
   const {description, ...rest} = own;
+  // Fields the structural details do not know are absent: nothing is said about them.
   const facts = n
     ? [`${n.label ?? n.id}${n.kind ? ` (${n.kind})` : ''}`,
       ...(n.parents?.length ? [`in ${n.parents.join(' › ')}`] : []),
       ...(n.incoming !== undefined ? [`${n.incoming} in, ${n.outgoing} out`] : [])]
-    : e ? [`edge ${e.source ?? '?'} → ${e.target ?? '?'}`] : [];
+    : e ? [e.source !== undefined ? `edge ${e.source} → ${e.target}` : `edge ${e.id}`] : [];
   return {
     facts, description: description === undefined ? null : shown(description),
     properties: Object.entries(rest).map(([k, v]) => [k, shown(v)]),

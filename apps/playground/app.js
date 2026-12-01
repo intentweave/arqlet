@@ -218,8 +218,9 @@ function showDetails(){
  const parts=[];
  if(d.node){
   const n=d.node;
-  parts.push(`${n.label} (${n.kind})`,n.parents?.length?`in ${n.parents.join(' › ')}`:'top level');
-  if(n.shownAs!==n.id)parts.push(n.shownAs?`shown by ${n.shownAs}`:'hidden in this view');
+  parts.push(n.kind?`${n.label??n.id} (${n.kind})`:(n.label??n.id));
+  if(n.parents)parts.push(n.parents.length?`in ${n.parents.join(' › ')}`:'top level');
+  if(n.shownAs!==undefined&&n.shownAs!==n.id)parts.push(n.shownAs?`shown by ${n.shownAs}`:'hidden in this view');
   if(n.children)parts.push(`${n.children} children, ${n.descendants} inside${n.collapsed?' (collapsed)':''}`);
   if(n.incoming!==undefined)parts.push(`${n.incoming} in, ${n.outgoing} out`);
  }
@@ -227,7 +228,7 @@ function showDetails(){
   const r=d.route,list=(ids,count)=>ids.join(', ')+(count>ids.length?` … (${count})`:'');
   parts.push(`line ${r.source} → ${r.target} stands for ${r.edgeCount} edge${r.edgeCount===1?'':'s'}${r.edgeCount?`: ${list(r.edges,r.edgeCount)}`:''}`);
   if(r.oppositeCount)parts.push(`${r.oppositeCount} back: ${list(r.opposite,r.oppositeCount)}`);
- } else if(d.edge)parts.push(`edge ${d.edge.source} → ${d.edge.target} is not drawn in this view`);
+ } else if(d.edge)parts.push(d.edge.source!==undefined?`edge ${d.edge.source} → ${d.edge.target}${d.structural?'':' is not drawn in this view'}`:`edge ${d.edge.id}`);
  // Properties of a session with content (#336): the description and the other keys, or the state of loading them.
  const p=describeDetails(d);
  if(p?.state==='loading')parts.push('loading properties …');

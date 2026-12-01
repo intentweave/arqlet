@@ -171,13 +171,14 @@ export function decodeBookmark(text) {
  * before. Then `select` publishes the structural details at once (from the snapshot and scene: `properties: 'loading'`),
  * resolves the demand (at most `demandRounds`, default 4), asks again and publishes the full details; a result for another
  * selection, revision or view is discarded. A failed resolution publishes the structural details with `properties: 'error'`
- * and `propertiesError`; the selection stays. `prefetchDelay` (ms, default 150) debounces the prefetch of the element under
+ * and `propertiesError`; the selection stays. `maxPrefetchIds` (default 500) bounds one prefetch; `prefetchDelay` (ms, default 150) debounces the prefetch of the element under
  * `hover`; `prefetchVisible` (default off, `true` or `{maxNodes: 200, batchSize: 50}`) loads the rows of the visible nodes
- * in batches after every scene. Both go through `resolveDemand` only, so a full-content session is not asked for anything.
+ * in batches after every scene. A prefetch asks the engine (`details`) which rows it would demand and resolves only those: a session with full content
+ * never calls `resolveDemand`.
  */
 export function createViewController(session, {page = 12, historyLimit = 50, scenes = true, detailLimit, refine: refineRun,
   publicationInterval = 120, keepGeometry = true, resolveDemand, demandRounds = 4, prefetchDelay = 150,
-  prefetchVisible = false} = {}) {
+  prefetchVisible = false, maxPrefetchIds = 500} = {}) {
   let state = Object.freeze({
     snapshot: null, scene: null, diff: null, busy: false, error: null,
     highlight: null, selection: null, details: null, hover: null, search: null, focus: null, peek: null, refining: null, refined: null,
@@ -235,6 +236,8 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   // Another view: its defaults are read from it, if it is as an import left it (a snapshot that went through changes holds
   // decisions, which must stay in the bookmark).
   const newView = () => {
+    prefetched.clear();
+    detailsToken += 1;
     defaults = undefined;
     pristine = isPristine(session.snapshot);
   };
@@ -290,24 +293,27 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   // it), else the id alone. A resident session keeps no graph on this side, so nothing here reads it; the edge counts and the
   // properties come with the full details.
   const structuralOf = async (selection, scene = state.scene) => {
+    const base = {ok: true, structural: true, properties: 'loading'};
     if (selection.edgeId !== undefined) {
       const r = scene?.routes.find(x => x.id === selection.edgeId);
-      return {ok: true, properties: 'loading', edge: {id: selection.edgeId, ...(r ? {kind: r.kind, source: r.source, target: r.target} : {}), properties: {}}};
+      return {...base, edge: {id: selection.edgeId, ...(r ? {kind: r.kind, source: r.source, target: r.target} : {}), properties: {}}};
     }
     const id = selection.nodeId;
     const n = scene?.nodes.find(x => x.id === id);
     if (n) {
-      return {ok: true, properties: 'loading', node: {id, kind: n.kind, label: n.label ?? id, shownAs: id, bounds: n.bounds ?? null,
+      return {...base, node: {id, kind: n.kind, label: n.label ?? id, shownAs: id, bounds: n.bounds ?? null,
         collapsed: n.collapsed ?? false, properties: {}}};
     }
-    const found = await session.find(id, {limit: 50}).catch(() => null);
+    // Not drawn: the search is by label or id (a substring), so the exact id is picked from its matches; a miss leaves the fields out.
+    const found = await session.find(id, {limit: 200}).catch(() => null);
     const m = found?.ok ? found.matches.find(x => x.id === id) : null;
-    return {ok: true, properties: 'loading', node: {id, ...(m ? {kind: m.kind, label: m.label, parents: m.parents, shownAs: m.shownAs ?? null} : {}), properties: {}}};
+    return {...base, node: {id, ...(m ? {kind: m.kind, label: m.label, parents: m.parents, shownAs: m.shownAs ?? null} : {}), properties: {}}};
   };
 
   // The demands the structural details wait for, by details object (read after the details are published).
   const waiting = new WeakMap();
   let detailsToken = 0;
+  const elementKey = t => (t.edgeId !== undefined ? `e:${t.edgeId}` : `n:${t.nodeId}`);
 
   // The details of the selection on the current view, or null when it is gone. On a demand answer with `resolveDemand`:
   // the structural details, marked `properties: 'loading'`; the caller starts `loadDetails` after publishing them.
@@ -321,23 +327,32 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     return structural;
   };
 
-  // Resolves the demand of the selection's details in the background and publishes the full details, unless the selection,
-  // the revision or the view changed meanwhile (then nothing is published). Never rejects. Resolves with the details, or
-  // `{ok: false, stale: true}`.
-  const loadDetails = async (selection, demand) => {
+  // Resolves the demand of the selection's details in the background and publishes the full details, unless the selection or
+  // the view changed meanwhile (then nothing is published and the result is `{ok: false, cancelled: true}`, never an error).
+  // A revision that moved meanwhile (the host's cache refreshed the session) asks the details again, so that the panel never
+  // stays at 'loading'. Never rejects. Resolves with the details; `whenLoaded()` hands out the load under way.
+  let loading = Promise.resolve(null);
+  const loadDetails = (selection, demand) => (loading = (async () => {
     const token = ++detailsToken;
     const revision = session.snapshot?.revision;
     const mine = generation;
-    const live = () => token === detailsToken && mine === generation && session.snapshot?.revision === revision
-      && same(state.selection, selection);
-    const stale = {ok: false, stale: true};
+    const wanted = () => token === detailsToken && mine === generation && same(state.selection, selection);
+    const live = () => wanted() && session.snapshot?.revision === revision;
+    const cancelled = {ok: false, cancelled: true};
+    // The revision moved: ask again (a demand starts a new load that this one hands over to).
+    const again = async () => {
+      const details = await detailsOf(selection);
+      if (!wanted()) return cancelled;
+      publish({details, selection: details ? selection : null});
+      return (resume(details) ?? details) ?? cancelled;
+    };
     try {
       for (let rounds = 0; ; rounds++) {
         if (rounds >= demandRounds) throw Error(`The engine still asked for properties after ${demandRounds} rounds`);
         await resolveDemand(demand);
-        if (!live()) return stale;
+        if (!live()) return wanted() ? again() : cancelled;
         const answer = await askDetails(selection, demand.round);
-        if (!live()) return stale;
+        if (!live()) return wanted() ? again() : cancelled;
         if (answer.ok) {
           publish({details: answer, error: null});
           return answer;
@@ -349,36 +364,48 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
         demand = answer.demand;
       }
     } catch (error) {
-      if (!live()) return stale;
+      if (!wanted()) return cancelled;
       const failed = {...state.details, properties: 'error', propertiesError: error?.message ?? String(error)};
       publish({details: failed});
       return failed;
     }
-  };
+  })());
   // After details were published: starts the load they wait for.
   const resume = details => {
     const demand = details && waiting.get(details);
     return demand ? loadDetails(state.selection, demand) : null;
   };
 
-  // Provisional (#336): loads the rows of elements ahead of a selection through `resolveDemand` (a demand for rows needs no
-  // engine call), once per revision; a failure is forgotten, so that a later attempt asks again.
+  // Provisional (#336): loads the rows of elements ahead of a selection, only those the engine reports as not loaded (it
+  // answers a demand for them; a session with full content never does, so `resolveDemand` is not called), once per view and
+  // revision; a failure is forgotten, so that a later attempt asks again. At most `maxPrefetchIds` ids per call.
   const prefetched = new Set();
   let prefetchRevision;
   const prefetch = async ({nodeIds = [], edgeIds = []}) => {
     if (typeof resolveDemand !== 'function') return {ok: false, unsupported: true};
     const revision = session.snapshot?.revision;
     if (revision !== prefetchRevision) { prefetched.clear(); prefetchRevision = revision; }
-    const nodes = nodeIds.filter(id => !prefetched.has(`n:${id}`));
-    const edges = edgeIds.filter(id => !prefetched.has(`e:${id}`));
-    if (!nodes.length && !edges.length) return {ok: true, loaded: 0};
-    const keys = [...nodes.map(id => `n:${id}`), ...edges.map(id => `e:${id}`)];
+    const targets = [...nodeIds.map(id => ({nodeId: id})), ...edgeIds.map(id => ({edgeId: id}))]
+      .slice(0, maxPrefetchIds).filter(t => !prefetched.has(elementKey(t)));
+    if (!targets.length) return {ok: true, loaded: 0};
+    const mine = generation;
+    const keys = targets.map(elementKey);
     keys.forEach(k => prefetched.add(k));
     try {
-      await resolveDemand({columns: [], rows: {nodes, edges}, round: 0});
-      return {ok: true, loaded: keys.length};
+      const rows = {nodes: [], edges: []};
+      for (const t of targets) {
+        const answer = await askDetails(t);
+        if (answer.demand) {
+          rows.nodes.push(...answer.demand.rows.nodes);
+          rows.edges.push(...answer.demand.rows.edges);
+        }
+      }
+      const count = rows.nodes.length + rows.edges.length;
+      if (!count) return {ok: true, loaded: 0};
+      await resolveDemand({columns: [], rows, round: 0});
+      return {ok: true, loaded: count};
     } catch (error) {
-      if (prefetchRevision === revision) keys.forEach(k => prefetched.delete(k));
+      if (mine === generation && prefetchRevision === revision) keys.forEach(k => prefetched.delete(k));
       return {ok: false, error: error?.message ?? String(error)};
     }
   };
@@ -634,15 +661,22 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
           }
           const structural = await structuralOf(selection);
           if (!current()) return {ok: false, cancelled: true};
-          // Provisional (#336): the structure at once, the properties when they are loaded.
+          // Provisional (#336): the structure at once; the properties follow (`state.details.properties`, `whenLoaded()`).
           publish({selection, details: structural, error: null});
-          return {...structural, loaded: loadDetails(selection, answer.demand)};
+          loadDetails(selection, answer.demand);
+          return structural;
         }
         publish({selection, details: answer, error: null});
         return answer;
       });
-      return result.then(r => (r?.loaded ? r.loaded : r));
+      return result;
     },
+
+    /**
+     * Provisional (#336): resolves when the properties of the selection are published (the details, or `{ok: false,
+     * cancelled: true}` when the selection or the view changed first); at once when none are loading.
+     */
+    whenLoaded() { return loading; },
 
     /**
      * Finds nodes by label or id (see `session.find`), also those the view hides; the answer is also `state.search`
@@ -684,6 +718,8 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
      */
     payload(change) {
       return enqueue(async current => {
+        detailsToken += 1;
+        prefetched.clear();
         const answer = await session.payload(change);
         if (!current()) return {ok: false, cancelled: true};
         if (!answer.ok) {

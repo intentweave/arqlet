@@ -158,8 +158,8 @@ export interface SourceCache {
   query(sourceId: string, text: string, init?: QueryInit & UseOptions): Promise<Awaited<ReturnType<Session['query']>>>;
   /** Provisional (#278): `session.details` with the demand satisfied as for `query`. */
   details(sourceId: string, target: DetailTarget, init?: {limit?: number} & DemandInit & UseOptions): Promise<Awaited<ReturnType<Session['details']>>>;
-  /** Provisional (#336): satisfies a demand the engine answered through `source.loadProperties`, for `createViewController(session, {resolveDemand})`; rows-only demands are a prefetch. */
-  resolve(sourceId: string, demand: Demand, options?: UseOptions): Promise<void>;
+  /** Provisional (#336): satisfies a demand the engine answered through `source.loadProperties`, for `createViewController(session, {resolveDemand})`; rows-only demands are a prefetch. Rejects with code `demand` when it names more than `maxIds` (default 10000) ids. */
+  resolve(sourceId: string, demand: Demand, options?: UseOptions & {maxIds?: number}): Promise<void>;
   /** Provisional (#278): `session.find` with the demand satisfied as for `query` (`key` searches one property). */
   find(sourceId: string, text: string, init?: {limit?: number; nodeKinds?: string[]; key?: string} & DemandInit & UseOptions): Promise<Awaited<ReturnType<Session['find']>>>;
   /** Provisional (#278): the key catalog of the source at the revision held (`source.listKeys`); null when it has none. */

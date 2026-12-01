@@ -58,11 +58,22 @@ export type ViewHighlight =
 
 /** Provisional: the state of a view controller (frozen; a new object after every change). */
 /**
- * Provisional (#336): `state.details`. With `resolveDemand` and a session in demand mode it is first the structural details
- * (id, kind, label, containers, shown box, edge counts; `properties: 'loading'`, `node.properties` empty), then the engine's full
- * answer (no `properties` field), or `properties: 'error'` with `propertiesError` when loading failed.
+ * Provisional (#336): the details shown while the properties of the selection load (`properties: 'loading'`) or when loading
+ * failed (`'error'`, `propertiesError`). Only what the scene or the search knows is present; a missing field is unknown, not
+ * empty (`parents` absent: unknown, `[]`: top level; `shownAs` absent: unknown, `null`: hidden). Edge counts and the other
+ * facts of `DetailsAnswer` come with the full answer.
  */
-export type ProgressiveDetails = (DetailsAnswer & {ok: true}) & {properties?: 'loading' | 'error'; propertiesError?: string};
+export interface StructuralDetails {
+  ok: true;
+  structural: true;
+  properties: 'loading' | 'error';
+  propertiesError?: string;
+  node?: {id: string; kind?: string; label?: string; parents?: string[]; shownAs?: string | null;
+    bounds?: {x: number; y: number; width: number; height: number} | null; collapsed?: boolean; properties: Record<string, never>};
+  edge?: {id: string; kind?: string; source?: string; target?: string; properties: Record<string, never>};
+}
+/** Provisional (#336): `state.details`: the engine's full answer, or the structural details while its properties load. */
+export type ProgressiveDetails = (DetailsAnswer & {ok: true}) | StructuralDetails;
 
 export interface ViewState {
   /** The session's snapshot (with a resident session only its state). */
@@ -137,8 +148,10 @@ export interface ViewController {
   /** Opens the groups the highlight passes through. */
   revealHighlight(): Promise<ViewResult>;
   clearHighlight(): void;
-  /** Selects a node or an edge (or nothing): `state.details` holds the engine's facts about it, kept up to date. */
+  /** Selects a node or an edge (or nothing): `state.details` holds the engine's facts about it, kept up to date. With `resolveDemand` and a demand answer it resolves at once with the structural details; the properties follow (`whenLoaded`). */
   select(target: DetailTarget | null): Promise<ViewResult>;
+  /** Provisional (#336): resolves when the selection's properties are published (the details, or `{ok: false, cancelled: true}` when the selection or view changed first); at once when none load. */
+  whenLoaded(): Promise<ProgressiveDetails | {ok: false; cancelled?: true; error?: string} | null>;
   /**
    * Provisional (#336): loads the rows of nodes and edges through `resolveDemand` ahead of a selection, once per revision.
    * `{ok: false, unsupported: true}` without `resolveDemand`.
@@ -209,6 +222,8 @@ export function createViewController(session: Session, options?: {page?: number;
   prefetchDelay?: number;
   /** Provisional (#336): load the rows of the visible nodes in batches after every scene (default off). */
   prefetchVisible?: boolean | {maxNodes?: number; batchSize?: number};
+  /** Provisional (#336): ids one prefetch looks at (default 500). */
+  maxPrefetchIds?: number;
 }): ViewController;
 
 export function sceneDiff(before: Scene | null, after: Scene | null): SceneDiff;

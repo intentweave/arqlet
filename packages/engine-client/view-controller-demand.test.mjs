@@ -58,7 +58,10 @@ test('a demand-mode session: select publishes the structure at once, then the fu
   const {src, view, cache} = await demandView({}, {gated: true});
   const states = [];
   view.subscribe(() => states.push(view.getState().details));
-  const done = view.select({nodeId: 'b'});
+  const early0 = await view.select({nodeId: 'b'});
+  assert.equal(early0.properties, 'loading', 'select resolves with the structure, not after the network');
+  assert.equal(early0.structural, true);
+  const done = view.whenLoaded();
   await settled();
   const early = view.getState();
   assert.deepEqual(early.selection, {nodeId: 'b'});
@@ -74,10 +77,11 @@ test('a demand-mode session: select publishes the structure at once, then the fu
   assert.deepEqual(view.getState().details.node.properties, {description: 'second'});
   assert.deepEqual(src.loads, [['b']]);
   // A second selection of the same node reads what is loaded: no further load.
-  const other = view.select({nodeId: 'a'});
+  await view.select({nodeId: 'a'});
   await drain(src);
-  await other;
+  await view.whenLoaded();
   await view.select({nodeId: 'b'});
+  await view.whenLoaded();
   assert.equal(src.loads.filter(l => l[0] === 'b').length, 1);
   assert.ok(states.length >= 2);
   await cache.close();
@@ -87,57 +91,89 @@ test('an edge selection loads the edge row', {skip}, async () => {
   const {view, cache} = await demandView();
   const result = await view.select({edgeId: 'ab'});
   assert.equal(result.ok, true);
+  await view.whenLoaded();
   assert.equal(view.getState().details.properties, undefined);
   assert.equal(view.getState().details.edge.source, 'a');
   await cache.close();
 });
 
-test('changing the selection while loading drops the old result', {skip}, async () => {
+test('changing the selection while loading drops the old result (cancelled, not an error)', {skip}, async () => {
   const {src, view, cache} = await demandView({}, {gated: true});
-  const first = view.select({nodeId: 'a'});
+  await view.select({nodeId: 'a'});
+  const one = view.whenLoaded();
   await settled();
-  const second = view.select({nodeId: 'c'});
+  await view.select({nodeId: 'c'});
+  const two = view.whenLoaded();
   await settled();
   assert.deepEqual(view.getState().selection, {nodeId: 'c'});
-  src.release();
-  await settled();
-  src.release();
-  const [one, two] = await Promise.all([first, second]);
-  assert.equal(one.stale, true);
-  assert.equal(two.ok, true);
+  await drain(src);
+  assert.equal((await one).cancelled, true);
+  assert.equal((await two).ok, true);
   assert.deepEqual(view.getState().selection, {nodeId: 'c'});
   assert.deepEqual(view.getState().details.node.properties, {description: 'third'});
+  assert.equal(view.getState().error, null);
   // Clearing the selection while loading publishes nothing afterwards.
-  const third = view.select({nodeId: 'b'});
+  await view.select({nodeId: 'b'});
+  const third = view.whenLoaded();
   await settled();
   view.select(null);
-  src.release();
-  await settled();
-  src.release();
-  assert.equal((await third).stale, true);
+  await drain(src);
+  assert.equal((await third).cancelled, true);
   assert.deepEqual([view.getState().selection, view.getState().details], [null, null]);
+  await cache.close();
+});
+
+test('focus resolves with the structure while the properties load', {skip}, async () => {
+  const {src, view, cache} = await demandView({}, {gated: true});
+  const result = await Promise.race([view.focus('b'), new Promise(resolve => setTimeout(() => resolve('waited'), 500))]);
+  assert.notEqual(result, 'waited', 'focus does not wait for the source');
+  assert.equal(result.ok, true);
+  assert.equal(view.getState().focus.nodeId, 'b');
+  await drain(src);
+  await view.whenLoaded();
+  assert.equal(view.getState().details.node.properties.description, 'second');
   await cache.close();
 });
 
 test('a view step while loading supersedes the load: the structure again, then the full details', {skip}, async () => {
   const {src, view, cache} = await demandView({}, {gated: true});
-  const first = view.select({nodeId: 'a'});
+  await view.select({nodeId: 'a'});
+  const first = view.whenLoaded();
   await settled();
   const step = view.apply({op: 'settle'}, 'settle', {remember: false});
   await settled();
   assert.equal(view.getState().details.properties, 'loading');
   await drain(src);
   await step;
-  assert.equal((await first).stale, true, 'the first load was superseded');
+  assert.equal((await first).cancelled, true, 'the first load was superseded');
+  await view.whenLoaded();
   assert.equal(view.getState().details.properties, undefined);
   assert.deepEqual(view.getState().details.node.properties, {description: 'first'});
+  await cache.close();
+});
+
+test('a revision that moves during the load asks again: the panel never stays loading', {skip}, async () => {
+  const src = source();
+  const cache = createSourceCache({source: src, engine});
+  const real = await cache.use('s', s => s);
+  let bump = 0;
+  const session = new Proxy(real, {get: (t, k) => (k === 'snapshot' ? t.snapshot && {...t.snapshot, revision: `${t.snapshot.revision}+${bump}`}
+    : typeof t[k] === 'function' ? t[k].bind(t) : t[k])});
+  const view = createViewController(session, {resolveDemand: async demand => { await cache.resolve('s', demand); bump = 1; }});
+  await view.import(graph);
+  await view.payload({loaded: {}});
+  await view.select({nodeId: 'a'});
+  await view.whenLoaded();
+  assert.equal(view.getState().details.properties, undefined);
+  assert.equal(view.getState().details.node.properties.description, 'first');
   await cache.close();
 });
 
 test('an error in loadProperties publishes the structure with an error state and keeps the selection', {skip}, async () => {
   const {src, view, cache} = await demandView();
   src.fail = true;
-  const result = await view.select({nodeId: 'a'});
+  await view.select({nodeId: 'a'});
+  const result = await view.whenLoaded();
   assert.equal(result.properties, 'error');
   const s = view.getState();
   assert.deepEqual(s.selection, {nodeId: 'a'});
@@ -148,6 +184,7 @@ test('an error in loadProperties publishes the structure with an error state and
   // Selecting again after the source recovered loads them.
   src.fail = false;
   await view.select({nodeId: 'a'});
+  await view.whenLoaded();
   assert.equal(view.getState().details.properties, undefined);
   assert.deepEqual(view.getState().details.node.properties, {description: 'first'});
   await cache.close();
@@ -176,7 +213,8 @@ test('prefetchVisible loads the visible nodes in bounded batches, off by default
   await settled();
   assert.deepEqual(off.src.loads, []);
   await off.cache.close();
-  const {src, cache} = await demandView({prefetchVisible: {maxNodes: 2, batchSize: 1}});
+  const {src, cache, view} = await demandView({prefetchVisible: {maxNodes: 2, batchSize: 1}});
+  await view.apply({op: 'settle'}, 'settle', {remember: false}); // a scene after demand mode is on
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(src.loads.length, 2);
   assert.ok(src.loads.every(l => l.length === 1));
@@ -197,25 +235,45 @@ test('without resolveDemand a demand answer drops the selection, as before', {sk
   await cache.close();
 });
 
-test('a session with full content: no extra calls, the same published states', {skip: skip || !engine.openSession}, async () => {
+test('a session with full content: resolveDemand is never called, the same published states', {skip: skip || !engine.openSession}, async () => {
+  let resolved = 0;
   const run = async options => {
     const session = createSession(engine, {resident: true});
-    const calls = [];
-    const wrapped = new Proxy(session, {get: (t, k) => (typeof t[k] === 'function' ? (...a) => { calls.push(k); return t[k](...a); } : t[k])});
-    const view = createViewController(wrapped, options);
+    const view = createViewController(session, options);
     const published = [];
     view.subscribe(() => published.push(JSON.stringify(view.getState().details)));
     await view.import(graph);
     await session.payload({set: {nodes: props}});
     await view.select({nodeId: 'b'});
     view.hover({nodeId: 'a'});
-    await new Promise(resolve => setTimeout(resolve, 30));
-    return {calls, published, details: view.getState().details};
+    await view.prefetch({nodeIds: ['a', 'b', 'c'], edgeIds: ['ab']});
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return {published, details: view.getState().details};
   };
   const plain = await run({});
-  const wired = await run({resolveDemand: async () => assert.fail('nothing to resolve'), prefetchDelay: 1});
-  assert.deepEqual(wired.calls, plain.calls);
+  const wired = await run({resolveDemand: async () => { resolved += 1; }, prefetchDelay: 1, prefetchVisible: true});
+  assert.equal(resolved, 0);
   assert.deepEqual(wired.published, plain.published);
   assert.equal(wired.details.properties, undefined);
   assert.equal(wired.details.node.properties.description, 'second');
+});
+
+test('a fresh import clears what was prefetched (revision numbers start again)', {skip}, async () => {
+  const {src, view, cache} = await demandView();
+  await view.prefetch({nodeIds: ['a']});
+  assert.equal(src.loads.length, 1);
+  await view.import(graph);
+  await view.payload({loaded: {}});
+  await view.prefetch({nodeIds: ['a']});
+  assert.equal(src.loads.length, 2, 'asked again for the new content');
+  await cache.close();
+});
+
+test('cache.resolve refuses a demand over maxIds', {skip}, async () => {
+  const src = source();
+  const cache = createSourceCache({source: src, engine});
+  await cache.use('s', s => s);
+  await assert.rejects(cache.resolve('s', {columns: [], rows: {nodes: ['a', 'b', 'c'], edges: []}, round: 0}, {maxIds: 2}), {code: 'demand'});
+  assert.deepEqual(src.loads, []);
+  await cache.close();
 });
