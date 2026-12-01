@@ -26,6 +26,23 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   byte. The same budget gives the same answer. The hop limit and errors of the query itself stay errors. Reached edges
   (the issue's optional part) are not done.
 
+- **Query: decypher 0.5.0 (was 0.4.2).** A slice without bounds, `list[..]`, runs and is the whole list: decypher reads it
+  now (upstream sunsided/decypher#213), so its named refusal is lifted (oracle cases `expr-17`, `expr-18`). The rest of the
+  Cypher 25 / GQL release needed no API change: its new syntax either runs as its openCypher equivalent (`FILTER`, `LET`,
+  `FOR`, `NEXT`, `GROUP BY`, braced queries) or is refused; the guard newly refuses `MATCH REPEATABLE ELEMENTS`, the path
+  modes `WALK` and `ACYCLIC`, and `EXPLAIN`, `PROFILE` and `CYPHER` options, which would otherwise have run with the
+  default meaning (ADR 0021). `ryu` is no longer linked.
+
+- **Property indexes follow patches, and range seeks (#344; provisional).** A `patch` no longer drops the
+  query store's row maps and property indexes: the positions are renumbered as `ModelIndex::apply_patch` renumbers the
+  structure (nodes that stay keep their order, removed ones go, added ones come last, those with a value are merged in) while the
+  content's row assignment and the column are the ones they were made from; anything else is made again at the next query.
+  `n.k < v`, `<=`, `>`, `>=` (the constant on either side) and `n.k STARTS WITH p` on a typed column are seeks through the
+  sorted index (`GraphStore::nodes_in_range`, `PropertyRange`; `PayloadSource::node_range`; scan defaults) with the scan's step
+  charging, row limits, errors and `skippedValues`. Results: `benchmarks/results/index-carry-range-20261201.md`. Tests:
+  `content_columns.rs` (range queries against the scan over the map form; `carried_indexes_answer_as_fresh_ones`),
+  `tools/content-differential.py`.
+
 - **Memory of an edit: in place in a session, and one pass for a lean stateless request (#248, #247); the estimate is
   recalibrated (model 2).** A session's edit works on the session's snapshot itself instead of a deep copy of it (the copy
   was the one duplicate held through an edit): the request is read against an empty snapshot first, the snapshot moves in,

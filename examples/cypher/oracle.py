@@ -290,6 +290,8 @@ def cases():
     add("expr-14", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [a.name, count(*)] AS l", "supported", lambda g: [[k, [k, len(v)]] for k, v in knows_by_source(g).items()], ["n", "l"], payload=P, note="a grouping expression beside an aggregate keeps its value")
     add("expr-15", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, a.name + ':' + toString(count(*)) AS s", "supported", lambda g: [[k, f"{k}:{len(v)}"] for k, v in knows_by_source(g).items()], ["n", "s"], payload=P)
     add("expr-16", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [x IN collect(b.name) WHERE x <> a.name | x + '<' + a.name] AS l", "supported", lambda g: [[k, [f"{x}<{k}" for x in v if x != k]] for k, v in knows_by_source(g).items()], ["n", "l"], payload=P, note="a comprehension over an aggregate that uses the grouping expression")
+    add("expr-17", "spike", "RETURN [1, 2, 3][..] AS a, [][..] AS b", "supported", lambda g: [[[1, 2, 3], []]], ["a", "b"], payload=P, note="a slice without bounds is the whole list (decypher #213, fixed in 0.5.0)")
+    add("expr-18", "spike", "MATCH (a:Person) WITH collect(a.name) AS l RETURN size(l[..]) = size(l) AS same", "supported", lambda g: [[True]], ["same"], payload=P, note="a slice without bounds of a variable")
 
     # A comprehension variable may be named like a variable or alias outside it: inside, the name means the variable;
     # outside, it keeps its value (decypher 0.4.1 stopped replacing the text by a projected column, upstream #156).

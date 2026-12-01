@@ -271,12 +271,11 @@ dependencies = [
 
 [[package]]
 name = "decypher"
-version = "0.4.2"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8195e2f9210a42664a14868c18f71580158a2bdbbdd9bf521a0b5e1be815e8"
+checksum = "29517062670db678a73304d9372ff84ece52d72775e493d09cef12d69192fbf3"
 dependencies = [
  "rowan",
- "ryu",
  "unicode-ident",
 ]
 
@@ -553,12 +552,6 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
-
-[[package]]
-name = "ryu"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "serde"

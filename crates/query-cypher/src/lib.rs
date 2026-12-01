@@ -16,8 +16,8 @@ pub use lower::lower;
 
 use arqlet_query::{execute, GraphStore, Limits, QueryError, ResultSet, Value};
 use decypher::hir::expr::ExprKind;
-use decypher::hir::ops::Operation;
-use decypher::hir::pattern::{GraphPattern, PathSelector};
+use decypher::hir::ops::{MatchMode, Operation};
+use decypher::hir::pattern::{GraphPattern, PathMode, PathSelector};
 use decypher::hir::HirQuery;
 use decypher::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode};
 use std::collections::BTreeMap;
@@ -84,35 +84,27 @@ fn checked(query: &str) -> Result<HirQuery, QueryError> {
     }
     let parsed = decypher::parse_cst(query);
     if let Some(first) = parsed.errors.first() {
-        return Err(QueryError::syntax(syntax_message(&first.to_string())));
+        return Err(QueryError::syntax(first.to_string()));
     }
     guard(&parsed.tree)?;
     // The AST and the HIR are built from the same tree and can still refuse what the tree accepts.
-    let hir =
-        decypher::analyze(query).map_err(|e| QueryError::syntax(syntax_message(&e.to_string())))?;
+    let hir = decypher::analyze(query).map_err(|e| QueryError::syntax(e.to_string()))?;
     guard_patterns(&hir)?;
     Ok(hir)
-}
-
-/// A syntax error's text for the caller. decypher answers a slice without a bound, `list[..]`, with an internal error
-/// ("missing rhs", upstream sunsided/decypher#213); that is named here as what it is, a slice the parser does not read.
-fn syntax_message(parser: &str) -> String {
-    if parser.contains("missing rhs") {
-        format!(
-            "a slice without a bound, `list[..]`, is not supported: the parser does not read it (decypher issue #213); \
-             give a bound or leave the slice out. Parser message: {}",
-            parser.lines().next().unwrap_or("")
-        )
-    } else {
-        parser.to_string()
-    }
 }
 
 /// Rejects the first pattern of a `MATCH` or `OPTIONAL MATCH` that uses what the executor does not run yet.
 fn guard_patterns(hir: &HirQuery) -> Result<(), QueryError> {
     for op in hir.parts.iter().flat_map(|p| &p.operations) {
         match op {
-            Operation::Match(m) | Operation::OptionalMatch(m) => pattern_support(&m.pattern)?,
+            Operation::Match(m) | Operation::OptionalMatch(m) => {
+                if m.mode != MatchMode::DifferentRelationships {
+                    return Err(QueryError::unsupported(
+                        "the match mode REPEATABLE ELEMENTS is not supported; a MATCH binds each relationship once",
+                    ));
+                }
+                pattern_support(&m.pattern)?
+            }
             Operation::Union(u) => u.branches.iter().try_for_each(guard_patterns)?,
             _ => {}
         }
@@ -156,6 +148,12 @@ fn pattern_support(pattern: &GraphPattern) -> Result<(), QueryError> {
         .any(|p| p.selector != PathSelector::All)
     {
         "path selectors (shortestPath, allShortestPaths, ANY, SHORTEST) are not supported yet (ADR 0021, Later)"
+    } else if pattern
+        .paths
+        .iter()
+        .any(|p| p.mode.is_some_and(|m| m != PathMode::Trail))
+    {
+        "the path modes WALK and ACYCLIC are not supported; a pattern matches trails"
     } else if !pattern.quantified.is_empty() {
         "quantified paths and path patterns are not supported yet (ADR 0021, Later)"
     } else if pattern.nodes.iter().any(|n| n.predicate.is_some())
@@ -188,6 +186,8 @@ fn reject(element: &SyntaxElement) -> Option<String> {
         K::CREATE_CLAUSE | K::MERGE_CLAUSE | K::SET_CLAUSE | K::DELETE_CLAUSE | K::REMOVE_CLAUSE | K::FOREACH_CLAUSE => {
             "a write (CREATE, MERGE, SET, DELETE, REMOVE, FOREACH) is outside the first release, which only reads"
         }
+        // EXPLAIN and PROFILE ask for a plan, not rows; CYPHER options pick a version or a runtime.
+        K::QUERY_OPTION => "query options (EXPLAIN, PROFILE, CYPHER …) are not supported",
         K::LOAD_CSV_CLAUSE => "LOAD CSV is outside the first release",
         K::CREATE_INDEX | K::DROP_INDEX | K::CREATE_CONSTRAINT | K::DROP_CONSTRAINT | K::SCHEMA_COMMAND | K::SHOW_CLAUSE | K::USE_CLAUSE => {
             "schema and administration commands are outside the first release"
@@ -261,26 +261,6 @@ mod tests {
         assert_eq!(class("MATCH (a)-[:K*]->(b) RETURN b"), None);
     }
 
-    /// decypher still fails on a slice without a bound (upstream sunsided/decypher#213) and we name the refusal. When
-    /// this test fails the parser reads `list[..]`: lift the refusal (`syntax_message`), add the cases to the oracle (a
-    /// slice without bounds is the whole list) and update the ADR 0021 section on maps and lists.
-    #[test]
-    fn a_slice_without_a_bound_is_a_named_refusal_until_the_parser_reads_it() {
-        for q in ["RETURN [1, 2][..] AS a", "WITH [1] AS l RETURN l[..]"] {
-            let parsed = decypher::parse_cst(q);
-            assert!(
-                !parsed.errors.is_empty() || decypher::analyze(q).is_err(),
-                "decypher parses `list[..]` now (#213): lift the refusal and add oracle cases"
-            );
-            let e = check(q).unwrap_err();
-            assert_eq!(e.class, ErrorClass::Syntax, "{q}");
-            assert!(
-                e.message.contains("slice without a bound") && e.message.contains("#213"),
-                "{q}: {e}"
-            );
-        }
-    }
-
     #[test]
     fn syntax_errors_are_syntax_errors() {
         for q in ["MATCH (n RETURN n", "MATCH (n) RETRUN n", "RETURN", ""] {
@@ -339,6 +319,36 @@ mod tests {
             "OPTIONAL MATCH (a)-->(b WHERE b.x = 1) RETURN a",
         ] {
             unsupported_naming(q, "WHERE inside");
+        }
+    }
+
+    #[test]
+    fn match_and_path_modes_other_than_the_default_are_rejected() {
+        unsupported_naming(
+            "MATCH REPEATABLE ELEMENTS (a)-->(b) RETURN b",
+            "REPEATABLE ELEMENTS",
+        );
+        unsupported_naming(
+            "OPTIONAL MATCH REPEATABLE ELEMENTS (a)-->(b) RETURN b",
+            "REPEATABLE ELEMENTS",
+        );
+        unsupported_naming("MATCH ALL WALK (a)-->(b) RETURN b", "path modes");
+        unsupported_naming("MATCH ACYCLIC (a)-->(b) RETURN b", "path modes");
+        assert_eq!(
+            class("MATCH DIFFERENT RELATIONSHIPS (a)-->(b) RETURN b"),
+            None
+        );
+        assert_eq!(class("MATCH TRAIL (a)-->(b) RETURN b"), None);
+    }
+
+    #[test]
+    fn query_options_are_rejected() {
+        for q in [
+            "EXPLAIN MATCH (n) RETURN n",
+            "PROFILE MATCH (n) RETURN n",
+            "CYPHER runtime=slotted MATCH (n) RETURN n",
+        ] {
+            unsupported_naming(q, "query options");
         }
     }
 

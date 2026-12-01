@@ -429,10 +429,9 @@ negative, null outside), `list[from..to]` (`to` excluded, bounds clamped, null w
 - Two maps are equal with the same keys and equal values (null with a null value). `ORDER BY`, `min` and `max` put maps
   before lists, and compare maps by their keys, then their values; where maps rank is provisional, as the order of mixed
   values is.
-- Refused: a map with a key twice; `list[..]` without a bound (decypher's HIR builder fails on it with an internal error,
-  "missing rhs", upstream sunsided/decypher#213; we answer a syntax error that names the slice and the issue, and
-  `a_slice_without_a_bound_is_a_named_refusal_until_the_parser_reads_it` fails once decypher reads it, as the signal to
-  lift the refusal and add oracle cases).
+- Refused: a map with a key twice. A slice without bounds, `list[..]`, is the whole list since decypher 0.5.0 (upstream
+  sunsided/decypher#213: before, its HIR builder failed with an internal error, "missing rhs", which the layer answered with
+  a named syntax error); oracle cases `expr-17` and `expr-18`.
 - A comprehension variable may be named like a variable or alias outside it. Until decypher 0.4.1 the HIR replaced, after
   a projection, text that reads like a projected item by that item's column, also inside a comprehension that means its own
   variable by it, so the lowering refused the name; it was fixed upstream (#156, see *decypher 0.4.1*) and the refusal is
@@ -517,6 +516,23 @@ decypher 0.4.1 (pinned since 2026-11-27) fixes three defects found in review of 
   was therefore lifted, with its own oracle cases (`shadow-*`).
 
 No plan in `tests/pinned.tsv` changes.
+
+decypher 0.5.0 (pinned since 2026-12-01) adds the Cypher 25 and GQL syntax and reshapes much of its AST; the guard and
+the lowering read only the syntax tree and the HIR, and compile unchanged. It reads `list[..]` (upstream #213), so the
+named refusal of it is lifted (see *Maps and lists*). Three new constructs reached the HIR as fields of operations the
+lowering already takes, and would have run with the default meaning; the guard refuses them by name as `unsupported`:
+
+- the match mode `REPEATABLE ELEMENTS` (`MatchOp::mode`; the executor binds each relationship once);
+- the path modes `WALK` and `ACYCLIC` (`PathPattern::mode`; `TRAIL` is the default and passes);
+- the query options `EXPLAIN`, `PROFILE` and `CYPHER …` (syntax kind `QUERY_OPTION`; the HIR leaves them out).
+
+The rest needs no change: `FILTER`, `LET`, `FOR`, `NEXT`, `GROUP BY`, braced queries, `n IS A`, digit separators and the
+extended `CASE … WHEN` reach the HIR as operations and expressions the lowering already runs (checked against their
+openCypher spelling); `INSERT`, `OPTIONAL CALL`, `USE GRAPH` and administration commands fall under the rejection of
+writes, calls and commands; interpolated strings, map comprehensions and `allReduce` under the lowering's refusal of
+unknown expressions and the function table; planner hints are not in the HIR and change no result; `WHEN … THEN … ELSE`,
+`SEARCH` and local definitions are refused by decypher's HIR. No outcome in `tests/pinned.tsv` changes; the two new
+oracle cases are added to it.
 
 ## EXISTS and pattern predicates (#313, 2026-11-30)
 
