@@ -24,6 +24,8 @@ mod community_hubs;
 mod containers_straight;
 #[path = "content.rs"]
 mod content;
+#[path = "content_columns.rs"]
+mod content_columns;
 #[path = "curation_labels.rs"]
 mod curation_labels;
 #[path = "curation_locks.rs"]

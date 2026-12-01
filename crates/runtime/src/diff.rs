@@ -334,32 +334,35 @@ pub fn diff_content(old: &Content, new: &Content) -> Option<Value> {
     let mut set = Map::new();
     let mut unset = Map::new();
     for (part, before, after) in [
-        ("nodes", &old.nodes, &new.nodes),
-        ("edges", &old.edges, &new.edges),
+        ("nodes", old.side(true), new.side(true)),
+        ("edges", old.side(false), new.side(false)),
     ] {
         let mut s = Map::new();
         let mut u = Map::new();
-        for (id, properties) in after {
+        // One row at a time, from the columns (no table of the whole content is built).
+        for id in after.sorted_ids() {
+            let properties = after.get(id).unwrap_or_default();
             let was = before.get(id);
             let mut changed = Map::new();
-            for (key, value) in properties {
-                if was.and_then(|w| w.get(key)) != Some(value) {
+            for (key, value) in &properties {
+                if was.as_ref().and_then(|w| w.get(key)) != Some(value) {
                     changed.insert(key.clone(), value.clone());
                 }
             }
             if !changed.is_empty() {
-                s.insert(id.clone(), Value::Object(changed));
+                s.insert(id.to_string(), Value::Object(changed));
             }
         }
-        for (id, properties) in before {
+        for id in before.sorted_ids() {
+            let properties = before.get(id).unwrap_or_default();
             let now = after.get(id);
             let gone: Vec<Value> = properties
                 .keys()
-                .filter(|k| !now.is_some_and(|n| n.contains_key(*k)))
+                .filter(|k| !now.as_ref().is_some_and(|n| n.contains_key(*k)))
                 .map(|k| json!(k))
                 .collect();
             if !gone.is_empty() {
-                u.insert(id.clone(), Value::Array(gone));
+                u.insert(id.to_string(), Value::Array(gone));
             }
         }
         if !s.is_empty() {
@@ -383,13 +386,9 @@ pub fn diff_content(old: &Content, new: &Content) -> Option<Value> {
 /// `payload` refuses them. A table that is absent (or null) is *unchanged*: it stays as `old` has it; a table that is
 /// present is complete, so what it leaves out is unset.
 pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
-    let table = |part: &str| -> Result<crate::content::Properties, String> {
+    let table = |part: &str| -> Result<Option<crate::content::Properties>, String> {
         match v.get(part) {
-            None | Some(Value::Null) => Ok(if part == "nodes" {
-                old.nodes.clone()
-            } else {
-                old.edges.clone()
-            }),
+            None | Some(Value::Null) => Ok(None),
             Some(t) => {
                 let table: crate::content::Properties = serde_json::from_value(t.clone())
                     .map_err(|e| format!("diff payload.{part} must map ids to properties: {e}"))?;
@@ -401,19 +400,17 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
                         return Err(crate::content::reserved_key_error(key, id));
                     }
                 }
-                Ok(table
-                    .into_iter()
-                    .filter(|(_, p)| !p.is_empty())
-                    .collect::<BTreeMap<_, _>>())
+                Ok(Some(
+                    table
+                        .into_iter()
+                        .filter(|(_, p)| !p.is_empty())
+                        .collect::<BTreeMap<_, _>>(),
+                ))
             }
         }
     };
-    Ok(Content {
-        revision: 0,
-        nodes: table("nodes")?,
-        edges: table("edges")?,
-        loaded: None,
-    })
+    let (nodes, edges) = (table("nodes")?, table("edges")?);
+    Ok(old.with_tables(nodes.as_ref(), edges.as_ref()))
 }
 
 /// Why a snapshot's source graph cannot be compared with a revision of the whole graph: the import's selection dropped nodes

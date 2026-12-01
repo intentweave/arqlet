@@ -74,4 +74,56 @@ pub trait GraphStore {
     fn label_counts(&self) -> Option<Vec<(String, usize)>> {
         None
     }
+
+    /// Property seek (provisional, #304): the nodes whose payload property `key` equals `value` (a string, an integer, a float
+    /// or a boolean of the very type the store keeps the key in), ascending, or `None` when the store cannot say (the executor
+    /// then scans). A store that answers must answer completely and exactly, and must answer only where reading the property
+    /// of any node is free of side effects (a store that loads properties on demand never answers). The default knows nothing.
+    fn nodes_with_property(&self, _key: &str, _value: &Value) -> Option<PropertySeek> {
+        None
+    }
+
+    /// Order seek (provisional, #304): for `ORDER BY n.key [DESC] [SKIP s] LIMIT k` over the nodes of `label` (all nodes when
+    /// `None`), the nodes of the page `skip..skip + take` in the order a stable sort of the nodes in store order by the value of
+    /// `key` gives (null, which is a node that has no value, last when ascending and first when descending). With
+    /// `only_present` the nodes without a value are left out. `None` when the store cannot say. Same conditions as
+    /// [`nodes_with_property`](Self::nodes_with_property).
+    fn nodes_ordered_by(
+        &self,
+        _key: &str,
+        _label: Option<&str>,
+        _descending: bool,
+        _only_present: bool,
+        _skip: usize,
+        _take: usize,
+    ) -> Option<OrderedPage> {
+        None
+    }
+
+    /// Whether reading the property `key` of a node has no effect beyond giving its value (a virtual property, or a payload key
+    /// whose values the store reads without refusing or counting any). The default says no.
+    fn property_reads_cleanly(&self, _key: &str) -> bool {
+        false
+    }
+}
+
+/// The answer of [`GraphStore::nodes_with_property`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertySeek {
+    /// The nodes whose value equals the one asked for, ascending.
+    pub nodes: Vec<NodeId>,
+    /// Whether every node of the store has a (non-null) value of the key, so that a node outside `nodes` compares false, never
+    /// null.
+    pub total: bool,
+}
+
+/// The answer of [`GraphStore::nodes_ordered_by`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderedPage {
+    /// The nodes of the page, in order.
+    pub nodes: Vec<NodeId>,
+    /// How many nodes there are in the label (all nodes when it is `None`).
+    pub candidates: usize,
+    /// How many of them have a value.
+    pub with_value: usize,
 }

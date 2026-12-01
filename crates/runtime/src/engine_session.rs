@@ -60,6 +60,9 @@ pub struct EngineSession {
     /// Provisional (#318): the query store's index, kept while the source graph and the content stay as they are; see
     /// `crate::query::QueryCache`. Dropped by every request that is not known to leave both alone.
     query_cache: crate::query::QueryCache,
+    /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
+    /// made for one graph (not kept alive by it), made again when the source graph is another.
+    graph_ids: Option<crate::content::GraphIds>,
 }
 
 /// A snapshot that left its source out (`sourceDigest`, no `sourceGraph`) gets it back from `source` for a session's `load`
@@ -285,6 +288,9 @@ impl EngineSession {
                         map.remove("timings");
                     }
                 }
+                if v["op"].as_str() == Some("payload") && v.get("timings").is_none() {
+                    return self.payload_owned(v).to_string();
+                }
                 self.run_value(&v).to_string()
             }
             Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
@@ -439,6 +445,49 @@ impl EngineSession {
         }
     }
 
+    /// The id tables of the source graph for `Content`, made when the session has none for this graph (an `Arc`: a source
+    /// graph that is not shared has none, and the content then counts from the graph's ids as it always did).
+    fn refresh_graph_ids(&mut self) {
+        let source = self.snapshot.as_ref().and_then(|s| s.source_graph.as_ref());
+        match source {
+            Some(a) if self.graph_ids.as_ref().is_some_and(|i| i.describes(a)) => {}
+            Some(a) => self.graph_ids = Some(crate::content::GraphIds::new(a)),
+            None => self.graph_ids = None,
+        }
+    }
+
+    /// `payload`: applies it and says whether it goes into the change log (a change of the content, or of what is loaded).
+    fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
+        let before = self.content.revision;
+        self.refresh_graph_ids();
+        let graph = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.source_graph.as_deref().unwrap_or(&s.graph));
+        let answer = self.content.apply(v, graph, self.graph_ids.as_ref())?;
+        // A change of the marks (what the host loaded) goes into the log too, so that a replica answers as the primary does
+        // (a demand where the primary has one, null where it is complete): #278.
+        let log = self.content.revision != before || v.get("loaded").is_some_and(|l| !l.is_null());
+        Ok((answer, log))
+    }
+
+    /// `payload` for a request the session owns (read from text): its parts go into the change log by being moved, not copied.
+    fn payload_owned(&mut self, mut v: Value) -> Value {
+        if self.pending.is_some() && needs_layout(&v) {
+            return self.run_value(&v);
+        }
+        let result = (|| -> Result<Value, String> {
+            let (mut answer, log) = self.payload_apply(&v)?;
+            if log {
+                answer["sequence"] = json!(self
+                    .log
+                    .push(json!({"payload": payload_part_owned(&mut v)}))?);
+            }
+            Ok(answer)
+        })();
+        result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+    }
+
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         let with_scene = v["scene"].as_bool() != Some(false);
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
@@ -503,16 +552,8 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
-                let before = self.content.revision;
-                let graph = self
-                    .snapshot
-                    .as_ref()
-                    .map(|s| s.source_graph.as_deref().unwrap_or(&s.graph));
-                let mut answer = self.content.apply(v, graph)?;
-                // A change of the marks (what the host loaded) goes into the log too, so that a replica answers as the
-                // primary does (a demand where the primary has one, null where it is complete): #278.
-                if self.content.revision != before || v.get("loaded").is_some_and(|l| !l.is_null())
-                {
+                let (mut answer, log) = self.payload_apply(v)?;
+                if log {
                     answer["sequence"] =
                         json!(self.log.push(json!({"payload": payload_part(v)}))?);
                 }
@@ -546,7 +587,7 @@ impl EngineSession {
             // The whole content, for a replica that resyncs.
             Some("content") => {
                 let mut answer = json!({"ok": true, "contentRevision": self.content.revision,
-                    "sequence": self.log.sequence, "nodes": self.content.nodes, "edges": self.content.edges});
+                    "sequence": self.log.sequence, "nodes": self.content.side(true), "edges": self.content.side(false)});
                 // Provisional (#278): only a session that loads on demand has marks to hand over.
                 if let Some(loaded) = &self.content.loaded {
                     answer["loaded"] = loaded.to_json();
@@ -671,13 +712,13 @@ impl EngineSession {
     /// and the rest of the snapshot. For a store that weighs its sessions after every message (`SessionStore`).
     pub fn heap_estimate(&self) -> usize {
         use crate::memory;
-        let mut total = memory::properties(&self.content.nodes)
-            + memory::properties(&self.content.edges)
+        let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
             + self.overview.heap_estimate()
             + self.kept_estimate()
             + self.query_cache.heap_bytes()
+            + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);
         if let Some(s) = &self.snapshot {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
@@ -763,13 +804,11 @@ impl EngineSession {
             parts.insert("layeredPlans".into(), json!(memory::layered_plans(s)));
             parts.insert("snapshotRest".into(), json!(memory::snapshot_rest(s)));
         }
-        parts.insert(
-            "content".into(),
-            json!(
-                memory::properties(&self.content.nodes) + memory::properties(&self.content.edges)
-            ),
-        );
+        parts.insert("content".into(), json!(self.content.heap_bytes()));
         parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
+        if let Some(ids) = &self.graph_ids {
+            parts.insert("contentIds".into(), json!(ids.heap_bytes()));
+        }
         parts.insert(
             "columns".into(),
             json!(self.columns.as_ref().map_or(0, memory::columns)),
@@ -1073,7 +1112,7 @@ impl EngineSession {
             };
             let revision = self.content.revision;
             let tracking = self.content.loaded.is_some();
-            self.content.apply(&change, None)?;
+            self.content.apply(&change, None, None)?;
             if self.content.revision != revision || tracking {
                 self.log.push(json!({"payload": change}))?;
             }
@@ -1230,7 +1269,7 @@ impl EngineSession {
             if nothing {
                 // No change to apply, but the mode ends, and the log says so for a replica.
                 let none = json!({"loaded": {"complete": true}});
-                let applied = self.content.apply(&none, None)?;
+                let applied = self.content.apply(&none, None, None)?;
                 let sequence = self.log.push(json!({"payload": none}))?;
                 // `applied` stays false (no patch, no new revision), but the session did change: `changed` and the new
                 // numbers say so, so that a host that journals what it applied (#250) does not miss it.
@@ -1311,11 +1350,14 @@ impl EngineSession {
                 self.summary(with_scene)?
             };
             if has_payload {
+                self.refresh_graph_ids();
                 let graph = self
                     .snapshot
                     .as_ref()
                     .map(|s| s.source_graph.as_deref().unwrap_or(&s.graph));
-                let content = self.content.apply(&v["payload"], graph)?;
+                let content = self
+                    .content
+                    .apply(&v["payload"], graph, self.graph_ids.as_ref())?;
                 answer["contentRevision"] = content["contentRevision"].clone();
             }
             Ok(answer)
@@ -1860,6 +1902,19 @@ mod tests {
 }
 
 /// The part of a `payload` request that a change log keeps and a replica applies: `set`, `unset`, `clear`.
+/// `payload_part` of a request that is no longer needed: the parts are moved.
+fn payload_part_owned(v: &mut Value) -> Value {
+    let mut part = json!({});
+    if let Some(map) = v.as_object_mut() {
+        for key in ["set", "unset", "clear", "dropKeys", "loaded"] {
+            if let Some(x) = map.remove(key) {
+                part[key] = x;
+            }
+        }
+    }
+    part
+}
+
 fn payload_part(v: &Value) -> Value {
     let mut part = json!({});
     for key in ["set", "unset", "clear", "dropKeys", "loaded"] {

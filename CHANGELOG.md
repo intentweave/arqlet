@@ -5,6 +5,23 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Content in columns, and property indexes (#304; provisional).** A session keeps the properties of nodes and edges as one
+  column per key indexed by row (booleans as bits, integers, floats, strings in an arena, generic JSON where the values are not
+  uniform; pages of 1024 rows, so a key that few elements use costs only the pages they fall in; a presence bit per row), instead
+  of a map per element. Everything at the JSON boundary is unchanged, byte for byte: `payload`, `content`, `details`, `find`, the
+  change log, export and load, the marks of the demand protocol (`loaded`, `except`, rows). `query` reads a property by the
+  element's position in the graph (a row map kept with the query store) without a look-up by id or a conversion of JSON, and
+  builds, on first use of a key, an ordered index over the nodes that have it (kept in the session's query cache, made again
+  when the column changes) that serves `n.k = v`, `n.k IN [...]` and `ORDER BY n.k [DESC] [SKIP s] LIMIT k` (`GraphStore`
+  gains the optional `nodes_with_property`, `nodes_ordered_by`, `property_reads_cleanly`; `PayloadSource` gains
+  `node_property_at`, `edge_property_at`, `node_equal`, `node_order`, `key_reads_cleanly`; scan defaults). A seek is used only
+  where it gives the scan's answer: a column of one type, content that is complete (a session that loads on demand scans, so
+  demands are the scan's), and for `ORDER BY` only when the operations would run to the end within the budget and the row limit
+  (otherwise they run as they are and say what stops them); the steps counted are the scan's. Tests:
+  `crates/runtime/tests/content_columns.rs` (seeded random requests against a copy of the map form, 4000 equality seeks and
+  5000 order seeks compared with the scan, across patches and under budgets), `tools/content-differential.py` (the same
+  messages to the revision before and after, `changesSince` included: identical answers). A `payload` no longer walks the whole graph: the count of content that names ids the graph lacks (`unknownNodes`, `unknownEdges`) is kept incrementally against id tables of the source graph (made once per graph), and a request read from text moves its parts into the change log instead of copying them (200k nodes, engine only: 4.2 s to 0.67 s to load all content, and a payload of 100 values 381 ms to 0.12 ms). Measurements: `benchmarks/results/content-columns-20261201.md`.
+
 - **Patch and toggle projection in one walk (#262, step 3, first part).** An abstracting view (level of detail, communities,
   lifted edges) projects, lifts and merges the edges by pair in one walk over the edges by index
   (`arqlet_view::project_merged_indexed`), without the copy of every edge the view shows only to merge it; containers are
