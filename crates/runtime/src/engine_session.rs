@@ -155,6 +155,22 @@ impl EngineSession {
         self.query_cache.stats()
     }
 
+    /// Provisional (#344; tests and debugging): whether the row maps and property indexes the query store kept equal a fresh
+    /// build from the session's graph and content. `Err` names the first difference.
+    #[doc(hidden)]
+    pub fn verify_query_index(&self) -> Result<(), String> {
+        match self.snapshot.as_ref() {
+            Some(snapshot) => self.query_cache.verify(snapshot, &self.content),
+            None => Ok(()),
+        }
+    }
+
+    /// Provisional (#344; tests): forgets the query store's index, so that the next query builds it from scratch.
+    #[doc(hidden)]
+    pub fn drop_query_index(&mut self) {
+        self.query_cache.clear();
+    }
+
     /// Whether a deferred layout is pending (`layoutPending` of the answers).
     pub fn layout_pending(&self) -> bool {
         self.pending.is_some()

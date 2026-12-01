@@ -124,6 +124,16 @@ pub trait PayloadSource {
     fn node_equal(&self, _key: &str, _value: &Value, _nodes: usize) -> Option<(Vec<u32>, bool)> {
         None
     }
+    /// Provisional (#344): the positions (ascending) of the nodes for which `n.key <range>` is true, and whether every node has a
+    /// value, under the conditions of [`node_equal`](Self::node_equal). The default has none.
+    fn node_range(
+        &self,
+        _key: &str,
+        _range: &arqlet_query::PropertyRange,
+        _nodes: usize,
+    ) -> Option<(Vec<u32>, bool)> {
+        None
+    }
     /// Provisional (#304): the nodes that have a value of `key`, ordered by it, under the same conditions as
     /// [`node_equal`](Self::node_equal). The default has none.
     fn node_order(&self, _key: &str, _nodes: usize) -> Option<std::sync::Arc<NodeOrder>> {
@@ -1026,6 +1036,23 @@ impl GraphStore for ModelStore<'_> {
         let (positions, total) = self
             .payload
             .node_equal(key, value, self.graph.nodes.len())?;
+        Some(PropertySeek {
+            nodes: positions.into_iter().map(NodeId).collect(),
+            total,
+        })
+    }
+
+    fn nodes_in_range(
+        &self,
+        key: &str,
+        range: &arqlet_query::PropertyRange,
+    ) -> Option<PropertySeek> {
+        if VIRTUAL_KEYS.contains(&key) || self.payload.on_demand() {
+            return None;
+        }
+        let (positions, total) = self
+            .payload
+            .node_range(key, range, self.graph.nodes.len())?;
         Some(PropertySeek {
             nodes: positions.into_iter().map(NodeId).collect(),
             total,

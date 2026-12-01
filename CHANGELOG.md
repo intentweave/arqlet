@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Property indexes follow patches, and range seeks (#344; provisional).** A `patch` no longer drops the
+  query store's row maps and property indexes: the positions are renumbered as `ModelIndex::apply_patch` renumbers the
+  structure (nodes that stay keep their order, removed ones go, added ones come last, those with a value are merged in) while the
+  content's row assignment and the column are the ones they were made from; anything else is made again at the next query.
+  `n.k < v`, `<=`, `>`, `>=` (the constant on either side) and `n.k STARTS WITH p` on a typed column are seeks through the
+  sorted index (`GraphStore::nodes_in_range`, `PropertyRange`; `PayloadSource::node_range`; scan defaults) with the scan's step
+  charging, row limits, errors and `skippedValues`. Results: `benchmarks/results/index-carry-range-20261201.md`. Tests:
+  `content_columns.rs` (range queries against the scan over the map form; `carried_indexes_answer_as_fresh_ones`),
+  `tools/content-differential.py`.
+
 - **Content in columns, and property indexes (#304; provisional).** A session keeps the properties of nodes and edges as one
   column per key indexed by row (booleans as bits, integers, floats, strings in an arena, generic JSON where the values are not
   uniform; pages of 1024 rows, so a key that few elements use costs only the pages they fall in; a presence bit per row), instead

@@ -15,7 +15,7 @@ use crate::plan::{
     AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Slot,
     SortKey,
 };
-use crate::store::{Direction, EdgeRef, GraphStore};
+use crate::store::{Direction, EdgeRef, GraphStore, PropertyRange};
 use crate::value::{EdgeId, NodeId, Value};
 use crate::QueryError;
 use std::cell::{Cell, RefCell};
@@ -332,8 +332,8 @@ impl Run<'_> {
         }
     }
 
-    /// The candidates of a `WHERE` whose leftmost condition is `n.key = X` or `n.key IN [X, …]` on a payload key with a
-    /// constant: the nodes where it is true, ascending (provisional, #304). A rejected row has nothing after the condition
+    /// The candidates of a `WHERE` whose leftmost condition is `n.key = X`, `n.key IN [X, …]`, `n.key < X` (also `<=`, `>`, `>=`,
+    /// and the constant on the left) or `n.key STARTS WITH X` on a payload key with a constant: the nodes where it is true, ascending (provisional, #304). A rejected row has nothing after the condition
     /// evaluated when the condition is the whole `WHERE`, or when it is false (not null) for every node that is not a
     /// candidate: that is what `total` says.
     fn filter_seek(&self, filter: &Expr, slot: Slot) -> Option<Vec<NodeId>> {
@@ -351,17 +351,51 @@ impl Run<'_> {
         };
         let found = match condition {
             Expr::Compare(a, links) => {
-                let [(CmpOp::Eq, b)] = links.as_slice() else {
+                let [(op, b)] = links.as_slice() else {
                     return None;
                 };
-                let (property, constant) = if on_slot(a) {
-                    (&**a, b)
+                let (property, constant, flipped) = if on_slot(a) {
+                    (&**a, b, false)
                 } else if on_slot(b) {
-                    (b, &**a)
+                    (b, &**a, true)
                 } else {
                     return None;
                 };
-                self.property_seek(&key_of(property), constant)?
+                if *op == CmpOp::Eq {
+                    self.property_seek(&key_of(property), constant)?
+                } else {
+                    // `c < n.k` is `n.k > c`.
+                    let op = match (op, flipped) {
+                        (CmpOp::Ne, _) => return None,
+                        (op, false) => *op,
+                        (CmpOp::Lt, true) => CmpOp::Gt,
+                        (CmpOp::Gt, true) => CmpOp::Lt,
+                        (CmpOp::Le, true) => CmpOp::Ge,
+                        (CmpOp::Ge, true) => CmpOp::Le,
+                        (op, true) => *op,
+                    };
+                    let value = match self.anchor_value(constant)? {
+                        v @ (Value::Int(_)
+                        | Value::Float(_)
+                        | Value::String(_)
+                        | Value::Bool(_)) => v,
+                        _ => return None,
+                    };
+                    let range = match op {
+                        CmpOp::Lt => PropertyRange::Lt(value),
+                        CmpOp::Le => PropertyRange::Le(value),
+                        CmpOp::Gt => PropertyRange::Gt(value),
+                        _ => PropertyRange::Ge(value),
+                    };
+                    self.store.nodes_in_range(&key_of(property), &range)?
+                }
+            }
+            Expr::Binary(BinOp::StartsWith, property, prefix) if on_slot(property) => {
+                let Value::String(prefix) = self.anchor_value(prefix)? else {
+                    return None;
+                };
+                self.store
+                    .nodes_in_range(&key_of(property), &PropertyRange::StartsWith(prefix))?
             }
             Expr::In(property, list) if on_slot(property) => {
                 let key = key_of(property);
