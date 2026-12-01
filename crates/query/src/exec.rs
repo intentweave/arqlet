@@ -116,6 +116,12 @@ impl Run<'_> {
             let (next, used) = match op {
                 Op::ScanNodes { slot, label, props } => {
                     if i == 0 {
+                        if let Some((out, used)) = self.ordered_from_index(plan)? {
+                            rows = out;
+                            self.within_row_limit(rows.len())?;
+                            i += used;
+                            continue;
+                        }
                         if let Some(Op::Aggregate { keys, aggregates }) = plan.ops.get(1) {
                             if let Some(out) =
                                 self.counts_from_index(*slot, label, props, keys, aggregates)?
@@ -204,6 +210,9 @@ impl Run<'_> {
                 {
                     seek = Some((found, false));
                 }
+            } else if let Some(found) = self.property_seek(key, expr) {
+                // The properties of the pattern are checked for every node, in order; the seek only names the candidates.
+                seek = Some((found.nodes, false));
             }
         } else if let Some(filter) = filter {
             if let Some(expr) = id_conjunct(filter, slot) {
@@ -213,6 +222,8 @@ impl Run<'_> {
                 {
                     seek = Some((found, true));
                 }
+            } else if let Some(found) = self.filter_seek(filter, slot) {
+                seek = Some((found, true));
             }
         }
         // The label list, to count the rows a fused filter would have seen and to scan a label.
@@ -298,6 +309,223 @@ impl Run<'_> {
         }
         self.tick_each((per_row as u64).saturating_mul(rows.len() as u64) - charged)?;
         Ok((result, 2))
+    }
+
+    /// A constant (a literal or a parameter, or a list of them) for a seek; `None` for anything else, so that the scan decides.
+    fn anchor_value(&self, expr: &Expr) -> Option<Value> {
+        let constant = |e: &Expr| matches!(e, Expr::Literal(_) | Expr::Param(_));
+        let ok = match expr {
+            Expr::List(items) => items.iter().all(constant),
+            e => constant(e),
+        };
+        if !ok {
+            return None;
+        }
+        self.eval(expr, &vec![Value::Null; self.slots.get()]).ok()
+    }
+
+    /// The nodes whose payload property `key` equals the constant `expr` (provisional, #304), when the store seeks it.
+    fn property_seek(&self, key: &str, expr: &Expr) -> Option<crate::store::PropertySeek> {
+        match self.anchor_value(expr)? {
+            Value::List(_) | Value::Null | Value::Map(_) | Value::Node(_) | Value::Edge(_) => None,
+            value => self.store.nodes_with_property(key, &value),
+        }
+    }
+
+    /// The candidates of a `WHERE` whose leftmost condition is `n.key = X` or `n.key IN [X, …]` on a payload key with a
+    /// constant: the nodes where it is true, ascending (provisional, #304). A rejected row has nothing after the condition
+    /// evaluated when the condition is the whole `WHERE`, or when it is false (not null) for every node that is not a
+    /// candidate: that is what `total` says.
+    fn filter_seek(&self, filter: &Expr, slot: Slot) -> Option<Vec<NodeId>> {
+        fn leftmost(filter: &Expr) -> (&Expr, bool) {
+            match filter {
+                Expr::Binary(BinOp::And, left, _) => (leftmost(left).0, false),
+                other => (other, true),
+            }
+        }
+        let (condition, exact) = leftmost(filter);
+        let on_slot = |e: &Expr| matches!(e, Expr::Property(base, _) if **base == Expr::Slot(slot));
+        let key_of = |e: &Expr| match e {
+            Expr::Property(_, key) => key.clone(),
+            _ => String::new(),
+        };
+        let found = match condition {
+            Expr::Compare(a, links) => {
+                let [(CmpOp::Eq, b)] = links.as_slice() else {
+                    return None;
+                };
+                let (property, constant) = if on_slot(a) {
+                    (&**a, b)
+                } else if on_slot(b) {
+                    (b, &**a)
+                } else {
+                    return None;
+                };
+                self.property_seek(&key_of(property), constant)?
+            }
+            Expr::In(property, list) if on_slot(property) => {
+                let key = key_of(property);
+                let Value::List(items) = self.anchor_value(list)? else {
+                    return None;
+                };
+                let mut nodes: Vec<NodeId> = Vec::new();
+                let mut total = true;
+                for item in &items {
+                    if matches!(item, Value::List(_) | Value::Null | Value::Map(_)) {
+                        return None;
+                    }
+                    let one = self.store.nodes_with_property(&key, item)?;
+                    total &= one.total;
+                    nodes.extend(one.nodes);
+                }
+                nodes.sort_unstable();
+                nodes.dedup();
+                crate::store::PropertySeek { nodes, total }
+            }
+            _ => return None,
+        };
+        (exact || found.total).then_some(found.nodes)
+    }
+
+    /// `MATCH (n[:L]) [WHERE n.k IS NOT NULL] RETURN … ORDER BY n.k [DESC] [SKIP s] LIMIT k` as the first operations of a plan
+    /// (provisional, #304), read from the store's order of `k`: the page only, with the steps and limits of the operations one
+    /// by one. Used only when those operations would run to the end within the budget and the row limit (otherwise they run
+    /// as they are and say what stops them), and when the page is a cut of the rows. Returns the rows and the operations taken.
+    fn ordered_from_index(&self, plan: &Plan) -> Result<Option<(Vec<Row>, usize)>, QueryError> {
+        let ops = &plan.ops;
+        let Some(Op::ScanNodes { slot, label, props }) = ops.first() else {
+            return Ok(None);
+        };
+        if !props.is_empty() {
+            return Ok(None);
+        }
+        let is_property = |e: &Expr| -> Option<String> {
+            match e {
+                Expr::Property(base, key) if **base == Expr::Slot(*slot) => Some(key.clone()),
+                _ => None,
+            }
+        };
+        let mut at = 1;
+        let mut present_key: Option<String> = None;
+        if let Some(Op::Filter(Expr::IsNull(inner, true))) = ops.get(at) {
+            present_key = Some(match is_property(inner) {
+                Some(k) => k,
+                None => return Ok(None),
+            });
+            at += 1;
+        }
+        let mut project: Option<&Vec<(Expr, Slot)>> = None;
+        if let Some(Op::Project {
+            items,
+            distinct: false,
+        }) = ops.get(at)
+        {
+            for (expr, _) in items {
+                let clean = match expr {
+                    Expr::Slot(s) => s == slot,
+                    e => is_property(e).is_some_and(|k| self.store.property_reads_cleanly(&k)),
+                };
+                if !clean {
+                    return Ok(None);
+                }
+            }
+            project = Some(items);
+            at += 1;
+        }
+        let Some(Op::Sort(keys)) = ops.get(at) else {
+            return Ok(None);
+        };
+        let [sort] = keys.as_slice() else {
+            return Ok(None);
+        };
+        let key = match &sort.expr {
+            Expr::Slot(p) => {
+                let Some((e, _)) = project.and_then(|items| items.iter().find(|(_, s)| s == p))
+                else {
+                    return Ok(None);
+                };
+                match is_property(e) {
+                    Some(k) => k,
+                    None => return Ok(None),
+                }
+            }
+            e => match is_property(e) {
+                Some(k) => k,
+                None => return Ok(None),
+            },
+        };
+        if present_key.as_ref().is_some_and(|k| *k != key) {
+            return Ok(None);
+        }
+        at += 1;
+        let (skip, limit) = match (ops.get(at), ops.get(at + 1)) {
+            (Some(Op::Skip(s)), Some(Op::Limit(l))) => (Some(s), l),
+            (Some(Op::Limit(l)), _) => (None, l),
+            _ => return Ok(None),
+        };
+        let used = at + if skip.is_some() { 2 } else { 1 };
+        // The counts as `sort_top` reads them (a bad count is reported by the plain operations).
+        let steps = self.steps.get();
+        let counts = (|| -> Result<(usize, usize), QueryError> {
+            let s = match skip {
+                Some(e) => self.count(e, "SKIP")?,
+                None => 0,
+            };
+            Ok((s, self.count(limit, "LIMIT")?))
+        })();
+        self.steps.set(steps);
+        let Ok((skipped, take)) = counts else {
+            return Ok(None);
+        };
+        let Some(page) = self.store.nodes_ordered_by(
+            &key,
+            label.as_deref(),
+            sort.descending,
+            present_key.is_some(),
+            skipped,
+            take,
+        ) else {
+            return Ok(None);
+        };
+        let after_scan = page.candidates;
+        let at_sort = if present_key.is_some() {
+            page.with_value
+        } else {
+            page.candidates
+        };
+        if skipped.saturating_add(take) >= at_sort {
+            return Ok(None);
+        }
+        // Steps of the operations: the scan (every node), the filter (each row), the projection and the sort (each row kept).
+        let n = self.store.node_count() as u64;
+        let mut total = n;
+        if present_key.is_some() {
+            total = total.saturating_add(after_scan as u64);
+        }
+        if project.is_some() {
+            total = total.saturating_add(at_sort as u64);
+        }
+        total = total.saturating_add(at_sort as u64);
+        if self.steps.get().saturating_add(total) > self.limits.max_steps
+            || after_scan > self.limits.max_rows
+            || at_sort > self.limits.max_rows
+        {
+            return Ok(None);
+        }
+        self.tick_each(total)?;
+        let mut rows = Vec::with_capacity(page.nodes.len());
+        for node in &page.nodes {
+            let mut row = vec![Value::Null; self.slots.get()];
+            row[*slot] = Value::Node(*node);
+            if let Some(items) = project {
+                let source = row.clone();
+                for (expr, to) in items {
+                    row[*to] = self.eval(expr, &source)?;
+                }
+            }
+            rows.push(row);
+        }
+        Ok(Some((rows, used)))
     }
 
     /// `MATCH (n) RETURN labels(n) | n.kind, count(*) | count(n)` and `MATCH (n:L) RETURN count(*)`, first operations of the

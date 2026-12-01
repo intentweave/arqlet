@@ -275,6 +275,20 @@ Each step is useful on its own, behind an option or a new operation, and measure
 - **R1 — content in the engine session.** An operation `payload` (set, unset, per key, with `contentRevision`); `details`
   answers the properties of a node or edge, `find` can search a named key. *Exit:* serialized snapshots unchanged when no
   payload is loaded; unknown ids ignored and counted; memory per node with and without a payload measured and recorded.
+- **R1 addendum (#304) — content in columns.** The map per element (about 740 B per node, `content-memory-20261122.md`) became
+  one column per key indexed by row: a side holds rows (ids numbered in the order they first came, kept until the side is
+  cleared) and, per key, pages of 1024 rows allocated where a row has a value, each typed while its values are uniform
+  (bits, `i64`, `f64`, a string arena) and generic otherwise, with a presence bit per row (absent is not `null`). The unit of
+  "loaded" stays the key and the kind of the demand protocol; the marks are unchanged and still by id. Why not a family per
+  `(kind, key)`: content is keyed by id and independent of the structure (ids the graph does not have are kept, stateless
+  requests have no graph), so families would make content follow every `patch` that changes a kind, and `apply` would need
+  the kind of each id (a look-up the content does not have); the pages give the two things families are for (a key one kind
+  uses does not cost a slot per element, a key typed differently per kind is typed per page) when the kinds are loaded in
+  blocks, and degrade to generic pages when they take turns. Label sets (#303) change nothing here. Indexes are per key
+  over all elements, built on first use and kept in the session's query cache. Layouts of rows and the stamp of each column
+  are process-unique numbers, so that what is derived from them (row maps by position, property indexes) is valid exactly
+  while the number is unchanged. The estimate of a `change` (`CONTENT_PER_PAYLOAD_BYTE`) was calibrated on the map form and is
+  left as it was: it now over-estimates.
 - **R2 — a change log in the session.** `patch` and `payload` produce numbered changes; `changesSince(revision)` answers
   them or asks for a resync; the log is bounded by count and bytes. *Exit:* replaying the log on the old snapshot equals
   the new snapshot, byte for byte, over seeded sequences; stale intents refused.
