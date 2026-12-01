@@ -453,19 +453,43 @@ fn project_view_on(
     options: &LayoutOptions,
     merge: bool,
 ) -> Result<View, String> {
-    let containers: BTreeSet<&str> = view
-        .nodes
-        .iter()
-        .filter_map(|n| n.parent_id.as_deref())
-        .collect();
+    let filtered = derives_groups(options) || options.hidden.compacts();
+    // The containers are looked at only under a filter (#262: a view of a million nodes collected them for nothing). With
+    // the view's index (valid for it) a container is a flag; else the parents of the nodes are collected.
+    let collected: Option<BTreeSet<&str>> = (filtered && validated.is_none()).then(|| {
+        view.nodes
+            .iter()
+            .filter_map(|n| n.parent_id.as_deref())
+            .collect()
+    });
+    let is_container = |id: &str| match (validated, &collected) {
+        (Some(index), _) => index.node.get(id).is_some_and(|i| index.container[i]),
+        (None, Some(set)) => set.contains(id),
+        (None, None) => true,
+    };
     let collapsed: BTreeSet<String> = collapsed
         .iter()
-        .filter(|id| {
-            !(derives_groups(options) || options.hidden.compacts())
-                || containers.contains(id.as_str())
-        })
+        .filter(|id| !filtered || is_container(id.as_str()))
         .cloned()
         .collect();
+    // Provisional (#262): an abstracting view's projection, lift and merge by pair in one walk over the edges.
+    if let Some(index) = validated {
+        if merge && aggregates(options) && abstracts(options) {
+            if let Some((projected, weights)) = arqlet_view::project_merged_indexed(
+                &view,
+                index,
+                &collapsed,
+                options.lifts_edges(),
+            )? {
+                return Ok(View {
+                    graph: view,
+                    collapsed,
+                    projected,
+                    weights,
+                });
+            }
+        }
+    }
     let mut projected = match validated {
         Some(index) => arqlet_view::project_indexed(&view, index, &collapsed)?,
         None => arqlet_view::project(&view, &collapsed)?,

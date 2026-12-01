@@ -28,7 +28,11 @@ test('native: a session dropped for the byte limit between every two requests an
   const seen = [];
   for (const step of steps) {
     seen.push(json(await step(session)));
-    assert.equal((await other.toggle('g0')).ok, true);
+    // The session's own background work (a checkpoint queued behind the step) would run beside the other session's recovery
+    // and drop its rebuilt session for the limit in the middle of the replay (#328): the test means one request at a time.
+    await session.settled();
+    const answer = await other.toggle('g0');
+    assert.equal(answer.ok, true, `other: ${answer.error}`);
   }
   assert.deepEqual(seen, baseline);
   assert.ok(session.recovery.recoveries >= steps.length - 2, `recoveries: ${session.recovery.recoveries}`);

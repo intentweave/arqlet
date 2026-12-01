@@ -22,6 +22,34 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   5000 order seeks compared with the scan, across patches and under budgets), `tools/content-differential.py` (the same
   messages to the revision before and after, `changesSince` included: identical answers). A `payload` no longer walks the whole graph: the count of content that names ids the graph lacks (`unknownNodes`, `unknownEdges`) is kept incrementally against id tables of the source graph (made once per graph), and a request read from text moves its parts into the change log instead of copying them (200k nodes, engine only: 4.2 s to 0.67 s to load all content, and a payload of 100 values 381 ms to 0.12 ms). Measurements: `benchmarks/results/content-columns-20261201.md`.
 
+- **Patch and toggle projection in one walk (#262, step 3, first part).** An abstracting view (level of detail, communities,
+  lifted edges) projects, lifts and merges the edges by pair in one walk over the edges by index
+  (`arqlet_view::project_merged_indexed`), without the copy of every edge the view shows only to merge it; containers are
+  looked up in the view's index instead of being collected from all nodes, and a patch copies the view's nodes only where it
+  has communities. Answers are byte-identical (tests `one_walk_gives_the_projection_lift_and_merge_of_three_steps`,
+  `the_merged_projection_is_the_projection_of_three_steps`; default fingerprints). A small patch on a resident session of
+  1M nodes, indicative on a busy machine: about 2.0 s to about 0.5 s with the layout immediate, about 0.5 s to 0.44 s deferred
+  (the rest is the copy of the node and edge lists and freeing the old ones); `benchmarks/results/patch-cost-20261201.md`.
+
+- **Session cache across pods (#279, part B; provisional; docs and example only, no engine change).** `examples/graph-store`
+  gains `pod-router.mjs` (rendezvous hashing of the source id over the pods that are up: a pure function, only a leaving or
+  joining pod's sources move), `shared-snapshot-store.mjs` (a store of snapshot records by source id and revision, in memory and on a
+  shared folder, where a put of an older revision never replaces a newer one, and `withSharedSnapshots` as the cache's
+  `loadSnapshot` and `saveSnapshot`, optionally only for the database's exact revision) and `pods.mjs` (three pods, an owner
+  removed and restarted, each starting from the store). Tests: `pods.test.mjs` (warm start answers like a fresh import, a
+  revision mismatch falls back to an import or a `diff`, a late put does not roll the store back). The integration guide has a
+  section on it. Nothing is measured across pods. The source cache also treats the serde error an older engine gives for `layoutMode`
+  (`invalid type: null, expected struct Snapshot`) as "engine lacks the operation" and falls back.
+
+- **Progressive details in the view controller (#336; provisional).** `createViewController(session, {resolveDemand})` keeps
+  the selection of a node or edge on a session in demand mode (#278), where `details` answers a demand: `state.details` is the
+  structure from the scene at once (`properties: 'loading'`), then the full details once `resolveDemand(demand)` has loaded the
+  properties (bounded by `demandRounds`); a result for another selection, revision or view is discarded; a failing load publishes
+  `properties: 'error'` with `propertiesError` and keeps the selection. `hover` prefetches the element under the pointer
+  (`prefetchDelay`), `view.prefetch({nodeIds, edgeIds})` and the option `prefetchVisible` (off by default) load rows ahead, once
+  per revision. `cache.resolve(sourceId, demand)` of the source cache is the matching `resolveDemand`. Sessions with full
+  content are unchanged. The playground shows properties in its details line and has a demo page (`demand.html`).
+
 - **Query store (#314, first part; provisional).** the kept `ModelIndex` holds the edges of each node as a CSR per direction (an
   offset per node into one array of edge ids, in graph order, so row order and answers are unchanged) with a small overlay for
   touched rows, and a `patch` (also inside `change` and an applied `diff`) carries it over instead of dropping it: added and
