@@ -100,7 +100,7 @@ pub fn details_answer_on_with(
     if let Some(id) = node_id {
         let mut node = node_details(snapshot, canonical, &map, id)?;
         if let Some(properties) = content.and_then(|c| c.node(id)) {
-            node.properties = properties.clone();
+            node.properties = properties;
         }
         answer.node = Some(node);
     }
@@ -113,10 +113,7 @@ pub fn details_answer_on_with(
             source: e.source.clone(),
             target: e.target.clone(),
             route: carried.clone(),
-            properties: content
-                .and_then(|c| c.edge(&e.id))
-                .cloned()
-                .unwrap_or_default(),
+            properties: content.and_then(|c| c.edge(&e.id)).unwrap_or_default(),
         });
         // The line asked for, else the one that carries the edge.
         let line = if map.drawn.contains_key(id) || snapshot.routes.iter().any(|r| r.id == id) {

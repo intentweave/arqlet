@@ -170,10 +170,8 @@ pub fn find_answer_on_with(
             let label = n.label.to_lowercase();
             if let Some(key) = key {
                 // Ranked by how the property's value matches; ties by label and id as below.
-                let value = content
-                    .and_then(|c| c.node(&n.id))
-                    .and_then(|p| p.get(key))?;
-                let best = rank(&searchable(value)?, &query)?;
+                let value = content.and_then(|c| c.side(true).value(&n.id, key))?;
+                let best = rank(&searchable(&value)?, &query)?;
                 return Some((best, label, n));
             }
             let best = match (rank(&label, &query), rank(&n.id.to_lowercase(), &query)) {
@@ -212,7 +210,7 @@ pub fn find_answer_on_with(
                 kind: n.kind.clone(),
                 parents,
                 shown_as: map.owner(&n.id),
-                value: key.and_then(|key| content?.node(&n.id)?.get(key).cloned()),
+                value: key.and_then(|key| content?.side(true).value(&n.id, key)),
             }
         })
         .collect();

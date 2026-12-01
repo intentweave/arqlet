@@ -6,9 +6,15 @@
 //! Ids the structure does not have are **kept and counted**, never refused or dropped (ADR 0023 §1): they take effect when
 //! a later change adds the node or edge. A key named like a property the model already has (`id`, `kind`, `label`,
 //! `parentId`, `weight`) is refused, not silently overridden (ADR 0021, M0 item 1).
+//!
+//! In memory (#304) the properties are columns, one per key, indexed by row (`property_columns`); the JSON a request brings
+//! and an answer carries is unchanged, byte for byte.
+use crate::property_columns::Side;
+pub use crate::property_columns::{Cell, Kind, Properties};
 use arqlet_model::Graph;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The keys a query sees from the model itself; content may not use them.
 pub const VIRTUAL_KEYS: [&str; 5] = ["id", "kind", "label", "parentId", "weight"];
@@ -21,16 +27,13 @@ pub(crate) fn reserved_key_error(key: &str, id: &str) -> String {
     )
 }
 
-/// Properties by id: id → key → value. Values are JSON (null, boolean, integer, float, string, list, map); an integer stays
-/// an integer.
-pub type Properties = BTreeMap<String, BTreeMap<String, Value>>;
-
-/// The content of a session: properties of nodes and of edges, and the revision of the last change.
+/// The content of a session: properties of nodes and of edges, and the revision of the last change. The two sides are
+/// shared copy-on-write, so that holding the content to restore it (a change that fails) costs nothing until it changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Content {
     pub revision: u64,
-    pub nodes: Properties,
-    pub edges: Properties,
+    nodes: Arc<Side>,
+    edges: Arc<Side>,
     /// Provisional (#278): which properties are loaded, when the host loads them on demand. `None` (the default and the state
     /// after an import): the content is complete, and a key an element lacks reads as null. `Some`: a key an element lacks
     /// is *not loaded* unless a mark says it is, and an operation that needs it answers a demand instead.
@@ -259,7 +262,26 @@ impl Loaded {
     }
 }
 
+/// What `apply` has to do before it may change anything.
+enum Check {
+    /// Nothing in the request can fail any more: it may be applied in place.
+    Fast,
+    /// An error that depends on the state (a key of an `unset` that is not a string is only looked at when the id has
+    /// properties) may come up: apply to a copy, and keep it only when it works.
+    Copy,
+}
+
 impl Content {
+    /// Content of two property tables (what a `content` answer or a stateless request carries), with no marks.
+    pub fn from_tables(nodes: &Properties, edges: &Properties) -> Content {
+        Content {
+            revision: 0,
+            nodes: Arc::new(Side::from_properties(nodes)),
+            edges: Arc::new(Side::from_properties(edges)),
+            loaded: None,
+        }
+    }
+
     /// The content as a `content` request answers it (`contentRevision`, `nodes`, `edges`), for a recycled engine.
     pub fn from_answer(v: &Value) -> Result<Content, String> {
         let table = |part: &str| -> Result<Properties, String> {
@@ -274,8 +296,8 @@ impl Content {
                 .get("contentRevision")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
-            nodes: table("nodes")?,
-            edges: table("edges")?,
+            nodes: Arc::new(Side::from_properties(&table("nodes")?)),
+            edges: Arc::new(Side::from_properties(&table("edges")?)),
             loaded: match v.get("loaded").filter(|l| !l.is_null()) {
                 Some(l) => {
                     let mut loaded = Loaded::default();
@@ -287,15 +309,32 @@ impl Content {
         })
     }
 
+    /// The nodes' side (`nodes`) or the edges'.
+    pub fn side(&self, nodes: bool) -> &Side {
+        if nodes {
+            &self.nodes
+        } else {
+            &self.edges
+        }
+    }
+
+    /// The nodes' properties as the JSON form (id → key → value).
+    pub fn node_properties(&self) -> Properties {
+        self.nodes.to_properties()
+    }
+
+    /// The edges' properties as the JSON form.
+    pub fn edge_properties(&self) -> Properties {
+        self.edges.to_properties()
+    }
+
     /// Whether the property `key` of the element `id` (kind `kind`) is known: present, or the content is complete, or it
     /// was loaded as absent.
     pub fn known(&self, nodes: bool, id: &str, kind: &str, key: &str) -> bool {
         match &self.loaded {
             None => true,
             Some(loaded) => {
-                let table = if nodes { &self.nodes } else { &self.edges };
-                table.get(id).is_some_and(|p| p.contains_key(key))
-                    || loaded.is_loaded(nodes, id, kind, key)
+                self.side(nodes).has_key(id, key) || loaded.is_loaded(nodes, id, kind, key)
             }
         }
     }
@@ -305,13 +344,162 @@ impl Content {
     }
 
     /// The properties of a node, if it has any.
-    pub fn node(&self, id: &str) -> Option<&BTreeMap<String, Value>> {
+    pub fn node(&self, id: &str) -> Option<BTreeMap<String, Value>> {
         self.nodes.get(id)
     }
 
     /// The properties of an edge, if it has any.
-    pub fn edge(&self, id: &str) -> Option<&BTreeMap<String, Value>> {
+    pub fn edge(&self, id: &str) -> Option<BTreeMap<String, Value>> {
         self.edges.get(id)
+    }
+
+    /// Whether a node has properties (without reading them).
+    pub fn has_node(&self, id: &str) -> bool {
+        self.nodes.has(id)
+    }
+
+    /// Whether an edge has properties.
+    pub fn has_edge(&self, id: &str) -> bool {
+        self.edges.has(id)
+    }
+
+    /// Heap bytes of the properties of both sides.
+    pub fn heap_bytes(&self) -> usize {
+        self.nodes.heap_bytes() + self.edges.heap_bytes()
+    }
+
+    /// Looks at a request before anything is changed. Refuses what `run` would refuse, in its order, as far as the state does
+    /// not matter.
+    fn check(&self, v: &Value) -> Result<Check, String> {
+        if let Some(keys) = v.get("dropKeys") {
+            for k in keys
+                .as_array()
+                .ok_or("payload dropKeys must be a list of keys")?
+            {
+                k.as_str().ok_or("payload keys are strings")?;
+            }
+        }
+        for part in ["nodes", "edges"] {
+            if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
+                let set = set
+                    .as_object()
+                    .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
+                for (id, properties) in set {
+                    let properties = properties.as_object().ok_or_else(|| {
+                        format!("payload set.{part}.{id} must map keys to values")
+                    })?;
+                    for key in properties.keys() {
+                        if VIRTUAL_KEYS.contains(&key.as_str()) {
+                            return Err(reserved_key_error(key, id));
+                        }
+                    }
+                }
+            }
+            if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
+                let unset = unset
+                    .as_object()
+                    .ok_or_else(|| format!("payload unset.{part} must map ids to lists of keys"))?;
+                for (id, keys) in unset {
+                    let keys = keys.as_array().ok_or_else(|| {
+                        format!("payload unset.{part}.{id} must be a list of keys")
+                    })?;
+                    if keys.iter().any(|k| !k.is_string()) {
+                        return Ok(Check::Copy);
+                    }
+                }
+            }
+        }
+        Ok(Check::Fast)
+    }
+
+    /// What happens to the marks: the new ones, or an error of the `loaded` description. Independent of the properties.
+    fn marks(&self, v: &Value, graph: Option<&Graph>) -> Result<Option<Loaded>, String> {
+        let mut loaded = self.loaded.clone();
+        if v.get("clear").and_then(Value::as_bool) == Some(true) && loaded.is_some() {
+            // What was loaded went with it (#278); a session that tracks keeps tracking, with nothing loaded.
+            loaded = Some(Loaded::default());
+        }
+        if let (Some(keys), Some(l)) =
+            (v.get("dropKeys").and_then(Value::as_array), loaded.as_mut())
+        {
+            let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+            l.drop_keys(&keys);
+        }
+        // Provisional (#278): what the host loaded with this change. `complete: true` says the content is complete from here
+        // on (tracking ends); any other description starts tracking, if it has not, and marks.
+        if let Some(description) = v.get("loaded").filter(|l| !l.is_null()) {
+            if description.get("complete").and_then(Value::as_bool) == Some(true) {
+                loaded = None;
+            } else {
+                loaded
+                    .get_or_insert_with(Loaded::default)
+                    .mark(description, graph)?;
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Changes the properties as the request says (`clear`, `dropKeys`, `set`, `unset`, in that order). Whether anything
+    /// changed. Fails only where `check` could not tell beforehand.
+    fn run(&mut self, v: &Value) -> Result<bool, String> {
+        let mut changed = false;
+        if v.get("clear").and_then(Value::as_bool) == Some(true) {
+            changed |= !self.is_empty();
+            Arc::make_mut(&mut self.nodes).clear();
+            Arc::make_mut(&mut self.edges).clear();
+        }
+        // Keys forgotten on every node and edge (ADR 0023 R7, `release` of content by key).
+        if let Some(keys) = v.get("dropKeys") {
+            let keys = keys
+                .as_array()
+                .ok_or("payload dropKeys must be a list of keys")?
+                .iter()
+                .map(|k| k.as_str().ok_or("payload keys are strings"))
+                .collect::<Result<Vec<&str>, _>>()?;
+            for side in [&mut self.nodes, &mut self.edges] {
+                // Only a side that holds one of the keys, or an empty row, is touched (the copy of a shared side is not made
+                // for nothing).
+                if keys.iter().any(|k| side.column(k).is_some()) || side.has_empty_row() {
+                    changed |= Arc::make_mut(side).drop_keys(&keys);
+                }
+            }
+        }
+        for (part, side) in [("nodes", &mut self.nodes), ("edges", &mut self.edges)] {
+            if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
+                let set = set
+                    .as_object()
+                    .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
+                for (id, properties) in set {
+                    let properties = properties.as_object().ok_or_else(|| {
+                        format!("payload set.{part}.{id} must map keys to values")
+                    })?;
+                    for key in properties.keys() {
+                        if VIRTUAL_KEYS.contains(&key.as_str()) {
+                            return Err(reserved_key_error(key, id));
+                        }
+                    }
+                    changed |= Arc::make_mut(side).set(id, properties);
+                }
+            }
+            if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
+                let unset = unset
+                    .as_object()
+                    .ok_or_else(|| format!("payload unset.{part} must map ids to lists of keys"))?;
+                for (id, keys) in unset {
+                    let keys = keys.as_array().ok_or_else(|| {
+                        format!("payload unset.{part}.{id} must be a list of keys")
+                    })?;
+                    if side.has(id) {
+                        let keys = keys
+                            .iter()
+                            .map(|k| k.as_str().ok_or("payload keys are strings"))
+                            .collect::<Result<Vec<&str>, _>>()?;
+                        changed |= Arc::make_mut(side).unset(id, &keys);
+                    }
+                }
+            }
+        }
+        Ok(changed)
     }
 
     /// Applies a `payload` request (`set`, `unset`, `clear`, optional `expectedContentRevision`) as one change: all of it
@@ -325,119 +513,45 @@ impl Content {
                 ));
             }
         }
-        let mut next = self.clone();
-        let mut changed = false;
-        if v.get("clear").and_then(Value::as_bool) == Some(true) {
-            changed |= !next.is_empty();
-            next.nodes.clear();
-            next.edges.clear();
-            // What was loaded went with it (#278); a session that tracks keeps tracking, with nothing loaded.
-            if next.loaded.is_some() {
-                next.loaded = Some(Loaded::default());
+        let check = self.check(v)?;
+        if matches!(check, Check::Fast) && self.revision < u64::MAX {
+            // Nothing can fail but the description of what was loaded, which is looked at first.
+            let loaded = self.marks(v, graph)?;
+            let changed = self.run(v)?;
+            self.loaded = loaded;
+            if changed {
+                self.revision += 1;
             }
-        }
-        // Keys forgotten on every node and edge (ADR 0023 R7, `release` of content by key).
-        if let Some(keys) = v.get("dropKeys") {
-            let keys = keys
-                .as_array()
-                .ok_or("payload dropKeys must be a list of keys")?
-                .iter()
-                .map(|k| k.as_str().ok_or("payload keys are strings"))
-                .collect::<Result<Vec<&str>, _>>()?;
-            if let Some(loaded) = next.loaded.as_mut() {
-                loaded.drop_keys(&keys);
-            }
-            for table in [&mut next.nodes, &mut next.edges] {
-                for properties in table.values_mut() {
-                    for key in &keys {
-                        changed |= properties.remove(*key).is_some();
-                    }
-                }
-                table.retain(|_, properties| !properties.is_empty());
-            }
-        }
-        for (part, table) in [("nodes", &mut next.nodes), ("edges", &mut next.edges)] {
-            if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
-                let set = set
-                    .as_object()
-                    .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
-                for (id, properties) in set {
-                    let properties = properties.as_object().ok_or_else(|| {
-                        format!("payload set.{part}.{id} must map keys to values")
-                    })?;
-                    for (key, value) in properties {
-                        if VIRTUAL_KEYS.contains(&key.as_str()) {
-                            return Err(reserved_key_error(key, id));
-                        }
-                        let entry = table.entry(id.clone()).or_default();
-                        if entry.get(key) != Some(value) {
-                            entry.insert(key.clone(), value.clone());
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
-                let unset = unset
-                    .as_object()
-                    .ok_or_else(|| format!("payload unset.{part} must map ids to lists of keys"))?;
-                for (id, keys) in unset {
-                    let keys = keys.as_array().ok_or_else(|| {
-                        format!("payload unset.{part}.{id} must be a list of keys")
-                    })?;
-                    if let Some(entry) = table.get_mut(id) {
-                        for key in keys {
-                            let key = key.as_str().ok_or("payload keys are strings")?;
-                            changed |= entry.remove(key).is_some();
-                        }
-                        if entry.is_empty() {
-                            table.remove(id);
-                        }
-                    }
-                }
-            }
-        }
-        // Provisional (#278): what the host loaded with this change. `complete: true` says the content is complete from here
-        // on (tracking ends); any other description starts tracking, if it has not, and marks.
-        if let Some(loaded) = v.get("loaded").filter(|l| !l.is_null()) {
-            if loaded.get("complete").and_then(Value::as_bool) == Some(true) {
-                next.loaded = None;
-            } else {
-                next.loaded
-                    .get_or_insert_with(Loaded::default)
-                    .mark(loaded, graph)?;
-            }
-        }
-        if changed {
-            next.revision = self
-                .revision
-                .checked_add(1)
-                .ok_or("Content revision overflow")?;
-            *self = next;
         } else {
-            // Marks of what was loaded are no change of the content: the revision stays.
-            self.loaded = next.loaded;
+            let mut next = self.clone();
+            let changed = next.run(v)?;
+            next.loaded = next.marks(v, graph)?;
+            if changed {
+                next.revision = self
+                    .revision
+                    .checked_add(1)
+                    .ok_or("Content revision overflow")?;
+                *self = next;
+            } else {
+                // Marks of what was loaded are no change of the content: the revision stays.
+                self.loaded = next.loaded;
+            }
         }
         Ok(self.summary(graph))
     }
 
     /// The revision and the counts: ids with properties, keys, and ids the structure does not have (kept, counted).
     pub fn summary(&self, graph: Option<&Graph>) -> Value {
-        let node_ids: Option<BTreeSet<&str>> =
+        // Only looked up, never iterated: a hash set (the ids of the whole graph are collected at every payload).
+        let node_ids: Option<std::collections::HashSet<&str>> =
             graph.map(|g| g.nodes.iter().map(|n| n.id.as_str()).collect());
-        let edge_ids: Option<BTreeSet<&str>> =
+        let edge_ids: Option<std::collections::HashSet<&str>> =
             graph.map(|g| g.edges.iter().map(|e| e.id.as_str()).collect());
-        let unknown = |table: &Properties, ids: &Option<BTreeSet<&str>>| {
-            ids.as_ref().map_or(0, |ids| {
-                table.keys().filter(|id| !ids.contains(id.as_str())).count()
-            })
+        let unknown = |side: &Side, ids: &Option<std::collections::HashSet<&str>>| {
+            ids.as_ref()
+                .map_or(0, |ids| side.ids().filter(|id| !ids.contains(id)).count())
         };
-        let keys: BTreeSet<&str> = self
-            .nodes
-            .values()
-            .chain(self.edges.values())
-            .flat_map(|p| p.keys().map(String::as_str))
-            .collect();
+        let keys: BTreeSet<&str> = self.nodes.keys().chain(self.edges.keys()).collect();
         let mut answer = json!({
             "ok": true,
             "contentRevision": self.revision,

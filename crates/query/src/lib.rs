@@ -19,7 +19,7 @@ pub mod value;
 pub use exec::{execute, Limits, ResultSet};
 pub use functions::MAX_VALUE_BYTES;
 pub use plan::Plan;
-pub use store::{Direction, EdgeRef, GraphStore};
+pub use store::{Direction, EdgeRef, GraphStore, OrderedPage, PropertySeek};
 pub use value::{EdgeId, NodeId, Value};
 
 use std::fmt;

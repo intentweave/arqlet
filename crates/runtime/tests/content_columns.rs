@@ -1,0 +1,635 @@
+//! #304: the in-memory form of content (columns) against the map form it replaced. A reference model with the semantics of the
+//! map form (a copy of its `apply`: id → key → JSON value, all-or-nothing) takes the same seeded random requests as a session;
+//! the answers of `payload`, the whole `content`, `details` and `find` must be the same text, byte for byte. With the cargo
+//! feature `query`, queries (property equality, `IN`, `ORDER BY … SKIP … LIMIT`, under budgets and row limits, across patches)
+//! run in the session (with its property indexes) and over the reference by plain scan; the answers must be equal.
+use arqlet_runtime::engine_session::EngineSession;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+const RESERVED: [&str; 5] = ["id", "kind", "label", "parentId", "weight"];
+type Props = BTreeMap<String, BTreeMap<String, Value>>;
+
+/// The map form: what `Content::apply` did before columns (without marks of what is loaded).
+#[derive(Clone, Default)]
+struct Reference {
+    revision: u64,
+    nodes: Props,
+    edges: Props,
+}
+
+impl Reference {
+    fn apply(&mut self, v: &Value) -> Result<(), String> {
+        if let Some(expected) = v.get("expectedContentRevision").and_then(Value::as_u64) {
+            if expected != self.revision {
+                return Err(format!(
+                    "Stale content: expected revision {expected}, the content is at {}",
+                    self.revision
+                ));
+            }
+        }
+        let mut next = self.clone();
+        let mut changed = false;
+        if v.get("clear").and_then(Value::as_bool) == Some(true) {
+            changed |= !(next.nodes.is_empty() && next.edges.is_empty());
+            next.nodes.clear();
+            next.edges.clear();
+        }
+        if let Some(keys) = v.get("dropKeys") {
+            let keys = keys
+                .as_array()
+                .ok_or("payload dropKeys must be a list of keys")?
+                .iter()
+                .map(|k| k.as_str().ok_or("payload keys are strings"))
+                .collect::<Result<Vec<&str>, _>>()?;
+            for table in [&mut next.nodes, &mut next.edges] {
+                for properties in table.values_mut() {
+                    for key in &keys {
+                        changed |= properties.remove(*key).is_some();
+                    }
+                }
+                table.retain(|_, properties| !properties.is_empty());
+            }
+        }
+        for (part, table) in [("nodes", &mut next.nodes), ("edges", &mut next.edges)] {
+            if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
+                let set = set
+                    .as_object()
+                    .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
+                for (id, properties) in set {
+                    let properties = properties.as_object().ok_or_else(|| {
+                        format!("payload set.{part}.{id} must map keys to values")
+                    })?;
+                    for (key, value) in properties {
+                        if RESERVED.contains(&key.as_str()) {
+                            return Err(format!(
+                                "payload key {key} is a property of the model itself (on {id}); use another name (reserved keys: {})",
+                                RESERVED.join(", ")
+                            ));
+                        }
+                        let entry = table.entry(id.clone()).or_default();
+                        if entry.get(key) != Some(value) {
+                            entry.insert(key.clone(), value.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
+                let unset = unset
+                    .as_object()
+                    .ok_or_else(|| format!("payload unset.{part} must map ids to lists of keys"))?;
+                for (id, keys) in unset {
+                    let keys = keys.as_array().ok_or_else(|| {
+                        format!("payload unset.{part}.{id} must be a list of keys")
+                    })?;
+                    if let Some(entry) = table.get_mut(id) {
+                        for key in keys {
+                            let key = key.as_str().ok_or("payload keys are strings")?;
+                            changed |= entry.remove(key).is_some();
+                        }
+                        if entry.is_empty() {
+                            table.remove(id);
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            next.revision += 1;
+            *self = next;
+        }
+        Ok(())
+    }
+
+    fn summary(&self, node_ids: &BTreeSet<String>, edge_ids: &BTreeSet<String>) -> Value {
+        let keys: BTreeSet<&str> = self
+            .nodes
+            .values()
+            .chain(self.edges.values())
+            .flat_map(|p| p.keys().map(String::as_str))
+            .collect();
+        json!({
+            "ok": true, "contentRevision": self.revision,
+            "nodes": self.nodes.len(), "edges": self.edges.len(),
+            "keys": keys.into_iter().collect::<Vec<_>>(),
+            "unknownNodes": self.nodes.keys().filter(|i| !node_ids.contains(*i)).count(),
+            "unknownEdges": self.edges.keys().filter(|i| !edge_ids.contains(*i)).count(),
+        })
+    }
+}
+
+fn next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+const KINDS: usize = 3;
+const NODES: usize = 150;
+
+fn graph() -> Value {
+    let nodes: Vec<Value> = (0..NODES)
+        .map(|i| json!({"id": format!("n{i}"), "kind": format!("kind{}", i % KINDS), "label": format!("node {i}")}))
+        .collect();
+    let mut rng = 7;
+    let edges: Vec<Value> = (0..200)
+        .map(|e| {
+            json!({"id": format!("e{e}"), "kind": if e % 2 == 0 {"uses"} else {"calls"},
+                "source": format!("n{}", next(&mut rng) as usize % NODES),
+                "target": format!("n{}", next(&mut rng) as usize % NODES)})
+        })
+        .collect();
+    json!({"nodes": nodes, "edges": edges})
+}
+
+/// The keys: typed columns of every kind, ones that turn generic, an integer beyond `i64`, nested values, a sparse key.
+const KEYS: [&str; 10] = [
+    "k_int", "k_str", "k_bool", "k_float", "k_mixed", "k_big", "k_nested", "k_sparse", "k_widen",
+    "k_null",
+];
+
+fn word(rng: &mut u64) -> String {
+    // A small alphabet, so that values repeat (ties in orders, hits in equality).
+    [
+        "alpha", "beta", "gamma", "delta", "", "épsilon", "Alpha", "b",
+    ][next(rng) as usize % 8]
+        .to_string()
+}
+
+fn value(key: &str, rng: &mut u64) -> Value {
+    match key {
+        "k_int" => json!(next(rng) % 12),
+        "k_str" => json!(word(rng)),
+        "k_bool" => json!(next(rng) % 2 == 0),
+        "k_float" => {
+            let f = [0.0, -0.0, 1.5, 2.5, -3.25, 1e300][next(rng) as usize % 6];
+            json!(f)
+        }
+        "k_mixed" => match next(rng) % 6 {
+            0 => json!(next(rng) % 5),
+            1 => json!(word(rng)),
+            2 => json!(true),
+            3 => json!(1.5),
+            4 => Value::Null,
+            _ => json!([1, "a"]),
+        },
+        "k_big" => {
+            if next(rng) % 4 == 0 {
+                serde_json::from_str("18446744073709551615").unwrap()
+            } else {
+                json!(next(rng) % 7)
+            }
+        }
+        "k_nested" => json!({"a": [next(rng) % 3, {"b": word(rng)}], "c": null}),
+        "k_sparse" => json!(next(rng) % 4),
+        // Integers, with a float now and then (the column becomes generic), 5 and 5.0 are different values.
+        "k_widen" => {
+            if next(rng) % 9 == 0 {
+                json!(5.0)
+            } else {
+                json!(next(rng) % 6)
+            }
+        }
+        _ => Value::Null,
+    }
+}
+
+fn id(nodes: bool, rng: &mut u64) -> String {
+    let r = next(rng) as usize;
+    if nodes {
+        if r % 17 == 0 {
+            format!("ghost{}", r % 3)
+        } else {
+            format!("n{}", r % NODES)
+        }
+    } else if r % 11 == 0 {
+        "eghost".into()
+    } else {
+        format!("e{}", r % 200)
+    }
+}
+
+fn request(rng: &mut u64, revision: u64) -> Value {
+    let mut req = Map::new();
+    let roll = next(rng) % 100;
+    if roll < 3 {
+        req.insert("clear".into(), json!(true));
+    }
+    if roll > 94 {
+        req.insert("dropKeys".into(), json!([KEYS[next(rng) as usize % 10]]));
+    }
+    if next(rng) % 40 == 0 {
+        // Refused: the model's own key.
+        req.insert(
+            "set".into(),
+            json!({"nodes": {"n1": {"k_int": 1, "label": "x"}}}),
+        );
+    }
+    if next(rng) % 50 == 0 {
+        req.insert("expectedContentRevision".into(), json!(revision + 1));
+    }
+    if next(rng) % 40 == 0 {
+        req.insert("unset".into(), json!({"nodes": {"n2": ["k_int", 3]}}));
+    }
+    if next(rng) % 40 == 0 {
+        req.insert("unset".into(), json!({"nodes": {"n2": 3}}));
+    }
+    for part in ["nodes", "edges"] {
+        if next(rng) % 4 != 0 {
+            let mut set = Map::new();
+            for _ in 0..(next(rng) % 40) {
+                let mut props = Map::new();
+                for _ in 0..(next(rng) % 4) {
+                    let key = KEYS[next(rng) as usize % 10];
+                    // A sparse key only on one kind's nodes.
+                    props.insert(key.into(), value(key, rng));
+                }
+                set.insert(id(part == "nodes", rng), Value::Object(props));
+            }
+            let entry = req
+                .entry("set".to_string())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            if !entry.contains_key(part) {
+                entry.insert(part.into(), Value::Object(set));
+            }
+        }
+        if next(rng) % 4 == 0 && !req.contains_key("unset") {
+            let mut unset = Map::new();
+            for _ in 0..(next(rng) % 20) {
+                let keys: Vec<Value> = (0..(next(rng) % 3))
+                    .map(|_| json!(KEYS[next(rng) as usize % 10]))
+                    .collect();
+                unset.insert(id(part == "nodes", rng), Value::Array(keys));
+            }
+            req.insert("unset".into(), json!({ part: unset }));
+        }
+    }
+    req.insert("op".into(), json!("payload"));
+    req.insert("scene".into(), json!(false));
+    Value::Object(req)
+}
+
+fn ids_of(g: &Value, part: &str) -> BTreeSet<String> {
+    g[part]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn session() -> EngineSession {
+    let mut s = EngineSession::new();
+    let a = s.run_value(&json!({"op": "import", "graph": graph(), "limit": 1000,
+        "options": {"levelOfDetail": {"depth": 0}}, "scene": false}));
+    assert_eq!(a["ok"], true, "{a}");
+    s
+}
+
+fn sorted_text(p: &Props) -> String {
+    serde_json::to_string(p).unwrap()
+}
+
+#[test]
+fn content_is_the_same_json_as_the_map_form() {
+    let g = graph();
+    let (nodes, edges) = (ids_of(&g, "nodes"), ids_of(&g, "edges"));
+    for seed in 0..12u64 {
+        let mut rng = seed * 1000 + 1;
+        let mut s = session();
+        let mut r = Reference::default();
+        for step in 0..120 {
+            let req = request(&mut rng, r.revision);
+            let want = r.apply(&req);
+            let mut got = s.run_value(&req);
+            if let Some(o) = got.as_object_mut() {
+                o.remove("sequence");
+            }
+            match want {
+                Err(e) => {
+                    assert_eq!(got["ok"], false, "seed {seed} step {step}: {got}");
+                    assert_eq!(got["error"], json!(e), "seed {seed} step {step}");
+                }
+                Ok(()) => assert_eq!(
+                    got.to_string(),
+                    r.summary(&nodes, &edges).to_string(),
+                    "seed {seed} step {step}: {req}"
+                ),
+            }
+            if step % 7 == 0 || step == 119 {
+                let c = s.run_value(&json!({"op": "content"}));
+                assert_eq!(c["contentRevision"], json!(r.revision));
+                assert_eq!(
+                    c["nodes"].to_string(),
+                    sorted_text(&r.nodes),
+                    "seed {seed} step {step}"
+                );
+                assert_eq!(
+                    c["edges"].to_string(),
+                    sorted_text(&r.edges),
+                    "seed {seed} step {step}"
+                );
+                // details, one node and one edge.
+                let n = format!("n{}", step % NODES);
+                let d = s.run_value(&json!({"op": "details", "nodeId": n}));
+                match r.nodes.get(&n) {
+                    Some(p) => assert_eq!(
+                        d["node"]["properties"].to_string(),
+                        serde_json::to_string(p).unwrap()
+                    ),
+                    None => assert!(d["node"].get("properties").is_none()),
+                }
+                let e = format!("e{}", step % 200);
+                let d = s.run_value(&json!({"op": "details", "edgeId": e}));
+                match r.edges.get(&e) {
+                    Some(p) => assert_eq!(
+                        d["edge"]["properties"].to_string(),
+                        serde_json::to_string(p).unwrap()
+                    ),
+                    None => assert!(d["edge"].get("properties").is_none()),
+                }
+                // find by key: the value as the map form holds it.
+                let f = s
+                    .run_value(&json!({"op": "find", "query": "a", "key": "k_str", "limit": 1000}));
+                if f["ok"] == json!(true) {
+                    for m in f["matches"].as_array().unwrap() {
+                        let id = m["id"].as_str().unwrap();
+                        assert_eq!(m["value"], r.nodes[id]["k_str"], "find {id}");
+                    }
+                }
+            }
+        }
+        // The session's content, moved by a `content` answer into another session (load) and back, is the same text.
+        let c = s.run_value(&json!({"op": "content"}));
+        let mut t = session();
+        let l = t.run_value(&json!({"op": "payload", "set": {"nodes": c["nodes"].clone(), "edges": c["edges"].clone()}}));
+        assert_eq!(l["ok"], true, "{l}");
+        let c2 = t.run_value(&json!({"op": "content"}));
+        assert_eq!(c2["nodes"].to_string(), c["nodes"].to_string());
+        assert_eq!(c2["edges"].to_string(), c["edges"].to_string());
+    }
+}
+
+#[cfg(feature = "query")]
+mod queries {
+    use super::*;
+    use arqlet_query_model::{value_of, PayloadSource};
+    use arqlet_runtime::content::VIRTUAL_KEYS;
+    use std::cell::Cell;
+
+    /// The map form's source of properties: by id, in JSON, converted at every read; no index of any kind.
+    struct Old<'a> {
+        r: &'a Reference,
+        skipped: Cell<usize>,
+    }
+    impl Old<'_> {
+        fn read(&self, p: Option<&BTreeMap<String, Value>>, key: &str) -> arqlet_query::Value {
+            match p.and_then(|p| p.get(key)) {
+                None => arqlet_query::Value::Null,
+                Some(j) => value_of(j).unwrap_or_else(|_| {
+                    self.skipped.set(self.skipped.get() + 1);
+                    arqlet_query::Value::Null
+                }),
+            }
+        }
+    }
+    impl PayloadSource for Old<'_> {
+        fn node_property(&self, id: &str, key: &str) -> arqlet_query::Value {
+            self.read(self.r.nodes.get(id), key)
+        }
+        fn edge_property(&self, id: &str, key: &str) -> arqlet_query::Value {
+            self.read(self.r.edges.get(id), key)
+        }
+        fn unknown(&self, kn: &dyn Fn(&str) -> bool, ke: &dyn Fn(&str) -> bool) -> usize {
+            self.r.nodes.keys().filter(|i| !kn(i)).count()
+                + self.r.edges.keys().filter(|i| !ke(i)).count()
+        }
+    }
+
+    fn oracle(s: &mut EngineSession, r: &Reference, request: &Value) -> Value {
+        let export = s.run_value(&json!({"op": "export"}));
+        let graph: arqlet_model::Graph =
+            serde_json::from_value(export["snapshot"]["sourceGraph"].clone()).unwrap();
+        let source = Old {
+            r,
+            skipped: Cell::new(0),
+        };
+        match arqlet_query_json::run(&graph, &source, request) {
+            Err(e) => json!({"ok": false, "error": e}),
+            Ok(outcome) => {
+                let mut a = outcome.answer;
+                if a["ok"] == json!(false) {
+                    return a;
+                }
+                if !(r.nodes.is_empty() && r.edges.is_empty()) {
+                    a["contentRevision"] = json!(r.revision);
+                }
+                if source.skipped.get() > 0 {
+                    a["skippedValues"] = json!(source.skipped.get());
+                }
+                a
+            }
+        }
+    }
+
+    fn queries(rng: &mut u64) -> Vec<(String, Value)> {
+        let int = next(rng) % 12;
+        let word = word(rng);
+        let skip = next(rng) % 20;
+        let limit = 1 + next(rng) % 12;
+        let kind = format!("kind{}", next(rng) % 3);
+        let mut out: Vec<(String, Value)> = vec![
+            (format!("MATCH (n {{k_int: {int}}}) RETURN n.id"), json!({})),
+            (
+                format!("MATCH (n:{kind} {{k_int: $v}}) RETURN n.id, n.k_str"),
+                json!({"v": int}),
+            ),
+            (
+                "MATCH (n {k_int: $v}) RETURN n.id".into(),
+                json!({"v": int as f64}),
+            ),
+            (
+                "MATCH (n {k_str: $s}) RETURN n.id".into(),
+                json!({"s": word.clone()}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_str = $s RETURN n.id".into(),
+                json!({"s": word.clone()}),
+            ),
+            (
+                format!("MATCH (n:{kind}) WHERE n.k_str = $s RETURN count(n)"),
+                json!({"s": word.clone()}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_str IN $l RETURN n.id".into(),
+                json!({"l": [word.clone(), "beta"]}),
+            ),
+            (
+                format!("MATCH (n) WHERE n.k_int IN [{int}, 3, 5] RETURN n.id"),
+                json!({}),
+            ),
+            (
+                format!("MATCH (n) WHERE n.k_int = {int} AND n.k_str <> 'x' RETURN n.id"),
+                json!({}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_bool = true RETURN n.id".into(),
+                json!({}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_float = 0.0 RETURN n.id".into(),
+                json!({}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_float = $f RETURN n.id".into(),
+                json!({"f": 1.5}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_mixed = $v RETURN n.id".into(),
+                json!({"v": 1}),
+            ),
+            ("MATCH (n) WHERE n.k_big = 3 RETURN n.id".into(), json!({})),
+            (
+                "MATCH (n) WHERE n.k_widen = 5 RETURN n.id".into(),
+                json!({}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_sparse = 2 RETURN n.id".into(),
+                json!({}),
+            ),
+            (
+                "MATCH (n) WHERE n.k_null IS NULL RETURN count(n)".into(),
+                json!({}),
+            ),
+            (
+                "MATCH (n) WHERE n.nothing = 1 RETURN n.id".into(),
+                json!({}),
+            ),
+            (
+                "MATCH (a)-[:uses]->(b {k_int: 3}) RETURN a.id, b.id".into(),
+                json!({}),
+            ),
+        ];
+        for key in [
+            "k_int", "k_str", "k_bool", "k_float", "k_mixed", "k_big", "k_sparse", "k_widen",
+            "nothing",
+        ] {
+            for dir in ["", " DESC"] {
+                out.push((
+                    format!("MATCH (n) WHERE n.{key} IS NOT NULL RETURN n.id ORDER BY n.{key}{dir} SKIP {skip} LIMIT {limit}"),
+                    json!({}),
+                ));
+                out.push((
+                    format!("MATCH (n:{kind}) RETURN n.id AS i, n.{key} AS v ORDER BY n.{key}{dir} LIMIT {limit}"),
+                    json!({}),
+                ));
+                out.push((
+                    format!(
+                        "MATCH (n) RETURN n.id ORDER BY n.{key}{dir} SKIP {skip} LIMIT {limit}"
+                    ),
+                    json!({}),
+                ));
+            }
+        }
+        out.push((
+            format!("MATCH (n) RETURN n.k_str AS s ORDER BY s SKIP {skip} LIMIT {limit}"),
+            json!({}),
+        ));
+        out.push((
+            format!("MATCH (n) RETURN n.id ORDER BY n.k_int, n.id LIMIT {limit}"),
+            json!({}),
+        ));
+        out.push((
+            "MATCH (n) RETURN n.id ORDER BY n.k_int LIMIT -1".into(),
+            json!({}),
+        ));
+        out.push((
+            "MATCH (n) RETURN n.id ORDER BY n.k_int SKIP $s LIMIT 3".into(),
+            json!({"s": 1000}),
+        ));
+        out
+    }
+
+    #[test]
+    fn indexed_queries_answer_as_the_scan_over_the_map_form() {
+        let _ = VIRTUAL_KEYS;
+        let g = graph();
+        for seed in 0..6u64 {
+            let mut rng = seed * 77 + 5;
+            let mut s = session();
+            let mut r = Reference::default();
+            let mut serial = 0;
+            for step in 0..40 {
+                let req = request(&mut rng, r.revision);
+                let _ = r.apply(&req);
+                let _ = s.run_value(&req);
+                if step % 5 == 4 {
+                    // A patch: nodes added, kinds changed (positions and the index of the session move).
+                    serial += 1;
+                    let patch = json!({"nodes": [{"id": format!("p{serial}"), "kind": "kind1", "label": "added"}],
+                        "changeNodes": [{"id": format!("n{}", next(&mut rng) % NODES as u64), "kind": "kind2"}]});
+                    let a = s.run_value(&json!({"op": "patch", "patch": patch, "scene": false}));
+                    assert_eq!(a["ok"], true, "{a}");
+                }
+                if step % 3 != 0 {
+                    continue;
+                }
+                for (q, params) in queries(&mut rng) {
+                    let budgets: [Value; 5] = [
+                        json!({}),
+                        json!({"maxSteps": 100}),
+                        json!({"maxSteps": 400 + (next(&mut rng) % 600)}),
+                        json!({"maxRows": 5 + next(&mut rng) % 30}),
+                        json!({"maxSteps": 700, "maxRows": 60}),
+                    ];
+                    for budget in budgets {
+                        let mut request = json!({"op": "query", "query": q, "params": params});
+                        for (k, v) in budget.as_object().unwrap() {
+                            request[k] = v.clone();
+                        }
+                        let got = s.run_value(&request);
+                        let want = oracle(&mut s, &r, &request);
+                        assert_eq!(
+                            got.to_string(),
+                            want.to_string(),
+                            "seed {seed} step {step}: {request}"
+                        );
+                    }
+                }
+            }
+        }
+        let _ = g;
+    }
+
+    #[test]
+    fn a_property_index_is_made_once_and_follows_the_column() {
+        let mut s = session();
+        let mut set = Map::new();
+        for i in 0..NODES {
+            set.insert(
+                format!("n{i}"),
+                json!({"k_int": i % 10, "k_str": format!("s{}", i % 7)}),
+            );
+        }
+        s.run_value(&json!({"op": "payload", "set": {"nodes": set}, "scene": false}));
+        let q = json!({"op": "query", "query": "MATCH (n {k_int: 3}) RETURN count(n)"});
+        let a = s.run_value(&q);
+        assert_eq!(a["rows"], json!([[15]]));
+        // A change of that column is seen by the next query (the index is stale and made again), another column's is not needed.
+        s.run_value(
+            &json!({"op": "payload", "set": {"nodes": {"n0": {"k_int": 3}}}, "scene": false}),
+        );
+        assert_eq!(s.run_value(&q)["rows"], json!([[16]]));
+        s.run_value(
+            &json!({"op": "payload", "unset": {"nodes": {"n3": ["k_int"]}}, "scene": false}),
+        );
+        assert_eq!(s.run_value(&q)["rows"], json!([[15]]));
+        s.run_value(&json!({"op": "payload", "dropKeys": ["k_int"], "scene": false}));
+        assert_eq!(s.run_value(&q)["rows"], json!([[0]]));
+    }
+}

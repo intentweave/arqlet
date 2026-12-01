@@ -334,12 +334,12 @@ pub fn diff_content(old: &Content, new: &Content) -> Option<Value> {
     let mut set = Map::new();
     let mut unset = Map::new();
     for (part, before, after) in [
-        ("nodes", &old.nodes, &new.nodes),
-        ("edges", &old.edges, &new.edges),
+        ("nodes", old.node_properties(), new.node_properties()),
+        ("edges", old.edge_properties(), new.edge_properties()),
     ] {
         let mut s = Map::new();
         let mut u = Map::new();
-        for (id, properties) in after {
+        for (id, properties) in &after {
             let was = before.get(id);
             let mut changed = Map::new();
             for (key, value) in properties {
@@ -351,7 +351,7 @@ pub fn diff_content(old: &Content, new: &Content) -> Option<Value> {
                 s.insert(id.clone(), Value::Object(changed));
             }
         }
-        for (id, properties) in before {
+        for (id, properties) in &before {
             let now = after.get(id);
             let gone: Vec<Value> = properties
                 .keys()
@@ -386,9 +386,9 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
     let table = |part: &str| -> Result<crate::content::Properties, String> {
         match v.get(part) {
             None | Some(Value::Null) => Ok(if part == "nodes" {
-                old.nodes.clone()
+                old.node_properties()
             } else {
-                old.edges.clone()
+                old.edge_properties()
             }),
             Some(t) => {
                 let table: crate::content::Properties = serde_json::from_value(t.clone())
@@ -408,12 +408,7 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
             }
         }
     };
-    Ok(Content {
-        revision: 0,
-        nodes: table("nodes")?,
-        edges: table("edges")?,
-        loaded: None,
-    })
+    Ok(Content::from_tables(&table("nodes")?, &table("edges")?))
 }
 
 /// Why a snapshot's source graph cannot be compared with a revision of the whole graph: the import's selection dropped nodes

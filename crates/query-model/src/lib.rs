@@ -20,7 +20,9 @@
 
 use arqlet_model::ids::Table;
 use arqlet_model::Graph;
-use arqlet_query::{Direction, EdgeId, EdgeRef, GraphStore, NodeId, Value};
+use arqlet_query::{
+    Direction, EdgeId, EdgeRef, GraphStore, NodeId, OrderedPage, PropertySeek, Value,
+};
 use std::collections::BTreeMap;
 
 /// The keys a query reads from the model itself; a payload may not use them.
@@ -107,6 +109,30 @@ pub trait PayloadSource {
     fn edge_known(&self, _id: &str, _kind: &str, _key: &str) -> bool {
         true
     }
+    /// Like [`node_property`](Self::node_property), for the node at `position` in the graph's node list (provisional, #304): a
+    /// source that keeps properties by position reads them without looking the id up. The default looks the id up.
+    fn node_property_at(&self, _position: usize, id: &str, key: &str) -> Value {
+        self.node_property(id, key)
+    }
+    /// Like [`edge_property`](Self::edge_property), for the edge at `position` in the graph's edge list (provisional, #304).
+    fn edge_property_at(&self, _position: usize, id: &str, key: &str) -> Value {
+        self.edge_property(id, key)
+    }
+    /// Provisional (#304): the positions (in the graph's node list, ascending) of the nodes whose property `key` equals `value`,
+    /// and whether every node has a value, when the source keeps an index for the key and says that reading any value is free of
+    /// side effects (it is not on demand, and every value is one the query layer reads). The default has none.
+    fn node_equal(&self, _key: &str, _value: &Value, _nodes: usize) -> Option<(Vec<u32>, bool)> {
+        None
+    }
+    /// Provisional (#304): the nodes that have a value of `key`, ordered by it, under the same conditions as
+    /// [`node_equal`](Self::node_equal). The default has none.
+    fn node_order(&self, _key: &str, _nodes: usize) -> Option<std::sync::Arc<NodeOrder>> {
+        None
+    }
+    /// Provisional (#304): whether reading `key` never counts or refuses a value (see [`node_order`](Self::node_order)).
+    fn key_reads_cleanly(&self, _key: &str) -> bool {
+        false
+    }
     /// How many ids it holds properties for that `known_node` and `known_edge` do not accept.
     fn unknown(
         &self,
@@ -129,6 +155,65 @@ impl PayloadSource for Payload {
     ) -> usize {
         self.nodes.keys().filter(|id| !known_node(id)).count()
             + self.edges.keys().filter(|id| !known_edge(id)).count()
+    }
+}
+
+/// Provisional (#304): the nodes that have a value of one payload key, ordered by it: positions in the graph's node list,
+/// ascending by value and, among equal values, by position (what a stable sort of the nodes in graph order gives), with a bit
+/// for where a run of equal values starts and a bit per node for whether it has a value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeOrder {
+    pub order: Vec<u32>,
+    /// Bit `i` is set when `order[i]` has a value different from `order[i - 1]` (and for `i = 0`).
+    pub run_start: Vec<u64>,
+    /// Bit `p` is set when the node at position `p` has a value.
+    pub present: Vec<u64>,
+}
+
+impl NodeOrder {
+    fn bit(bits: &[u64], i: usize) -> bool {
+        bits.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
+    }
+
+    /// Whether the node at `position` has a value.
+    pub fn has_value(&self, position: u32) -> bool {
+        Self::bit(&self.present, position as usize)
+    }
+
+    /// Whether a run of equal values starts at index `i` of `order`.
+    pub fn starts_run(&self, i: usize) -> bool {
+        Self::bit(&self.run_start, i)
+    }
+
+    /// Heap bytes.
+    pub fn heap_bytes(&self) -> usize {
+        self.order.capacity() * 4 + (self.run_start.capacity() + self.present.capacity()) * 8
+    }
+
+    /// Calls `visit` with the positions in the order of a stable sort by the value, ascending or descending (equal values stay
+    /// in position order either way), until it returns false.
+    fn walk(&self, descending: bool, visit: &mut dyn FnMut(u32) -> bool) {
+        if !descending {
+            for &p in &self.order {
+                if !visit(p) {
+                    return;
+                }
+            }
+            return;
+        }
+        let mut end = self.order.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while !self.starts_run(start) {
+                start -= 1;
+            }
+            for &p in &self.order[start..end] {
+                if !visit(p) {
+                    return;
+                }
+            }
+            end = start;
+        }
     }
 }
 
@@ -889,7 +974,7 @@ impl GraphStore for ModelStore<'_> {
             "kind" => Value::String(n.kind.clone()),
             "label" => Value::String(n.label.clone()),
             "parentId" => n.parent_id.clone().map_or(Value::Null, Value::String),
-            _ => self.payload.node_property(&n.id, key),
+            _ => self.payload.node_property_at(node.0 as usize, &n.id, key),
         }
     }
 
@@ -907,7 +992,11 @@ impl GraphStore for ModelStore<'_> {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
             "weight" => Value::Int(e.count() as i64),
-            _ => self.payload.edge_property(&e.id, key),
+            _ => self.payload.edge_property_at(
+                self.index.edges[edge.0 as usize].0 as usize,
+                &e.id,
+                key,
+            ),
         }
     }
 
@@ -928,6 +1017,113 @@ impl GraphStore for ModelStore<'_> {
                 .into_iter()
                 .collect(),
         )
+    }
+
+    fn nodes_with_property(&self, key: &str, value: &Value) -> Option<PropertySeek> {
+        if VIRTUAL_KEYS.contains(&key) || self.payload.on_demand() {
+            return None;
+        }
+        let (positions, total) = self
+            .payload
+            .node_equal(key, value, self.graph.nodes.len())?;
+        Some(PropertySeek {
+            nodes: positions.into_iter().map(NodeId).collect(),
+            total,
+        })
+    }
+
+    fn property_reads_cleanly(&self, key: &str) -> bool {
+        VIRTUAL_KEYS.contains(&key)
+            || (!self.payload.on_demand() && self.payload.key_reads_cleanly(key))
+    }
+
+    fn nodes_ordered_by(
+        &self,
+        key: &str,
+        label: Option<&str>,
+        descending: bool,
+        only_present: bool,
+        skip: usize,
+        take: usize,
+    ) -> Option<OrderedPage> {
+        if VIRTUAL_KEYS.contains(&key) || self.payload.on_demand() {
+            return None;
+        }
+        let nodes = &self.graph.nodes;
+        let order = self.payload.node_order(key, nodes.len())?;
+        let in_label = |p: u32| label.is_none_or(|l| nodes[p as usize].kind == l);
+        let candidates = match label {
+            Some(l) => self.index.nodes_labelled(l).len(),
+            None => nodes.len(),
+        };
+        let with_value = match label {
+            None => order.order.len(),
+            Some(_) => order.order.iter().filter(|&&p| in_label(p)).count(),
+        };
+        let mut page = Vec::new();
+        let mut seen = 0usize;
+        let mut take_it = |p: u32| -> bool {
+            if seen >= skip {
+                if page.len() >= take {
+                    return false;
+                }
+                page.push(NodeId(p));
+            }
+            seen += 1;
+            true
+        };
+        // Without a value (null): last when ascending, first when descending; in position order.
+        let absent = |visit: &mut dyn FnMut(u32) -> bool| {
+            if only_present {
+                return;
+            }
+            match label {
+                Some(l) => {
+                    for &p in self.index.nodes_labelled(l) {
+                        if !order.has_value(p) && !visit(p) {
+                            return;
+                        }
+                    }
+                }
+                None => {
+                    for p in 0..nodes.len() as u32 {
+                        if !order.has_value(p) && !visit(p) {
+                            return;
+                        }
+                    }
+                }
+            }
+        };
+        let mut stopped = false;
+        if descending {
+            absent(&mut |p| {
+                let more = take_it(p);
+                stopped |= !more;
+                more
+            });
+        }
+        if !stopped {
+            order.walk(descending, &mut |p| {
+                if !in_label(p) {
+                    return true;
+                }
+                let more = take_it(p);
+                stopped |= !more;
+                more
+            });
+        }
+        if !descending && !stopped {
+            absent(&mut |p| {
+                let more = take_it(p);
+                stopped |= !more;
+                more
+            });
+        }
+        Some(OrderedPage {
+            nodes: page,
+            candidates,
+            with_value,
+        })
     }
 
     fn nodes_labelled(&self, label: &str) -> Option<Vec<NodeId>> {

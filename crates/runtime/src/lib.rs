@@ -27,6 +27,7 @@ pub mod overview;
 pub mod patch;
 pub mod peek;
 pub mod port_edit;
+pub mod property_columns;
 pub mod protocol;
 pub mod query;
 pub mod session;

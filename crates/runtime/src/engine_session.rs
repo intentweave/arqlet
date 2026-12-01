@@ -546,7 +546,7 @@ impl EngineSession {
             // The whole content, for a replica that resyncs.
             Some("content") => {
                 let mut answer = json!({"ok": true, "contentRevision": self.content.revision,
-                    "sequence": self.log.sequence, "nodes": self.content.nodes, "edges": self.content.edges});
+                    "sequence": self.log.sequence, "nodes": self.content.side(true), "edges": self.content.side(false)});
                 // Provisional (#278): only a session that loads on demand has marks to hand over.
                 if let Some(loaded) = &self.content.loaded {
                     answer["loaded"] = loaded.to_json();
@@ -671,8 +671,7 @@ impl EngineSession {
     /// and the rest of the snapshot. For a store that weighs its sessions after every message (`SessionStore`).
     pub fn heap_estimate(&self) -> usize {
         use crate::memory;
-        let mut total = memory::properties(&self.content.nodes)
-            + memory::properties(&self.content.edges)
+        let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
             + self.overview.heap_estimate()
@@ -763,12 +762,7 @@ impl EngineSession {
             parts.insert("layeredPlans".into(), json!(memory::layered_plans(s)));
             parts.insert("snapshotRest".into(), json!(memory::snapshot_rest(s)));
         }
-        parts.insert(
-            "content".into(),
-            json!(
-                memory::properties(&self.content.nodes) + memory::properties(&self.content.edges)
-            ),
-        );
+        parts.insert("content".into(), json!(self.content.heap_bytes()));
         parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
         parts.insert(
             "columns".into(),
