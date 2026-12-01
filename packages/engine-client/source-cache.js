@@ -173,6 +173,13 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       return latest.graph;
     }}} : {})});
 
+  // Provisional (#354): tells the engine the host's key for the source graph it holds (the engine answers a `diff` by key from it);
+  // an engine without the operation is left alone.
+  const recordKey = async (session, key) => {
+    if (key === undefined || typeof session.revisionKey !== 'function') return;
+    try { await session.revisionKey(key); } catch { /* the cache compares keys itself; the engine's copy is an extra */ }
+  };
+
   const load = async (id, minRevision) => {
     if (typeof source.loadSnapshot === 'function') {
       const warm = await warmStart(id, minRevision);
@@ -211,7 +218,8 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       }
       await admit(id, need);
       await importInto(session, rev.graph, rev.payload);
-      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, used: ++tick, keys: new Map(), touched: false, dropAfter: false, track, options: optionsFor(rev.graph)};
+      await recordKey(session, rev.key);
+      const entry = {sourceId: id, session, engine: eng, revision: rev.revision, key: rev.key, used: ++tick, keys: new Map(), touched: false, dropAfter: false, track, options: optionsFor(rev.graph)};
       entries.set(id, entry);
       await measure(id, session);
       stats.loads++;
@@ -366,8 +374,39 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
 
   // Brings a resident source to the host's latest revision. Returns how: `diff`, `import`, `unchanged` or `behind`.
   const refresh = async (id, entry, minRevision) => {
+    // Provisional (#354): a source that can say the key of its latest revision without reading it is not read when the key is
+    // the one held: the content did not change (its revision number did).
+    if (entry.key !== undefined && typeof source.latestKey === 'function') {
+      // One read gives the key and its revision together. A bare key (compatibility) is bracketed by two reads of the
+      // revision: when a commit came between them the pair is not trusted and the revision is loaded.
+      const before = await source.latestRevision(id);
+      let latest = await source.latestKey(id);
+      let number;
+      if (latest !== null && typeof latest === 'object') {
+        number = latest.revision;
+        latest = latest.key;
+      } else {
+        const after = await source.latestRevision(id);
+        number = before === after ? after : undefined;
+      }
+      // Local edits to a cache-owned session are not reset when only the revision number moved (the content is the same).
+      if (number !== undefined && latest === entry.key && !lags(number, entry.revision) && (minRevision === undefined || number >= minRevision)) {
+        entry.track.revision = number;
+        entry.revision = number;
+        stats.refreshes.unchanged++;
+        return 'unchanged';
+      }
+    }
     const rev = await source.loadRevision(id);
     if (rev.revision === entry.revision) { stats.refreshes.unchanged++; return 'unchanged'; }
+    // The same key as the held revision's: the same content, so nothing is compared or sent (the properties are the revision's too).
+    if (rev.key !== undefined && rev.key === entry.key && !lags(rev.revision, entry.revision)
+        && (minRevision === undefined || !(rev.revision < minRevision))) {
+      entry.track.revision = rev.revision;
+      entry.revision = rev.revision;
+      stats.refreshes.unchanged++;
+      return 'unchanged';
+    }
     numeric(rev.revision, minRevision, id);
     // Checked before anything changes: a call that will be refused never moves the session.
     if (lags(rev.revision, entry.revision)) { stats.refreshes.behind++; return 'behind'; }
@@ -376,7 +415,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     try {
       // Feature detection: a session or an engine without `diff` takes the revision as a new import.
       if (typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
-        const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true});
+        const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true, ...(rev.key !== undefined ? {revisionKey: rev.key} : {})});
         if (!answer.ok) {
           if (lacksOp(answer.error)) noDiff.add(entry.engine);
           // A refused diff changed nothing (all or nothing): the session stays as it was.
@@ -387,6 +426,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (how === 'import') {
         entry.track.revision = rev.revision;
         await importInto(entry.session, rev.graph, rev.payload);
+        await recordKey(entry.session, rev.key);
       } else if (rev.payload === undefined && entry.touched) {
         // What was loaded described the old revision: released (the session stays in on-demand mode, nothing loaded).
         const released = await entry.session.release(['content']);
@@ -403,6 +443,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       throw error;
     }
     entry.revision = rev.revision;
+    entry.key = rev.key;
     stats.refreshes[how]++;
     await measure(id, entry.session);
     return how;

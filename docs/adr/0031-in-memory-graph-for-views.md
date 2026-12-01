@@ -119,6 +119,13 @@ The session, used as a **cache per source** (and revision) next to the database.
 | Reading the database (files, PostgreSQL, AGE) | host adapter implementing `GraphSource` | `examples/graph-store` (files); AGE #282 |
 | Sticking sources to pods, snapshot store | host (routing, object storage); the cache's `loadSnapshot`/`saveSnapshot` seam | #279 (pods open), #305 (warm start, provisional) |
 
+Addendum (#354, provisional): a refresh that finds nothing changed. `diff` compares rows in step and a payload row by row,
+so its cost is reading the revision and one pass of comparisons, not a table of every id. A host that can key the content of a
+revision (a content hash, or per-row digests rolled up) passes it as `SourceRevision.key` (and, to avoid even reading, as
+`GraphSource.latestKey`); the cache then neither reads, compares nor sends a revision whose key is the held one, and tells the
+engine the key (`revisionKey`) so that a host talking to the engine directly can `diff` by key without a graph. The key must
+identify the complete content (structure and the properties sent with it); a revision number is no substitute unless it does.
+
 ### 6. The host adapter contract (`GraphSource`, provisional)
 
 Three methods, all asynchronous, no engine types: `latestRevision(sourceId)` (cheap), `loadRevision(sourceId)` returning

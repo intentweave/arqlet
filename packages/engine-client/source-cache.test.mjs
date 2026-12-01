@@ -630,3 +630,69 @@ test('a new revision without a payload releases what was loaded; with a payload 
   assert.equal(log3.filter(([op, r]) => op === 'payload-request').length, 0);
   await cache3.close();
 });
+
+test('a revision whose key is the held one is not compared or sent (#354)', async () => {
+  for (const latestKey of [false, true]) {
+    const log = [];
+    const graphs = {a: {revision: 1, ids: nodes(3)}};
+    const base = fakeSource(graphs);
+    const keyOf = id => graphs[id].ids.join();
+    const source = {...base, loadRevision: async id => ({...(await base.loadRevision(id)), key: keyOf(id)}),
+      ...(latestKey ? {latestKey: async id => keyOf(id)} : {})};
+    const cache = createSourceCache({source, engine: diffEngine(log), createSession: (e, o) => withDiff(e, o)});
+    await cache.use('a', () => {});
+    const loads = base.reads.load;
+    // A new revision number with the same content: no read of the graph with a latest key, and no diff either way.
+    base.set('a', 2, nodes(3));
+    const same = await cache.use('a', (s, i) => i);
+    assert.equal(same.how, 'unchanged');
+    assert.equal(same.revision, 2);
+    assert.equal(log.filter(([op]) => op === 'diff').length, 0);
+    if (latestKey) assert.equal(base.reads.load, loads);
+    assert.equal(cache.stats().refreshes.unchanged >= 1, true);
+    // Another content: diffed as before, and the new key is the held one afterwards.
+    base.set('a', 3, nodes(4));
+    const changed = await cache.use('a', (s, i) => i);
+    assert.equal(changed.how, 'diff');
+    base.set('a', 4, nodes(4));
+    assert.equal((await cache.use('a', (s, i) => i)).how, 'unchanged');
+    assert.equal(log.filter(([op]) => op === 'diff').length, 1);
+    await cache.close();
+  }
+});
+
+test('a commit between the key read and the revision read never labels old content with the new revision (#354)', async () => {
+  for (const pair of [false, true]) {
+    const log = [];
+    const graphs = {a: {revision: 1, ids: nodes(3)}};
+    const base = fakeSource(graphs);
+    const keyOf = id => graphs[id].ids.join();
+    let commit = false;
+    const source = {...base, loadRevision: async id => ({...(await base.loadRevision(id)), key: keyOf(id)}),
+      latestKey: async id => {
+        const key = keyOf(id);
+        const revision = graphs[id].revision;
+        // The commit lands right after the key was read.
+        if (commit) { commit = false; base.set('a', 3, nodes(4)); }
+        return pair ? {key, revision} : key;
+      }};
+    const cache = createSourceCache({source, engine: diffEngine(log), createSession: (e, o) => withDiff(e, o)});
+    await cache.use('a', () => {});
+    base.set('a', 2, nodes(3));
+    commit = true;
+    const first = await cache.use('a', (s, i) => i);
+    if (pair) {
+      // The pair is one read: old content with the old revision, repaired by the next refresh.
+      assert.equal(first.how, 'unchanged');
+      assert.equal(first.revision, 2);
+      const next = await cache.use('a', (s, i) => i);
+      assert.equal(next.how, 'diff');
+      assert.equal(next.revision, 3);
+    } else {
+      // A bare key is not trusted when the revision moved: the revision is loaded and compared.
+      assert.equal(first.how, 'diff');
+      assert.equal(first.revision, 3);
+    }
+    await cache.close();
+  }
+});

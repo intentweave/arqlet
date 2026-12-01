@@ -5,6 +5,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`diff` finds "nothing changed" and small changes cheaply (#354; provisional).** The comparison of a new revision with the
+  session's source graph no longer builds a hash table of every id of both graphs: rows are walked side by side and compared as
+  strings, and only rows that do not line up (a removal, an addition, a row that moved) are looked up by id, so a revision that
+  changed nothing allocates nothing in the comparison and the answers are the same as before (a twin test keeps the earlier
+  comparison and compares both on random graphs and random edits: removals with subtrees, additions, changes, parallel edges,
+  self-loops, unresolved edges, ports, buses, reordered rows). A `payload` is compared row by row against the content's columns
+  (no table of the new properties, no copy of the old rows); a payload that is not plainly a table of rows takes the general way,
+  which gives the error. New, optional: a host's `revisionKey` (an opaque text for the content of the source graph): the
+  operation `revisionKey` (`set`) records it for the source graph as it is, a `diff` that names it and no `graph` is answered
+  from the session (as a `diff` of the same graph would be) when the key is the one held and refused (`Unknown revisionKey:
+  ...`) otherwise; a `diff` with a graph and a key records the key when the session's source graph is the revision's. The key is
+  bound to the source graph it was recorded for and dropped when that changes. The source cache takes `key` on
+  `SourceRevision` and an optional `GraphSource.latestKey`: a revision whose key is the held one is not read, compared or sent.
+  Measurements: `benchmarks/results/graph-diff-20261201.md`.
+
 - **A bounded import keeps the whole graph, and says what the view left out (#349; provisional).** An `import` whose graph has
   more nodes than the view `limit` selects used to keep only the selection as the session's source graph and answered
   `ok: true`, so every later `query`, `neighbourhood`, `trace`, `details`, `find`, `payload`, `patch` and `diff` saw only the
