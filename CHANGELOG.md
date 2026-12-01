@@ -15,6 +15,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `arqlet_runtime::guard` (a per-call cancel flag), not yet wired to the requests. Measurements:
   `benchmarks/results/concurrent-reads-20261201.md`.
 
+- **Properties on visible nodes (#338, provisional).** `view.showProperties({keys, mode})` displays selected keys
+  (or `keys: 'all'`) inside leaves, grows them with one batch of host text measurements, or appends engine rows. Turning
+  it off restores geometry owned by the display; an unchanged view reuses kept geometry, including organic layouts.
+  Measurements keep their revision high-water marks. Visible-node and optional property/line caps report omissions;
+  demand-mode sessions resolve only requested cells or rows. New `session.content({nodeIds, keys})` returns a bounded
+  subset and demands missing data; the unfiltered resync export is unchanged. SVG and the React Flow example render the
+  lines with clipping and full-value titles. `view.showAll(id, {maxChildren})` separately opens all hidden **direct**
+  children of a visible container/community/rest in one step, refuses above the explicit limit, and supports undo.
+  Defaults are unchanged. Property display requires resident content; grow/rows read snapshot options for restoration,
+  so these modes do not yet have a source-size-independent transfer bound. API and limitations: integration guide.
+
 - **`diff` finds "nothing changed" and small changes cheaply (#354; provisional).** The comparison of a new revision with the
   session's source graph no longer builds a hash table of every id of both graphs: rows are walked side by side and compared as
   strings, and only rows that do not line up (a removal, an addition, a row that moved) are looked up by id, so a revision that

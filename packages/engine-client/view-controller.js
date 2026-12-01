@@ -1,3 +1,5 @@
+import {showAllRequest} from './show-all.js';
+
 // A headless view controller (provisional, request 31): what a user does between two scenes (opening and closing groups,
 // paging through `+N more`, filtering, a path or a neighbourhood kept as the highlight, a step back and forward) on top of
 // a layout session (`createSession`), with one state object and `subscribe`, so that a React binding is
@@ -8,6 +10,7 @@
 // before a change, in one engine step. The highlight is a read-only query (`trace`, `neighbourhood`) that is asked again
 // after every change, so it stays on the view until it is cleared. Every step carries the difference between the scenes
 // before and after it (`sceneDiff`), so every renderer can animate the same way.
+
 
 /**
  * What changed between two scenes: nodes and routes added, removed, and changed (nodes moved or resized, routes with other
@@ -26,7 +29,9 @@ export function sceneDiff(before, after) {
     return out;
   };
   const sameBounds = (p, q) => p.bounds.x === q.bounds.x && p.bounds.y === q.bounds.y
-    && p.bounds.width === q.bounds.width && p.bounds.height === q.bounds.height && !!p.collapsed === !!q.collapsed;
+    && p.bounds.width === q.bounds.width && p.bounds.height === q.bounds.height && !!p.collapsed === !!q.collapsed
+    && p.propertyMode === q.propertyMode && samePropertyGeometry(p.propertyLines, q.propertyLines)
+    && (!p.rows?.some(isPropertyRow) && !q.rows?.some(isPropertyRow) || samePropertyGeometry(p.rows, q.rows));
   const samePoints = (p, q) => p.points.length === q.points.length
     && p.points.every((pt, k) => pt.x === q.points[k].x && pt.y === q.points[k].y);
   return {
@@ -129,6 +134,40 @@ export function navigateScene(scene, from, direction) {
 
 // The engine's compact bookmark (`compactBookmark`): `b1.` and base64url; the JSON form's text holds no `.`.
 const compactText = /^b\d+\./;
+const PROPERTY_ROW_PREFIX = 'arqlet:property:';
+const PROPERTY_PADDING = 10;
+const PROPERTY_HEADER_HEIGHT = 40;
+const PROPERTY_LINE_HEIGHT = 16;
+const PROPERTY_BOTTOM_PADDING = 10;
+
+const samePropertyGeometry = (a, b) => {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && samePropertyGeometry(a[key], b[key]));
+};
+const copySizes = sizes => Object.fromEntries(Object.entries(sizes ?? {}).map(([id, size]) => [id, {...size}]));
+const copyRows = rows => Object.fromEntries(Object.entries(rows ?? {}).map(([id, list]) => [id, list.map(row => ({...row}))]));
+const copyRevisions = revisions => ({...(revisions ?? {})});
+const isPropertyRow = row => row.id.startsWith(PROPERTY_ROW_PREFIX);
+const jsonText = value => {
+  if (typeof value === 'string') return value;
+  if (value === null || typeof value !== 'object') return String(value);
+  return JSON.stringify(value);
+};
+const isPropertyNode = node => !node.container && !node.aggregate && node.kind !== 'rest' && node.kind !== 'attribute' && node.kind !== 'bus';
+const visiblePropertyNodes = (scene, maxNodes) => (scene?.nodes ?? [])
+  .filter(isPropertyNode)
+  .slice(0, maxNodes);
+
+function propertiesScene(scene, lines, mode) {
+  if (!scene) return null;
+  return {...scene, nodes: scene.nodes.map(node => {
+    const propertyLines = lines.get(node.id);
+    if (!propertyLines?.length || node.container || node.aggregate || node.kind === 'rest') return node;
+    return {...node, propertyLines, propertyMode: mode};
+  })};
+}
 
 /**
  * A bookmark as text for a URL (base64url of its JSON, UTF-8), and back. `decodeBookmark` throws on text that is not one.
@@ -178,11 +217,11 @@ export function decodeBookmark(text) {
  */
 export function createViewController(session, {page = 12, historyLimit = 50, scenes = true, detailLimit, refine: refineRun,
   publicationInterval = 120, keepGeometry = true, resolveDemand, demandRounds = 4, prefetchDelay = 150,
-  prefetchVisible = false, maxPrefetchIds = 500} = {}) {
+  prefetchVisible = false, maxPrefetchIds = 500, measureText} = {}) {
   let state = Object.freeze({
     snapshot: null, scene: null, diff: null, busy: false, error: null,
     highlight: null, selection: null, details: null, hover: null, search: null, focus: null, peek: null, refining: null, refined: null,
-    discarded: 0, hide: {}, canBack: false, canForward: false, backLabel: null, forwardLabel: null, steps: 0,
+    properties: null, discarded: 0, hide: {}, canBack: false, canForward: false, backLabel: null, forwardLabel: null, steps: 0,
   });
   const listeners = new Set();
   const publish = patch => {
@@ -194,6 +233,11 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   let queue = Promise.resolve();
   let generation = 0;
   let pending = 0;
+  let propertiesConfig = null;
+  let propertiesBase = null;
+  let propertiesToken = 0;
+  let propertyLines = new Map();
+  let propertyBaseSizes = new Map();
 
   // Runs `step` after every step before it; a step queued before `cancel()` and not yet started is dropped.
   // `fresh`: the step starts a new chain (another view), not waiting for the steps before it, which no longer publish.
@@ -238,6 +282,15 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   const newView = () => {
     prefetched.clear();
     detailsToken += 1;
+    propertiesToken += 1;
+    propertiesConfig = null;
+    propertiesBase = null;
+    propertyLines = new Map();
+    propertyBaseSizes = new Map();
+    propertyAppliedSizes.clear();
+    propertyRowsApplied = null;
+    propertyGeometryRevisions.clear();
+    state = Object.freeze({...state, properties: null});
     defaults = undefined;
     pristine = isPristine(session.snapshot);
   };
@@ -427,11 +480,429 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
       await prefetch({nodeIds: ids.slice(i, i + visibleOptions.batchSize)});
     }
   };
+
+  const graphNodes = snapshot => snapshot?.fullGraph?.nodes ?? snapshot?.sourceGraph?.nodes ?? snapshot?.graph?.nodes ?? [];
+  const capturePropertiesBase = snapshot => {
+    const knownIds = new Set(graphNodes(snapshot).map(node => node.id));
+    propertiesBase = {
+      bounds: copySizes(snapshot.boxes),
+      options: snapshot.options ?? {},
+      nodeSizes: copySizes(snapshot.options?.nodeSizes),
+      nodeRows: copyRows(snapshot.options?.nodeRows),
+      geometryRevisions: copyRevisions(snapshot.options?.geometryRevisions),
+      knownIds,
+      revision: snapshot.revision,
+    };
+    propertyBaseSizes = new Map();
+    propertyGeometryRevisions = new Map(Object.entries(propertiesBase.geometryRevisions));
+  };
+  let propertyGeometryRevisions = new Map();
+  let propertyRowsApplied = null;
+  const syncPropertiesBase = snapshot => {
+    if (!propertiesBase) { capturePropertiesBase(snapshot); return; }
+    const knownIds = new Set(graphNodes(snapshot).map(node => node.id));
+    for (const id of propertiesBase.knownIds) if (!knownIds.has(id)) {
+      delete propertiesBase.nodeSizes[id];
+      delete propertiesBase.nodeRows[id];
+      delete propertiesBase.geometryRevisions[id];
+      propertyBaseSizes.delete(id);
+      propertyGeometryRevisions.delete(id);
+      propertyLines.delete(id);
+      propertyAppliedSizes.delete(id);
+    }
+    for (const id of knownIds) if (!propertiesBase.knownIds.has(id)) {
+      const size = snapshot.options?.nodeSizes?.[id];
+      if (size) propertiesBase.nodeSizes[id] = {...size};
+      const rows = (snapshot.options?.nodeRows?.[id] ?? []).filter(row => !isPropertyRow(row));
+      if (rows.length) propertiesBase.nodeRows[id] = rows.map(row => ({...row}));
+      else delete propertiesBase.nodeRows[id];
+      const revision = snapshot.options?.geometryRevisions?.[id];
+      if (revision !== undefined) {
+        propertiesBase.geometryRevisions[id] = revision;
+        propertyGeometryRevisions.set(id, revision);
+      }
+    }
+    propertiesBase.knownIds = knownIds;
+    propertiesBase.mark = null;
+    propertiesBase.revision = snapshot.revision;
+  };
+  const ensurePropertiesBase = async (token, expected) => {
+    const current = () => token === propertiesToken && session.snapshot?.revision === expected?.revision
+      && (session.snapshot?.layoutVersion ?? 0) === (expected?.layoutVersion ?? 0);
+    if (!current()) return {ok: false, stale: true};
+    if (propertiesBase && propertiesBase.revision === expected?.revision) return {ok: true};
+    const snapshot = await session.exportSnapshot();
+    if (!current() || snapshot?.revision !== expected?.revision
+      || (snapshot?.layoutVersion ?? 0) !== (expected?.layoutVersion ?? 0)) return {ok: false, stale: true};
+    if (!snapshot?.graph) return {ok: false, error: 'showProperties needs an imported session.'};
+    const first = !propertiesBase;
+    syncPropertiesBase(snapshot);
+    if (first) {
+      const before = await intent();
+      if (!current()) return {ok: false, stale: true};
+      const kept = typeof session.keep === 'function' ? await session.keep({limit: Math.max(1, Math.min(historyLimit + 1, 1000))}) : null;
+      if (!current()) return {ok: false, stale: true};
+      propertiesBase.intent = before;
+      propertiesBase.mark = kept?.ok ? kept.mark : null;
+      propertiesBase.steps = state.steps;
+    }
+    return {ok: true};
+  };
+  const publicProperties = (config, stats = {}) => config && ({
+    keys: config.keys,
+    mode: config.mode,
+    maxNodes: config.maxNodes,
+    ...(config.maxProperties !== undefined ? {maxProperties: config.maxProperties} : {}),
+    ...(config.maxLines !== undefined ? {maxLines: config.maxLines} : {}),
+    shownLines: stats.shownLines ?? 0,
+    omittedLines: stats.omittedLines ?? 0,
+    omittedNodes: stats.omittedNodes ?? 0,
+  });
+  const normalizeProperties = config => {
+    if (!config || !['inside', 'grow', 'rows'].includes(config.mode)) throw Error('showProperties needs mode "inside", "grow" or "rows".');
+    if (config.keys !== 'all' && (!Array.isArray(config.keys) || !config.keys.length)) throw Error('showProperties keys must be a non-empty array or "all".');
+    const keys = config.keys === 'all' ? 'all' : [...new Set(config.keys)];
+    if (keys !== 'all' && keys.some(key => typeof key !== 'string' || !key.length)) throw Error('showProperties keys must be non-empty strings or "all".');
+    const maxNodes = config.maxNodes ?? 200;
+    const maxProperties = config.maxProperties;
+    const maxLines = config.maxLines;
+    for (const [name, value] of [['maxNodes', maxNodes], ['maxProperties', maxProperties], ['maxLines', maxLines]]) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < (name === 'maxNodes' ? 1 : 0))) throw Error(`${name} must be a non-negative whole number (maxNodes must be positive).`);
+    }
+    if (config.format !== undefined && typeof config.format !== 'function') throw Error('showProperties format must be a function.');
+    if (config.mode === 'grow' && typeof measureText !== 'function') throw Error('showProperties mode "grow" needs the measureText callback.');
+    return {...config, keys, maxNodes, ...(maxProperties !== undefined ? {maxProperties} : {}), ...(maxLines !== undefined ? {maxLines} : {})};
+  };
+  const propertyContent = async (config, scene, token, expected = session.snapshot) => {
+    if (config.mode !== 'inside') {
+      const base = await ensurePropertiesBase(token, expected);
+      if (!base.ok) return base;
+    }
+    if (token !== propertiesToken) return {ok: false, stale: true};
+    const nodes = visiblePropertyNodes(scene, config.maxNodes);
+    const ids = nodes.map(node => node.id);
+    const omittedNodes = Math.max(0, (scene?.nodes ?? []).filter(isPropertyNode).length - nodes.length);
+    if (!ids.length) return {ok: true, lines: new Map(), nodes, shownLines: 0, omittedLines: 0, omittedNodes};
+    const options = {nodeIds: ids, ...(config.keys === 'all' ? {} : {keys: config.keys})};
+    const current = () => token === propertiesToken && session.snapshot?.revision === expected?.revision
+      && (session.snapshot?.layoutVersion ?? 0) === (expected?.layoutVersion ?? 0);
+    if (!current()) return {ok: false, stale: true};
+    let after = await session.content(options);
+    let resolved;
+    for (let round = 0; !after?.ok && after?.demand; round += 1) {
+      if (round >= demandRounds) return {ok: false, error: `The engine still asked for properties after ${demandRounds} rounds.`};
+      if (typeof resolveDemand !== 'function') return {ok: false, unsupported: true, error: 'showProperties in demand mode needs resolveDemand.'};
+      if (!current()) return {ok: false, stale: true};
+      resolved = await resolveDemand(after.demand);
+      if (resolved?.ok === false) return {ok: false, error: resolved.error ?? 'The property demand was refused.'};
+      if (!current()) return {ok: false, stale: true};
+      after = await session.content({...options, round: after.demand.round});
+      if (resolved?.contentRevision !== undefined && after?.contentRevision !== undefined
+        && resolved.contentRevision !== after.contentRevision) return {ok: false, stale: true};
+    }
+    if (!after?.ok) return {ok: false, error: after?.error ?? 'showProperties needs readable session content.'};
+    if (!current()) return {ok: false, stale: true};
+    const lines = new Map();
+    let shown = 0;
+    let omittedLines = 0;
+    for (const node of nodes) {
+      const values = after.nodes?.[node.id] ?? {};
+      let names = config.keys === 'all' ? Object.keys(values).sort() : config.keys;
+      const present = names.filter(key => Object.hasOwn(values, key));
+      if (config.maxProperties !== undefined && present.length > config.maxProperties) {
+        omittedLines += present.length - config.maxProperties;
+        names = present.slice(0, config.maxProperties);
+      }
+      const made = [];
+      for (const key of names) {
+        if (!Object.hasOwn(values, key)) continue;
+        if (config.maxLines !== undefined && shown >= config.maxLines) {
+          omittedLines += 1;
+          continue;
+        }
+        const value = values[key];
+        const text = config.format ? config.format(key, value, node) : `${key}: ${jsonText(value)}`;
+        if (text == null) continue;
+        made.push({key, text: String(text)});
+        shown += 1;
+      }
+      if (made.length) lines.set(node.id, made);
+    }
+    return {ok: true, lines, nodes, shownLines: shown, omittedLines, omittedNodes, contentRevision: after.contentRevision};
+  };
+  const propertyRows = async (nodes, lines, current) => {
+    const rows = copyRows(propertiesBase.nodeRows);
+    for (const node of nodes) {
+      const content = lines.get(node.id) ?? [];
+      if (!content.length) continue;
+      const existing = rows[node.id] ?? [];
+      const used = new Set(existing.map(row => row.id));
+      const output = [...existing];
+      const measureRow = async label => {
+        const measured = typeof measureText === 'function'
+          ? await measureText([label], node)
+          : {width: label.length * 7, height: PROPERTY_LINE_HEIGHT};
+        if (!current()) return null;
+        const width = Number(measured?.width);
+        const height = Number(measured?.height ?? PROPERTY_LINE_HEIGHT);
+        if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) {
+          throw Error(`measureText must return positive finite width and height for ${node.id}.`);
+        }
+        return {width: Math.ceil(width), height: Math.ceil(height)};
+      };
+      // The SVG row renderer treats the first row as the node heading. Without an authored row, keep the node's
+      // identity visible before appending the requested properties.
+      if (!output.length) {
+        const id = `${PROPERTY_ROW_PREFIX}title`;
+        used.add(id);
+        const size = await measureRow(node.label ?? node.id);
+        if (!size) return {ok: false, stale: true};
+        output.push({id, label: node.label ?? node.id, ...size});
+      }
+      for (const line of content) {
+        const stem = `${PROPERTY_ROW_PREFIX}${line.key}`;
+        let id = stem, suffix = 1;
+        while (used.has(id)) id = `${stem}:${++suffix}`;
+        used.add(id);
+        const size = await measureRow(line.text);
+        if (!size) return {ok: false, stale: true};
+        output.push({id, label: line.text, ...size});
+      }
+      rows[node.id] = output;
+    }
+    return {ok: true, rows};
+  };
+  const propertyMeasurements = async (nodes, lines, current) => {
+    const measurements = {};
+    const sizes = new Map();
+    const baseSizes = new Map(propertyBaseSizes);
+    const geometryRevisions = new Map(propertyGeometryRevisions);
+    for (const node of nodes) {
+      const appliedSize = propertyAppliedSizes.get(node.id);
+      if (appliedSize && (node.bounds.width !== appliedSize.width || node.bounds.height !== appliedSize.height)) {
+        const externalSize = {width: node.bounds.width, height: node.bounds.height};
+        baseSizes.set(node.id, externalSize);
+        propertiesBase.nodeSizes[node.id] = externalSize;
+      }
+      if (!baseSizes.has(node.id)) {
+        const bounds = propertiesBase.bounds[node.id] ?? node.bounds;
+        const authored = propertiesBase.nodeSizes[node.id];
+        baseSizes.set(node.id, {width: Math.max(authored?.width ?? 0, bounds.width), height: Math.max(authored?.height ?? 0, bounds.height)});
+      }
+      const base = baseSizes.get(node.id);
+      const content = lines.get(node.id) ?? [];
+      if (content.length && propertiesBase.nodeRows[node.id]?.length) {
+        return {ok: false, unsupported: true, error: `showProperties mode "grow" cannot resize ${node.id} because it already has authored rows; use mode "rows".`};
+      }
+      let width = base.width, height = base.height;
+      if (content.length) {
+        const measured = await measureText(content.map(line => line.text), node);
+        if (!current()) return {ok: false, stale: true};
+        const textWidth = Number(measured?.width);
+        const textHeight = Number(measured?.height ?? content.length * PROPERTY_LINE_HEIGHT);
+        if (!(Number.isFinite(textWidth) && textWidth > 0 && Number.isFinite(textHeight) && textHeight > 0)) {
+          return {ok: false, error: `measureText must return positive finite width and height for ${node.id}.`};
+        }
+        width = Math.max(width, Math.ceil(textWidth + 2 * PROPERTY_PADDING));
+        height = Math.max(height, Math.ceil(PROPERTY_HEADER_HEIGHT + textHeight + PROPERTY_BOTTOM_PADDING));
+      }
+      if (node.shape === 'circle' && content.length) {
+        const diameter = Math.ceil(Math.hypot(width, height));
+        width = Math.max(base.width, diameter);
+        height = Math.max(base.height, diameter);
+      } else if (node.shape === 'square') {
+        width = height = Math.max(width, height);
+      }
+      const prior = propertyAppliedSizes.get(node.id);
+      if (content.length === 0 && !prior) continue;
+      if (prior && prior.width === width && prior.height === height) continue;
+      if (!prior && width === base.width && height === base.height) continue;
+      const geometryRevision = Math.max(propertiesBase.geometryRevisions[node.id] ?? 0, geometryRevisions.get(node.id) ?? 0) + 1;
+      geometryRevisions.set(node.id, geometryRevision);
+      measurements[node.id] = {contour: node.shape === 'circle'
+        ? {kind: 'circle', diameter: Math.max(width, height)}
+        : {kind: 'rect', width, height}, geometryRevision};
+      sizes.set(node.id, {width, height});
+    }
+    if (!current()) return {ok: false, stale: true};
+    return {ok: true, measurements, sizes, baseSizes, geometryRevisions};
+  };
+  // Restore only geometry still owned by this feature. A host edit of another node (or of an owned size) wins.
+  const propertyRestoreOptions = async current => {
+    const snapshot = session.snapshot?.graph ? session.snapshot : await session.exportSnapshot();
+    if (!current()) return {ok: false, stale: true};
+    const options = snapshot?.options ?? {};
+    const nodeSizes = copySizes(options.nodeSizes), nodeRows = copyRows(options.nodeRows);
+    const geometryRevisions = copyRevisions(options.geometryRevisions);
+    for (const [id, size] of propertyAppliedSizes) {
+      if (!samePropertyGeometry(nodeSizes[id], size)) continue;
+      if (propertiesBase.nodeSizes[id]) nodeSizes[id] = {...propertiesBase.nodeSizes[id]};
+      else delete nodeSizes[id];
+    }
+    for (const [id, rows] of Object.entries(propertyRowsApplied ?? {})) {
+      if (samePropertyGeometry(rows, propertiesBase.nodeRows[id]) || !samePropertyGeometry(nodeRows[id], rows)) continue;
+      if (propertiesBase.nodeRows[id]) nodeRows[id] = copyRows({[id]: propertiesBase.nodeRows[id]})[id];
+      else delete nodeRows[id];
+    }
+    for (const [id, revision] of propertyGeometryRevisions) geometryRevisions[id] = Math.max(geometryRevisions[id] ?? 0, revision);
+    return {ok: true, options: {nodeSizes, nodeRows, geometryRevisions}, existing: options};
+  };
+  const restorePropertyGeometry = async current => {
+    if (!current()) return {ok: false, stale: true};
+    if (!propertiesBase) return {ok: true, unchanged: true};
+    const plan = await propertyRestoreOptions(current);
+    if (!plan.ok) return plan;
+    const changed = Object.entries(plan.options).some(([key, value]) => !samePropertyGeometry(value, plan.existing[key] ?? {}));
+    if (!changed) {
+      propertyAppliedSizes.clear();
+      propertyRowsApplied = null;
+      return {ok: true, unchanged: true};
+    }
+    // An organic warm start can drift even after restoring the old sizes. Reuse its exact earlier geometry when no
+    // source/view decisions changed; recall keeps content and the change log and advances the stale-result gate.
+    if (propertiesBase.mark != null && propertiesBase.steps === state.steps) {
+      const now = await intent();
+      if (!current()) return {ok: false, stale: true};
+      const decisions = value => { const {nodeSizes, ...rest} = value; return rest; };
+      const geometryOptions = value => {
+        const {configId, geometryRevisions, ...rest} = value;
+        return {...rest, nodeSizes: rest.nodeSizes ?? {}, nodeRows: rest.nodeRows ?? {}};
+      };
+      const restoredOptions = {...plan.existing, ...plan.options};
+      if (samePropertyGeometry(decisions(now), decisions(propertiesBase.intent))
+        && samePropertyGeometry(geometryOptions(restoredOptions), geometryOptions(propertiesBase.options))) {
+        const recalled = await session.recall(propertiesBase.mark);
+        if (!current()) return {ok: false, stale: true};
+        if (recalled.ok) {
+          const revisions = plan.options.geometryRevisions;
+          // Revision-only changes are metadata in the engine, so no second layout or routing pass is performed.
+          const updated = samePropertyGeometry(revisions, propertiesBase.geometryRevisions) ? recalled
+            : await session.apply({op: 'configure', options: {geometryRevisions: revisions, configId: propertiesBase.options.configId ?? null}});
+          if (!updated.ok || !current()) return updated.ok ? {ok: false, stale: true} : updated;
+          propertyAppliedSizes.clear();
+          propertyRowsApplied = null;
+          propertyGeometryRevisions = new Map(Object.entries(revisions));
+          return updated;
+        }
+      }
+    }
+    const result = changed ? await session.apply({op: 'configure', options: plan.options}) : {ok: true, unchanged: true};
+    if (result.ok && current()) {
+      propertyAppliedSizes.clear();
+      propertyRowsApplied = null;
+      propertyGeometryRevisions = new Map(Object.entries(plan.options.geometryRevisions));
+    }
+    return result;
+  };
+  const propertyAppliedSizes = new Map();
+  const publishPropertyScene = async (scene, config, lines, stats, current) => {
+    const raw = scene ?? (scenes ? await session.scene() : null);
+    if (!current()) return {ok: false, cancelled: true};
+    propertyLines = lines;
+    const rendered = config?.mode === 'inside' || config?.mode === 'grow'
+      ? propertiesScene(raw, lines, config.mode) : raw;
+    const details = await detailsOf(state.selection, raw);
+    if (!current()) return {ok: false, cancelled: true};
+    publish({snapshot: session.snapshot, scene: rendered, diff: scenes ? sceneDiff(state.scene, rendered) : null,
+      details, selection: details ? state.selection : null, properties: publicProperties(config, stats), error: null});
+    resume(details);
+    return {ok: true, snapshot: session.snapshot, scene: rendered};
+  };
+  const applyProperties = async (config, data, previousMode, current) => {
+    if (!data.ok) return data;
+    if (!current()) return {ok: false, cancelled: true};
+    const expected = session.snapshot;
+    const freshView = () => current() && session.snapshot?.revision === expected?.revision
+      && (session.snapshot?.layoutVersion ?? 0) === (expected?.layoutVersion ?? 0);
+    const freshContent = async () => {
+      if (!freshView()) return false;
+      if (data.contentRevision === undefined) return true;
+      const stamp = await session.content({nodeIds: [], keys: []});
+      return freshView() && stamp.ok && stamp.contentRevision === data.contentRevision;
+    };
+    if (!await freshContent()) return {ok: false, stale: true};
+    const raw = state.scene ? await session.scene() : null;
+    const nodes = data.nodes;
+    if (config.mode === 'inside') {
+      if (previousMode === 'grow' || previousMode === 'rows') {
+        const restored = await restorePropertyGeometry(current);
+        if (!restored.ok) return restored;
+      }
+      return publishPropertyScene(null, config, data.lines, data, current);
+    }
+    if (config.mode === 'rows') {
+      const made = await propertyRows(nodes, data.lines, freshView);
+      if (!made.ok) return made;
+      const restored = await propertyRestoreOptions(current);
+      if (!restored.ok) return restored;
+      const rows = restored.options.nodeRows, owned = {};
+      for (const node of nodes) if (data.lines.get(node.id)?.length) {
+        rows[node.id] = made.rows[node.id];
+        owned[node.id] = made.rows[node.id];
+      }
+      if (!samePropertyGeometry(rows, restored.existing.nodeRows ?? {}) || previousMode === 'grow') {
+        if (!await freshContent()) return {ok: false, stale: true};
+        const result = await session.apply({op: 'configure', options: {...restored.options, nodeRows: rows}});
+        if (!result.ok || !current()) return result.ok ? {ok: false, stale: true} : result;
+      }
+      propertyAppliedSizes.clear();
+      propertyGeometryRevisions = new Map(Object.entries(restored.options.geometryRevisions));
+      propertyRowsApplied = owned;
+      return publishPropertyScene(null, config, data.lines, data, current);
+    }
+    const plan = await propertyMeasurements(nodes, data.lines, freshView);
+    if (!plan.ok) return plan;
+    if (!await freshContent()) return {ok: false, stale: true};
+    if (previousMode === 'rows') {
+      const restored = await propertyRestoreOptions(current);
+      if (!restored.ok) return restored;
+      for (const [id, size] of plan.sizes) restored.options.nodeSizes[id] = size;
+      for (const [id, revision] of plan.geometryRevisions) restored.options.geometryRevisions[id] = revision;
+      const result = await session.apply({op: 'configure', options: restored.options});
+      if (!result.ok || !current()) return result.ok ? {ok: false, stale: true} : result;
+      propertyRowsApplied = null;
+      propertyAppliedSizes.clear();
+      for (const [id, size] of plan.sizes) propertyAppliedSizes.set(id, size);
+    } else if (Object.keys(plan.measurements).length) {
+      if (!current()) return {ok: false, cancelled: true};
+      const result = await session.apply({op: 'measure', measurements: plan.measurements});
+      if (!result.ok || !current()) return result.ok ? {ok: false, stale: true} : result;
+      for (const [id, size] of plan.sizes) propertyAppliedSizes.set(id, size);
+    }
+    if (!current()) return {ok: false, stale: true};
+    propertyBaseSizes = plan.baseSizes;
+    propertyGeometryRevisions = plan.geometryRevisions;
+    return publishPropertyScene(null, config, data.lines, data, current);
+  };
+  const schedulePropertiesRefresh = scene => {
+    if (!propertiesConfig || !scene) return;
+    const config = propertiesConfig;
+    const token = ++propertiesToken;
+    const expected = session.snapshot;
+    const mine = generation;
+    propertyContent(config, scene, token, expected).then(data => {
+      if (!data.ok || token !== propertiesToken || mine !== generation) return;
+      return enqueue(async current => {
+        if (!current() || token !== propertiesToken || mine !== generation
+          || session.snapshot?.revision !== expected?.revision
+          || (session.snapshot?.layoutVersion ?? 0) !== (expected?.layoutVersion ?? 0)) return {ok: false, stale: true};
+        const stillCurrent = () => current() && token === propertiesToken && mine === generation;
+        const applied = await applyProperties(config, data, config.mode, stillCurrent);
+        if (!applied.ok && !applied.stale && !applied.cancelled) publish({error: applied.error ?? 'The property change was refused.'});
+        return applied;
+      });
+    }).catch(() => {});
+  };
   let hoverTimer;
 
   // After an applied change: the new scene, its difference to the one before, the highlight and the details asked again.
   const settle = async (extra = {}, current = () => true) => {
-    const scene = scenes ? await session.scene() : null;
+    const rawScene = scenes ? await session.scene() : null;
+    // Drop old formatted values on every view/content publication. A filtered read below reattaches only values for the
+    // current visible nodes and content revision, so a patch or import can never briefly show another revision's data.
+    if (propertiesConfig) propertyLines = new Map();
+    const scene = propertiesConfig?.mode === 'inside' || propertiesConfig?.mode === 'grow'
+      ? propertiesScene(rawScene, propertyLines, propertiesConfig.mode) : rawScene;
     const highlight = await refreshHighlight(state.highlight);
     const details = await detailsOf(state.selection, scene);
     if (!current()) return;
@@ -443,6 +914,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     });
     resume(details);
     prefetchScene(scene);
+    schedulePropertiesRefresh(rawScene);
   };
 
   // The refinement under way on the second engine: its job, the state it started from, the last publication applied.
@@ -609,6 +1081,74 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     /** Opens the groups that hold `nodeIds` (only as far as needed with `partial`, the default). */
     reveal(nodeIds, init) { return change('Reveal', () => session.reveal(nodeIds, init)); },
 
+    /** Opens every direct child of one visible aggregation, retaining the nested groups' decisions. */
+    showAll(id, init) {
+      return change(`Show all of ${id}`, async () => {
+        const scene = state.scene ?? await session.scene();
+        const request = showAllRequest(scene, id, init);
+        return request ? session.apply(request) : {ok: true, unchanged: true};
+      });
+    },
+
+    /** Provisional (#338): show selected properties on visible leaves; null hides them and restores owned geometry. */
+    showProperties(options) {
+      let config;
+      try { config = options === null ? null : normalizeProperties(options); }
+      catch (error) { return Promise.resolve({ok: false, error: error.message}); }
+      const previous = propertiesConfig;
+      const token = ++propertiesToken, mine = generation;
+      propertiesConfig = config;
+      const current = () => token === propertiesToken && mine === generation;
+      if (!config) return enqueue(async alive => {
+        const valid = () => alive() && current();
+        if (!valid()) return {ok: false, cancelled: true};
+        if (previous?.mode === 'grow' || previous?.mode === 'rows') {
+          const restored = await restorePropertyGeometry(valid);
+          if (!restored.ok) { if (valid()) propertiesConfig = previous; return restored; }
+        }
+        const result = await publishPropertyScene(null, null, new Map(), {}, valid);
+        if (result.ok) { propertiesBase = null; propertyBaseSizes.clear(); }
+        return result;
+      });
+      // Capture the current view in queue order, then load outside the queue so edits and switching off never wait on IO.
+      return enqueue(async alive => {
+        if (!alive() || !current()) return {ok: false, cancelled: true};
+        if (!session.snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        const scene = state.scene ?? await session.scene();
+        return {ok: true, scene, expected: session.snapshot};
+      }).then(async prepared => {
+        if (!prepared.ok) return prepared;
+        try {
+          const data = await propertyContent(config, prepared.scene, token, prepared.expected);
+          if (!current()) return {ok: false, stale: true};
+          if (!data.ok) {
+            propertiesConfig = previous;
+            if (!data.stale) publish({error: data.error ?? 'The properties could not be loaded.'});
+            return data;
+          }
+          return enqueue(async alive => {
+            const valid = () => alive() && current();
+            if (!valid() || session.snapshot?.revision !== prepared.expected?.revision
+              || (session.snapshot?.layoutVersion ?? 0) !== (prepared.expected?.layoutVersion ?? 0)) return {ok: false, stale: true};
+            if (config.mode !== 'inside' || previous?.mode === 'grow' || previous?.mode === 'rows') stopRefinement('cancelled');
+            let result;
+            try { result = await applyProperties(config, data, previous?.mode, valid); }
+            catch (error) { result = {ok: false, error: error.message ?? String(error)}; }
+            if (!result.ok && valid()) {
+              propertiesConfig = previous;
+              publish({error: result.error ?? 'The property change was refused.'});
+            }
+            return result;
+          });
+        } catch (error) {
+          if (!current()) return {ok: false, stale: true};
+          propertiesConfig = previous;
+          publish({error: error.message ?? String(error)});
+          return {ok: false, error: error.message ?? String(error)};
+        }
+      });
+    },
+
     /** Hides nodes by kind or id and edges by kind (see `session.filter`); `{}` shows everything again. */
     filter(hide = {}) { return change('Filter', () => session.filter(hide), () => ({hide})); },
 
@@ -739,6 +1279,13 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
         if (!current()) return {ok: false, cancelled: true};
         publish({details, contentRevision: answer.contentRevision, error: null});
         resume(details);
+        if (propertiesConfig) {
+          const scene = await session.scene();
+          if (!current()) return {ok: false, cancelled: true};
+          propertyLines = new Map();
+          publish({scene});
+          schedulePropertiesRefresh(scene);
+        }
         return answer;
       });
     },

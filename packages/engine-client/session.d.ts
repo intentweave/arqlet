@@ -420,8 +420,8 @@ export interface Session {
   estimate(request: {op: string; [field: string]: unknown}): Promise<MemoryEstimate | {ok: false; error?: string; heavy?: boolean}>;
   /** Provisional (ADR 0023, R7): gives parts back; the snapshot stays. */
   release(parts: Array<'content' | 'changeLog' | 'columns' | 'overview'>, init?: {keys?: string[]}): Promise<(SessionMemory & {released: number}) | {ok: false; error?: string; stale?: true}>;
-  /** Provisional (ADR 0023, R2): the whole content and the log's sequence (for a resync). */
-  content(): Promise<{ok: true; contentRevision: number; sequence: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>} | {ok: false; error?: string}>;
+  /** Provisional: without options, the whole content for a resync. With nodeIds, only those nodes (no edges or loaded marks); keys omitted loads all their properties, keys set reads just those cells. In demand mode, missing cells/rows answer with a demand. */
+  content(options?: DemandInit & {nodeIds: string[]; keys?: string[]}): Promise<{ok: true; contentRevision: number; sequence: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>} | {ok: false; error?: string; demand?: Demand}>;
   /** Provisional (read only): a look into a collapsed container without opening it. */
   peek(nodeId: string, init?: {limit?: number}): Promise<ReadAnswer<PeekAnswer>>;
   /**

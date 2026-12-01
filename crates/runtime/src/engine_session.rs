@@ -677,6 +677,79 @@ impl EngineSession {
 
     /// The id tables of the source graph for `Content`, made when the session has none for this graph (an `Arc`: a source
     /// graph that is not shared has none, and the content then counts from the graph's ids as it always did).
+    /// Selected properties for a bounded view (#338), without exporting unrelated rows or loaded marks.
+    fn scoped_content(&mut self, v: &Value) -> Result<Value, String> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let ids: BTreeSet<String> = serde_json::from_value(v["nodeIds"].clone())
+            .map_err(|_| "content nodeIds must be a list of strings")?;
+        let keys: Option<BTreeSet<String>> = v
+            .get("keys")
+            .map(|keys| serde_json::from_value(keys.clone()))
+            .transpose()
+            .map_err(|_| "content keys must be a list of strings")?;
+        crate::demand::limits(v)?;
+        self.refresh_graph_ids();
+        // The first bounded read can allocate the source id tables; memory accounting must see them.
+        self.weight_rest.set(None);
+        let snapshot = self.snapshot.as_ref().ok_or("Nothing imported yet")?;
+        let graph = snapshot.whole_graph();
+        let reads = if self.graph_ids.is_none() {
+            crate::trace::kept_reads(snapshot, Some(&mut self.query_cache))
+        } else {
+            None
+        };
+        let mut nodes = BTreeMap::new();
+        let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut rows = Vec::new();
+        for id in ids {
+            let at = if let Some(reads) = &reads {
+                reads.node(&id).map(|p| p as usize)
+            } else if let Some(index) = &self.graph_ids {
+                index.node_position(graph, &id)
+            } else {
+                graph.nodes.iter().position(|node| node.id == id)
+            };
+            let node = at
+                .map(|p| &graph.nodes[p])
+                .ok_or_else(|| format!("Unknown node in content: {id}"))?;
+            let values = if let Some(keys) = &keys {
+                let mut values = BTreeMap::new();
+                for key in keys {
+                    if !self.content.known(true, &id, &node.kind, key) {
+                        missing.entry(key.clone()).or_default().push(id.clone());
+                    }
+                    if let Some(value) = self.content.side(true).value(&id, key) {
+                        values.insert(key.clone(), value);
+                    }
+                }
+                values
+            } else {
+                if self
+                    .content
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|loaded| !loaded.row_loaded(true, &id))
+                {
+                    rows.push(id.clone());
+                }
+                self.content.node(&id).unwrap_or_default()
+            };
+            nodes.insert(id, values);
+        }
+        if !missing.is_empty() || !rows.is_empty() {
+            let cells = missing.values().map(|ids| ids.len() as u64).sum();
+            let columns = missing
+                .into_iter()
+                .map(|(key, ids)| json!({"on": "nodes", "key": key, "ids": ids}))
+                .collect();
+            return crate::demand::answer("content", columns, rows, vec![], cells, v);
+        }
+        Ok(
+            json!({"ok": true, "contentRevision": self.content.revision, "sequence": self.log.sequence,
+            "nodes": nodes, "edges": {}}),
+        )
+    }
+
     fn refresh_graph_ids(&mut self) {
         let source = self.snapshot.as_ref().and_then(|s| s.whole_arc());
         match source {
@@ -853,8 +926,12 @@ impl EngineSession {
                 self.snapshot.as_ref(),
             ))),
             Some("release") => self.release(v),
-            // The whole content, for a replica that resyncs.
+            // A bounded view reads only its own requested properties; no filter retains the replica export.
+            Some("content") if v.get("nodeIds").is_some() => self.scoped_content(v),
             Some("content") => {
+                if v.get("keys").is_some() {
+                    return Err("content keys needs nodeIds".into());
+                }
                 let mut answer = json!({"ok": true, "contentRevision": self.content.revision,
                     "sequence": self.log.sequence, "nodes": self.content.side(true), "edges": self.content.side(false)});
                 // Provisional (#278): only a session that loads on demand has marks to hand over.
@@ -2021,6 +2098,68 @@ mod tests {
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../../../examples/fixtures/small.json")).unwrap()
+    }
+
+    #[test]
+    fn scoped_content_reads_only_requested_nodes_and_keys_without_changing_the_export() {
+        let mut session = EngineSession::new();
+        session.run_value(&json!({"op":"import","graph":fixture(),"limit":100}));
+        session.run_value(&json!({"op":"payload","set":{"nodes":{"a":{"owner":"Ada","secret":"hidden"},"b":{"owner":"Bob"}}}}));
+        let whole = session.run_value(&json!({"op":"content"}));
+        let part =
+            session.run_value(&json!({"op":"content","nodeIds":["a"],"keys":["owner","absent"]}));
+        assert_eq!(part["ok"], true);
+        assert_eq!(part["nodes"], json!({"a":{"owner":"Ada"}}));
+        assert_eq!(part["edges"], json!({}));
+        assert!(part.get("loaded").is_none());
+        assert_eq!(session.run_value(&json!({"op":"content"})), whole);
+        assert_eq!(
+            session.run_value(&json!({"op":"content","nodeIds":["a"]}))["nodes"],
+            json!({"a":{"owner":"Ada","secret":"hidden"}})
+        );
+        assert_eq!(
+            session.run_value(&json!({"op":"content","nodeIds":[]}))["nodes"],
+            json!({})
+        );
+        assert_eq!(
+            session.run_value(&json!({"op":"content","nodeIds":["unknown"]}))["ok"],
+            false
+        );
+        assert_eq!(
+            session.run_value(&json!({"op":"content","keys":["owner"]}))["ok"],
+            false
+        );
+    }
+
+    #[test]
+    fn scoped_content_demands_missing_cells_or_rows_and_respects_loaded_absence() {
+        let mut session = EngineSession::new();
+        session.run_value(&json!({"op":"import","graph":fixture(),"limit":100}));
+        session.run_value(&json!({"op":"payload","loaded":{}}));
+        let request = json!({"op":"content","nodeIds":["a","b"],"keys":["owner"]});
+        let demand = session.run_value(&request);
+        assert_eq!(
+            demand["demand"]["columns"],
+            json!([{"on":"nodes","key":"owner","ids":["a","b"]}])
+        );
+        assert_eq!(demand["demandSize"], 2);
+        assert_eq!(
+            session.run_value(
+                &json!({"op":"content","nodeIds":["a","b"],"keys":["owner"],"maxDemand":1})
+            )["ok"],
+            false
+        );
+        session.run_value(&json!({"op":"payload","set":{"nodes":{"a":{"owner":"Ada"}}},"loaded":{"columns":[{"on":"nodes","key":"owner","ids":["a","b"]}]}}));
+        let answer = session.run_value(&request);
+        assert_eq!(answer["ok"], true);
+        assert_eq!(answer["nodes"], json!({"a":{"owner":"Ada"},"b":{}}));
+        let all = session.run_value(&json!({"op":"content","nodeIds":["a"]}));
+        assert_eq!(all["demand"]["rows"]["nodes"], json!(["a"]));
+        session.run_value(&json!({"op":"payload","loaded":{"rows":{"nodes":["a"]}}}));
+        assert_eq!(
+            session.run_value(&json!({"op":"content","nodeIds":["a"]}))["ok"],
+            true
+        );
     }
 
     /// #250: a `diff` that only completes the payload marks changes the session without a patch: it says `changed`, with the
