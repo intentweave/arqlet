@@ -37,15 +37,20 @@ export function createFleet({source, store, run, names, budgetBytes, exact = fal
     },
     /** A pod leaves (scaled in, crashed): its memory is gone; its sources go to the others at their next request. */
     async remove(name) {
-      up.splice(up.indexOf(name), 1);
+      const at = up.indexOf(name);
+      if (at < 0) return false;   // not a pod that is up: nothing to do
+      up.splice(at, 1);
       const cache = pods.get(name);
       pods.delete(name);
       await cache.close();
+      return true;
     },
     /** A pod joins (scaled out, restarted): it owns about 1/n of the sources from now on and starts them from the store. */
     add(name) {
-      if (!up.includes(name)) up.push(name);
+      if (up.includes(name)) return false;   // already up: the live cache is kept, not replaced
+      up.push(name);
       open(name);
+      return true;
     },
     async close() { await Promise.all([...pods.values()].map(c => c.close())); },
   };

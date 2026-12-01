@@ -99,7 +99,9 @@ node --test examples/graph-store/pods.test.mjs             # router, store and f
 - `shared-snapshot-store.mjs`: the store interface, `get(sourceId, {revision?})` and `put(sourceId, revision, record)` (returns
   `{stored, revision}`), with an in-memory and a shared-folder implementation. A put of an older revision never replaces a newer
   one, also when two pods put at once; a Redis script, a conditional write on an object store or an `ON CONFLICT ... WHERE`
-  upsert implement the same rule (not shown here, not tested). `withSharedSnapshots(source, store, {exact})` gives the cache its
+  upsert implement the same rule (not shown here, not tested). After a database restore to a lower revision the store is stuck
+  ahead: the adapter's `saveSnapshot` throws on the refused put (a counted save failure), and `reset(sourceId)` or
+  `put(..., {replaceNewer: true})` is the explicit recovery. `withSharedSnapshots(source, store, {exact})` gives the cache its
   `loadSnapshot` and `saveSnapshot`.
 - `pods.mjs`: three pods in one process: the writer stores a snapshot; the request for a source goes to its owner, which starts
   from the store (`how: 'snapshot'`, no read of the structure); the owner is removed and the next pod starts the source from the

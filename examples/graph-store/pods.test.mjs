@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createSourceCache} from '../../packages/engine-client/source-cache.js';
@@ -11,12 +11,13 @@ import {createFileSource} from './file-source.mjs';
 import {createFileSnapshotStore, createMemorySnapshotStore, withSharedSnapshots} from './shared-snapshot-store.mjs';
 import {precompute} from './precompute.mjs';
 import {rankPods, routeSource} from './pod-router.mjs';
-import {flow} from './pods.mjs';
+import {createFleet, flow} from './pods.mjs';
 import {openEngine} from './run.mjs';
 
 const wasm = new URL('../../packages/engine-client/arqlet.wasm', import.meta.url);
 const engine = await openEngine().catch(() => null);
 const skip = !engine && !existsSync(wasm);
+const readFileSyncCopy = file => readFileSync(file);
 const temp = () => mkdtempSync(join(tmpdir(), 'graph-store-pods-'));
 
 // ---- the router (pure)
@@ -112,15 +113,108 @@ for (const [kind, make] of Object.entries(stores)) {
   });
 }
 
-test('file store: older revisions are swept, a half-written file is never read, a source id is a plain name', async () => {
+test('file store: older revisions are swept, a source id is encoded into a directory name', async () => {
   const {store, folder, done} = stores.file();
   try {
     await store.put('s', 1, {revision: 1});
     await store.put('s', 2, {revision: 2});
-    assert.deepEqual(readdirSync(join(folder, 's')), ['rev-0000000000000002.json.gz']);
-    await assert.rejects(() => store.put('../x', 1, {}), /usable source id/);
-    await assert.rejects(() => store.get('a/b'), /usable source id/);
+    const dirs = readdirSync(folder);
+    assert.deepEqual(dirs, ['s-73']);
+    assert.deepEqual(readdirSync(join(folder, dirs[0])), ['rev-0000000000000002.json.gz']);
+    // Ids that a case-insensitive file system or a reserved name would merge, or a path would escape, are separate and safe.
+    for (const id of ['Orders', 'orders', 'CON', 'con', 'NUL', '../x', 'a/b', 'ü']) await store.put(id, 1, {id});
+    for (const id of ['Orders', 'orders', 'CON', 'con', 'NUL', '../x', 'a/b', 'ü']) assert.deepEqual((await store.get(id)).record, {id});
+    assert.equal(new Set(readdirSync(folder).map(d => d.toLowerCase())).size, readdirSync(folder).length);
+    await assert.rejects(() => store.put('', 1, {}), /usable source id/);
   } finally { done(); }
+});
+
+test('file store: a corrupt or truncated newest file falls back to the next older revision, which stays until the newer one is whole', async () => {
+  const {store, folder, done} = stores.file();
+  try {
+    await store.put('s', 1, {revision: 1, v: 'one'});
+    const dir = join(folder, 's-73');
+    // A newer revision that a crashed pod left truncated, and another that is not gzip at all.
+    const good = join(dir, 'rev-0000000000000001.json.gz');
+    const bad = join(dir, 'rev-0000000000000002.json.gz');
+    writeFileSync(bad, readFileSyncCopy(good));
+    truncateSync(bad, 10);
+    assert.equal((await store.get('s')).revision, 1);
+    writeFileSync(join(dir, 'rev-0000000000000003.json.gz'), 'not gzip');
+    assert.deepEqual(await store.get('s'), {revision: 1, record: {revision: 1, v: 'one'}});
+    assert.equal(await store.get('s', {revision: 3}), null);
+  } finally { done(); }
+});
+
+test('file store: a file filed for another source is not used, and stale temporary files are removed by a put', async () => {
+  const {store, folder, done} = stores.file();
+  try {
+    await store.put('a', 1, {revision: 1});
+    // Source b's directory holds a's file: refused on get.
+    await store.put('b', 1, {revision: 1});
+    const {copyFileSync} = await import('node:fs');
+    copyFileSync(join(folder, 's-61', 'rev-0000000000000001.json.gz'), join(folder, 's-62', 'rev-0000000000000001.json.gz'));
+    assert.equal(await store.get('b'), null);
+    // A temporary file from a dead pod: kept while young, removed once old.
+    const young = join(folder, 's-61', 'rev-0000000000000009.json.gz.1.young.tmp');
+    const old = join(folder, 's-61', 'rev-0000000000000009.json.gz.1.old.tmp');
+    writeFileSync(young, 'x');
+    writeFileSync(old, 'x');
+    const longAgo = new Date(Date.now() - 2 * 3_600_000);
+    utimesSync(old, longAgo, longAgo);
+    await store.put('a', 2, {revision: 2});
+    assert.deepEqual(readdirSync(join(folder, 's-61')).sort(), ['rev-0000000000000002.json.gz', 'rev-0000000000000009.json.gz.1.young.tmp']);
+  } finally { done(); }
+});
+
+// A database restored to a lower revision: the store is ahead; the refused save is visible and reset or replaceNewer recovers.
+for (const [kind, make] of Object.entries(stores)) {
+  test(`${kind} store: after a restore to a lower revision the save is refused visibly, and reset or replaceNewer recovers`, async () => {
+    const {store, done} = make();
+    try {
+      await store.put('s', 50, {revision: 50});
+      const adapter = withSharedSnapshots({latestRevision: async () => 40}, store);
+      await assert.rejects(() => adapter.saveSnapshot('s', {revision: 40}), error => error.code === 'refused' && error.stored === 50);
+      assert.equal((await store.get('s')).revision, 50);
+      // Explicit recovery 1: replace the newer record.
+      assert.deepEqual(await store.put('s', 40, {revision: 40}, {replaceNewer: true}), {stored: true, revision: 40});
+      assert.equal((await store.get('s')).revision, 40);
+      assert.equal(await store.get('s', {revision: 50}), null);
+      await adapter.saveSnapshot('s', {revision: 41});   // and it moves forward again
+      // Explicit recovery 2: forget the source, then the first save is accepted.
+      await store.put('t', 50, {revision: 50});
+      await store.reset('t');
+      assert.equal(await store.get('t'), null);
+      await adapter.saveSnapshot('t', {revision: 40});
+      assert.equal((await store.get('t')).revision, 40);
+    } finally { done(); }
+  });
+}
+
+test('the cache counts a refused save as a save failure, not as saved', {skip}, async () => {
+  const {folder, source, store, run} = await prepared();
+  try {
+    const stored = (await store.get('orders')).record;
+    await store.put('orders', stored.revision + 10, {...structuredClone(stored), revision: stored.revision + 10});
+    // allowRollback is off and the database is behind the store; the save of the freshly imported record is refused.
+    const cache = createSourceCache({source: withSharedSnapshots(source, store), engine: run, saveSnapshotAfterImport: true});
+    await cache.use('orders', () => {});
+    assert.deepEqual([cache.stats().snapshots.saved, cache.stats().snapshots.saveFailures], [0, 1]);
+    await cache.close();
+  } finally { rmSync(folder, {recursive: true, force: true}); }
+});
+
+test('fleet: removing an unknown pod or adding a live one changes nothing', async () => {
+  const fleet = createFleet({source: {latestRevision: async () => 1, loadRevision: async () => ({revision: 1, graph: {nodes: [], edges: []}})}, store: createMemorySnapshotStore(), run: {}, names: ['a', 'b']});
+  const cacheA = fleet.pods.get('a');
+  assert.equal(await fleet.remove('nope'), false);
+  assert.equal(fleet.add('a'), false);
+  assert.equal(fleet.pods.get('a'), cacheA);
+  assert.deepEqual(fleet.up(), ['a', 'b']);
+  assert.equal(fleet.add('c'), true);
+  assert.equal(await fleet.remove('c'), true);
+  assert.deepEqual(fleet.up(), ['a', 'b']);
+  await fleet.close();
 });
 
 // ---- on the engine
@@ -231,7 +325,7 @@ test('a pod that saves a snapshot of an older revision late does not roll the st
     await store.put('orders', newer.revision, newer);
     // A slow pod finishes its import of the older revision and saves it through the cache's `saveSnapshot`.
     const adapter = withSharedSnapshots(source, store);
-    await adapter.saveSnapshot('orders', stored);
+    await assert.rejects(() => adapter.saveSnapshot('orders', stored), {code: 'refused'});
     assert.equal((await store.get('orders')).revision, newer.revision);
   } finally { rmSync(folder, {recursive: true, force: true}); }
 });

@@ -12,7 +12,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `loadSnapshot` and `saveSnapshot`, optionally only for the database's exact revision) and `pods.mjs` (three pods, an owner
   removed and restarted, each starting from the store). Tests: `pods.test.mjs` (warm start answers like a fresh import, a
   revision mismatch falls back to an import or a `diff`, a late put does not roll the store back). The integration guide has a
-  section on it. Nothing is measured across pods.
+  section on it. Nothing is measured across pods. The source cache also treats the serde error an older engine gives for `layoutMode`
+  (`invalid type: null, expected struct Snapshot`) as "engine lacks the operation" and falls back.
 
 - **Progressive details in the view controller (#336; provisional).** `createViewController(session, {resolveDemand})` keeps
   the selection of a node or edge on a session in demand mode (#278), where `details` answers a demand: `state.details` is the

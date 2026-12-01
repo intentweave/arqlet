@@ -1160,6 +1160,17 @@ stored snapshots. This is host code; the engine has nothing for it. `examples/gr
   a record ahead of the database (a restored backup) is refused (`rejected.ahead`), and any record that does not fit
   (another engine version, other `importOptions`, a damaged digest) is imported instead, with the reason counted. The
   example's adapter also drops a record whose own revision is not the one it was filed under.
+- **After a database restore.** The refusal works against you once the database goes back (the store holds revision 50, the
+  database was restored to 40): every put of 40 is refused, so the store would stay at 50 for good. The example's
+  `saveSnapshot` throws on a refused put (`code: 'refused'`), so the cache counts a save failure instead of reporting a save,
+  and the host recovers explicitly: `store.reset(sourceId)` (forget the source; the next start imports and stores) or
+  `store.put(sourceId, revision, record, {replaceNewer: true})`. Call it where you handle the restore, and with
+  `allowRollback` set on the caches if they should accept the lower revision. Nothing does it on its own: a lower revision
+  can also be a pod that is slow.
+- **Folder store details.** The directory is the hex of the UTF-8 source id (case-insensitive file systems and reserved names
+  cannot merge two sources), each file carries its source id and revision and is not used for another, a file is fsynced before
+  the rename and older files are swept only after that, a truncated or corrupt newest file falls back to the next older revision,
+  and temporary files of a pod that died are removed by the next put once they are an hour old.
 - **What the example does not decide.** Failure detection and the pod list (a headless service, the orchestrator's endpoint
   list), draining a pod before it leaves, and the consistency of your storage: the folder store relies on an atomic rename on a
   local or POSIX volume (a network file system needs checking), and a Redis or object-store version must make the

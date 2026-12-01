@@ -476,6 +476,23 @@ test('sessions are put in the on-demand layout mode by default; immediate opts o
   await broken.close();
 });
 
+// An older engine answers an unknown session operation with a serde error on the snapshot it expected, not "unsupported operation".
+test('an engine that answers layoutMode with its snapshot serde error is treated as lacking the operation', async () => {
+  for (const error of ['invalid type: null, expected struct Snapshot', 'unknown variant `layoutMode`, expected one of `import`']) {
+    const engine = diffEngine([]);
+    const open = engine.openSession;
+    engine.openSession = () => {
+      const session = open();
+      const run = session.run.bind(session);
+      session.run = request => (request.op === 'layoutMode' ? {ok: false, error} : run(request));
+      return session;
+    };
+    const cache = createSourceCache({source: fakeSource({a: {revision: 1, ids: ['x', 'y']}}), engine, createSession: (e, o) => withDiff(e, o)});
+    assert.equal(await cache.use('a', (session, info) => info.how), 'load', error);
+    await cache.close();
+  }
+});
+
 // The demand protocol (#278) with a fake engine that answers what `demands` lists, one per call, then rows.
 function demandEngine(log, demands, structure = {}) {
   const engine = fakeEngine(log);
