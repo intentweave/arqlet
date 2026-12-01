@@ -110,6 +110,13 @@ engine choice rerouting everything with the channel router, open). The SVG viewe
    ADR 0019 for large answers.
 6. The overview toward 1M: levels computed when opened, independent clusters in parallel.
 
+### 0.14 candidate: shared source, many views
+
+[ADR 0033](adr/0033-shared-source-many-views.md) (proposed): one immutable, shared source per data set and revision with
+parallel reads (#353), many light views over it (#366), a canonical view descriptor with a content address `viewKey`
+(#367), and server-side views as a cache with leases and catch-up on a new revision (#368). Routing is the operator's
+choice; answers depend only on the source revision and the descriptor.
+
 ### 0.14+ candidate: partial-graph sessions
 
 [ADR 0032](adr/0032-partial-graph-sessions.md) (proposed, #326): a session that holds a declared part of a source (scope),

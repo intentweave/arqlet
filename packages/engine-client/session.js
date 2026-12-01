@@ -683,11 +683,13 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * one change (the answer then carries the new `snapshot` state and `sequence`); otherwise nothing changes. A change
      * the patch cannot carry (ports, buses, constraints) is `expressible: false`: import the revision again.
      */
-    diff(graph, {payload, apply = false, layout} = {}) {
+    diff(graph, {payload, apply = false, layout, revisionKey} = {}) {
+      if (graph == null && (revisionKey === undefined || !resident)) return Promise.resolve({ok: false, error: 'diff needs a graph (or, in a resident session, the revisionKey held for the source graph)'});
       if (payload !== undefined && !resident) return Promise.resolve({ok: false, error: 'diff with a payload needs a resident session'});
       return enqueue(async () => {
         if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
-        const request = {op: 'diff', graph, apply, ...(payload !== undefined ? {payload} : {}), ...(layout ? {layout} : {}),
+        const request = {op: 'diff', ...(graph != null ? {graph} : {}), apply, ...(payload !== undefined ? {payload} : {}), ...(layout ? {layout} : {}),
+          ...(revisionKey !== undefined ? {revisionKey} : {}),
           expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion};
         if (!resident) {
           const answer = await run({...request, snapshot});
@@ -845,6 +847,17 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     layoutMode(mode) {
       if (!resident) return Promise.resolve({ok: false, error: 'layoutMode needs a resident session'});
       return enqueue(() => engineRun({op: 'layoutMode', mode}));
+    },
+
+    /**
+     * Provisional (#354): the host's key for the content of the session's source graph. With a `key` the engine records it for
+     * the source graph as it is now; the answer is `{ok, revisionKey}`, the key held now (`null` when none is, or the source graph
+     * changed since). A `diff` with `revisionKey` and no graph is answered without reading or comparing a graph when the held
+     * key is that one, and refused (`REVISION_KEY_UNKNOWN`'s text) otherwise. A resident session only.
+     */
+    revisionKey(key) {
+      if (!resident) return Promise.resolve({ok: false, error: 'revisionKey needs a resident session'});
+      return enqueue(() => engineRun({op: 'revisionKey', ...(key !== undefined ? {set: key} : {})}));
     },
 
     /**

@@ -395,7 +395,14 @@ export interface Session {
    * sessions only) to the session's, compared by id. With `apply` an expressible change is applied as one change; a
    * change the patch cannot carry (ports, buses, constraints) is reported (`expressible: false`) and nothing changes.
    */
-  diff(graph: Graph, init?: {payload?: DiffProperties; apply?: boolean; layout?: 'defer' | 'now'}): Promise<DiffAnswer | {ok: false; error?: string; stale?: true}>;
+  diff(graph: Graph | null | undefined, init?: {payload?: DiffProperties; apply?: boolean; layout?: 'defer' | 'now'; revisionKey?: string}): Promise<DiffAnswer | {ok: false; error?: string; stale?: true}>;
+  /**
+   * Provisional (#354): the host's key for the content of the source graph (and properties, if the host keys them together).
+   * With `key` the engine records it for the source graph as it is; the answer is the key held now (`null` when none, or the
+   * source graph changed since). `diff(undefined, {revisionKey})` is then answered from the session when the key matches, and
+   * refused (error text "Unknown revisionKey: …") otherwise. A resident session only.
+   */
+  revisionKey(key?: string): Promise<{ok: true; revisionKey: string | null} | {ok: false; error?: string}>;
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
   /**

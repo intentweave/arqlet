@@ -143,8 +143,54 @@ fn main() {
     let mode = args.get(3).expect(usage).clone();
     let text = std::fs::read_to_string(path).expect("graph file");
     let graph: Value = serde_json::from_str(&text).expect("graph JSON");
-    let revision = revise(&graph, fraction);
     let nodes_before = graph["nodes"].as_array().unwrap().len();
+    // FRACTION 0: the revision is the graph itself (nothing changed).
+    let revision = if fraction == 0.0 { graph.clone() } else { revise(&graph, fraction) };
+    if mode == "phases" {
+        // Where `diff` spends its time, outside a session: reading the revision, preparing it, comparing it.
+        drop(graph);
+        let revision_text = revision.to_string();
+        drop(revision);
+        let ms = |t: std::time::Instant| (t.elapsed().as_secs_f64() * 1e5).round() / 100.0;
+        let t = std::time::Instant::now();
+        let old: arqlet_model::Graph = serde_json::from_str(&text).expect("old");
+        let read_old = ms(t);
+        let t = std::time::Instant::now();
+        let new: arqlet_model::Graph = serde_json::from_str(&revision_text).expect("new");
+        let read_new = ms(t);
+        let t = std::time::Instant::now();
+        let (old, _) = arqlet_runtime::diff::resolved_revision(old).expect("old valid");
+        let prepare_old = ms(t);
+        let t = std::time::Instant::now();
+        let (new, omitted) = arqlet_runtime::diff::resolved_revision(new).expect("new valid");
+        let prepare_new = ms(t);
+        let t = std::time::Instant::now();
+        let diff = arqlet_runtime::diff::diff_graphs(&old, &new);
+        let compare = ms(t);
+        println!("{}", json!({"mode": mode, "nodes": nodes_before, "fraction": fraction, "readNewMs": read_new,
+            "readOldMs": read_old, "prepareNewMs": prepare_new, "prepareOldMs": prepare_old, "compareMs": compare,
+            "omitted": omitted, "empty": diff.is_empty(), "patchNodes": diff.patch.nodes.len(),
+            "patchEdges": diff.patch.edges.len(), "load1": load_average()}));
+        return;
+    }
+    // PAYLOAD=1: every node of the first graph has two properties, loaded as a payload after the import; the revision's
+    // `payload` is the complete table again, with `tier` changed on every 1000th node (and on every node of the revision
+    // that the first graph did not have: it has no properties yet).
+    let with_payload = std::env::var("PAYLOAD").is_ok_and(|v| v == "1");
+    let table = |nodes: &Value, changed: bool| -> String {
+        let mut out = String::from("{\"nodes\":{");
+        for (k, n) in nodes.as_array().unwrap().iter().enumerate() {
+            if k > 0 {
+                out.push(',');
+            }
+            let tier = if changed && k % 1000 == 7 { 99 } else { k % 7 };
+            out.push_str(&format!("{}:{{\"owner\":\"team{}\",\"tier\":{}}}", n["id"], k % 50, tier));
+        }
+        out.push_str("}}");
+        out
+    };
+    let first_payload = with_payload.then(|| table(&graph["nodes"], false));
+    let revision_payload = with_payload.then(|| table(&revision["nodes"], fraction > 0.0));
     drop(graph);
     let revision_text = revision.to_string();
     drop(revision);
@@ -187,9 +233,14 @@ fn main() {
     };
     step("import", &mut session, import(text.trim()), json!({}));
     drop(text);
+    if let Some(table) = &first_payload {
+        let set = format!("{{\"op\":\"payload\",\"set\":{table},\"scene\":false}}");
+        step("payload", &mut session, set, json!({}));
+    }
     match mode.as_str() {
         "diff" => {
-            let diff = |apply: bool| format!("{{\"op\":\"diff\",\"apply\":{apply},\"scene\":false,\"graph\":{revision_text}}}");
+            let payload = revision_payload.as_ref().map_or(String::new(), |t| format!(",\"payload\":{t}"));
+            let diff = |apply: bool| format!("{{\"op\":\"diff\",\"apply\":{apply},\"scene\":false{payload},\"graph\":{revision_text}}}");
             step("diff", &mut session, diff(false), json!({}));
             step("diff-apply", &mut session, diff(true), json!({}));
             // What the session holds afterwards, as a check that the apply took the revision's node count.
