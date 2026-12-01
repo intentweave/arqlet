@@ -6,6 +6,9 @@
 //
 //   node benchmarks/memory-estimate/wasm-peak.mjs MODULE.wasm GRAPH.json LIMIT OPTIONS_JSON [OPS]
 //
+// With `WASM_PEAK_LEAN=1` the stateless edits are those of a host that keeps the source graph (#247): the import has
+// `omitSource`, and each edit brings the graph beside its snapshot as `source`.
+//
 // One JSON line per request on stdout: `linear` (bytes the memory grew by), `heapPeak` (the counted heap peak of the
 // request above the live heap before it, from `heapPeakBytes`), `heap` (the live heap after it, in a session), the
 // estimate and its time.
@@ -124,7 +127,8 @@ function opRequest(op, s) {
 }
 
 // The import through `dispatch`.
-const importText = `{"op":"import","limit":${limit},"options":${JSON.stringify(options)},"graph":${graphText}}`;
+const lean = process.env.WASM_PEAK_LEAN === '1';
+const importText = `{"op":"import","limit":${limit},"options":${JSON.stringify(options)},${lean ? '"omitSource":true,' : ''}"graph":${graphText}}`;
 let snapshot;
 {
   const engine = instance();
@@ -142,7 +146,7 @@ for (const op of ops.filter((o) => !['import', 'overview'].includes(o))) {
   const request = opRequest(op, snapshot);
   if (!request) { emit({mode: 'dispatch', op, skipped: 'no target'}); continue; }
   const text = JSON.stringify({...request, expectedRevision: snapshot.revision,
-    expectedLayoutVersion: snapshot.layoutVersion}).slice(0, -1) + `,"snapshot":${snapshotText}}`;
+    expectedLayoutVersion: snapshot.layoutVersion}).slice(0, -1) + `,"snapshot":${snapshotText}${lean ? `,"source":${graphText}` : ''}}`;
   const engine = instance();
   const m = measure(engine.run, engine, text);
   const answer = JSON.parse(m.answer);

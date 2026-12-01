@@ -905,17 +905,16 @@ least a structural floor for reading the request and handling the whole source g
 nothing; the same request gives the same answer. It does not validate the request: a stale revision or an unknown node
 is estimated all the same, and the operation refuses it afterwards.
 
-**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261127.md); one Apple M3,
+**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261201.md), model 2; one Apple M3,
 reference datasets and generated graphs up to 114k nodes):
 
 - On every calibration row the estimate came out at or above the measured peak (natively the counted heap, in WASM
   the linear memory a fresh worker grew to). That includes a margin of 1.15.
-- Above 4 MB the median for imports, edits and overviews was 1.15 to 2.0 times the peak natively and 1.16 to 1.46
-  in WASM. The maximum was 3.8 to 10.7 natively and 1.5 to 3.2 in WASM. Refinements are estimated far higher, at
-  one layout per thread.
-- On graph shapes left out of the fit it can fall below the peak. With all code indexes left out, natively the
-  dispatch imports came to 0.89 of the peak. With the full layouts of 3 300 nodes left out, it came to 0.36
-  natively and 0.13 in WASM.
+- Above 4 MB the median for imports, edits and overviews was 1.14 to 1.73 times the peak natively and 1.14 to 1.77
+  in WASM. The maximum was 3.3 to 5.7 natively and 3.4 to 6.1 in WASM (overviews: 1.15). Refinements are estimated far
+  higher, at one layout per thread.
+- On graph shapes left out of the fit it can fall below the peak. With all code indexes left out, it came to 0.79 of
+  the peak natively and 0.57 in WASM. With the full layouts of 3 300 nodes left out, it came to 0.36 on both targets.
 - Natively the resident memory can be up to 3 times the counted heap it estimates (macOS's system allocator).
 - Check it against your own graphs before you rely on it. The WASM engine's `memory()` answers `heapPeakBytes`,
   the counted peak since the previous `memory`.

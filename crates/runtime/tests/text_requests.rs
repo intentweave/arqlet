@@ -249,3 +249,77 @@ fn an_edit_with_its_snapshot_is_answered_as_ever() {
         );
     }
 }
+
+/// #247: a snapshot that left its source out, with the source graph beside it (a host without sessions), is read into its
+/// types in one pass; the answers (and the refusals) are those of the general way through a value.
+#[test]
+fn an_edit_with_a_lean_snapshot_is_answered_as_ever() {
+    let source = graph(40);
+    let lean: Value = serde_json::from_str(&arqlet_runtime::dispatch(
+        &json!({"op": "import", "graph": source, "limit": 100, "omitSource": true, "options": {"levelOfDetail": {"depth": 0}}})
+            .to_string(),
+    ))
+    .unwrap();
+    let snapshot = lean["snapshot"].clone();
+    assert!(snapshot["sourceGraph"].is_null(), "{snapshot}");
+    let with = |mut request: Value, source: Option<&Value>| {
+        request["snapshot"] = snapshot.clone();
+        request["expectedRevision"] = snapshot["revision"].clone();
+        request["expectedLayoutVersion"] = snapshot["layoutVersion"].clone();
+        if let Some(source) = source {
+            request["source"] = source.clone();
+        }
+        request
+    };
+    let mut other = source.clone();
+    other["nodes"][2]["label"] = json!("changed");
+    let requests = [
+        with(json!({"op": "toggle", "nodeId": "pkg"}), Some(&source)),
+        with(json!({"op": "toggle", "nodeId": "missing"}), Some(&source)),
+        with(json!({"op": "direction", "direction": "tb"}), Some(&source)),
+        with(
+            json!({"op": "patch", "patch": {"nodes": [{"id": "new", "kind": "fn", "label": "new", "parentId": "pkg"}]}}),
+            Some(&source),
+        ),
+        with(
+            json!({"op": "toggle", "nodeId": "pkg", "timings": true}),
+            Some(&source),
+        ),
+        with(json!({"op": "toggle", "nodeId": "pkg"}), Some(&other)),
+        with(json!({"op": "toggle", "nodeId": "pkg"}), None),
+        with(
+            json!({"op": "toggle", "nodeId": "pkg"}),
+            Some(&json!({"nodes": 1})),
+        ),
+        with(json!({"op": "toggle"}), Some(&source)),
+        with(json!({"op": "scene"}), Some(&source)),
+    ];
+    let toggled: Value =
+        serde_json::from_str(&arqlet_runtime::dispatch(&requests[0].to_string())).unwrap();
+    assert_eq!(toggled["ok"], json!(true), "{toggled}");
+    assert!(
+        toggled["snapshot"]["sourceGraph"].is_null(),
+        "left out again"
+    );
+    let refused: Value =
+        serde_json::from_str(&arqlet_runtime::dispatch(&requests[5].to_string())).unwrap();
+    assert!(
+        refused["error"].as_str().unwrap().contains("sourceDigest"),
+        "{refused}"
+    );
+    for request in requests {
+        let text = request.to_string();
+        // The snapshot written twice: the one pass refuses a field twice, so this is read through a value.
+        let twice = format!(
+            "{},\"snapshot\":{}}}",
+            &text[..text.len() - 1],
+            request["snapshot"]
+        );
+        assert_eq!(
+            arqlet_runtime::dispatch(&text),
+            arqlet_runtime::dispatch(&twice),
+            "request: {}",
+            &text[..text.len().min(100)]
+        );
+    }
+}
