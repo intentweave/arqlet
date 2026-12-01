@@ -1,6 +1,6 @@
 # Changelog
 
-Arqlet is a prototype: every release may change the API, the JSON protocol and the snapshot format. Versions follow
+Arqlet is a prototype: every release may change the API, the JSON protocol and the snapshot format (see the [stability policy](docs/stability.md)). Versions follow
 `0.x`; a minor version adds or changes capabilities.
 
 ## Unreleased

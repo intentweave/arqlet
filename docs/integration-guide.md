@@ -1268,6 +1268,91 @@ await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (
   calls `resolveDemand` (the published states are the same as without the option).
 - `apps/playground/demand.html` is a small demo (synthetic delaying source, tooltip and details panel).
 
+### Using a session as a graph cache next to a database (0.13)
+
+The pieces below are provisional and ship in 0.13 (they are under *Unreleased* in the [CHANGELOG](../CHANGELOG.md) until
+then). Together they let a Node server hold a large graph next to its database, answer reads from memory, and reload
+cheaply. The example assumes `session` is a resident session of `@arqlet/engine-client` on `loadEngine()` of `@arqlet/node`.
+
+1. **Ids of a traversal: sort them.** A variable-length step whose paths nobody reads goes breadth first (one row per end
+   node), but only when the order and the number of paths cannot show: the id needs an `ORDER BY`. Without it the query
+   walks paths and may hit the step or row limit
+   ([#351](../CHANGELOG.md): *Query: breadth-first end nodes for returned ids*).
+
+   ```js
+   const reach = await session.query(
+     'MATCH (a {id: $id})-[*1..6]->(b) RETURN DISTINCT id(b) AS i ORDER BY i', {params: {id: 'svc/a'}});
+   // `RETURN DISTINCT id(b)` without the ORDER BY keeps the path walk.
+   ```
+
+2. **Partial answers.** With `overBudget: 'answer'` a query whose work budget or row limit runs out in an expansion
+   answers the rows found so far (the nearest end nodes first) with `truncated: true`, instead of the limit error.
+
+   ```js
+   const r = await session.query(text, {maxSteps: 200000, overBudget: 'answer'});
+   if (r.truncated) showMore(r.rows);    // partial: the nearest end nodes
+   ```
+
+3. **Import without the first layout** ([#350](../CHANGELOG.md): *`import` without its first layout*). `layout: 'defer'`
+   (or `layoutMode: 'onDemand'` set before the import) builds the graph and the indexes and leaves the drawing for the
+   first request that needs it; `query`, `payload`, `diff` (without `apply`) and `neighbourhood` answer without it.
+
+   ```js
+   await session.layoutMode('onDemand');
+   const imported = await session.import(graph, {layout: 'defer'});
+   imported.layoutPending;               // true: no scene yet; `session.layout()` or any drawing request lays out
+   ```
+
+4. **A bounded import keeps the whole graph** ([#349](../CHANGELOG.md)). With a `limit` smaller than the graph, queries,
+   `neighbourhood`, `find`, `patch` and `diff` see all of it; only the drawing is bounded, and the answer says what it
+   left out.
+
+   ```js
+   const imported = await session.import(graph, {limit: 5000});
+   imported.kept;     // {roots, nodes, edges} of the drawing
+   imported.dropped;  // {roots, nodes, edges} the view left out (absent when nothing was dropped)
+   ```
+
+5. **Cheap unchanged reloads: `revisionKey`** ([#354](../CHANGELOG.md): *`diff` finds "nothing changed"*). Record an opaque
+   key for the content of the source graph; a later `diff` that names the key and no graph is answered from the session
+   when the key is the one held, and refused (`Unknown revisionKey: ...`) otherwise, so the host reads its database only
+   when the key moved.
+
+   ```js
+   await session.revisionKey(`${table}@${version}`);        // after an import of that content
+   const d = await session.diff(undefined, {revisionKey: `${table}@${newVersion}`});
+   if (!d.ok) { const graph = await loadFromDatabase(); await session.diff(graph, {apply: true, revisionKey: `${table}@${newVersion}`}); }
+   ```
+
+6. **Parallel reads on a native session** ([#353](../CHANGELOG.md): *Reads of one native session run at the same time*).
+   `query`, `neighbourhood`, `details` and `find` on one session are answered with the session held shared, so concurrent
+   clients no longer queue behind each other; writes stay one at a time and the answers equal those of the exclusive way.
+   Reads use libuv pool threads (`UV_THREADPOOL_SIZE`); WASM is unchanged.
+
+   ```js
+   const [a, b] = await Promise.all([session.query(q1), session.query(q2)]);   // overlap on a native session
+   ```
+
+7. **Property indexes** ([#304](../CHANGELOG.md): *Content in columns, and property indexes*; [#344](../CHANGELOG.md): *range
+   seeks*). The session keeps properties as columns and builds an ordered index on first use of a key. Served by a seek,
+   with the scan's answer: `n.k = v`, `n.k IN [...]`, `n.k < v`, `<=`, `>`, `>=`, `n.k STARTS WITH p`, and
+   `ORDER BY n.k [DESC] [SKIP s] LIMIT k`. A seek needs a column of one type and content that is complete (a session that
+   loads on demand scans); a `patch` keeps the indexes.
+
+   ```js
+   await session.query("MATCH (n:svc) WHERE n.tier IN ['gold', 'silver'] RETURN n.id");
+   await session.query('MATCH (n) WHERE n.score >= 10 RETURN n.id ORDER BY n.score DESC LIMIT 20');
+   ```
+
+Measurements behind these (machine, build and revision are recorded in each file; nothing here is a general claim):
+[`query-reach-ids-20261201.md`](../benchmarks/results/query-reach-ids-20261201.md),
+[`import-modes-20261201.md`](../benchmarks/results/import-modes-20261201.md),
+[`graph-diff-20261201.md`](../benchmarks/results/graph-diff-20261201.md),
+[`concurrent-reads-20261201.md`](../benchmarks/results/concurrent-reads-20261201.md),
+[`content-columns-20261201.md`](../benchmarks/results/content-columns-20261201.md),
+[`index-carry-range-20261201.md`](../benchmarks/results/index-carry-range-20261201.md). What may change in a release, and
+what a host can store, is in the [stability policy](stability.md).
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
@@ -1282,4 +1367,5 @@ await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (
 - [ADR 0023](https://github.com/intentweave/arqlet/pull/85) (proposed): a primary store, replicas and a change
   stream between backend and browser, and the layout hand-over.
 - [Specification](specification.md), section 8: the status of every capability.
+- [Stability policy](stability.md): what is provisional, what a snapshot or bookmark survives, engine-version rules.
 - `packages/engine-client/*.d.ts`: the JavaScript API with its provisional markers.
