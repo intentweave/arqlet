@@ -1058,7 +1058,7 @@ Rules:
 - **Properties are per revision.** Loaded properties are released when a refresh brings no new complete `payload`.
   `cache.properties` is the host-driven stand-in for the demand protocol (#278), which the engine does not answer yet.
 - **Several pods:** stick every request of a source to one pod and give each its own budget; a cold pod starts from a stored
-  snapshot (next subsection) instead of importing.
+  snapshot (next subsections) instead of importing; [several pods](#several-pods-sources-stuck-to-pods-a-shared-snapshot-store-provisional-279).
 
 ### Warm start from a stored snapshot (provisional, #305)
 
@@ -1134,9 +1134,40 @@ await cache.use('orders', s => s.scene());                      // info.how === 
   not in the process that serves requests. `saveSnapshotAfterImport` does it inside the cache's process: it **blocks the
   request that started the source** until the record is stored, and its peak (the export, about 2.9 GB at 1M nodes) is not
   admitted against `budgetBytes`; use it for small and medium sources only.
-- **Several pods.** A pod that starts, or whose source was evicted, calls `loadSnapshot` from shared storage; combine it with
-  stick-to-pod routing (consistent hashing on the source id) so each pod keeps its own sources.
+- **Several pods.** See the next subsection.
 
+### Several pods: sources stuck to pods, a shared snapshot store (provisional, #279)
+
+A session lives in one process, so scaling the cache means giving each source one owner and sharing what can be shared, the
+stored snapshots. This is host code; the engine has nothing for it. `examples/graph-store` (`pod-router.mjs`,
+`shared-snapshot-store.mjs`, `pods.mjs`, tests `pods.test.mjs`) shows each part without dependencies.
+
+- **Stick sources to pods.** Route every request for a source to the same pod by hashing the source id over the pods that are
+  up. Rendezvous hashing is enough and needs no ring: `routeSource(sourceId, pods)` is a pure function, the same in every
+  router that sees the same list, and a pod that joins or leaves moves only its own share of the sources. Put it where the
+  request enters (the ingress or a gateway that reads the source id from a header or the path); `rankPods` gives the next pod
+  in line, for a retry while the owner is down. Each pod runs its own `createSourceCache` with `budgetBytes`: it admits a source
+  by `estimate` and evicts the least recently used idle source by bytes. A source on the wrong pod is still correct (it
+  is loaded there), only wasteful: the memory of two pods is spent on it.
+- **Share the snapshots, not the sessions.** A store with `get(sourceId, {revision?})` and `put(sourceId, revision, record)`
+  on storage every pod reaches (a shared volume, an object store, Redis, a table). A new, restarted or taking-over pod starts
+  a source from it through `loadSnapshot` (`how: 'snapshot'`; the loaded properties travel in the record's `content`), then the
+  cache catches up to the database's revision by `diff`. The record is the one of the warm start above: whole, compressed,
+  made by a precompute job or by `saveSnapshotAfterImport`.
+- **Stale records are never applied silently.** The store only moves forward: a put of an older revision than the stored one
+  is refused (`stored: false`), also when two pods put concurrently, so a slow pod cannot roll the store back. On the reading
+  side the cache decides: a record of an older revision is caught up by `diff` (or ignored with the example's `exact: true`),
+  a record ahead of the database (a restored backup) is refused (`rejected.ahead`), and any record that does not fit
+  (another engine version, other `importOptions`, a damaged digest) is imported instead, with the reason counted. The
+  example's adapter also drops a record whose own revision is not the one it was filed under.
+- **What the example does not decide.** Failure detection and the pod list (a headless service, the orchestrator's endpoint
+  list), draining a pod before it leaves, and the consistency of your storage: the folder store relies on an atomic rename on a
+  local or POSIX volume (a network file system needs checking), and a Redis or object-store version must make the
+  compare-and-put one atomic step. These are described, not built or tested here. While the pod list changes, two pods may
+  briefly hold the same source; both are correct.
+- **No measurement across pods yet.** The load time from a stored snapshot against an import is in
+  [`benchmarks/results/warm-start-20261129.md`](../benchmarks/results/warm-start-20261129.md); nothing has been measured
+  across pods, so no figure is given for them.
 
 ### Progressive details in the view controller (provisional, #336)
 

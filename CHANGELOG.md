@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Session cache across pods (#279, part B; provisional; docs and example only, no engine change).** `examples/graph-store`
+  gains `pod-router.mjs` (rendezvous hashing of the source id over the pods that are up: a pure function, only a leaving or
+  joining pod's sources move), `shared-snapshot-store.mjs` (a store of snapshot records by source id and revision, in memory and on a
+  shared folder, where a put of an older revision never replaces a newer one, and `withSharedSnapshots` as the cache's
+  `loadSnapshot` and `saveSnapshot`, optionally only for the database's exact revision) and `pods.mjs` (three pods, an owner
+  removed and restarted, each starting from the store). Tests: `pods.test.mjs` (warm start answers like a fresh import, a
+  revision mismatch falls back to an import or a `diff`, a late put does not roll the store back). The integration guide has a
+  section on it. Nothing is measured across pods.
+
 - **Progressive details in the view controller (#336; provisional).** `createViewController(session, {resolveDemand})` keeps
   the selection of a node or edge on a session in demand mode (#278), where `details` answers a demand: `state.details` is the
   structure from the scene at once (`properties: 'loading'`), then the full details once `resolveDemand(demand)` has loaded the

@@ -44,7 +44,7 @@ node --test examples/graph-store/graph-store.test.mjs      # the same flow, asse
   example test runs the real engine and asserts `how: 'diff'` for the new revision.
 - The demand protocol (#278, ADR 0023 addendum): the engine says which properties a query, `details` or `find` needs;
   `cache.query` loads them. `cache.properties` loads ahead of a read.
-- Warm start (#305): `precompute.mjs`, `warm-start.mjs`, `snapshot-store.mjs` below. Pods (#279): host routing, not shown.
+- Warm start (#305): `precompute.mjs`, `warm-start.mjs`, `snapshot-store.mjs` below. Pods (#279): `pod-router.mjs`, `shared-snapshot-store.mjs`, `pods.mjs` below.
 - With the WASM engine the one shared engine never gives linear memory back, so eviction bounds the live heap, not the
   module's memory; use `openEngine`/`closeEngine` (one worker per source) or `@arqlet/node` for that.
 
@@ -80,3 +80,31 @@ node --test examples/graph-store/warm-start.test.mjs       # the same flow, asse
   the record is not used, the source is imported, and `stats().snapshots.rejected` says `options`.
 
 Rules, costs and what invalidates a snapshot: [integration guide](../../docs/integration-guide.md), "Warm start from a stored snapshot".
+
+## Several pods (#279, provisional)
+
+Process memory cannot be shared between pods, so a host scales the session cache by sticking each source to one pod and
+sharing only the stored snapshots. No engine function is involved; it is host code, shown here in three small files.
+
+```sh
+node examples/graph-store/pods.mjs                         # the flow below (after generate.mjs)
+node --test examples/graph-store/pods.test.mjs             # router, store and flow, asserted
+```
+
+- `pod-router.mjs`: `routeSource(sourceId, pods)` and `rankPods`: rendezvous hashing, a pure function of the source id and the
+  names of the pods that are up. When a pod leaves, only its sources move (to the next pod by preference); when one joins, it
+  takes sources from the others and nothing else moves. Every router with the same pod list agrees. Each pod runs the normal
+  cache with `budgetBytes`: it admits a source by `estimate` (or the record's measured bytes on a warm start) and evicts the
+  least recently used idle one by bytes.
+- `shared-snapshot-store.mjs`: the store interface, `get(sourceId, {revision?})` and `put(sourceId, revision, record)` (returns
+  `{stored, revision}`), with an in-memory and a shared-folder implementation. A put of an older revision never replaces a newer
+  one, also when two pods put at once; a Redis script, a conditional write on an object store or an `ON CONFLICT ... WHERE`
+  upsert implement the same rule (not shown here, not tested). `withSharedSnapshots(source, store, {exact})` gives the cache its
+  `loadSnapshot` and `saveSnapshot`.
+- `pods.mjs`: three pods in one process: the writer stores a snapshot; the request for a source goes to its owner, which starts
+  from the store (`how: 'snapshot'`, no read of the structure); the owner is removed and the next pod starts the source from the
+  store; the owner returns (empty) and does too.
+
+A record that does not fit is not applied: the cache imports instead and counts the reason (`stats().snapshots.rejected`). An
+older record is brought to the database's revision by `diff` (or, with `exact: true`, not used at all); one ahead of the
+database is refused (`ahead`).
