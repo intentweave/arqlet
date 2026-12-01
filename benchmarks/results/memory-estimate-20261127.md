@@ -1,5 +1,9 @@
 # The estimate of a request's peak memory against the measured peak, 2026-11-27
 
+> **Superseded by [memory-estimate-20261201.md](memory-estimate-20261201.md) (model 2).** The native stateless rows of this file were measured
+> too low (the base was taken before a freed JSON value, #248), so the tables below are too low for those edits; the
+> "Not changed, for later" section is answered there.
+
 Question (#224, ADR 0024 step C3): how close does `estimate` come to the peak a request reaches, per operation and per
 target, and what does the estimate itself cost?
 

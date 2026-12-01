@@ -11,7 +11,7 @@
 //   worker whose request threw, or that died (`error`, `exit`), is replaced too. A worker whose linear memory grew beyond
 //   `recycleAboveBytes` is replaced after its request: WebAssembly never gives memory back.
 //
-// The estimate is calibrated, not a guarantee (benchmarks/results/memory-estimate-20261127.md): keep headroom in the
+// The estimate is calibrated, not a guarantee (benchmarks/results/memory-estimate-20261201.md): keep headroom in the
 // budget and watch `heapPeakBytes` against it.
 import {Worker} from 'node:worker_threads';
 import {createEngine} from '../../packages/engine-client/wasm-client.js';
