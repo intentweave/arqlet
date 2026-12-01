@@ -517,6 +517,150 @@ mod queries {
         }
     }
 
+    /// Range filters and `STARTS WITH` (#344): on every kind of column, with constants of every type (also across types, null,
+    /// parameters, the constant on the left, chains, a tail after the condition, a label, a sort after it).
+    fn range_queries(rng: &mut u64, kind: &str) -> Vec<(String, Value)> {
+        let mut out: Vec<(String, Value)> = Vec::new();
+        let int = next(rng) % 12;
+        let constants: [(&str, Value); 12] = [
+            ("k_int", json!(int)),
+            ("k_int", json!(-1)),
+            ("k_int", json!(100)),
+            ("k_int", json!(3.5)),
+            ("k_float", json!(0.0)),
+            ("k_float", json!(-0.0)),
+            ("k_float", json!(1.5)),
+            ("k_float", json!(1e300)),
+            ("k_float", json!(-1e300)),
+            ("k_str", json!("beta")),
+            ("k_str", json!("")),
+            ("k_bool", json!(true)),
+        ];
+        for (key, c) in &constants {
+            for op in ["<", "<=", ">", ">="] {
+                out.push((
+                    format!("MATCH (n) WHERE n.{key} {op} $c RETURN n.id"),
+                    json!({"c": c}),
+                ));
+                out.push((
+                    format!("MATCH (n:{kind}) WHERE n.{key} {op} $c RETURN count(n)"),
+                    json!({"c": c}),
+                ));
+                out.push((
+                    format!("MATCH (n) WHERE $c {op} n.{key} RETURN n.id"),
+                    json!({"c": c}),
+                ));
+                out.push((
+                    format!(
+                        "MATCH (n) WHERE n.{key} {op} $c AND n.k_str <> 'x' RETURN n.id, n.{key}"
+                    ),
+                    json!({"c": c}),
+                ));
+                out.push((
+                    format!("MATCH (n) WHERE n.{key} {op} $c AND n.k_big = 3 RETURN n.id"),
+                    json!({"c": c}),
+                ));
+            }
+        }
+        // The same keys against a constant of another type, null, a list, and keys that are not typed or not there.
+        for key in [
+            "k_int", "k_str", "k_mixed", "k_big", "k_widen", "k_sparse", "k_float", "k_nested",
+            "nothing",
+        ] {
+            for c in [
+                json!(2),
+                json!(2.0),
+                json!("b"),
+                json!(false),
+                Value::Null,
+                json!([1]),
+            ] {
+                for op in ["<", "<=", ">", ">="] {
+                    out.push((
+                        format!("MATCH (n) WHERE n.{key} {op} $c RETURN n.id"),
+                        json!({"c": c}),
+                    ));
+                }
+            }
+            out.push((
+                format!("MATCH (n) WHERE n.{key} < 4 RETURN n.id ORDER BY n.{key} LIMIT 5"),
+                json!({}),
+            ));
+            out.push((
+                format!("MATCH (n:{kind}) WHERE n.{key} >= 1 RETURN n.{key} AS v, n.id ORDER BY v DESC SKIP 2 LIMIT 7"),
+                json!({}),
+            ));
+        }
+        out.push((
+            "MATCH (n) WHERE 2 < n.k_int < 8 RETURN n.id".into(),
+            json!({}),
+        ));
+        out.push(("MATCH (n) WHERE n.k_int <> 3 RETURN n.id".into(), json!({})));
+        out.push((
+            "MATCH (n) WHERE n.k_int < 4 OR n.k_str = 'beta' RETURN n.id".into(),
+            json!({}),
+        ));
+        out.push((
+            "MATCH (n) WHERE n.k_float < 1e999 RETURN n.id".into(),
+            json!({}),
+        ));
+        out.push((
+            "MATCH (n) WHERE n.k_float > 1 / 0.0 RETURN n.id".into(),
+            json!({}),
+        ));
+        out.push((
+            "MATCH (n) WHERE n.k_int > 2 RETURN n.id, n.k_widen".into(),
+            json!({}),
+        ));
+        for prefix in [
+            "",
+            "a",
+            "al",
+            "Al",
+            "b",
+            "be",
+            "bx",
+            "d",
+            "é",
+            "z",
+            "alphabet",
+            "épsilon",
+            "\u{10ffff}",
+        ] {
+            out.push((
+                "MATCH (n) WHERE n.k_str STARTS WITH $p RETURN n.id".into(),
+                json!({"p": prefix}),
+            ));
+            out.push((
+                format!("MATCH (n:{kind}) WHERE n.k_str STARTS WITH $p RETURN count(n)"),
+                json!({"p": prefix}),
+            ));
+            out.push((
+                "MATCH (n) WHERE n.k_str STARTS WITH $p AND n.k_int < 6 RETURN n.id".into(),
+                json!({"p": prefix}),
+            ));
+            out.push((
+                "MATCH (n) WHERE n.k_int < 6 AND n.k_str STARTS WITH $p RETURN n.id".into(),
+                json!({"p": prefix}),
+            ));
+        }
+        for key in [
+            "k_int", "k_mixed", "k_float", "k_bool", "nothing", "k_nested",
+        ] {
+            out.push((
+                format!("MATCH (n) WHERE n.{key} STARTS WITH 'a' RETURN n.id"),
+                json!({}),
+            ));
+        }
+        for c in [json!(1), Value::Null, json!(["a"])] {
+            out.push((
+                "MATCH (n) WHERE n.k_str STARTS WITH $p RETURN n.id".into(),
+                json!({"p": c}),
+            ));
+        }
+        out
+    }
+
     fn queries(rng: &mut u64) -> Vec<(String, Value)> {
         let int = next(rng) % 12;
         let word = word(rng);
@@ -616,6 +760,7 @@ mod queries {
                 ));
             }
         }
+        out.extend(range_queries(rng, &kind));
         out.push((
             format!("MATCH (n) RETURN n.k_str AS s ORDER BY s SKIP {skip} LIMIT {limit}"),
             json!({}),
@@ -683,6 +828,193 @@ mod queries {
             }
         }
         let _ = g;
+    }
+
+    /// The live node and edge ids of the session's source graph.
+    fn live(s: &mut EngineSession) -> (Vec<String>, Vec<String>) {
+        let g = s.run_value(&json!({"op": "export"}))["snapshot"]["sourceGraph"].clone();
+        let ids = |part: &str| -> Vec<String> {
+            g[part]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        (ids("nodes"), ids("edges"))
+    }
+
+    /// A random patch over the live graph: nodes added (ids the content also names), nodes and edges removed, kinds changed.
+    fn patch(s: &mut EngineSession, rng: &mut u64) -> Value {
+        let (nodes, edges) = live(s);
+        let mut patch = Map::new();
+        let roll = next(rng) % 5;
+        let mut gone: BTreeSet<String> = BTreeSet::new();
+        if roll == 1 || roll == 4 {
+            for _ in 0..1 + next(rng) % 3 {
+                gone.insert(nodes[next(rng) as usize % nodes.len()].clone());
+            }
+            patch.insert("removeNodes".into(), json!(gone));
+        }
+        if roll == 2 {
+            let mut e: BTreeSet<&String> = BTreeSet::new();
+            for _ in 0..1 + next(rng) % 3 {
+                e.insert(&edges[next(rng) as usize % edges.len()]);
+            }
+            patch.insert("removeEdges".into(), json!(e));
+        }
+        let stays: Vec<&String> = nodes.iter().filter(|n| !gone.contains(*n)).collect();
+        if roll != 1 && roll != 2 || next(rng) % 2 == 0 {
+            let mut added = Vec::new();
+            let mut fresh = Vec::new();
+            for k in 0..20 {
+                let id = format!("p{k}");
+                if !nodes.contains(&id) && next(rng) % 4 == 0 {
+                    added.push(json!({"id": id, "kind": format!("kind{}", next(rng) % 3), "label": "added"}));
+                    fresh.push(id);
+                }
+            }
+            if !added.is_empty() {
+                patch.insert("nodes".into(), json!(added));
+                let ends: Vec<&String> = stays.iter().copied().chain(fresh.iter()).collect();
+                let e = (0..next(rng) % 3)
+                    .map(|i| {
+                        let id = format!("pe{}", next(rng) % 1_000_000 + i);
+                        json!({"id": id, "kind": "uses",
+                            "source": ends[next(rng) as usize % ends.len()],
+                            "target": ends[next(rng) as usize % ends.len()]})
+                    })
+                    .collect::<Vec<_>>();
+                if !e.is_empty() {
+                    patch.insert("edges".into(), json!(e));
+                }
+            }
+        }
+        if roll >= 3 && !stays.is_empty() {
+            let id = stays[next(rng) as usize % stays.len()];
+            patch.insert(
+                "changeNodes".into(),
+                json!([{"id": id, "kind": format!("kind{}", next(rng) % 3)}]),
+            );
+        }
+        json!({"op": "patch", "patch": patch, "scene": false})
+    }
+
+    /// A session that carries its row maps and indexes over patches against one that builds them again after every patch (and
+    /// against the scan over the map form): the same answers, byte for byte, which includes the steps counted and the errors
+    /// of a budget; and what the first kept is, element for element, what a fresh build gives.
+    #[test]
+    fn carried_indexes_answer_as_fresh_ones() {
+        let mut carried_total = 0;
+        let mut compared = 0;
+        for seed in 0..4u64 {
+            let mut rng = seed * 131 + 9;
+            let (mut a, mut r) = start(seed);
+            let (mut b, _) = start(seed);
+            for step in 0..10 {
+                if next(&mut rng) % 3 != 0 {
+                    let req = request(&mut rng, r.revision);
+                    let _ = r.apply(&req);
+                    let x = a.run_value(&req);
+                    let y = b.run_value(&req);
+                    assert_eq!(x.to_string(), y.to_string());
+                }
+                let batch = queries(&mut rng);
+                let pick = |rng: &mut u64| batch[next(rng) as usize % batch.len()].clone();
+                let mut ask = |a: &mut EngineSession,
+                               b: &mut EngineSession,
+                               r: &Reference,
+                               rng: &mut u64,
+                               all: bool| {
+                    let list: Vec<(String, Value)> =
+                        (0..if all { 150 } else { 60 }).map(|_| pick(rng)).collect();
+                    for (q, params) in list {
+                        let mut request = json!({"op": "query", "query": q, "params": params});
+                        match next(rng) % 4 {
+                            0 => request["maxSteps"] = json!(200 + next(rng) % 900),
+                            1 => request["maxRows"] = json!(5 + next(rng) % 30),
+                            _ => {}
+                        }
+                        let got = a.run_value(&request);
+                        let fresh = b.run_value(&request);
+                        assert_eq!(
+                            got.to_string(),
+                            fresh.to_string(),
+                            "seed {seed} step {step}: {request}"
+                        );
+                        let want = oracle(a, r, &request);
+                        assert_eq!(
+                            got.to_string(),
+                            want.to_string(),
+                            "seed {seed} step {step}: {request}"
+                        );
+                        compared += 1;
+                    }
+                };
+                // Build every index the battery uses, then patch.
+                ask(&mut a, &mut b, &r, &mut rng, true);
+                let p = patch(&mut a, &mut rng);
+                let x = a.run_value(&p);
+                let y = b.run_value(&p);
+                assert_eq!(x.to_string(), y.to_string(), "{p}");
+                b.drop_query_index();
+                a.verify_query_index()
+                    .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {p}"));
+                ask(&mut a, &mut b, &r, &mut rng, false);
+                a.verify_query_index()
+                    .unwrap_or_else(|e| panic!("seed {seed} step {step} after queries: {e}: {p}"));
+            }
+            let stats = a.query_index_stats();
+            assert!(stats.carried > 0, "{stats:?}");
+            carried_total += stats.indexes_carried;
+        }
+        assert!(
+            carried_total > 20,
+            "only {carried_total} indexes were carried"
+        );
+        assert!(compared > 1000, "{compared}");
+    }
+
+    #[test]
+    fn a_patch_keeps_the_row_maps_and_the_indexes() {
+        let mut s = session();
+        let mut set = Map::new();
+        for i in 0..NODES {
+            set.insert(
+                format!("n{i}"),
+                json!({"k_int": i % 10, "k_str": format!("s{}", i % 7)}),
+            );
+        }
+        s.run_value(&json!({"op": "payload", "set": {"nodes": set}, "scene": false}));
+        let q = json!({"op": "query", "query": "MATCH (n) WHERE n.k_int >= 8 RETURN count(n)"});
+        assert_eq!(s.run_value(&q)["rows"], json!([[30]]));
+        let q2 = json!({"op": "query", "query": "MATCH (n {k_str: 's3'}) RETURN count(n)"});
+        s.run_value(&q2);
+        let builds = s.query_index_stats().builds;
+        let add = json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "z1", "kind": "kind0", "label": "z"}],
+            "removeNodes": ["n9"]}});
+        assert_eq!(s.run_value(&add)["ok"], true);
+        s.run_value(
+            &json!({"op": "payload", "set": {"nodes": {"z1": {"k_int": 9}}}, "scene": false}),
+        );
+        // The payload changed the column and the row assignment: the indexes are made again, not carried.
+        assert_eq!(s.run_value(&q)["rows"], json!([[30]]));
+        let stats = s.query_index_stats();
+        assert_eq!((stats.builds, stats.carried), (builds, 1), "{stats:?}");
+        s.verify_query_index().unwrap();
+        // A patch alone leaves the content, so the indexes go over it.
+        let before = s.query_index_stats().indexes_carried;
+        let add = json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "z2", "kind": "kind0", "label": "z"}],
+            "removeNodes": ["n19"]}});
+        assert_eq!(s.run_value(&add)["ok"], true);
+        let stats = s.query_index_stats();
+        assert!(
+            stats.indexes_carried > before && stats.row_maps_carried >= 1,
+            "{stats:?}"
+        );
+        s.verify_query_index().unwrap();
+        assert_eq!(s.run_value(&q)["rows"], json!([[29]]));
+        assert_eq!(s.query_index_stats().builds, builds, "no build was needed");
     }
 
     #[test]

@@ -109,6 +109,18 @@ def queries(r):
             qs.append((f"MATCH (n) WHERE n.{key} IS NOT NULL RETURN n.id ORDER BY n.{key}{d} SKIP {skip} LIMIT {limit}", {}))
             qs.append((f"MATCH (n:{kind}) RETURN n.id AS i, n.{key} AS v ORDER BY n.{key}{d} LIMIT {limit}", {}))
             qs.append((f"MATCH (n) RETURN n.id ORDER BY n.{key}{d} SKIP {skip} LIMIT {limit}", {}))
+    # Range seeks (#344): comparisons with constants of every type, the constant on the left, a tail, a label, STARTS WITH.
+    for key, c in [("k_int", i), ("k_int", 3.5), ("k_float", 0.0), ("k_float", -0.0), ("k_float", 1.5), ("k_str", w),
+                   ("k_bool", True), ("k_mixed", 2), ("k_big", 3), ("k_widen", 5), ("nothing", 1)]:
+        for op in ["<", "<=", ">", ">="]:
+            qs.append((f"MATCH (n) WHERE n.{key} {op} $c RETURN n.id", {"c": c}))
+            qs.append((f"MATCH (n:{kind}) WHERE n.{key} {op} $c RETURN count(n)", {"c": c}))
+            qs.append((f"MATCH (n) WHERE $c {op} n.{key} RETURN n.id", {"c": c}))
+            qs.append((f"MATCH (n) WHERE n.{key} {op} $c AND n.k_str <> 'x' RETURN n.id", {"c": c}))
+    for prefix in ["", "a", "al", "b", "é", "zz", w]:
+        qs.append(("MATCH (n) WHERE n.k_str STARTS WITH $p RETURN n.id", {"p": prefix}))
+        qs.append((f"MATCH (n:{kind}) WHERE n.k_str STARTS WITH $p RETURN count(n)", {"p": prefix}))
+    qs.append(("MATCH (n) WHERE n.k_int STARTS WITH 'a' RETURN n.id", {}))
     return qs
 
 

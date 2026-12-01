@@ -107,7 +107,7 @@ fn query_store_bench() {
             assert!(a.contains("\"ok\":true"), "{a}");
         }
         let heap_before = s.heap_estimate();
-        let queries: [(&str, String, Value); 11] = [
+        let queries: [(&str, String, Value); 15] = [
             ("return 1", "RETURN 1".into(), json!({})),
             (
                 "count by label top 5",
@@ -155,6 +155,27 @@ fn query_store_bench() {
             (
                 "ORDER BY uid DESC LIMIT 50 (typed int)",
                 "MATCH (n:kind3) RETURN n.id ORDER BY n.uid DESC LIMIT 50".into(),
+                json!({}),
+            ),
+            // #344: range seeks on typed columns.
+            (
+                "range, no label: loc > 4990 (int) + count",
+                "MATCH (n) WHERE n.loc > 4990 RETURN count(n)".into(),
+                json!({}),
+            ),
+            (
+                "range, no label: loc > 4000 (int) + count",
+                "MATCH (n) WHERE n.loc > 4000 RETURN count(n)".into(),
+                json!({}),
+            ),
+            (
+                "range: score >= 99.5 (float) + ids",
+                "MATCH (n) WHERE n.score >= 99.5 RETURN n.id".into(),
+                json!({}),
+            ),
+            (
+                "STARTS WITH on name (string) + count",
+                "MATCH (n) WHERE n.name STARTS WITH 'name12345' RETURN count(n)".into(),
                 json!({}),
             ),
             (
@@ -510,5 +531,90 @@ fn patch_cost_bench() {
                 );
             }
         }
+    }
+}
+
+/// #344: the first query after a patch that leaves the content alone, with the property indexes carried over it (or, on a
+/// revision before the change, made again): a point equality, an ORDER BY page and a range filter, all on indexes the session
+/// held before the patch. `QS_SIZES=200000,1000000 QS_RUNS=5 cargo test --release -p arqlet-runtime --features query --test all query_store_bench::query_carry_bench -- --ignored --nocapture --exact --test-threads=1`.
+/// A patch adds one node and changes one kind (`add`), or also removes one node (`remove`).
+#[test]
+#[ignore]
+fn query_carry_bench() {
+    let sizes: Vec<usize> = std::env::var("QS_SIZES")
+        .unwrap_or_else(|_| "200000".into())
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    let runs: usize = std::env::var("QS_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(5);
+    for n in sizes {
+        let mut s = EngineSession::new();
+        let a = s.run_value(&json!({"op": "import", "graph": graph(n), "limit": 1000,
+            "options": {"levelOfDetail": {"depth": 0}}, "scene": false}));
+        assert_eq!(a["ok"], true, "{a}");
+        let mut rng = SEED + 1;
+        for chunk in (0..n).collect::<Vec<_>>().chunks(10_000) {
+            let nodes: serde_json::Map<String, Value> = chunk
+                .iter()
+                .map(|&i| (format!("n{i}"), properties(i, &mut rng)))
+                .collect();
+            let text =
+                json!({"op": "payload", "set": {"nodes": nodes}, "scene": false}).to_string();
+            let a = s.run(&text);
+            assert!(a.contains("\"ok\":true"), "{a}");
+        }
+        let queries = [
+            (
+                "equality uid",
+                format!("MATCH (n {{uid: {}}}) RETURN n.id", n / 2),
+            ),
+            (
+                "ORDER BY name page",
+                "MATCH (n) WHERE n.name IS NOT NULL RETURN n.id ORDER BY n.name SKIP 5000 LIMIT 50"
+                    .into(),
+            ),
+            (
+                "range loc > 4990 count",
+                "MATCH (n) WHERE n.loc > 4990 RETURN count(n)".into(),
+            ),
+        ];
+        println!("nodes {n}:");
+        let mut serial = 0usize;
+        for mode in ["add", "remove"] {
+            let mut patch_ms = Vec::new();
+            let mut first: Vec<Vec<f64>> = vec![Vec::new(); queries.len()];
+            for _ in 0..runs {
+                for (_, q) in &queries {
+                    assert_eq!(s.run_value(&json!({"op": "query", "query": q}))["ok"], true);
+                }
+                serial += 1;
+                let mut patch = json!({"nodes": [{"id": format!("p{serial}"), "kind": "kind1", "label": "added",
+                    "parentId": "c1"}], "changeNodes": [{"id": format!("n{}", serial + 3), "kind": "kind2"}]});
+                if mode == "remove" {
+                    patch["removeNodes"] = json!([format!("n{}", n - serial)]);
+                }
+                let t = Instant::now();
+                let a = s.run_value(&json!({"op": "patch", "patch": patch, "scene": false}));
+                patch_ms.push(t.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(a["ok"], true, "{a}");
+                for (k, (_, q)) in queries.iter().enumerate() {
+                    let t = Instant::now();
+                    assert_eq!(s.run_value(&json!({"op": "query", "query": q}))["ok"], true);
+                    first[k].push(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            print!(
+                "  patch ({mode}) p50 {:.2} ms; first query after it, p50:",
+                p50(patch_ms)
+            );
+            for (k, (name, _)) in queries.iter().enumerate() {
+                print!(" {name} {:.2} ms;", p50(first[k].clone()));
+            }
+            println!();
+        }
+        println!("  stats {:?}", s.query_index_stats());
     }
 }

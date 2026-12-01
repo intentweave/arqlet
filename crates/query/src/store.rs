@@ -83,6 +83,14 @@ pub trait GraphStore {
         None
     }
 
+    /// Range seek (provisional, #344): the nodes for which `n.key <range>` is true, ascending, where `range` is a comparison with a
+    /// constant of the very type of the column (an integer, a float, a string or a boolean; `<`, `<=`, `>`, `>=`) or `STARTS WITH`
+    /// a string. A node without a value compares null and is not among them. `total` is as for
+    /// [`nodes_with_property`](Self::nodes_with_property). Same conditions: complete, exact, free of side effects, or `None`.
+    fn nodes_in_range(&self, _key: &str, _range: &PropertyRange) -> Option<PropertySeek> {
+        None
+    }
+
     /// Order seek (provisional, #304): for `ORDER BY n.key [DESC] [SKIP s] LIMIT k` over the nodes of `label` (all nodes when
     /// `None`), the nodes of the page `skip..skip + take` in the order a stable sort of the nodes in store order by the value of
     /// `key` gives (null, which is a node that has no value, last when ascending and first when descending). With
@@ -105,6 +113,21 @@ pub trait GraphStore {
     fn property_reads_cleanly(&self, _key: &str) -> bool {
         false
     }
+}
+
+/// What [`GraphStore::nodes_in_range`] is asked: `n.key` against a constant (provisional, #344).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropertyRange {
+    /// `n.key < v`
+    Lt(Value),
+    /// `n.key <= v`
+    Le(Value),
+    /// `n.key > v`
+    Gt(Value),
+    /// `n.key >= v`
+    Ge(Value),
+    /// `n.key STARTS WITH p`
+    StartsWith(String),
 }
 
 /// The answer of [`GraphStore::nodes_with_property`].
