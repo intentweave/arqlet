@@ -1162,6 +1162,11 @@ impl PreparedImport {
             }
         };
         if let Some(bounded) = bounded {
+            // The selection is the view's source graph (the whole graph is `full_graph`): the reads that take the tree above the
+            // visible boxes from it (`ViewMap`) answer as they do after the layout. Only a selection (at most the view limit).
+            if snapshot.source_graph.is_none() {
+                snapshot.source_graph = Some(std::sync::Arc::new(snapshot.graph.clone()));
+            }
             bounded.clone().record(&mut snapshot);
         }
         snapshot

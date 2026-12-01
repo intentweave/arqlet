@@ -357,8 +357,12 @@ export interface Session {
   /**
    * Provisional (read only): what the engine knows about a node or an edge (a drawn line or an edge of the source graph):
    * the containers above a node and the box that shows it, what a collapsed box holds, the edges a line stands for.
+   *
+   * Provisional (#350): the answer of a node's details carries `layoutPending: true` and no `bounds` while the engine has not
+   * made the first layout of a deferred import (`import` with `layout: 'defer'`); the rest is the answer it gives afterwards.
+   * Ask again after the layout (`layout()`, `scene()`); a view controller does so itself.
    */
-  details(target: DetailTarget, init?: {limit?: number} & DemandInit): Promise<DemandReadAnswer<DetailsAnswer>>;
+  details(target: DetailTarget, init?: {limit?: number} & DemandInit): Promise<DemandReadAnswer<DetailsAnswer & {layoutPending?: true}>>;
   /**
    * Provisional (read only): the nodes whose label or id contains `query` (ignoring case), best first, with the box that
    * shows each; at most `limit` (default 20), only `nodeKinds` if given.

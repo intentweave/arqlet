@@ -591,3 +591,83 @@ fn the_session_mode_applies_to_the_import_and_dispatch_refuses_deferral() {
         s.run_value(&json!({"op": "import", "graph": graph, "limit": 1000, "layout": "later"}));
     assert_eq!(bad["ok"], false);
 }
+
+/// Every read that answers from a deferred import's placeholder, against an immediate session's answer.
+fn placeholder_reads_equal(graph: &Value, limit: usize, options: Value, nodes: &[String]) {
+    let extra = if options.is_null() {
+        json!({})
+    } else {
+        json!({"options": options})
+    };
+    let mut with_layout = extra.clone();
+    with_layout["layout"] = json!("now");
+    let (mut immediate, _) = import(graph, limit, with_layout);
+    let mut deferred_request = extra.clone();
+    deferred_request["layout"] = json!("defer");
+    let (mut deferred, _) = import(graph, limit, deferred_request);
+    assert!(deferred.layout_pending());
+    let strip = |mut a: Value| {
+        if let Some(node) = a.get_mut("node").and_then(Value::as_object_mut) {
+            node.remove("bounds");
+        }
+        let map = a.as_object_mut().unwrap();
+        for key in ["layoutPending", "layoutRevision", "pendingPatches"] {
+            map.remove(key);
+        }
+        a
+    };
+    for id in nodes {
+        let mut requests = vec![
+            json!({"op": "details", "nodeId": id}),
+            json!({"op": "neighbourhood", "nodeId": id, "hops": 2}),
+            json!({"op": "find", "query": id}),
+        ];
+        requests.push(json!({"op": "trace", "from": id, "to": nodes[0]}));
+        for request in requests {
+            let a = deferred.run_value(&request);
+            let b = immediate.run_value(&request);
+            assert!(deferred.layout_pending(), "{request} laid out");
+            assert_eq!(strip(a), strip(b), "{request}");
+        }
+    }
+}
+
+#[test]
+fn placeholder_reads_equal_the_immediate_ones_in_bounded_and_abstracting_views() {
+    let graph = many_roots(GRAPH.0, GRAPH.1);
+    let (mut probe, _) = import(&graph, 60, json!({}));
+    let kept: Vec<String> = export(&mut probe)["sourceGraph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    // A dropped node under a kept container, a kept node, a kept container, a dropped container, and the boundary: a kept
+    // node next to a dropped one.
+    let under_kept = (0..GRAPH.0)
+        .filter(|r| kept.contains(&format!("p{r}")))
+        .flat_map(|r| (0..GRAPH.1).map(move |f| format!("p{r}f{f}")))
+        .find(|id| !kept.contains(id));
+    let dropped_root = (0..GRAPH.0)
+        .map(|r| format!("p{r}"))
+        .find(|id| !kept.contains(id));
+    let mut nodes: Vec<String> = vec![
+        kept.iter().find(|id| id.contains('f')).unwrap().clone(),
+        kept.iter().find(|id| !id.contains('f')).unwrap().clone(),
+        "p33f1".into(),
+        "p33".into(),
+    ];
+    nodes.extend(under_kept);
+    nodes.extend(dropped_root.clone());
+    nodes.extend(dropped_root.map(|r| format!("{r}f1")));
+    placeholder_reads_equal(&graph, 60, Value::Null, &nodes);
+    // A level of detail (a view that abstracts) and communities, bounded and not.
+    for options in [
+        json!({"levelOfDetail": {"nodes": 20, "edges": 60}}),
+        json!({"communities": 4}),
+    ] {
+        for limit in [60, 1000] {
+            placeholder_reads_equal(&graph, limit, options.clone(), &nodes);
+        }
+    }
+}

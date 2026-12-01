@@ -285,8 +285,17 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
 
   // The details of the selection on the current view (the box that shows a node and the edges a line stands for depend on
   // what is open); null when the selection is gone (a drawn line the change removed).
-  const askDetails = (selection, round) => session.details(selection, {...(detailLimit === undefined ? {} : {limit: detailLimit}),
-    ...(round ? {round} : {})});
+  // Provisional (#350): an engine that has not made the first layout of a deferred import answers the details of a node without
+  // its bounds and says `layoutPending`; a bounds-less answer would read as "hidden by a filter", so the layout is made (this
+  // controller draws) and the details are asked again once.
+  const askDetails = async (selection, round) => {
+    const ask = () => session.details(selection, {...(detailLimit === undefined ? {} : {limit: detailLimit}),
+      ...(round ? {round} : {})});
+    const answer = await ask();
+    if (!answer.ok || answer.layoutPending !== true || typeof session.layout !== 'function') return answer;
+    const laid = await session.layout();
+    return laid?.ok ? ask() : answer;
+  };
 
   // Provisional (#336): what is known of the selection while its properties load: the scene's node or line when it is drawn
   // (id, kind, label, box, source and target), else for a node the search's match (kind, label, containers, the box that shows
