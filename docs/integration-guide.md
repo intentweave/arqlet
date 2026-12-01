@@ -1138,6 +1138,34 @@ await cache.use('orders', s => s.scene());                      // info.how === 
   stick-to-pod routing (consistent hashing on the source id) so each pod keeps its own sources.
 
 
+### Progressive details in the view controller (provisional, #336)
+
+On a session in demand mode (`payload({loaded: {}})`, or a source cache session of a source with `loadProperties`), `details`
+answers a demand while the element's properties are not loaded. A view controller without help drops the selection then.
+Give it `resolveDemand` and it shows the element at once and fills in the properties when they arrive:
+
+```js
+const session = await cache.use('orders', s => s);
+const view = createViewController(session, {
+  resolveDemand: demand => cache.resolve('orders', demand),   // loads through source.loadProperties, as query/details do
+  prefetchDelay: 150,                                         // ms of rest on a hover before its element is loaded ahead
+  prefetchVisible: false,                                     // true or {maxNodes: 200, batchSize: 50}: the visible nodes, in batches
+});
+await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (structure from the scene), then the full details
+```
+
+- `state.details` is first the structure the scene knows (id, kind, label, box; for a hidden node the search's match) with
+  `properties: 'loading'` and empty `properties`; then the engine's full answer (no `properties` field). Edge counts and
+  containers of a drawn node come with the full answer.
+- The result of `select` resolves when the full details are published (or `{ok: false, stale: true}`). A result is discarded when
+  the selection, the revision or the view changed meanwhile; a new selection or step starts its own load.
+- A failing `loadProperties` publishes the structure with `properties: 'error'` and `propertiesError`; the selection stays and
+  selecting again asks again. At most `demandRounds` (default 4) demands are resolved for one request.
+- `hover` prefetches the rows of the element under the pointer once per revision (debounced, drawn elements only); `view.prefetch({nodeIds,
+  edgeIds})` does it for a list. Both are bounded by what the host passes; `prefetchVisible` is off by default.
+- A session with full content never answers a demand: no extra engine call, the published states are the same as without the option.
+- `apps/playground/demand.html` is a small demo (synthetic delaying source, tooltip and details panel).
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.

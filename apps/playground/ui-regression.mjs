@@ -16,6 +16,7 @@ import {refinementFits} from './revisions.js';
 import {createSession as createLayoutSession} from '@arqlet/engine-client/session.js';
 import {createViewController} from '@arqlet/engine-client/view-controller.js';
 import {GeometryReports} from './geometry.js';
+import {describeDetails} from './details-text.js';
 import {containmentRows} from '../../packages/containment-tree/model.js';
 import {settingsOf,rootSettingsOf} from '../../packages/containment-tree/settings.js';
 import {renderContainmentTree,settingsElementOf,layoutFieldsElementOf} from '../../packages/containment-tree/render.js';
@@ -68,7 +69,7 @@ const listeners={};
 const sceneViews=[];let sceneNavigation=null;
 const fakeSceneView=async(host,scene,options)=>{const v={backend:'webgl2',layer:'far',host,options,scenes:[scene],states:[options.state],destroyed:false,view:{centreX:0,centreY:0,scale:1},
  setScene(next){this.scenes.push(next);},setState(state){this.states.push(state);},fit(){this.fitted=true;},resize(){},setView(view){this.view=view;},pick:()=>v.nextPick,destroy(){this.destroyed=true;}};sceneViews.push(v);return v;};
-const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,presetState,applyPreset,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,createViewController,console,AbortController,Blob,URL,queueMicrotask,performance,
+const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,presetState,applyPreset,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
  setTimeout:fn=>{timers.set(++tid,fn);return tid;},clearTimeout:id=>timers.delete(id),
  fetch:async(url,options)=>{
    if(url.includes('snapshot.json')){latest=structuredClone(initial);return {ok:true,json:async()=>structuredClone(initial)};}

@@ -591,6 +591,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       return demanding(sourceId, {minRevision, refresh}, (session, round) => session.query(text, {...rest, round}));
     },
 
+    /**
+     * Provisional (#336): satisfies a demand the engine answered (`{columns, rows, round}`) through `source.loadProperties`,
+     * as `query` and `details` do, for a host that asks the session itself: `createViewController(session, {resolveDemand:
+     * demand => cache.resolve(sourceId, demand)})`. A demand with no columns and only rows is a prefetch of those rows.
+     */
+    resolve(sourceId, demand, options = {}) {
+      return call(sourceId, options, (entry, {revision}) => satisfy(entry, revision, demand));
+    },
+
     /** Provisional (#278): `session.details(target, init)` with the demand satisfied as for `query`. */
     details(sourceId, target, init = {}) {
       const {minRevision, refresh, ...rest} = init;

@@ -12,6 +12,7 @@ import {MoveGesture,releaseOnDrop} from './drag.js';
 import {trackGesture} from './gesture.js';
 import {createSession as createLayoutSession} from '@arqlet/engine-client/session.js';
 import {createViewController} from '@arqlet/engine-client/view-controller.js';
+import {describeDetails} from './details-text.js';
 import {placementOnBorder,positionOnBorder} from './port-drag.js';
 import {nearResizeCorner,resizedLeaf} from './resize.js';
 import {GeometryReports,labelSize} from './geometry.js';
@@ -217,16 +218,22 @@ function showDetails(){
  const parts=[];
  if(d.node){
   const n=d.node;
-  parts.push(`${n.label} (${n.kind})`,n.parents.length?`in ${n.parents.join(' › ')}`:'top level');
+  parts.push(`${n.label} (${n.kind})`,n.parents?.length?`in ${n.parents.join(' › ')}`:'top level');
   if(n.shownAs!==n.id)parts.push(n.shownAs?`shown by ${n.shownAs}`:'hidden in this view');
   if(n.children)parts.push(`${n.children} children, ${n.descendants} inside${n.collapsed?' (collapsed)':''}`);
-  parts.push(`${n.incoming} in, ${n.outgoing} out`);
+  if(n.incoming!==undefined)parts.push(`${n.incoming} in, ${n.outgoing} out`);
  }
  if(d.route){
   const r=d.route,list=(ids,count)=>ids.join(', ')+(count>ids.length?` … (${count})`:'');
   parts.push(`line ${r.source} → ${r.target} stands for ${r.edgeCount} edge${r.edgeCount===1?'':'s'}${r.edgeCount?`: ${list(r.edges,r.edgeCount)}`:''}`);
   if(r.oppositeCount)parts.push(`${r.oppositeCount} back: ${list(r.opposite,r.oppositeCount)}`);
  } else if(d.edge)parts.push(`edge ${d.edge.source} → ${d.edge.target} is not drawn in this view`);
+ // Properties of a session with content (#336): the description and the other keys, or the state of loading them.
+ const p=describeDetails(d);
+ if(p?.state==='loading')parts.push('loading properties …');
+ else if(p?.state==='error')parts.push(`properties failed: ${p.error}`);
+ if(p?.description)parts.push(p.description);
+ for(const [k,v] of p?.properties??[])parts.push(`${k}: ${v}`);
  box.textContent=`Engine: ${parts.join(' · ')}`;
 }
 // Hands a snapshot the page made to the controller (with `remember`, the change is an undo entry).

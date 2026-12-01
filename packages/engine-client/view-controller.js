@@ -164,9 +164,20 @@ export function decodeBookmark(text) {
  * so that `back` and `forward` restore the geometry as it was (`session.recall`) instead of laying the view out again;
  * only when a snapshot is no longer kept or the graph changed since is the view laid out again from the decisions
  * (the step's result then says `relaidOut: true`). With `false` only the decisions are kept, as before.
+ *
+ * `resolveDemand(demand) -> Promise` (provisional, #336): for a session in demand mode (#278), where `details` answers
+ * `{ok: false, demand}` while the element's properties are not loaded. The host loads what the demand names (with
+ * `createSourceCache`: `(demand) => cache.resolve(sourceId, demand)`); without it such an answer drops the selection, as
+ * before. Then `select` publishes the structural details at once (from the snapshot and scene: `properties: 'loading'`),
+ * resolves the demand (at most `demandRounds`, default 4), asks again and publishes the full details; a result for another
+ * selection, revision or view is discarded. A failed resolution publishes the structural details with `properties: 'error'`
+ * and `propertiesError`; the selection stays. `prefetchDelay` (ms, default 150) debounces the prefetch of the element under
+ * `hover`; `prefetchVisible` (default off, `true` or `{maxNodes: 200, batchSize: 50}`) loads the rows of the visible nodes
+ * in batches after every scene. Both go through `resolveDemand` only, so a full-content session is not asked for anything.
  */
 export function createViewController(session, {page = 12, historyLimit = 50, scenes = true, detailLimit, refine: refineRun,
-  publicationInterval = 120, keepGeometry = true} = {}) {
+  publicationInterval = 120, keepGeometry = true, resolveDemand, demandRounds = 4, prefetchDelay = 150,
+  prefetchVisible = false} = {}) {
   let state = Object.freeze({
     snapshot: null, scene: null, diff: null, busy: false, error: null,
     highlight: null, selection: null, details: null, hover: null, search: null, focus: null, peek: null, refining: null, refined: null,
@@ -271,17 +282,122 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
 
   // The details of the selection on the current view (the box that shows a node and the edges a line stands for depend on
   // what is open); null when the selection is gone (a drawn line the change removed).
-  const detailsOf = async selection => {
-    if (!selection) return null;
-    const answer = await session.details(selection, detailLimit === undefined ? {} : {limit: detailLimit});
-    return answer.ok ? answer : null;
+  const askDetails = (selection, round) => session.details(selection, {...(detailLimit === undefined ? {} : {limit: detailLimit}),
+    ...(round ? {round} : {})});
+
+  // Provisional (#336): what is known of the selection while its properties load: the scene's node or line when it is drawn
+  // (id, kind, label, box, source and target), else for a node the search's match (kind, label, containers, the box that shows
+  // it), else the id alone. A resident session keeps no graph on this side, so nothing here reads it; the edge counts and the
+  // properties come with the full details.
+  const structuralOf = async (selection, scene = state.scene) => {
+    if (selection.edgeId !== undefined) {
+      const r = scene?.routes.find(x => x.id === selection.edgeId);
+      return {ok: true, properties: 'loading', edge: {id: selection.edgeId, ...(r ? {kind: r.kind, source: r.source, target: r.target} : {}), properties: {}}};
+    }
+    const id = selection.nodeId;
+    const n = scene?.nodes.find(x => x.id === id);
+    if (n) {
+      return {ok: true, properties: 'loading', node: {id, kind: n.kind, label: n.label ?? id, shownAs: id, bounds: n.bounds ?? null,
+        collapsed: n.collapsed ?? false, properties: {}}};
+    }
+    const found = await session.find(id, {limit: 50}).catch(() => null);
+    const m = found?.ok ? found.matches.find(x => x.id === id) : null;
+    return {ok: true, properties: 'loading', node: {id, ...(m ? {kind: m.kind, label: m.label, parents: m.parents, shownAs: m.shownAs ?? null} : {}), properties: {}}};
   };
+
+  // The demands the structural details wait for, by details object (read after the details are published).
+  const waiting = new WeakMap();
+  let detailsToken = 0;
+
+  // The details of the selection on the current view, or null when it is gone. On a demand answer with `resolveDemand`:
+  // the structural details, marked `properties: 'loading'`; the caller starts `loadDetails` after publishing them.
+  const detailsOf = async (selection, scene = state.scene) => {
+    if (!selection) return null;
+    const answer = await askDetails(selection);
+    if (answer.ok) return answer;
+    if (!answer.demand || typeof resolveDemand !== 'function') return null;
+    const structural = await structuralOf(selection, scene);
+    waiting.set(structural, answer.demand);
+    return structural;
+  };
+
+  // Resolves the demand of the selection's details in the background and publishes the full details, unless the selection,
+  // the revision or the view changed meanwhile (then nothing is published). Never rejects. Resolves with the details, or
+  // `{ok: false, stale: true}`.
+  const loadDetails = async (selection, demand) => {
+    const token = ++detailsToken;
+    const revision = session.snapshot?.revision;
+    const mine = generation;
+    const live = () => token === detailsToken && mine === generation && session.snapshot?.revision === revision
+      && same(state.selection, selection);
+    const stale = {ok: false, stale: true};
+    try {
+      for (let rounds = 0; ; rounds++) {
+        if (rounds >= demandRounds) throw Error(`The engine still asked for properties after ${demandRounds} rounds`);
+        await resolveDemand(demand);
+        if (!live()) return stale;
+        const answer = await askDetails(selection, demand.round);
+        if (!live()) return stale;
+        if (answer.ok) {
+          publish({details: answer, error: null});
+          return answer;
+        }
+        if (!answer.demand) {
+          publish({details: null, selection: null});
+          return answer;
+        }
+        demand = answer.demand;
+      }
+    } catch (error) {
+      if (!live()) return stale;
+      const failed = {...state.details, properties: 'error', propertiesError: error?.message ?? String(error)};
+      publish({details: failed});
+      return failed;
+    }
+  };
+  // After details were published: starts the load they wait for.
+  const resume = details => {
+    const demand = details && waiting.get(details);
+    return demand ? loadDetails(state.selection, demand) : null;
+  };
+
+  // Provisional (#336): loads the rows of elements ahead of a selection through `resolveDemand` (a demand for rows needs no
+  // engine call), once per revision; a failure is forgotten, so that a later attempt asks again.
+  const prefetched = new Set();
+  let prefetchRevision;
+  const prefetch = async ({nodeIds = [], edgeIds = []}) => {
+    if (typeof resolveDemand !== 'function') return {ok: false, unsupported: true};
+    const revision = session.snapshot?.revision;
+    if (revision !== prefetchRevision) { prefetched.clear(); prefetchRevision = revision; }
+    const nodes = nodeIds.filter(id => !prefetched.has(`n:${id}`));
+    const edges = edgeIds.filter(id => !prefetched.has(`e:${id}`));
+    if (!nodes.length && !edges.length) return {ok: true, loaded: 0};
+    const keys = [...nodes.map(id => `n:${id}`), ...edges.map(id => `e:${id}`)];
+    keys.forEach(k => prefetched.add(k));
+    try {
+      await resolveDemand({columns: [], rows: {nodes, edges}, round: 0});
+      return {ok: true, loaded: keys.length};
+    } catch (error) {
+      if (prefetchRevision === revision) keys.forEach(k => prefetched.delete(k));
+      return {ok: false, error: error?.message ?? String(error)};
+    }
+  };
+  const visibleOptions = prefetchVisible ? {maxNodes: 200, batchSize: 50, ...(prefetchVisible === true ? {} : prefetchVisible)} : null;
+  const prefetchScene = async scene => {
+    if (!visibleOptions || typeof resolveDemand !== 'function' || !scene) return;
+    const mine = generation;
+    const ids = scene.nodes.slice(0, visibleOptions.maxNodes).map(n => n.id);
+    for (let i = 0; i < ids.length && mine === generation; i += visibleOptions.batchSize) {
+      await prefetch({nodeIds: ids.slice(i, i + visibleOptions.batchSize)});
+    }
+  };
+  let hoverTimer;
 
   // After an applied change: the new scene, its difference to the one before, the highlight and the details asked again.
   const settle = async (extra = {}, current = () => true) => {
     const scene = scenes ? await session.scene() : null;
     const highlight = await refreshHighlight(state.highlight);
-    const details = await detailsOf(state.selection);
+    const details = await detailsOf(state.selection, scene);
     if (!current()) return;
     publish({
       details, selection: details ? state.selection : null,
@@ -289,6 +405,8 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
       canBack: back.length > 0, canForward: forward.length > 0,
       backLabel: back.at(-1)?.label ?? null, forwardLabel: forward.at(-1)?.label ?? null, steps: state.steps + 1, ...extra,
     });
+    resume(details);
+    prefetchScene(scene);
   };
 
   // The refinement under way on the second engine: its job, the state it started from, the last publication applied.
@@ -505,16 +623,25 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
         if (state.selection || state.details) publish({selection: null, details: null});
         return Promise.resolve({ok: true});
       }
-      return enqueue(async current => {
-        const answer = await session.details(selection, detailLimit === undefined ? {} : {limit: detailLimit});
+      detailsToken += 1;
+      const result = enqueue(async current => {
+        const answer = await askDetails(selection);
         if (!current()) return {ok: false, cancelled: true};
         if (!answer.ok) {
-          publish({error: answer.error ?? 'No details.'});
-          return answer;
+          if (!answer.demand || typeof resolveDemand !== 'function') {
+            publish({error: answer.error ?? 'No details.'});
+            return answer;
+          }
+          const structural = await structuralOf(selection);
+          if (!current()) return {ok: false, cancelled: true};
+          // Provisional (#336): the structure at once, the properties when they are loaded.
+          publish({selection, details: structural, error: null});
+          return {...structural, loaded: loadDetails(selection, answer.demand)};
         }
         publish({selection, details: answer, error: null});
         return answer;
       });
+      return result.then(r => (r?.loaded ? r.loaded : r));
     },
 
     /**
@@ -566,6 +693,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
         const details = await detailsOf(state.selection);
         if (!current()) return {ok: false, cancelled: true};
         publish({details, contentRevision: answer.contentRevision, error: null});
+        resume(details);
         return answer;
       });
     },
@@ -790,7 +918,25 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
       const next = target ? ('nodeId' in target ? {nodeId: target.nodeId} : {edgeId: target.edgeId}) : null;
       if (same(next, state.hover)) return;
       publish({hover: next});
+      // Provisional (#336): the element under the pointer is loaded ahead (debounced), so that its details open at once.
+      clearTimeout(hoverTimer);
+      if (next && typeof resolveDemand === 'function') {
+        hoverTimer = setTimeout(() => {
+          if (!same(next, state.hover)) return;
+          // Only what the scene draws (a line or box of the view may stand for several elements; its own id is asked).
+          if (next.nodeId !== undefined ? state.scene?.nodes.some(n => n.id === next.nodeId) : state.scene?.routes.some(r => r.id === next.edgeId)) {
+            prefetch(next.nodeId !== undefined ? {nodeIds: [next.nodeId]} : {edgeIds: [next.edgeId]});
+          }
+        }, prefetchDelay);
+        hoverTimer.unref?.();
+      }
     },
+
+    /**
+     * Provisional (#336): loads the rows of nodes (`nodeIds`) and edges (`edgeIds`) through `resolveDemand` ahead of a
+     * selection, once per revision. Resolves with `{ok, loaded}`; `{ok: false, unsupported: true}` without `resolveDemand`.
+     */
+    prefetch(ids) { return prefetch(ids ?? {}); },
 
     /** Undoes the last change (its decisions before it are restored). */
     back() { return step(-1); },
