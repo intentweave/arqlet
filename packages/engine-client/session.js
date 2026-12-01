@@ -348,8 +348,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         if (attempt > RECOVERY_ATTEMPTS) return lost('The session was lost again right after it was recovered; the request was not repeated again');
         const outcome = await reopen(from, dead);
         if (!outcome.ok) return lost(outcome.error);
-        dead = await opened;
+        // The epoch and the handle are read together, before waiting: a recovery started meanwhile by another request
+        // belongs to a later epoch, so the next round joins it instead of closing its handle.
         from = rec.epoch;
+        dead = await opened;
         answer = await dead.run(request);
       }
     }
