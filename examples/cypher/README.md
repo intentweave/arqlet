@@ -45,6 +45,14 @@ rather than by a node (two nodes labelled `run` form one group), type alternativ
 and an unresolved edge that must not be counted. Four `later` cases are the constructs decypher 0.2 dropped silently
 (upstream issues #132 to #134, fixed in 0.3); the guard must reject them until the executor runs them.
 
+The cases `c25-*` (2026-12-01) cover the Cypher 25 and GQL syntax that decypher 0.5.0 reads and the lowering runs as its
+openCypher equivalent: `FOR`, `FILTER`, `LET`, `NEXT`, `GROUP BY`, braced queries, the extended `CASE` and the `IS` label
+forms. Their expectations come from operators in `oracle.py` (`op_for`, `op_filter`, `op_let`, `op_next`, `op_group`,
+`case_simple`) written from the GQL and Cypher 25 descriptions with three-valued logic, not from Arqlet's lowering. Where
+the guard had to be tightened to match the oracle: a `LET` of a name already in scope (`invalid`), an aggregate in `LET`
+(`rejected`), `GROUP BY` on a key that is not returned and a `UNION` that is not the whole query (`later`, class
+`unsupported`). `c25-let-09` (a binding of one `LET` reading an earlier binding of the same `LET`) is `open`: refused now.
+
 ## Corpus verdicts
 
 `corpus.tsv` columns: `parse` is what a parser must do (`ok` or `err`); `verdict` is what the layer must do under ADR

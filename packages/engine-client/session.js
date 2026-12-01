@@ -394,7 +394,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (answer.scene) scenes.set(state, answer.scene);
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
-      ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {})};
+      ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {}),
+      // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
+      ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {})};
   };
 
   // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
@@ -524,14 +526,15 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     /**
      * Lays out `graph` (nodes with `parentId` are containers) and starts the session on it. `limit` is the most nodes
      * the first view selects (default: all, at most `MAX_VIEW_LIMIT`; containers beyond it start collapsed); `options` are layout options (`docs/configuration.md`).
-     * Any change still under way is dropped.
+     * Any change still under way is dropped. `layout: 'defer'` (provisional, #350, resident sessions) leaves the first layout
+     * for the first request that needs the drawing.
      */
-    import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options} = {}) {
+    import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options, layout} = {}) {
       // A new view does not wait for the changes still under way: they resolve as stale.
       generation++;
       queue = Promise.resolve();
       kept = [];
-      return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {})}));
+      return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {}), ...(layout ? {layout} : {})}));
     },
 
     /**
@@ -771,7 +774,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * Provisional (ADR 0021, M5b; read only, needs an engine built with the cargo feature `query`): an openCypher query over
      * the session's source graph and its content (`payload`): `{ok, columns, rows, rowCount, nodes, edges, graph, ...}`.
      * Nodes and edges in `rows` are `{node: id}` and `{edge: id}`; `nodes` and `edges` list the ids once each. `params`
-     * are the `$name` values; `maxSteps`, `maxRows` and `maxHops` lower or raise the execution limits; with `view: true`
+     * are the `$name` values; `maxSteps`, `maxRows` and `maxHops` lower or raise the execution limits, and `overBudget: 'answer'` (provisional, #351) answers with the rows found so far and `truncated: true` where a limit runs out in an expansion (the query is then bounded by three times `maxSteps`; see `QueryInit`); with `view: true`
      * the answer also has `shown`, the box that shows each node and the line that carries each edge. A failure is
      * `{ok: false, error: 'query <class>: ...'}` with the class `syntax`, `unsupported`, `runtime` or `limit`. A query
      * sees the source graph the engine kept (for a bounded import the selection; `graph` gives its size).
@@ -782,11 +785,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * `maxDemand` cells (default 100 000) answers `{ok: false, error, demandSize, maxDemand}`; a column demand lists ids up
      * to `maxDemandIds` (default 256) and names kinds beyond.
      */
-    async query(text, {params, view, maxSteps, maxRows, maxHops, maxDemand, maxDemandIds, round} = {}) {
+    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'query', snapshot, query: text, ...(params ? {params} : {}), ...(view ? {view: true} : {}),
         ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
-        ...(maxHops !== undefined ? {maxHops} : {}), ...demandOf({maxDemand, maxDemandIds, round})});
+        ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}), ...demandOf({maxDemand, maxDemandIds, round})});
     },
 
     /**

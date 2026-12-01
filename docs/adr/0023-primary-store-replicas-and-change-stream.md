@@ -436,7 +436,8 @@ patch of #260 and #271) works for such a host as well.
   they differ, because the survivors keep their earlier order and additions follow (an import has the revision's order). The
   layout is the one the patch path gives, not the import's. Applying a diff equals applying the same patch by hand, byte for
   byte (tests `graph_diff.rs`).
-- **Bounded imports cannot be diffed.** An import with a `limit` (or a budget) below the graph's size keeps only the selection as
+- **Bounded imports cannot be diffed (until #349: a bounded import keeps the whole graph, `fullGraph`, and `diff` compares with it;
+  only a snapshot of an engine before that is refused as below).** An import with a `limit` (or a budget) below the graph's size keeps only the selection as
   its source graph, so a revision of the whole graph would show everything outside the selection as added. The snapshot
   records this (`sourceBounded`: the node count of the imported graph, serialized only when the selection dropped nodes, so
   default snapshots are unchanged; a patch keeps it), and `diff` answers `expressible: false` with the reason "bounded

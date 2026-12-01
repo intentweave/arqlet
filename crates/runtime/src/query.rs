@@ -15,7 +15,8 @@
 //! The operation exists only with the cargo feature `query`; without it every request is refused with that reason.
 //!
 //! Request: `query` (text), optional `params` (object of `$name` values), optional `maxSteps`, `maxRows`, `maxHops`
-//! (the execution limits of ADR 0021 item 11), optional `view`. A stateless `dispatch` request also carries the `snapshot`
+//! (the execution limits of ADR 0021 item 11), optional `overBudget` (`"answer"`: rows found so far and `truncated` at the
+//! step limit, #351; see `arqlet_query_json`), optional `view`. A stateless `dispatch` request also carries the `snapshot`
 //! and may carry `content` (`{"nodes": {id: {key: value}}, "edges": {…}}`); a session uses its own.
 use crate::content::{Content, VIRTUAL_KEYS};
 use arqlet_model::Snapshot;
@@ -354,7 +355,7 @@ impl QueryCache {
         self.kept.as_ref().is_none_or(|k| {
             !k.index.fits(graph)
                 || k.snapshot_revision != snapshot.revision
-                || match (&k.source, snapshot.source_graph.as_ref()) {
+                || match (&k.source, snapshot.whole_arc()) {
                     (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
                     (None, None) => false,
                     _ => true,
@@ -389,7 +390,7 @@ impl QueryCache {
                     recount: true,
                     content_revision: 0,
                     snapshot_revision: snapshot.revision,
-                    source: snapshot.source_graph.clone(),
+                    source: snapshot.whole_arc().cloned(),
                     rows: None,
                     orders: std::collections::HashMap::new(),
                     tree: None,
@@ -404,9 +405,12 @@ impl QueryCache {
             if kept.tree.is_none() {
                 kept.tree = Some(crate::reads::Tree::new(graph, &kept.index));
             }
-            // The view's structure, when it is not the source graph itself.
+            // The view's structure, when it is not the graph the index describes: a view that is a selection of the whole import
+            // (#349: the tree above its boxes is the selection's), or a derived one.
             let options = &snapshot.options;
-            if !crate::reads::structure_is_source(options, kept.tree.as_ref()?) {
+            let selection = snapshot.full_graph.is_some();
+            let own = !selection && crate::reads::structure_is_source(options, kept.tree.as_ref()?);
+            if !own {
                 let source = snapshot.source_graph.as_ref()?;
                 let given = snapshot
                     .structure
@@ -429,7 +433,7 @@ impl QueryCache {
                     kept.structure = Some((made, tree));
                 }
             }
-            let view = if crate::reads::structure_is_source(options, kept.tree.as_ref()?) {
+            let view = if own {
                 None
             } else {
                 let (structure, tree) = kept.structure.as_ref()?;
@@ -510,7 +514,7 @@ impl QueryCache {
             let Some(kept) = self.kept.as_ref() else {
                 return Ok(());
             };
-            let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+            let graph = snapshot.whole_graph();
             let Some(rows) = kept.rows.as_ref().filter(|r| r.fits(graph, content)) else {
                 return Ok(());
             };
@@ -546,7 +550,7 @@ impl QueryCache {
                 .zip(snapshot)
                 .and_then(|(kept, snapshot)| {
                     let source = kept.source.as_ref()?;
-                    let current = snapshot.source_graph.as_ref()?;
+                    let current = snapshot.whole_arc()?;
                     (std::sync::Arc::ptr_eq(source, current)
                         && kept.snapshot_revision == snapshot.revision
                         && kept.index.fits(source))
@@ -592,7 +596,7 @@ impl QueryCache {
         else {
             return Carried::Nothing;
         };
-        let Some(new) = snapshot.source_graph.as_ref() else {
+        let Some(new) = snapshot.whole_arc() else {
             return Carried::Dropped;
         };
         if std::sync::Arc::ptr_eq(&old, new) {
@@ -922,7 +926,7 @@ fn answer_on(
     }
 
     // The source graph as the export has it, the same one `payload` counts against.
-    let graph: &Graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let graph: &Graph = snapshot.whole_graph();
     let skipped = Counter::new(0);
     let plain = ContentSource {
         content,
@@ -945,7 +949,7 @@ fn answer_on(
                     recount: false,
                     content_revision: revision,
                     snapshot_revision: snapshot.revision,
-                    source: snapshot.source_graph.clone(),
+                    source: snapshot.whole_arc().cloned(),
                     rows: None,
                     orders: HashMap::new(),
                     tree: None,

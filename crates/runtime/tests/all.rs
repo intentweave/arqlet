@@ -6,6 +6,8 @@
 mod abstract_pipeline;
 #[path = "bookmark.rs"]
 mod bookmark;
+#[path = "bounded_import.rs"]
+mod bounded_import;
 #[path = "bus_line.rs"]
 mod bus_line;
 #[path = "change_log.rs"]

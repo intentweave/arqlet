@@ -12,9 +12,10 @@
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
 use arqlet_view::{Neighbourhood, Reach};
 
-/// The graph a read answers from: the snapshot's source graph. The one place that says so.
+/// The graph a read answers from: the snapshot's whole graph (#349: the whole import when the view is a selection of it, else
+/// the source graph, else the view's). The one place that says so.
 pub(crate) fn graph_of(snapshot: &Snapshot) -> &Graph {
-    snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph)
+    snapshot.whole_graph()
 }
 
 /// Whether the view's structure for `options` is the source graph itself, given the source's tree: nothing is derived, which

@@ -66,7 +66,19 @@ sourceDigest?: string | null, collapsedIds: Array<string>, boxes: { [key in stri
  * number of nodes the imported graph had. The source graph is then only the selection, so a revision of the whole
  * graph cannot be compared with it (`diff`). Omitted from serialized snapshots when the source graph is whole.
  */
-sourceBounded?: number, geometryIssues: Array<GeometryIssue>, resolvedPorts: Array<ResolvedPort>, boundaryCrossings: Array<BoundaryCrossing>,
+sourceBounded?: number,
+/**
+ * Provisional (#349): the whole imported graph, set only when the import's selection dropped nodes (`source_bounded`).
+ * `source_graph` is then the selection the view is derived from, and this is what every request that reads the graph
+ * (`query`, `neighbourhood`, `trace`, `details`, `find`, `diff`, `patch`, `payload`) sees. Omitted when the view kept
+ * every node, so such snapshots are unchanged. A snapshot of an earlier version that is `source_bounded` has none: its
+ * requests see the selection, as before.
+ */
+fullGraph?: Graph | null,
+/**
+ * Provisional (#349): the view limit the bounded import selected with (`source_bounded` only).
+ */
+viewLimit?: number, geometryIssues: Array<GeometryIssue>, resolvedPorts: Array<ResolvedPort>, boundaryCrossings: Array<BoundaryCrossing>,
 /**
  * The edges drawn as straight segments (the others are orthogonal). Empty when every edge is orthogonal.
  */

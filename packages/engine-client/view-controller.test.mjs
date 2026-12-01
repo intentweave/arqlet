@@ -706,3 +706,24 @@ test('a cluster of an overview answer opens in a view controller without the gra
   const boxes = s => s.nodes.map(n => [n.id, n.bounds]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   assert.deepEqual(boxes(scene), boxes(fromGraph.getState().scene));
 });
+
+test('details of a deferred import wait for the layout instead of reading as hidden (#350)', {skip: !engine || !engine.openSession}, async () => {
+  const session = createSession(engine, {resident: true});
+  const imported = await session.import(graph(), {limit: 100, layout: 'defer'});
+  assert.equal(imported.ok, true);
+  assert.equal(imported.snapshot.layoutPending, true);
+  // The engine's own answer while the layout is pending: no bounds, `layoutPending`.
+  const raw = await session.details({nodeId: 'src'});
+  assert.equal(raw.ok, true);
+  assert.equal(raw.layoutPending, true);
+  assert.equal(raw.node.bounds ?? null, null);
+  // The controller makes the layout and asks again: bounds, no pending flag, and the focus has a box.
+  const view = createViewController(session);
+  const focused = await view.focus('src', {reveal: false});
+  assert.equal(focused.ok, true, JSON.stringify(focused));
+  const details = view.getState().details;
+  assert.ok(details.node.bounds, JSON.stringify(details));
+  assert.equal(details.layoutPending, undefined);
+  assert.ok(focused.focus.bounds, 'the camera has a box');
+  assert.equal((await session.layout({compute: false})).layoutPending, false);
+});

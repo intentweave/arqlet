@@ -50,7 +50,7 @@ fn demand_of(
                 .map_err(|_| "Find nodeKinds must be a list of node kinds")?,
         ),
     };
-    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let graph = snapshot.whole_graph();
     let in_scope = |kind: &str| kinds.as_ref().is_none_or(|k| k.contains(kind));
     let scope = graph.nodes.iter().filter(|n| in_scope(&n.kind)).count() as u64;
     let missing: Vec<String> = graph

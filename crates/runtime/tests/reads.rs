@@ -228,6 +228,17 @@ fn reads(s: &mut EngineSession, rng: &mut u64) -> Vec<Value> {
             snapshot.collapsed_ids.clone(),
         )
     };
+    reads_of(&nodes, &edges, &lines, &collapsed, rng)
+}
+
+/// Random reads of the elements named (a session that must not lay out first gives its ids from the graph it imported).
+fn reads_of(
+    nodes: &[String],
+    edges: &[String],
+    lines: &[String],
+    collapsed: &[String],
+    rng: &mut u64,
+) -> Vec<Value> {
     let node = |rng: &mut u64| match next(rng) % 12 {
         0 => "ghost".to_string(),
         1 if !collapsed.is_empty() => collapsed[next(rng) as usize % collapsed.len()].clone(),
@@ -286,10 +297,51 @@ fn run(seed: u64, options: Value, ondemand: bool, variant: &str) -> (usize, usiz
     let mut rng = seed * 7919 + 13;
     let g = graph(&mut rng, variant);
     let mut s = EngineSession::new();
-    let a = s.run_value(
-        &json!({"op": "import", "graph": g, "limit": 18, "options": options, "scene": false}),
-    );
+    // "bounded": more roots than the limit, so the view is a selection of the whole import (#349); "deferred": no first layout
+    // (#350), the reads answer from the placeholder.
+    let limit = if variant == "bounded" { 3 } else { 18 };
+    let mut request =
+        json!({"op": "import", "graph": g, "limit": limit, "options": options, "scene": false});
+    if variant == "deferred" {
+        request["layout"] = json!("defer");
+    }
+    let a = s.run_value(&request);
     assert_eq!(a["ok"], true, "{variant}: {a}");
+    if variant == "deferred" {
+        assert!(s.layout_pending(), "the import was not deferred");
+        let ids = |part: &str| -> Vec<String> {
+            g[part]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (nodes, edges) = (ids("nodes"), ids("edges"));
+        let mut checked = 0;
+        for request in reads_of(&nodes, &edges, &[], &[], &mut rng) {
+            if request["edgeId"].is_string() {
+                continue; // an edge's details need the drawing
+            }
+            let mut fast = s.run_value(&request);
+            let whole = s.read_whole_graph(&request);
+            // The answer of a pending layout says so (`layoutPending`, `layoutRevision`, `pendingPatches`).
+            if let Some(map) = fast.as_object_mut() {
+                if request["op"] == "details" || map.contains_key("layoutPending") {
+                    for key in ["layoutPending", "layoutRevision", "pendingPatches"] {
+                        map.remove(key);
+                    }
+                }
+            }
+            assert_eq!(fast.to_string(), whole.to_string(), "deferred: {request}");
+            checked += 1;
+        }
+        assert!(checked > 10 && s.layout_pending(), "{checked}");
+        assert!(
+            s.query_index_stats().reads_kept > 5,
+            "the placeholder's reads did not use the kept structures"
+        );
+    }
     if variant == "nosource" || variant == "dangling" {
         // A snapshot with no shared source graph, or whose source names a parent it lacks: loaded as a host may.
         let mut snapshot = s.snapshot().expect("a snapshot").clone();
@@ -305,6 +357,7 @@ fn run(seed: u64, options: Value, ondemand: bool, variant: &str) -> (usize, usiz
             }
         } else {
             snapshot.source_graph = None;
+            snapshot.full_graph = None;
             snapshot.structure = None;
         }
         let mut fresh = EngineSession::new();
@@ -422,6 +475,11 @@ fn kept_reads_answer_as_the_whole_graph_does() {
             Some(true),
         ),
         // A snapshot with no shared source graph; a source with a dangling parent.
+        // A bounded import (the view is a selection of the whole graph) and a deferred one, also with derived structures.
+        (json!({}), "bounded", false, Some(true)),
+        (json!({"communities": 3}), "bounded", false, Some(true)),
+        (json!({}), "deferred", false, Some(true)),
+        (json!({"communities": 3}), "deferred", false, Some(true)),
         (json!({}), "nosource", false, Some(true)),
         (json!({"communities": 3}), "dangling", false, Some(true)),
         // A bus drawn as one shared line; buses given as members (the whole-graph path).

@@ -627,7 +627,8 @@ fn chain() -> Value {
 }
 
 #[test]
-fn a_bounded_import_cannot_be_diffed() {
+fn a_bounded_import_is_diffed_against_its_whole_graph() {
+    // #349: the session of a bounded import holds the whole graph, so a revision of it is compared with that.
     let g = chain();
     let mut s = EngineSession::new();
     ok(s.run_value(&json!({"op": "import", "graph": g, "limit": 10, "scene": false})));
@@ -636,27 +637,30 @@ fn a_bounded_import_cannot_be_diffed() {
         snapshot["sourceBounded"].as_u64().is_some_and(|n| n > 0),
         "the import says it was bounded"
     );
-    let before = export(&mut s);
+    assert_eq!(snapshot["fullGraph"]["nodes"].as_array().unwrap().len(), 31);
+    let same = ok(s.run_value(&json!({"op": "diff", "graph": g})));
+    assert_eq!(same["empty"], true, "{same}");
+    let mut next = g.clone();
+    nodes_mut(&mut next).push(json!({"id": "x", "kind": "fn", "label": "x", "parentId": "pkg"}));
+    let a = ok(s.run_value(&json!({"op": "diff", "graph": next, "apply": true, "scene": false})));
+    assert_eq!(a["applied"], true, "{a}");
+    assert!(s.run_value(&json!({"op": "export"}))["snapshot"]["sourceBounded"].is_u64());
+    let again = ok(s.run_value(&json!({"op": "diff", "graph": next})));
+    assert_eq!(again["empty"], true);
+    // A snapshot of an earlier version has only the selection: not expressible, as before.
+    let mut old = snapshot.clone();
+    old.as_object_mut().unwrap().remove("fullGraph");
     for apply in [false, true] {
-        let a = ok(s.run_value(&json!({"op": "diff", "graph": g, "apply": apply})));
-        assert_eq!(a["expressible"], false, "{a}");
-        assert_eq!(a["applied"], false);
-        assert!(
-            a["reasons"][0].as_str().unwrap().contains("bounded import"),
-            "{a}"
-        );
-        assert_eq!(a["patch"], json!({}));
-        let d =
-            dispatch_json(json!({"op": "diff", "snapshot": snapshot, "graph": g, "apply": apply}));
+        let d = dispatch_json(json!({"op": "diff", "snapshot": old, "graph": g, "apply": apply}));
         assert_eq!(d["expressible"], false, "{d}");
+        assert!(
+            d["reasons"][0].as_str().unwrap().contains("bounded import"),
+            "{d}"
+        );
         assert!(d.get("snapshot").is_none());
     }
-    assert_eq!(export(&mut s), before);
-    // A patch keeps the mark; a whole import has none (default snapshots are unchanged).
-    ok(s.run_value(&json!({"op": "patch", "patch": {"nodes": [{"id": "x", "kind": "fn", "label": "x"}]}, "scene": false})));
-    assert!(s.run_value(&json!({"op": "export"}))["snapshot"]["sourceBounded"].is_u64());
-    let whole = session(&g);
-    let mut whole = whole;
+    // A whole import has no mark.
+    let mut whole = session(&g);
     assert!(whole.run_value(&json!({"op": "export"}))["snapshot"]
         .get("sourceBounded")
         .is_none());

@@ -60,7 +60,46 @@ pub fn execute(
     params: &BTreeMap<String, Value>,
     limits: Limits,
 ) -> Result<ResultSet, QueryError> {
+    run_plan(plan, store, params, limits, false).map(|(result, _)| result)
+}
+
+/// [`execute`] that answers with what it has when the work budget (`Limits::max_steps`) or the rows limit runs out in an
+/// expansion (any `Expand`, fixed or variable length) of the query's main pipeline (provisional, #351), instead of failing.
+/// The result is then `(rows, true)`:
+///
+/// - the rows the expansion had produced when the budget ran out, in the order it produced them (breadth first for a step
+///   that goes by [`reach_only`]: the nearest end nodes first), are its rows; so are the first `max_rows` of them when it
+///   finds more than the rows limit allows (a walk over many paths);
+/// - the operations after it run on those rows within one further allowance: from the cut on the budget of the whole query
+///   is three times `max_steps` (the cut used about one, so the rest share at least two). Only the first cut is made;
+///
+/// so the answer has the query's own shape (projection, sort, aggregation) over what was found; a count or a list is of
+/// what was found, not complete. For a given budget the answer is the same every time. Everything else is the error as
+/// before: the hop limit of an unbounded `*`, an error of the query itself, a budget that runs out in another operation, in a
+/// second expansion after the cut, in a branch of `UNION` or `OPTIONAL MATCH`, or inside an `EXISTS` (also one evaluated by
+/// the expansion's own filter). A query that stays within its budget gives exactly the result of `execute`, with `false`.
+pub fn execute_partial(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+) -> Result<(ResultSet, bool), QueryError> {
+    run_plan(plan, store, params, limits, true)
+}
+
+fn run_plan(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> Result<(ResultSet, bool), QueryError> {
     let run = Run {
+        budget: Cell::new(limits.max_steps),
+        nested: Cell::new(0),
+        partial,
+        truncated: Cell::new(false),
+        over_steps: Cell::new(false),
         store,
         params,
         limits,
@@ -70,10 +109,21 @@ pub fn execute(
         adj: RefCell::new(Adjacency::new(store.node_count())),
         first_only: Cell::new(false),
     };
-    run.run(plan)
+    let result = run.run(plan)?;
+    Ok((result, run.truncated.get()))
 }
 
 struct Run<'a> {
+    /// The work budget in force: `limits.max_steps`, and after the cut of a partial answer three times that in all.
+    budget: Cell<u64>,
+    /// How deep inside an `EXISTS` the run is: its exhaustion is no cut of the step that evaluates it.
+    nested: Cell<u32>,
+    /// Whether a variable-length step may answer with the rows it has when the work budget runs out.
+    partial: bool,
+    /// Set when it did.
+    truncated: Cell<bool>,
+    /// Set by the tick that went over the work budget, so that this error is told from the other limit errors.
+    over_steps: Cell<bool>,
     store: &'a dyn GraphStore,
     params: &'a BTreeMap<String, Value>,
     limits: Limits,
@@ -90,7 +140,7 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn run(&self, plan: &Plan) -> Result<ResultSet, QueryError> {
-        let rows = self.rows(plan)?;
+        let rows = self.rows(plan, true)?;
         Ok(ResultSet {
             columns: plan.columns.iter().map(|c| c.name.clone()).collect(),
             rows: rows
@@ -106,7 +156,7 @@ impl Run<'_> {
     }
 
     /// The rows after the last operation of `plan`.
-    fn rows(&self, plan: &Plan) -> Result<Vec<Row>, QueryError> {
+    fn rows(&self, plan: &Plan, main: bool) -> Result<Vec<Row>, QueryError> {
         let mut rows: Vec<Row> = vec![vec![Value::Null; self.slots.get()]];
         let mut i = 0;
         while i < plan.ops.len() {
@@ -150,6 +200,7 @@ impl Run<'_> {
                         None => (self.sort(keys, rows)?, 1),
                     }
                 }
+                Op::Expand(x) if self.partial && main => (self.expand_partial(x, rows, reach)?, 1),
                 _ => (self.apply_op(op, rows, reach)?, 1),
             };
             rows = next;
@@ -163,12 +214,13 @@ impl Run<'_> {
     /// the same step with the same message.
     fn tick_each(&self, n: u64) -> Result<(), QueryError> {
         let steps = self.steps.get();
-        if steps.saturating_add(n) > self.limits.max_steps {
-            let at = self.limits.max_steps.saturating_add(1);
+        if steps.saturating_add(n) > self.budget.get() {
+            let at = self.budget.get().saturating_add(1);
             self.steps.set(at);
+            self.over_steps.set(self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {at} steps (the work budget is {})",
-                self.limits.max_steps
+                self.budget.get()
             )));
         }
         self.steps.set(steps + n);
@@ -540,7 +592,7 @@ impl Run<'_> {
             total = total.saturating_add(at_sort as u64);
         }
         total = total.saturating_add(at_sort as u64);
-        if self.steps.get().saturating_add(total) > self.limits.max_steps
+        if self.steps.get().saturating_add(total) > self.budget.get()
             || after_scan > self.limits.max_rows
             || at_sort > self.limits.max_rows
         {
@@ -727,7 +779,7 @@ impl Run<'_> {
         let mut out: Vec<Row> = Vec::new();
         for branch in branches {
             self.slots.set(branch.slots);
-            let rows = self.rows(branch);
+            let rows = self.rows(branch, false);
             self.slots.set(slots);
             for row in rows? {
                 self.tick(1)?;
@@ -763,7 +815,9 @@ impl Run<'_> {
             row[*to] = outer[*from].clone();
         }
         let before = self.slots.replace(e.plan.slots);
+        self.nested.set(self.nested.get() + 1);
         let found = self.exists_from(&e.plan, 0, row);
+        self.nested.set(self.nested.get() - 1);
         self.slots.set(before);
         found
     }
@@ -846,10 +900,11 @@ impl Run<'_> {
     fn tick(&self, n: usize) -> Result<(), QueryError> {
         let steps = self.steps.get().saturating_add(n as u64);
         self.steps.set(steps);
-        if steps > self.limits.max_steps {
+        if steps > self.budget.get() {
+            self.over_steps.set(self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {steps} steps (the work budget is {})",
-                self.limits.max_steps
+                self.budget.get()
             )));
         }
         Ok(())
@@ -882,41 +937,7 @@ impl Run<'_> {
             }
             Op::Expand(x) => {
                 let mut out = Vec::new();
-                for row in &rows {
-                    let Value::Node(from) = &row[x.from] else {
-                        continue;
-                    };
-                    match x.hops {
-                        None => {
-                            let (start, len) = self.adj_range(*from, x.direction);
-                            for position in start..start + len {
-                                let found = self.adj_edge(x.direction, position);
-                                self.tick(1)?;
-                                if !self.edge_fits(x, found.edge, row, &[])? {
-                                    continue;
-                                }
-                                let path = [found.edge];
-                                self.arrive(x, row, found.other, &path, false, &mut out)?;
-                            }
-                        }
-                        Some((min, max)) => {
-                            let max = max.map(u64::from);
-                            if reach && min <= 1 && !x.rel_bound {
-                                self.reach(x, row, *from, min == 0, max, &mut out)?;
-                                continue;
-                            }
-                            self.walk(
-                                x,
-                                row,
-                                *from,
-                                &mut Vec::new(),
-                                u64::from(min),
-                                max,
-                                &mut out,
-                            )?;
-                        }
-                    }
-                }
+                self.expand(x, &rows, reach, &mut out)?;
                 Ok(out)
             }
             Op::Optional(inner) => {
@@ -1010,6 +1031,73 @@ impl Run<'_> {
             }
             Op::Union { branches, distinct } => self.union(branches, *distinct),
         }
+    }
+
+    /// The rows of an `Expand` over `rows`, appended to `out` as they are found.
+    fn expand(
+        &self,
+        x: &Expand,
+        rows: &[Row],
+        reach: bool,
+        out: &mut Vec<Row>,
+    ) -> Result<(), QueryError> {
+        for row in rows {
+            let &Value::Node(from) = &row[x.from] else {
+                continue;
+            };
+            match x.hops {
+                None => {
+                    let (start, len) = self.adj_range(from, x.direction);
+                    for position in start..start + len {
+                        let found = self.adj_edge(x.direction, position);
+                        self.tick(1)?;
+                        if !self.edge_fits(x, found.edge, row, &[])? {
+                            continue;
+                        }
+                        let path = [found.edge];
+                        self.arrive(x, row, found.other, &path, false, out)?;
+                    }
+                }
+                Some((min, max)) => {
+                    let max = max.map(u64::from);
+                    if reach && min <= 1 && !x.rel_bound {
+                        self.reach(x, row, from, min == 0, max, out)?;
+                        continue;
+                    }
+                    self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Run::expand`] for a run that may answer partially (see [`execute_partial`]): when the work budget runs out inside
+    /// the step, the rows it has found are its rows, the budget of the query becomes three times `max_steps` for the operations after it, and the
+    /// answer is marked truncated; only the first cut is made. Any other error is returned as it is.
+    fn expand_partial(
+        &self,
+        x: &Expand,
+        rows: Vec<Row>,
+        reach: bool,
+    ) -> Result<Vec<Row>, QueryError> {
+        let mut out = Vec::new();
+        let first = !self.truncated.get();
+        self.over_steps.set(false);
+        let cut = match self.expand(x, &rows, reach, &mut out) {
+            Ok(()) => false,
+            Err(_) if first && self.over_steps.get() => true,
+            Err(e) => return Err(e),
+        };
+        // The rows held reached their limit before (or as) the budget did: a walk finds many paths. The first ones.
+        let held = first && out.len() > self.limits.max_rows;
+        if cut || held {
+            out.truncate(self.limits.max_rows);
+            self.truncated.set(true);
+            self.over_steps.set(false);
+            // One allowance for everything after the cut: the query's total is at most three times `max_steps`.
+            self.budget.set(self.limits.max_steps.saturating_mul(3));
+        }
+        Ok(out)
     }
 
     /// The non-negative integer of a `SKIP` or `LIMIT`.
@@ -2306,6 +2394,8 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
         found
     };
     let mut tainted = vec![x.to];
+    // Slots that hold the id of the end node (a string): a function of the end node alone, equal exactly when the ids are.
+    let mut ids: Vec<Slot> = Vec::new();
     for (j, op) in plan.ops.iter().enumerate().skip(i + 1) {
         match op {
             Op::Filter(e) => {
@@ -2323,6 +2413,9 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                     }
                     if mentions(e, &tainted) {
                         tainted.push(*slot);
+                        if is_end_id(e, x.to) {
+                            ids.push(*slot);
+                        }
                     }
                 }
             }
@@ -2333,7 +2426,9 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                 // Plain slots only: the end node, or a slot the step did not touch.
                 let plain = items.iter().all(|(e, slot)| {
                     *slot != x.rel
-                        && matches!(e, Expr::Slot(s) if *s == x.to || (!tainted.contains(s) && *s != x.rel))
+                        && (is_end_id(e, x.to)
+                            || matches!(id_of(e), Some(s) if s != x.to && !tainted.contains(&s) && s != x.rel)
+                            || matches!(e, Expr::Slot(s) if *s == x.to || (!tainted.contains(s) && *s != x.rel)))
                 });
                 let Some(Op::Sort(keys)) = plan.ops.get(j + 1) else {
                     return false;
@@ -2349,12 +2444,54 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                     .columns
                     .iter()
                     .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
-                let rest = plan.ops[j + 2..].iter().all(|op| match op {
-                    Op::Skip(e) | Op::Limit(e) => !mentions(e, &[x.rel]),
-                    Op::Distinct(slots) => !slots.contains(&x.rel),
-                    _ => false,
-                });
+                // The rows after the projection and the sort are the same rows in the same order for both plans, so an
+                // aggregation of them that reads nothing the step bound (`collect(i)` of the sorted distinct ids) is too.
+                let mut rest = true;
+                for op in &plan.ops[j + 2..] {
+                    match op {
+                        Op::Skip(e) | Op::Limit(e) => rest &= !mentions(e, &[x.rel]),
+                        Op::Distinct(slots) => rest &= !slots.contains(&x.rel),
+                        Op::Aggregate { keys, aggregates } => {
+                            let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &[x.rel]);
+                            rest &= keys.iter().all(|(e, _)| !reads(e))
+                                && aggregates
+                                    .iter()
+                                    .all(|a| a.arg.as_ref().is_none_or(|e| !reads(e)));
+                            break;
+                        }
+                        _ => rest = false,
+                    }
+                }
                 return plain && covered && blind && columns && rest;
+            }
+            Op::Sort(keys) => {
+                // `WITH id(b) AS i ORDER BY i RETURN collect(DISTINCT i)` (or `count`): the ids come out in the order of the
+                // sort, each once, whatever the number of paths to each. The primary key is the id; the keys after it only
+                // break ties between rows with the same id, which `DISTINCT` merges.
+                let Some(Op::Aggregate {
+                    keys: groups,
+                    aggregates,
+                }) = plan.ops.get(j + 1)
+                else {
+                    return false;
+                };
+                let primary = match keys.first().map(|k| &k.expr) {
+                    Some(Expr::Slot(s)) if ids.contains(s) => *s,
+                    _ => return false,
+                };
+                let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &[x.rel]);
+                return keys[1..].iter().all(|k| !reads(&k.expr))
+                    && groups.is_empty()
+                    && aggregates.iter().all(|a| {
+                        matches!(a.func, AggFunc::Count | AggFunc::Collect)
+                            && a.distinct
+                            && a.slot != x.rel
+                            && a.arg == Some(Expr::Slot(primary))
+                    })
+                    && plan
+                        .columns
+                        .iter()
+                        .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
             }
             Op::Aggregate { keys, aggregates } => {
                 return keys.iter().all(|(e, slot)| {
@@ -2399,6 +2536,27 @@ fn exists_reach(plan: &Plan, i: usize) -> bool {
         }
         _ => false,
     })
+}
+
+/// The slot whose element's id `e` reads: `id(x)`, `elementId(x)` or `x.id`. The store's `id` is a string (see
+/// [`GraphStore::node_property`]), so equal ids are the same value (`1` and `1.0` cannot meet).
+fn id_of(e: &Expr) -> Option<Slot> {
+    match e {
+        Expr::Call(Function::Id, args) => match args.as_slice() {
+            [Expr::Slot(s)] => Some(*s),
+            _ => None,
+        },
+        Expr::Property(base, key) if key == "id" => match **base {
+            Expr::Slot(s) => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `e` reads the id of the node in slot `to`.
+fn is_end_id(e: &Expr, to: Slot) -> bool {
+    id_of(e) == Some(to)
 }
 
 /// Calls `f` on every slot an expression reads.
@@ -3142,6 +3300,8 @@ mod tests {
         fn node_property(&self, node: NodeId, key: &str) -> Value {
             match key {
                 "n" => Value::Int(i64::from(node.0 % 3)),
+                // Five ids over the nodes: from the sixth node on they repeat, as ids of a loose export may.
+                "id" => Value::String(format!("i{}", node.0 % 5)),
                 _ => Value::Null,
             }
         }
@@ -3561,5 +3721,322 @@ mod tests {
             }
         }
         assert_eq!(compared, 6 * 7 * 3 * 2 * 4);
+    }
+
+    /// `MATCH (a)-[r*min..max]->(b)` followed by a projection of the id of `b` as the front end lowers it. Kinds
+    /// (eligible): 0 `RETURN DISTINCT id(b) ORDER BY id(b)`; 1 `RETURN DISTINCT b.id ORDER BY b.id DESC`; 2 `RETURN DISTINCT
+    /// a, id(b) ORDER BY id(b), a`; 3 `WITH DISTINCT id(b) AS i ORDER BY i RETURN collect(i)`; 4 `WITH id(b) AS i ORDER BY i
+    /// RETURN collect(DISTINCT i)`; 5 the same with `count(DISTINCT i)`; 6 `RETURN count(DISTINCT id(b))`; 7 `WITH id(b)
+    /// AS i ORDER BY i DESC, a RETURN collect(DISTINCT i)`. Not eligible, because the order or the multiplicity shows:
+    /// 8 `RETURN DISTINCT id(b)` (the order of arrival), 9 `RETURN collect(DISTINCT id(b))`, 10 the sort of kind 4 by `a`
+    /// only, 11 `collect(i)` (not distinct) after the sort of kind 4, 12 kind 4 grouped by `a`.
+    fn id_query(
+        kind: u32,
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        observed: bool,
+    ) -> (Plan, usize) {
+        let mut x = expand(0, 1, 2, direction, &[]);
+        x.hops = Some((min, max));
+        let mut ops = vec![scan(0), Op::Expand(x)];
+        if observed {
+            ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+        }
+        let id = Expr::Call(Function::Id, vec![Expr::Slot(2)]);
+        let prop = Expr::Property(Box::new(Expr::Slot(2)), "id".into());
+        let key = |slot, descending| SortKey {
+            expr: Expr::Slot(slot),
+            descending,
+        };
+        let aggregate = |func, distinct, arg: Expr, keys: Vec<(Expr, usize)>| Op::Aggregate {
+            keys,
+            aggregates: vec![Aggregate {
+                func,
+                arg: Some(arg),
+                distinct,
+                slot: 7,
+            }],
+        };
+        let mut columns = vec![Column {
+            name: "c".into(),
+            slot: 6,
+        }];
+        match kind {
+            0..=2 | 8 => {
+                let items = match kind {
+                    1 => vec![(prop, 6)],
+                    2 => vec![(Expr::Slot(0), 5), (id, 6)],
+                    _ => vec![(id, 6)],
+                };
+                columns = items
+                    .iter()
+                    .map(|(_, slot)| Column {
+                        name: format!("c{slot}"),
+                        slot: *slot,
+                    })
+                    .collect();
+                ops.push(Op::Project {
+                    items,
+                    distinct: true,
+                });
+                if kind != 8 {
+                    ops.push(Op::Sort(match kind {
+                        1 => vec![key(6, true)],
+                        2 => vec![key(6, false), key(5, false)],
+                        _ => vec![key(6, false)],
+                    }));
+                }
+                ops.push(Op::Distinct(columns.iter().map(|c| c.slot).collect()));
+            }
+            3 => {
+                ops.push(Op::Project {
+                    items: vec![(id, 6)],
+                    distinct: true,
+                });
+                ops.push(Op::Sort(vec![key(6, false)]));
+                ops.push(aggregate(AggFunc::Collect, false, Expr::Slot(6), vec![]));
+                columns = vec![Column {
+                    name: "ids".into(),
+                    slot: 7,
+                }];
+            }
+            6 | 9 => {
+                let func = if kind == 6 {
+                    AggFunc::Count
+                } else {
+                    AggFunc::Collect
+                };
+                ops.push(aggregate(func, true, id, vec![]));
+                columns = vec![Column {
+                    name: "ids".into(),
+                    slot: 7,
+                }];
+            }
+            _ => {
+                ops.push(Op::Project {
+                    items: vec![(id, 6)],
+                    distinct: false,
+                });
+                ops.push(Op::Sort(match kind {
+                    7 => vec![key(6, true), key(0, false)],
+                    10 => vec![key(0, false)],
+                    _ => vec![key(6, false)],
+                }));
+                let func = if kind == 5 {
+                    AggFunc::Count
+                } else {
+                    AggFunc::Collect
+                };
+                let groups = if kind == 12 {
+                    columns.insert(
+                        0,
+                        Column {
+                            name: "a".into(),
+                            slot: 5,
+                        },
+                    );
+                    vec![(Expr::Slot(0), 5)]
+                } else {
+                    vec![]
+                };
+                ops.push(aggregate(func, kind != 11, Expr::Slot(6), groups));
+                columns.retain(|c| c.slot != 6);
+                columns.push(Column {
+                    name: "ids".into(),
+                    slot: 7,
+                });
+            }
+        }
+        (
+            Plan {
+                slots: 8,
+                ops,
+                columns,
+            },
+            1,
+        )
+    }
+
+    #[test]
+    fn projections_of_the_end_nodes_id_take_the_breadth_first_path_and_equal_the_walk() {
+        let eligible = |kind| matches!(kind, 0..=7);
+        let mut compared = 0;
+        for seed in 0..10u64 {
+            // Six or seven nodes with five ids (so two nodes share one), loops, parallel edges, cycles.
+            let graph = Gen::new(seed + 120, 6 + seed as u32 % 2, 3 + seed as u32 % 8);
+            for kind in 0..13 {
+                for direction in [Direction::Out, Direction::In, Direction::Both] {
+                    for min in 0..=1 {
+                        for max in [Some(1), Some(2), Some(4), None] {
+                            let (plan, at) = id_query(kind, min, max, direction, false);
+                            assert_eq!(reach_only(&plan, at), eligible(kind), "kind {kind}");
+                            let (slow, at) = id_query(kind, min, max, direction, true);
+                            assert!(!reach_only(&slow, at));
+                            let go = |p: &Plan| {
+                                execute(p, &graph, &BTreeMap::new(), Limits::default()).unwrap()
+                            };
+                            let (fast_rows, slow_rows) = (go(&plan), go(&slow));
+                            if kind == 8 || kind == 9 {
+                                // The walk's order is the specified one here; both plans are the walk, so they agree.
+                                assert_eq!(fast_rows, slow_rows);
+                            }
+                            assert_eq!(
+                                fast_rows, slow_rows,
+                                "seed {seed} kind {kind} {direction:?} *{min}..{max:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 10 * 13 * 3 * 2 * 4);
+    }
+
+    #[test]
+    fn the_ids_of_the_end_nodes_of_a_dense_graph_are_linear_and_sorted() {
+        // Eight nodes, every ordered pair joined: *1..12 has billions of paths; the ids are i0..i4, each once.
+        let graph = Gen::complete(8);
+        let (plan, _) = id_query(0, 1, Some(12), Direction::Out, false);
+        let rows = execute(&plan, &graph, &BTreeMap::new(), Limits::default())
+            .unwrap()
+            .rows;
+        let want: Vec<Vec<Value>> = (0..5)
+            .map(|i| vec![Value::String(format!("i{i}"))])
+            .collect();
+        assert_eq!(rows, want);
+        let (slow, _) = id_query(0, 1, Some(12), Direction::Out, true);
+        let e = execute(&slow, &graph, &BTreeMap::new(), Limits::default()).unwrap_err();
+        assert_eq!(e.class, crate::ErrorClass::Limit);
+    }
+
+    #[test]
+    fn at_the_step_limit_a_partial_answer_is_what_was_found_and_deterministic() {
+        let graph = Gen::new(7, 40, 120);
+        let (plan, _) = id_query(4, 1, Some(6), Direction::Both, false);
+        let params = BTreeMap::new();
+        let full = execute(&plan, &graph, &params, Limits::default()).unwrap();
+        // Within the budget: the same rows as `execute`, not truncated.
+        let (same, truncated) = execute_partial(&plan, &graph, &params, Limits::default()).unwrap();
+        assert_eq!((&same, truncated), (&full, false));
+        // Over it: `execute` fails as before, `execute_partial` answers with what the first starts reached.
+        let tight = Limits {
+            max_steps: 400,
+            ..Limits::default()
+        };
+        let e = execute(&plan, &graph, &params, tight).unwrap_err();
+        assert_eq!(e.class, crate::ErrorClass::Limit);
+        assert!(e.message.starts_with("stopped after 401 steps"));
+        let (part, truncated) = execute_partial(&plan, &graph, &params, tight).unwrap();
+        assert!(truncated);
+        assert_eq!(
+            execute_partial(&plan, &graph, &params, tight).unwrap(),
+            (part.clone(), true)
+        );
+        // Found ids are real ids of the full answer, in its order.
+        let (Value::List(some), Value::List(all)) = (&part.rows[0][0], &full.rows[0][0]) else {
+            panic!("lists expected");
+        };
+        assert!(!some.is_empty() && some.len() <= all.len());
+        assert!(some.iter().all(|i| all.contains(i)));
+        assert!(some
+            .windows(2)
+            .all(|w| format!("{:?}", w[0]) <= format!("{:?}", w[1])));
+        // A larger budget finds at least as much.
+        let more = Limits {
+            max_steps: 800,
+            ..Limits::default()
+        };
+        let (bigger, _) = execute_partial(&plan, &graph, &params, more).unwrap();
+        let Value::List(bigger) = &bigger.rows[0][0] else {
+            panic!("list expected");
+        };
+        assert!(bigger.len() >= some.len());
+        // The path-by-path walk answers partially as well, with the rows of its first paths (here counted); each operation
+        // after the step shares the allowance of the cut.
+        let dense = Gen::complete(8);
+        let (walk, _) = id_query(6, 1, Some(12), Direction::Out, true);
+        let budget = Limits {
+            max_steps: 2_000,
+            ..Limits::default()
+        };
+        assert!(execute(&walk, &dense, &params, budget).is_err());
+        let (counted, truncated) = execute_partial(&walk, &dense, &params, budget).unwrap();
+        assert!(truncated);
+        assert!(matches!(counted.rows[0][0], Value::Int(n) if n > 0));
+        // The rows limit: the step answers with its first rows (the walk's order), marked.
+        let rows_only = Limits {
+            max_rows: 10,
+            ..Limits::default()
+        };
+        let (many, _) = id_query(8, 1, Some(3), Direction::Out, false);
+        assert!(execute(&many, &dense, &params, rows_only).is_err());
+        let (some, truncated) = execute_partial(&many, &dense, &params, rows_only).unwrap();
+        assert!(truncated && !some.rows.is_empty() && some.rows.len() <= 10);
+    }
+
+    #[test]
+    fn a_budget_that_runs_out_inside_an_exists_is_no_cut_of_the_step() {
+        use crate::plan::Exists;
+        let graph = Gen::complete(8);
+        // `MATCH (a)-[r*1..3 {w: EXISTS { (a)-->() }}]->(b) RETURN count(*)`, the test evaluated by the step's own filter.
+        let sub = Plan {
+            slots: 3,
+            ops: vec![Op::Expand(expand(0, 1, 2, Direction::Out, &[]))],
+            columns: vec![],
+        };
+        let mut x = expand(0, 1, 2, Direction::Out, &[]);
+        x.hops = Some((1, Some(3)));
+        x.props = vec![(
+            "w".into(),
+            Expr::Exists(Box::new(Exists {
+                plan: sub,
+                imports: vec![(0, 0)],
+            })),
+        )];
+        let plan = Plan {
+            slots: 5,
+            ops: vec![
+                scan(0),
+                Op::Expand(x),
+                Op::Aggregate {
+                    keys: vec![],
+                    aggregates: vec![Aggregate {
+                        func: AggFunc::Count,
+                        arg: None,
+                        distinct: false,
+                        slot: 3,
+                    }],
+                },
+            ],
+            columns: vec![Column {
+                name: "n".into(),
+                slot: 3,
+            }],
+        };
+        let params = BTreeMap::new();
+        let (mut cut, mut error) = (0, 0);
+        for max_steps in 9..300 {
+            let limits = Limits {
+                max_steps,
+                ..Limits::default()
+            };
+            if execute(&plan, &graph, &params, limits).is_ok() {
+                continue;
+            }
+            match execute_partial(&plan, &graph, &params, limits) {
+                Ok((_, truncated)) => {
+                    assert!(truncated);
+                    cut += 1;
+                }
+                Err(e) => {
+                    assert_eq!(e.class, crate::ErrorClass::Limit);
+                    error += 1;
+                }
+            }
+        }
+        // Some budgets run out in the step itself (a cut), others inside the test it evaluates (the error as before).
+        assert!(cut > 0 && error > 0, "cut {cut}, error {error}");
     }
 }

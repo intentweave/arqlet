@@ -97,7 +97,7 @@ All provisional; the default layout and answers do not change. Numbers and detai
 - **Native Node.js adapter** `@arqlet/node`: prebuilt binaries, parallel sessions, WASM fallback ([guide](docs/integration-guide.md#a-node-server-the-native-module-provisional)).
 - **Memory estimate** (`estimate`) and admission by memory for worker pools ([guide, section 10](docs/integration-guide.md)).
 - **Cluster overview as a server result:** edge data, continuation by id, work budget, filling later, container statistics, `start.carry`, Leiden ([guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional)).
-- **Cypher over the current view in the browser** (`loadEngine({query: true})`; decypher 0.4.2) ([guide](docs/integration-guide.md#querying-the-current-view-in-the-browser-provisional)).
+- **Cypher over the current view in the browser** (`loadEngine({query: true})`; decypher 0.5.0) ([guide](docs/integration-guide.md#querying-the-current-view-in-the-browser-provisional)).
 - **Metro style** (ticks and pills) and `octilinearRefine`.
 - **Incremental patch** option `incrementalPatch` (off) ([results](benchmarks/results/incremental-patch-20261128.md)).
 - **Large-graph speed and memory** up to 1M nodes, measured on one machine ([throughput](benchmarks/results/throughput-1m-20261128.md), [reveal](benchmarks/results/reveal-structure-20261128.md), [memory](benchmarks/results/memory-1m-20261128.md)), the incremental structure result for patches (a small patch at 1M nodes: 8.29 s against main with #268, 2.82 s now; one loaded Apple M3, three repetitions, median, answers byte-identical; [results](benchmarks/results/incremental-structure-20261128.md)), and a faster second routing pass ([results](benchmarks/results/overlap-index-20261127.md)).

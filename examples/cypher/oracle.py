@@ -73,6 +73,117 @@ def top_by(counter, n):
     return [[k, v] for k, v in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
 
 
+
+# ---- the semantics of the Cypher 25 / GQL constructs (cases `c25-*`) -----------------------------------------------------
+# Rows are dicts from variable to value. Each operator is written from the GQL and Cypher 25 descriptions, not from
+# Arqlet's lowering: `FOR` is UNWIND, `FILTER` a WHERE on the working table, `LET` an added column, `NEXT` the end of one
+# linear query and the start of the next with only the returned columns in scope. Truth values are True, False and None
+# (unknown); a filter keeps a row only on True.
+
+
+def tv_not(a):
+    return None if a is None else not a
+
+
+def tv_and(a, b):
+    if a is False or b is False:
+        return False
+    return None if a is None or b is None else True
+
+
+def tv_or(a, b):
+    if a is True or b is True:
+        return True
+    return None if a is None or b is None else False
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def compare(op, a, b):
+    """`=`, `<>`, `<`, `<=`, `>`, `>=` with null and the types of Cypher: null gives unknown; values of different types
+    are unequal and, for an order, unknown."""
+    if a is None or b is None:
+        return None
+    same = (_num(a) and _num(b)) or (isinstance(a, str) and isinstance(b, str)) or (isinstance(a, bool) and isinstance(b, bool))
+    if op == "=":
+        return a == b if same else False
+    if op == "<>":
+        return a != b if same else True
+    if not same or isinstance(a, bool):
+        return None
+    return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
+
+
+def op_for(rows, var, expr):
+    """`FOR var IN expr`: a row per element; a null or empty list leaves no row; a null element is a row."""
+    out = []
+    for r in rows:
+        assert var not in r, f"`{var}` is already declared"
+        items = expr(r)
+        if items is None:
+            continue
+        assert isinstance(items, list)
+        out.extend({**r, var: item} for item in items)
+    return out
+
+
+def op_filter(rows, cond):
+    return [r for r in rows if cond(r) is True]
+
+
+def op_let(rows, var, expr):
+    """`LET var = expr`: adds a column. GQL and Cypher 25 refuse a name that is already in scope."""
+    out = []
+    for r in rows:
+        assert var not in r, f"`{var}` is already declared"
+        out.append({**r, var: expr(r)})
+    return out
+
+
+def op_next(rows, columns):
+    """`NEXT`: the rows go on with only the returned columns."""
+    return [{c: r[c] for c in columns} for r in rows]
+
+
+def op_group(rows, keys, aggregates):
+    """`RETURN keys..., aggregates... GROUP BY keys`: one row per distinct key tuple (null equals null here); with no
+    keys, one row even for no input. `keys` and `aggregates` are ordered dicts of name to function."""
+    groups = {}
+    for r in rows:
+        k = tuple(f(r) for f in keys.values())
+        groups.setdefault(json.dumps(k, sort_keys=True), (k, []))[1].append(r)
+    if not keys and not groups:
+        groups[""] = ((), [])
+    return [{**dict(zip(keys, k)), **{name: f(members) for name, f in aggregates.items()}} for k, members in groups.values()]
+
+
+def case_simple(value, whens, otherwise=None):
+    """Simple CASE, extended form: each WHEN has a list of operands (`WHEN 1, 2`) or tests (`WHEN > 2`, `WHEN IS NULL`);
+    the first WHEN with a test that is True wins. A test that is unknown does not match; no match gives ELSE or null."""
+    for tests, result in whens:
+        if any(t(value) is True for t in tests):
+            return result
+    return otherwise
+
+
+def t_is(x):
+    return lambda v: compare("=", v, x)
+
+
+def t_cmp(op, x):
+    return lambda v: compare(op, v, x)
+
+
+def t_null(v):
+    return v is None
+
+
+def t_not_null(v):
+    return v is not None
+
+
 # ---- cases ---------------------------------------------------------------------------------------------------------
 # (id, graph, payload, query, status, ordered, columns, expected-rows function or error class, note)
 # status: supported  - must give exactly these rows
@@ -290,6 +401,8 @@ def cases():
     add("expr-14", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [a.name, count(*)] AS l", "supported", lambda g: [[k, [k, len(v)]] for k, v in knows_by_source(g).items()], ["n", "l"], payload=P, note="a grouping expression beside an aggregate keeps its value")
     add("expr-15", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, a.name + ':' + toString(count(*)) AS s", "supported", lambda g: [[k, f"{k}:{len(v)}"] for k, v in knows_by_source(g).items()], ["n", "s"], payload=P)
     add("expr-16", "spike", "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name AS n, [x IN collect(b.name) WHERE x <> a.name | x + '<' + a.name] AS l", "supported", lambda g: [[k, [f"{x}<{k}" for x in v if x != k]] for k, v in knows_by_source(g).items()], ["n", "l"], payload=P, note="a comprehension over an aggregate that uses the grouping expression")
+    add("expr-17", "spike", "RETURN [1, 2, 3][..] AS a, [][..] AS b", "supported", lambda g: [[[1, 2, 3], []]], ["a", "b"], payload=P, note="a slice without bounds is the whole list (decypher #213, fixed in 0.5.0)")
+    add("expr-18", "spike", "MATCH (a:Person) WITH collect(a.name) AS l RETURN size(l[..]) = size(l) AS same", "supported", lambda g: [[True]], ["same"], payload=P, note="a slice without bounds of a variable")
 
     # A comprehension variable may be named like a variable or alias outside it: inside, the name means the variable;
     # outside, it keeps its value (decypher 0.4.1 stopped replacing the text by a projected column, upstream #156).
@@ -473,6 +586,155 @@ def cases():
     add("exists-38", "org-chart", "MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->(a) } RETURN count(*)", "supported", with_out_edge, ["count(*)"], note="`a` was projected away: inside the subquery it is a new variable, not the stale outer one")
     add("exists-39", "org-chart", "MATCH (a) WITH a AS n WHERE EXISTS { MATCH (n)-->() } RETURN count(*)", "supported", with_out_edge, ["count(*)"], note="the projected name is in scope")
     add("exists-40", "org-chart", "MATCH (a) WITH a.id AS i, count(*) AS k WHERE EXISTS { MATCH (a)-->() } RETURN count(*)", "supported", lambda g: count(len(g.nodes)), ["count(*)"], note="after an aggregation `a` is a new variable in the subquery: any edge will do, so every group stays")
+
+    # Cypher 25 and GQL syntax that decypher 0.5.0 reads and the lowering runs as its openCypher equivalent (2026-12-01).
+    # `FOR`, `FILTER`, `LET`, `NEXT`, `GROUP BY`, braced queries, the extended `CASE` and the `IS` label forms. The expected
+    # rows come from the operators above, which are written from the GQL and Cypher 25 descriptions.
+    def table(g):
+        return [{"n": p} for p in people(g)]
+
+    def out(rows, *columns):
+        return [[r[c] for c in columns] for r in rows]
+
+    def edge_rows(g, kind):
+        return [{"a": g.nodes[e["source"]], "b": g.nodes[e["target"]], "r": e["props"]} for e in g.of_kind(kind)]
+
+    # FOR x IN list (UNWIND)
+    add("c25-for-01", "spike", "FOR x IN [1, 2, 3] RETURN x", "supported", lambda g: out(op_for([{}], "x", lambda r: [1, 2, 3]), "x"), ["x"], payload=P)
+    add("c25-for-02", "spike", "FOR x IN [] RETURN x", "supported", lambda g: out(op_for([{}], "x", lambda r: []), "x"), ["x"], payload=P, note="an empty list leaves no row")
+    add("c25-for-03", "spike", "FOR x IN null RETURN x", "supported", lambda g: out(op_for([{}], "x", lambda r: None), "x"), ["x"], payload=P, note="a null list leaves no row")
+    add("c25-for-04", "spike", "MATCH (n:Person) FOR x IN [1, 2] RETURN n.name, x", "supported", lambda g: [[r["n"]["name"], r["x"]] for r in op_for(table(g), "x", lambda r: [1, 2])], ["n.name", "x"], payload=P, note="a row per incoming row and element")
+    add("c25-for-05", "spike", "MATCH (n:Nothing) FOR x IN [1, 2] RETURN n.name, x", "supported", lambda g: [[r["n"]["name"], r["x"]] for r in op_for([], "x", lambda r: [1, 2])], ["n.name", "x"], payload=P, note="no incoming row, no outgoing row")
+    add("c25-for-06", "spike", "FOR x IN [1, 2] FOR y IN [10, 20] RETURN x, y", "supported", lambda g: out(op_for(op_for([{}], "x", lambda r: [1, 2]), "y", lambda r: [10, 20]), "x", "y"), ["x", "y"], payload=P)
+    add("c25-for-07", "spike", "FOR x IN [[1, 2], [], null, [3]] FOR y IN x RETURN x, y", "supported", lambda g: out(op_for(op_for([{}], "x", lambda r: [[1, 2], [], None, [3]]), "y", lambda r: r["x"]), "x", "y"), ["x", "y"], payload=P, note="the empty list and the null inside the list leave no row")
+    add("c25-for-08", "spike", "MATCH (n:Person) FOR x IN [n.age, null] RETURN n.name, x", "supported", lambda g: [[r["n"]["name"], r["x"]] for r in op_for(table(g), "x", lambda r: [r["n"]["age"], None])], ["n.name", "x"], payload=P, note="the list reads the incoming row; a null element is a row")
+    add("c25-for-09", "spike", "FOR x IN [1, 1, 2] RETURN x, count(*) AS c GROUP BY x", "supported", lambda g: out(op_group(op_for([{}], "x", lambda r: [1, 1, 2]), {"x": lambda r: r["x"]}, {"c": len}), "x", "c"), ["x", "c"], payload=P)
+    add("c25-for-10", "spike", "FOR x IN [] RETURN count(*) AS c", "supported", lambda g: out(op_group(op_for([{}], "x", lambda r: []), {}, {"c": len}), "c"), ["c"], payload=P, note="a global aggregate over no rows is one row")
+    add("c25-for-11", "spike", "MATCH (n:Person) WITH collect(n.name) AS names FOR x IN names RETURN x", "supported", lambda g: out(op_for([{"names": [p["name"] for p in people(g)]}], "x", lambda r: r["names"]), "x"), ["x"], payload=P, note="the list is a column of the incoming row")
+    add("c25-for-12", "spike", "FOR x IN [3, 1, 2] RETURN x ORDER BY x", "supported", lambda g: sorted(out(op_for([{}], "x", lambda r: [3, 1, 2]), "x")), ["x"], ordered=True, payload=P)
+    add("c25-for-13", "spike", "FOR x IN [1, 2] FOR x IN [3] RETURN x", "invalid", error="syntax", note="the variable is already declared in the incoming scope")
+    add("c25-for-14", "spike", "MATCH (n:Person) FOR n IN [1] RETURN n", "invalid", error="syntax", note="the same for a variable of a MATCH")
+    add("c25-for-15", "spike", "FOR x IN [1, 2] WITH ORDINALITY i RETURN x, i", "invalid", error="syntax", note="GQL has WITH ORDINALITY and WITH OFFSET; Cypher 25 does not, and decypher 0.5.0 gives a syntax error")
+
+    # FILTER [WHERE] condition (a WHERE on the working table)
+    add("c25-filter-01", "spike", "MATCH (n:Person) FILTER n.age > 20 RETURN n.name", "supported", lambda g: [[r["n"]["name"]] for r in op_filter(table(g), lambda r: compare(">", r["n"]["age"], 20))], ["n.name"], payload=P)
+    add("c25-filter-02", "spike", "MATCH (n:Person) FILTER WHERE n.age > 20 RETURN n.name", "supported", lambda g: [[r["n"]["name"]] for r in op_filter(table(g), lambda r: compare(">", r["n"]["age"], 20))], ["n.name"], payload=P, note="the optional WHERE")
+    add("c25-filter-03", "spike", "MATCH (n:Person) FILTER n.nick = 'x' RETURN n.name", "supported", lambda g: [[r["n"]["name"]] for r in op_filter(table(g), lambda r: compare("=", r["n"].get("nick"), "x"))], ["n.name"], payload=P, note="null = 'x' is unknown: every row goes")
+    add("c25-filter-04", "spike", "MATCH (n:Person) FILTER NOT (n.nick = 'x') OR n.age > 100 RETURN n.name", "supported", lambda g: [[r["n"]["name"]] for r in op_filter(table(g), lambda r: tv_or(tv_not(compare("=", r["n"].get("nick"), "x")), compare(">", r["n"]["age"], 100)))], ["n.name"], payload=P, note="NOT unknown OR false is unknown")
+    add("c25-filter-05", "spike", "MATCH (n:Person) FILTER n.nick = 'x' OR n.age > 20 RETURN n.name", "supported", lambda g: [[r["n"]["name"]] for r in op_filter(table(g), lambda r: tv_or(compare("=", r["n"].get("nick"), "x"), compare(">", r["n"]["age"], 20)))], ["n.name"], payload=P, note="unknown OR true is true")
+    add("c25-filter-06", "spike", "MATCH (n:Person) FILTER n.age > 20 FILTER n.age < 40 RETURN n.name", "supported", lambda g: [[r["n"]["name"]] for r in op_filter(op_filter(table(g), lambda r: compare(">", r["n"]["age"], 20)), lambda r: compare("<", r["n"]["age"], 40))], ["n.name"], payload=P)
+    add("c25-filter-07", "spike", "MATCH (n:Nothing) FILTER n.age > 1 RETURN n.name", "supported", lambda g: [], ["n.name"], payload=P, note="no input")
+    add("c25-filter-08", "spike", "FOR x IN [] FILTER x > 1 RETURN count(*) AS c", "supported", lambda g: out(op_group(op_filter(op_for([{}], "x", lambda r: []), lambda r: compare(">", r["x"], 1)), {}, {"c": len}), "c"), ["c"], payload=P, note="a global aggregate after an empty FILTER input is one row")
+    add("c25-filter-09", "spike", "MATCH (n:Person) WITH n.age AS age ORDER BY age LIMIT 2 FILTER age > 20 RETURN age", "supported", lambda g: [[a] for a in sorted(p["age"] for p in people(g))[:2] if a > 20], ["age"], payload=P, note="FILTER after WITH ... LIMIT filters the cut rows, as the WHERE of the WITH does")
+    add("c25-filter-10", "spike", "MATCH (n:Person) FILTER EXISTS { (n)-[:FOLLOWS]->() } RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="a subquery condition")
+    add("c25-filter-11", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS NULL RETURN n.name", "supported", lambda g: who(g, lambda g, n: not out_of(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="after OPTIONAL MATCH it filters the rows with null; it is not the WHERE of the optional pattern")
+    add("c25-filter-12", "spike", "FILTER true RETURN 1 AS x", "supported", lambda g: [[1]], ["x"], payload=P, note="first clause of the query: the one empty row passes")
+    add("c25-filter-13", "spike", "FILTER false RETURN 1 AS x", "supported", lambda g: [], ["x"], payload=P)
+
+    # LET a = expr (adds a column)
+    add("c25-let-01", "spike", "MATCH (n:Person) LET a = n.age * 2 RETURN n.name, a", "supported", lambda g: [[r["n"]["name"], r["a"]] for r in op_let(table(g), "a", lambda r: r["n"]["age"] * 2)], ["n.name", "a"], payload=P)
+    add("c25-let-02", "spike", "MATCH (n:Person) LET a = n.age LET b = a + 1 RETURN n.name, b", "supported", lambda g: [[r["n"]["name"], r["b"]] for r in op_let(op_let(table(g), "a", lambda r: r["n"]["age"]), "b", lambda r: r["a"] + 1)], ["n.name", "b"], payload=P, note="a later LET reads an earlier one")
+    add("c25-let-03", "spike", "LET a = 1 RETURN a", "supported", lambda g: out(op_let([{}], "a", lambda r: 1), "a"), ["a"], payload=P, note="first clause of the query")
+    add("c25-let-04", "spike", "MATCH (n:Person) LET k = n.nick RETURN n.name, k", "supported", lambda g: [[r["n"]["name"], r["k"]] for r in op_let(table(g), "k", lambda r: r["n"].get("nick"))], ["n.name", "k"], payload=P, note="a null value is kept in the row")
+    add("c25-let-05", "spike", "MATCH (a)-[:KNOWS]->(b) WITH a, count(*) AS c LET d = c * 10 RETURN a.name, d", "supported", lambda g: [[g.nodes[r["a"]]["name"], r["d"]] for r in op_let(op_group(edge_rows(g, "KNOWS"), {"a": lambda r: r["a"]["id"]}, {"c": len}), "d", lambda r: r["c"] * 10)], ["a.name", "d"], payload=P, note="after an aggregation")
+    add("c25-let-06", "spike", "FOR x IN [1, 2, 3] FILTER x > 1 LET y = x * x RETURN x, y", "supported", lambda g: out(op_let(op_filter(op_for([{}], "x", lambda r: [1, 2, 3]), lambda r: compare(">", r["x"], 1)), "y", lambda r: r["x"] * r["x"]), "x", "y"), ["x", "y"], payload=P, note="the three together")
+    add("c25-let-07", "spike", "MATCH (n:Person) LET n = 1 RETURN n", "invalid", error="syntax", payload=P, note="GQL and Cypher 25 refuse a LET of a name that is already in scope, as openCypher refuses `WITH *, 1 AS n`; decypher's HIR let the new column replace the variable, the guard now refuses it")
+    add("c25-let-08", "spike", "LET a = 1 LET a = 2 RETURN a", "invalid", error="syntax", payload=P, note="the same for a name from an earlier LET")
+    add("c25-let-09", "spike", "MATCH (n:Person) LET a = n.age, b = a + 1 RETURN b", "open", payload=P, note="whether a binding of one LET may read an earlier binding of the same LET is not settled here; Arqlet refuses it (unresolved variable `a`, class syntax)")
+    add("c25-let-10", "spike", "MATCH (n:Person) LET c = count(*) RETURN c", "rejected", error="unsupported", payload=P, note="GQL does not define an aggregate in LET; read as `WITH *, count(*) AS c` it would group by every variable, so the guard refuses it")
+
+    # NEXT (linear composition): the next linear query sees only the returned columns
+    add("c25-next-01", "spike", "MATCH (n:Person) RETURN count(*) AS c NEXT RETURN c * 2 AS d", "supported", lambda g: [[r["c"] * 2] for r in op_group(table(g), {}, {"c": len})], ["d"], payload=P, note="an aggregation before NEXT")
+    add("c25-next-02", "spike", "MATCH (n:Person) RETURN n.name AS name NEXT RETURN name, size(name) AS l", "supported", lambda g: [[p["name"], len(p["name"])] for p in people(g)], ["name", "l"], payload=P, note="several rows go through")
+    add("c25-next-03", "spike", "MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c NEXT FILTER c > 1 RETURN adult, c", "supported", lambda g: out(op_filter(op_group(table(g), {"adult": lambda r: r["n"]["age"] > 20}, {"c": len}), lambda r: compare(">", r["c"], 1)), "adult", "c"), ["adult", "c"], payload=P, note="a grouping before NEXT, then a filter on the count (HAVING)")
+    add("c25-next-04", "spike", "MATCH (n:Nothing) RETURN count(*) AS c NEXT RETURN c + 1 AS d", "supported", lambda g: [[r["c"] + 1] for r in op_group([], {}, {"c": len})], ["d"], payload=P, note="the global aggregate of no rows is one row of 0")
+    add("c25-next-05", "spike", "MATCH (n:Nothing) RETURN n.name AS x NEXT RETURN count(*) AS c", "supported", lambda g: out(op_group([], {}, {"c": len}), "c"), ["c"], payload=P, note="no rows through NEXT, then a global aggregate")
+    add("c25-next-06", "spike", "MATCH (n:Person) RETURN n.name AS x NEXT RETURN n.name", "invalid", error="syntax", note="n is not returned: it is not in scope after NEXT")
+    add("c25-next-07", "spike", "MATCH (n:Person) RETURN n AS p NEXT MATCH (p)-[:KNOWS]->(q) RETURN p.name, q.name", "supported", lambda g: [[r["a"]["name"], r["b"]["name"]] for r in edge_rows(g, "KNOWS")], ["p.name", "q.name"], payload=P, note="a returned node is bound in the next query; parallel edges and the self-loop count")
+    add("c25-next-08", "spike", "MATCH (n:Person) RETURN n.age AS a NEXT MATCH (m:Person) FILTER m.age < a RETURN a, m.name", "supported", lambda g: [[r["a"], m["name"]] for r in op_next([{"n": p, "a": p["age"]} for p in people(g)], ["a"]) for m in people(g) if compare("<", m["age"], r["a"]) is True], ["a", "m.name"], payload=P, note="MATCH after NEXT multiplies the rows; FILTER reads the carried column")
+    add("c25-next-09", "spike", "RETURN 1 AS x NEXT RETURN x + 1 AS x NEXT RETURN x + 1 AS x", "supported", lambda g: [[3]], ["x"], payload=P, note="three queries, the name reused")
+    add("c25-next-10", "spike", "MATCH (n:Person) RETURN DISTINCT n.age > 20 AS adult NEXT RETURN count(*) AS c", "supported", lambda g: count(len({p["age"] > 20 for p in people(g)})), ["c"], payload=P, note="DISTINCT before NEXT: two rows")
+    add("c25-next-11", "spike", "RETURN [1, 2] AS l NEXT FOR x IN l RETURN x", "supported", lambda g: out(op_for([{"l": [1, 2]}], "x", lambda r: r["l"]), "x"), ["x"], payload=P)
+    add("c25-next-12", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n.name AS x, m IS NULL AS no NEXT FILTER no RETURN x", "supported", lambda g: who(g, lambda g, n: not out_of(g, n, ["FOLLOWS"])), ["x"], payload=P, note="a boolean column carried through NEXT")
+    add("c25-next-13", "spike", "{RETURN 1 AS x UNION ALL RETURN 1 AS x} NEXT RETURN x + 1 AS y", "later", lambda g: [[2], [2]], ["y"], payload=P, error="unsupported", note="NEXT after a braced UNION: refused (a UNION must be the whole query); Neo4j and GQL run it")
+    add("c25-next-14", "spike", "RETURN 1 AS x NEXT YIELD x RETURN x", "invalid", error="syntax", note="GQL's NEXT YIELD: decypher 0.5.0 gives a syntax error")
+
+    # Braced queries and UNION between them
+    add("c25-brace-01", "spike", "{MATCH (n:Person) RETURN n.name AS x}", "supported", lambda g: [[p["name"]] for p in people(g)], ["x"], payload=P)
+    add("c25-brace-02", "spike", "{RETURN 1 AS x UNION RETURN 2 AS x}", "supported", lambda g: [[1], [2]], ["x"], payload=P, note="UNION inside the braces")
+    add("c25-brace-03", "spike", "{MATCH (n:Person) RETURN n.name AS x} UNION {MATCH (m) RETURN m.id AS x}", "supported", lambda g: distinct([[p["name"]] for p in people(g)] + [[p["id"]] for p in g.nodes.values()]), ["x"], payload=P, note="UNION of two braced queries: names and ids differ, eight rows")
+    add("c25-brace-04", "spike", "{RETURN 1 AS x} UNION ALL {RETURN 1 AS x}", "supported", lambda g: [[1], [1]], ["x"], payload=P)
+    add("c25-brace-05", "spike", "{RETURN 1 AS x} UNION {RETURN 1 AS x}", "supported", lambda g: [[1]], ["x"], payload=P)
+    add("c25-brace-06", "spike", "{{RETURN 1 AS x}}", "supported", lambda g: [[1]], ["x"], payload=P, note="braces nest")
+    add("c25-brace-07", "spike", "{MATCH (n:Person) RETURN n.name AS x ORDER BY n.age DESC LIMIT 1} UNION ALL {MATCH (n:Person) RETURN n.name AS x ORDER BY n.age LIMIT 1}", "supported", lambda g: [[max(people(g), key=lambda p: p["age"])["name"]], [min(people(g), key=lambda p: p["age"])["name"]]], ["x"], payload=P, note="ORDER BY and LIMIT belong to their braces")
+    add("c25-brace-08", "spike", "{MATCH (n:Person) FILTER n.age > 20 RETURN n.name AS x} NEXT RETURN count(*) AS c", "supported", lambda g: count(len(op_filter(table(g), lambda r: compare(">", r["n"]["age"], 20)))), ["c"], payload=P, note="braces, FILTER and NEXT together")
+    add("c25-brace-09", "spike", "{RETURN 1 AS x UNION RETURN 2 AS x} UNION RETURN 2 AS x", "later", lambda g: [[1], [2]], ["x"], payload=P, error="unsupported", note="a UNION inside the braces and another outside: refused (a UNION must be the whole query, its parts without one); Neo4j and GQL run it")
+    add("c25-brace-10", "spike", "{RETURN 1 AS x", "invalid", error="syntax", note="unclosed brace")
+    add("c25-brace-11", "spike", "{}", "invalid", error="syntax", note="empty braces")
+
+    # GROUP BY after the aggregation in RETURN
+    def adult(r):
+        return r["n"]["age"] > 20
+
+    def known(g):
+        return edge_rows(g, "KNOWS")
+
+    add("c25-group-01", "spike", "MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c GROUP BY adult", "supported", lambda g: out(op_group(table(g), {"adult": adult}, {"c": len}), "adult", "c"), ["adult", "c"], payload=P, note="the key is an alias of a returned item")
+    add("c25-group-02", "spike", "MATCH (n:Person) RETURN n.age > 20 AS adult, count(*) AS c GROUP BY n.age > 20", "supported", lambda g: out(op_group(table(g), {"adult": adult}, {"c": len}), "adult", "c"), ["adult", "c"], payload=P, note="the key written as the expression")
+    add("c25-group-03", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, b.name AS b, count(*) AS c GROUP BY a, b", "supported", lambda g: out(op_group(known(g), {"a": lambda r: r["a"]["name"], "b": lambda r: r["b"]["name"]}, {"c": len}), "a", "b", "c"), ["a", "b", "c"], payload=P, note="two keys; Ann to Bob has two parallel edges")
+    add("c25-group-04", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN a.name, count(*) AS c GROUP BY a.name", "supported", lambda g: out(op_group(known(g), {"a.name": lambda r: r["a"]["name"]}, {"c": len}), "a.name", "c"), ["a.name", "c"], payload=P, note="a key that is a returned item without an alias")
+    add("c25-group-05", "spike", "MATCH (n:Person) RETURN n.nick AS k, count(*) AS c GROUP BY k", "supported", lambda g: out(op_group(table(g), {"k": lambda r: r["n"].get("nick")}, {"c": len}), "k", "c"), ["k", "c"], payload=P, note="null is a key: one group of four")
+    add("c25-group-06", "spike", "MATCH (n:Person) RETURN n.nick AS k, n.age > 20 AS adult, count(*) AS c GROUP BY k, adult", "supported", lambda g: out(op_group(table(g), {"k": lambda r: r["n"].get("nick"), "adult": adult}, {"c": len}), "k", "adult", "c"), ["k", "adult", "c"], payload=P, note="a null key beside another key")
+    add("c25-group-07", "spike", "MATCH (n:Nothing) RETURN n.name AS k, count(*) AS c GROUP BY k", "supported", lambda g: out(op_group([], {"k": lambda r: r["n"]["name"]}, {"c": len}), "k", "c"), ["k", "c"], payload=P, note="with a key, no input gives no row (without a key it gives one row)")
+    add("c25-group-08", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, count(DISTINCT b) AS d GROUP BY a", "supported", lambda g: out(op_group(known(g), {"a": lambda r: r["a"]["name"]}, {"d": lambda rs: len({r["b"]["id"] for r in rs})}), "a", "d"), ["a", "d"], payload=P, note="count(DISTINCT) per group: the parallel edges count once")
+    add("c25-group-09", "spike", "MATCH (n:Person) RETURN n.age AS a, count(*) AS c GROUP BY a ORDER BY a DESC SKIP 1 LIMIT 2", "supported", lambda g: sorted(out(op_group(table(g), {"a": lambda r: r["n"]["age"]}, {"c": len}), "a", "c"), key=lambda r: -r[0])[1:3], ["a", "c"], ordered=True, payload=P, note="ORDER BY, SKIP and LIMIT after GROUP BY")
+    add("c25-group-10", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'old' ELSE 'young' END AS g, count(*) AS c GROUP BY g", "supported", lambda g: out(op_group(table(g), {"g": lambda r: case_simple(r["n"]["age"], [([t_cmp(">", 26)], "old")], "young")}, {"c": len}), "g", "c"), ["g", "c"], payload=P, note="a key that is an extended CASE")
+    add("c25-group-11", "spike", "MATCH (n:Person) RETURN n.age AS a GROUP BY a", "supported", lambda g: [[p["age"]] for p in people(g)], ["a"], payload=P, note="GROUP BY without an aggregate is DISTINCT")
+    add("c25-group-12", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN a.name AS a, b.name AS b, count(*) AS c GROUP BY a", "invalid", error="syntax", note="b is returned and is neither a key nor aggregated")
+    add("c25-group-13", "spike", "MATCH (a)-[:KNOWS]->(b) RETURN count(*) AS c GROUP BY a.name", "later", lambda g: [[v] for v in collections.Counter(r["a"]["name"] for r in known(g)).values()], ["c"], payload=P, error="unsupported", note="a key that is not returned is valid GQL (one count per group); decypher's HIR does not carry it, so it is refused as unsupported")
+
+    # The extended simple CASE: several operands per WHEN, a comparison, IS [NOT] NULL
+    AGES = lambda g: [p["age"] for p in people(g)]
+
+    def case_col(whens, otherwise=None, over="age"):
+        return lambda g: [[case_simple(p.get(over), whens, otherwise)] for p in people(g)]
+
+    add("c25-case-01", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN 17, 40 THEN 'a' WHEN 25 THEN 'b' END AS c", "supported", case_col([([t_is(17), t_is(40)], "a"), ([t_is(25)], "b")]), ["c"], payload=P, note="several operands per WHEN; no ELSE gives null (Ann, 30)")
+    add("c25-case-02", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 26 THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_cmp(">", 26)], "a")], "b"), ["c"], payload=P)
+    add("c25-case-03", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 26, < 20 THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_cmp(">", 26), t_cmp("<", 20)], "a")], "b"), ["c"], payload=P, note="two comparisons in one WHEN: either one")
+    add("c25-case-04", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 35 THEN 'old' WHEN < 20 THEN 'young' END AS c", "supported", case_col([([t_cmp(">", 35)], "old"), ([t_cmp("<", 20)], "young")]), ["c"], payload=P, note="no ELSE: null for the ones in between")
+    add("c25-case-05", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN >= 30 THEN 'a' WHEN <= 25 THEN 'b' END AS c", "supported", case_col([([t_cmp(">=", 30)], "a"), ([t_cmp("<=", 25)], "b")]), ["c"], payload=P, note="the boundaries are included")
+    add("c25-case-06", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN <> 30 THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_cmp("<>", 30)], "a")], "b"), ["c"], payload=P)
+    add("c25-case-07", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN = 30 THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_cmp("=", 30)], "a")], "b"), ["c"], payload=P)
+    add("c25-case-08", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 20 THEN 1 WHEN > 10 THEN 2 END AS c", "supported", case_col([([t_cmp(">", 20)], 1), ([t_cmp(">", 10)], 2)]), ["c"], payload=P, note="the first WHEN that matches wins")
+    add("c25-case-09", "spike", "MATCH (n:Person) RETURN CASE n.nick WHEN null, 1 THEN 'x' ELSE 'y' END AS c", "supported", case_col([([t_is(None), t_is(1)], "x")], "y", over="nick"), ["c"], payload=P, note="a null operand matches nothing, not even a null value")
+    add("c25-case-10", "spike", "MATCH (n:Person) RETURN CASE n.nick WHEN > 1 THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_cmp(">", 1)], "a")], "b", over="nick"), ["c"], payload=P, note="a comparison with a null value is unknown, so ELSE")
+    add("c25-case-11", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN IS NULL THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_null], "a")], "b"), ["c"], payload=P)
+    add("c25-case-12", "spike", "MATCH (n:Person) RETURN CASE n.nick WHEN IS NULL THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_null], "a")], "b", over="nick"), ["c"], payload=P, note="IS NULL does match a null value")
+    add("c25-case-13", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN IS NOT NULL THEN 'a' END AS c", "supported", case_col([([t_not_null], "a")]), ["c"], payload=P)
+    add("c25-case-14", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN 17, null THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_is(17), t_is(None)], "a")], "b"), ["c"], payload=P, note="a null operand beside a matching one")
+    add("c25-case-15", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN 1000, null THEN 'a' END AS c", "supported", case_col([([t_is(1000), t_is(None)], "a")]), ["c"], payload=P, note="nothing matches: null")
+    add("c25-case-16", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN 'x', 25 THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_is("x"), t_is(25)], "a")], "b"), ["c"], payload=P, note="a number is not equal to a string")
+    add("c25-case-17", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 'a' THEN 'a' ELSE 'b' END AS c", "supported", case_col([([t_cmp(">", "a")], "a")], "b"), ["c"], payload=P, note="a number and a string do not order: unknown, so ELSE")
+    add("c25-case-18", "spike", "MATCH (n:Person) RETURN CASE n.name WHEN < 'B' THEN 'first' ELSE 'rest' END AS c", "supported", case_col([([t_cmp("<", "B")], "first")], "rest", over="name"), ["c"], payload=P, note="strings order by code point")
+    add("c25-case-19", "spike", "RETURN CASE null WHEN null THEN 'a' ELSE 'b' END AS c", "supported", lambda g: [[case_simple(None, [([t_is(None)], "a")], "b")]], ["c"], payload=P, note="null = null is unknown")
+    add("c25-case-20", "spike", "RETURN CASE 1 WHEN 1, 2 THEN 'a' END AS c, CASE 1.0 WHEN 1 THEN 'a' END AS d", "supported", lambda g: [[case_simple(1, [([t_is(1), t_is(2)], "a")]), case_simple(1.0, [([t_is(1)], "a")])]], ["c", "d"], payload=P, note="1.0 equals 1")
+    add("c25-case-21", "spike", "MATCH (n:Person) RETURN CASE n.age WHEN > 26 AND < 35 THEN 'a' ELSE 'b' END AS c", "invalid", error="syntax", note="the WHEN of the extended form takes one test, or several separated by commas, not AND")
+
+    # IS label forms. decypher 0.5.0 reads `IS label` in a pattern, `IS [NOT] LABELED label` and, as a predicate, `n IS label`;
+    # it does not read `n IS :label`.
+    SMALL_N = lambda g: list(g.nodes.values())
+    add("c25-is-01", "small", "MATCH (n IS directory) RETURN count(n)", "supported", lambda g: count(len(g.nodes_of("directory"))), ["count(n)"], note="IS in the node pattern")
+    add("c25-is-02", "small", "MATCH (a)-[r IS calls]->(b) RETURN count(r)", "supported", lambda g: count(len(g.of_kind("calls"))), ["count(r)"], note="IS in the relationship pattern; the unresolved edge is not counted")
+    add("c25-is-03", "small", "MATCH (n) WHERE n IS LABELED directory RETURN count(n)", "supported", lambda g: count(len(g.nodes_of("directory"))), ["count(n)"])
+    add("c25-is-04", "small", "MATCH (n) WHERE n IS NOT LABELED directory RETURN count(n)", "supported", lambda g: count(len(g.nodes) - len(g.nodes_of("directory"))), ["count(n)"])
+    add("c25-is-05", "small", "MATCH (n) WHERE n IS directory RETURN count(n)", "supported", lambda g: count(len(g.nodes_of("directory"))), ["count(n)"], note="decypher's spelling of the label predicate without LABELED; the same as `n:directory`")
+    add("c25-is-06", "small", "MATCH (n) RETURN n IS LABELED directory AS d, count(*) AS c GROUP BY d", "supported", lambda g: out(op_group([{"n": p} for p in g.nodes.values()], {"d": lambda r: r["n"]["kind"] == "directory"}, {"c": len}), "d", "c"), ["d", "c"], note="the predicate as a value and a GROUP BY key")
+    add("c25-is-07", "small", "MATCH (n) WHERE n IS NOT LABELED nothing RETURN count(n)", "supported", lambda g: count(len(g.nodes)), ["count(n)"], note="a label no node has")
+    add("c25-is-08", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n.name, m IS LABELED Person AS p, m IS NOT LABELED Person AS q", "supported", lambda g: [[p["name"], (True if out_of(g, p["id"], ["FOLLOWS"]) else None), (False if out_of(g, p["id"], ["FOLLOWS"]) else None)] for p in people(g)], ["n.name", "p", "q"], payload=P, note="a label predicate on a null variable is null, and so is its negation")
+    add("c25-is-09", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS LABELED Person RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="unknown filters the row out")
+    add("c25-is-10", "small", "MATCH (n) WHERE n IS :directory RETURN count(n)", "invalid", error="syntax", note="`IS :label` is not GQL (GQL has `IS LABELED label` and `:label`); decypher 0.5.0 gives a syntax error")
+    add("c25-is-11", "small", "MATCH (n) WHERE n IS directory|symbol RETURN count(n)", "open", lambda g: count(len(g.nodes_of("directory")) + len(g.nodes_of("symbol"))), ["count(n)"], note="a label expression: undecided in ADR 0021; Arqlet refuses it as unsupported")
     return C
 
 
