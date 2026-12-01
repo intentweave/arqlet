@@ -200,8 +200,9 @@ impl SharedSessionStore {
 
     /// Provisional (#353): runs `work` on session `id` held shared: any number of these run at once, and none runs while a
     /// `with_session` request holds the session (it waits for it, and the writer waits for the readers). `work` sees the session
-    /// as one revision: nothing changes it while it runs. Nothing is weighed or evicted afterwards (a shared read leaves the
-    /// session as it was). Blocks only while a request holds the session exclusively.
+    /// as one revision: nothing changes it while it runs. The session is weighed again afterwards (a read may have made the
+    /// kept `ViewData`, which is part of its weight) and idle sessions beyond the limit are dropped if it grew. Blocks only
+    /// while a request holds the session exclusively.
     pub fn with_session_shared<R>(
         &self,
         id: u64,
@@ -217,15 +218,26 @@ impl SharedSessionStore {
             Arc::clone(&kept.session)
         };
         let outcome = match session.read() {
-            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&guard)))
-                .map_err(Some),
+            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (work(&guard), guard.heap_estimate())
+            }))
+            .map_err(Some),
             Err(_) => Err(None),
         };
         let mut book = self.book();
         match outcome {
-            Ok(answer) => {
+            Ok((answer, bytes)) => {
+                let mut grew = false;
                 if let Some(kept) = book.open.get_mut(&id) {
                     kept.active -= 1;
+                    grew = bytes > kept.bytes;
+                    // Only when the session still is the one that was read (it may have been replaced meanwhile).
+                    if Arc::ptr_eq(&kept.session, &session) {
+                        kept.bytes = bytes;
+                    }
+                }
+                if grew {
+                    self.keep_within_limit(&mut book, id);
                 }
                 Ok(answer)
             }
@@ -542,6 +554,25 @@ mod tests {
             handles.into_iter().all(|h| h.join().unwrap())
         });
         assert!(both, "two readers were not in the session together");
+    }
+
+    #[test]
+    fn a_shared_read_that_makes_the_view_data_is_weighed() {
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(60)[0]);
+        let ask = r#"{"op":"neighbourhood","nodeId":"n1","hops":2,"direction":"both"}"#;
+        // A read that fails after it built the kept structures (an unknown start) leaves no `ViewData` behind; the next read,
+        // shared now, makes it.
+        store.run(id, r#"{"op":"neighbourhood","nodeId":"missing"}"#);
+        let before = store.bytes();
+        let answer = store
+            .with_session_shared(id, |s| s.run_shared(ask))
+            .unwrap();
+        assert!(answer.is_some(), "the read went the exclusive way");
+        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
+        assert!(store.bytes() > before, "the session was not weighed again");
+        assert_eq!(store.bytes(), fresh);
     }
 
     #[test]

@@ -59,3 +59,84 @@ test('a write waits for the reads before it, and the reads after it see it', {sk
   assert.ok(l.every(a => a !== before && a === l[0]));
   assert.ok(JSON.parse(l[0]).nodes.includes('extra'));
 });
+
+// Provisional (#353): the budget of a read, and cancel with an AbortSignal.
+const withQuery = async session => (await session.run({op: 'query', query: 'MATCH (n) RETURN n LIMIT 1'})).ok;
+const SLOW = {op: 'query', query: 'MATCH (a)-[*1..8]-(b) RETURN count(b) AS n', maxSteps: 4_000_000_000, maxRows: 1_000_000_000};
+
+test('maxSteps and overBudget bound neighbourhood, find and details', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(2000), limit: 500});
+  const full = await session.run({op: 'neighbourhood', nodeId: 'n1', hops: 6});
+  assert.equal(full.truncated, undefined);
+  const cut = await session.run({op: 'neighbourhood', nodeId: 'n1', hops: 6, maxSteps: 12, overBudget: 'answer'});
+  assert.equal(cut.truncated, true);
+  assert.ok(cut.nodes.length < full.nodes.length);
+  assert.deepEqual(await session.run({op: 'neighbourhood', nodeId: 'n1', hops: 6, maxSteps: 12, overBudget: 'answer'}), cut);
+  const refused = await session.run({op: 'neighbourhood', nodeId: 'n1', hops: 6, maxSteps: 12});
+  assert.match(refused.error, /^Neighbourhood stopped after \d+ steps \(the work budget is 12\)$/);
+  const found = await session.run({op: 'find', query: 'node', maxSteps: 50, overBudget: 'answer', limit: 1000});
+  assert.equal(found.truncated, true);
+  assert.ok(found.total <= 50);
+  const details = await session.run({op: 'details', nodeId: 'n1', maxSteps: 0, overBudget: 'answer'});
+  assert.equal(details.ok, true);
+});
+
+test('a signal aborted before the call, or while it waits behind a write, answers cancelled without running it', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(500), limit: 200});
+  const ask = {op: 'neighbourhood', nodeId: 'n1', hops: 1};
+  const before = await session.text(JSON.stringify(ask));
+  const gone = AbortSignal.abort();
+  assert.deepEqual(await session.run(ask, {signal: gone}), {ok: false, cancelled: true, error: 'cancelled'});
+  assert.equal(await session.text(JSON.stringify(ask), {signal: gone}), '{"cancelled":true,"error":"cancelled","ok":false}');
+  // Behind a write: the abort answers at once, and the order of the other calls is kept.
+  const controller = new AbortController();
+  const patch = {op: 'patch', scene: false, patch: {nodes: [{id: 'extra', kind: 'service', label: 'Extra'}], edges: [{id: 'ex', kind: 'calls', source: 'n1', target: 'extra'}]}};
+  const written = session.run(patch);
+  const waiting = session.run(ask, {signal: controller.signal});
+  controller.abort();
+  assert.equal((await waiting).cancelled, true);
+  assert.ok((await written).ok);
+  const after = await session.text(JSON.stringify(ask));
+  assert.notEqual(after, before);
+  assert.ok(JSON.parse(after).nodes.includes('extra'));
+});
+
+test('a read running on the pool stops when its signal is aborted, and the session is as it was', {skip}, async t => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(3000), limit: 500});
+  if (!await withQuery(session)) { t.skip('the module was built without the feature query'); return; }
+  const quick = {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'};
+  const before = await session.text(JSON.stringify(quick));
+  const controller = new AbortController();
+  const started = performance.now();
+  const slow = session.run(SLOW, {signal: controller.signal});
+  setTimeout(() => controller.abort(), 30);
+  const answer = await slow;
+  const took = performance.now() - started;
+  assert.deepEqual(answer, {ok: false, cancelled: true, error: 'cancelled'});
+  // Not a measurement: only that it did not run the query to its end (which takes far longer at this size).
+  assert.ok(took < 3000, `took ${took} ms`);
+  assert.equal(await session.text(JSON.stringify(quick)), before);
+  // Reads of the same session beside a cancelled one are not affected by it.
+  const other = new AbortController();
+  const [a, b] = await Promise.all([session.run(SLOW, {signal: other.signal}), session.run(quick)]);
+  other.abort();
+  assert.equal(b.ok, true);
+  assert.ok(a.cancelled === undefined || a.cancelled === true);
+});
+
+test('a request that is long in bytes but short in characters is not taken for a short read', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(100), limit: 100});
+  // 17000 characters of 4 bytes: 34000 UTF-16 units, 68000 bytes (past the engine's limit for a shared read).
+  const query = '😀'.repeat(17000);
+  const answer = await session.run({op: 'find', query});
+  assert.equal(answer.ok, true);
+  assert.equal(answer.total, 0);
+});

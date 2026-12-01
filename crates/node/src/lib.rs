@@ -77,6 +77,7 @@ impl NativeEngine {
         AsyncTask::new(RunTask {
             request,
             session: None,
+            cancel: None,
         })
     }
 
@@ -94,11 +95,22 @@ impl NativeEngine {
     }
 
     /// Runs one request (JSON text, without `snapshot`) on session `id` on the thread pool; resolves with the answer.
+    ///
+    /// With a `CancelToken` (provisional, #353) the call can be cancelled from JavaScript while it runs: a read (`query`,
+    /// `neighbourhood`, `details`, `find`) notices the token between its steps and answers
+    /// `{"ok": false, "cancelled": true, "error": "cancelled"}`, leaving the session as it was; a token that is cancelled
+    /// before the call starts answers so at once. Any other call ignores the token (it runs to its end).
     #[napi(ts_return_type = "Promise<string>")]
-    pub fn session_run(&self, id: u32, request: String) -> AsyncTask<RunTask> {
+    pub fn session_run(
+        &self,
+        id: u32,
+        request: String,
+        cancel: Option<&CancelToken>,
+    ) -> AsyncTask<RunTask> {
         AsyncTask::new(RunTask {
             request,
             session: Some((Arc::clone(&self.store), u64::from(id))),
+            cancel: cancel.map(|t| Arc::clone(&t.flag)),
         })
     }
 
@@ -127,10 +139,40 @@ impl NativeEngine {
     }
 }
 
+/// Provisional (#353): the cancel flag of one call, set from JavaScript (`cancel()`, from an `AbortSignal`'s listener) and read by
+/// the engine on the pool's thread between the steps of a read (`arqlet_runtime::guard`). One token per call.
+#[napi]
+pub struct CancelToken {
+    flag: arqlet_runtime::guard::CancelFlag,
+}
+
+#[napi]
+impl CancelToken {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        CancelToken {
+            flag: Arc::default(),
+        }
+    }
+
+    /// Asks the call that holds this token to stop; harmless when it has finished already.
+    #[napi]
+    pub fn cancel(&self) {
+        self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A request through `dispatch` or a session.
 pub struct RunTask {
     request: String,
     session: Option<(Arc<SharedSessionStore>, u64)>,
+    cancel: Option<arqlet_runtime::guard::CancelFlag>,
 }
 
 impl Task for RunTask {
@@ -144,7 +186,9 @@ impl Task for RunTask {
             // dropped, its final answer is the same.
             None => arqlet_runtime::dispatch_streaming(&request, &mut |_| {}),
             Some((store, id)) => {
-                let answer = store.run(*id, &request);
+                let answer = arqlet_runtime::guard::run_cancellable(self.cancel.take(), || {
+                    store.run(*id, &request)
+                });
                 with_heap(&request, answer)
             }
         }))

@@ -5,6 +5,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Budget and cancel per read (#353; provisional, ADR 0033 addendum, section 4).** `neighbourhood`, `details` and `find` take
+  `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`) as `query` does: the work is counted in deterministic steps,
+  a call that goes over fails with `... stopped after N steps (the work budget is M)` or, with `"answer"`, answers what the budget
+  allowed with `truncated: true` (`false` when it was enough; absent without `overBudget`). `neighbourhood` uses
+  `arqlet_view::neighbourhood_bounded` (the answer is the whole neighbourhood within the hops that fit). Without them the answers
+  are unchanged. Cancel: `@arqlet/node` session calls and `createSession`'s `query`, `find`, `details` and `neighbourhood` take
+  `signal` (an `AbortSignal`); a native read checks the cancel flag between levels, every 1024 nodes of a scan and every 1024 steps
+  of the query executor (`arqlet_query::Limits::stop`), answers `{ok: false, cancelled: true, error: "cancelled"}` and leaves the
+  session as it was; WASM and backends drop the answer. Fixes: a `parentId` cycle in a loaded snapshot made `ViewMap::owner` loop
+  (#364); the `ViewData` a shared read builds is now part of the session's weight and re-weighed; `@arqlet/node` compares the
+  request size in bytes (the engine's limit), not UTF-16 units. Overhead of the check: `benchmarks/results/cancel-overhead-20261201.md`.
+
 - **Reads of one native session run at the same time (#353; provisional, ADR 0033, addendum).** `query`, `neighbourhood`, `details` and
   `find` on one session are answered with the session held shared (`SharedSessionStore` keeps each session in an `RwLock`;
   `EngineSession::run_shared`), so N clients on one view no longer queue behind each other, and a slow read no longer holds up
@@ -12,7 +24,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   needs a structure of the query store builds it exclusively. The `@arqlet/node` loader keeps the order of calls (a read waits for
   the last write, a write for the reads before it) and lets reads overlap (they use libuv pool threads: `UV_THREADPOOL_SIZE`).
   WASM is unchanged. Also `arqlet_view::neighbourhood_bounded` (a work budget in edge ends per level, and a stop callback) and
-  `arqlet_runtime::guard` (a per-call cancel flag), not yet wired to the requests. Measurements:
+  `arqlet_runtime::guard` (a per-call cancel flag), wired to the requests in the entry above. Measurements:
   `benchmarks/results/concurrent-reads-20261201.md`.
 
 - **`diff` finds "nothing changed" and small changes cheaply (#354; provisional).** The comparison of a new revision with the

@@ -4594,6 +4594,11 @@ pub struct DetailsAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub content_revision: Option<u64>,
+    /// Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the answer short (`true`: it is what
+    /// the budget allowed, the same for a given budget). Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub truncated: Option<bool>,
 }
 
 /// Provisional (ADR 0022 §7): one group of a node under one criterion of the grouping priority (`NodeDetails::groupings`).
@@ -4702,6 +4707,12 @@ pub struct LineDetails {
 pub struct FindAnswer {
     pub matches: Vec<FindMatch>,
     pub total: usize,
+    /// Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the answer short (`true`: it is what
+    /// the budget allowed, the same for a given budget). Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub truncated: Option<bool>,
+
     /// Provisional (ADR 0023, R1): with `key`, the revision of the session's content that was searched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -4737,6 +4748,11 @@ pub struct NeighbourhoodAnswer {
     pub hops: BTreeMap<String, usize>,
     pub visible: VisibleParts,
     pub distance: BTreeMap<String, usize>,
+    /// Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the answer short (`true`: it is what
+    /// the budget allowed, the same for a given budget). Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub truncated: Option<bool>,
 }
 
 /// Provisional (sessions): the part of an overview that changes while the clusters stay the same, answered for a request

@@ -17,7 +17,8 @@ export type EngineResponse =
  */
 export type Run = ((request: EngineRequest) => EngineResponse) & {
   openSession?: () => {
-    run(request: EngineRequest): EngineResponse;
+    /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
+    run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;
     close(): void;
     /** Provisional (step 4): the scene as columns; the numbers are views into the module's memory, valid until the next request. */
     columns?(): import('./columns.js').SceneColumns;
