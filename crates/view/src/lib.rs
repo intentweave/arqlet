@@ -11,13 +11,13 @@ pub fn project_validated(source: &Graph, collapsed: &BTreeSet<String>) -> Result
     project_indexed(source, &GraphIndex::of(source), collapsed)
 }
 
-/// `project_validated` with the source's index (`GraphIndex::of(source)`, kept by a caller that projects the same graph
-/// many times): nodes and edges are walked by index, and an edge is copied only when the view keeps it.
-pub fn project_indexed(
+/// What shows each node of `source` under the collapsed containers: its outermost collapsed ancestor, else itself; computed
+/// once per node from its parent's.
+fn shown_nodes(
     source: &Graph,
     index: &GraphIndex,
     collapsed: &BTreeSet<String>,
-) -> Result<Graph, String> {
+) -> Result<Vec<usize>, String> {
     let n = source.nodes.len();
     let mut closed = vec![false; n];
     for id in collapsed {
@@ -26,7 +26,6 @@ pub fn project_indexed(
             _ => return Err(format!("Not a container: {id}")),
         }
     }
-    // What shows each node: its outermost collapsed ancestor, else itself; computed once per node from its parent's.
     let parent = &index.parent;
     let mut outer: Vec<Option<Option<usize>>> = vec![None; n];
     for start in 0..n {
@@ -47,35 +46,23 @@ pub fn project_indexed(
             }));
         }
     }
-    let shown: Vec<usize> = outer
+    Ok(outer
         .iter()
         .enumerate()
         .map(|(i, o)| o.expect("every node resolved").unwrap_or(i))
-        .collect();
+        .collect())
+}
+
+/// `project_validated` with the source's index (`GraphIndex::of(source)`, kept by a caller that projects the same graph
+/// many times): nodes and edges are walked by index, and an edge is copied only when the view keeps it.
+pub fn project_indexed(
+    source: &Graph,
+    index: &GraphIndex,
+    collapsed: &BTreeSet<String>,
+) -> Result<Graph, String> {
+    let shown = shown_nodes(source, index, collapsed)?;
     let visible = |i: usize| shown[i] == i;
-    // The visible nodes only, in their order.
-    let mut graph = Graph {
-        default_direction: source.default_direction.clone(),
-        container_directions: source.container_directions.clone(),
-        default_strategy: source.default_strategy.clone(),
-        container_strategies: source.container_strategies.clone(),
-        default_routing: source.default_routing.clone(),
-        container_routing: source.container_routing.clone(),
-        ports: Vec::new(),
-        edge_ports: Vec::new(),
-        nodes: source
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| visible(*i))
-            .map(|(_, node)| node.clone())
-            .collect(),
-        edges: Vec::new().into(),
-        buses: source.buses.clone(),
-        // Carried unchanged: a membership names nodes of the source graph, and a member the view does not show is
-        // resolved to the box that stands for it when the hulls are built (ADR 0022 §3).
-        memberships: source.memberships.clone(),
-    };
+    let mut graph = shell(source, &shown);
     let id = |i: usize| source.nodes[i].id.clone();
     graph.edges = source
         .edges
@@ -139,6 +126,167 @@ pub fn project_indexed(
     }
     validate(&graph)?;
     Ok(graph)
+}
+
+/// The projection's graph without edges: the visible nodes only, in their order, and what is carried unchanged.
+fn shell(source: &Graph, shown: &[usize]) -> Graph {
+    Graph {
+        default_direction: source.default_direction.clone(),
+        container_directions: source.container_directions.clone(),
+        default_strategy: source.default_strategy.clone(),
+        container_strategies: source.container_strategies.clone(),
+        default_routing: source.default_routing.clone(),
+        container_routing: source.container_routing.clone(),
+        ports: Vec::new(),
+        edge_ports: Vec::new(),
+        nodes: source
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| shown[*i] == *i)
+            .map(|(_, node)| node.clone())
+            .collect(),
+        edges: Vec::new().into(),
+        buses: source.buses.clone(),
+        // Carried unchanged: a membership names nodes of the source graph, and a member the view does not show is
+        // resolved to the box that stands for it when the hulls are built (ADR 0022 §3).
+        memberships: source.memberships.clone(),
+    }
+}
+
+/// A hasher for pairs of indices (a multiply and a fold: the keys are dense small numbers, no need for SipHash).
+#[derive(Default, Clone, Copy)]
+struct PairHasher(u64);
+impl std::hash::Hasher for PairHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        let mixed = (self.0 ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ (mixed >> 29);
+    }
+}
+type PairMap<V> =
+    std::collections::HashMap<(usize, usize), V, std::hash::BuildHasherDefault<PairHasher>>;
+
+/// Provisional (#262): `project_indexed`, then `lift_edges` when `lift`, then `merge_aggregated_pairs`, in one walk over the
+/// edges by index: the same graph and weights, without the copy of every edge that the view shows only to merge it into
+/// one edge per pair of visible ends (a view of a million edges that shows a few hundred boxes built a list of a million
+/// strings' edges for it). `source` must be validated and `index` its index (as for `project_indexed`). `Ok(None)` when
+/// the source has ports, edge ports or buses: those take the three steps.
+pub fn project_merged_indexed(
+    source: &Graph,
+    index: &GraphIndex,
+    collapsed: &BTreeSet<String>,
+    lift: bool,
+) -> Result<Option<(Graph, BTreeMap<String, AggregateWeight>)>, String> {
+    if !source.ports.is_empty() || !source.edge_ports.is_empty() || !source.buses.is_empty() {
+        return Ok(None);
+    }
+    let shown = shown_nodes(source, index, collapsed)?;
+    let mut graph = shell(source, &shown);
+    let n = source.nodes.len();
+    // `lift_edges` works on the projected nodes and their parents; a visible node's parent is visible. The path of a
+    // visible node from the top, by index, found when an edge needs it.
+    let mut paths: Vec<Option<Vec<usize>>> = if lift { vec![None; n] } else { Vec::new() };
+    let path_of = |paths: &mut Vec<Option<Vec<usize>>>, v: usize| -> Vec<usize> {
+        if let Some(p) = &paths[v] {
+            return p.clone();
+        }
+        let mut out = vec![v];
+        let mut at = index.parent[v];
+        while let Some(p) = at {
+            out.push(p);
+            at = index.parent[p];
+        }
+        out.reverse();
+        paths[v] = Some(out.clone());
+        out
+    };
+    // The representative of each unordered pair: its place in `edges`, the source end it was drawn with, its weights.
+    struct Representative {
+        at: usize,
+        source: usize,
+        weight: AggregateWeight,
+    }
+    let mut representative: PairMap<usize> = PairMap::default();
+    let mut representatives: Vec<Representative> = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
+    let id = |i: usize| source.nodes[i].id.clone();
+    for (e, &(s, t)) in source.edges.iter().zip(&index.ends) {
+        let Some(s) = s else {
+            continue;
+        };
+        let (owner_s, owner_t) = (shown[s], t.map(|t| shown[t]));
+        if owner_t == Some(owner_s) && (owner_s != s || owner_t != t) {
+            continue;
+        }
+        let (mut a, mut b) = (owner_s, owner_t);
+        if lift {
+            if let Some(target) = owner_t {
+                // Siblings keep their ends; so does an end inside the other; else both go up to the children of their
+                // lowest common container.
+                if index.parent[owner_s] != index.parent[target] {
+                    let (pa, pb) = (path_of(&mut paths, owner_s), path_of(&mut paths, target));
+                    let common = pa.iter().zip(&pb).take_while(|(x, y)| x == y).count();
+                    if common != pa.len() && common != pb.len() {
+                        a = pa[common];
+                        b = Some(pb[common]);
+                    }
+                }
+            }
+        }
+        // Edges between ends visible as themselves, self-loops and unresolved ones stay; the others merge by pair.
+        let aggregated = a != s || b != t;
+        let merge = match b {
+            Some(b) => aggregated && a != b,
+            None => false,
+        };
+        if merge {
+            let b = b.expect("merged edges have a target");
+            let key = (a.min(b), a.max(b));
+            match representative.get(&key) {
+                None => {
+                    representative.insert(key, representatives.len());
+                    representatives.push(Representative {
+                        at: edges.len(),
+                        source: a,
+                        weight: AggregateWeight {
+                            forward: e.count(),
+                            backward: 0,
+                        },
+                    });
+                }
+                Some(&first) => {
+                    let first = &mut representatives[first];
+                    // By weight (`Edge::weight`); saturating, as `usize` is 32-bit in WASM.
+                    if first.source == a {
+                        first.weight.forward = first.weight.forward.saturating_add(e.count());
+                    } else {
+                        first.weight.backward = first.weight.backward.saturating_add(e.count());
+                    }
+                    continue;
+                }
+            }
+        }
+        let mut edge = e.clone();
+        edge.source = id(a);
+        edge.target = b.map(id);
+        edges.push(edge);
+    }
+    let weights = representatives
+        .iter()
+        .map(|r| (edges[r.at].id.clone(), r.weight))
+        .collect();
+    edges.shrink_to_fit();
+    graph.edges = edges.into();
+    validate(&graph)?;
+    Ok(Some((graph, weights)))
 }
 
 /// The first edge of each id, as a search from the front finds it.
@@ -904,5 +1052,83 @@ mod bus_trace_tests {
         let back = trace(&g, "a", "c", TraceMode::Shortest).unwrap();
         assert!(back.reversed);
         assert_eq!(back.edges, ["ca"]);
+    }
+}
+
+#[cfg(test)]
+mod merged_projection_tests {
+    use super::*;
+
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A random forest (containers nested up to a few levels), edges between any nodes (self-loops, parallel and opposite
+    /// edges, unresolved targets, weights) in a random order.
+    fn random_graph(seed: u64) -> Graph {
+        let mut rng = seed;
+        let n = 4 + next(&mut rng) as usize % 40;
+        let mut nodes = Vec::new();
+        for i in 0..n {
+            let parent = (i > 0 && next(&mut rng) % 4 != 0).then(|| next(&mut rng) as usize % i);
+            nodes.push(
+                serde_json::json!({"id": format!("n{i}"), "kind": "n", "label": "x",
+                "parentId": parent.map(|p| format!("n{p}"))}),
+            );
+        }
+        let m = next(&mut rng) as usize % 120;
+        let mut edges = Vec::new();
+        for e in 0..m {
+            let a = next(&mut rng) as usize % n;
+            let b = next(&mut rng) as usize % n;
+            let mut edge = serde_json::json!({"id": format!("e{e}"), "kind": "k", "source": format!("n{a}"),
+                "target": if next(&mut rng) % 15 == 0 { serde_json::Value::Null } else { format!("n{b}").into() }});
+            if next(&mut rng) % 5 == 0 {
+                edge["weight"] = serde_json::json!(1 + next(&mut rng) % 4);
+            }
+            edges.push(edge);
+        }
+        serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap()
+    }
+
+    #[test]
+    fn one_walk_gives_the_projection_lift_and_merge_of_three_steps() {
+        let mut taken = 0;
+        for seed in 0..400u64 {
+            let graph = random_graph(seed);
+            validate(&graph).unwrap();
+            let index = GraphIndex::of(&graph);
+            let mut rng = seed + 7;
+            let collapsed: BTreeSet<String> = graph
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| index.container[*i] && next(&mut rng) % 2 == 0)
+                .map(|(_, n)| n.id.clone())
+                .collect();
+            for lift in [false, true] {
+                let mut projected = project_indexed(&graph, &index, &collapsed).unwrap();
+                if lift {
+                    projected = lift_edges(projected);
+                }
+                let (expected, weights) = merge_aggregated_pairs(&graph, projected);
+                let (got, got_weights) = project_merged_indexed(&graph, &index, &collapsed, lift)
+                    .unwrap()
+                    .expect("no ports or buses");
+                assert_eq!(
+                    serde_json::to_string(&got).unwrap(),
+                    serde_json::to_string(&expected).unwrap(),
+                    "seed {seed}, lift {lift}"
+                );
+                assert_eq!(got_weights, weights, "seed {seed}, lift {lift}");
+                taken += usize::from(!weights.is_empty());
+            }
+        }
+        // The comparison is not empty: many cases aggregate.
+        assert!(taken > 100, "{taken}");
     }
 }

@@ -312,3 +312,90 @@ fn query_patch_bench() {
         }
     }
 }
+
+/// #262 step 3: cost of a small `patch` on a resident session, without a query index (nothing queries). Ignored by default:
+/// `PB_SIZES=200000,1000000 PB_RUNS=5 PB_MODE=immediate,onDemand cargo test --release -p arqlet-runtime --features query --test all patch_cost_bench -- --ignored --nocapture`.
+/// The graph and the patches are those of `query_patch_bench` (k new nodes with one edge each, kinds of k nodes changed);
+/// `PB_MODE=onDemand` defers the layout (#297), so only the graph work stays. p50 over `PB_RUNS` in ms; a fingerprint of the
+/// source graph's size after the runs is printed so a run can be compared with another revision.
+#[test]
+#[ignore]
+fn patch_cost_bench() {
+    let sizes: Vec<usize> = std::env::var("PB_SIZES")
+        .unwrap_or_else(|_| "50000".into())
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    let runs: usize = std::env::var("PB_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(5);
+    let modes: Vec<String> = std::env::var("PB_MODE")
+        .unwrap_or_else(|_| "immediate,onDemand".into())
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect();
+    for n in sizes {
+        let g = graph(n);
+        for mode in &modes {
+            let mut s = EngineSession::new();
+            let t = Instant::now();
+            let a = s.run_value(&json!({"op": "import", "graph": g.clone(), "limit": 1000,
+                "options": {"levelOfDetail": {"depth": 0}}, "scene": false}));
+            assert_eq!(a["ok"], true, "{a}");
+            println!(
+                "nodes {n} {mode}: import {:.0} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+            let a = s.run_value(&json!({"op": "layoutMode", "mode": mode}));
+            assert_eq!(a["ok"], true, "{a}");
+            let mut rng = SEED + 2;
+            let mut serial = 0usize;
+            for k in [1usize, 100, 1000] {
+                let mut times = Vec::new();
+                for _ in 0..runs {
+                    let new_nodes: Vec<Value> = (0..k)
+                        .map(|_| {
+                            serial += 1;
+                            json!({"id": format!("p{serial}"), "kind": format!("kind{}", serial % KINDS),
+                                "label": "added", "parentId": format!("c{}", serial % KINDS)})
+                        })
+                        .collect();
+                    let new_edges: Vec<Value> = new_nodes
+                        .iter()
+                        .map(|node| {
+                            let b = next(&mut rng) as usize % n;
+                            json!({"id": format!("q{}", node["id"].as_str().unwrap()), "kind": "calls",
+                                "source": node["id"], "target": format!("n{b}")})
+                        })
+                        .collect();
+                    let mut seen = std::collections::BTreeSet::new();
+                    let changes: Vec<Value> = (0..k)
+                        .map(|_| (next(&mut rng) as usize % n, next(&mut rng) as usize % KINDS))
+                        .filter(|(i, _)| seen.insert(*i))
+                        .map(|(i, kind)| json!({"id": format!("n{i}"), "kind": format!("kind{kind}")}))
+                        .collect();
+                    let t = Instant::now();
+                    let a = s.run_value(&json!({"op": "patch", "scene": false,
+                        "patch": {"nodes": new_nodes, "edges": new_edges, "changeNodes": changes}}));
+                    times.push(t.elapsed().as_secs_f64() * 1e3);
+                    assert_eq!(a["ok"], true, "{a}");
+                }
+                println!(
+                    "  patch of {k:4}: p50 {:8.2} ms  (runs {:?})",
+                    p50(times.clone()),
+                    times.iter().map(|x| x.round()).collect::<Vec<_>>()
+                );
+            }
+            if mode == "onDemand" {
+                let t = Instant::now();
+                let a = s.run_value(&json!({"op": "layout", "scene": false}));
+                println!(
+                    "  layout now (all pending): {:.0} ms ok={}",
+                    t.elapsed().as_secs_f64() * 1e3,
+                    a["ok"]
+                );
+            }
+        }
+    }
+}

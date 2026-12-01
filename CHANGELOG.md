@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Patch and toggle projection in one walk (#262, step 3, first part).** An abstracting view (level of detail, communities,
+  lifted edges) projects, lifts and merges the edges by pair in one walk over the edges by index
+  (`arqlet_view::project_merged_indexed`), without the copy of every edge the view shows only to merge it; containers are
+  looked up in the view's index instead of being collected from all nodes, and a patch copies the view's nodes only where it
+  has communities. Answers are byte-identical (tests `one_walk_gives_the_projection_lift_and_merge_of_three_steps`,
+  `the_merged_projection_is_the_projection_of_three_steps`; default fingerprints). A small patch on a resident session of
+  1M nodes, indicative on a busy machine: about 2.0 s to about 0.5 s with the layout immediate, about 0.5 s to 0.44 s deferred
+  (the rest is the copy of the node and edge lists and freeing the old ones); `benchmarks/results/patch-cost-20261201.md`.
+
 - **Progressive details in the view controller (#336; provisional).** `createViewController(session, {resolveDemand})` keeps
   the selection of a node or edge on a session in demand mode (#278), where `details` answers a demand: `state.details` is the
   structure from the scene at once (`properties: 'loading'`), then the full details once `resolveDemand(demand)` has loaded the

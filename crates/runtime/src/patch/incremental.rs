@@ -860,7 +860,13 @@ fn restructure(
     let mut g = g;
     g.shrink_to_fit();
     let source = Arc::new(g);
-    let mut nodes: Vec<Node> = source.nodes.clone();
+    // The view's nodes: a copy of the source's only where the view has communities (#262); without them the view is the
+    // source itself (below), and nothing in it is written.
+    let mut nodes: Vec<Node> = if threshold > 0 {
+        source.nodes.clone()
+    } else {
+        Vec::new()
+    };
     let clusters_old = real_old..idx.parent.len();
     // The communities that stay, by their container.
     let mut kept_groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -951,6 +957,8 @@ fn restructure(
                 parent.push(old.map(|p| if p < real_old { place(p) } else { moved[&p] }));
                 if let Some(p) = old {
                     if p >= real_old {
+                        // A community of the old view: there were communities, so `threshold > 0`.
+                        debug_assert!(threshold > 0);
                         nodes[at].parent_id = base.view.nodes[u].parent_id.clone();
                     }
                 }
@@ -1008,7 +1016,7 @@ fn restructure(
     }
     let cluster_ids: Vec<&str> = cluster_nodes.iter().map(|n| n.id.as_str()).collect();
     let labels = community_cluster_labels(real_new, &parent, &degree, &cluster_ids, &|b| {
-        let node = &nodes[b];
+        let node = &source.nodes[b];
         if node.label.is_empty() {
             node.id.clone()
         } else {
@@ -1332,6 +1340,64 @@ mod tests {
             built.values().collect::<Vec<_>>()
         );
         assert_eq!(made.get("c"), Some(2));
+    }
+
+    /// The one-walk projection of an abstracting view (#262, `project_merged_indexed`) is the projection, lift and merge of
+    /// three steps (what a view without an index takes), under level of detail, communities, with and without lifted edges,
+    /// and with containers opened and closed.
+    #[test]
+    fn the_merged_projection_is_the_projection_of_three_steps() {
+        let graph: Graph = serde_json::from_value(code_graph()).unwrap();
+        let variants = [
+            json!({"levelOfDetail": {"nodes": 40, "edges": 120}, "liftEdges": true}),
+            json!({"levelOfDetail": {"nodes": 40, "edges": 120}, "liftEdges": false}),
+            json!({"levelOfDetail": {"depth": 0}}),
+            json!({"communities": 8}),
+            json!({"communities": 8, "levelOfDetail": {"depth": 1}, "liftEdges": false}),
+        ];
+        for variant in variants {
+            let options: LayoutOptions = serde_json::from_value(variant.clone()).unwrap();
+            let snapshot = import_graph_with(graph.clone(), 10_000, &options).unwrap();
+            let view = Arc::new(structured(&graph, &options).unwrap().into_owned());
+            let index = GraphIndex::of_shared(view.clone());
+            // The first view's collapsed containers, then each of them opened in turn.
+            let closed: Vec<String> = snapshot
+                .collapsed_ids
+                .iter()
+                .filter(|id| index.node.get(id).is_some_and(|i| index.container[i]))
+                .cloned()
+                .collect();
+            let mut sets = vec![closed.clone()];
+            for open in &closed {
+                sets.push(closed.iter().filter(|c| *c != open).cloned().collect());
+            }
+            assert!(!closed.is_empty(), "{variant}");
+            for collapsed in sets {
+                let fast = crate::project_view_on(
+                    view.clone(),
+                    Some(&index),
+                    &collapsed,
+                    &options,
+                    crate::abstracts(&options),
+                )
+                .unwrap();
+                let slow = crate::project_view_on(
+                    view.clone(),
+                    None,
+                    &collapsed,
+                    &options,
+                    crate::abstracts(&options),
+                )
+                .unwrap();
+                assert_eq!(
+                    serde_json::to_string(&fast.projected).unwrap(),
+                    serde_json::to_string(&slow.projected).unwrap(),
+                    "{variant}"
+                );
+                assert_eq!(fast.weights, slow.weights, "{variant}");
+                assert_eq!(fast.collapsed, slow.collapsed, "{variant}");
+            }
+        }
     }
 
     /// With `incrementalPatch` (#267) on, a view that does not abstract still keeps its structure through the patches, and
