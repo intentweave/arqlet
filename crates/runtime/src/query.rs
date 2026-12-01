@@ -348,7 +348,7 @@ impl QueryCache {
             let Some(kept) = self.kept.as_ref() else {
                 return Ok(());
             };
-            let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+            let graph = snapshot.whole_graph();
             let Some(rows) = kept.rows.as_ref().filter(|r| r.fits(graph, content)) else {
                 return Ok(());
             };

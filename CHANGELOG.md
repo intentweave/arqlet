@@ -44,6 +44,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   11.9 s and 12.0 s (`benchmarks/results/import-modes-20261201.md`, `benchmarks/import-modes.sh`; shared machine, 3 runs at 100k,
   1 at 1M). Default imports with layout are byte-identical: the stored fingerprints of 15 views, and the platform parity digests
   (65 requests, native and WASM) are those of `main`.
+
 - **Property indexes follow patches, and range seeks (#344; provisional).** A `patch` no longer drops the
   query store's row maps and property indexes: the positions are renumbered as `ModelIndex::apply_patch` renumbers the
   structure (nodes that stay keep their order, removed ones go, added ones come last, those with a value are merged in) while the
