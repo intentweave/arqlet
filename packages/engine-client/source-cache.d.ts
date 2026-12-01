@@ -30,9 +30,11 @@ export interface GraphSource {
   /**
    * Provisional (#354): the key (see `SourceRevision.key`) of the latest revision, cheaply (without reading it). Where it equals
    * the key the cache holds for the resident source, the source is refreshed without `loadRevision`: its content did not change,
-   * only its revision number. Optional.
+   * only its revision number. Answers `{key, revision}` from one read (preferred: the pair cannot straddle a commit) or a bare
+   * key (the cache then reads `latestRevision` before and after and loads the revision when they differ). When only the revision
+   * number moved, local edits to a cache-owned session are not reset. Optional.
    */
-  latestKey?(sourceId: string): Promise<string>;
+  latestKey?(sourceId: string): Promise<string | {key: string; revision: number | string}>;
   /** The latest revision with its structure (and optionally all properties). `revision` is the one actually read. */
   loadRevision(sourceId: string): Promise<SourceRevision>;
   /**

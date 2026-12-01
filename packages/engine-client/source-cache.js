@@ -377,15 +377,24 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     // Provisional (#354): a source that can say the key of its latest revision without reading it is not read when the key is
     // the one held: the content did not change (its revision number did).
     if (entry.key !== undefined && typeof source.latestKey === 'function') {
-      const latest = await source.latestKey(id);
-      if (latest === entry.key) {
-        const number = await source.latestRevision(id);
-        if (!lags(number, entry.revision) && (minRevision === undefined || number >= minRevision)) {
-          entry.track.revision = number;
-          entry.revision = number;
-          stats.refreshes.unchanged++;
-          return 'unchanged';
-        }
+      // One read gives the key and its revision together. A bare key (compatibility) is bracketed by two reads of the
+      // revision: when a commit came between them the pair is not trusted and the revision is loaded.
+      const before = await source.latestRevision(id);
+      let latest = await source.latestKey(id);
+      let number;
+      if (latest !== null && typeof latest === 'object') {
+        number = latest.revision;
+        latest = latest.key;
+      } else {
+        const after = await source.latestRevision(id);
+        number = before === after ? after : undefined;
+      }
+      // Local edits to a cache-owned session are not reset when only the revision number moved (the content is the same).
+      if (number !== undefined && latest === entry.key && !lags(number, entry.revision) && (minRevision === undefined || number >= minRevision)) {
+        entry.track.revision = number;
+        entry.revision = number;
+        stats.refreshes.unchanged++;
+        return 'unchanged';
       }
     }
     const rev = await source.loadRevision(id);

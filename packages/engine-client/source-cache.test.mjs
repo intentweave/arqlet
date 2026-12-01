@@ -660,3 +660,39 @@ test('a revision whose key is the held one is not compared or sent (#354)', asyn
     await cache.close();
   }
 });
+
+test('a commit between the key read and the revision read never labels old content with the new revision (#354)', async () => {
+  for (const pair of [false, true]) {
+    const log = [];
+    const graphs = {a: {revision: 1, ids: nodes(3)}};
+    const base = fakeSource(graphs);
+    const keyOf = id => graphs[id].ids.join();
+    let commit = false;
+    const source = {...base, loadRevision: async id => ({...(await base.loadRevision(id)), key: keyOf(id)}),
+      latestKey: async id => {
+        const key = keyOf(id);
+        const revision = graphs[id].revision;
+        // The commit lands right after the key was read.
+        if (commit) { commit = false; base.set('a', 3, nodes(4)); }
+        return pair ? {key, revision} : key;
+      }};
+    const cache = createSourceCache({source, engine: diffEngine(log), createSession: (e, o) => withDiff(e, o)});
+    await cache.use('a', () => {});
+    base.set('a', 2, nodes(3));
+    commit = true;
+    const first = await cache.use('a', (s, i) => i);
+    if (pair) {
+      // The pair is one read: old content with the old revision, repaired by the next refresh.
+      assert.equal(first.how, 'unchanged');
+      assert.equal(first.revision, 2);
+      const next = await cache.use('a', (s, i) => i);
+      assert.equal(next.how, 'diff');
+      assert.equal(next.revision, 3);
+    } else {
+      // A bare key is not trusted when the revision moved: the revision is loaded and compared.
+      assert.equal(first.how, 'diff');
+      assert.equal(first.revision, 3);
+    }
+    await cache.close();
+  }
+});
