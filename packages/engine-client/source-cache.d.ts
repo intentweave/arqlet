@@ -10,6 +10,13 @@ export interface SourceRevision {
   graph: Graph;
   /** Properties loaded with the revision, complete (`{nodes: {id: {key: value}}, edges}`); left out: none (see `loadProperties`). */
   payload?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
+  /**
+   * Provisional (#354): an opaque key for the complete content of this revision (structure and properties, as sent): a
+   * content hash, a per-row digest rolled up, or any text that differs whenever the content does. Where it equals the key of the
+   * revision the cache holds, the content is taken as unchanged: nothing is compared or sent to the engine (the revision number
+   * is updated). Equal keys for different content make the cache serve stale data, so a revision number is no substitute.
+   */
+  key?: string;
 }
 
 /**
@@ -20,6 +27,12 @@ export interface SourceRevision {
 export interface GraphSource {
   /** The revision the database has now, cheaply (a counter, a hash, a max(updated_at)). */
   latestRevision(sourceId: string): Promise<number | string>;
+  /**
+   * Provisional (#354): the key (see `SourceRevision.key`) of the latest revision, cheaply (without reading it). Where it equals
+   * the key the cache holds for the resident source, the source is refreshed without `loadRevision`: its content did not change,
+   * only its revision number. Optional.
+   */
+  latestKey?(sourceId: string): Promise<string>;
   /** The latest revision with its structure (and optionally all properties). `revision` is the one actually read. */
   loadRevision(sourceId: string): Promise<SourceRevision>;
   /**

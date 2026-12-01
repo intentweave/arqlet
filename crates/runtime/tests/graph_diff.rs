@@ -923,3 +923,87 @@ fn an_edge_weight_of_one_is_no_change_and_absent_tables_leave_properties_alone()
     );
     assert_eq!(a["payload"], json!({"unset": {"edges": {"x0": ["w"]}}}));
 }
+
+/// #354: a host's `revisionKey` for the content of the source graph. A `diff` that names the key and no graph is answered
+/// from the session when it holds that key for its source graph, as a `diff` of the same graph would be, and is refused
+/// otherwise (the host sends the graph). The key is bound to the source graph: a change of it drops the key.
+#[test]
+fn a_revision_key_stands_for_the_graph_it_was_recorded_for() {
+    let graph = revision();
+    let mut s = session(&graph);
+    // No key held: a graph-less diff is refused, whatever the key.
+    let refused = s.run_value(&json!({"op": "diff", "revisionKey": "r1"}));
+    assert_eq!(refused["ok"], false);
+    assert_eq!(
+        refused["error"],
+        arqlet_runtime::engine_session::REVISION_KEY_UNKNOWN
+    );
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        Value::Null
+    );
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey", "set": "r1"})))["revisionKey"],
+        "r1"
+    );
+    // The same answer as a diff of the graph itself.
+    let by_key = ok(s.run_value(&json!({"op": "diff", "revisionKey": "r1", "scene": false})));
+    let by_graph = ok(s.run_value(&json!({"op": "diff", "graph": graph, "scene": false})));
+    assert_eq!(by_key, by_graph);
+    assert_eq!(by_key["empty"], true);
+    // Another key: refused, nothing changed.
+    let refused = s.run_value(&json!({"op": "diff", "revisionKey": "r2"}));
+    assert_eq!(
+        refused["error"],
+        arqlet_runtime::engine_session::REVISION_KEY_UNKNOWN
+    );
+    // A view edit leaves the source graph alone: the key stays.
+    let snapshot = s.run_value(&json!({"op": "export"}));
+    assert_eq!(snapshot["ok"], true);
+    // A diff of the graph with its key records it; a changed revision with a new key, once applied, holds the new key only.
+    ok(s.run_value(&json!({"op": "diff", "graph": graph, "revisionKey": "r1b"})));
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        "r1b"
+    );
+    let mut next = graph.clone();
+    nodes_mut(&mut next).push(json!({"id": "p0/g", "kind": "fn", "label": "g", "parentId": "p0"}));
+    // Not applied: the source graph is the earlier revision, so the key stays that of the earlier one.
+    let preview = ok(s.run_value(&json!({"op": "diff", "graph": next, "revisionKey": "r2"})));
+    assert_eq!(preview["applied"], false);
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        "r1b"
+    );
+    let applied = ok(s.run_value(
+        &json!({"op": "diff", "graph": next, "revisionKey": "r2", "apply": true, "scene": false}),
+    ));
+    assert_eq!(applied["applied"], true);
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        "r2"
+    );
+    let same =
+        ok(s.run_value(&json!({"op": "diff", "revisionKey": "r2", "apply": true, "scene": false})));
+    assert_eq!(same["empty"], true);
+    assert_eq!(same["applied"], false);
+    // Any other change of the source graph drops the key.
+    ok(s.run_value(&json!({"op": "patch", "patch": {"nodes": [{"id": "p0/h", "kind": "fn", "label": "h", "parentId": "p0"}]}, "scene": false})));
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        Value::Null
+    );
+    let refused = s.run_value(&json!({"op": "diff", "revisionKey": "r2"}));
+    assert_eq!(
+        refused["error"],
+        arqlet_runtime::engine_session::REVISION_KEY_UNKNOWN
+    );
+    // A graph-less diff still checks the expectations (a stale one is refused before anything is compared).
+    ok(s.run_value(&json!({"op": "revisionKey", "set": "r3"})));
+    let stale = s.run_value(&json!({"op": "diff", "revisionKey": "r3", "expectedSequence": 9999}));
+    assert_eq!(stale["ok"], false);
+    // As text, the way a host sends it.
+    let text = s.run(&json!({"op": "diff", "revisionKey": "r3"}).to_string());
+    let text: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text["empty"], true);
+}

@@ -36,6 +36,11 @@ use crate::protocol::{handle, Request, Response};
 use arqlet_model::Snapshot;
 use serde_json::{json, Value};
 
+/// The error of a `diff` that names a `revisionKey` and no graph while the session holds another key (or none) for its source
+/// graph: the host sends the graph. Provisional (#354); hosts recognise it by this text.
+pub const REVISION_KEY_UNKNOWN: &str =
+    "Unknown revisionKey: the session holds no such key for its source graph, send the graph";
+
 /// A view whose snapshot stays in the engine.
 #[derive(Default)]
 pub struct EngineSession {
@@ -63,6 +68,19 @@ pub struct EngineSession {
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
+    /// Provisional (#354): the host's key for the content of the source graph (`revisionKey`), valid while the source graph is
+    /// the one it was recorded for.
+    revision_key: Option<RevisionKey>,
+}
+
+/// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
+/// alive by it: the pointer of a graph that is gone cannot be taken by another while the `Weak` holds its allocation) and to
+/// its size.
+struct RevisionKey {
+    key: String,
+    graph: std::sync::Weak<arqlet_model::Graph>,
+    nodes: usize,
+    edges: usize,
 }
 
 /// A snapshot that left its source out (`sourceDigest`, no `sourceGraph`) gets it back from `source` for a session's `load`
@@ -704,6 +722,8 @@ impl EngineSession {
             Some("change") => self.change(v, with_scene),
             // Provisional (#277): the patch and the payload from a new revision, returned, or with `apply` applied as one change.
             Some("diff") => self.diff(v, with_scene),
+            // Provisional (#354): the host's key for the content of the source graph (see `diff`'s `revisionKey`).
+            Some("revisionKey") => self.revision_key_op(v),
             // Provisional (#294): the deferred layout, made now (`compute: false`: only the state); the session mode.
             Some("layout") => self.layout(v, with_scene),
             Some("layoutMode") => self.layout_mode(v),
@@ -1465,12 +1485,59 @@ impl EngineSession {
         self.apply(response, with_scene)
     }
 
+    /// The key the host recorded for the content of the session's source graph (`revisionKey`), if the source graph is still
+    /// the one it was recorded for.
+    fn held_revision_key(&self) -> Option<&str> {
+        let held = self.revision_key.as_ref()?;
+        let current = self.snapshot.as_ref()?.whole_arc()?;
+        (std::ptr::eq(held.graph.as_ptr(), std::sync::Arc::as_ptr(current))
+            && held.nodes == current.nodes.len()
+            && held.edges == current.edges.len())
+        .then_some(held.key.as_str())
+    }
+
+    /// Records `key` as the key of the content of the session's source graph as it is now.
+    fn record_revision_key(&mut self, key: &str) {
+        self.revision_key =
+            self.snapshot
+                .as_ref()
+                .and_then(|s| s.whole_arc())
+                .map(|g| RevisionKey {
+                    key: key.to_string(),
+                    graph: std::sync::Arc::downgrade(g),
+                    nodes: g.nodes.len(),
+                    edges: g.edges.len(),
+                });
+    }
+
+    /// `revisionKey`: with `set`, records the host's key for the content of the source graph as it is; always answers the
+    /// key held now (`null` when none is, or the source graph changed since it was recorded).
+    fn revision_key_op(&mut self, v: &Value) -> Result<Value, String> {
+        self.current()?;
+        if let Some(key) = v.get("set").filter(|k| !k.is_null()) {
+            let key = key.as_str().ok_or("revisionKey set must be a string")?;
+            self.record_revision_key(key);
+        }
+        Ok(json!({"ok": true, "revisionKey": self.held_revision_key()}))
+    }
+
     /// `diff`: compares the new revision `graph` (and the complete new `payload`, when given) with the session's source
     /// graph and content, and answers the `patch` and `payload` that lead there. With `apply: true` and an expressible
     /// difference they are applied as one `change` (logged, so a replica follows); otherwise nothing changes.
     fn diff(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        // Provisional (#354): no `graph`, but the `revisionKey` the host recorded for this very source graph: the revision is
+        // the graph the session holds, and nothing of it is read or compared.
+        if v.get("graph").is_none_or(Value::is_null) {
+            let key = v.get("revisionKey").and_then(Value::as_str);
+            if key.is_some() && key == self.held_revision_key() {
+                return self.diff_revision(v, None, with_scene);
+            }
+            if key.is_some() {
+                return Err(REVISION_KEY_UNKNOWN.into());
+            }
+        }
         let revision = crate::diff::revision_of(&v["graph"])?;
-        self.diff_revision(v, revision, with_scene)
+        self.diff_revision(v, Some(revision), with_scene)
     }
 
     /// `run` for a well-formed `diff`: its `graph` read straight into its type, the rest as a value (#277). The same
@@ -1493,7 +1560,7 @@ impl EngineSession {
         let with_scene = rest["scene"].as_bool() != Some(false);
         Some(
             match crate::diff::resolved_revision(graph)
-                .and_then(|revision| self.diff_revision(&rest, revision, with_scene))
+                .and_then(|revision| self.diff_revision(&rest, Some(revision), with_scene))
             {
                 Ok(answer) => answer,
                 Err(error) => json!({"ok": false, "error": error}),
@@ -1504,7 +1571,7 @@ impl EngineSession {
     fn diff_revision(
         &mut self,
         v: &Value,
-        (new, omitted): (arqlet_model::Graph, usize),
+        revision: Option<(arqlet_model::Graph, usize)>,
         with_scene: bool,
     ) -> Result<Value, String> {
         use crate::diff;
@@ -1517,15 +1584,31 @@ impl EngineSession {
             Some(self.log.sequence),
             Some(self.content.revision),
         )?;
-        let wanted = match v.get("payload").filter(|p| !p.is_null()) {
-            Some(p) => Some(diff::properties_of(p, &self.content)?),
+        // Provisional (#354): the payload is compared row by row against the content (no table of the new properties).
+        let wanted = v.get("payload").filter(|p| !p.is_null());
+        let payload_delta = match wanted {
+            Some(p) => diff::diff_payload(&self.content, p)?,
             None => None,
         };
-        let graph_diff = diff::compare(self.current()?, &new, omitted);
-        drop(new);
-        let payload = wanted
-            .as_ref()
-            .and_then(|new| diff::diff_content(&self.content, new));
+        // `None`: the revision is the source graph itself (a `revisionKey` that matches).
+        let (graph_diff, omitted) = match revision {
+            Some((new, omitted)) => (diff::compare(self.current()?, &new, omitted), omitted),
+            None => {
+                let snapshot = self.current()?;
+                (
+                    diff::compare_same(snapshot),
+                    snapshot.omitted_unresolved_edges,
+                )
+            }
+        };
+        // Provisional (#354): the revision's key, recorded when the session's source graph is the revision's.
+        let revision_key = v.get("revisionKey").and_then(Value::as_str);
+        if let Some(key) = revision_key {
+            if graph_diff.expressible() && graph_diff.patch.is_empty() {
+                self.record_revision_key(key);
+            }
+        }
+        let payload = payload_delta;
         let mut answer = json!({"ok": true, "patch": graph_diff.patch, "omittedUnresolvedEdges": omitted,
             "applied": false});
         if let Some(payload) = &payload {
@@ -1573,6 +1656,11 @@ impl EngineSession {
         }
         let mut applied = self.change(&group, with_scene)?;
         applied["applied"] = json!(true);
+        if let Some(key) = revision_key {
+            if !graph_diff.patch.is_empty() {
+                self.record_revision_key(key);
+            }
+        }
         diff::merge(&mut answer, applied);
         Ok(answer)
     }
