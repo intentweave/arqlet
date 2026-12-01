@@ -370,22 +370,33 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
     let (structured, kept, validated) =
         crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)?;
-    // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed.
-    let containers: BTreeSet<&str> = structured
-        .nodes
-        .iter()
-        .filter_map(|n| n.parent_id.as_deref())
-        .collect();
-    let collapsed: Vec<String> = snapshot
-        .collapsed_ids
-        .iter()
-        .filter(|id| containers.contains(id.as_str()))
-        .cloned()
-        .collect();
     let index = kept
         .as_ref()
         .filter(|_| validated)
         .map(|kept| kept.index.clone());
+    // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed. With
+    // the view's index a container is a flag (#262); else the parents of the nodes are collected.
+    let collapsed: Vec<String> = match &index {
+        Some(index) => snapshot
+            .collapsed_ids
+            .iter()
+            .filter(|id| index.node.get(id).is_some_and(|i| index.container[i]))
+            .cloned()
+            .collect(),
+        None => {
+            let containers: BTreeSet<&str> = structured
+                .nodes
+                .iter()
+                .filter_map(|n| n.parent_id.as_deref())
+                .collect();
+            snapshot
+                .collapsed_ids
+                .iter()
+                .filter(|id| containers.contains(id.as_str()))
+                .cloned()
+                .collect()
+        }
+    };
     let View {
         graph: view,
         collapsed,

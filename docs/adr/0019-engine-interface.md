@@ -260,6 +260,14 @@ maps are a separate job (its keys are per-view and small).
    Measured shares of the 1M import after step 1: `structured` copying the graph 1.2 s, index 0.4 s, ordering all ids 0.3 s,
    validation twice 0.6 s, the merge's map of all edges 0.1 s; see the results file of step 2.)
 3. The projection on indices (`merge_aggregated_pairs`), then the patch's `apply`/clone costs.
+   (first part built, 2026-12-01: an abstracting view's projection, `lift_edges` and `merge_aggregated_pairs` are one walk over
+   the edges by index (`arqlet_view::project_merged_indexed`) that builds only the edges the view keeps, instead of a copy of
+   every edge that it then merged; the containers are looked up in the index, not collected from all nodes; the patch's
+   restructuring copies the view's nodes only where it has communities. A small patch on a resident 1M-node session: about
+   2.0 s to about 0.5 s with the layout immediate, `benchmarks/results/patch-cost-20261201.md`. Open: the patch still copies the
+   node and edge lists once (`Graph` clone, the shared list is copied on the first append) and frees the old ones, which is now
+   most of its cost; avoiding that needs the session to own the snapshot through the patch, with an undo for a layout that
+   fails, or lists that share a prefix.)
 4. The layout's string maps, by their own measurement.
 
 ### Requirements from the owner: the table must not block these (none is built here)
