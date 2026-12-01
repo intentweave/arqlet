@@ -22,6 +22,12 @@ const setOf = payload => {
   return Object.keys(set).length ? {set} : null;
 };
 
+
+// An engine without a session operation answers in one of these ways: its own "unsupported operation" / "unknown op", or, for an
+// operation older than its session protocol, a serde error on the request it tried to read as a snapshot ("invalid type: null,
+// expected struct Snapshot", "unknown variant `layoutMode`"). All mean "the engine lacks it", so the cache falls back.
+const lacksOp = error => /unsupported operation|unknown op|unknown variant|invalid type: null, expected struct Snapshot/i.test(String(error));
+
 /**
  * Creates the cache. `source` is the host's `GraphSource`. The engine is `engine` (shared by all sessions: `@arqlet/node`,
  * or one WASM engine) or `openEngine(sourceId)` (one per source, for example a worker; `closeEngine(engine)` ends it when
@@ -187,7 +193,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         const mode = await session.layoutMode('onDemand');
         if (!mode?.ok) {
           // Only an engine that does not know the operation is left alone; any other refusal is an error of the load.
-          if (!/unsupported operation|unknown op/i.test(String(mode?.error))) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
+          if (!lacksOp(mode?.error)) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
           noLayoutMode.add(eng);
         }
       }
@@ -293,7 +299,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
         const mode = await session.layoutMode('onDemand');
         if (!mode?.ok) {
-          if (!/unsupported operation|unknown op/i.test(String(mode?.error))) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
+          if (!lacksOp(mode?.error)) throw fail('engine', `layoutMode failed: ${mode?.error ?? 'unknown'}`);
           noLayoutMode.add(eng);
         }
       }
@@ -369,7 +375,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       if (typeof entry.session.diff === 'function' && !noDiff.has(entry.engine)) {
         const answer = await entry.session.diff(rev.graph, {payload: rev.payload, apply: true});
         if (!answer.ok) {
-          if (/unsupported operation|unknown op/i.test(String(answer.error))) noDiff.add(entry.engine);
+          if (lacksOp(answer.error)) noDiff.add(entry.engine);
           // A refused diff changed nothing (all or nothing): the session stays as it was.
           else throw fail('engine', `diff refused: ${answer.error ?? 'unknown'}`, {refused: true});
         } else if (answer.empty || answer.applied || answer.changed) how = 'diff';
