@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Reads of one native session run at the same time (#353; provisional, ADR 0033, addendum).** `query`, `neighbourhood`, `details` and
+  `find` on one session are answered with the session held shared (`SharedSessionStore` keeps each session in an `RwLock`;
+  `EngineSession::run_shared`), so N clients on one view no longer queue behind each other, and a slow read no longer holds up
+  fast ones. Answers are byte for byte those of the exclusive way. Writes stay one at a time; the first read after a change that
+  needs a structure of the query store builds it exclusively. The `@arqlet/node` loader keeps the order of calls (a read waits for
+  the last write, a write for the reads before it) and lets reads overlap (they use libuv pool threads: `UV_THREADPOOL_SIZE`).
+  WASM is unchanged. Also `arqlet_view::neighbourhood_bounded` (a work budget in edge ends per level, and a stop callback) and
+  `arqlet_runtime::guard` (a per-call cancel flag), not yet wired to the requests. Measurements:
+  `benchmarks/results/concurrent-reads-20261201.md`.
 - **A bounded import keeps the whole graph, and says what the view left out (#349; provisional).** An `import` whose graph has
   more nodes than the view `limit` selects used to keep only the selection as the session's source graph and answered
   `ok: true`, so every later `query`, `neighbourhood`, `trace`, `details`, `find`, `payload`, `patch` and `diff` saw only the

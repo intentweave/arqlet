@@ -104,6 +104,8 @@ No async runtime or thread-pool crate is added: libuv's pool is Node's own, and 
 
 ### 6. Sessions: parallel between them, serial within one
 
+*Amended by [ADR 0033 addendum](0033-addendum-concurrent-reads.md) (#353): the session lock is an `RwLock`; `query`, `neighbourhood`, `details` and `find` run together, writes stay serial.*
+
 - **One store per engine** (`new NativeEngine(sessionBytes)`, behind `loadNativeEngine`): an
   `arqlet_runtime::shared_sessions::SharedSessionStore`, the store of ADR 0024 C2. Its book (the map of handles, the
   weights, the least-recently-used order) is behind one `Mutex` held only to look up, account and choose what to drop;

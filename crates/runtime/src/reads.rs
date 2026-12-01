@@ -129,7 +129,7 @@ pub(crate) struct Reads<'a> {
     /// The view's structure when it is not the source graph itself: its graph, its index and the tree of its nodes.
     view: Option<ViewParts<'a>>,
     /// The session's kept `ViewData` of the snapshot (#352), made on the first read after a change.
-    views: &'a std::cell::RefCell<Option<std::sync::Arc<crate::trace::ViewData>>>,
+    views: &'a std::sync::Mutex<Option<std::sync::Arc<crate::trace::ViewData>>>,
 }
 
 /// A structure of the view that differs from the source graph, with the tree of its nodes.
@@ -146,7 +146,7 @@ impl<'a> Reads<'a> {
         index: &'a arqlet_query_model::ModelIndex,
         tree: &'a Tree,
         view: Option<ViewParts<'a>>,
-        views: &'a std::cell::RefCell<Option<std::sync::Arc<crate::trace::ViewData>>>,
+        views: &'a std::sync::Mutex<Option<std::sync::Arc<crate::trace::ViewData>>>,
     ) -> Reads<'a> {
         Reads {
             graph,
@@ -163,7 +163,10 @@ impl<'a> Reads<'a> {
         snapshot: &Snapshot,
         make: impl FnOnce(&Snapshot) -> crate::trace::ViewData,
     ) -> std::sync::Arc<crate::trace::ViewData> {
-        let mut kept = self.views.borrow_mut();
+        let mut kept = self
+            .views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(data) = kept.as_ref().filter(|d| d.describes(snapshot)) {
             return data.clone();
         }

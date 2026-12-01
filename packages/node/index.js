@@ -70,6 +70,8 @@ export function nativeLoadError(options) {
   try { nativeBinding(options); return null; } catch (error) { return error; }
 }
 
+const READS = new Set(['query', 'neighbourhood', 'details', 'find']);
+
 const views = {f32: Float32Array, u32: Uint32Array, i32: Int32Array, f64: Float64Array};
 
 // The engine's buffers as typed arrays of the listed types. The buffers are copies made for this call; one whose start is
@@ -101,14 +103,33 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   run.sessions = () => JSON.parse(engine.sessions());
   run.openSession = async () => {
     const id = engine.openSession();
-    // One request at a time per session, in the order sent: the next starts after the answer to the previous one.
-    let queue = Promise.resolve();
-    const serial = step => {
-      const result = queue.then(step);
-      queue = result.catch(() => {});
+    // Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`) of
+    // one session run at the same time (the engine answers them from one revision, each as if alone): a read waits for the last
+    // call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of libuv's
+    // pool (`UV_THREADPOOL_SIZE`, default 4); the pool also serves other sessions.
+    let writeTail = Promise.resolve();
+    let reads = new Set();
+    const schedule = (isRead, step) => {
+      if (isRead) {
+        const result = writeTail.then(step);
+        const done = result.catch(() => {});
+        reads.add(done);
+        done.then(() => reads.delete(done));
+        return result;
+      }
+      const result = Promise.all([writeTail, ...reads]).then(step);
+      writeTail = result.catch(() => {});
+      reads = new Set();
       return result;
     };
-    const text = body => serial(() => engine.sessionRun(id, body));
+    const serial = step => schedule(false, step);
+    // Whether the text is a request the engine may answer shared: short, and one of the reads. (Parsed to be sure; a request that
+    // is not one is just as correct treated as a write.)
+    const isRead = body => {
+      if (body.length > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find)"/.test(body)) return false;
+      try { return READS.has(JSON.parse(body).op); } catch { return false; }
+    };
+    const text = body => schedule(isRead(body), () => engine.sessionRun(id, body));
     return {
       id,
       run: request => text(JSON.stringify(request)).then(JSON.parse),
