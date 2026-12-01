@@ -694,7 +694,10 @@ impl EngineSession {
         let snapshot = self.snapshot.as_ref().ok_or("Nothing imported yet")?;
         let graph = snapshot.whole_graph();
         let reads = if self.graph_ids.is_none() {
-            crate::trace::kept_reads(snapshot, Some(&mut self.query_cache))
+            crate::trace::kept_reads(
+                snapshot,
+                Some(crate::trace::CacheRef::Mut(&mut self.query_cache)),
+            )
         } else {
             None
         };
