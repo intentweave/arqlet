@@ -420,6 +420,17 @@ fn refuse_deferral(v: &Value, op: &str) -> Result<(), String> {
     }
 }
 
+/// Provisional (#350): `layout: "defer"` on an `import` through `dispatch`, refused (a session holds the pending layout).
+pub(crate) fn refuse_deferred_import(input: &str) -> Result<(), String> {
+    if input.contains("\"defer\"")
+        && peek_field(input, "op").as_ref().and_then(Value::as_str) == Some("import")
+        && peek_field(input, "layout").as_ref().and_then(Value::as_str) == Some("defer")
+    {
+        return Err("import: layout \"defer\" needs a resident session (a request through dispatch has nothing to defer in)".into());
+    }
+    Ok(())
+}
+
 fn body_of(v: &Value) -> Map<String, Value> {
     let mut body = v.as_object().cloned().unwrap_or_default();
     body.remove("op");

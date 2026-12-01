@@ -104,9 +104,10 @@ test('a newer revision is applied to the loaded snapshot by diff, as to a sessio
   source.state.revision = 2;
   source.state.extra = 2;
 
-  // The control: a session imported at revision 1 and moved to revision 2 by diff.
+  // The control: a session imported at revision 1 (laid out at once: a session in the on-demand mode lays out the import of
+  // revision 1 only when it is first drawn, #350, after the diff) and moved to revision 2 by diff.
   const live = fakeSource({snapshots: false});
-  const control = open(live);
+  const control = open(live, {layoutMode: 'immediate'});
   await control.use('a', () => {});
   live.state.revision = 2;
   live.state.extra = 2;
@@ -184,33 +185,47 @@ test('a stored snapshot that cannot be used falls back to an import, with the re
   await resident.close();
 });
 
-test('a snapshot of a selection is never continued by diff, also when the newer revision is within the limit', {skip}, async () => {
-  // A flat graph of 60 nodes at limit 20: the snapshot's source graph is the 20 nodes kept (`sourceBounded`).
+test('a snapshot of a bounded import carries its whole graph and is continued by diff (#349)', {skip}, async () => {
+  // A flat graph of 60 nodes at limit 20: the snapshot's source graph is the 20 nodes kept (`sourceBounded`), and the whole
+  // graph is beside it (`fullGraph`).
   const source = fakeSource({flat: 60});
   await precomputed(source, {importLimit: 20});
   const record = source.stored.get('a');
   assert.equal(record.snapshot.sourceBounded, 60);
   assert.equal(record.snapshot.sourceGraph.nodes.length, 20);
+  assert.equal(record.snapshot.fullGraph.nodes.length, 60);
   // Current: the snapshot is used as it is.
   const same = open(source, {importLimit: 20});
   assert.equal((await same.use('a', (s, i) => i)).how, 'snapshot');
   await same.close();
-  // A newer revision of 15 nodes (within the limit): the selection cannot be compared with it, so it is imported.
+  // A newer revision of 15 nodes: the snapshot is brought there by diff against the whole graph.
   source.state.flat = 15;
   source.state.revision = 2;
   const newer = open(source, {importLimit: 20});
   const info = await newer.use('a', (s, i) => i);
-  assert.deepEqual([info.how, info.revision], ['load', 2]);
-  assert.deepEqual(newer.stats().snapshots.rejected, {bounded: 1});
-  assert.equal((await newer.use('a', s => s.exportSnapshot())).sourceGraph.nodes.length, 15);
+  assert.deepEqual([info.how, info.revision], ['snapshot', 2]);
+  assert.equal(newer.stats().snapshots.diffed, 1);
+  assert.equal((await newer.use('a', s => s.exportSnapshot())).fullGraph.nodes.length, 15, 'the whole graph is the new revision');
   await newer.close();
-  // A resident session that imported the selection: the engine refuses the diff, the cache imports.
+  // A stored snapshot of an engine before #349 has only the selection: it is never continued by diff.
+  const old = fakeSource({flat: 60});
+  await precomputed(old, {importLimit: 20});
+  delete old.stored.get('a').snapshot.fullGraph;
+  old.state.flat = 15;
+  old.state.revision = 2;
+  const earlier = open(old, {importLimit: 20});
+  const loaded = await earlier.use('a', (s, i) => i);
+  assert.deepEqual([loaded.how, loaded.revision], ['load', 2]);
+  assert.deepEqual(earlier.stats().snapshots.rejected, {bounded: 1});
+  assert.equal((await earlier.use('a', s => s.exportSnapshot())).sourceGraph.nodes.length, 15);
+  await earlier.close();
+  // A resident session that imported the graph keeps it whole: the engine takes the diff.
   const live = fakeSource({flat: 60, snapshots: false});
   const resident = open(live, {importLimit: 20});
   await resident.use('a', () => {});
   live.state.flat = 15;
   live.state.revision = 2;
-  assert.equal((await resident.use('a', (s, i) => i)).how, 'import');
+  assert.equal((await resident.use('a', (s, i) => i)).how, 'diff');
   await resident.close();
 });
 

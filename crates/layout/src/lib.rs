@@ -6239,6 +6239,8 @@ fn placed_snapshot(
         },
         omitted_unresolved_edges: previous.map_or(0, |s| s.omitted_unresolved_edges),
         source_bounded: previous.and_then(|s| s.source_bounded),
+        full_graph: previous.and_then(|s| s.full_graph.clone()),
+        view_limit: previous.and_then(|s| s.view_limit),
         structure: None,
         source_digest: None,
     }

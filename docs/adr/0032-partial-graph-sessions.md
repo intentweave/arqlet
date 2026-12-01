@@ -37,8 +37,10 @@ What exists today and bounds how a session sees a graph:
   and changed elements into the exceptions of whole-column marks, and the marks are in the change log. The size of a demand is
   bounded (`maxDemand`, `maxDemandIds`), rounds are bounded by the host (`maxRounds`), and each round is a fresh deterministic
   run whose result is discarded when something unknown was read.
-- **Bounded imports.** A flat graph over the `limit` is cut to a selection, and the snapshot says so (`sourceBounded`, the
-  number of nodes dropped); the engine then refuses `diff` as not expressible and the cache imports again. A hierarchical
+- **Bounded imports.** A flat graph over the `limit` is cut to a selection for the *view*, and the snapshot says so
+  (`sourceBounded`, the node count of the graph). *Amended by #349:* the session also holds the whole graph (`fullGraph`) and
+  every request that reads the graph sees it; only the drawing is the selection. Before that the source graph was the selection,
+  the engine refused `diff` as not expressible and the cache imported again. A hierarchical
   graph with `levelOfDetail` does not drop anything: containers are collapsed in the view, the whole source graph stays in the
   session, and `liftEdges` shows the edges between collapsed containers as aggregates at their outermost differing
   containers. Both mechanisms bound the *view*, not what the session holds.
@@ -367,7 +369,8 @@ under `benchmarks/` with a results file (machine, build, seed, options, load rec
    what #314 measures against, and it is a **decision input** (section 7, point 4): where it wins, the engine should not build
    block loading for that query shape.
 5. **A partly loaded structure by silently dropping what does not fit** (the `limit` behaviour of a flat import today). Rejected
-   by decision 0: it is `sourceBounded` without a way back.
+   by decision 0: it was `sourceBounded` without a way back (since #349 the whole graph stays in the session; the view alone
+   is bounded).
 
 ## Consequences
 

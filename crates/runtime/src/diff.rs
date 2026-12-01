@@ -416,7 +416,8 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
 /// Why a snapshot's source graph cannot be compared with a revision of the whole graph: the import's selection dropped nodes
 /// (a `limit` or a budget), so the source graph is only the selection. `None` when it can.
 pub fn bounded_reason(snapshot: &arqlet_model::Snapshot) -> Option<String> {
-    snapshot.source_bounded.map(|whole| {
+    // Provisional (#349): a bounded import that kept its whole graph compares against it.
+    snapshot.source_bounded.filter(|_| snapshot.full_graph.is_none()).map(|whole| {
         format!(
             "bounded import: the source graph is the selection of the {whole} nodes imported, not the whole graph; \
              import the revision again, or diff against a session that holds the full graph"
@@ -549,7 +550,7 @@ pub fn compare(snapshot: &arqlet_model::Snapshot, new: &Graph, omitted: usize) -
             ..GraphDiff::default()
         };
     }
-    let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let old = snapshot.whole_graph();
     let mut diff = diff_graphs(old, new);
     if omitted != snapshot.omitted_unresolved_edges {
         diff.patch.omitted_unresolved_edges = Some(omitted);

@@ -1051,9 +1051,23 @@ pub fn import_graph_counted(
     layout_prepared(prepare_import(graph, limit, options)?)
 }
 
+/// Provisional (#350): the import up to its layout, for a session that makes the layout later: the placeholder snapshot
+/// (`PreparedImport::placeholder`) and what the layout needs besides it.
+pub(crate) fn defer_import(
+    graph: Graph,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<(Snapshot, deferred::Initial), String> {
+    let mut prepared = prepare_import(graph, limit, options)?;
+    let laid_out = prepared.take_laid_out();
+    let snapshot = prepared.placeholder(laid_out);
+    Ok((snapshot, deferred::Initial { prepared }))
+}
+
 /// What an import lays out, prepared without laying it out: the selection, the structure and the projection of the first
 /// view (`prepare_import`). The memory estimate (`estimate`) reads the size of the view from it; `layout_prepared` lays it
 /// out. Split from `import_graph_counted` without a change of what it computes.
+#[derive(Clone)]
 pub(crate) enum PreparedImport {
     /// A view that abstracts or aggregates: the projection of the structured graph with its first collapsed containers.
     Projected {
@@ -1065,18 +1079,99 @@ pub(crate) enum PreparedImport {
         options: LayoutOptions,
         key: String,
         omitted: usize,
-        bounded: Option<usize>,
+        bounded: Option<Bounds>,
     },
     /// The selected graph, laid out as it is.
     Plain {
         graph: Graph,
         options: LayoutOptions,
         omitted: usize,
-        bounded: Option<usize>,
+        bounded: Option<Bounds>,
     },
 }
 
+/// Provisional (#349): what a bounded import keeps beside its selection: the whole graph, the node count of it and the limit
+/// the selection was made with.
+#[derive(Clone)]
+pub(crate) struct Bounds {
+    pub whole: usize,
+    pub full: std::sync::Arc<Graph>,
+    pub limit: usize,
+}
+
+impl Bounds {
+    /// Sets what a snapshot of a bounded import records.
+    pub(crate) fn record(self, snapshot: &mut Snapshot) {
+        snapshot.source_bounded = Some(self.whole);
+        snapshot.full_graph = Some(self.full);
+        snapshot.view_limit = Some(self.limit);
+    }
+}
+
 impl PreparedImport {
+    /// Provisional (#350): takes the graph the import lays out (leaving a graph without nodes, ports and edges), for a
+    /// deferred import whose placeholder snapshot holds it until the layout is made.
+    pub(crate) fn take_laid_out(&mut self) -> Graph {
+        let slot = match self {
+            PreparedImport::Projected { projected, .. } => projected,
+            PreparedImport::Plain { graph, .. } => graph,
+        };
+        let shell = slot.shell();
+        std::mem::replace(slot, shell)
+    }
+
+    /// Puts the graph back that `take_laid_out` took.
+    pub(crate) fn put_laid_out(&mut self, graph: Graph) {
+        match self {
+            PreparedImport::Projected { projected, .. } => *projected = graph,
+            PreparedImport::Plain { graph: slot, .. } => *slot = graph,
+        }
+    }
+
+    /// The snapshot a request that does not need the drawing reads while the first layout is pending (#350): the graph the
+    /// import lays out (`graph`, taken by `take_laid_out`), the source graph, the options, and what the import left out. It
+    /// has no geometry; `layout_prepared` makes the snapshot an immediate import gives.
+    pub(crate) fn placeholder(&self, graph: Graph) -> Snapshot {
+        let mut snapshot = engine_session::empty_snapshot();
+        snapshot.engine_version = arqlet_model::ENGINE_VERSION.into();
+        snapshot.graph = graph;
+        let bounded = match self {
+            PreparedImport::Projected {
+                source,
+                collapsed,
+                options,
+                omitted,
+                bounded,
+                ..
+            } => {
+                snapshot.source_graph = Some(source.clone());
+                snapshot.collapsed_ids = collapsed.iter().cloned().collect();
+                snapshot.options = options.clone();
+                snapshot.omitted_unresolved_edges = *omitted;
+                bounded
+            }
+            PreparedImport::Plain {
+                options,
+                omitted,
+                bounded,
+                ..
+            } => {
+                snapshot.options = options.clone();
+                snapshot.omitted_unresolved_edges = *omitted;
+                bounded
+            }
+        };
+        if let Some(bounded) = bounded {
+            // The selection is the view's source graph (the whole graph is `full_graph`): the reads that take the tree above the
+            // visible boxes from it (`ViewMap`) answer as they do after the layout. Only a selection (at most the view limit).
+            if snapshot.source_graph.is_none() {
+                snapshot.source_graph = Some(std::sync::Arc::new(snapshot.graph.clone()));
+            }
+            bounded.clone().record(&mut snapshot);
+        }
+        snapshot
+    }
+
     /// The graph the import lays out.
     pub(crate) fn laid_out(&self) -> &Graph {
         match self {
@@ -1211,43 +1306,63 @@ pub(crate) fn prepare_import(
     let everything = keep_node.iter().all(|&k| k);
     let mut shared_graph = None;
     let mut owned: Option<Graph> = None;
+    let mut full: Option<std::sync::Arc<Graph>> = None;
     if everything {
         shared_graph = Some(graph_in);
     } else {
         // The selection's index (it holds the graph) is no longer needed: nothing is reused when a node goes.
         prepared = None;
-        let mut graph =
+        let mut whole_graph =
             std::sync::Arc::try_unwrap(graph_in).unwrap_or_else(|shared| (*shared).clone());
-        let flags = |keep: Vec<bool>| {
-            let mut at = 0;
-            move || {
-                at += 1;
-                keep[at - 1]
-            }
-        };
-        let mut next = flags(keep_node);
-        graph.nodes.retain(|_| next());
-        let mut next = flags(keep_port);
-        graph.ports.retain(|_| next());
+        // Provisional (#349): the whole graph stays as the session's graph (`Snapshot::full_graph`); the selection is a copy
+        // of its kept parts. The lists leave the graph while its other fields are copied, so the copy does not clone them.
+        let nodes = std::mem::take(&mut whole_graph.nodes);
+        let ports = std::mem::take(&mut whole_graph.ports);
+        let edges = std::mem::take(&mut whole_graph.edges);
+        let edge_ports = std::mem::take(&mut whole_graph.edge_ports);
+        let mut graph = whole_graph.clone();
+        graph.nodes = nodes
+            .iter()
+            .zip(&keep_node)
+            .filter(|(_, &k)| k)
+            .map(|(n, _)| n.clone())
+            .collect();
+        graph.ports = ports
+            .iter()
+            .zip(&keep_port)
+            .filter(|(_, &k)| k)
+            .map(|(p, _)| p.clone())
+            .collect();
         // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
-        if !all_edges {
-            let mut next = flags(keep_edge);
-            graph.edges.retain(|_| next());
-        }
-        if !graph.edge_ports.is_empty() {
+        graph.edges = if all_edges {
+            edges.clone()
+        } else {
+            edges
+                .iter()
+                .zip(&keep_edge)
+                .filter(|(_, &k)| k)
+                .map(|(e, _)| e.clone())
+                .collect::<Vec<_>>()
+                .into()
+        };
+        if !edge_ports.is_empty() {
             let kept: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
-            let edge_ports: Vec<_> = std::mem::take(&mut graph.edge_ports)
-                .into_iter()
+            graph.edge_ports = edge_ports
+                .iter()
                 .filter(|b| kept.contains(b.edge_id.as_str()))
+                .cloned()
                 .collect();
-            graph.edge_ports = edge_ports;
         }
-        // The source graph is kept with the snapshot (and a session) for its lifetime; `retain` keeps the room of what it
-        // dropped (half of a 114k-node graph's lists after the selection), so it is trimmed.
+        whole_graph.nodes = nodes;
+        whole_graph.ports = ports;
+        whole_graph.edges = edges;
+        whole_graph.edge_ports = edge_ports;
+        // The source graph is kept with the snapshot (and a session) for its lifetime; the lists a selection builds keep room.
         graph.shrink_to_fit();
+        full = Some(std::sync::Arc::new(whole_graph));
         owned = Some(graph);
     }
-    let bounded = (!everything).then_some(whole);
+    let bounded = full.map(|full| Bounds { whole, full, limit });
     // Experimental (global layering, iteration 1): within a node budget the first view collapses containers, the
     // outermost first, and a collapsed container takes the size estimated from its content. A grouping priority other
     // than the parent hierarchy (ADR 0022, M1) projects another tree, so it takes this path too.
@@ -1344,6 +1459,33 @@ pub(crate) fn prepare_import(
 fn layout_prepared(
     prepared: PreparedImport,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
+    layout_prepared_keeping(prepared).map_err(|(error, _)| error)
+}
+
+/// `layout_prepared`, handing the prepared import back when its layout is refused (a deferred import keeps its state, #350).
+pub(crate) fn layout_prepared_keeping(
+    prepared: PreparedImport,
+) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
+    let laid = match &prepared {
+        PreparedImport::Projected {
+            projected, options, ..
+        } => arqlet_layout::compute_counted(projected, None, &BTreeSet::new(), options),
+        PreparedImport::Plain { graph, options, .. } => {
+            arqlet_layout::compute_counted(graph, None, &BTreeSet::new(), options)
+        }
+    };
+    match laid {
+        Ok((snapshot, stages)) => Ok(finish_layout(prepared, snapshot, stages)),
+        Err(error) => Err((error, prepared)),
+    }
+}
+
+/// What an import records in the snapshot its layout made.
+fn finish_layout(
+    prepared: PreparedImport,
+    snapshot: Snapshot,
+    stages: arqlet_layout::SearchCounters,
+) -> (Snapshot, arqlet_layout::SearchCounters) {
     match prepared {
         PreparedImport::Projected {
             source,
@@ -1356,8 +1498,8 @@ fn layout_prepared(
             omitted,
             bounded,
         } => {
-            let (mut snapshot, stages) =
-                arqlet_layout::compute_counted(&projected, None, &BTreeSet::new(), &options)?;
+            let mut snapshot = snapshot;
+            drop(projected);
             // The view's lists keep the room the projection grew them to (a third of a 300 000-node graph's edge list
             // for a view of 3 000 edges): trimmed, as the source graph is (#263).
             snapshot.graph.shrink_to_fit();
@@ -1380,7 +1522,9 @@ fn layout_prepared(
             });
             snapshot.collapsed_ids = collapsed.into_iter().collect();
             snapshot.omitted_unresolved_edges = omitted;
-            snapshot.source_bounded = bounded;
+            if let Some(bounded) = bounded {
+                bounded.record(&mut snapshot);
+            }
             // A first view over its budget says by how much and why: everything is collapsed that can be, so the rest is
             // the top level (and the edges between what it shows).
             if let Some(level) = options.level_of_detail.as_ref().filter(|l| l.budgeted()) {
@@ -1407,20 +1551,21 @@ fn layout_prepared(
                     ));
                 }
             }
-            Ok((snapshot, stages))
+            (snapshot, stages)
         }
         PreparedImport::Plain {
             graph,
-            options,
             omitted,
             bounded,
+            ..
         } => {
-            let (mut snapshot, stages) =
-                arqlet_layout::compute_counted(&graph, None, &BTreeSet::new(), &options)?;
+            let mut snapshot = snapshot;
             snapshot.source_graph = Some(graph.into());
             snapshot.omitted_unresolved_edges = omitted;
-            snapshot.source_bounded = bounded;
-            Ok((snapshot, stages))
+            if let Some(bounded) = bounded {
+                bounded.record(&mut snapshot);
+            }
+            (snapshot, stages)
         }
     }
 }
@@ -1457,7 +1602,10 @@ pub fn add_node(
         .unwrap_or(&snapshot.graph)
         .clone();
     let id = format!("local:{}", snapshot.revision + 1);
-    if graph.nodes.iter().any(|n| n.id == id) {
+    // Also in the whole graph of a bounded view (#349).
+    if graph.nodes.iter().any(|n| n.id == id)
+        || snapshot.whole_graph().nodes.iter().any(|n| n.id == id)
+    {
         return Err("Local node ID collision".into());
     }
     // The parent in the source graph: in the view it may be a community, which only the view has.
@@ -1513,6 +1661,7 @@ pub fn add_node(
     };
     let mut result = arqlet_layout::compute(&projected, Some(snapshot), &dirty, &options)?;
     result.source_graph = Some(graph.into());
+    result.inherit_bounds(snapshot);
     result.collapsed_ids = collapsed.into_iter().collect();
     Ok(result)
 }
@@ -1720,7 +1869,7 @@ fn relayout_collapsed(
         .checked_add(1)
         .ok_or("Layout version overflow")?;
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
-    result.source_bounded = snapshot.source_bounded;
+    result.inherit_bounds(snapshot);
     Ok(result)
 }
 /// Provisional (path cut-out, step 2): makes the nodes `ids` visible by expanding the collapsed containers that hold them
@@ -1933,7 +2082,7 @@ fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, Stri
         .checked_add(1)
         .ok_or("Version overflow")?;
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
-    result.source_bounded = snapshot.source_bounded;
+    result.inherit_bounds(snapshot);
     Ok(result)
 }
 
@@ -2267,7 +2416,10 @@ fn recompute_layout_with(
         .checked_add(1)
         .ok_or("Layout version overflow")?;
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
+    // `snapshot` carries the whole graph as it was before an edit that changed the source graph (`followed_full`).
     result.source_bounded = snapshot.source_bounded;
+    result.view_limit = snapshot.view_limit;
+    result.full_graph = snapshot.full_graph.clone();
     Ok(result)
 }
 
@@ -2298,6 +2450,7 @@ pub fn set_shape(
     let dirty = uses_organic(&source).then(|| dirty_with_ancestors(&source, [node.to_string()]));
     let mut changed = snapshot.clone();
     changed.source_graph = Some(source.into());
+    changed.inherit_bounds(snapshot);
     recompute_layout(&changed, &snapshot.options, dirty)
 }
 
@@ -3198,7 +3351,7 @@ fn refine_logged(
         published.base_revision = Some(snapshot.revision);
         published.layout_version = snapshot.layout_version.saturating_add(1);
         published.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
-        published.source_bounded = snapshot.source_bounded;
+        published.inherit_bounds(snapshot);
         // The report of an earlier edit does not describe a refined result.
         published.edit_report = None;
         published.optimization = Some(OptimizationReport {
@@ -3588,7 +3741,7 @@ fn refine_logged(
         .ok_or("Layout version overflow")?;
     candidate.base_revision = Some(snapshot.revision);
     candidate.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
-    candidate.source_bounded = snapshot.source_bounded;
+    candidate.inherit_bounds(snapshot);
     let report = JobReport {
         job_id: job_id.to_string(),
         input: InputIdentity::new(
@@ -4628,7 +4781,7 @@ fn structured_result(v: &serde_json::Value) -> Result<serde_json::Value, String>
     result.source_graph = snapshot.source_graph.clone();
     result.collapsed_ids = snapshot.collapsed_ids.clone();
     result.omitted_unresolved_edges = snapshot.omitted_unresolved_edges;
-    result.source_bounded = snapshot.source_bounded;
+    result.inherit_bounds(&snapshot);
     // What the search chose for an area whose strategy is not fixed: the drawing shows it, so the settings can name it.
     for (part, name) in &decision.strategies {
         let (area, node) = if part == "root" {
@@ -4907,10 +5060,53 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
         }
         return estimate::estimate_response(input);
     }
+    if let Err(error) = protocol::refuse_deferred_import(input) {
+        return protocol::Response::Error(error).to_json();
+    }
     match protocol::Request::from_json_delivered_with(input, strip_timings) {
-        Ok((request, delivery)) => delivery.deliver(protocol::handle(request)).to_json(),
+        Ok((request, delivery)) => {
+            let import = matches!(request, protocol::Request::Import { .. });
+            let response = delivery.deliver(protocol::handle(request));
+            // Provisional (#349): the import of a bounded view says what the view keeps and leaves out.
+            if let (true, protocol::Response::Snapshot(s)) = (import, &response) {
+                if let Some(counts) = import_counts(s) {
+                    let mut answer = serde_json::json!({"ok": true, "snapshot": s});
+                    if let (Some(map), Some(extra)) = (answer.as_object_mut(), counts.as_object()) {
+                        map.extend(extra.clone());
+                    }
+                    return answer.to_string();
+                }
+            }
+            response.to_json()
+        }
         Err(error) => protocol::Response::Error(error).to_json(),
     }
+}
+
+/// Provisional (#349): what the import of a bounded view keeps in the view and leaves out of it, in roots, nodes and edges
+/// (an edge counts when it has a target): `{"kept": {...}, "dropped": {...}}`. `None` when the view keeps every node (the
+/// answer of such an import is as it always was). The whole graph is the snapshot's `full_graph`, the view's the selection.
+pub(crate) fn import_counts(snapshot: &Snapshot) -> Option<serde_json::Value> {
+    let full = snapshot.full_graph.as_deref()?;
+    // The selection: the view's source graph (a deferred import has not made it a snapshot's yet: the graph it lays out).
+    let selection = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let count = |g: &Graph| {
+        (
+            g.nodes.iter().filter(|n| n.parent_id.is_none()).count(),
+            g.nodes.len(),
+            g.edges.iter().filter(|e| e.target.is_some()).count(),
+        )
+    };
+    let (whole, kept) = (count(full), count(selection));
+    let record = |(roots, nodes, edges): (usize, usize, usize)| serde_json::json!({"roots": roots, "nodes": nodes, "edges": edges});
+    Some(serde_json::json!({
+        "kept": record(kept),
+        "dropped": record((
+            whole.0.saturating_sub(kept.0),
+            whole.1.saturating_sub(kept.1),
+            whole.2.saturating_sub(kept.2),
+        )),
+    }))
 }
 
 /// The dispatcher before the protocol was typed, kept for the test that compares both answer for answer.
@@ -5326,6 +5522,8 @@ mod tests {
             optimization: None,
             omitted_unresolved_edges,
             source_bounded: None,
+            full_graph: None,
+            view_limit: None,
             structure: None,
             source_digest: None,
             geometry_issues: Vec::new(),

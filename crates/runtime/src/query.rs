@@ -349,7 +349,7 @@ impl QueryCache {
             let Some(kept) = self.kept.as_ref() else {
                 return Ok(());
             };
-            let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+            let graph = snapshot.whole_graph();
             let Some(rows) = kept.rows.as_ref().filter(|r| r.fits(graph, content)) else {
                 return Ok(());
             };
@@ -391,7 +391,7 @@ impl QueryCache {
                 .zip(snapshot)
                 .and_then(|(kept, snapshot)| {
                     let source = kept.source.as_ref()?;
-                    let current = snapshot.source_graph.as_ref()?;
+                    let current = snapshot.whole_arc()?;
                     (std::sync::Arc::ptr_eq(source, current)
                         && kept.snapshot_revision == snapshot.revision
                         && kept.index.fits(source))
@@ -450,7 +450,7 @@ impl QueryCache {
         else {
             return Carried::Nothing;
         };
-        let Some(new) = snapshot.source_graph.as_ref() else {
+        let Some(new) = snapshot.whole_arc() else {
             return Carried::Dropped;
         };
         if std::sync::Arc::ptr_eq(&old, new) {
@@ -796,7 +796,7 @@ fn answer_on(
     }
 
     // The source graph as the export has it, the same one `payload` counts against.
-    let graph: &Graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let graph: &Graph = snapshot.whole_graph();
     let skipped = Counter::new(0);
     let plain = ContentSource {
         content,
@@ -811,7 +811,7 @@ fn answer_on(
             let stale = cache.kept.as_ref().is_none_or(|k| {
                 !k.index.fits(graph)
                     || k.snapshot_revision != snapshot.revision
-                    || match (&k.source, snapshot.source_graph.as_ref()) {
+                    || match (&k.source, snapshot.whole_arc()) {
                         (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
                         (None, None) => false,
                         _ => true,
@@ -827,7 +827,7 @@ fn answer_on(
                     recount: false,
                     content_revision: revision,
                     snapshot_revision: snapshot.revision,
-                    source: snapshot.source_graph.clone(),
+                    source: snapshot.whole_arc().cloned(),
                     rows: None,
                     orders: HashMap::new(),
                 });

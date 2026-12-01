@@ -5,6 +5,51 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A bounded import keeps the whole graph, and says what the view left out (#349; provisional).** An `import` whose graph has
+  more nodes than the view `limit` selects used to keep only the selection as the session's source graph and answered
+  `ok: true`, so every later `query`, `neighbourhood`, `trace`, `details`, `find`, `payload`, `patch` and `diff` saw only the
+  selection (wrong counts, unknown start nodes, a patch that named a dropped element refused). The session now holds the whole
+  graph (`Snapshot::full_graph`, JSON `fullGraph`, with `viewLimit`) beside the selection the view is drawn from (`sourceGraph`,
+  `sourceBounded` as before), and all of those read and change the whole graph (`Snapshot::whole_graph`); only the drawing is
+  bounded. A bounded import's answer carries `kept` and `dropped`, each `{roots, nodes, edges}` (an edge counts when it has a
+  target; absent when nothing was dropped, so unbounded answers are unchanged). A patch (also `change` and an applied `diff`) on a
+  bounded view applies to the whole graph and the view is laid out again over the same selection (its nodes without the removed,
+  plus the added and their containers, and the containers above moved nodes), from the earlier drawing where the incremental
+  patch's share limits (counted in the view's edges, not the whole graph's) allow, else from the start. A patch cannot grow the
+  view past its `limit`: an added node joins, in the patch's order, only while the selection has fewer than `limit` nodes; the
+  rest are in the whole graph only and the answer says how many (`droppedFromView`). The selection evolves per patch by one
+  rule, so patches deferred and laid out together give the view that applying them one by one gives; a view edit that changes the source graph (`shape`, `port`, `direction`, `add`, `restore`) follows in the whole graph.
+  `diff` against a bounded session compares with the whole graph (it used to answer `expressible: false`). Stateless and split
+  hosts: the snapshot of a bounded import carries `fullGraph` and is never lean (`omitSource` leaves it in), so it is as large as
+  the graph (a host that cannot send that sends its selection as the graph, or uses a session); a snapshot of an earlier engine
+  (`sourceBounded` without `fullGraph`) is read as before, selection only, and `diff` still refuses it. The source cache loads a
+  stored bounded snapshot that has `fullGraph` and catches it up by `diff`; one without it is still imported (`bounded`).
+  **Cost:** the session holds the whole graph as well as the selection (estimated heap at 1M nodes with 10 000-node views: 38
+  to 432 MB; `memory` has the part `fullGraph`) and a patch on a bounded view copies the whole graph's lists once; the import
+  itself is unchanged in time and in peak RSS (`benchmarks/results/import-modes-20261201.md`). **Upgrade:** `Snapshot` gains
+  `full_graph` and `view_limit` (public fields), `Node` and `Edge` derive `PartialEq`, `Graph::shell` and `follow_source` are
+  new; the stored refinement fingerprints stay geometrically identical (the two bounded sweep views, layerweave-code and
+  synthetic-2k at limit 100, differ in metadata: the new fields).
+
+- **`import` without its first layout (#350; provisional).** `import` with `layout: "defer"`, or in a session in the mode
+  `layoutMode: "onDemand"` set before the import (`layout: "now"` lays out), builds the source graph, the structure and the
+  indexes and leaves the first layout for the first request that needs the drawing, with the machinery of deferred patches
+  (#294): the answer has `layoutPending: true`, `layoutRevision: null` and no scene. `query` on the graph, `payload`, `content`,
+  `changesSince`, `memory`, `estimate`, `diff` without `apply` and `layout` with `compute: false` answer without a layout and as
+  after an import with one; `neighbourhood`, `trace` and `find` answer from the placeholder, without a layout, with the answers they give after it (a view
+  with buses or hub references, and a session with a patch pending, lay out first as before); `details` of a node answers
+  without its `bounds` and with `layoutPending: true`; `details` of an edge, `peek` and every drawing request lay out first,
+  once, and the snapshot, scene and `export` are the immediate import's byte for byte. A deferring `patch`, `change` or `diff`
+  before the first layout is recorded like any deferred patch (no layout work); the first drawing is the import's, and the
+  patches are laid out from it as one patch, so with one patch the snapshot equals the immediate session's. `dispatch` refuses `layout: "defer"`. `session.import(graph, {layout: 'defer'})` in
+  `@arqlet/engine-client`. **The source cache's sessions** (they are put in `onDemand` before the import) therefore import
+  without a layout: the first `scene()` pays for it, and a source refreshed by `diff` before it was first drawn is drawn as an
+  import of the latest revision, not as the older drawing patched. Measured at 100k and 1M generated nodes with many roots
+  (view limit 10 000): the import takes 385 ms and 4.6 s instead of 11.6 s and 15.7 s; the first `scene` then takes the layout's
+  11.9 s and 12.0 s (`benchmarks/results/import-modes-20261201.md`, `benchmarks/import-modes.sh`; shared machine, 3 runs at 100k,
+  1 at 1M). Default imports with layout are byte-identical: the stored fingerprints of 15 views, and the platform parity digests
+  (65 requests, native and WASM) are those of `main`.
+
 - **Query: breadth-first end nodes for returned ids, and partial answers at the step limit (#351; provisional).** A
   variable-length step (`*0..n`, `*1..n`) whose paths nobody reads goes breadth first, one row per end node instead of one
   per path, also for `RETURN DISTINCT id(b) ... ORDER BY` (and `elementId(b)`, `b.id`, also on the start nodes), for

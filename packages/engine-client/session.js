@@ -394,7 +394,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (answer.scene) scenes.set(state, answer.scene);
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
-      ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {})};
+      ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {}),
+      // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
+      ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {})};
   };
 
   // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
@@ -524,14 +526,15 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     /**
      * Lays out `graph` (nodes with `parentId` are containers) and starts the session on it. `limit` is the most nodes
      * the first view selects (default: all, at most `MAX_VIEW_LIMIT`; containers beyond it start collapsed); `options` are layout options (`docs/configuration.md`).
-     * Any change still under way is dropped.
+     * Any change still under way is dropped. `layout: 'defer'` (provisional, #350, resident sessions) leaves the first layout
+     * for the first request that needs the drawing.
      */
-    import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options} = {}) {
+    import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options, layout} = {}) {
       // A new view does not wait for the changes still under way: they resolve as stale.
       generation++;
       queue = Promise.resolve();
       kept = [];
-      return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {})}));
+      return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {}), ...(layout ? {layout} : {})}));
     },
 
     /**

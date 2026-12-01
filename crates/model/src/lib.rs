@@ -8,7 +8,7 @@ pub mod outline;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -93,7 +93,7 @@ impl NodeShape {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Edge {
@@ -431,6 +431,25 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// Provisional (#349): this graph without its nodes, ports, edges and edge ports (the lists a selection thins out); every
+    /// other field as it is. Written without `..`, so a field added to `Graph` has to be placed here.
+    pub fn shell(&self) -> Graph {
+        Graph {
+            default_direction: self.default_direction.clone(),
+            container_directions: self.container_directions.clone(),
+            default_strategy: self.default_strategy.clone(),
+            container_strategies: self.container_strategies.clone(),
+            default_routing: self.default_routing.clone(),
+            container_routing: self.container_routing.clone(),
+            ports: Vec::new(),
+            edge_ports: Vec::new(),
+            nodes: Vec::new(),
+            edges: SharedVec::default(),
+            buses: self.buses.clone(),
+            memberships: self.memberships.clone(),
+        }
+    }
+
     /// Provisional (#260): a copy of the graph with `nodes` in place of its own (which are not copied): a view of the
     /// same edges, ports, buses and memberships with other nodes.
     pub fn clone_with_nodes(&self, nodes: Vec<Node>) -> Graph {
@@ -655,6 +674,37 @@ pub struct Route {
     pub bundle_of: Option<String>,
 }
 impl Snapshot {
+    /// Provisional (#349): the graph a request that reads the graph (not the drawing) sees: the whole import when the view
+    /// is a selection of it, else the source graph, else the view's graph.
+    pub fn whole_graph(&self) -> &Graph {
+        self.full_graph
+            .as_deref()
+            .or(self.source_graph.as_deref())
+            .unwrap_or(&self.graph)
+    }
+
+    /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's).
+    pub fn whole_arc(&self) -> Option<&std::sync::Arc<Graph>> {
+        self.full_graph.as_ref().or(self.source_graph.as_ref())
+    }
+
+    /// Provisional (#349): a snapshot derived from `from` (a view edit) keeps what says its view is a selection. The
+    /// whole graph follows the source graph when the edit changed that (`follow_source`).
+    pub fn inherit_bounds(&mut self, from: &Snapshot) {
+        self.source_bounded = from.source_bounded;
+        self.view_limit = from.view_limit;
+        self.full_graph = from.full_graph.clone();
+        if let (Some(full), Some(before), Some(after)) = (
+            from.full_graph.as_ref(),
+            from.source_graph.as_ref(),
+            self.source_graph.as_ref(),
+        ) {
+            if !std::sync::Arc::ptr_eq(before, after) {
+                self.full_graph = Some(std::sync::Arc::new(follow_source(before, after, full)));
+            }
+        }
+    }
+
     /// Provisional: the weight of every route when an edge of the view has a `weight` (else `None`, and the routes keep
     /// their own): for a route that stands for collapsed content the edges it stands for in its own direction
     /// (`aggregate_weights`, at least 1), else its edge's `weight` plus those of the routes bundled into it. Saturating:
@@ -772,6 +822,17 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub source_bounded: Option<usize>,
+    /// Provisional (#349): the whole imported graph, set only when the import's selection dropped nodes (`source_bounded`).
+    /// `source_graph` is then the selection the view is derived from, and this is what every request that reads the graph
+    /// (`query`, `neighbourhood`, `trace`, `details`, `find`, `diff`, `patch`, `payload`) sees. Omitted when the view kept
+    /// every node, so such snapshots are unchanged. A snapshot of an earlier version that is `source_bounded` has none: its
+    /// requests see the selection, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_graph: Option<std::sync::Arc<Graph>>,
+    /// Provisional (#349): the view limit the bounded import selected with (`source_bounded` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub view_limit: Option<usize>,
     /// Provisional (ADR 0019): the source graph as the view structures it (groups, communities, rests), kept with the
     /// snapshot so that the next view of the same source and the same structure options does not compute it again. Never
     /// serialized: a loaded snapshot computes it on first use.
@@ -5911,4 +5972,98 @@ mod validate_oracle_tests {
         // Every kind of refusal came up, and some graphs are valid.
         assert!(ok > 0 && messages.len() >= 10, "{ok} valid, {messages:?}");
     }
+}
+
+/// Provisional (#349): the whole graph after a view edit changed the selection's graph from `before` to `after` (a shape, a
+/// port, a direction, a local node): the same changes, by id, in the order an unbounded session's graph would have (a changed
+/// entry stays where it was, a removed one goes, a new one comes last), and `after`'s other fields. The sets it builds are
+/// the selection's, not the whole graph's; the lists are copied once (the whole graph is shared with the snapshot it came from).
+pub fn follow_source(before: &Graph, after: &Graph, full: &Graph) -> Graph {
+    use std::collections::HashMap;
+    let mut out = after.shell();
+    // Nodes.
+    let was: HashMap<&str, &Node> = before.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let now: HashMap<&str, &Node> = after.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    out.nodes = Vec::with_capacity(full.nodes.len());
+    for n in &full.nodes {
+        match (was.get(n.id.as_str()), now.get(n.id.as_str())) {
+            (Some(_), None) => {}
+            (Some(b), Some(a)) if a != b => out.nodes.push((*a).clone()),
+            _ => out.nodes.push(n.clone()),
+        }
+    }
+    out.nodes.extend(
+        after
+            .nodes
+            .iter()
+            .filter(|n| !was.contains_key(n.id.as_str()))
+            .cloned(),
+    );
+    // Ports, by id: a port the selection dropped goes, one it changed stays in place, a new one comes last.
+    let was_ports: HashMap<&str, &Port> = before.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    let now_ports: HashMap<&str, &Port> = after.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    out.ports = Vec::with_capacity(full.ports.len());
+    for p in &full.ports {
+        match (was_ports.get(p.id.as_str()), now_ports.get(p.id.as_str())) {
+            (Some(_), None) => {}
+            (Some(b), Some(a)) if a != b => out.ports.push((*a).clone()),
+            _ => out.ports.push(p.clone()),
+        }
+    }
+    out.ports.extend(
+        after
+            .ports
+            .iter()
+            .filter(|p| !was_ports.contains_key(p.id.as_str()))
+            .cloned(),
+    );
+    // Edges.
+    let was_edges: HashMap<&str, &Edge> = before.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let now_edges: HashMap<&str, &Edge> = after.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut edges: Vec<Edge> = Vec::with_capacity(full.edges.len());
+    for e in full.edges.iter() {
+        match (was_edges.get(e.id.as_str()), now_edges.get(e.id.as_str())) {
+            (Some(_), None) => {}
+            (Some(b), Some(a)) if a != b => edges.push((*a).clone()),
+            _ => edges.push(e.clone()),
+        }
+    }
+    edges.extend(
+        after
+            .edges
+            .iter()
+            .filter(|e| !was_edges.contains_key(e.id.as_str()))
+            .cloned(),
+    );
+    out.edges = edges.into();
+    // Edge ports, by edge id.
+    let was_bind: HashMap<&str, &EdgePorts> = before
+        .edge_ports
+        .iter()
+        .map(|b| (b.edge_id.as_str(), b))
+        .collect();
+    let now_bind: HashMap<&str, &EdgePorts> = after
+        .edge_ports
+        .iter()
+        .map(|b| (b.edge_id.as_str(), b))
+        .collect();
+    out.edge_ports = Vec::with_capacity(full.edge_ports.len());
+    for b in &full.edge_ports {
+        match (
+            was_bind.get(b.edge_id.as_str()),
+            now_bind.get(b.edge_id.as_str()),
+        ) {
+            (Some(_), None) => {}
+            (Some(x), Some(a)) if a != x => out.edge_ports.push((*a).clone()),
+            _ => out.edge_ports.push(b.clone()),
+        }
+    }
+    out.edge_ports.extend(
+        after
+            .edge_ports
+            .iter()
+            .filter(|b| !was_bind.contains_key(b.edge_id.as_str()))
+            .cloned(),
+    );
+    out
 }
