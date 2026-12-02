@@ -772,7 +772,7 @@ fn single_pass_options(options: &LayoutOptions) -> LayoutOptions {
 /// `import_graph_with` that also returns the stage work of the first layout, for reports of where an import's time goes.
 /// The view of an import within `limit` nodes: the connected neighbourhood of the most connected node, then of the next,
 /// until the limit is reached (see `import_graph_counted`).
-fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> {
+pub(crate) fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> {
     let mut neighbors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in &graph.edges {
         let t = e.target.as_ref().unwrap();
@@ -1208,15 +1208,24 @@ pub(crate) fn prepare_import(
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
     resolved_source(&mut graph);
-    prepare_selection(std::sync::Arc::new(graph), found, omitted, limit, options)
+    prepare_selection(
+        std::sync::Arc::new(graph),
+        || Ok(found),
+        &select_connected,
+        omitted,
+        limit,
+        options,
+    )
 }
 
 /// Provisional (ADR 0033 step 2, #366): `prepare_import` for a graph that was prepared before (made a whole graph by an
 /// earlier import: taps, resolved edges) and is shared, not owned: the views of one source each select from the same `Arc`
-/// without a copy of it. `omitted` is the count the first import found. Validates as `prepare_import` does, so a view's
-/// options are checked as an import's.
+/// without a copy of it. `omitted` is the count the first import found. The graph is not validated again (the source did so
+/// when it was imported; only an abstracting view that must select by what it shows resolves it, `Resolved`); the view's options
+/// are checked as an import's. `select` is `select_connected`, or a kept answer of it for this graph and limit.
 pub(crate) fn prepare_import_shared(
     graph: std::sync::Arc<Graph>,
+    select: &dyn Fn(&Graph, usize) -> BTreeSet<String>,
     omitted: usize,
     limit: usize,
     options: &LayoutOptions,
@@ -1230,16 +1239,24 @@ pub(crate) fn prepare_import_shared(
     let options = single_pass.as_ref().unwrap_or(options);
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
-    let found = arqlet_model::validate_resolved(&graph)?;
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
-    prepare_selection(graph, found, omitted, limit, options)
+    let again = graph.clone();
+    prepare_selection(
+        graph,
+        move || arqlet_model::validate_resolved(&again),
+        select,
+        omitted,
+        limit,
+        options,
+    )
 }
 
 /// The rest of `prepare_import`: selection, structure and projection of the first view, on a prepared graph.
 fn prepare_selection(
     graph_in: std::sync::Arc<Graph>,
-    found: arqlet_model::Resolved,
+    found: impl FnOnce() -> Result<arqlet_model::Resolved, String>,
+    select: &dyn Fn(&Graph, usize) -> BTreeSet<String>,
     omitted: usize,
     limit: usize,
     options: &LayoutOptions,
@@ -1251,14 +1268,11 @@ fn prepare_selection(
     let mut prepared: Option<(Option<Graph>, GraphIndex, BTreeSet<String>)> = None;
     let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
         let (selected, pulled, view, index, collapsed) =
-            select_visible(&graph_in, found, limit, options)?;
+            select_visible(&graph_in, found()?, limit, options)?;
         prepared = Some((view, index, collapsed));
         (selected, pulled)
     } else {
-        (
-            Selection::Ids(select_connected(graph, limit)),
-            BTreeSet::new(),
-        )
+        (Selection::Ids(select(graph, limit)), BTreeSet::new())
     };
     let whole = graph.nodes.len();
     // Provisional (#262): the selection is applied on positions. The graph is validated (ids are unique), so an interned

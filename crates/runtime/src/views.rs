@@ -60,6 +60,11 @@ pub struct Source {
     /// The writer: whole graph, content, query store, change log. Its view is empty and never laid out.
     owner: EngineSession,
     revision: u64,
+    /// The connected selection of the graph for a view limit (a pure function of the graph and the limit), kept so that a view
+    /// of a limit already seen does not select again; entries of an older graph are dropped.
+    selections: std::sync::Mutex<
+        std::collections::HashMap<(usize, usize), std::collections::BTreeSet<String>>,
+    >,
 }
 
 impl Source {
@@ -89,7 +94,11 @@ impl Source {
                 .to_string());
         }
         owner.warm_reads();
-        let source = Source { owner, revision: 1 };
+        let source = Source {
+            owner,
+            revision: 1,
+            selections: Default::default(),
+        };
         let answer = source.describe();
         Ok((source, answer))
     }
@@ -284,8 +293,20 @@ impl View {
             Some(patch) => crate::options_from_patch(patch)?,
             None => LayoutOptions::default(),
         };
+        let id = graph_id(graph);
+        let select = |g: &Graph, limit: usize| {
+            let mut kept = source
+                .selections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            kept.retain(|(graph, _), _| *graph == id);
+            kept.entry((id, limit))
+                .or_insert_with(|| crate::select_connected(g, limit))
+                .clone()
+        };
         let prepared = crate::prepare_import_shared(
             graph.clone(),
+            &select,
             source.omitted(),
             limit as usize,
             &options,

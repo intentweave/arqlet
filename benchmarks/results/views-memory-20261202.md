@@ -28,11 +28,18 @@ views that read afterwards take them (a view that was opened before takes them a
 
 ## What a view costs to open
 
-A view is drawn from the shared graph, so opening one validates the graph and selects from it again: O(nodes), no copy. 1.27 s at 200k
-(an import of the same graph costs a first import's parse and index besides), 15.7 s at 1M. The validation (`validate_resolved`) is
-repeated for every view and could be kept with the source: not done. One run at 200k took 254 s for one view open (the 7th) while
-others took 1.3 s; the run was repeated and did not show it again (a pause of the machine during the first run is the likely cause;
-not explained).
+A view is drawn from the shared graph, with no copy. After the first measurement the repeated validation was removed (the source
+validated the graph at import; only an abstracting view that selects by what it shows resolves it again) and the connected selection
+is kept per (graph, limit). Open time, same machine and graph, before and after: 200k 1.27 s to 1.07 to 1.21 s; 1M 15.7 s to 15.2
+to 15.8 s. The validation was not where the time goes. At 1M the phases of an open are: select and prepare 0.57 s the first
+time and 0.06 s with a kept selection, layout of the selection 15.0 s. That layout is of 400 nodes with 12 022 edges at 200k (the
+benchmark's generator makes the most connected nodes dense among themselves), so its cost follows the selection's edges, not the
+graph; a session's import pays the same layout. Remaining O(nodes) work in an open: the id table and the keep flags of the selection
+(about 0.06 s at 1M).
+
+One run at 200k took 254 s for one view open (the 7th) while others took 1.3 s; it did not repeat in later runs (about 20 opens,
+a threaded stress test and several parity runs). No lock wait explains it (see the stress test `opens_edits_reads_writes_and_closes_from_many_threads_make_progress`,
+with a watchdog); a pause of the machine is the likely cause, not proven.
 
 ## Read throughput (calls per second)
 

@@ -530,3 +530,61 @@ fn a_view_costs_far_less_than_its_source() {
     let (_, w_bytes) = store.weights(source, Some(w));
     assert!(w_bytes.unwrap() * 10 < s_bytes);
 }
+
+/// Runs `work` on a thread and fails if it does not finish in time: a deadlock (a lock held across a wait, a writer starved by
+/// readers) shows as a failed test instead of a hung one.
+fn within(seconds: u64, what: &str, work: impl FnOnce() + Send + 'static) {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(seconds))
+        .unwrap_or_else(|_| panic!("{what}: no progress in {seconds} s (deadlock or starvation)"));
+}
+
+#[test]
+fn opens_edits_reads_writes_and_closes_from_many_threads_make_progress() {
+    within(120, "views stress", || {
+        let g = graph(6, 60);
+        let store = std::sync::Arc::new(SharedViewStore::default());
+        let source = open_source(&store, &g);
+        let mut threads = Vec::new();
+        for t in 0..8u64 {
+            let store = store.clone();
+            threads.push(std::thread::spawn(move || {
+                for round in 0..12u64 {
+                    // Open a view (a layout under the source's read lock), use it, close it, while others write to the source.
+                    let (view, _) = open_view(&store, source, 10 + (t + round) % 5, None);
+                    for i in 0..6 {
+                        let request = match (t + i) % 3 {
+                            0 => json!({"op": "toggle", "nodeId": format!("d{}", (t + i) % 6)}),
+                            1 => json!({"op": "details", "nodeId": format!("f{}", (i * 7) % 60)}),
+                            _ => json!({"op": "neighbourhood", "nodeId": format!("f{}", i), "hops": 2}),
+                        };
+                        let answer = parse(&store.view_run(view, &request.to_string()));
+                        // (A toggle of a container the limit left out is refused; any other answer is real.)
+                        if request["op"] != json!("toggle") {
+                            assert_eq!(answer["ok"], json!(true), "{answer}");
+                        }
+                    }
+                    if t % 4 == 0 {
+                        let node = format!("w{t}-{round}");
+                        let patch = json!({"nodes": [{"id": node, "kind": "file", "label": "w", "parentId": "d1"}], "edges": []});
+                        let write = parse(&store.source_run(source, &json!({"op": "patch", "patch": patch}).to_string()));
+                        assert_eq!(write["ok"], json!(true), "{write}");
+                    }
+                    assert!(store.close_view(view));
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        // 2 writer threads x 12 patches.
+        assert_eq!(parse(&store.list())["views"], json!([]));
+        let (v, _) = open_view(&store, source, 10, None);
+        let answer = parse(&store.view_run(v, &json!({"op": "scene"}).to_string()));
+        assert_eq!(answer["sourceRevision"], json!(25));
+    });
+}
