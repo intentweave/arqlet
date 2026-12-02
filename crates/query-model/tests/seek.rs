@@ -110,6 +110,13 @@ fn queries() -> Vec<String> {
         "MATCH (n {id: $x, score: 2}) RETURN n.id",
         "MATCH (n {id: 'n5'}) RETURN n.id",
         "MATCH (n:a) WHERE n.id = $x RETURN n.id",
+        "MATCH (n) WHERE id(n) = $x RETURN n.id, n.label",
+        "MATCH (n:a) WHERE $x = id(n) RETURN n.id",
+        "MATCH (n) WHERE elementId(n) = $x AND n.score > 1 RETURN n.id",
+        "MATCH (n) WHERE id(n) IN [$x, 'n5', 'n2'] RETURN n.id",
+        "MATCH (n:a) WHERE n.id IN [$x, 'n5'] RETURN n.id",
+        "MATCH (n) WHERE id(n) IN $x RETURN n.id",
+        "MATCH (n) WHERE id(n) IN [$x, 3] RETURN n.id",
         "MATCH (n) WHERE $x = n.id RETURN n.id",
         "MATCH (n) WHERE n.id = $x AND n.score > 1 RETURN n.id",
         "MATCH (n:a) WHERE n.id = $x AND n.score > 1 RETURN n.id",
@@ -464,6 +471,89 @@ fn a_huge_budget_with_many_rows_gives_the_plain_answer() {
             let slow = run(q, &plain, &x, limits);
             assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {steps}");
             assert!(fast.is_ok());
+        }
+    }
+}
+
+/// #379: an equality on the id in the `WHERE` after a pattern starts it from the nodes of that id. The rows are the scan's
+/// when both finish; under a budget too small to expand from every node, the start late in node order is answered in full
+/// (and, with `execute_partial`, not cut), where the scan stops before it.
+#[test]
+fn a_late_start_in_the_where_is_answered_in_full_under_a_small_budget() {
+    use arqlet_query::{execute, execute_partial};
+    use arqlet_query_cypher::lower;
+    let (graph, payload) = world(23, 400, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let big = Limits::default();
+    let small = Limits {
+        max_steps: 1_500,
+        ..Limits::default()
+    };
+    let mut scan_was_cut = 0;
+    for q in [
+        "MATCH (a)-[:r*1..3]->(b) WHERE id(a) = $x RETURN DISTINCT id(b)",
+        "MATCH (a)-[:r*1..3]->(b) WHERE elementId(a) = $x RETURN DISTINCT id(b)",
+        "MATCH (a)-[:r*1..3]->(b) WHERE a.id = $x RETURN DISTINCT id(b)",
+        "MATCH (a)-[:r*1..3]->(b) WHERE id(a) IN [$x] RETURN DISTINCT id(b)",
+        "MATCH (a)-[:r|s]->(b) WHERE id(a) = $x RETURN id(b)",
+    ] {
+        let plan = lower(q).unwrap();
+        for node in [&graph.nodes[390], &graph.nodes[399]] {
+            let x = BTreeMap::from([("x".to_string(), Value::String(node.id.clone()))]);
+            let sorted = |mut r: arqlet_query::ResultSet| {
+                r.rows
+                    .sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                r.rows
+            };
+            let whole = execute(&plan, &plain, &x, big).unwrap();
+            assert_eq!(
+                execute(&plan, &store, &x, big).unwrap(),
+                whole,
+                "{q}: same rows and order"
+            );
+            let (fast, cut) = execute_partial(&plan, &store, &x, small).unwrap();
+            assert!(!cut, "{q}: the seek is not cut under {small:?}");
+            assert_eq!(sorted(fast), sorted(whole), "{q}: complete answer");
+            match execute_partial(&plan, &plain, &x, small) {
+                Ok((_, true)) | Err(_) => scan_was_cut += 1,
+                Ok((_, false)) => {}
+            }
+        }
+    }
+    assert!(
+        scan_was_cut > 0,
+        "the budget is small enough to cut the scan"
+    );
+}
+
+/// #379: a seek named by a `WHERE` after relationships keeps the scan's row limit: `maxRows` below the node count is the
+/// scan's error, not an answer.
+#[test]
+fn a_where_seek_keeps_the_row_limit_of_the_scan() {
+    let (graph, payload) = world(29, 60, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let x = BTreeMap::from([("x".to_string(), Value::String("n7".into()))]);
+    for q in [
+        "MATCH (a)-[]->(b) WHERE id(a) = 'n7' RETURN id(b)",
+        "MATCH (a)-[]->(b) WHERE id(a) = $x RETURN id(b)",
+        "MATCH (a:a)-[]->(b) WHERE id(a) IN [$x] RETURN id(b)",
+    ] {
+        for max_rows in [1usize, 10, 59, 60, 100, 2_000_000] {
+            let limits = Limits {
+                max_rows,
+                ..Limits::default()
+            };
+            let fast = run(q, &store, &x, limits);
+            let slow = run(q, &plain, &x, limits);
+            // Below the node count the scan itself is over the limit; above it only a later operation of the scan's
+            // answer can be, which the seek does not reach (cheaper by design): then an answer equals the scan's.
+            if max_rows < graph.nodes.len() {
+                assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            } else if slow.is_ok() {
+                assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            }
         }
     }
 }

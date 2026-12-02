@@ -653,6 +653,15 @@ test('query: rows over the source graph and the content, in a resident and a pla
   assert.equal((await createSession(queryEngine).query('RETURN 1')).ok, false, 'nothing imported yet');
 });
 
+test('an estimate of an import without limit applies the limit import defaults to (#380)', async () => {
+  const sent = [];
+  const session = createSession(async request => { sent.push(request); return {ok: true, estimate: {bytes: 1}}; });
+  await session.estimate({op: 'import', graph});
+  assert.equal(sent[0].request.limit, Math.min(graph.nodes.length, 10000));
+  await session.estimate({op: 'import', graph, limit: 7});
+  assert.equal(sent[1].request.limit, 7);
+});
+
 test('a session estimates a request before it runs, on its current view, resident or not (ADR 0024, C3)', {skip: !engine}, async () => {
   for (const resident of [true, false]) {
     const session = createSession(engine, {resident});

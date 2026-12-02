@@ -542,6 +542,17 @@ def cases():
     add("exists-15", "spike", "MATCH (n:Person) WHERE (n)-[:FOLLOWS]->() OR (n)<-[:FOLLOWS]-() RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["FOLLOWS"]) or into(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="OR")
     add("exists-16", "spike", "MATCH (n:Person) WHERE NOT ((n)-[:FOLLOWS]->() OR (n)<-[:FOLLOWS]-()) RETURN n.name", "supported", lambda g: who(g, lambda g, n: not (out_of(g, n, ["FOLLOWS"]) or into(g, n, ["FOLLOWS"]))), ["n.name"], payload=P, note="NOT over OR")
     add("exists-17", "spike", "MATCH (n:Person) WHERE n.age > 20 AND (n)-[:KNOWS {since: 2020}]->() RETURN n.name", "supported", lambda g: who(g, lambda g, n: g.nodes[n]["age"] > 20 and any(e["props"].get("since") == 2020 for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="a property of the relationship in the predicate")
+    # #379: an equality on the id in the WHERE anchors the pattern (the answers are those of a scan; the seek only makes them cheap).
+    def ends_from(starts, lo, hi):
+        return lambda g: [[i] for i in sorted({p[-1]["target"] for p in knows_paths(g, lo, hi) if p[0]["source"] in starts})]
+
+    add("seek-01", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) WHERE id(a) = 'cid' RETURN DISTINCT id(b)", "supported", ends_from({"cid"}, 1, 3), ["id(b)"], payload=P, note="id(a) in the WHERE anchors the variable-length pattern")
+    add("seek-02", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) WHERE elementId(a) = 'bob' RETURN DISTINCT id(b)", "supported", ends_from({"bob"}, 1, 3), ["id(b)"], payload=P, note="elementId(a) anchors the same way")
+    add("seek-03", "spike", "MATCH (a)-[:KNOWS*1..2]->(b) WHERE a.id = 'ann' AND b.id <> 'bob' RETURN DISTINCT b.id", "supported", lambda g: [[i] for i in sorted({p[-1]["target"] for p in knows_paths(g, 1, 2) if p[0]["source"] == "ann"} - {"bob"})], ["b.id"], payload=P, note="a.id as the leftmost conjunct")
+    add("seek-04", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) WHERE id(a) IN ['bob', 'dee', 'nobody'] RETURN DISTINCT id(b)", "supported", ends_from({"bob", "dee"}, 1, 3), ["id(b)"], payload=P, note="a list of ids: the nodes of any of them, in node order")
+    add("seek-05", "spike", "MATCH (a) WHERE id(a) = 'cid' RETURN a.name", "supported", lambda g: [["Cid"]], ["a.name"], payload=P, note="the anchor of a single node")
+    add("seek-06", "spike", "MATCH (a) WHERE id(a) = 'nobody' RETURN a.name", "supported", lambda g: [], ["a.name"], payload=P, note="no node has the id")
+
     add("exists-18", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(g.nodes[e["target"]]["name"] == "Bob" for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="the pattern form of EXISTS, with a property of the far node")
     add("exists-19", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name", "supported", lambda g: who(g, nested), ["n.name"], payload=P, note="EXISTS inside the WHERE of an EXISTS")
     add("exists-20", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name", "supported", lambda g: [["Dee"]], ["n.name"], payload=P, note="a null variable matches nothing: the rows without m are dropped, Dee's m is Ann")

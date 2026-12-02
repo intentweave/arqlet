@@ -762,6 +762,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * nothing changes. The engine estimates for its own target (`native64` or `wasm32`).
      */
     async estimate(request) {
+      // An import without `limit` is estimated with the limit `import` defaults to (#380).
+      if (request?.op === 'import' && request.limit === undefined && Array.isArray(request.graph?.nodes)) {
+        request = {...request, limit: Math.min(request.graph.nodes.length, MAX_VIEW_LIMIT)};
+      }
       if (resident) return engineRun({op: 'estimate', request});
       const needsView = !['import', 'overview'].includes(request?.op);
       if (needsView && !snapshot) return {ok: false, error: 'Nothing imported yet.'};
