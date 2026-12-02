@@ -105,7 +105,7 @@ movement elsewhere.
 
 `depth: n` in a lens (one more key beside `groups`, `options`, `configSet`, `intent`): every path of the lens's groups is
 cut to its first `n` steps, so groups deeper than `n` fold into their ancestor and a node stays a direct child of the
-group at the cut (`depth: 0`: no groups). A depth beyond the deepest path changes nothing. The cut runs before the groups
+group at the cut (`depth: 0`: no groups). A depth beyond the deepest path changes nothing, and `depth: null` is the same as no depth (engine and client). The cut runs before the groups
 are read, so `compressGroups` composes with it, and it is deterministic. This is what a host did before sending a deep
 hierarchy; it now lives in the lens, so the cut and the lens switch together. A size bound (a group with fewer than `n`
 nodes is not split further) is not built; it needs a rule for which groups fold and is left for later.

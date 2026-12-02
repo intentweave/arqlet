@@ -642,7 +642,8 @@ export interface OverviewSession {
    * (the session keeps the last ones given) and `lens: name` applies one (the request's `options` merge with the lens's;
    * a key both give is refused); switching needs no new graph, and
    * `start: {carry: true}` carries places across the switch; `depth: n` in a lens cuts every path to its first `n` steps; `focus: nodeId` (with an earlier overview)
-   * anchors that node (and its linked neighbours in its new group) at their earlier places while the rest settles around. The client resends the registered lenses with every request
+   * anchors that node (and its linked neighbours in its new group) at their earlier places while the rest settles around;
+   * the answer's `focusHeld` says whether it held (else `focusDisplacement`). The client resends the registered lenses with every request
    * that names a lens. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */

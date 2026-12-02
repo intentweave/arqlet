@@ -298,6 +298,7 @@ test('a focus keeps its node in place across a lens switch', {skip: !engine}, as
     const switched = await s.layOut({options, lens: 'b', focus});
     assert.equal(switched.ok, true, switched.error);
     assert.deepEqual(at(switched.overview), at(first.overview));
+    assert.equal(switched.overview.focusHeld, true);
     const missing = await s.layOut({options, lens: 'a', focus: 'nope'});
     assert.equal(missing.ok, false);
     await s.close();
@@ -317,6 +318,9 @@ test('a lens depth cuts the paths, in both kinds of session', {skip: !engine}, a
     // The same lens again continues on its clusters (the cut is part of the client's cluster key).
     const again = await s.layOut({options, lens: 'deep', start: {}});
     assert.equal(again.ok, true, again.error);
+    const nulled = createOverviewSession(engine, {resident});
+    assert.deepEqual(await nulled.open(graph, {options, lenses: {n: {groups: cut, depth: null}}, lens: 'n'}), expected);
+    await nulled.close();
     await s.close();
   }
 });

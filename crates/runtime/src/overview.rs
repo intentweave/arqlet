@@ -758,7 +758,7 @@ fn resolve_lens(
     }
     // `depth` (ADR 0034): the groups below that depth fold into their ancestor, so a node stays a direct child of the
     // group at the cut (0: no groups at all). Cut before the groups are read, so that `compressGroups` runs after.
-    if let Some(depth) = definition.get("depth") {
+    if let Some(depth) = definition.get("depth").filter(|d| !d.is_null()) {
         let depth = depth
             .as_u64()
             .ok_or_else(|| format!("Overview lens {name}: depth must be a number of levels >= 0"))?
@@ -1133,6 +1133,20 @@ fn lay_out(
         }
         _ => None,
     };
+    // `focus` (ADR 0034): the anchor holds when the focus node is where it was; else say how far it moved.
+    let (focus_held, focus_displacement) = match (focus_of(v)?, from_places) {
+        (Some(focus), Some((places, _, _))) => {
+            let at = h.ids.iter().position(|id| *id == focus);
+            match (at, places.get(&focus)) {
+                (Some(at), Some(place)) => {
+                    let d = round((x[at] - place.x).hypot(y[at] - place.y));
+                    (Some(d <= 0.02), (d > 0.02).then_some(d))
+                }
+                _ => (None, None),
+            }
+        }
+        _ => (None, None),
+    };
     let ignored_samples = ignored_samples_of(v)?;
     let mut overview = Overview {
         schema_version: 1,
@@ -1182,6 +1196,8 @@ fn lay_out(
         work,
         fill,
         movement,
+        focus_held,
+        focus_displacement,
         shown_by,
         ignored_counts: None,
     };
@@ -1194,7 +1210,9 @@ fn lay_out(
 /// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
 /// representation, which may have changed, so the whole overview is answered).
 fn positions_only(v: &Value) -> bool {
-    v["positionsOnly"].as_bool() == Some(true) && v["shownBy"].as_bool() != Some(true)
+    v["positionsOnly"].as_bool() == Some(true)
+        && v["shownBy"].as_bool() != Some(true)
+        && v.get("focus").is_none_or(Value::is_null)
 }
 
 /// `shownBy` (#355): for every node, the outermost ancestor (or itself) that the representation collapses, else itself.

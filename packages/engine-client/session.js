@@ -1118,7 +1118,7 @@ function placesAtIndex(o, start) {
 // A `lens` (ADR 0034) brings its groups and options, from the request's `lenses` or those registered before (`lenses`).
 const clustersOf = (options, lens, lenses) => {
   const def = lens ? lenses?.[lens] : null;
-  const cut = groups => def?.depth === undefined || !groups ? groups : Object.fromEntries(Object.entries(groups).map(([id, path]) => [id, path.slice(0, def.depth)]));
+  const cut = groups => def?.depth == null || !groups ? groups : Object.fromEntries(Object.entries(groups).map(([id, path]) => [id, path.slice(0, def.depth)]));
   const o = def ? {...def.options, ...options, groups: cut(def.groups ?? def.options?.groups) ?? options?.groups} : options;
   return JSON.stringify([o?.communities ?? 120, o?.satellites ?? 0, o?.groups ?? null, o?.hubs ?? null, o?.compressGroups ?? false]);
 };
@@ -1166,7 +1166,7 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
         // What became of places by id, the work report (`workBudget`) and the fill report (`start.fill`) belong to the answer
         // that was asked with them.
         // and so does the movement of a carried switch (`start.carry`).
-        const {continuation: _earlier, work: _work, fill: _fill, movement: _movement, ...kept} = last;
+        const {continuation: _earlier, work: _work, fill: _fill, movement: _movement, focusHeld: _held, focusDisplacement: _displaced, ...kept} = last;
         return {...answer, overview: {...kept, ...moved}};
       }
       return answer;

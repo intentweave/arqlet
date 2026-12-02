@@ -479,7 +479,7 @@ await session.layOut({options: {communities: 0}, lens: 'folders', focus: 'svc/a'
   `compressGroups` runs after the cut.
 - `focus: nodeId` continues from the last overview by id (as `start: {carry: true}`) and anchors that node (and its linked
   neighbours in its new group): they are held where they started while the rest settles around them, so the node keeps
-  its place exactly. It is not part of a lens. A node in several groups is not built yet (ADR 0034).
+  its place exactly. The answer has `focusHeld` (and `focusDisplacement` when false): the anchor is best effort, and a node whose new container had nothing carried is placed fresh and moves. A request with `focus` is answered whole. `depth: null` means no depth. It is not part of a lens. A node in several groups is not built yet (ADR 0034).
 
 Tests: `crates/runtime/tests/overview_lenses.rs`.
 

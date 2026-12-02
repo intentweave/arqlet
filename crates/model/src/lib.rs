@@ -4202,6 +4202,16 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// Provisional (ADR 0034), for a request with `focus`: whether the focus node stands where it stood (the anchor held).
+    /// It does not when its new group or container had nothing carried to hold it: it is placed fresh, and
+    /// `focus_displacement` says how far it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_held: Option<bool>,
+    /// Provisional (ADR 0034): how far the focus node moved from its earlier place, when it was not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_displacement: Option<f64>,
     /// Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
     /// shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
     /// of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is
@@ -4802,6 +4812,16 @@ pub struct OverviewPositions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// Provisional (ADR 0034), for a request with `focus`: whether the focus node stands where it stood (the anchor held).
+    /// It does not when its new group or container had nothing carried to hold it: it is placed fresh, and
+    /// `focus_displacement` says how far it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_held: Option<bool>,
+    /// Provisional (ADR 0034): how far the focus node moved from its earlier place, when it was not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_displacement: Option<f64>,
     /// For a request with `ignoredSamples` (`Overview::ignored_counts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -4825,6 +4845,8 @@ impl OverviewPositions {
             work: overview.work,
             fill: overview.fill,
             movement: overview.movement,
+            focus_held: overview.focus_held,
+            focus_displacement: overview.focus_displacement,
             ignored_counts: overview.ignored_counts,
         }
     }

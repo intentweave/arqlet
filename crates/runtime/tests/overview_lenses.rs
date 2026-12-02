@@ -318,3 +318,65 @@ fn an_anchored_focus_keeps_its_node_through_two_levels_for_any_thread_count() {
     assert_eq!(at(&b["overview"]), at(&a["overview"]));
     assert_eq!(first(4), (a, b));
 }
+
+#[test]
+fn a_focus_reports_whether_it_was_held() {
+    let (graph, lenses) = blocks(60);
+    let mut s = OverviewSession::default();
+    let a = s.run(&json!({"op": "overview", "graph": graph, "lenses": lenses, "lens": "coarse", "options": {"communities": 0}}), 1);
+    assert!(a["overview"].get("focusHeld").is_none());
+    let b = s.run(
+        &json!({"op": "overview", "lens": "other", "focus": "n17", "options": {"communities": 0}}),
+        1,
+    );
+    assert_eq!(b["overview"]["focusHeld"], true);
+    assert!(b["overview"].get("focusDisplacement").is_none());
+    // Places by id without `carry`: nothing is carried to hold the focus, so it is placed fresh and the answer says so.
+    let o = &a["overview"];
+    let nodes: serde_json::Map<String, Value> = o["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let mut p = json!({"x": o["x"][i], "y": o["y"][i], "r": o["r"][i]});
+            if o["parent"][i].as_i64().unwrap() >= 0 {
+                p["parent"] = o["ids"][o["parent"][i].as_u64().unwrap() as usize].clone();
+            }
+            (id.as_str().unwrap().to_string(), p)
+        })
+        .collect();
+    let fresh = stateless(json!({"op": "overview", "graph": graph,
+        "options": {"communities": 0, "groups": lenses["other"]["groups"]},
+        "start": {"nodes": nodes}, "focus": "n17"}));
+    assert_eq!(fresh["ok"], true, "{fresh}");
+    let f = &fresh["overview"];
+    let at = |o: &Value| {
+        let i = o["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|x| x == "n17")
+            .unwrap();
+        (o["x"][i].as_f64().unwrap(), o["y"][i].as_f64().unwrap())
+    };
+    let ((fx, fy), (ox, oy)) = (at(f), at(o));
+    let d = (fx - ox).hypot(fy - oy);
+    assert_eq!(f["focusHeld"], d <= 0.02);
+    assert_eq!(f.get("focusDisplacement").is_some(), d > 0.02);
+    assert!(
+        d > 0.02,
+        "this switch moves the focus when nothing is carried: {d}"
+    );
+}
+
+#[test]
+fn a_null_depth_is_no_depth() {
+    let with = |depth: Value| {
+        stateless(
+            json!({"op": "overview", "graph": graph(), "lenses": {"x": {"groups": folders(), "depth": depth}},
+            "lens": "x", "options": {"communities": 0}}),
+        )
+    };
+    assert_eq!(with(json!(null)), fresh(folders()));
+}
