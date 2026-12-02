@@ -12,3 +12,9 @@ cargo feature `query` (off by default).
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
+
+## Trademarks
+
+The query layer reads a subset of the Cypher® query language as described by the
+[openCypher](https://opencypher.org/) project. Arqlet is developed independently of Neo4j, Inc., which neither
+endorses nor sponsors it. Cypher® and Neo4j® are registered trademarks of Neo4j, Inc.

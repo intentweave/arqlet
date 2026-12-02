@@ -1163,6 +1163,9 @@ impl PreparedImport {
                 bounded,
                 ..
             } => {
+                // (#387) The graph the view shows is its own source: shared from the placeholder on, so that a key recorded
+                // for the source graph (`revisionKey`) binds to it before the first layout, which keeps it.
+                snapshot.source_graph = Some(std::sync::Arc::new(snapshot.graph.clone()));
                 snapshot.options = options.clone();
                 snapshot.omitted_unresolved_edges = *omitted;
                 bounded

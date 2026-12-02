@@ -153,3 +153,46 @@ fn details_name_what_a_node_and_a_line_stand_for() {
     };
     assert_eq!(typed.node.unwrap().shown_as.as_deref(), Some("p"));
 }
+
+/// #387: with `levelOfDetail` an edge between two drawn boxes in different containers is lifted onto the containers (here
+/// one line p11 -> p1 for both edges). `details` of the edge names the line that carries it, and the line lists both edges by
+/// their direction, in a resident session and on a snapshot alike.
+#[test]
+fn details_of_an_edge_lifted_onto_an_opposite_line_names_the_line() {
+    use serde_json::json;
+    let node = |id: &str, parent: Option<&str>| {
+        let kind = if parent.is_some() {
+            "module"
+        } else {
+            "package"
+        };
+        json!({"id": id, "kind": kind, "label": id, "parentId": parent})
+    };
+    let graph = json!({"nodes": [node("p1", None), node("p11", None), node("a", Some("p1")), node("c", Some("p1")),
+        node("b", Some("p11")), node("d", Some("p11"))],
+        "edges": [{"id": "e1", "kind": "tests", "source": "d", "target": "c"},
+            {"id": "e2", "kind": "imports", "source": "a", "target": "b"}]});
+    let request = json!({"op": "import", "graph": graph, "limit": 100, "options": {"levelOfDetail": {"nodes": 250}}});
+    let mut s = arqlet_runtime::engine_session::EngineSession::new();
+    let imported = s.run_value(&request);
+    assert_eq!(imported["ok"], true, "{imported}");
+    let routes = imported["scene"]["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1, "{routes:?}");
+    assert_eq!(routes[0]["id"], "e1");
+    let stateless =
+        serde_json::from_str::<serde_json::Value>(&arqlet_runtime::dispatch(&request.to_string()))
+            .unwrap();
+    let snapshot = stateless["snapshot"].clone();
+    let by_dispatch = serde_json::from_str::<serde_json::Value>(&arqlet_runtime::dispatch(
+        &json!({"op": "details", "snapshot": snapshot, "edgeId": "e2"}).to_string(),
+    ))
+    .unwrap();
+    let by_session = s.run_value(&json!({"op": "details", "edgeId": "e2"}));
+    for answer in [by_session, by_dispatch] {
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["edge"]["route"], "e1", "{answer}");
+        assert_eq!(answer["route"]["id"], "e1", "{answer}");
+        assert_eq!(answer["route"]["edges"], json!(["e1"]), "{answer}");
+        assert_eq!(answer["route"]["opposite"], json!(["e2"]), "{answer}");
+    }
+}

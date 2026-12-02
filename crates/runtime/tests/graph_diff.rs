@@ -1007,3 +1007,37 @@ fn a_revision_key_stands_for_the_graph_it_was_recorded_for() {
     let text: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(text["empty"], true);
 }
+
+/// #387: `revisionKey` right after a deferred import records the key without a layout (the placeholder shares its source graph), and the key stands for the graph through the first layout.
+#[test]
+fn a_revision_key_is_recorded_right_after_a_deferred_import() {
+    let flat = json!({"nodes": [{"id": "a", "kind": "m", "label": "a"}, {"id": "b", "kind": "m", "label": "b"}],
+        "edges": [{"id": "e", "kind": "k", "source": "a", "target": "b"}]});
+    for graph in [flat, revision()] {
+        check_deferred_key(&graph);
+    }
+}
+
+fn check_deferred_key(graph: &Value) {
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": graph, "limit": 1000, "layout": "defer"})));
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey", "set": "k1"})))["revisionKey"],
+        "k1"
+    );
+    // Recording the key makes no layout: the deferred import stays deferred.
+    assert!(s.layout_pending(), "revisionKey made the first layout");
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        "k1"
+    );
+    assert!(s.layout_pending());
+    // The first layout (a request that needs it) keeps the source graph, so the key survives it.
+    ok(s.run_value(&json!({"op": "scene"})));
+    assert!(!s.layout_pending());
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "revisionKey"})))["revisionKey"],
+        "k1"
+    );
+    ok(s.run_value(&json!({"op": "diff", "revisionKey": "k1", "scene": false})));
+}

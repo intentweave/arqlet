@@ -444,8 +444,9 @@ fn route_details(
     let candidates: Vec<&arqlet_model::Edge> = match reads {
         None => canonical.edges.iter().collect(),
         Some(reads) => {
-            let mut at: Vec<u32> = map.region(reads, &source);
-            at.extend(map.region(reads, &target));
+            let lifted = snapshot.options.lifts_edges();
+            let mut at: Vec<u32> = map.region(reads, &source, lifted);
+            at.extend(map.region(reads, &target, lifted));
             let mut edges = reads.edges_at(at);
             edges.extend(reads.edge(id));
             edges.sort_unstable();
@@ -460,7 +461,9 @@ fn route_details(
         if map.route_of(&e.id, &None).as_deref() != Some(id) {
             continue;
         }
-        let forth = map.owner(&e.source).as_deref() == Some(source.as_str());
+        // (#387) In a view that lifts edges the line's end can be a container above the box that shows the edge's end.
+        let forth = map.owner(&e.source).as_deref() == Some(source.as_str())
+            || map.up(&e.source).any(|x| x == source);
         let (list, count) = if forth {
             (&mut edges, &mut edge_count)
         } else {
