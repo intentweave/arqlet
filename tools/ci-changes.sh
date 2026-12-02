@@ -2,7 +2,7 @@
 # Which CI jobs a change needs. Reads the changed paths (one per line) on standard input and prints, as `name=true|false`:
 #   rust     the Rust tests and the minimum-version check (anything that is not documentation and not JavaScript-only)
 #   wasm_js  the WASM and JavaScript jobs (anything that is not documentation)
-# Documentation only: docs/, any *.md, benchmarks/results/. JavaScript only: packages/, apps/, examples/ and the pnpm
+# Documentation only: docs/, any *.md, benchmarks/results/. JavaScript only: packages/, apps/, examples/, tests/ and the pnpm
 # files at the root, except what the Rust tests read (examples/fixtures, examples/cypher, packages/viewer/fixtures,
 # packages/contracts/src/generated). Any other path, a `.github/` file or a no change at all is treated as everything.
 # Used by .github/workflows/ci.yml and platforms.yml on pull requests; `main` and releases do not ask.
@@ -16,7 +16,7 @@ while IFS= read -r f; do
   case "$f" in
     docs/*|*.md|benchmarks/results/*) continue ;;
     examples/fixtures/*|examples/cypher/*|packages/viewer/fixtures/*|packages/contracts/src/generated/*) rust=true ;;
-    packages/*|apps/*|examples/*|pnpm-lock.yaml|pnpm-workspace.yaml|package.json) ;;
+    packages/*|apps/*|examples/*|tests/*|pnpm-lock.yaml|pnpm-workspace.yaml|package.json) ;;
     *) rust=true ;;
   esac
   wasm_js=true

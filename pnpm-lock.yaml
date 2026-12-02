@@ -116,7 +116,23 @@ importers:
         specifier: workspace:^
         version: link:../contracts
 
+  tests/e2e:
+    dependencies:
+      '@arqlet/engine-client':
+        specifier: workspace:*
+        version: link:../../packages/engine-client
+      '@arqlet/node':
+        specifier: workspace:*
+        version: link:../../packages/node
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.6.1
+        version: 0.6.1
+
 packages:
+
+  '@electric-sql/pglite@0.6.1':
+    resolution: {integrity: sha512-vdKk6mgzw8uqouCyPa20eNhPafF1OI5LXTvdWBj2plJhDHT2j5ohDdVdZUClJrWwU5MZZB018z68qZec/JmjRw==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -729,6 +745,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@electric-sql/pglite@0.6.1': {}
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
