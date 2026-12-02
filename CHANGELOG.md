@@ -6,13 +6,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 ## Unreleased
 
 - **Overview lenses: named viewpoints on the same graph (#356, ADR 0034; provisional, opt-in).** `lenses: {name: {groups?, options?,
-  configSet?, intent?}}` on an overview request registers lenses (a session keeps the last ones given; the client resends them) and
+  configSet?, intent?, depth?}}` on an overview request registers lenses (a session keeps the last ones given; the client resends them) and
   `lens: name` applies one, so a host switches between folder path, modules, containment ... without a new import. A lens only
   groups and hides (the representation of its `configSet` and `intent`; the overview has no separate filter) and holds no per-user
   state, which belongs to the view (ADR 0033). The request's `options` merge with the lens's; a key both give is refused. A
   switch A, B, A gives the answers of fresh requests; without the fields answers are unchanged. `focus: nodeId` keeps a node at
-  its earlier place across a switch (rigid shift; `benchmarks/results/lenses-20261202.md`). Typed in `@arqlet/contracts`
-  (`OverviewLens`) and `session.d.ts`. Cut depth and multiple membership are next steps in the ADR.
+  its earlier place across a switch: it and its linked neighbours in its new group are anchors, held where they started in
+  every container while the rest settles around them (`benchmarks/results/lenses-20261202.md`). `depth: n` in a lens cuts
+  every path to its first `n` steps, so deeper groups fold into their ancestor. Typed in `@arqlet/contracts`
+  (`OverviewLens`) and `session.d.ts`. Multiple membership is a next step in the ADR.
 
 - **Overview: group ids, compressed chains, `shownBy`, compact `ignored` (#355; provisional, all opt-in).** A step of a path in
   the option `groups` may be `{id, label?}`: the group node gets that id, so two groups with the same label no longer collide

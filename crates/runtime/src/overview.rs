@@ -355,6 +355,34 @@ fn hints_of(
                 }
             }
         };
+        // Provisional (ADR 0034): `focus` (and its neighbours) keep their earlier places as anchors across the switch.
+        if let Some(focus) = focus_of(v)? {
+            let at = *index
+                .get(focus.as_str())
+                .ok_or_else(|| format!("Overview focus {focus} is not a node of the overview"))?;
+            if from_places.is_none_or(|(places, _, _)| !places.contains_key(&focus)) {
+                return Err(format!(
+                    "Overview focus {focus} has no earlier place (start.nodes or start.carry)"
+                ));
+            }
+            previous.anchors.push(at);
+            if FOCUS_NEIGHBOURS {
+                let mut near: Vec<usize> = h
+                    .edges
+                    .iter()
+                    .filter_map(|&(a, b)| {
+                        (a == at && b != at)
+                            .then_some(b)
+                            .or((b == at && a != at).then_some(a))
+                    })
+                    .filter(|n| !previous.anew.contains(n) || previous.carried.contains(n))
+                    .filter(|&n| h.parent[n] == h.parent[at])
+                    .collect();
+                near.sort_unstable();
+                near.dedup();
+                previous.anchors.extend(near);
+            }
+        }
         // `settle: true` lets the changed containers settle again (for a host that animates the change).
         previous.settle = start["settle"].as_bool().unwrap_or(false);
         if let Some(moved) = start.get("moved") {
@@ -408,8 +436,17 @@ fn hints_of(
         }
         hints.start = Some(previous);
     }
+    if let (None, Some(focus)) = (&hints.start, focus_of(v)?) {
+        return Err(format!(
+            "Overview focus {focus} has no earlier place (start.nodes or start.carry)"
+        ));
+    }
     Ok((hints, continuation, ignored))
 }
+
+/// Whether `focus` anchors, besides the node, its linked neighbours that its new group holds too (ADR 0034). Measured
+/// (`benchmarks/results/lenses-20261202.md`): all neighbours as anchors moved every node more; those of its group do not.
+const FOCUS_NEIGHBOURS: bool = true;
 
 /// `focus` of a request (ADR 0034, provisional): the id of the node that keeps its earlier place.
 fn focus_of(v: &Value) -> Result<Option<String>, String> {
@@ -690,14 +727,14 @@ fn resolve_lens(
         .and_then(|l| l.get(name))
         .ok_or_else(|| format!("Overview lens {name} is not among the lenses"))?;
     let definition = definition.as_object().ok_or_else(|| {
-        format!("Overview lens {name} must be an object {{groups?, options?, configSet?, intent?}}")
+        format!("Overview lens {name} must be an object {{groups?, options?, configSet?, intent?, depth?}}")
     })?;
     if let Some(key) = definition
         .keys()
-        .find(|k| !["groups", "options", "configSet", "intent"].contains(&k.as_str()))
+        .find(|k| !["groups", "options", "configSet", "intent", "depth"].contains(&k.as_str()))
     {
         return Err(format!(
-            "Overview lens {name} has the key {key}; a lens is {{groups?, options?, configSet?, intent?}} (groups alone are not a lens)"
+            "Overview lens {name} has the key {key}; a lens is {{groups?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
         ));
     }
     let mut resolved = without_graph(v);
@@ -718,6 +755,21 @@ fn resolve_lens(
             ));
         }
         from_lens.insert("groups".into(), groups.clone());
+    }
+    // `depth` (ADR 0034): the groups below that depth fold into their ancestor, so a node stays a direct child of the
+    // group at the cut (0: no groups at all). Cut before the groups are read, so that `compressGroups` runs after.
+    if let Some(depth) = definition.get("depth") {
+        let depth = depth
+            .as_u64()
+            .ok_or_else(|| format!("Overview lens {name}: depth must be a number of levels >= 0"))?
+            as usize;
+        if let Some(Value::Object(groups)) = from_lens.get_mut("groups") {
+            for path in groups.values_mut() {
+                if let Value::Array(steps) = path {
+                    steps.truncate(depth);
+                }
+            }
+        }
     }
     for (key, value) in from_lens {
         if resolved["options"].get(&key).is_some() {
@@ -1069,28 +1121,10 @@ fn lay_out(
             .collect::<Vec<String>>()
     });
     let count = |n: usize| n as u32;
-    let (mut x, mut y) = (
+    let (x, y) = (
         o.x.iter().map(|&x| round(x)).collect::<Vec<f64>>(),
         o.y.iter().map(|&y| round(y)).collect::<Vec<f64>>(),
     );
-    // Provisional (ADR 0034, step 2): `focus` keeps one node at its earlier place; the whole overview is shifted rigidly.
-    if let Some(focus) = focus_of(v)? {
-        let at = h
-            .ids
-            .iter()
-            .position(|id| *id == focus)
-            .ok_or_else(|| format!("Overview focus {focus} is not a node of the overview"))?;
-        let place = from_places
-            .and_then(|(places, _, _)| places.get(&focus))
-            .ok_or_else(|| {
-                format!("Overview focus {focus} has no earlier place (start.nodes or start.carry)")
-            })?;
-        let (dx, dy) = (place.x - x[at], place.y - y[at]);
-        for (px, py) in x.iter_mut().zip(y.iter_mut()) {
-            *px = round(*px + dx);
-            *py = round(*py + dy);
-        }
-    }
     let root_radius = round(o.root_radius);
     let shown_by = flag_of(v, "shownBy")?.then(|| shown_by_of(h, &kinds, &kind, &representation));
     let movement = match from_places {

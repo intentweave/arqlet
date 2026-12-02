@@ -10,4 +10,8 @@ import type { OverviewLayoutOptions } from "./OverviewLayoutOptions";
  * overview's existing mechanism) and layout `options`. It holds no per-user state (focus, positions, what is open);
  * that belongs to the view. The whole graph stays the model: a lens only groups and hides.
  */
-export type OverviewLens = { groups?: { [key in string]: Array<GroupStep> }, options?: OverviewLayoutOptions, configSet?: ConfigSet, intent?: OverviewIntent, };
+export type OverviewLens = { groups?: { [key in string]: Array<GroupStep> }, options?: OverviewLayoutOptions, configSet?: ConfigSet, intent?: OverviewIntent,
+/**
+ * Groups deeper than this many levels fold into their ancestor: a path is cut to its first `depth` steps (0: none).
+ */
+depth?: number, };

@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional; step 1 (named lenses and switching) and step 2 (focus) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional; step 1 (named lenses and switching) and step 2 (focus) and step 3 (cut depth) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -34,7 +34,7 @@ it is the same. Per-user state (focus, positions, open containers) stays out of 
 
 ### 1. A lens is groups, representation and options
 
-`lenses: {name: {groups?, options?, configSet?, intent?}}`, nothing else (a bare `groups` definition is refused: the
+`lenses: {name: {groups?, options?, configSet?, intent?, depth?}}`, nothing else (a bare `groups` definition is refused: the
 feature is unreleased):
 
 - `groups`: node id to a path of steps, each a name or `{id, label?}`, exactly `options.groups` (#355 ids).
@@ -78,32 +78,37 @@ group, linked to the primary by the same mechanism as hub references, and counte
 a host can highlight all places of a node. Not built; the graph stays a tree in every answer, so layout, routing of
 edges and the columnar answer keep their shape.
 
-### 3. Switching with a focus (step 2, built)
+### 3. Switching with a focus (step 2, built; anchored)
 
 `start.carry` places new leaves at their earlier absolute places, then arranges each container with the forces from
 those places and centres it again, passing the shift up. Containers of the new lens have no earlier disc, so their radii
 are measured anew, and the forces and separation move every leaf; nothing is pinned, so even the leaf the user looks at
 moves with the rest.
 
-`focus: nodeId` (provisional) is view state, so it is a request field and not part of a lens. It continues from the last overview by id as `start: {carry: true}` does (or from
-`start.nodes`), lays out, and then shifts the whole overview rigidly so that the focus node stands exactly where it
-stood. Deterministic (a translation of the answer, rounded to hundredths), identical for any thread count. A focus that
-is not a node of the overview, or has no earlier place, is refused. The overview is no longer centred on the origin after
-a focus switch. Not done: keeping the focus node's group in place when both lenses show it in a group with the same id
-(a rigid shift can hold only one point); neighbours pulled harder than the rest.
+`focus: nodeId` (provisional) is view state, so it is a request field and not part of a lens. It continues from the last
+overview by id (as `start: {carry: true}`, or from `start.nodes`) and makes the focus node an **anchor**: in every
+container with carried children, the child that is or holds the focus (and, in the focus node's new group, the children
+linked to it that have an earlier place) is held where it started, as the drag mechanism holds a moved node
+(`simulate_held` with several held children, `anchored`), while the others settle around it; the holder of the focus keeps
+its absolute place through every level, so the focus node stands exactly where it stood and the overview stays centred on
+the origin. A first version shifted the finished overview rigidly instead; it kept the node but moved every other node
+more (see the results). Deterministic (no randomness; the same for any thread count). A focus that is not a node of the
+overview, or has no earlier place, is refused. Not done: anchoring the focus's neighbours in other groups (tried: it
+moved every node more, see the results) and the focus's group when both lenses show it under one id.
 
 Measured (`benchmarks/results/lenses-20261202.md`, one generated graph, 2000 nodes, 10 foci): the focus node moves 0
-instead of 227 units; its direct neighbours move 188 instead of 246; but the mean movement of all nodes grows from 233 to
-329, since the shift moves what carry had kept. It gives a fixed point and a steadier neighbourhood, not less movement
-overall.
+instead of 227 units; its direct neighbours move 194 instead of 246; the mean movement of all nodes is 278 against 233 for
+plain carry and 329 for the rigid shift. An anchor gives a fixed point and a steadier neighbourhood at some cost in
+movement elsewhere.
 
-### 4. Cut depth (next step)
+### 4. Cut depth (step 3, built)
 
-`cut` per lens (`lenses: {name: {groups, cut}}`, one more key of the lens): a depth
-beyond which a path is shortened (the deeper steps are dropped, the nodes stay direct children of the group at the
-cut), or a size, `{maxChildren: n}`, below which a group is not split further. This is what a host does today before
-sending a deep hierarchy; it moves into the engine and into the lens key, so that the cut and the lens switch together.
-`compressGroups` composes with it (it runs after the cut).
+`depth: n` in a lens (one more key beside `groups`, `options`, `configSet`, `intent`): every path of the lens's groups is
+cut to its first `n` steps, so groups deeper than `n` fold into their ancestor and a node stays a direct child of the
+group at the cut (`depth: 0`: no groups). A depth beyond the deepest path changes nothing. The cut runs before the groups
+are read, so `compressGroups` composes with it, and it is deterministic. This is what a host did before sending a deep
+hierarchy; it now lives in the lens, so the cut and the lens switch together. A size bound (a group with fewer than `n`
+nodes is not split further) is not built; it needs a rule for which groups fold and is left for later.
 
 ### 5. Fit with ADR 0033
 
@@ -127,7 +132,6 @@ different lenses at the same time without a copy of the graph. Today's single ov
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
 - Built (step 1): `lenses`, `lens`, switching in a session and without one, `start.carry` across a switch as today
   (unchanged: it keeps what it kept), typed in `@arqlet/contracts` and `session.d.ts`.
-- Next steps, in this order: (a) the group of the focus, and a pull on its neighbourhood instead of the rigid shift alone; (b) cut depth per lens or by
-  size; (c) multiple membership with references; (d) a per-lens hierarchy cache in a session, if switching back is
-  measured to be slow (no figure exists yet); (e) lenses as part of ADR 0033's view descriptor when it is built.
+- Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) multiple membership with references; (c) a per-lens hierarchy cache in a session, if switching back is
+  measured to be slow (no figure exists yet); (d) lenses as part of ADR 0033's view descriptor when it is built.
 - No performance claim is made.

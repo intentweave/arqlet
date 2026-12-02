@@ -253,6 +253,11 @@ pub struct Previous {
     /// previous places with the moved node held where it was put (the first one of a container; the others are only
     /// put), and is not centred again, so that nothing else jumps.
     pub moved: BTreeMap<usize, (f64, f64)>,
+    /// Provisional (ADR 0034): nodes that keep their earlier absolute places across a switch of partition, the most
+    /// important first (a focus, then its neighbours). In a container with carried children, each child that is or holds
+    /// an anchor is held where it started while the others settle around it, and the first of them keeps its absolute
+    /// place (`anchored`). Empty: as without anchors.
+    pub anchors: Vec<usize>,
     /// Provisional: nodes without a place in their container, by index (new, or moved there from elsewhere): placed
     /// among the others, which make room (or settle). A node with `centre` and `radius` keeps its inner arrangement all
     /// the same. A container whose children are all here is arranged as without a start.
@@ -1510,7 +1515,7 @@ fn arrange_core(
                     x[j] = (p.0 - origin.0, p.1 - origin.1);
                 }
                 let (pin, at) = (held[0].0, x[held[0].0]);
-                if !simulate_held(&mut x, &r, &links, options, DRAG_ALPHA, Some(pin), meter) {
+                if !simulate_held(&mut x, &r, &links, options, DRAG_ALPHA, &[pin], meter) {
                     return None;
                 }
                 let overlaps = separate(&mut x, &r, options.gap, meter)?;
@@ -1528,11 +1533,26 @@ fn arrange_core(
                 return anchored(x, &r, options, overlaps, (j, at), recentre, meter);
             }
             if carrying {
+                // Children that are or hold an anchor stay where they started, the first anchor's holder first.
+                let mut pins: Vec<usize> = Vec::new();
+                for &a in &previous.anchors {
+                    let mut at = Some(a);
+                    while let Some(n) = at {
+                        if let Some(j) = members.iter().position(|&m| m == n) {
+                            if !pins.contains(&j) {
+                                pins.push(j);
+                            }
+                            break;
+                        }
+                        at = h.parent[n];
+                    }
+                }
+                let before = pins.first().map(|&j| x[j]);
                 // Children carried from another partition (#239): the forces gather them from their places, then the
                 // separation; the container is centred again and its parent places it by the shift, so that they keep
                 // their absolute places as far as the forces let them (the top level stays centred on the origin).
                 let mut x = x;
-                if !simulate_held(&mut x, &r, &links, options, CARRY_ALPHA, None, meter) {
+                if !simulate_held(&mut x, &r, &links, options, CARRY_ALPHA, &pins, meter) {
                     return None;
                 }
                 let mut overlaps = separate(&mut x, &r, options.gap, meter)?;
@@ -1541,6 +1561,9 @@ fn arrange_core(
                         return None;
                     }
                     overlaps = separate(&mut x, &r, options.gap, meter)?;
+                }
+                if let (Some(at), Some(&pin)) = (before, pins.first()) {
+                    return anchored(x, &r, options, overlaps, (pin, at), recentre, meter);
                 }
                 return in_place(x, &r, options, overlaps, recentre, meter);
             }
@@ -1584,7 +1607,7 @@ fn arrange_core(
         None => spiral(&r, &links, options.gap),
     };
     let alpha = if start.is_some() { SETTLE_ALPHA } else { 1. };
-    if !simulate_held(&mut x, &r, &links, options, alpha, None, meter) {
+    if !simulate_held(&mut x, &r, &links, options, alpha, &[], meter) {
         return None;
     }
     let mut overlaps = separate(&mut x, &r, options.gap, meter)?;
@@ -1898,10 +1921,10 @@ fn simulate_held(
     links: &[(usize, usize, f64)],
     options: &OverviewOptions,
     start_alpha: f64,
-    held: Option<usize>,
+    held: &[usize],
     meter: &mut dyn Meter,
 ) -> bool {
-    let pin = held.map(|h| (h, x[h]));
+    let pins: Vec<(usize, (f64, f64))> = held.iter().map(|&h| (h, x[h])).collect();
     let k = x.len();
     let ticks = options.ticks.max(1);
     let mut degree = vec![0f64; k];
@@ -1952,7 +1975,7 @@ fn simulate_held(
             x[i].0 += v[i].0;
             x[i].1 += v[i].1;
         }
-        if let Some((h, at)) = pin {
+        for &(h, at) in &pins {
             x[h] = at;
             v[h] = (0., 0.);
         }

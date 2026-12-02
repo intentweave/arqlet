@@ -304,6 +304,23 @@ test('a focus keeps its node in place across a lens switch', {skip: !engine}, as
   }
 });
 
+test('a lens depth cuts the paths, in both kinds of session', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const deep = Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`, `b${i % 3}`]]));
+  const cut = Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]));
+  const options = {communities: 0};
+  const plain = createOverviewSession(engine, {resident: false});
+  const expected = await plain.open(graph, {options: {...options, groups: cut}});
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    assert.deepEqual(await s.open(graph, {options, lenses: {deep: {groups: deep, depth: 1}}, lens: 'deep'}), expected);
+    // The same lens again continues on its clusters (the cut is part of the client's cluster key).
+    const again = await s.layOut({options, lens: 'deep', start: {}});
+    assert.equal(again.ok, true, again.error);
+    await s.close();
+  }
+});
+
 test('a trace follows only the edge kinds asked for', {skip: !engine}, async () => {
   const kinds = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'file', label: id})), edges: [
     {id: 'ab', kind: 'calls', source: 'a', target: 'b'}, {id: 'bc', kind: 'imports', source: 'b', target: 'c'}]};

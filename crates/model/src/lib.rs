@@ -4989,6 +4989,10 @@ pub struct OverviewLens {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub intent: Option<OverviewIntent>,
+    /// Groups deeper than this many levels fold into their ancestor: a path is cut to its first `depth` steps (0: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub depth: Option<u32>,
 }
 
 /// Provisional (#355): one step of a node's path in the overview option `groups`: a name (the group's id is then derived

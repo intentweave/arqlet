@@ -457,7 +457,7 @@ o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
   answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
 
 **Several viewpoints on the same graph: lenses (provisional, ADR 0034, #356).** A lens is a named, reusable definition:
-`{groups?, options?, configSet?, intent?}`. The graph stays the model; a lens only groups it and chooses what the
+`{groups?, options?, configSet?, intent?, depth?}`. The graph stays the model; a lens only groups it and chooses what the
 representation collapses (there is no separate filter). What is open, the focus and pinned positions are the view's
 state, sent per request. Give the definitions once and switch by name; the graph is not sent again.
 
@@ -474,8 +474,12 @@ await session.layOut({options: {communities: 0}, lens: 'folders', focus: 'svc/a'
   not a lens), is refused.
 - A request that gives `lenses` replaces the set the session had; the client resends the registered ones with every
   request that names a lens, so an engine that lost its session is told again.
-- `focus: nodeId` continues from the last overview by id (as `start: {carry: true}`) and shifts the whole overview so that
-  node keeps its place. It is not part of a lens. A node in several groups and a cut depth are not built yet (ADR 0034).
+- `depth: n` cuts every path of the lens's groups to its first `n` steps: deeper groups fold into their ancestor and the
+  node stays a direct child of the group at the cut (`0`: no groups), so a deep hierarchy needs no reduction on your side.
+  `compressGroups` runs after the cut.
+- `focus: nodeId` continues from the last overview by id (as `start: {carry: true}`) and anchors that node (and its linked
+  neighbours in its new group): they are held where they started while the rest settles around them, so the node keeps
+  its place exactly. It is not part of a lens. A node in several groups is not built yet (ADR 0034).
 
 Tests: `crates/runtime/tests/overview_lenses.rs`.
 

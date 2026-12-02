@@ -240,3 +240,81 @@ fn a_focus_keeps_its_node_where_it_was() {
     );
     assert_eq!(r["ok"], false);
 }
+
+#[test]
+fn a_depth_cuts_the_paths_of_a_lens() {
+    let deep =
+        json!({"a": ["x", "y", "z"], "b": ["x", "y", "w"], "c": ["x", "v"], "d": ["u"], "e": []});
+    let lens = |depth: Value| json!({"deep": {"groups": deep, "depth": depth}});
+    let by_lens = |depth: Value| {
+        stateless(
+            json!({"op": "overview", "graph": graph(), "lenses": lens(depth), "lens": "deep", "options": {"communities": 0}}),
+        )
+    };
+    let cut = |groups: Value| fresh(groups);
+    assert_eq!(
+        by_lens(json!(2)),
+        cut(json!({"a": ["x", "y"], "b": ["x", "y"], "c": ["x", "v"], "d": ["u"], "e": []}))
+    );
+    assert_eq!(
+        by_lens(json!(1)),
+        cut(json!({"a": ["x"], "b": ["x"], "c": ["x"], "d": ["u"], "e": []}))
+    );
+    assert_eq!(by_lens(json!(0)), cut(json!({})));
+    // A depth beyond the deepest path changes nothing.
+    assert_eq!(by_lens(json!(9)), cut(deep.clone()));
+    let r = by_lens(json!(-1));
+    assert_eq!(r["ok"], false, "{r}");
+}
+
+/// A graph of `n` nodes in blocks, for two lenses of two levels each.
+fn blocks(n: usize) -> (Value, Value) {
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+        .collect();
+    let edges: Vec<Value> = (0..n)
+        .flat_map(|i| [(i + 1) % n, (i * 7 + 3) % n].into_iter().map(move |j| (i, j)))
+        .filter(|(i, j)| i != j)
+        .enumerate()
+        .map(|(k, (i, j))| json!({"id": format!("e{k}"), "kind": "call", "source": format!("n{i}"), "target": format!("n{j}")}))
+        .collect();
+    let lens = |a: usize, b: usize| {
+        let groups: serde_json::Map<String, Value> = (0..n)
+            .map(|i| {
+                (
+                    format!("n{i}"),
+                    json!([format!("g{}", i / a), format!("g{}.{}", i / a, i / b)]),
+                )
+            })
+            .collect();
+        json!({"groups": groups})
+    };
+    (
+        json!({"nodes": nodes, "edges": edges}),
+        json!({"coarse": lens(20, 5), "other": lens(15, 3)}),
+    )
+}
+
+#[test]
+fn an_anchored_focus_keeps_its_node_through_two_levels_for_any_thread_count() {
+    let (graph, lenses) = blocks(60);
+    let first = |threads| {
+        let mut s = OverviewSession::default();
+        let a = s.run(&json!({"op": "overview", "graph": graph, "lenses": lenses, "lens": "coarse", "options": {"communities": 0}}), threads);
+        let b = s.run(&json!({"op": "overview", "lens": "other", "focus": "n17", "options": {"communities": 0}}), threads);
+        (a, b)
+    };
+    let (a, b) = first(1);
+    assert_eq!(b["ok"], true, "{b}");
+    let at = |o: &Value| {
+        let i = o["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|x| x == "n17")
+            .unwrap();
+        (o["x"][i].clone(), o["y"][i].clone())
+    };
+    assert_eq!(at(&b["overview"]), at(&a["overview"]));
+    assert_eq!(first(4), (a, b));
+}

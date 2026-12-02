@@ -32,14 +32,20 @@ const stats = (o, focus) => {
   const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0;
   return {focus: moves[ids.indexOf(focus)], mean: mean(moves), near: mean(nearMoves)};
 };
-const rows = {carry: [], focus: []};
+const rows = {carry: [], rigid: [], focus: []};
 const chosen = Array.from({length: FOCI}, () => ids[Math.floor(rnd() * N)]);
 for (const f of chosen) {
   const base = {op: 'overview', graph, options, lenses, lens: 'b', start: {nodes, carry: true}};
-  rows.carry.push(stats(run(base).overview, f));
+  const plainAnswer = run(base).overview;
+  rows.carry.push(stats(plainAnswer, f));
+  // The first version of the focus: the plain answer shifted rigidly so that the focus node stands where it stood.
+  const at = plainAnswer.ids.indexOf(f);
+  const [dx, dy] = [nodes[f].x - plainAnswer.x[at], nodes[f].y - plainAnswer.y[at]];
+  rows.rigid.push(stats({...plainAnswer, x: plainAnswer.x.map(v => v + dx), y: plainAnswer.y.map(v => v + dy)}, f));
   rows.focus.push(stats(run({...base, focus: f}).overview, f));
 }
 const avg = (a, k) => (a.reduce((s, x) => s + x[k], 0) / a.length).toFixed(2);
 console.log(`nodes ${N}, edges ${edges.length}, root radius ${first.rootRadius}, ${FOCI} foci, seed ${SEED}\n`);
 console.log('| switch A to B | focus displacement | mean movement, all nodes | mean movement, focus neighbours |\n|---|---|---|---|');
-for (const k of ['carry', 'focus']) console.log(`| ${k === 'carry' ? 'plain start.carry' : 'carry + focus'} | ${avg(rows[k], 'focus')} | ${avg(rows[k], 'mean')} | ${avg(rows[k], 'near')} |`);
+const names = {carry: 'plain start.carry', rigid: 'carry, then a rigid shift (first version)', focus: 'carry + anchored focus'};
+for (const k of ['carry', 'rigid', 'focus']) console.log(`| ${names[k]} | ${avg(rows[k], 'focus')} | ${avg(rows[k], 'mean')} | ${avg(rows[k], 'near')} |`);

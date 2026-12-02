@@ -258,6 +258,7 @@ requests.push(
 // Lenses (#356, ADR 0034): a request that registers two and shows one.
 requests.push(
   ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'identified', shownBy: true}],
+  ['overview with a lens cut to depth 1', {op: 'overview', graph: large, options: {communities: 0}, lenses: {deep: {groups: Object.fromEntries(leaves.map((n, i) => [n.id, [`d${i % 3}`, `e${i % 5}`]])), depth: 1}}, lens: 'deep'}],
   ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
     start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
 );

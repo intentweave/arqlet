@@ -638,11 +638,11 @@ export interface OverviewSession {
    * `{id, label?}` (a group with an id of its own), `options.compressGroups: true` shows a chain of single-child groups as
    * one (`a/b/c`), `shownBy: true` answers per node the overview node that shows it (`shownBy`, ask each time), and
    * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. Provisional
-   * (ADR 0034, #356): `lenses: {name: {groups?, options?, configSet?, intent?}}` registers named viewpoints on the same graph
+   * (ADR 0034, #356): `lenses: {name: {groups?, options?, configSet?, intent?, depth?}}` registers named viewpoints on the same graph
    * (the session keeps the last ones given) and `lens: name` applies one (the request's `options` merge with the lens's;
    * a key both give is refused); switching needs no new graph, and
-   * `start: {carry: true}` carries places across the switch; `focus: nodeId` (with an earlier overview) keeps that node at
-   * its earlier place by shifting the whole overview rigidly. The client resends the registered lenses with every request
+   * `start: {carry: true}` carries places across the switch; `depth: n` in a lens cuts every path to its first `n` steps; `focus: nodeId` (with an earlier overview)
+   * anchors that node (and its linked neighbours in its new group) at their earlier places while the rest settles around. The client resends the registered lenses with every request
    * that names a lens. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */

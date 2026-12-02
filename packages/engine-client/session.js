@@ -1118,7 +1118,8 @@ function placesAtIndex(o, start) {
 // A `lens` (ADR 0034) brings its groups and options, from the request's `lenses` or those registered before (`lenses`).
 const clustersOf = (options, lens, lenses) => {
   const def = lens ? lenses?.[lens] : null;
-  const o = def ? {...def.options, ...options, groups: def.groups ?? def.options?.groups ?? options?.groups} : options;
+  const cut = groups => def?.depth === undefined || !groups ? groups : Object.fromEntries(Object.entries(groups).map(([id, path]) => [id, path.slice(0, def.depth)]));
+  const o = def ? {...def.options, ...options, groups: cut(def.groups ?? def.options?.groups) ?? options?.groups} : options;
   return JSON.stringify([o?.communities ?? 120, o?.satellites ?? 0, o?.groups ?? null, o?.hubs ?? null, o?.compressGroups ?? false]);
 };
 
