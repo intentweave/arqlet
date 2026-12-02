@@ -521,7 +521,7 @@ fn every_answer_is_the_typed_overview_contract() {
             groups: Some(
                 [(
                     "g0/f0".to_string(),
-                    vec![arqlet_model::GroupStep::Name("A".to_string())],
+                    vec![arqlet_model::GroupStep::Name("A".to_string())].into(),
                 )]
                 .into(),
             ),

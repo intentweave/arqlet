@@ -250,20 +250,62 @@ pub fn with_identified_groups(
     groups: &BTreeMap<String, Vec<GroupStep>>,
     compress: bool,
 ) -> Result<Graph, String> {
-    if groups.is_empty() {
-        return Ok(graph.clone());
+    with_group_references(graph, groups, &BTreeMap::new(), compress).map(|(graph, _)| graph)
+}
+
+/// The kind of a reference (provisional, ADR 0034, #376): the other place of a node that is in several groups.
+pub const REFERENCE_KIND: &str = "reference";
+/// The id prefix of a reference: `ref:<group id>:<node id>`.
+pub const REFERENCE_PREFIX: &str = "ref:";
+
+/// A reference of a node that is in several groups (provisional, ADR 0034, #376): the leaf `id` in `group`, which
+/// refers to `node` (the primary place).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupReference {
+    pub id: String,
+    pub node: String,
+    pub group: String,
+}
+
+/// `with_identified_groups` with multiple membership: `groups` holds each node's primary path and `others` the further
+/// paths of nodes in several groups (each non-empty). Every further path gets a leaf of kind `reference` (id
+/// `ref:<last group id>:<node id>`, labelled like the node) in the path's last group, after the graph's nodes and
+/// before the groups, with no edge: the node's edges stay at the primary place. A node in one group twice, a further
+/// path without a group, a node of `others` with no primary path and a node of the graph whose id starts with `ref:`
+/// are refused. Without `others` the result is that of `with_identified_groups`, node for node.
+pub fn with_group_references(
+    graph: &Graph,
+    groups: &BTreeMap<String, Vec<GroupStep>>,
+    others: &BTreeMap<String, Vec<Vec<GroupStep>>>,
+    compress: bool,
+) -> Result<(Graph, Vec<GroupReference>), String> {
+    if groups.is_empty() && others.is_empty() {
+        return Ok((graph.clone(), Vec::new()));
     }
     let taken: std::collections::BTreeSet<&str> =
         graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    if !others.is_empty() {
+        if let Some(n) = graph
+            .nodes
+            .iter()
+            .find(|n| n.id.starts_with(REFERENCE_PREFIX))
+        {
+            return Err(format!(
+                "A node of the graph has an id that starts with {REFERENCE_PREFIX}, which references use: {}",
+                n.id
+            ));
+        }
+    }
     let mut out = graph.clone();
     // id → index into `added`, to check that a group used again is the same group.
     let mut made: BTreeMap<String, usize> = BTreeMap::new();
     let mut added: Vec<Node> = Vec::new();
-    for node in &mut out.nodes {
-        let Some(path) = groups.get(&node.id).filter(|p| !p.is_empty()) else {
-            continue;
-        };
-        let container = node.parent_id.clone();
+    let mut references: Vec<GroupReference> = Vec::new();
+    let mut leaves: Vec<Node> = Vec::new();
+    // The groups of one path, nested in `container`; the id of the last one.
+    let mut walk = |container: Option<String>,
+                    path: &[GroupStep]|
+     -> Result<Option<String>, String> {
         let base = container.clone().unwrap_or_else(|| "#".into());
         let mut parent = container;
         let names: Vec<&str> = path.iter().map(|(_, n)| n.as_str()).collect();
@@ -306,13 +348,62 @@ pub fn with_identified_groups(
             }
             parent = Some(id);
         }
-        node.parent_id = parent;
+        Ok(parent)
+    };
+    for node in &mut out.nodes {
+        let Some(path) = groups.get(&node.id).filter(|p| !p.is_empty()) else {
+            if others.contains_key(&node.id) {
+                return Err(format!(
+                    "The node {} is in several groups but its first path has no group (the primary place)",
+                    node.id
+                ));
+            }
+            continue;
+        };
+        let container = node.parent_id.clone();
+        let primary = walk(container.clone(), path)?;
+        if let Some(paths) = others.get(&node.id) {
+            let mut places = vec![primary.clone()];
+            for path in paths {
+                if path.is_empty() {
+                    return Err(format!(
+                        "The node {} has a further path without a group",
+                        node.id
+                    ));
+                }
+                let group = walk(container.clone(), path)?;
+                if places.contains(&group) {
+                    return Err(format!(
+                        "The node {} is listed twice in the group {}",
+                        node.id,
+                        group.as_deref().unwrap_or_default()
+                    ));
+                }
+                places.push(group.clone());
+                let group = group.unwrap_or_default();
+                let id = format!("{REFERENCE_PREFIX}{group}:{}", node.id);
+                leaves.push(Node {
+                    id: id.clone(),
+                    kind: REFERENCE_KIND.into(),
+                    label: node.label.clone(),
+                    parent_id: Some(group.clone()),
+                    shape: Default::default(),
+                });
+                references.push(GroupReference {
+                    id,
+                    node: node.id.clone(),
+                    group,
+                });
+            }
+        }
+        node.parent_id = primary;
     }
+    out.nodes.extend(leaves);
     if compress {
         compress_chains(&out.nodes, &mut added);
     }
     out.nodes.extend(added);
-    Ok(out)
+    Ok((out, references))
 }
 
 /// Merges every group whose only child is a group into that child (outer groups come first in `added`, so a chain

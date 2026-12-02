@@ -269,6 +269,28 @@ test('an overview session switches between lenses without a new graph (ADR 0034)
   }
 });
 
+test('a node in two groups has a primary box and a reference, and a switch A, B, A is stable (ADR 0034, #376)', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const shared = Object.fromEntries(ids.map((id, i) => [id, i === 0 ? [['g0'], ['g1']] : [`g${i % 2}`]]));
+  const lenses = {shared: {groups: shared}, parity: {groups: Object.fromEntries(ids.map((id, i) => [id, [`p${i % 2}`]]))}};
+  const options = {communities: 0};
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    const a = await s.open(graph, {options, lenses, lens: 'shared', shownBy: true});
+    assert.equal(a.ok, true, a.error);
+    const o = a.overview;
+    const primary = o.ids.indexOf(ids[0]);
+    const ref = o.ids.findIndex(id => id.startsWith('ref:') && id.endsWith(`:${ids[0]}`));
+    assert.ok(primary >= 0 && ref >= 0);
+    assert.equal(o.ids.filter(id => id === ids[0]).length, 1);
+    assert.deepEqual(o.references, {reference: [ref], of: [primary]});
+    assert.equal(o.shownBy[primary], primary);
+    assert.equal((await s.layOut({options, lens: 'parity'})).overview.references, undefined);
+    assert.deepEqual(await s.layOut({options, lens: 'shared', shownBy: true}), a);
+    await s.close();
+  }
+});
+
 test('lenses survive a release of the engine session\'s overview (resent with the lens)', {skip: !engine}, async () => {
   const ids = graph.nodes.map(n => n.id);
   const lenses = {a: {groups: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]))}, b: {groups: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))}};

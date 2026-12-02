@@ -25,7 +25,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   its earlier place across a switch: it and its linked neighbours in its new group are anchors, held where they started in
   every container while the rest settles around them (`benchmarks/results/lenses-20261202.md`). `depth: n` in a lens cuts
   every path to its first `n` steps, so deeper groups fold into their ancestor. Typed in `@arqlet/contracts`
-  (`LensDefinition`) and `session.d.ts`. Multiple membership is a next step in the ADR.
+  (`LensDefinition`) and `session.d.ts`. Multiple membership (#376): `groups[node]` may list
+  several paths; the first is the primary place (box, edges), each other path gets a reference leaf (kind `reference`, id
+  `ref:<group>:<node>`) with no edges, listed in the answer's `references: {reference, of}`; a lens without lists is answered
+  byte for byte as before. `GroupPaths` and `OverviewReferences` are typed in `@arqlet/contracts`.
 
 - **Budget and cancel per read (#353; provisional, ADR 0033 addendum, section 4).** `neighbourhood`, `details` and `find` take
   `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`) as `query` does: the work is counted in deterministic steps,
