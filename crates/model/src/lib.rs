@@ -4986,11 +4986,11 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ignored_samples: Option<u32>,
-    /// Provisional (ADR 0034, #356): named lenses over the same nodes (see `OverviewLens`). A session keeps the last ones
+    /// Provisional (ADR 0034, #356): named lenses over the same nodes (see `LensDefinition`). A session keeps the last ones
     /// given; giving them again replaces them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub lenses: Option<BTreeMap<String, OverviewLens>>,
+    pub lenses: Option<BTreeMap<String, LensDefinition>>,
     /// Provisional (ADR 0034): the lens to apply (its groups, options, config set and intent). The request's own `options`
     /// merge with the lens's; a key both give is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5014,7 +5014,7 @@ pub struct OverviewRequest {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OverviewLens {
+pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub groups: Option<BTreeMap<String, Vec<GroupStep>>>,
