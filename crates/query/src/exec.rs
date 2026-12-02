@@ -194,11 +194,13 @@ impl Run<'_> {
                             }
                         }
                     }
-                    let filter = match plan.ops.get(i + 1) {
-                        Some(Op::Filter(e)) => Some(e),
-                        _ => None,
+                    // The `WHERE` right after the scan is fused into it; one after the relationships of the pattern only
+                    // names the nodes to start from (#379).
+                    let (filter, fusable) = match plan.ops.get(i + 1) {
+                        Some(Op::Filter(e)) => (Some(e), true),
+                        _ => (later_filter(&plan.ops[i + 1..]), false),
                     };
-                    self.scan_nodes(*slot, label, props, filter, rows)?
+                    self.scan_nodes(*slot, label, props, filter, fusable, rows)?
                 }
                 Op::Sort(keys) => {
                     let (skip, limit) = match (plan.ops.get(i + 1), plan.ops.get(i + 2)) {
@@ -251,6 +253,28 @@ impl Run<'_> {
         }
     }
 
+    /// The nodes of the ids a `WHERE` conjunct names (a string, or with `in_list` a list of strings; a literal or a parameter),
+    /// ascending; `None` when the store cannot seek or the constant is anything else, so that the scan decides.
+    fn id_candidates(&self, expr: &Expr, in_list: bool) -> Option<Vec<NodeId>> {
+        if !in_list {
+            let id = self.anchor_string(expr)?;
+            return self.store.nodes_by_id(&id);
+        }
+        let Value::List(items) = self.anchor_value(expr)? else {
+            return None;
+        };
+        let mut nodes: Vec<NodeId> = Vec::new();
+        for item in &items {
+            let Value::String(id) = item else {
+                return None;
+            };
+            nodes.extend(self.store.nodes_by_id(id)?);
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        Some(nodes)
+    }
+
     /// `MATCH (n[:L] {id: X})` and `MATCH (n[:L]) WHERE n.id = X [AND …]` (X a literal or parameter), and label scans:
     /// visits only the candidate nodes (the nodes of that id, the nodes of that label), in the order of the scan, and
     /// counts the steps the full scan would have counted, so rows, order, errors and the budget are the scan's. Returns the
@@ -261,6 +285,7 @@ impl Run<'_> {
         label: &Option<String>,
         props: &[(String, Expr)],
         filter: Option<&Expr>,
+        fusable: bool,
         rows: Vec<Row>,
     ) -> Result<(Vec<Row>, usize), QueryError> {
         let n = self.store.node_count();
@@ -279,15 +304,18 @@ impl Run<'_> {
                 seek = Some((found.nodes, false));
             }
         } else if let Some(filter) = filter {
-            if let Some(expr) = id_conjunct(filter, slot) {
-                if let Some(found) = self
-                    .anchor_string(expr)
-                    .and_then(|id| self.store.nodes_by_id(&id))
-                {
+            if let Some((expr, in_list)) = id_conjunct(filter, slot) {
+                if let Some(found) = self.id_candidates(expr, in_list) {
+                    seek = Some((found, true));
+                } else if in_list && fusable {
+                    if let Some(found) = self.filter_seek(filter, slot) {
+                        seek = Some((found, true));
+                    }
+                }
+            } else if fusable {
+                if let Some(found) = self.filter_seek(filter, slot) {
                     seek = Some((found, true));
                 }
-            } else if let Some(found) = self.filter_seek(filter, slot) {
-                seek = Some((found, true));
             }
         }
         // The label list, to count the rows a fused filter would have seen and to scan a label.
@@ -296,7 +324,7 @@ impl Run<'_> {
             None => None,
         };
         let fuse = match &seek {
-            Some((_, true)) => label.is_none() || labelled.is_some(),
+            Some((_, true)) => fusable && (label.is_none() || labelled.is_some()),
             _ => false,
         };
         let candidates: Option<Vec<NodeId>> = match seek {
@@ -943,7 +971,7 @@ impl Run<'_> {
     fn apply_op(&self, op: &Op, rows: Vec<Row>, reach: bool) -> Result<Vec<Row>, QueryError> {
         match op {
             Op::ScanNodes { slot, label, props } => {
-                Ok(self.scan_nodes(*slot, label, props, None, rows)?.0)
+                Ok(self.scan_nodes(*slot, label, props, None, false, rows)?.0)
             }
             Op::CheckNode { slot, label, props } => {
                 let mut out = Vec::new();
@@ -2094,25 +2122,43 @@ impl PartialEq for Ranked<'_> {
 
 impl Eq for Ranked<'_> {}
 
-/// The expression `X` of the leftmost conjunct `n.id = X` (or `X = n.id`) of a `WHERE`, for the variable in `slot`. When
-/// that conjunct is false the whole condition is false and nothing after it is evaluated, so a row it rejects needs no
-/// evaluation of the rest.
-fn id_conjunct(filter: &Expr, slot: Slot) -> Option<&Expr> {
+/// The first operation `Filter` of the `WHERE` of the pattern a scan starts: after only relationships, node checks and
+/// other scans (nothing that could change or end the rows for a reason of its own, #379).
+fn later_filter(ops: &[Op]) -> Option<&Expr> {
+    for op in ops {
+        match op {
+            Op::Expand(_) | Op::CheckNode { .. } | Op::ScanNodes { .. } => {}
+            Op::Filter(e) => return Some(e),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The expression `X` of the leftmost conjunct `n.id = X` (or `X = n.id`, `id(n) = X`, `elementId(n) = X`), or with `true`
+/// `n.id IN X` (also `id(n) IN X`), of a `WHERE`, for the variable in `slot`. When that conjunct is not true the whole
+/// condition is not true, so a row it rejects needs no evaluation of the rest.
+fn id_conjunct(filter: &Expr, slot: Slot) -> Option<(&Expr, bool)> {
+    let is_id = |e: &Expr| match e {
+        Expr::Property(base, key) => key == "id" && **base == Expr::Slot(slot),
+        Expr::Call(Function::Id, args) => matches!(args.as_slice(), [Expr::Slot(s)] if *s == slot),
+        _ => false,
+    };
     match filter {
         Expr::Binary(BinOp::And, left, _) => id_conjunct(left, slot),
         Expr::Compare(a, links) => {
             let [(CmpOp::Eq, b)] = links.as_slice() else {
                 return None;
             };
-            let is_id = |e: &Expr| matches!(e, Expr::Property(base, key) if key == "id" && **base == Expr::Slot(slot));
             if is_id(a) {
-                Some(b)
+                Some((b, false))
             } else if is_id(b) {
-                Some(a)
+                Some((a, false))
             } else {
                 None
             }
         }
+        Expr::In(a, list) if is_id(a) => Some((list, true)),
         _ => None,
     }
 }
