@@ -1,29 +1,37 @@
 # Arqlet
 
-![Arqlet — Interactive graphs, continuously arranged. A hierarchy, a flow and a graph connected in one diagram.](docs/assets/brand/arqlet-cover.svg)
-
 **Interactive graphs, continuously arranged.**
 
-Combine hierarchies, flows, and graphs in a single diagram.
+**An embeddable graph runtime for querying, exploring, and visualizing connected data.**
 
-Arqlet is an incremental graph-layout engine in Rust. It lays out nested graphs
-with ports, routes their edges and keeps the layout up to date as the graph
-changes. The same engine runs natively and in the browser via WebAssembly.
+Arqlet keeps a graph in memory, applies changes incrementally, and turns it into
+interactive views—from clustered overviews to detailed diagrams with nested
+containers, ports, and routed edges. Query the graph using a supported subset of
+Cypher, explore neighbourhoods and paths, and load properties on demand.
 
-> **Status: prototype (engine `0.12.0`).** Arqlet works end to end and is
-> tested, but every API, the JSON protocol and the snapshot format are
-> provisional and may change in any release. Version 0.12.0 is on
-> [crates.io](https://crates.io/crates/arqlet) and [npm](https://www.npmjs.com/package/arqlet). Large graphs (100K+ nodes) are a goal: a few
-> operations were measured up to 1M nodes on one machine (see *New in 0.11*), but there is no general scaling result.
+The same Rust engine runs natively and in the browser through WebAssembly. Use
+the engine independently, connect your own renderer, or build on Arqlet's viewer.
 
-Arqlet was developed under the working name Layerweave. Measurement records in
-`benchmarks/results` from before 2026-11-09 and some dataset names (such as
-`layerweave-code`) keep that name.
+> **Prototype: engine `0.12.0`.** Published on [npm](https://www.npmjs.com/package/arqlet)
+> and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
+> snapshots are provisional. This README describes `main`; entries under
+> [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
+> packages yet. See [Status and limits](#status-and-limits) before integrating.
 
-## Examples
+## See it in action
 
-Drawn by Arqlet with the default options and painted by the SVG viewer of `@arqlet/viewer`
-(regenerate with `node tools/readme-examples.mjs`; the graphs come from `benchmarks/generate.py`).
+![Arqlet opens a collapsed service container, highlights a dependency path, then returns to the compact view.](docs/assets/examples/explore-graph.gif)
+
+A small synthetic dependency graph, rendered by Arqlet's SVG viewer from actual
+WASM-engine results: expand a container, follow a path, and collapse it again.
+This standalone consumer uses fixed pauses; it is a feature demonstration, not
+a playground recording or a latency benchmark.
+[Static image](docs/assets/examples/explore-graph.png) ·
+[Recording source and reproduction](tools/readme-demo/README.md).
+
+The diagrams below are engine-generated, painted by `@arqlet/viewer`. Regenerate
+the SVGs with `node tools/readme-examples.mjs`; the inputs come from
+`benchmarks/generate.py`.
 
 <table>
 <tr>
@@ -50,462 +58,216 @@ playground's overview page draws them (`apps/playground/overview.html`).
 </tr>
 </table>
 
-## What works today
+## What you can build
 
-- **Graphs:** nested containers, ports, cycles, self-loops and parallel edges.
-  Logical edge direction is preserved in every output.
-- **Flexible layout:** hierarchical (layered) layout with a single pass by default;
-  each container chooses its own direction, strategy (layered, tree, radial, organic)
-  and routing style, all in one diagram.
-- **Routing:** orthogonal and polyline routes, port sides and order, and bundled
-  edges.
-- **Incremental edits:** you can add a node, collapse or expand a container,
-  change a direction or repair routing locally. Unaffected inner layouts are
-  reused, and an optional background refinement improves the result.
-- **Stale results:** every result carries a revision and is rejected if the
-  graph has moved on, never applied silently.
-- **Deterministic output:** identical for any thread count.
-- **Three deployment modes over one dispatcher:**
-  - split: the backend precomputes and the browser continues;
-  - browser-only;
-  - backend-only.
-- **Inputs:**
-  - Arqlet snapshots;
-  - [Intentweave](https://github.com/intentweave) graph exports;
-  - graphs in the JSON form [ELK](https://eclipse.dev/elk/) uses (`children`,
-    `ports`, `edges`, `layoutOptions`). Options without a counterpart are
-    reported as diagnostics.
-- **Output:** a renderer-independent scene, an SVG viewer and a React Flow
-  adapter.
-- **Abstraction for large graphs (provisional):** groups found in the edges
-  (communities) or given by the domain, collapsed at first and opened level by level;
-  edges between groups drawn as one weighted route per pair.
-- **Path cut-out (provisional):** the paths between two nodes highlighted, also through
-  collapsed groups; only the groups on the way opened, the rest faded.
-- **Cluster overview (prototype):** the whole graph as nested discs, laid out per
-  container and drawn with WebGL, with a fisheye lens; a click switches a small cluster
-  in place to a layered layout, and its neighbours make room. Nodes can be dragged (the
-  neighbours follow with the forces), bus lines are drawn as thick lines with stubs, and
-  the renderer offers a galaxy style, a pseudo-3D orbit, adaptive edge dimming and names
-  when zoomed in; a large graph can appear rough first and then bloom
-  ([ADR 0018](docs/adr/0018-cluster-overview.md), `apps/playground/overview.html`).
+Arqlet provides building blocks for dependency browsers, infrastructure views,
+knowledge-graph explorers, and interactive diagram tools. For example:
 
-### New in 0.11
+- **Explore a codebase:** start from communities or folders, open a module, and
+  follow dependencies without displaying every function at once.
+- **Inspect a system:** combine nested infrastructure, process flows, and freely
+  arranged networks in one connected diagram.
+- **Keep a view current:** apply source changes as patches, fetch selected
+  properties when needed, and update the drawing as users explore.
 
-All provisional; the default layout and answers do not change. Numbers and details: [CHANGELOG.md](CHANGELOG.md).
+These are application patterns, not ready-made domain applications.
 
-- **Native Node.js adapter** `@arqlet/node`: prebuilt binaries, parallel sessions, WASM fallback ([guide](docs/integration-guide.md#a-node-server-the-native-module-provisional)).
-- **Memory estimate** (`estimate`) and admission by memory for worker pools ([guide, section 10](docs/integration-guide.md)).
-- **Cluster overview as a server result:** edge data, continuation by id, work budget, filling later, container statistics, `start.carry`, Leiden ([guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional)).
-- **Cypher over the current view in the browser** (`loadEngine({query: true})`; decypher 0.5.0) ([guide](docs/integration-guide.md#querying-the-current-view-in-the-browser-provisional)).
-- **Metro style** (ticks and pills) and `octilinearRefine`.
-- **Incremental patch** option `incrementalPatch` (off) ([results](benchmarks/results/incremental-patch-20261128.md)).
-- **Large-graph speed and memory** up to 1M nodes, measured on one machine ([throughput](benchmarks/results/throughput-1m-20261128.md), [reveal](benchmarks/results/reveal-structure-20261128.md), [memory](benchmarks/results/memory-1m-20261128.md)), the incremental structure result for patches (a small patch at 1M nodes: 8.29 s against main with #268, 2.82 s now; one loaded Apple M3, three repetitions, median, answers byte-identical; [results](benchmarks/results/incremental-structure-20261128.md)), and a faster second routing pass ([results](benchmarks/results/overlap-index-20261127.md)).
+## Choose your starting point
 
-Not yet: full crossing minimization, guaranteed obstacle-free routes in every
-case, a stable API (the native Node.js adapter `@arqlet/node` exists, provisional; no musl Linux or Intel macOS binaries). See
-[docs/specification.md](docs/specification.md) section 8 for the detailed status.
+| Goal | Start here |
+|---|---|
+| **Explore and visualize** | A session and [view controller](packages/arqlet/README.md): selection, drill-down, paths, history and bookmarks. The [viewer guide](docs/scene-viewers.md) covers rendering. |
+| **Query a graph** | [Query-only WASM package](packages/query/README.md), without layout; or queries on a resident session in the [integration guide](docs/integration-guide.md). |
+| **Compute layouts** | The [one-shot layout example](#using-the-engine) below: use the result with your own viewer or editor. |
+| **Keep a database-backed graph ready** | The [source-cache example](examples/graph-store/README.md) and [integration guide](docs/integration-guide.md). |
+| **Try the interactions locally** | The [browser playground](#quick-start-browser-demo). |
 
-## Quick start: browser demo
-
-Requires Rust with the `wasm32-unknown-unknown` target, Node 24+ and Python 3.
+### Explore and visualize
 
 ```sh
-rustup target add wasm32-unknown-unknown
-sh apps/playground/build.sh examples/fixtures/small.json
-python3 apps/playground/server.py      # http://127.0.0.1:8765
+npm install arqlet
 ```
 
-`build.sh` builds the WASM engine and runs the demo's tests. Pass any other
-`graph.json`, for example an Intentweave export. See the
-[playground README](apps/playground/README.md).
+This small example runs in Node or a browser with a package-aware bundler:
 
-## Running Arqlet: browser, server or both
+```js
+import {loadEngine, createSession, createViewController} from 'arqlet';
 
-One dispatcher serves three deployment modes; pick by where the large source graph lives
-([guide, sections 2 and 4](docs/integration-guide.md)). All pieces below are provisional.
+const graph = {
+  nodes: [
+    {id: 'app', kind: 'service', label: 'Application'},
+    {id: 'api', kind: 'component', label: 'API', parentId: 'app'},
+    {id: 'db', kind: 'database', label: 'Database'},
+  ],
+  edges: [{id: 'e1', kind: 'uses', source: 'api', target: 'db'}],
+};
 
-**Browser only.** The engine is WASM in a worker; nothing leaves the page. It fits bounded views (an import
-`limit`, the cluster overview for the whole graph). Graphs of about a million nodes work for robustness, but are not the target.
+const view = createViewController(createSession(await loadEngine()));
+await view.import(graph);
+await view.close('app');
+await view.open('app');
+const {scene} = view.getState(); // renderSvg(svg, scene), or your own renderer
+```
 
-| Piece | Use |
+For an interactive browser application, run the engine in a worker; see
+[the package guide](packages/arqlet/README.md). Layout stays in the engine, while
+the renderer reports measurements and forwards user interactions.
+
+### Query a graph
+
+For queries without layout, run `npm install @arqlet/query` and load an Arqlet graph:
+
+```js
+import {loadQueryEngine} from '@arqlet/query';
+
+const engine = await loadQueryEngine();
+engine.load({
+  nodes: [
+    {id: 'api', kind: 'service', label: 'API'},
+    {id: 'db', kind: 'service', label: 'Database'},
+  ],
+  edges: [{id: 'uses', kind: 'uses', source: 'api', target: 'db'}],
+});
+const answer = engine.query(
+  'MATCH (a:service)-[:uses]->(b) RETURN a.label, b.label',
+);
+if (!answer.ok) throw new Error(answer.error);
+console.log(answer.rows); // [['API', 'Database']]
+```
+
+The [query package guide](packages/query/README.md) defines the supported
+read-only Cypher subset, limits and errors. A resident layout session can also
+query its source graph when loaded with query support; it does not need a second
+copy in the query-only module.
+
+## How it fits your application
+
+```text
+Your data source (database, files, application-owned graph)
+                | imports, properties and revisioned changes
+                v
+Arqlet runtime: graph + indexes + resident session
+                | queries, groups, paths and view decisions
+                v
+View projection -> layout and routing -> renderer-independent scene
+                |
+                v
+Arqlet viewer or your renderer -> measurements and interactions back to the runtime
+```
+
+**Use Arqlet alongside your data store.** A resident session can hold an
+application-owned graph or act as a cache beside your database. The source cache
+compares revisions, applies changes, and can request properties from the host
+when a query or selection needs them. Your application controls persistence and
+synchronization with the source of truth. Arqlet does not promise database
+transactions or durable commits.
+
+**Choose where the work runs:**
+
+- **Browser:** WASM in a worker, with local queries and interactions.
+- **Backend:** Rust, the native `@arqlet/node` adapter, or WASM; the client renders
+  results and sends interactions.
+- **Split:** precompute on the backend, then hand the snapshot to a browser engine
+  to continue locally, within its data and resource limits.
+
+Results carry revisions; the session/controller rejects overtaken results rather
+than replacing a newer view. See the [integration guide](docs/integration-guide.md)
+for deployment, recovery, source caching and memory admission.
+
+## Capabilities
+
+| Area | Available capabilities (provisional) |
 |---|---|
-| `createEngineWorker()`, `workerRun` | the engine off the page's thread |
-| `createSession`, the view controller | resident snapshot, edits, drill-down, bookmarks |
-| `loadEngine({query: true})` | optional second module with Cypher `query` |
+| **Graph and queries** | Nested containers, ports, cycles, self-loops, parallel edges; resident sessions, patches, property payloads, and an optional read-only Cypher subset. |
+| **Exploration** | Communities and domain groups, level of detail, collapse/expand, neighbourhoods, path cut-outs, search, details, history and bookmarks. |
+| **Layout and routing** | Layered, tree, radial and organic strategies; per-container direction and routing; orthogonal, polyline and straight edges; ports, labels, bundles and bus views. Strategy/routing combinations have constraints. |
+| **Rendering and interaction** | Renderer-independent scenes, SVG and WebGL viewers, a React Flow adapter, dragging and resizing; a zoom viewer connecting the cluster overview with detailed scenes. |
+| **Incremental execution** | Reuse of unaffected inner layouts, revision checks, optional refinement, deferred layout and source-cache recovery. Some changes still recompute a whole view. |
 
-**Server (backend only, or the server half of split).** The backend holds the source graph and runs every operation
-the client asks for.
-
-| Piece | Use |
-|---|---|
-| `@arqlet/node` (native, or WASM as fallback) | `loadEngine({engine})`, `openSession()`, sessions in parallel; the shared session store has a byte limit that never drops a running session |
-| `estimate`, [`examples/worker-pool`](examples/worker-pool/README.md) | admit requests by memory, not by core count ([section 10](docs/integration-guide.md)) |
-| `overview` with `workBudget` | the whole-graph overview, bounded deterministically |
-| `omitSource` on `import` | lean snapshots; the host keeps the source |
-| `layout-command --sessions` | the same for hosts that are not Node (one message per line; time limit and restart) |
-
-**Split.** The server precomputes; the browser renders and continues locally.
-
-| Step | Where | Piece |
-|---|---|---|
-| Import and layout, or the overview (`edgeData`, `edgeIds`) | server | native engine, lean snapshots |
-| Render, edit, trace, filter | browser | `controller.adopt(snapshot)`, WASM on the received snapshot |
-| Drill-down into a cluster | browser | `structuredExcerptOf(model, id)` from the overview answer alone |
-| Continue a layout | browser or server | `start.nodes`, `start.fill` |
-
-Every result carries a revision and a stale one is refused, never applied. Native and WASM give identical
-responses (`tools/platform-parity.mjs`), so work can move from one side to the other. Performance:
-only what the linked results files record, see *New in 0.11*.
+[Specification and implementation status](docs/specification.md) ·
+[Configuration](docs/configuration.md) · [Changelog](CHANGELOG.md)
 
 ## Using the engine
 
-Every operation is a JSON request to one dispatcher, the same in Rust, in WASM and
-behind the loopback backend. In Rust, add the `arqlet` crate (newer, unreleased work:
-depend on the Git repository instead):
-
-```toml
-[dependencies]
-arqlet = "0.12"
-```
-
-```rust
-let request = r#"{"op": "elkLayout", "graph": {
-  "id": "root",
-  "children": [{"id": "a", "width": 40, "height": 30}, {"id": "b", "width": 40, "height": 30}],
-  "edges": [{"id": "e1", "sources": ["a"], "targets": ["b"]},
-            {"id": "e2", "sources": ["b"], "targets": ["a"]}]
-}}"#;
-let response = arqlet::dispatch(request);
-// {"ok": true, "graph": {...with x, y and edge sections...}, "diagnostics": [...]}
-```
-
-The `layout-command` binary does the same on stdin:
-
-```sh
-cargo run --release -p arqlet-runtime --bin layout-command < request.json
-```
-
-In JavaScript, `npm install arqlet` (`packages/arqlet`) is the entry point. It ships the
-WASM engine, which runs in browsers and in Node:
+For one-shot layout, the `arqlet` npm package accepts ELK-shaped JSON without
+requiring a viewer:
 
 ```js
 import {loadEngine, createElkLayout} from 'arqlet';
 
-const run = await loadEngine();
-const laidOut = await createElkLayout(run).layout(graph);   // an elk.layout(graph)-style call
+const graph = {
+  id: 'root',
+  children: [
+    {id: 'a', width: 80, height: 40},
+    {id: 'b', width: 80, height: 40},
+  ],
+  edges: [{id: 'e', sources: ['a'], targets: ['b']}],
+};
+const layout = createElkLayout(await loadEngine());
+const laidOut = await layout.layout(graph);
 ```
 
-`createEngineWorker()` runs the engine in a worker; `renderSvg` and `toReactFlow` draw
-or map a scene.
+Every one-shot call lays out from scratch. Use a session for edits and drill-down
+that continue an existing view. ELK options without a counterpart are reported
+as diagnostics; this is a format adapter, not the ELK implementation.
 
-In a Node server, `@arqlet/node` (provisional) runs the same engine natively, off the event loop,
-with the same interface and a WASM fallback; `loadEngine({engine})` takes `'native'`, `'wasm'` or
-`'auto'` (default: `ARQLET_ENGINE`, else `'auto'`; `run.kind` says which one loaded):
-
-```js
-import {loadEngine} from '@arqlet/node';
-import {createSession} from '@arqlet/engine-client/session.js';
-
-const session = createSession(await loadEngine({engine: 'auto'}));
-```
-
-In a browser the engine is WASM; `loadEngine({query: true})` loads the build with the `query`
-operation. See the [integration guide](docs/integration-guide.md) (*A Node server: the native module*).
-
-### Integrating: one-shot layout or a session
-
-- **One-shot, ELK-compatible:** `createElkLayout(run).layout(graph)` takes a graph in
-  ELK's JSON form and returns it laid out. Every call lays out from scratch, like ELK.
-  `refine: true` only helps where the first layout has conflicts (routes through nodes,
-  shared lines); on a clean drawing it returns the same drawing, a little later.
-- **A session that keeps positions** (drill-down, edits): `createSession(run)` keeps the
-  current snapshot and sends changes as operations on it. Unchanged parts are reused,
-  changes run in order, and an answer overtaken by a new import is reported as stale
-  instead of applied:
-
-  ```js
-  import {loadEngine, createSession} from 'arqlet';
-
-  const session = createSession(await loadEngine());
-  await session.import(graph);           // nodes with parentId are containers
-  await session.collapse('group-1');     // or expand, toggle, apply({op: 'direction', …})
-  draw(await session.scene());
-  ```
-
-  In a browser, `createSession(workerRun(createEngineWorker()))` runs the same in a
-  worker, and `createSession(httpRun('/api'))` in a backend (the playground's
-  `server.py`, or any host that runs `layout-command --sessions`). The snapshot stays inside the engine (or its worker): a change sends only
-  itself and gets back the scene, so reading and drawing large views stays cheap
-  ([measurement](benchmarks/results/protocol-resident-20261112.md)).
-  `session.snapshot` holds the view's state; `await session.exportSnapshot()` gives the
-  whole snapshot, to save or to hand to another engine.
-- **Large graphs:** `{op: 'overview', graph}` and the WebGL renderer (see the
-  [package README](packages/arqlet/README.md)).
+In Rust, add `arqlet = "0.12"` and pass JSON requests to
+`arqlet::dispatch(&request)`. For newer work on `main`, depend on the repository
+revision instead. The `layout-command` binary exposes the same dispatcher on
+stdin; `--sessions` keeps graphs resident between requests.
 
 ## Large graphs: abstraction, paths and the overview
 
-All of this is provisional and off by default; the default layout does not change. The
-examples use the JavaScript session; the same requests go to `arqlet::dispatch` in Rust.
+The cluster overview shows a graph as nested discs, using supplied containers or
+found communities. Drill down to a detailed layout instead of laying out every
+node as a labelled box. Level of detail, grouped edges and path reveal can keep
+the detailed view bounded. [Overview and session examples](packages/arqlet/README.md)
+and the [integration guide](docs/integration-guide.md) describe the contracts.
 
-### Flexible layout per container
+A bounded drawing is not necessarily a bounded source graph in memory. Property
+loading, view limits and source completeness have different meanings; consult
+the guide when querying a large source or handing work to the browser.
 
-A graph says per container how it is laid out, and a session can change it later:
+## Status and limits
 
-```js
-await session.import({
-  nodes, edges,                                   // nodes with parentId are containers
-  defaultDirection: 'lr',
-  containerDirections: {'service-a': 'tb'},       // lr, rl, tb, bt, or auto
-  containerStrategies: {'org': 'tree', 'deps': 'organic'},   // layered, tree, radial, organic
-  containerRouting: {'deps': 'straight'},         // orthogonal, polyline, straight, …
-});
-await session.apply({op: 'direction', nodeId: 'service-a', direction: 'lr'});
-await session.apply({op: 'strategy', nodeId: 'org', strategy: 'radial'});
+- **Provisional interfaces:** API, JSON protocol and snapshot formats may change
+  in any release. A newer engine can refuse edits of older snapshots; follow the
+  [changelog's upgrade instructions](CHANGELOG.md).
+- **Query scope:** the supported read-only Cypher subset is documented. Queries
+  have work/row/hop limits; they are not a full graph-database implementation.
+- **Routing quality:** full crossing minimization and obstacle-free routes in
+  every case are not guaranteed. Some large or bus-heavy views still have known
+  quality and execution-cost limitations.
+- **Incremental is operation-dependent:** it does not mean every edit touches
+  only the changed nodes. See the measurements and open issues.
+- **Scale is workload-dependent:** import, query, overview, detailed layout and
+  rendering are different workloads. Some operations have measurements up to
+  1M nodes on one machine; there is no general 100K+/1M performance guarantee.
+  Start with the [benchmark guide](benchmarks/README.md) and its recorded results.
+- **Roadmap, not current guarantees:** multiple lightweight views over one shared
+  source, structural block loading, Cypher writes and broader dependency analyses
+  are ongoing proposals or follow-ups. See [open issues](https://github.com/intentweave/arqlet/issues).
+
+Arqlet previously used the working name Layerweave. Older benchmark records and
+some dataset names retain it.
+
+## Quick start: browser demo
+
+Requires Rust with the WASM target, Node 24+, pnpm (the version in `package.json`)
+and Python 3. From a repository checkout:
+
+```sh
+corepack enable
+pnpm install --frozen-lockfile
+rustup target add wasm32-unknown-unknown
+sh apps/playground/build.sh examples/fixtures/small.json
+python3 apps/playground/server.py
 ```
 
-### Groups and drill-down
-
-Large containers and flat graphs are divided into groups that start collapsed; a
-collapsed group is one box, and the edges it exchanges with another group are one route
-that carries their number in both directions (`weight`, `backWeight` in the scene). An
-input edge that already stands for several (a pre-aggregated relation) says how many with
-`weight` (`{id, kind, source, target, weight: 12}`); it counts as many in these routes, in
-bundles, in the filter's recount and in the overview's pull, and does not move anything.
-
-```js
-await session.import(graph, {options: {
-  communities: 40,                       // divide containers of more than 40 children (Louvain)
-  communityHubs: {minLinks: 50},         // but leave hubs out: they stay as themselves
-  groups: {'fn-1': ['Billing', 'Invoices']}, // or groups the domain gives: a path of names per node
-  levelOfDetail: {depth: 1},             // and/or collapse containers from a depth or by kind
-}});
-await session.toggle('group:#:Billing'); // open a group in place; the others keep their place
-```
-
-Given groups come first; Louvain only divides what is still large. Groups exist only in
-the view: the source graph is never changed. In the playground: *Communities above*,
-*Domain groups*, *Level of detail*, and the example *Flat call graph*.
-
-The same words apply to both views (the session's layered view and the cluster overview):
-`groups`, `communities` divide what is large; `levelOfDetail: {depth, kinds}` says what is
-collapsed at first, and the user opens it (`toggle`, `reveal`, a double-click in the
-overview).
-
-### Path cut-out
-
-`trace` finds the nodes and edges on the shortest (or all) directed paths between two
-nodes, also inside collapsed groups, and tells which boxes and routes of the current
-view carry them and how far every other node is. `reveal` opens only the groups on the
-way: the other children of an opened group wait in a collapsed `+N more` box. With
-`edgeKinds` the paths follow only edges of those kinds (the data flow, say, not the calls).
-`neighbourhood` answers the same way for the nodes within some hops of a node.
-
-```js
-const path = await session.trace('a', 'z');                 // read only; {mode: 'all'} for every path
-const flow = await session.trace('a', 'z', {edgeKinds: ['imports']});   // along these edge kinds only
-const near = await session.neighbourhood('a', {hops: 2, direction: 'out'}); // what a leads to, two hops; 'in', 'both'
-await session.reveal(near.nodes);
-renderSvg(svg, await session.scene(), {trace: {...path.visible, distance: path.distance, fade: true}});
-await session.reveal(path.nodes);                            // only as far as needed; {partial: false} opens whole
-```
-
-In the playground: section *Path* (from, to, *Trace*, *Reveal path*, *Fade others*,
-*Show a node*).
-
-### Details
-
-`details` (read only) tells what the engine knows about a node or an edge and the scene
-does not show: the groups above a node, the box that shows it when it is inside a
-collapsed group, what a box holds, and for a drawn line the edges of the graph it stands
-for in each direction. Domain attributes stay with the host, which looks them up by id.
-
-```js
-const {node} = await session.details({nodeId: 'a'});         // node.parents, node.shownAs, node.bounds, node.children
-const {route} = await session.details({edgeId: 'e7'});       // route.edges, route.edgeCount, route.opposite
-```
-
-In the playground: select a node or an edge; the line *Engine:* below the edge details.
-
-### Search, focus and bookmarks
-
-`find` searches the whole graph by name or id, also inside collapsed groups, and names
-the box that shows each match. The view controller's `focus` opens what hides a node
-(one undo step), selects it and hands the host the bounds to center the camera on.
-`bookmark` keeps the view (open groups, pages, filter, highlight, selection) as a value,
-`encodeBookmark` turns it into URL text, and `openBookmark` opens it again; a bookmark of
-another graph is refused (the engine's `digest`; changed shapes, directions, strategies,
-routing and ports do not make it another one). For links, `compactBookmark` gives a short
-text (only what the user changed); opened on another revision of the graph it restores what
-still exists and reports the rest ([integration guide](docs/integration-guide.md), section 7).
-
-```js
-const {matches} = await session.find('parser', {limit: 10}); // best first: exact, prefix, word start, anywhere
-await view.focus(matches[0].id);                              // state.focus = {nodeId, bounds, shownAs, serial}
-location.hash = `view=${(await view.compactBookmark()).text}`;
-const {missing} = await view.openBookmark(location.hash.slice(6)); // ids the graph no longer has
-```
-
-In the playground: *Find* in the section *Path*, and *Link to this view*.
-
-`navigate(direction)` moves the selection by keyboard: to the nearest box left, right, up
-or down, to the container or its first child, between siblings, or along an edge; the
-camera follows `state.focus`. In the playground: arrows, Shift+arrows, `[` and `]`, Enter.
-
-`peek` looks into a collapsed container without opening it: its contents laid out on
-their own as a small scene, and per child the edges that cross its border. In the
-playground: *Look inside* or Space on a selected closed container.
-
-### Filter
-
-`filter` hides nodes by kind or id (each with what it holds) and edges by kind, without
-a new import: what stays keeps its place, and a route that stands for collapsed content
-counts only the edges still shown. With `compact: true` the view is laid out again
-without what is hidden, so the rest closes up (positions change). The next filter
-replaces it; `{}` shows everything.
-
-```js
-await session.filter({nodeKinds: ['test'], edgeKinds: ['imports']});
-await session.filter({nodes: ['vendor']});                   // a container with all it holds
-await session.filter({nodes: ['vendor'], compact: true});    // and close up the gap
-await session.filter({});                                    // everything again
-```
-
-In the playground: section *Filter* (a box per node kind and edge kind, *Close up*).
-
-### Graph changes
-
-`patch` changes the graph of a view without a new import: `{nodes, edges, removeNodes,
-removeEdges}` (removals first; a removed node takes what it holds and its edges). The
-view keeps its state (collapsed containers, filter); a view with a level of detail,
-communities or groups, or with buses, is laid out as an import of the changed graph lays
-it out (the drawing depends only on the graph and the view; the layout option
-`incrementalPatch`, off and provisional, keeps untouched places instead, see *New in 0.11*). A host can start with aggregated edges between collapsed
-containers and load the member edges of a container when it is opened:
-
-```js
-await session.expand('billing');
-await session.patch({edges: memberEdgesOf('billing'), removeEdges: aggregatedEdgesOf('billing')});
-```
-
-### Cluster overview
-
-For a whole graph of tens of thousands of nodes, `{op: 'overview', graph}` lays it out
-as nested discs and the WebGL renderer draws it; a cluster can switch in place to its
-layered layout. A fisheye lens follows the pointer (enlarging what is under it and its
-labels, picking through it), and the discs can breathe while nobody touches the view:
-
-```js
-bindOverviewNavigation(canvas, renderer, {
-  lens: () => ({radius: 180, magnification: 3}),
-  idle: {after: 8000, breathe: {amplitude: 0.06}},   // off under reduced motion
-});
-```
-
-A host that computes its own communities (for example with Leiden) passes them as
-`options: {groups: {nodeId: ['package', 'community']}, communities: 0}`: the overview shows
-exactly that partition, nested, with stable group ids, and can switch to another partition
-of the same nodes by node id ([integration guide](docs/integration-guide.md#showing-your-own-partition-provisional)).
-
-Paths and neighbourhoods work there too: the overview session traces on its graph, and
-the viewer draws the path over the discs that show it and opens the clusters on the way:
-
-```js
-const answer = await overview.trace('a', 'z');               // or overview.neighbourhood('a', {hops: 2})
-renderer.setState({trace: pathOf(model, answer)});           // amber path, the rest dimmed
-for (const [id, r] of revealPathDecisions(model, pathOf(model, answer))) decisions.set(id, r);
-```
-
-For hierarchical exports the overview can gather and fold what adds little (all off by
-default): `satellites` gathers a node with the siblings that send most of their edges to it
-(`<hub> +<n>`), `chains` draws a chain of single children (a package with one module
-with one file) as one disc, and `groups` takes the domain's groups as for an import. Added
-clusters are named after their most connected member (`≈ <name>`). A config set's
-`overview.levelOfDetail` collapses from a depth or by kind, and the renderer draws a kind
-as a circle, square, octagon or diamond:
-
-```js
-const {overview} = await run({op: 'overview', graph, options: {satellites: 0.6, chains: true},
-  configSet: {...base, overview: {levelOfDetail: {depth: 0}}}});
-const renderer = createOverviewRenderer(canvas, overviewModel(overview), {shapes: {service: 'square', package: 'octagon'}});
-```
-
-Nodes can be moved: the overview lays itself out again from the moved node's new centre,
-the other nodes of its cluster settle around it, and a cluster that a node leaves closes up
-(the overview page sends the pointer while dragging, so neighbours follow live):
-
-```js
-const answer = await overview.layOut({start: {moved: {[id]: {x, y}}}});
-renderer.morph(overviewModel(answer.overview));
-```
-
-A node of shape `busLine` (a CAN, LIN or Ethernet bus) is drawn as a thick line with a
-stub to each member instead of a disc, and picking hits the line; with the option
-`busRows` the members of a bus line up along it.
-
-The renderer has a few looks of its own (all provisional):
-
-```js
-renderer.setGalaxy(true);                          // glows and stars, faint lines, light that adds up
-renderer.setOrbit({yaw: 0.4, pitch: 0.25, depth: 400});   // pseudo-3D: a drag turns it, Shift-drag pans
-renderer.setNames({nodes: true, details: true});   // names (with kind and links) once a disc is 6 px across
-// createOverviewRenderer(canvas, model, {edgeDimming: true}) (the default) dims edges by how many
-// overlap on a pixel, so a dense mesh does not turn into a white tangle.
-```
-
-In the galaxy style, when nobody touches the view, the galaxies seem to rotate and shear
-against each other (instead of breathing; bounded, nothing drifts away), and the stars
-twinkle. For a graph that takes a while, the overview page shows a rough
-overview first (the coarse clusters with their strongest links) and lets the full one
-bloom out of it (`apps/playground/progressive.js`).
-
-A host that computes the overview on a server can bound it and continue it (all provisional,
-[integration guide](docs/integration-guide.md#the-cluster-overview-as-a-server-result-provisional)):
-`workBudget` makes the answer valid when the budget runs out and says what was left out;
-`start.fill` arranges chosen clusters later; `start.carry: true` starts a switch between two
-partitions from the old places and reports the `movement`; `containerStats: true` adds the inner-edge
-share and modularity per container; `edgeIds: true` lets a host without the graph map traces onto
-edges; `communityAlgorithm: "leiden"` finds communities with Leiden instead of Louvain.
-
-See the [package README](packages/arqlet/README.md) and `apps/playground/overview.html`.
-
-The engine computes the same on every platform: native builds (Linux x64 and arm64,
-macOS arm64, Windows x64) and WASM give identical responses (checked in CI by
-`tools/platform-parity.mjs`), so a backend and a browser can continue each other's work.
-
-## Repository structure
-
-| Path | Contents |
-|---|---|
-| `crates/model` | canonical graph, identities, layout options |
-| `crates/view` | visible and aggregated projection |
-| `crates/layout` | layering, ordering, placement, ports, constraints |
-| `crates/routing` | edge routes and bundles |
-| `crates/scene` | renderer-independent geometry and metrics |
-| `crates/topology` | planarity embedding and straight-line grid drawings |
-| `crates/runtime` | dispatcher, snapshots, patches, incremental scheduling; `snapshot` and `layout-command` binaries |
-| `crates/elk` | adapter for graphs in ELK's JSON form |
-| `crates/reference` | curated reference diagrams (canonical JSON, validation, SVG) |
-| `crates/wasm` | browser ABI (`lw_alloc`, `lw_free`, `lw_run` with JSON payloads) |
-| `crates/contracts` | generates the TypeScript contract types (tooling) |
-| `crates/query*` | the read-only openCypher query layer, usable without layout (ADR 0021, provisional) |
-| `crates/node` | native Node.js adapter (napi-rs): dispatch and sessions on libuv's thread pool (ADR 0030, provisional) |
-| `crates/arqlet` | facade crate: re-exports the engine crates and `dispatch` |
-| `packages/arqlet` | npm entry point: re-exports engine client and viewer |
-| `packages/engine-client` | the WASM engine with loader, worker protocol, presets, ELK-style API; a second module with the operation `query` (`loadEngine({query: true})`, provisional) |
-| `packages/viewer` | SVG rendering, navigation, React Flow adapter |
-| `packages/node` | `@arqlet/node`: the engine as a native Node.js module with a WASM fallback (provisional) |
-| `packages/node-<platform>` | `@arqlet/node-darwin-arm64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64-msvc`: the prebuilt module per platform, installed by `@arqlet/node` (generated by `tools/node-platforms.mjs`) |
-| `packages/query` | `@arqlet/query`: the query layer as WASM, without the layout engine (provisional) |
-| `packages/containment-tree` | interactive containment tree of a scene |
-| `packages/contracts` | generated TypeScript types for snapshot, scene and config sets |
-| `apps/playground` | demo UI, comparison view and loopback backend |
-| `examples/react-flow` | React Flow example |
-| `tools/intentweave-export` | standalone exporter for Intentweave graphs (Node 24+) |
-| `benchmarks/` | datasets, measurement scripts, recorded results, external-engine evaluation |
-
-The core crates are synchronous, pure and deterministic. They have no browser,
-Node, file system or network dependencies; only `serde` and `serde_json`.
+Open <http://127.0.0.1:8765/> for the editor or
+<http://127.0.0.1:8765/overview.html> for the cluster overview. The build script
+also runs checks. Use synthetic examples when sharing screenshots or recordings;
+see the [playground guide](apps/playground/README.md).
 
 ## Documentation
 
