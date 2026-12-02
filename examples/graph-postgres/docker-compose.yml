@@ -1,0 +1,17 @@
+# PostgreSQL for the example (the tables of db.mjs). Apache AGE is optional: the image below is PostgreSQL with the AGE
+# extension installed, so the same tables work in it; this example does not load or query an AGE graph (see README.md).
+# For plain PostgreSQL use `image: postgres:17`. Credentials are for local use only.
+services:
+  postgres:
+    image: apache/age:release_PG17_1.6.0
+    environment:
+      POSTGRES_USER: arqlet
+      POSTGRES_PASSWORD: arqlet
+      POSTGRES_DB: arqlet
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arqlet -d arqlet"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

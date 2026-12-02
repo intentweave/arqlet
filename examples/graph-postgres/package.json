@@ -1,0 +1,15 @@
+{
+  "name": "arqlet-example-graph-postgres",
+  "private": true,
+  "type": "module",
+  "description": "Example (provisional): an in-memory graph for views next to PostgreSQL. Not part of the pnpm workspace; its own dependencies are for the example only.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "optionalDependencies": {
+    "@electric-sql/pglite": "0.6.1"
+  }
+}
