@@ -94,7 +94,7 @@ function typed(listed, buffers) {
  * `sessions()` and `kind: 'native'`. Throws when no native module is available (see `loadEngine` for a fallback).
  */
 export function loadNativeEngine({path, sessionBytes} = {}) {
-  const {NativeEngine} = nativeBinding({path});
+  const {NativeEngine, CancelToken} = nativeBinding({path});
   const engine = new NativeEngine(sessionBytes ?? undefined);
   const run = async request => JSON.parse(await engine.run(JSON.stringify(request)));
   run.kind = 'native';
@@ -126,13 +126,35 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
     // Whether the text is a request the engine may answer shared: short, and one of the reads. (Parsed to be sure; a request that
     // is not one is just as correct treated as a write.)
     const isRead = body => {
-      if (body.length > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find)"/.test(body)) return false;
+      // The engine's limit is in bytes (UTF-8), not in UTF-16 units: a text of 20000 characters of 4 bytes is past it.
+      if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find)"/.test(body)) return false;
       try { return READS.has(JSON.parse(body).op); } catch { return false; }
     };
-    const text = body => schedule(isRead(body), () => engine.sessionRun(id, body));
+    // Provisional (#353): the answer text of a call that was cancelled (the engine's own for one it stopped).
+    const cancelledText = '{"cancelled":true,"error":"cancelled","ok":false}';
+    const text = (body, {signal} = {}) => {
+      const read = isRead(body);
+      if (!signal) return schedule(read, () => engine.sessionRun(id, body));
+      if (signal.aborted) return Promise.resolve(cancelledText);
+      // A call that is not one of the reads does not take the token (the engine would not look at it); it is only not sent if the
+      // signal was aborted before.
+      if (!read) return schedule(false, () => (signal.aborted ? cancelledText : engine.sessionRun(id, body)));
+      const token = new CancelToken();
+      let started = false;
+      const result = schedule(true, () => { started = true; return engine.sessionRun(id, body, token); });
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          token.cancel();
+          // Still waiting for an earlier write: answer now; the read, when its turn comes, finds the token set and does nothing.
+          if (!started) resolve(cancelledText);
+        };
+        signal.addEventListener('abort', onAbort, {once: true});
+        result.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+      });
+    };
     return {
       id,
-      run: request => text(JSON.stringify(request)).then(JSON.parse),
+      run: (request, init) => text(JSON.stringify(request), init).then(JSON.parse),
       text,
       close: () => serial(() => ({ok: engine.closeSession(id)})),
       // The scene as columns. The numbers are copies (they stay valid after later requests); the id tables are copies.

@@ -691,3 +691,38 @@ fn a_change_whose_payload_is_refused_rolls_back_the_kept_index() {
         t.queries();
     }
 }
+
+/// #353: a query asks the cancel flag every 1024 steps of the executor; a cancelled call answers `cancelled` and the session is
+/// as it was.
+#[test]
+fn a_cancelled_query_stops_between_steps_and_changes_nothing() {
+    use arqlet_runtime::guard::{self, CancelFlag};
+    use std::sync::atomic::Ordering;
+    let nodes: Vec<Value> = (0..400)
+        .map(|i| json!({"id": format!("r{i}"), "kind": "n", "label": format!("r{i}")}))
+        .collect();
+    let edges: Vec<Value> = (0..400)
+        .map(|i| json!({"id": format!("re{i}"), "kind": "calls", "source": format!("r{i}"), "target": format!("r{}", (i + 1) % 400)}))
+        .collect();
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": 1000, "scene": false})));
+    let ask = json!({"op": "query", "query": "MATCH (a)-[*1..3]-(b) RETURN count(b) AS n"});
+    let before = ok(s.run_value(&ask));
+    let flag: CancelFlag = Default::default();
+    flag.store(true, Ordering::Relaxed);
+    let direct = guard::scope(Some(flag.clone()), || s.run_value(&ask));
+    assert_eq!(direct["ok"], false, "{direct}");
+    assert!(
+        direct["error"].as_str().unwrap().ends_with("cancelled"),
+        "{direct}"
+    );
+    let wrapped = guard::run_cancellable(Some(flag), || s.run(&ask.to_string()));
+    assert_eq!(wrapped, guard::cancelled_answer().to_string());
+    assert_eq!(s.run_value(&ask), before);
+    // The same through a flag nobody set: the answer is the plain one.
+    let quiet: CancelFlag = Default::default();
+    assert_eq!(
+        guard::run_cancellable(Some(quiet), || s.run(&ask.to_string())),
+        before.to_string()
+    );
+}

@@ -11,6 +11,11 @@ export interface SessionList {
   evicted: number;
 }
 
+/** Provisional (#353): what a call of a native session is given besides the request. */
+export interface CallInit {
+  signal?: AbortSignal;
+}
+
 /**
  * A session whose snapshot stays in the native module (provisional). Its requests run one at a time, in the order sent;
  * different sessions run in parallel on libuv's thread pool.
@@ -18,9 +23,16 @@ export interface SessionList {
 export interface NativeSession {
   /** The session's handle in the module. */
   readonly id: number;
-  run(request: EngineRequest): Promise<EngineResponse>;
-  /** A request as JSON text, answered as the engine's JSON text (unparsed). */
-  text(request: string): Promise<string>;
+  /**
+   * Provisional (#353): with `signal`, a read (`query`, `neighbourhood`, `details`, `find`) can be cancelled: it stops between its
+   * steps and answers `{ok: false, cancelled: true, error: 'cancelled'}`, leaving the session as it was. A signal that is aborted
+   * before the call is sent, or while it still waits for an earlier write, answers so without running it. A call that is not
+   * one of these reads ignores the signal once it is sent (it runs to its end). A read may finish before it notices the abort;
+   * its answer is then the real one.
+   */
+  run(request: EngineRequest, init?: CallInit): Promise<EngineResponse>;
+  /** A request as JSON text, answered as the engine's JSON text (unparsed). `init` as for `run`. */
+  text(request: string, init?: CallInit): Promise<string>;
   /** Ends the session and frees its snapshot; `ok` is false if it was not open (closed, or dropped for the byte limit). */
   close(): Promise<{ok: boolean}>;
   /** The scene as columns; the numbers are copies and stay valid after later requests. Throws the engine's error. */
@@ -67,7 +79,11 @@ export function platformKey(platform?: string, arch?: string): string;
  * `loadNativeEngine`, it does not order the calls of one session: concurrent `sessionRun` calls on one handle are
  * serialized by the session's lock but may run in any order.
  */
-export function nativeBinding(options?: {path?: string}): {NativeEngine: new (sessionBytes?: number) => unknown};
+export function nativeBinding(options?: {path?: string}): {
+  NativeEngine: new (sessionBytes?: number) => unknown;
+  /** Provisional (#353): the cancel flag of one call; `cancel()` asks the call that holds it to stop. */
+  CancelToken: new () => {cancel(): void};
+};
 
 /** Whether a native module can be loaded on this machine. */
 export function nativeAvailable(options?: {path?: string}): boolean;

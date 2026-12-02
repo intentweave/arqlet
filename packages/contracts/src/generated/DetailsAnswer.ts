@@ -25,4 +25,9 @@ route?: LineDetails,
  * Provisional (ADR 0023, R1): the revision of the session's content the properties were read at; omitted without
  * content.
  */
-contentRevision?: bigint, };
+contentRevision?: bigint,
+/**
+ * Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the answer short (`true`: it is what
+ * the budget allowed, the same for a given budget). Omitted otherwise.
+ */
+truncated?: boolean, };

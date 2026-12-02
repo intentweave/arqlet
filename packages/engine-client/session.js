@@ -51,9 +51,15 @@ export function workerRun(worker, {onPublication} = {}) {
     const {requestId, ...response} = data;
     pending(response);
   });
-  const post = message => new Promise(resolve => {
+  const post = (message, {signal} = {}) => new Promise(resolve => {
     const requestId = ++next;
+    // Provisional (#353): an aborted call answers `cancelled` at once and its answer is dropped when it arrives (the worker
+    // runs it to its end: there is no way to stop a call inside the WASM module).
+    if (signal?.aborted) { resolve(cancelled()); return; }
     waiting.set(requestId, resolve);
+    signal?.addEventListener('abort', () => {
+      if (waiting.get(requestId) === resolve) { waiting.set(requestId, () => {}); resolve(cancelled()); }
+    }, {once: true});
     worker.postMessage({requestId, ...message});
   });
   const run = request => post({request});
@@ -62,7 +68,7 @@ export function workerRun(worker, {onPublication} = {}) {
     const opened = await post({session: 'open'});
     if (!opened.ok) throw Error(opened.error);
     return {
-      run: request => post({session: opened.session, request}),
+      run: (request, options) => post({session: opened.session, request}, options),
       close: () => post({session: opened.session, close: true}),
       // Provisional (ADR 0019, step 4): the columns arrive as transferred buffers, copied once in the worker.
       columns: async () => {
@@ -86,18 +92,26 @@ export const MAX_VIEW_LIMIT = 10000;
  * replaces `fetch` (tests, other transports). The playground's backend (`apps/playground/server.py`) answers both.
  */
 export function httpRun(base = '/api', {fetchImpl = globalThis.fetch} = {}) {
-  const post = async (path, body) => {
-    const response = await fetchImpl(`${base}/${path}`, {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-    });
-    try { return await response.json(); } catch { return {ok: false, error: `HTTP ${response.status}`}; }
+  const post = async (path, body, {signal} = {}) => {
+    if (signal?.aborted) return cancelled();
+    let response;
+    try {
+      response = await fetchImpl(`${base}/${path}`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), ...(signal ? {signal} : {}),
+      });
+    } catch (error) {
+      // Provisional (#353): an aborted call is dropped on the way; the backend still finishes it (its time limit bounds it).
+      if (signal?.aborted) return cancelled();
+      throw error;
+    }
+    try { return await response.json(); } catch { return signal?.aborted ? cancelled() : {ok: false, error: `HTTP ${response.status}`}; }
   };
   const run = request => post('op', request);
   run.openSession = async () => {
     const opened = await post('session', {session: 'open'});
     if (!opened.ok) throw Error(opened.error);
     return {
-      run: request => post('session', {session: opened.session, request}),
+      run: (request, options) => post('session', {session: opened.session, request}, options),
       close: () => post('session', {session: opened.session, close: true}),
     };
   };
@@ -116,6 +130,9 @@ export function httpRun(base = '/api', {fetchImpl = globalThis.fetch} = {}) {
 let dragCounter = 0;
 
 // Provisional (#278): the options of the demand protocol, left out when not given.
+const budgetOf = ({maxSteps, overBudget}) => ({
+  ...(maxSteps !== undefined ? {maxSteps} : {}), ...(overBudget !== undefined ? {overBudget} : {}),
+});
 const demandOf = ({maxDemand, maxDemandIds, round}) => ({
   ...(maxDemand !== undefined ? {maxDemand} : {}), ...(maxDemandIds !== undefined ? {maxDemandIds} : {}),
   ...(round !== undefined ? {round} : {}),
@@ -129,6 +146,9 @@ const pendingOf = answer => (answer.layoutPending === true
 // Provisional (#250, ADR 0023 S2): what every engine (the WASM module and its worker, `@arqlet/node`, the backend's session
 // API) answers for a session it no longer has: evicted for the byte limit, lost in a restart, recycled.
 const UNKNOWN_SESSION = 'Unknown session';
+// Provisional (#353): what a call answers when its `AbortSignal` was aborted (the engine's own answer for a call it stopped has the same
+// fields).
+const cancelled = () => ({ok: false, cancelled: true, error: 'cancelled'});
 // What the engine answers to a request for the view of a session that has none yet (nothing imported or loaded).
 // How often a recovery (the rebuild, and the request repeated on the rebuilt session) starts again when the engine drops the
 // session once more meanwhile (#328); a session that keeps being lost is reported.
@@ -333,11 +353,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   };
   const lost = error => ({ok: false, evicted: true, recoveryFailed: true, error});
   // A request to the engine session; with recovery, a session the engine no longer has is rebuilt and the request repeated once.
-  const engineRun = async request => {
+  const engineRun = async (request, signal) => {
     const seen = rec.epoch;
     const handle = await opened;
     const started = performance.now();
-    let answer = await handle.run(request);
+    let answer = await handle.run(request, signal ? {signal} : undefined);
     const ms = performance.now() - started;
     if (recovers && isUnknown(answer)) {
       // The recovered session can be dropped again before the request reaches it (#328, the limit is shared with sessions
@@ -352,7 +372,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         // belongs to a later epoch, so the next round joins it instead of closing its handle.
         from = rec.epoch;
         dead = await opened;
-        answer = await dead.run(request);
+        answer = await dead.run(request, signal ? {signal} : undefined);
       }
     }
     if (recovers && answer.ok) record(request, answer, ms);
@@ -382,12 +402,21 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   };
   // The engine call: with a resident session, the request goes to it and its answer is turned into the shape of an
   // answer with a snapshot (the state), its scene remembered for that state.
-  const call = async request => {
-    if (!resident) return run(request);
+  const call = async (request, {signal} = {}) => {
+    // Provisional (#353): a call whose signal is aborted before it is sent is not sent. Aborted while it runs, a native session
+    // stops a read between its steps (`@arqlet/node`), a worker or a backend drops the answer; every one answers
+    // `{ok: false, cancelled: true, error: 'cancelled'}` and leaves the session as it was. A WASM engine on this thread cannot be
+    // interrupted: its call runs to the end and the aborted signal only discards the answer.
+    if (signal?.aborted) return cancelled();
+    if (!resident) {
+      const answer = await (signal ? run(request, {signal}) : run(request));
+      return signal?.aborted ? cancelled() : answer;
+    }
     // A `load` carries the snapshot it loads; every other request leaves the snapshot in the engine.
     const {snapshot: _sent, ...stripped} = request;
     const rest = request.op === 'load' ? request : stripped;
-    const answer = adopt(await engineRun(rest));
+    const answer = adopt(await engineRun(rest, signal));
+    if (signal?.aborted && answer.ok !== false) return cancelled();
     if (!answer.ok || answer.revision === undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
@@ -766,10 +795,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       return call({op: 'peek', snapshot, nodeId, ...(limit !== undefined ? {limit} : {})});
     },
 
-    async find(query, {limit, nodeKinds, key, maxDemand, maxDemandIds, round} = {}) {
+    /**
+     * Provisional (#353, for `find`, `details`, `neighbourhood` and `query`): `maxSteps` bounds the work of the call in deterministic
+     * steps (`find`: nodes looked at; `details`: nodes below the node and edges a line is checked for; `neighbourhood`: edge ends
+     * of the levels expanded; `query`: see there); beyond it the call fails (`{ok: false, error: '... stopped after N steps (the
+     * work budget is M)'}`), or with `overBudget: 'answer'` answers what the budget allowed and `truncated: true` (`false`
+     * when it was enough), the same for a given budget. `signal` (an `AbortSignal`) cancels the call: it answers
+     * `{ok: false, cancelled: true, error: 'cancelled'}` and the session is as it was. See `call` for what each engine does.
+     */
+    async find(query, {limit, nodeKinds, key, maxSteps, overBudget, signal, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'find', snapshot, query, ...(limit !== undefined ? {limit} : {}), ...(nodeKinds ? {nodeKinds} : {}),
-        ...(key ? {key} : {}), ...demandOf({maxDemand, maxDemandIds, round})});
+        ...(key ? {key} : {}), ...budgetOf({maxSteps, overBudget}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});
     },
 
     /**
@@ -787,11 +824,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * `maxDemand` cells (default 100 000) answers `{ok: false, error, demandSize, maxDemand}`; a column demand lists ids up
      * to `maxDemandIds` (default 256) and names kinds beyond.
      */
-    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, maxDemand, maxDemandIds, round} = {}) {
+    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, signal, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'query', snapshot, query: text, ...(params ? {params} : {}), ...(view ? {view: true} : {}),
         ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
-        ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}), ...demandOf({maxDemand, maxDemandIds, round})});
+        ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});
     },
 
     /**
@@ -799,16 +836,17 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * drawn line or an edge of the source graph): the containers above a node and the box that shows it, what a collapsed
      * box holds, the edges a line stands for in either direction (at most `limit` ids each, counts complete).
      */
-    async details(target, {limit, maxDemand, maxDemandIds, round} = {}) {
+    async details(target, {limit, maxSteps, overBudget, signal, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'details', snapshot, ...target, ...(limit !== undefined ? {limit} : {}),
-        ...demandOf({maxDemand, maxDemandIds, round})});
+        ...budgetOf({maxSteps, overBudget}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});
     },
 
-    async neighbourhood(nodeId, {hops, direction, edgeKinds} = {}) {
+    async neighbourhood(nodeId, {hops, direction, edgeKinds, maxSteps, overBudget, signal} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'neighbourhood', snapshot, ...(Array.isArray(nodeId) ? {nodeIds: nodeId} : {nodeId}),
-        ...(hops !== undefined ? {hops} : {}), ...(direction ? {direction} : {}), ...(edgeKinds ? {edgeKinds} : {})});
+        ...(hops !== undefined ? {hops} : {}), ...(direction ? {direction} : {}), ...(edgeKinds ? {edgeKinds} : {}),
+        ...budgetOf({maxSteps, overBudget})}, {signal});
     },
 
     /**

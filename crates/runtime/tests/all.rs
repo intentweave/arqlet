@@ -10,6 +10,8 @@ mod bookmark;
 mod bounded_import;
 #[path = "bus_line.rs"]
 mod bus_line;
+#[path = "cancel_overhead_bench.rs"]
+mod cancel_overhead_bench;
 #[path = "change_log.rs"]
 mod change_log;
 #[path = "channels_by_demand.rs"]
@@ -146,6 +148,8 @@ mod query;
 mod query_exists_bench;
 #[path = "query_store_bench.rs"]
 mod query_store_bench;
+#[path = "read_budget.rs"]
+mod read_budget;
 #[path = "reads.rs"]
 mod reads;
 #[path = "reference.rs"]

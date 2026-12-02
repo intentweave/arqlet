@@ -237,8 +237,26 @@ export interface PeekAnswer {
 export type DetailTarget = {nodeId: string; edgeId?: never} | {edgeId: string; nodeId?: never};
 
 /** The answer of a read-only request (`trace`, `neighbourhood`): its fields beside `ok: true`, or the error. */
+/**
+ * Provisional (#353): the work budget and cancel of a read. `maxSteps` bounds the call in deterministic steps (`find`: nodes looked
+ * at; `details`: nodes below the node and edges a line is checked for; `neighbourhood`: edge ends of the levels expanded);
+ * beyond it the call fails with `... stopped after N steps (the work budget is M)`, or with `overBudget: 'answer'` answers what
+ * the budget allowed with `truncated: true` (`false` when it was enough; the same answer for a given budget). Without
+ * `maxSteps` the answer is the one it always was. `signal` cancels the call: it answers `{ok: false, cancelled: true, error:
+ * 'cancelled'}` and the session is as it was. A native session stops the read between its steps; a worker or a backend drops
+ * the answer (the call still runs to its end there); a WASM engine on the calling thread cannot be interrupted, so the aborted
+ * signal only discards the answer.
+ */
+export interface BudgetInit {
+  maxSteps?: number;
+  overBudget?: 'error' | 'answer';
+  signal?: AbortSignal;
+}
+
 /** Provisional (ADR 0021, M5b): what a query is given besides its text. */
 export interface QueryInit {
+  /** Provisional (#353): cancels the call, see {@link BudgetInit}. */
+  signal?: AbortSignal;
   /** The values of the `$name` parameters (JSON values; an object is a map). */
   params?: Record<string, unknown>;
   /** Also map the answer onto the current view (`shown`); costs a few milliseconds on a large view. */
@@ -362,7 +380,7 @@ export interface Session {
    */
   neighbourhood(
     nodeId: string | string[],
-    init?: {hops?: number; direction?: 'out' | 'in' | 'both'; edgeKinds?: string[]},
+    init?: {hops?: number; direction?: 'out' | 'in' | 'both'; edgeKinds?: string[]} & BudgetInit,
   ): Promise<ReadAnswer<NeighbourhoodAnswer>>;
   /**
    * Provisional (read only): what the engine knows about a node or an edge (a drawn line or an edge of the source graph):
@@ -372,12 +390,12 @@ export interface Session {
    * made the first layout of a deferred import (`import` with `layout: 'defer'`); the rest is the answer it gives afterwards.
    * Ask again after the layout (`layout()`, `scene()`); a view controller does so itself.
    */
-  details(target: DetailTarget, init?: {limit?: number} & DemandInit): Promise<DemandReadAnswer<DetailsAnswer & {layoutPending?: true}>>;
+  details(target: DetailTarget, init?: {limit?: number} & BudgetInit & DemandInit): Promise<DemandReadAnswer<DetailsAnswer & {layoutPending?: true}>>;
   /**
    * Provisional (read only): the nodes whose label or id contains `query` (ignoring case), best first, with the box that
    * shows each; at most `limit` (default 20), only `nodeKinds` if given.
    */
-  find(query: string, init?: {limit?: number; nodeKinds?: string[]; key?: string} & DemandInit): Promise<DemandReadAnswer<FindAnswer>>;
+  find(query: string, init?: {limit?: number; nodeKinds?: string[]; key?: string} & BudgetInit & DemandInit): Promise<DemandReadAnswer<FindAnswer>>;
   /**
    * Provisional (ADR 0021, M5b; read only): an openCypher query over the session's source graph and its content. Needs an
    * engine built with the cargo feature `query`; otherwise `{ok: false, error}` says so. See {@link QueryAnswer}.

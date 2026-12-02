@@ -48,8 +48,22 @@ pub const DEFAULT_MAX_DEMAND_IDS: u64 = 256;
 
 /// Runs the request `v` over `graph` with the properties of `payload`.
 pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outcome, String> {
-    run_with(ModelStore::new(graph, payload), graph, payload, v)
+    run_stoppable(graph, payload, v, None)
 }
+
+/// `run` that asks `stop` (provisional, #353).
+pub fn run_stoppable(
+    graph: &Graph,
+    payload: &dyn PayloadSource,
+    v: &Value,
+    stop: Option<Stop>,
+) -> Result<Outcome, String> {
+    run_with(ModelStore::new(graph, payload), graph, payload, v, stop)
+}
+
+/// Provisional (#353): the function a host gives to be asked every [`arqlet_query::STOP_EVERY`] steps of the executor whether the
+/// call was cancelled; a query it stops fails with the error `query limit: cancelled`.
+pub type Stop = fn() -> bool;
 
 /// `run` over an index the host kept for `graph` (see [`ModelIndex`]) and the count of payload entries that name ids the graph
 /// does not have ([`ModelIndex::ignored_payload`]): nothing in it grows with the graph. The same answer as `run`.
@@ -60,11 +74,24 @@ pub fn run_indexed(
     payload: &dyn PayloadSource,
     v: &Value,
 ) -> Result<Outcome, String> {
+    run_indexed_stoppable(graph, index, ignored, payload, v, None)
+}
+
+/// `run_indexed` that asks `stop` (provisional, #353).
+pub fn run_indexed_stoppable(
+    graph: &Graph,
+    index: &ModelIndex,
+    ignored: usize,
+    payload: &dyn PayloadSource,
+    v: &Value,
+    stop: Option<Stop>,
+) -> Result<Outcome, String> {
     run_with(
         ModelStore::with_index(graph, index, payload, ignored),
         graph,
         payload,
         v,
+        stop,
     )
 }
 
@@ -73,6 +100,7 @@ fn run_with(
     graph: &Graph,
     payload: &dyn PayloadSource,
     v: &Value,
+    stop: Option<Stop>,
 ) -> Result<Outcome, String> {
     let text = v["query"]
         .as_str()
@@ -90,7 +118,10 @@ fn run_with(
         }
         Some(_) => return Err("query `params` must be an object of values".into()),
     }
-    let mut limits = Limits::default();
+    let mut limits = Limits {
+        stop,
+        ..Limits::default()
+    };
     let limit = |key: &str| -> Result<Option<u64>, String> {
         match v.get(key) {
             None | Some(Value::Null) => Ok(None),

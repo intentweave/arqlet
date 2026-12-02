@@ -614,6 +614,12 @@ impl QueryCache {
                     .values()
                     .map(|o| o.order.heap_bytes())
                     .sum::<usize>()
+                // The kept `ViewData` (a shared read makes it too; see `SharedSessionStore::with_session_shared`).
+                + k.views
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map_or(0, |d| d.heap_bytes())
         })
     }
 
@@ -1084,7 +1090,9 @@ fn answer_on(
     };
     let outcome = match cache {
         None => match shared {
-            None => arqlet_query_json::run(graph, &plain, v)?,
+            None => {
+                arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
+            }
             Some(cache) => {
                 let revision = content.map_or(0, |c| c.revision);
                 let exclusive = || Err::<(), String>(NEEDS_EXCLUSIVE.into());
@@ -1106,8 +1114,14 @@ fn answer_on(
                     rows: kept.rows.as_ref(),
                     orders: RefCell::new(kept.orders.clone()),
                 };
-                let result =
-                    arqlet_query_json::run_indexed(graph, &kept.index, kept.ignored, &source, v);
+                let result = arqlet_query_json::run_indexed_stoppable(
+                    graph,
+                    &kept.index,
+                    kept.ignored,
+                    &source,
+                    v,
+                    Some(crate::guard::stopped),
+                );
                 // An index the query built for itself would be lost with this run: the exclusive way builds and keeps it.
                 let after = source.orders.into_inner();
                 let same = after.len() == kept.orders.len()
@@ -1162,8 +1176,14 @@ fn answer_on(
                 rows: kept.rows.as_ref(),
                 orders: RefCell::new(std::mem::take(&mut kept.orders)),
             };
-            let result =
-                arqlet_query_json::run_indexed(graph, &kept.index, kept.ignored, &source, v);
+            let result = arqlet_query_json::run_indexed_stoppable(
+                graph,
+                &kept.index,
+                kept.ignored,
+                &source,
+                v,
+                Some(crate::guard::stopped),
+            );
             let orders = source.orders.into_inner();
             kept.orders = orders;
             result?

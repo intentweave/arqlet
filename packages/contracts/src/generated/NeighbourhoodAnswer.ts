@@ -5,4 +5,9 @@ import type { VisibleParts } from "./VisibleParts";
  * Provisional: the answer of `neighbourhood` (besides `ok`): the nodes within some hops of nodes, the edges they were
  * reached by, each node's hops, and what of them the view shows (as for `trace`).
  */
-export type NeighbourhoodAnswer = { nodes: Array<string>, edges: Array<string>, hops: { [key in string]: number }, visible: VisibleParts, distance: { [key in string]: number }, };
+export type NeighbourhoodAnswer = { nodes: Array<string>, edges: Array<string>, hops: { [key in string]: number }, visible: VisibleParts, distance: { [key in string]: number },
+/**
+ * Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the answer short (`true`: it is what
+ * the budget allowed, the same for a given budget). Omitted otherwise.
+ */
+truncated?: boolean, };
