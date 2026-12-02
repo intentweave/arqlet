@@ -4948,12 +4948,13 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ignored_samples: Option<u32>,
-    /// Provisional (ADR 0034, #356): named hierarchies over the same nodes, each a `groups` definition (node id → path
-    /// of steps). A session keeps the last ones given; giving them again replaces them.
+    /// Provisional (ADR 0034, #356): named lenses over the same nodes (see `OverviewLens`). A session keeps the last ones
+    /// given; giving them again replaces them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub lenses: Option<BTreeMap<String, BTreeMap<String, Vec<GroupStep>>>>,
-    /// Provisional (ADR 0034): the lens whose groups the overview shows, instead of `options.groups` (not both).
+    pub lenses: Option<BTreeMap<String, OverviewLens>>,
+    /// Provisional (ADR 0034): the lens to apply (its groups, options, config set and intent). The request's own `options`
+    /// merge with the lens's; a key both give is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub lens: Option<String>,
@@ -4966,6 +4967,28 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub threads: Option<u32>,
+}
+
+/// Provisional (ADR 0034, #356): a lens, a named and reusable definition of how to show the same model: a grouping
+/// (`groups`), the representation that hides what a lens does not show (`config_set` rules and `intent` decisions, the
+/// overview's existing mechanism) and layout `options`. It holds no per-user state (focus, positions, what is open);
+/// that belongs to the view. The whole graph stays the model: a lens only groups and hides.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewLens {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub groups: Option<BTreeMap<String, Vec<GroupStep>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub options: Option<OverviewLayoutOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub config_set: Option<ConfigSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub intent: Option<OverviewIntent>,
 }
 
 /// Provisional (#355): one step of a node's path in the overview option `groups`: a name (the group's id is then derived

@@ -658,10 +658,12 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     )
 }
 
-/// Provisional (ADR 0034): the request with the groups of its `lens` as `options.groups`, and the lenses it registers.
-/// `lenses` maps a name to a `groups` definition; `lens` picks one (from this request's `lenses`, else `known`, those
-/// the session registered). The first part is `None` when the request names no lens (it is then used as it is), the
-/// second when it gives no `lenses`. The copy has no `graph`.
+/// Provisional (ADR 0034): the request with what its `lens` defines. `lenses` maps a name to a lens, `{groups?, options?,
+/// configSet?, intent?}` (nothing else); `lens` picks one (from this request's `lenses`, else `known`, those the session
+/// registered) and applies all of it. The request's own `options` merge key by key with the lens's; a key (`groups`
+/// included) or a `configSet` or `intent` that both give is refused, so a lens never silently loses to the request or
+/// the other way round. The first part is `None` when the request names no lens (it is then used as it is), the second
+/// when it gives no `lenses`. The copy has no `graph`.
 fn resolve_lens(
     v: &Value,
     known: Option<&Value>,
@@ -672,7 +674,7 @@ fn resolve_lens(
     let given = match v.get("lenses") {
         None | Some(Value::Null) => None,
         Some(l) if l.is_object() => Some(l.clone()),
-        Some(_) => return Err("Overview lenses must map a name to a groups definition".into()),
+        Some(_) => return Err("Overview lenses must map a name to a lens".into()),
     };
     let lens = match v.get("lens") {
         None | Some(Value::Null) => None,
@@ -682,22 +684,60 @@ fn resolve_lens(
     let Some(name) = lens else {
         return Ok((None, given));
     };
-    let groups = given
+    let definition = given
         .as_ref()
         .or(known)
         .and_then(|l| l.get(name))
         .ok_or_else(|| format!("Overview lens {name} is not among the lenses"))?;
-    if !groups.is_object() {
-        return Err(format!("Overview lens {name} must be a groups definition"));
-    }
-    if v["options"].get("groups").is_some() {
-        return Err("Overview: give either a lens or options.groups, not both".into());
+    let definition = definition.as_object().ok_or_else(|| {
+        format!("Overview lens {name} must be an object {{groups?, options?, configSet?, intent?}}")
+    })?;
+    if let Some(key) = definition
+        .keys()
+        .find(|k| !["groups", "options", "configSet", "intent"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "Overview lens {name} has the key {key}; a lens is {{groups?, options?, configSet?, intent?}} (groups alone are not a lens)"
+        ));
     }
     let mut resolved = without_graph(v);
     if !resolved["options"].is_object() {
         resolved["options"] = json!({});
     }
-    resolved["options"]["groups"] = groups.clone();
+    let mut from_lens = serde_json::Map::new();
+    if let Some(o) = definition.get("options") {
+        let o = o
+            .as_object()
+            .ok_or_else(|| format!("Overview lens {name}: options must be an object"))?;
+        from_lens.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    if let Some(groups) = definition.get("groups") {
+        if from_lens.contains_key("groups") {
+            return Err(format!(
+                "Overview lens {name} gives groups twice (groups and options.groups)"
+            ));
+        }
+        from_lens.insert("groups".into(), groups.clone());
+    }
+    for (key, value) in from_lens {
+        if resolved["options"].get(&key).is_some() {
+            return Err(format!(
+                "Overview: the lens {name} and the request both give options.{key}; give it in one place"
+            ));
+        }
+        resolved["options"][key] = value;
+    }
+    for key in ["configSet", "intent"] {
+        let Some(value) = definition.get(key) else {
+            continue;
+        };
+        if resolved.get(key).is_some_and(|x| !x.is_null()) {
+            return Err(format!(
+                "Overview: the lens {name} and the request both give {key}; give it in one place"
+            ));
+        }
+        resolved[key] = value.clone();
+    }
     Ok((Some(resolved), given))
 }
 

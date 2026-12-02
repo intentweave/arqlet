@@ -24,7 +24,7 @@ fn modules() -> Value {
 }
 
 fn lenses() -> Value {
-    json!({"folders": folders(), "modules": modules()})
+    json!({"folders": {"groups": folders()}, "modules": {"groups": modules()}})
 }
 
 fn stateless(request: Value) -> Value {
@@ -47,6 +47,58 @@ fn a_lens_is_its_groups() {
         assert_eq!(by_lens["ok"], true, "{by_lens}");
         assert_eq!(by_lens, fresh(groups));
     }
+}
+
+#[test]
+fn a_lens_is_groups_options_and_representation_together() {
+    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let mut config = preset["configSet"].clone();
+    config["overview"] = json!({"rules": {"group": "collapsed"}});
+    let lens = json!({"groups": modules(), "options": {"communities": 0, "gap": 12.0},
+        "configSet": config, "intent": {"decisions": {"m:1": "collapsed"}}});
+    let by_lens =
+        stateless(json!({"op": "overview", "graph": graph(), "lenses": {"x": lens}, "lens": "x"}));
+    assert_eq!(by_lens["ok"], true, "{by_lens}");
+    let spelled = stateless(json!({"op": "overview", "graph": graph(),
+        "options": {"communities": 0, "gap": 12.0, "groups": modules()},
+        "configSet": config, "intent": {"decisions": {"m:1": "collapsed"}}}));
+    assert_eq!(by_lens, spelled);
+    // The request's other options merge; a key both give is refused.
+    let merged = stateless(
+        json!({"op": "overview", "graph": graph(), "lenses": {"x": lens}, "lens": "x",
+        "options": {"padding": 3.0}}),
+    );
+    assert_eq!(merged["ok"], true, "{merged}");
+    for clash in [
+        json!({"options": {"gap": 1.0}}),
+        json!({"options": {"groups": {}}}),
+        json!({"intent": {"decisions": {}}}),
+        json!({"configSet": config.clone()}),
+    ] {
+        let mut request =
+            json!({"op": "overview", "graph": graph(), "lenses": {"x": lens}, "lens": "x"});
+        for (k, v) in clash.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let r = stateless(request);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("give it in one place"),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn a_bare_groups_definition_is_not_a_lens() {
+    let r = stateless(
+        json!({"op": "overview", "graph": graph(), "lenses": {"x": folders()}, "lens": "x"}),
+    );
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("not a lens"), "{r}");
 }
 
 #[test]
@@ -111,6 +163,7 @@ fn a_bad_lens_is_refused_and_changes_nothing() {
         json!({"op": "overview", "lens": "nope", "options": {"communities": 0}}),
         json!({"op": "overview", "lens": 3}),
         json!({"op": "overview", "lens": "folders", "options": {"groups": {}}}),
+        json!({"op": "overview", "lenses": {"bad": {"filter": {}}}, "lens": "bad"}),
         json!({"op": "overview", "lenses": [1]}),
     ] {
         let r = session.run(&bad, 1);

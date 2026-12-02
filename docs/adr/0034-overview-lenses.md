@@ -1,4 +1,4 @@
-# ADR 0034: Overview lenses: several hierarchies over the same nodes
+# ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
 Status: proposed. Provisional; step 1 (named lenses and switching) and step 2 (focus) are built, the rest is not. Builds on the overview
@@ -19,28 +19,52 @@ that wants to show these gets one overview per hierarchy, today by sending a new
 - A node that belongs to two modules can be in only one group of a hierarchy.
 - A deep hierarchy has to be cut by the host before it is sent.
 
+## Terminology: model, lens, view
+
+| Term | Meaning here | ISO 42010 (MBSE) |
+|---|---|---|
+| **Model** | The whole graph (the source, ADR 0033). A lens never changes it. | the system's model / architecture description |
+| **Lens** | A named, reusable definition of how to show the model: a grouping, what to hide, layout options. No per-user state. | viewpoint (the conventions for constructing a view) |
+| **View** | The state of one user on one lens: which lens, what is expanded or collapsed, focus, pinned positions. ADR 0033's view descriptor. | view (a representation of the model governed by a viewpoint) |
+
+A lens only **hides and groups**: it adds group nodes and chooses what the representation collapses, and the graph under
+it is the same. Per-user state (focus, positions, open containers) stays out of the lens; it is the view's.
+
 ## Decision
 
-### 1. A lens is a named `groups` definition
+### 1. A lens is groups, representation and options
 
-A lens is what `options.groups` is today: node id to a path of steps, each a name or `{id, label?}`. It has no new
-semantics of its own. Group ids are those of #355, so a lens's groups keep their ids in every request and the host can
-name them in `intent`, `radii` and `start`. Two lenses may use the same group ids only for the same container, parent and
-label (the rule of #355 applies within one overview, and a lens is one overview).
+`lenses: {name: {groups?, options?, configSet?, intent?}}`, nothing else (a bare `groups` definition is refused: the
+feature is unreleased):
+
+- `groups`: node id to a path of steps, each a name or `{id, label?}`, exactly `options.groups` (#355 ids).
+- `configSet` and `intent`: the overview's existing way to hide: the representation rules by kind (`collapsed`,
+  `structured`, `organic`), the level of detail, and per-node decisions. **There is no separate filter in the overview
+  and none is added**; what a lens hides is what its representation collapses. A node a lens must drop altogether from
+  the model is outside this ADR (the model stays whole).
+- `options`: layout options (`communities`, `satellites`, `hubs`, `compressGroups`, `gap`, ...).
+
+Group ids are those of #355, so a lens's groups keep their ids in every request and the host can name them in `intent`,
+`radii` and `start`.
 
 Request (provisional):
 
-- `lenses: {name: groups}` registers lenses. A session keeps the last `lenses` it was given (a request that gives them
-  again replaces the set; one that gives none leaves it). A request without a session carries them itself.
-- `lens: name` shows that lens: the request is read as if `options.groups` were the lens's `groups`. `lens` together
-  with `options.groups` is refused, and so is a name that is not registered; a refused request changes nothing.
+- `lenses` registers lenses. A session keeps the last `lenses` it was given (a request that gives them again replaces
+  the set; one that gives none leaves it). A request without a session carries them itself.
+- `lens: name` applies the lens: the request is read as if its `groups` and `options` were in `options`, and its
+  `configSet` and `intent` at the request's top level. **Merging is by key and never silent**: the request's own
+  `options` merge with the lens's, and a key both give (`groups` included), or a `configSet` or `intent` both give, is
+  refused ("give it in one place"). A name that is not registered, or a lens with another key, is refused; a refused
+  request changes nothing.
+- Example: `lenses: {folders: {groups: byFolder}, modules: {groups: byModule, options: {compressGroups: true},
+  intent: {decisions: {'m:legacy': 'collapsed'}}}}`, then `lens: 'modules'`.
 
 The session's registry is a **stopgap** until the view descriptor of ADR 0033 (#367) carries the lenses. Until then a host
 resends `lenses` whenever the engine may have forgotten them (after `release` of the overview, a restart, recovery);
 `createOverviewSession` does it with every request that names a lens. `options.groups: null` together with `lens` is
 refused (any `groups` key is), and `options` that is not an object gives the usual "options must be an object" error.
 
-Because the lens becomes `options.groups`, the session's hierarchy key (`groups`, `compressGroups`, `communities`, ...)
+Because the lens's groups and options become the request's, the session's hierarchy key (`groups`, `compressGroups`, `communities`, ...)
 already tells whether its clusters hold. Switching builds the other hierarchy from the graph the session has: no import,
 no new graph on the wire. Switching back builds it again (no per-lens cache in step 1), and the answer is the one a fresh
 request with that `groups` gives, byte for byte.
@@ -61,7 +85,7 @@ those places and centres it again, passing the shift up. Containers of the new l
 are measured anew, and the forces and separation move every leaf; nothing is pinned, so even the leaf the user looks at
 moves with the rest.
 
-`focus: nodeId` (provisional) continues from the last overview by id as `start: {carry: true}` does (or from
+`focus: nodeId` (provisional) is view state, so it is a request field and not part of a lens. It continues from the last overview by id as `start: {carry: true}` does (or from
 `start.nodes`), lays out, and then shifts the whole overview rigidly so that the focus node stands exactly where it
 stood. Deterministic (a translation of the answer, rounded to hundredths), identical for any thread count. A focus that
 is not a node of the overview, or has no earlier place, is refused. The overview is no longer centred on the origin after
@@ -75,7 +99,7 @@ overall.
 
 ### 4. Cut depth (next step)
 
-`cut` per lens (`lenses: {name: {groups, cut}}`, then the lens is an object; step 1 takes the plain `groups`): a depth
+`cut` per lens (`lenses: {name: {groups, cut}}`, one more key of the lens): a depth
 beyond which a path is shortened (the deeper steps are dropped, the nodes stay direct children of the group at the
 cut), or a size, `{maxChildren: n}`, below which a group is not split further. This is what a host does today before
 sending a deep hierarchy; it moves into the engine and into the lens key, so that the cut and the lens switch together.
@@ -83,16 +107,16 @@ sending a deep hierarchy; it moves into the engine and into the lens key, so tha
 
 ### 5. Fit with ADR 0033
 
-A lens is **view state**; the **source** is the shared graph. A view descriptor of ADR 0033 gains the lens registry and
-the chosen lens name next to its other options (collapsed set, direction, filters); the lens definitions are small data
-of the view, not of the source, and they are part of the descriptor's content address. Many views of one source may use
+The **source** is the shared graph (the model). A lens is a reusable definition that many views name; a view of ADR 0033
+holds the chosen lens name next to its own state (collapsed set, direction, focus, pinned positions). The lens
+definitions are small data kept beside the views, not in the source, and part of the descriptor's content address. Many views of one source may use
 different lenses at the same time without a copy of the graph. Today's single overview session is the one-view case.
 
 ### 6. Determinism and byte identity
 
 - A request without `lenses` and `lens` is answered exactly as before: the test `overview_lenses::` and the stored
   fingerprints cover it. The new request fields are omitted when unset.
-- A lens is resolved to `groups` before anything else reads the request, so every later step (hierarchy, carry,
+- A lens is resolved into the request before anything else reads the request, so every later step (hierarchy, carry,
   columns, `positionsOnly`) sees what a request with those `groups` would give. A switch A, B, A equals a fresh request
   for A and for B (tested in `crates/runtime/tests/overview_lenses.rs` and `packages/engine-client/session.test.mjs`).
 - Lenses are looked up by name only, so the answer does not depend on the order in which they were given, nor on the
@@ -100,8 +124,7 @@ different lenses at the same time without a copy of the graph. Today's single ov
 
 ## Provisional and open
 
-- All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the plain-`groups`
-  form of a lens.
+- All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
 - Built (step 1): `lenses`, `lens`, switching in a session and without one, `start.carry` across a switch as today
   (unchanged: it keeps what it kept), typed in `@arqlet/contracts` and `session.d.ts`.
 - Next steps, in this order: (a) the group of the focus, and a pull on its neighbourhood instead of the rigid shift alone; (b) cut depth per lens or by

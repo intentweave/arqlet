@@ -246,13 +246,13 @@ test('an overview session keeps the graph in the engine and answers as one that 
 test('an overview session switches between lenses without a new graph (ADR 0034)', {skip: !engine}, async () => {
   const ids = graph.nodes.map(n => n.id);
   const lenses = {
-    parity: Object.fromEntries(ids.map((id, i) => [id, [`p${i % 2}`]])),
-    thirds: Object.fromEntries(ids.map((id, i) => [id, [{id: `t:${i % 3}`, label: `third ${i % 3}`}]])),
+    parity: {groups: Object.fromEntries(ids.map((id, i) => [id, [`p${i % 2}`]]))},
+    thirds: {groups: Object.fromEntries(ids.map((id, i) => [id, [{id: `t:${i % 3}`, label: `third ${i % 3}`}]]))},
   };
   const options = {communities: 0};
   const fresh = async name => {
     const s = createOverviewSession(engine, {resident: false});
-    const a = await s.open(graph, {options: {...options, groups: lenses[name]}});
+    const a = await s.open(graph, {options: {...options, groups: lenses[name].groups}});
     await s.close();
     return a;
   };
@@ -271,7 +271,7 @@ test('an overview session switches between lenses without a new graph (ADR 0034)
 
 test('lenses survive a release of the engine session\'s overview (resent with the lens)', {skip: !engine}, async () => {
   const ids = graph.nodes.map(n => n.id);
-  const lenses = {a: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]])), b: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))};
+  const lenses = {a: {groups: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]))}, b: {groups: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))}};
   const options = {communities: 0};
   let kept;
   const run = Object.assign((...args) => engine(...args), {openSession: () => (kept = engine.openSession())});
@@ -282,13 +282,13 @@ test('lenses survive a release of the engine session\'s overview (resent with th
   const again = await s.open(graph, {options, lens: 'b'});
   assert.equal(again.ok, true, again.error);
   const plain = createOverviewSession(engine, {resident: false});
-  assert.deepEqual(again, await plain.open(graph, {options: {...options, groups: lenses.b}}));
+  assert.deepEqual(again, await plain.open(graph, {options: {...options, groups: lenses.b.groups}}));
   await s.close();
 });
 
 test('a focus keeps its node in place across a lens switch', {skip: !engine}, async () => {
   const ids = graph.nodes.map(n => n.id);
-  const lenses = {a: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]])), b: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))};
+  const lenses = {a: {groups: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]))}, b: {groups: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))}};
   const options = {communities: 0};
   for (const resident of [true, false]) {
     const s = createOverviewSession(engine, {resident});

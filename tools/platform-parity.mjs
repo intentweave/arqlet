@@ -257,8 +257,8 @@ requests.push(
 );
 // Lenses (#356, ADR 0034): a request that registers two and shows one.
 requests.push(
-  ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified, chained}, lens: 'identified', shownBy: true}],
-  ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified, chained}, lens: 'chained',
+  ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'identified', shownBy: true}],
+  ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
     start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
 );
 // The long form of a view that changed its source graph (#195), read against the view as imported: its digest is found

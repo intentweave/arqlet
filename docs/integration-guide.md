@@ -456,20 +456,26 @@ o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
 - **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
   answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
 
-**Several partitions of the same nodes: lenses (provisional, ADR 0034, #356).** Give the definitions once and switch by
-name; the graph is not sent again.
+**Several viewpoints on the same graph: lenses (provisional, ADR 0034, #356).** A lens is a named, reusable definition:
+`{groups?, options?, configSet?, intent?}`. The graph stays the model; a lens only groups it and chooses what the
+representation collapses (there is no separate filter). What is open, the focus and pinned positions are the view's
+state, sent per request. Give the definitions once and switch by name; the graph is not sent again.
 
 ```js
 const session = createOverviewSession(run);
-await session.open(graph, {options: {communities: 0}, lenses: {folders: byFolder, modules: byModule}, lens: 'folders'});
-await session.layOut({options: {communities: 0}, lens: 'modules'});                       // same as groups: byModule
-await session.layOut({options: {communities: 0}, lens: 'folders', start: {carry: true}}); // places carried across
+const lenses = {folders: {groups: byFolder}, modules: {groups: byModule, options: {compressGroups: true}}};
+await session.open(graph, {options: {communities: 0}, lenses, lens: 'folders'});
+await session.layOut({options: {communities: 0}, lens: 'modules'});                     // as groups: byModule, compressGroups
+await session.layOut({options: {communities: 0}, lens: 'folders', focus: 'svc/a'});      // svc/a stays where it was
 ```
 
-- A lens is a `groups` definition (steps are names or `{id, label?}`); `lens` and `options.groups` together are refused,
-  and so is an unknown name. A request that gives `lenses` replaces the set the session had.
-- The answer of a lens is that of a request with its `groups`; the session builds the hierarchy of the new lens from the
-  graph it has. `focus: nodeId` keeps that node where it was (the whole overview is shifted; it implies `start: {carry: true}`). A node in several groups and a cut depth are not built yet (ADR 0034).
+- `lens` applies all of the lens. The request's `options` merge with the lens's; a key both give (`groups` included), or
+  a `configSet` or `intent` both give, is refused. An unknown name, or a lens with another key (a bare `groups` object is
+  not a lens), is refused.
+- A request that gives `lenses` replaces the set the session had; the client resends the registered ones with every
+  request that names a lens, so an engine that lost its session is told again.
+- `focus: nodeId` continues from the last overview by id (as `start: {carry: true}`) and shifts the whole overview so that
+  node keeps its place. It is not part of a lens. A node in several groups and a cut depth are not built yet (ADR 0034).
 
 Tests: `crates/runtime/tests/overview_lenses.rs`.
 

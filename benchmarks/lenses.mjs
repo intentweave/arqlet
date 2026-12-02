@@ -19,6 +19,7 @@ const lenses = {
   a: groups(i => `a${Math.floor(i / BLOCK)}`),
   b: groups(i => (rnd() < 0.33 ? `b${Math.floor(rnd() * N / BLOCK / 2)}` : `b${Math.floor(i / BLOCK / 2)}`)),
 };
+for (const k of Object.keys(lenses)) lenses[k] = {groups: lenses[k]};
 const run = request => JSON.parse(execFileSync('target/release/layout-command', {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
 const options = {communities: 0};
 const first = run({op: 'overview', graph, options, lenses, lens: 'a'}).overview;

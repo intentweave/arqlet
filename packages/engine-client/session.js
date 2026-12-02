@@ -1115,8 +1115,12 @@ function placesAtIndex(o, start) {
 
 // The options the overview's clusters depend on; a continuation needs the same ones (as the engine's session checks).
 // Defaults as the engine's (`communities` 120, `satellites` 0); `groups`, `hubs` and `compressGroups` compared as given.
-// A `lens` (ADR 0034) is its groups, from the request's `lenses` or those registered before (`lenses`).
-const clustersOf = (options, lens, lenses) => JSON.stringify([options?.communities ?? 120, options?.satellites ?? 0, lens ? lenses?.[lens] ?? null : options?.groups ?? null, options?.hubs ?? null, options?.compressGroups ?? false]);
+// A `lens` (ADR 0034) brings its groups and options, from the request's `lenses` or those registered before (`lenses`).
+const clustersOf = (options, lens, lenses) => {
+  const def = lens ? lenses?.[lens] : null;
+  const o = def ? {...def.options, ...options, groups: def.groups ?? def.options?.groups ?? options?.groups} : options;
+  return JSON.stringify([o?.communities ?? 120, o?.satellites ?? 0, o?.groups ?? null, o?.hubs ?? null, o?.compressGroups ?? false]);
+};
 
 /**
  * Provisional (ADR 0019 for the overview): an overview of one graph, laid out again as the host asks, with the graph kept
