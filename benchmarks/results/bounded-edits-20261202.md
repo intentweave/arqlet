@@ -62,7 +62,7 @@ The whole-graph work alone (`whole`, p50 of 5):
   whole-graph share is the same as immediate. Only `patch` and `diff` defer.
 - **The 1M `shape` outlier of `import-modes-20261201.md`:** not reproduced. At 1M the five `shape` rows are 10.7, 10.7, 11.2,
   15.8 and 19.8 s; the two slow ones come from load 8 and 29 rows (`load1` in the raw file), the three others from load 1.8 to 9.6
-  to 10 are within 5 % of each other. The outlier is load, not the copy (the copy is 0.15 s at 1M). Rows at load above 5
+  are within 5 % of each other. The outlier is load, not the copy (the copy is 0.15 s at 1M). Rows at load above 5
   vary by up to a factor of two here (176k `direction`: 11.3 to 23.4 s), so no single-run figure under load says more.
 - **Not measured:** the `sample` profile; the exact phase split of an on-demand patch; WASM; the 25 000-root graph of the
   task; an idle machine (the lowest load before an ops row was 1.8, the others 2.7 to 29).
