@@ -456,6 +456,23 @@ o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
 - **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
   answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
 
+**Several partitions of the same nodes: lenses (provisional, ADR 0034, #356).** Give the definitions once and switch by
+name; the graph is not sent again.
+
+```js
+const session = createOverviewSession(run);
+await session.open(graph, {options: {communities: 0}, lenses: {folders: byFolder, modules: byModule}, lens: 'folders'});
+await session.layOut({options: {communities: 0}, lens: 'modules'});                       // same as groups: byModule
+await session.layOut({options: {communities: 0}, lens: 'folders', start: {carry: true}}); // places carried across
+```
+
+- A lens is a `groups` definition (steps are names or `{id, label?}`); `lens` and `options.groups` together are refused,
+  and so is an unknown name. A request that gives `lenses` replaces the set the session had.
+- The answer of a lens is that of a request with its `groups`; the session builds the hierarchy of the new lens from the
+  graph it has. A node in several groups, a focus that keeps one node in place, and a cut depth are not built yet (ADR 0034).
+
+Tests: `crates/runtime/tests/overview_lenses.rs`.
+
 Tests: `crates/runtime/tests/overview_355.rs`.
 
 **Switching between two partitions of the same nodes.** Send the other partition as `groups` and the places of the last

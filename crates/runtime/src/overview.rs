@@ -626,6 +626,14 @@ pub fn overview_response(v: &Value, threads: usize) -> Value {
 
 pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String> {
     let graph = graph_of(v)?;
+    let lensed;
+    let v = match resolve_lens(v, None)?.0 {
+        Some(resolved) => {
+            lensed = resolved;
+            &lensed
+        }
+        None => v,
+    };
     let options = options_of(v)?;
     let work = work_of(v)?;
     let mut budget = budget_of(work);
@@ -639,6 +647,46 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         threads,
         work.map(|w| (w, budget)),
     )
+}
+
+/// Provisional (ADR 0034): the request with the groups of its `lens` as `options.groups`, and the lenses it registers.
+/// `lenses` maps a name to a `groups` definition; `lens` picks one (from this request's `lenses`, else `known`, those
+/// the session registered). The first part is `None` when the request names no lens (it is then used as it is), the
+/// second when it gives no `lenses`. The copy has no `graph`.
+fn resolve_lens(
+    v: &Value,
+    known: Option<&Value>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    let given = match v.get("lenses") {
+        None | Some(Value::Null) => None,
+        Some(l) if l.is_object() => Some(l.clone()),
+        Some(_) => return Err("Overview lenses must map a name to a groups definition".into()),
+    };
+    let lens = match v.get("lens") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.as_str()),
+        Some(_) => return Err("Overview lens must be the name of a lens".into()),
+    };
+    let Some(name) = lens else {
+        return Ok((None, given));
+    };
+    let groups = given
+        .as_ref()
+        .or(known)
+        .and_then(|l| l.get(name))
+        .ok_or_else(|| format!("Overview lens {name} is not among the lenses"))?;
+    if !groups.is_object() {
+        return Err(format!("Overview lens {name} must be a groups definition"));
+    }
+    if v["options"].get("groups").is_some() {
+        return Err("Overview: give either a lens or options.groups, not both".into());
+    }
+    let mut resolved = without_graph(v);
+    if !resolved["options"].is_object() {
+        resolved["options"] = json!({});
+    }
+    resolved["options"]["groups"] = groups.clone();
+    Ok((Some(resolved), given))
 }
 
 /// The graph of a request, checked.
@@ -1180,6 +1228,8 @@ pub struct OverviewSession {
     last: Option<(Value, Value, (bool, bool, bool, bool))>,
     /// The numbers of the last answer to a request with `columns: true`; dropped by the next request.
     columns: Option<crate::columns::OverviewColumns>,
+    /// Provisional (ADR 0034): the lenses (name → `groups`) the last request that gave `lenses` registered.
+    lenses: Option<Value>,
 }
 
 impl OverviewSession {
@@ -1190,6 +1240,7 @@ impl OverviewSession {
             + self.hierarchy.as_ref().map_or(0, |(options, graph, ..)| {
                 crate::memory::value(options) + crate::memory::graph(graph)
             })
+            + self.lenses.as_ref().map_or(0, crate::memory::value)
             + self.last.as_ref().map_or(0, |(a, b, _)| {
                 crate::memory::value(a) + crate::memory::value(b)
             })
@@ -1294,6 +1345,15 @@ impl OverviewSession {
                 )
             }
         };
+        // A lens (ADR 0034) is its groups: the rest of the request, and the session's hierarchy key, see them as `groups`.
+        let lensed;
+        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref())? {
+            (Some(resolved), registered) => {
+                lensed = resolved;
+                (&lensed, registered)
+            }
+            (None, registered) => (v, registered),
+        };
         // `start: {carry: true}` without positions (#239): continue by id from the last overview, with each node's
         // parent, as a host sends `start.nodes` from that answer; also after the groups or the graph changed.
         let carried;
@@ -1397,6 +1457,9 @@ impl OverviewSession {
         }
         if let Some(g) = new_graph {
             self.graph = Some(g);
+        }
+        if new_lenses.is_some() {
+            self.lenses = new_lenses;
         }
         self.last = Some(last);
         Ok((overview, same_clusters))

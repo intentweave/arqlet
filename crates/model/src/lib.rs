@@ -4948,6 +4948,15 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ignored_samples: Option<u32>,
+    /// Provisional (ADR 0034, #356): named hierarchies over the same nodes, each a `groups` definition (node id → path
+    /// of steps). A session keeps the last ones given; giving them again replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lenses: Option<BTreeMap<String, BTreeMap<String, Vec<GroupStep>>>>,
+    /// Provisional (ADR 0034): the lens whose groups the overview shows, instead of `options.groups` (not both).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lens: Option<String>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]

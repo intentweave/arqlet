@@ -637,7 +637,10 @@ export interface OverviewSession {
    * says how far the nodes moved (`movement`, ask each time). Provisional (#355): `options.groups` steps may be
    * `{id, label?}` (a group with an id of its own), `options.compressGroups: true` shows a chain of single-child groups as
    * one (`a/b/c`), `shownBy: true` answers per node the overview node that shows it (`shownBy`, ask each time), and
-   * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. */
+   * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. Provisional
+   * (ADR 0034, #356): `lenses: {name: groups}` registers named hierarchies over the same nodes (the session keeps the
+   * last ones given) and `lens: name` shows one as `options.groups` (not both); switching needs no new graph, and
+   * `start: {carry: true}` carries places across the switch. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;

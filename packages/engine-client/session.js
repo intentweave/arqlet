@@ -1115,7 +1115,8 @@ function placesAtIndex(o, start) {
 
 // The options the overview's clusters depend on; a continuation needs the same ones (as the engine's session checks).
 // Defaults as the engine's (`communities` 120, `satellites` 0); `groups`, `hubs` and `compressGroups` compared as given.
-const clustersOf = options => JSON.stringify([options?.communities ?? 120, options?.satellites ?? 0, options?.groups ?? null, options?.hubs ?? null, options?.compressGroups ?? false]);
+// A `lens` (ADR 0034) is its groups, from the request's `lenses` or those registered before (`lenses`).
+const clustersOf = (options, lens, lenses) => JSON.stringify([options?.communities ?? 120, options?.satellites ?? 0, lens ? lenses?.[lens] ?? null : options?.groups ?? null, options?.hubs ?? null, options?.compressGroups ?? false]);
 
 /**
  * Provisional (ADR 0019 for the overview): an overview of one graph, laid out again as the host asks, with the graph kept
@@ -1136,6 +1137,9 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
   // Whether the last overview's clusters are those of places by id: an engine given the graph again would cluster it
   // anew, so a continuation of it is sent by id too.
   let byPlaces = false;
+  // The lenses (name → groups) the last request that gave `lenses` registered; the engine's session keeps them too.
+  let lenses = null;
+  const clustersAsked = request => clustersOf(request.options, request.lens, request.lenses ?? lenses);
 
   const send = async request => {
     if (resident) {
@@ -1157,7 +1161,8 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       }
       return answer;
     }
-    const sent = {...request, graph: request.graph ?? graph};
+    // Without a resident session the registered lenses go along with each request.
+    const sent = {...request, graph: request.graph ?? graph, ...(request.lens && !request.lenses && lenses ? {lenses} : {})};
     const start = request.start;
     if (start && start.x === undefined && start.nodes === undefined) {
       // `carry` (#239): continue by id from the last overview, also after the groups or the graph changed.
@@ -1168,7 +1173,7 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       if (!last) return {ok: false, error: 'No overview to continue from: lay out without start first.'};
       // A new graph with `start: {}` continues from the last places by id, as the engine's session does (#241).
       if (request.graph) return run({...sent, start: {...start, nodes: placesOf(last)}});
-      if (clustersOf(request.options) !== clusters) return {ok: false, error: 'The clusters changed since the last overview; lay out without start.'};
+      if (clustersAsked(request) !== clusters) return {ok: false, error: 'The clusters changed since the last overview; lay out without start.'};
       if (byPlaces) {
         const answer = await run({...sent, start: {...start, nodes: placesOf(last)}});
         if (!answer.ok) return answer;
@@ -1177,7 +1182,7 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       }
       sent.start = {...start, x: last.x, y: last.y, r: last.r};
     } else if (start && start.x !== undefined && start.nodes === undefined && byPlaces && !request.graph && last &&
-        clustersOf(request.options) === clusters) {
+        clustersAsked(request) === clusters) {
       // Positions by index after a continuation by id belong to the clusters of that answer (the engine's session lays
       // out on the hierarchy it has); an engine given the graph again would cluster it anew and apply them to other
       // clusters. They are sent as places by id, or refused where they do not fit, as the resident session does (#241).
@@ -1211,8 +1216,9 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       if (mine !== generation) return {ok: false, stale: true, error: 'A new graph overtook this overview.'};
       if (answer.ok) {
         last = answer.overview;
-        const sameClusters = clustersOf(request.options) === clusters;
-        clusters = clustersOf(request.options);
+        const sameClusters = clustersAsked(request) === clusters;
+        clusters = clustersAsked(request);
+        if (request.lenses) lenses = request.lenses;
         // An explicit start by index after a continuation by id stays on those clusters (converted in `send`) while the
         // graph stays; a new graph with `start: {}` continues by id.
         const start = request.start;

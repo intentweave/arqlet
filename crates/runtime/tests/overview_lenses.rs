@@ -1,0 +1,124 @@
+//! Provisional (ADR 0034, #356): named lenses (`lenses`, `lens`) in one request or one overview session.
+use arqlet_runtime::dispatch;
+use arqlet_runtime::overview::OverviewSession;
+use serde_json::{json, Value};
+
+fn graph() -> Value {
+    let nodes: Vec<Value> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|id| json!({"id": id, "kind": "fn", "label": id, "parentId": null}))
+        .collect();
+    json!({"nodes": nodes, "edges": [
+        {"id": "ab", "kind": "call", "source": "a", "target": "b"},
+        {"id": "cd", "kind": "call", "source": "c", "target": "d"},
+        {"id": "ae", "kind": "call", "source": "a", "target": "e"}]})
+}
+
+fn folders() -> Value {
+    json!({"a": ["src"], "b": ["src"], "c": ["lib"], "d": ["lib"], "e": ["lib"]})
+}
+
+fn modules() -> Value {
+    json!({"a": [{"id": "m:1", "label": "one"}], "b": [{"id": "m:2"}], "c": [{"id": "m:2"}],
+           "d": [{"id": "m:1", "label": "one"}], "e": [{"id": "m:2"}]})
+}
+
+fn lenses() -> Value {
+    json!({"folders": folders(), "modules": modules()})
+}
+
+fn stateless(request: Value) -> Value {
+    serde_json::from_str(&dispatch(&request.to_string())).unwrap()
+}
+
+fn fresh(groups: Value) -> Value {
+    stateless(
+        json!({"op": "overview", "graph": graph(), "options": {"communities": 0, "groups": groups}}),
+    )
+}
+
+#[test]
+fn a_lens_is_its_groups() {
+    for (name, groups) in [("folders", folders()), ("modules", modules())] {
+        let by_lens = stateless(
+            json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": name,
+            "options": {"communities": 0}}),
+        );
+        assert_eq!(by_lens["ok"], true, "{by_lens}");
+        assert_eq!(by_lens, fresh(groups));
+    }
+}
+
+#[test]
+fn lenses_without_a_lens_change_nothing() {
+    let plain =
+        stateless(json!({"op": "overview", "graph": graph(), "options": {"communities": 0}}));
+    let with = stateless(
+        json!({"op": "overview", "graph": graph(), "lenses": lenses(), "options": {"communities": 0}}),
+    );
+    assert_eq!(plain, with);
+}
+
+#[test]
+fn a_session_switches_without_the_graph() {
+    let mut session = OverviewSession::default();
+    let options = json!({"communities": 0});
+    let first = session.run(
+        &json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders", "options": options}),
+        1,
+    );
+    assert_eq!(first, fresh(folders()));
+    let mut ask = |lens: &str| {
+        session.run(
+            &json!({"op": "overview", "lens": lens, "options": {"communities": 0}}),
+            1,
+        )
+    };
+    let b = ask("modules");
+    assert_eq!(b, fresh(modules()));
+    assert_eq!(ask("folders"), fresh(folders()));
+    // The same lens again continues on its clusters, with the same ids and parents.
+    let again = ask("modules");
+    assert_eq!(again["overview"]["ids"], b["overview"]["ids"]);
+    assert_eq!(again["overview"]["parent"], b["overview"]["parent"]);
+}
+
+#[test]
+fn a_switch_can_carry_places() {
+    let mut session = OverviewSession::default();
+    let first = session.run(
+        &json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders", "options": {"communities": 0}}),
+        1,
+    );
+    assert_eq!(first["ok"], true);
+    let carried = session.run(
+        &json!({"op": "overview", "lens": "modules", "options": {"communities": 0}, "start": {"carry": true}}),
+        1,
+    );
+    assert_eq!(carried["ok"], true, "{carried}");
+    assert_eq!(
+        carried["overview"]["ids"],
+        fresh(modules())["overview"]["ids"]
+    );
+}
+
+#[test]
+fn a_bad_lens_is_refused_and_changes_nothing() {
+    let mut session = OverviewSession::default();
+    let request = json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders", "options": {"communities": 0}});
+    let first = session.run(&request, 1);
+    for bad in [
+        json!({"op": "overview", "lens": "nope", "options": {"communities": 0}}),
+        json!({"op": "overview", "lens": 3}),
+        json!({"op": "overview", "lens": "folders", "options": {"groups": {}}}),
+        json!({"op": "overview", "lenses": [1]}),
+    ] {
+        let r = session.run(&bad, 1);
+        assert_eq!(r["ok"], false, "{r}");
+    }
+    let after = session.run(
+        &json!({"op": "overview", "lens": "folders", "options": {"communities": 0}}),
+        1,
+    );
+    assert_eq!(after, first);
+}

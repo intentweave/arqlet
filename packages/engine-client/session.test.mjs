@@ -243,6 +243,32 @@ test('an overview session keeps the graph in the engine and answers as one that 
   await kept.close();
 });
 
+test('an overview session switches between lenses without a new graph (ADR 0034)', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const lenses = {
+    parity: Object.fromEntries(ids.map((id, i) => [id, [`p${i % 2}`]])),
+    thirds: Object.fromEntries(ids.map((id, i) => [id, [{id: `t:${i % 3}`, label: `third ${i % 3}`}]])),
+  };
+  const options = {communities: 0};
+  const fresh = async name => {
+    const s = createOverviewSession(engine, {resident: false});
+    const a = await s.open(graph, {options: {...options, groups: lenses[name]}});
+    await s.close();
+    return a;
+  };
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    assert.deepEqual(await s.open(graph, {options, lenses, lens: 'parity'}), await fresh('parity'));
+    assert.deepEqual(await s.layOut({options, lens: 'thirds'}), await fresh('thirds'));
+    assert.deepEqual(await s.layOut({options, lens: 'parity'}), await fresh('parity'));
+    const carried = await s.layOut({options, lens: 'thirds', start: {carry: true}});
+    assert.equal(carried.ok, true, carried.error);
+    const refused = await s.layOut({options, lens: 'nope'});
+    assert.equal(refused.ok, false);
+    await s.close();
+  }
+});
+
 test('a trace follows only the edge kinds asked for', {skip: !engine}, async () => {
   const kinds = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'file', label: id})), edges: [
     {id: 'ab', kind: 'calls', source: 'a', target: 'b'}, {id: 'bc', kind: 'imports', source: 'b', target: 'c'}]};
