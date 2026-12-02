@@ -258,6 +258,46 @@ impl EngineSession {
         Ok(answer)
     }
 
+    /// `start_view` for a view that opens without laying out (`layout: "defer"`, #350): the placeholder snapshot of the
+    /// import and its first layout pending; the layout is made by the first request that needs the drawing.
+    pub(crate) fn start_view_deferred(
+        &mut self,
+        snapshot: Snapshot,
+        initial: crate::deferred::Initial,
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        self.load(snapshot);
+        self.pending = Some(Pending::first(initial));
+        let mut answer = self.summary(with_scene)?;
+        self.add_import_counts(&mut answer);
+        Ok(answer)
+    }
+
+    /// Takes over what a view's cache built (see `QueryCache::adopt`), checked against this session's graph and content.
+    pub(crate) fn adopt_reads(&mut self, view: &crate::query::QueryCache) {
+        if let Some(s) = self.snapshot.as_ref() {
+            self.query_cache.adopt(view, s.whole_graph(), &self.content);
+        }
+    }
+
+    /// Whether the view's first layout (or one a patch deferred) is still to be made.
+    pub(crate) fn layout_is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// The answer with the fields a pending layout adds (`details` of a placeholder says the drawing is pending).
+    pub(crate) fn answer_with_pending(&self, answer: Value) -> Value {
+        self.with_pending(answer)
+    }
+
+    /// The source's writer never draws: what its deferred patches recorded (ids by the thousand after many writes, and the
+    /// prepared import of the first layout) is not needed and is let go after each write. The layout stays pending.
+    pub(crate) fn forget_pending_changes(&mut self) {
+        if let Some(p) = self.pending.as_mut() {
+            *p = Pending::new(p.layout_revision, 0);
+        }
+    }
+
     /// The snapshot as it is (no layout is pending in a view).
     pub(crate) fn snapshot_ref(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
@@ -270,10 +310,6 @@ impl EngineSession {
 
     pub(crate) fn query_cache_ref(&self) -> &crate::query::QueryCache {
         &self.query_cache
-    }
-
-    pub(crate) fn query_cache_mut(&mut self) -> &mut crate::query::QueryCache {
-        &mut self.query_cache
     }
 
     /// Builds what a read of the query store needs (index, tree) for the snapshot, so that the views sharing it read at once.

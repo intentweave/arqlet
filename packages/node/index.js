@@ -207,8 +207,8 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       id,
       info,
       write: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify(request), init)),
-      openView: async ({limit, options, scene} = {}) => {
-        const request = {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {})};
+      openView: async ({limit, options, scene, layout} = {}) => {
+        const request = {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {})};
         const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
         if (!answer.ok) throw Error(answer.error);
         const {view: viewId, ...state} = answer;

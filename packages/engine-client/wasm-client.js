@@ -87,8 +87,8 @@ export async function createEngine(bytes,{onPublish}={}) {
       return {
         id,info,
         write:request=>exchange(request,(ptr,len)=>api.lw_source_run(id,ptr,len)),
-        openView:({limit,options,scene}={})=>{
-          const answer=exchange({limit,...(options?{options}:{}),...(scene===false?{scene:false}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
+        openView:({limit,options,scene,layout}={})=>{
+          const answer=exchange({limit,...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
           if(!answer.ok) throw Error(answer.error);
           const {view:viewId,...state}=answer;
           return {

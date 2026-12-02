@@ -294,26 +294,31 @@ impl SharedViewStore {
             (view, Arc::clone(&source.source), sid)
         };
         // Lock order: view, then source.
-        let outcome = (|| -> Option<(String, Option<usize>)> {
+        let outcome = (|| -> Option<(String, Option<usize>, Option<usize>)> {
             if View::is_shared_read(request) {
                 let (v, s) = (view.read().ok()?, src.read().ok()?);
                 if let Some(answer) = guarded(|| v.run_shared(&s, request))? {
-                    return Some((answer, None));
+                    return Some((answer, None, None));
                 }
             }
             let mut v = view.write().ok()?;
-            let (answer, bytes, adopt) = {
+            let (answer, mut bytes, adopt) = {
                 let s = src.read().ok()?;
                 let answer = guarded(|| v.run(&s, request))?;
                 (answer, v.heap_estimate(&s), v.wants_adopt())
             };
+            // What the view built and the source took is now the source's weight (counted once, with the source), and no
+            // longer the view's: both are weighed again.
+            let mut source_bytes = None;
             if adopt {
                 if let Ok(mut s) = src.write() {
                     s.adopt(v.cache());
+                    bytes = v.heap_estimate(&s);
+                    source_bytes = Some(s.heap_estimate());
                 }
                 v.adopted();
             }
-            Some((answer, Some(bytes)))
+            Some((answer, Some(bytes), source_bytes))
         })();
         let mut book = self.book();
         let used = book.tick();
@@ -325,7 +330,12 @@ impl SharedViewStore {
                 book.views.remove(&id);
                 failed("view")
             }
-            Some((answer, bytes)) => {
+            Some((answer, bytes, source_bytes)) => {
+                if let (Some(entry), Some(source_bytes)) =
+                    (book.sources.get_mut(&sid), source_bytes)
+                {
+                    entry.bytes = source_bytes;
+                }
                 if let Some(entry) = book.views.get_mut(&id) {
                     entry.active = entry.active.saturating_sub(1);
                     entry.used = used;

@@ -91,3 +91,17 @@ test('a view read can be cancelled with an AbortSignal', {skip}, async () => {
   assert.equal(answer.cancelled, true);
   assert.equal((await view.run({op: 'details', nodeId: 'f1'})).ok, true);
 });
+
+test('a source write can be refused as stale, and a view can open without a layout', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const patch = id => ({op: 'patch', patch: {nodes: [{id, kind: 'file', label: id, parentId: 'd1'}], edges: []}});
+  assert.equal((await source.write({...patch('w1'), expectedSourceRevision: 1})).sourceRevision, 2);
+  const stale = await source.write({...patch('w2'), expectedSourceRevision: 1});
+  assert.equal(stale.ok, false);
+  assert.equal(stale.stale, true);
+  const view = await source.openView({limit: 20, layout: 'defer'});
+  assert.equal(view.opened.layoutPending, true);
+  assert.equal((await view.run({op: 'details', nodeId: 'w1'})).ok, true);
+  assert.equal((await view.run({op: 'content'})).ok, false);
+});

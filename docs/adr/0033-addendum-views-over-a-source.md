@@ -37,8 +37,13 @@ module (one thread, the same store); `EngineSource` and `EngineView` are the API
   incrementally in this slice: a catch-up costs one layout and the replay (a view may be bounded, so the layout is). Its `revision`
   and `layoutVersion` go on counting from the drawing it replaces, so a host's expected values from before are refused. Every
   answer of a view names `sourceRevision`; a view never answers an older revision silently.
-- **What a view refuses.** `patch`, `payload`, `change`, `diff`, `add` (the graph and the content are the source's), `import`,
-  `load`, `keep` and `recall` (a view is opened, not imported; its state is its edits). The other operations are the session's:
+- **What a view refuses.** `patch`, `payload`, `change`, `diff`, `add` (the graph and the content are the source's; add nodes with a
+  patch to the source), `content`, `changesSince`, `revisionKey` (the content and the change log are the source's), `release`,
+  `layoutMode`, `import`, `load`, `keep` and `recall` (a view is opened, not imported; its state is its edits), each with a reason.
+  `memory` answers for the view alone (`scope: "view"`, beside the source's weight). `layout: "defer"` at `openView` opens without laying out.
+- **Source writes** take `expectedSourceRevision` (refused as stale when the source has moved on) and refuse `expectedRevision` and
+  `expectedLayoutVersion`. The writer's record of deferred patches is let go after each write. What a catch-up cannot replay is answered
+  in `caughtUp.dropped` and kept in `ViewState.dropped`; a request that names a drawing from before such a catch-up is refused. The other operations are the session's:
   edits (toggle, reveal, direction, ...), `scene`, `export`, `trace`, `peek`, `columns` and so on, on the view's drawing.
 - **Eviction.** One limit in bytes over all (`sessionBytes` for the native engine's views). A source is weighed once (graph,
   content, read structures), a view by its own drawing and what its cache holds alone. Over the limit the least recently used idle
@@ -62,3 +67,5 @@ nodes, and calls per second with K views against K sessions. See there for machi
 - Several revisions kept for views that still name an old one (a view now always catches up to the current revision).
 - `ViewState` is the struct #367 serializes (limit, options, edits); pinned positions and measured sizes are part of the
   edits it keeps today, not a separate state.
+- Note (performance, not changed): a source write while views still hold the old revision copies the whole index (`Arc::make_mut`
+  of the shared index, once per write); the old copy lives until the views catch up.

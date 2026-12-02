@@ -62,6 +62,8 @@ export interface OpenViewOptions {
   options?: Record<string, unknown>;
   /** `false` leaves the scene out of the opening answer. */
   scene?: boolean;
+  /** `'defer'` opens the view without laying out (as `import`'s, #350): the first request that needs the drawing makes it. */
+  layout?: 'defer' | 'now';
 }
 
 /**
@@ -72,7 +74,10 @@ export interface OpenViewOptions {
  * request (the answer then has `caughtUp: {from, to, rebuilt, replayed, skipped}`): when only the content changed it reads on, when
  * the graph changed it is built again from its state (the edits it accepted are replayed; one that no longer applies is dropped
  * and counted). Its `revision` and `layoutVersion` go on counting, so a host's expected values of the old drawing are refused.
- * `patch`, `payload`, `change`, `diff`, `add`, `import`, `load`, `keep` and `recall` are refused on a view (writes go to the source).
+ * `patch`, `payload`, `change`, `diff`, `add`, `import`, `load`, `keep`, `recall`, `content`, `changesSince`, `revisionKey`, `release`
+ * and `layoutMode` are refused on a view (writes go to the source; a view holds no content or change log). A catch-up that cannot replay
+ * an edit reports it in `caughtUp.dropped` and keeps it in the view's state; a request that names `expectedRevision` or
+ * `expectedLayoutVersion` from before a catch-up that drew the view again is refused (`stale: true`). `memory` answers for the view alone.
  */
 export interface EngineView<M extends CallMode = 'sync'> {
   readonly id: number;
@@ -91,7 +96,11 @@ export interface EngineView<M extends CallMode = 'sync'> {
 export interface EngineSource<M extends CallMode = 'sync'> {
   readonly id: number;
   readonly info: SourceInfo;
-  /** A write to the source: `patch`, `payload`, `change` or `diff` (with `apply`). Publishes the next source revision. */
+  /**
+   * A write to the source: `patch`, `payload`, `change` or `diff` (with `apply`). Publishes the next source revision.
+   * `expectedSourceRevision` refuses the write when the source has moved on (`stale: true`); `expectedRevision` and
+   * `expectedLayoutVersion` are refused (they are counters of a drawing, which the source has none of).
+   */
   write(request: EngineRequest, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   openView(options: OpenViewOptions): Answer<M, EngineView<M>>;
   close(): Answer<M, boolean | {ok: boolean}>;

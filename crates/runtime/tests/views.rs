@@ -588,3 +588,178 @@ fn opens_edits_reads_writes_and_closes_from_many_threads_make_progress() {
         assert_eq!(answer["sourceRevision"], json!(25));
     });
 }
+
+#[test]
+fn a_view_refuses_what_describes_the_source_and_describes_itself_honestly() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &g);
+    let (a, _) = open_view(&store, source, 12, None);
+    for op in [
+        "content",
+        "changesSince",
+        "release",
+        "layoutMode",
+        "revisionKey",
+        "add",
+        "keep",
+    ] {
+        let answer = parse(&store.view_run(a, &json!({"op": op, "nodeId": "f1"}).to_string()));
+        assert_eq!(answer["ok"], json!(false), "{op}: {answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("`{op}`")),
+            "{answer}"
+        );
+    }
+    let add = parse(&store.view_run(a, &json!({"op": "add"}).to_string()));
+    assert!(
+        add["error"]
+            .as_str()
+            .unwrap()
+            .contains("patch to the source"),
+        "{add}"
+    );
+    let memory = parse(&store.view_run(a, &json!({"op": "memory"}).to_string()));
+    assert_eq!(memory["ok"], json!(true));
+    assert_eq!(memory["scope"], json!("view"));
+    assert!(memory["total"].as_u64().unwrap() < memory["sharedSourceTotal"].as_u64().unwrap());
+}
+
+#[test]
+fn two_writers_cannot_overwrite_each_other_unseen() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &g);
+    let patch = |id: &str, expected: Option<u64>| {
+        let mut request = json!({"op": "patch", "patch": {"nodes": [{"id": id, "kind": "file", "label": id, "parentId": "d1"}], "edges": []}});
+        if let Some(e) = expected {
+            request["expectedSourceRevision"] = json!(e);
+        }
+        request.to_string()
+    };
+    // Both read revision 1; the first write wins, the second is refused as stale and changes nothing.
+    let first = parse(&store.source_run(source, &patch("w1", Some(1))));
+    assert_eq!(first["ok"], json!(true), "{first}");
+    assert_eq!(first["sourceRevision"], json!(2));
+    let second = parse(&store.source_run(source, &patch("w2", Some(1))));
+    assert_eq!(second["ok"], json!(false), "{second}");
+    assert_eq!(second["stale"], json!(true));
+    assert_eq!(second["sourceRevision"], json!(2));
+    let (a, _) = open_view(&store, source, 50, None);
+    let found = |id: &str| {
+        parse(&store.view_run(a, &json!({"op": "details", "nodeId": id}).to_string()))["ok"]
+            == json!(true)
+    };
+    assert!(found("w1") && !found("w2"));
+    // The writer that took the new revision into account goes through.
+    assert_eq!(
+        parse(&store.source_run(source, &patch("w2", Some(2))))["sourceRevision"],
+        json!(3)
+    );
+    // The hidden writer's own counters are not a host's to check against.
+    for field in ["expectedRevision", "expectedLayoutVersion"] {
+        let mut request: Value = parse(&patch("w3", None));
+        request[field] = json!(1);
+        let refused = parse(&store.source_run(source, &request.to_string()));
+        assert_eq!(refused["ok"], json!(false), "{refused}");
+        assert!(refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("expectedSourceRevision"));
+    }
+    assert_eq!(
+        parse(&store.source_run(source, &patch("w3", None)))["sourceRevision"],
+        json!(4)
+    );
+}
+
+#[test]
+fn edits_a_catch_up_cannot_replay_are_reported_and_kept() {
+    let g = json!({"nodes": [
+        {"id": "c", "kind": "directory", "label": "C"},
+        {"id": "x", "kind": "file", "label": "X", "parentId": "c"},
+        {"id": "y", "kind": "file", "label": "Y", "parentId": "c"},
+        {"id": "z", "kind": "file", "label": "Z"}], "edges": []});
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &g);
+    let (a, _) = open_view(&store, source, 10, None);
+    let toggled = parse(&store.view_run(a, &json!({"op": "toggle", "nodeId": "c"}).to_string()));
+    assert_eq!(toggled["ok"], json!(true), "{toggled}");
+    let pin = parse(&store.view_run(
+        a,
+        &json!({"op": "direction", "direction": "tb"}).to_string(),
+    ));
+    assert_eq!(pin["ok"], json!(true), "{pin}");
+    let write = parse(&store.source_run(
+        source,
+        &json!({"op": "patch", "patch": {"removeNodes": ["c", "x", "y"]}}).to_string(),
+    ));
+    assert_eq!(write["ok"], json!(true), "{write}");
+    // A request made for the drawing before the catch-up is refused, and the answer says what the catch-up did.
+    let stale = parse(
+        &store.view_run(
+            a,
+            &json!({"op": "details", "nodeId": "z", "expectedRevision": toggled["revision"]})
+                .to_string(),
+        ),
+    );
+    assert_eq!(stale["ok"], json!(false), "{stale}");
+    assert_eq!(stale["stale"], json!(true));
+    let done = &stale["caughtUp"];
+    assert_eq!(done["rebuilt"], json!(true));
+    assert_eq!(done["replayed"], json!(1), "{done}");
+    assert_eq!(done["dropped"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done["dropped"][0]["op"], json!("toggle"));
+    assert_eq!(done["dropped"][0]["nodeId"], json!("c"));
+    // The view goes on; the dropped edit is not replayed again, and not reported again.
+    let next = parse(&store.view_run(a, &json!({"op": "details", "nodeId": "z"}).to_string()));
+    assert_eq!(next["ok"], json!(true), "{next}");
+    assert!(next.get("caughtUp").is_none());
+    let memory = parse(&store.view_run(a, &json!({"op": "memory"}).to_string()));
+    assert_eq!(memory["edits"], json!(1));
+    assert_eq!(memory["dropped"], json!(1));
+}
+
+#[test]
+fn a_view_opened_without_a_layout_answers_like_a_deferred_session() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &g);
+    let answer =
+        parse(&store.open_view(source, &json!({"limit": 12, "layout": "defer"}).to_string()));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let view = answer["view"].as_u64().unwrap();
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let imported = parse(
+        &session
+            .run(&json!({"op": "import", "graph": g, "limit": 12, "layout": "defer"}).to_string()),
+    );
+    assert_eq!(plain(answer), plain(imported));
+    assert!(
+        parse(&store.open_view(source, &json!({"limit": 12, "layout": "soon"}).to_string()))["ok"]
+            == json!(false)
+    );
+    for step in [
+        json!({"op": "details", "nodeId": "f1"}),
+        json!({"op": "neighbourhood", "nodeId": "f1", "hops": 2}),
+        json!({"op": "find", "query": "file-1"}),
+        json!({"op": "toggle", "nodeId": "d0"}),
+        json!({"op": "details", "nodeId": "f1"}),
+        json!({"op": "scene"}),
+    ] {
+        let got = plain(parse(&store.view_run(view, &step.to_string())));
+        assert_eq!(got, plain(parse(&session.run(&step.to_string()))), "{step}");
+    }
+    // Stale after a write, it is still deferred when drawn again.
+    let (patch, _) = patched(&g);
+    store.source_run(source, &json!({"op": "patch", "patch": patch}).to_string());
+    let after = parse(&store.view_run(
+        view,
+        &json!({"op": "details", "nodeId": "fnew"}).to_string(),
+    ));
+    assert_eq!(after["ok"], json!(true), "{after}");
+    assert_eq!(after["caughtUp"]["rebuilt"], json!(true));
+}

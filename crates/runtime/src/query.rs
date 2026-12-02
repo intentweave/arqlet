@@ -413,30 +413,39 @@ impl QueryCache {
     /// Provisional (ADR 0033 step 2): takes over what a view's cache built that this (the source's) cache lacks and that both
     /// describe the same index: the row maps, property indexes and the count of ignored content. The next view shares them
     /// instead of building its own. Whatever does not fit the content is checked on use, as for any kept part.
-    pub(crate) fn adopt(&mut self, view: &QueryCache) {
+    pub(crate) fn adopt(
+        &mut self,
+        view: &QueryCache,
+        graph: &arqlet_model::Graph,
+        content: &Content,
+    ) {
         let (Some(mine), Some(theirs)) = (self.kept.as_mut(), view.kept.as_ref()) else {
             return;
         };
         if !std::sync::Arc::ptr_eq(&mine.index, &theirs.index) {
             return;
         }
+        // The view built these for the content it read; the source's content may have changed since (a payload between the
+        // view's read and now): only what fits the content as it is now is taken.
         if mine.rows.is_none() {
-            mine.rows = theirs.rows.clone();
+            mine.rows = theirs.rows.clone().filter(|r| r.fits(graph, content));
         }
-        if mine.rows.is_some()
-            && theirs
-                .rows
-                .as_ref()
-                .zip(mine.rows.as_ref())
-                .is_some_and(|(a, b)| std::sync::Arc::ptr_eq(a, b))
-        {
-            for (key, entry) in &theirs.orders {
-                mine.orders
-                    .entry(key.clone())
-                    .or_insert_with(|| entry.clone());
+        if let (Some(a), Some(b)) = (theirs.rows.as_ref(), mine.rows.as_ref()) {
+            if std::sync::Arc::ptr_eq(a, b) && content.loaded.is_none() {
+                let side = content.side(true);
+                for (key, entry) in &theirs.orders {
+                    let current = side
+                        .column(key)
+                        .is_some_and(|c| entry.layout == side.layout() && entry.stamp == c.stamp());
+                    if current {
+                        mine.orders
+                            .entry(key.clone())
+                            .or_insert_with(|| entry.clone());
+                    }
+                }
             }
         }
-        if mine.recount && !theirs.recount {
+        if mine.recount && !theirs.recount && theirs.content_revision == content.revision {
             mine.ignored = theirs.ignored;
             mine.recount = false;
             mine.content_revision = theirs.content_revision;

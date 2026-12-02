@@ -89,8 +89,8 @@ export function workerRun(worker, {onPublication} = {}) {
     return {
       id, info,
       write: (request, options) => post({source: id, request}, options),
-      openView: async ({limit, options, scene} = {}) => {
-        const answer = await post({source: id, openView: {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {})}});
+      openView: async ({limit, options, scene, layout} = {}) => {
+        const answer = await post({source: id, openView: {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {})}});
         if (!answer.ok) throw Error(answer.error);
         const {view: viewId, ...state} = answer;
         return {

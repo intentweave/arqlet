@@ -1061,10 +1061,14 @@ pub(crate) fn defer_import(
     limit: usize,
     options: &LayoutOptions,
 ) -> Result<(Snapshot, deferred::Initial), String> {
-    let mut prepared = prepare_import(graph, limit, options)?;
+    Ok(defer_prepared(prepare_import(graph, limit, options)?))
+}
+
+/// `defer_import` of a prepared import (a view over a shared source that opens without laying out, ADR 0033 step 2).
+pub(crate) fn defer_prepared(mut prepared: PreparedImport) -> (Snapshot, deferred::Initial) {
     let laid_out = prepared.take_laid_out();
     let snapshot = prepared.placeholder(laid_out);
-    Ok((snapshot, deferred::Initial { prepared }))
+    (snapshot, deferred::Initial { prepared })
 }
 
 /// What an import lays out, prepared without laying it out: the selection, the structure and the projection of the first
