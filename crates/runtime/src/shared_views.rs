@@ -35,6 +35,10 @@ struct SourceEntry {
 struct ViewEntry {
     source: u64,
     view: Arc<RwLock<View>>,
+    /// The view's `viewKey` and source revision as last seen (updated by each request that changes the view), so that a request
+    /// carrying a `viewKey` alone finds it without taking the view's lock.
+    key: String,
+    revision: u64,
     bytes: usize,
     used: u64,
     active: usize,
@@ -135,6 +139,14 @@ impl SharedViewStore {
     /// Opens a view on source `source` (`{"limit": n, "options"?: {...}}`); answers as an `import` does, plus `view` and
     /// `sourceRevision`.
     pub fn open_view(&self, source: u64, request: &str) -> String {
+        // Provisional (#367): `{viewKey}` without a descriptor is a request for a view the store may hold.
+        if crate::protocol::peek_field(request, "viewKey").is_some() {
+            if let Ok(v) = serde_json::from_str::<Value>(request) {
+                if v.get("descriptor").is_none_or(Value::is_null) {
+                    return self.open_by_key(source, &v);
+                }
+            }
+        }
         let (src, used) = {
             let mut book = self.book();
             let used = book.tick();
@@ -148,10 +160,10 @@ impl SharedViewStore {
         let outcome = (|| -> Result<Option<(View, String, usize)>, String> {
             let v: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
             let guard = src.read().map_err(|_| "poisoned".to_string())?;
-            let opened = guarded(|| View::open(&guard, &v));
+            let opened = guarded(|| View::open_from(&guard, &v));
             match opened {
                 None => Ok(None),
-                Some(Err(error)) => Err(error),
+                Some(Err(answer)) => Err(answer.to_string()),
                 Some(Ok((view, answer))) => {
                     let bytes = view.heap_estimate(&guard);
                     Ok(Some((view, answer.to_string(), bytes)))
@@ -163,7 +175,11 @@ impl SharedViewStore {
             entry.active = entry.active.saturating_sub(1);
         }
         match outcome {
-            Err(error) => json!({"ok": false, "error": error}).to_string(),
+            // An error is the answer to give (text): a plain message, or an answer such as a stale descriptor's.
+            Err(error) => match serde_json::from_str::<Value>(&error) {
+                Ok(answer) if answer.get("ok").is_some() => answer.to_string(),
+                _ => json!({"ok": false, "error": error}).to_string(),
+            },
             Ok(None) => {
                 book.sources.remove(&source);
                 book.views.retain(|_, v| v.source != source);
@@ -180,6 +196,8 @@ impl SharedViewStore {
                     id,
                     ViewEntry {
                         source,
+                        key: view.view_key().to_string(),
+                        revision: view.source_revision(),
                         view: Arc::new(RwLock::new(view)),
                         bytes,
                         used,
@@ -189,6 +207,60 @@ impl SharedViewStore {
                 self.keep_within_limit(&mut book, Some(id), Some(source));
                 with_field(answer, "view", id)
             }
+        }
+    }
+
+    /// `openView({viewKey})`: the open view of this source whose descriptor has that `viewKey` (the one opened first when
+    /// several have it), answered like a request of that view (its scene, unless `scene: false`) plus its handle `view`,
+    /// `viewKey` and `cached: true`. The handle is the view itself: edits through it change that view for every holder (leases
+    /// are #368). No such view: `{unknown: "view"}`, the host sends its descriptor. A view on an older source revision than
+    /// the source is `stale` (its descriptor names a revision the source has left); the answer names the current one.
+    fn open_by_key(&self, source: u64, v: &Value) -> String {
+        let Some(key) = v["viewKey"].as_str() else {
+            return json!({"ok": false, "error": "viewKey must be a string"}).to_string();
+        };
+        let (src, found) = {
+            let mut book = self.book();
+            let used = book.tick();
+            let Some(entry) = book.sources.get_mut(&source) else {
+                return unknown("source");
+            };
+            entry.used = used;
+            let src = Arc::clone(&entry.source);
+            let found = book
+                .views
+                .iter()
+                .find(|(_, e)| e.source == source && e.key == key)
+                .map(|(id, e)| (*id, e.revision));
+            (src, found)
+        };
+        let Some((id, revision)) = found else {
+            return unknown("view");
+        };
+        let current = match src.read() {
+            Ok(guard) => guard.revision(),
+            Err(_) => return failed("source"),
+        };
+        if revision != current {
+            return json!({"ok": false, "stale": true, "sourceRevision": current, "viewRevision": revision,
+                "error": format!("Stale viewKey: the view is for source revision {revision}, the source is at {current}")})
+            .to_string();
+        }
+        let request = if v["scene"].as_bool() == Some(false) {
+            r#"{"op":"descriptor"}"#
+        } else {
+            r#"{"op":"scene"}"#
+        };
+        let answer = self.view_run(id, request);
+        // The view may have gone (evicted or closed) between the lookup and the read: then it is unknown.
+        match serde_json::from_str::<Value>(&answer) {
+            Ok(mut a) if a["ok"] == json!(true) => {
+                a["view"] = json!(id);
+                a["viewKey"] = json!(key);
+                a["cached"] = json!(true);
+                a.to_string()
+            }
+            _ => answer,
         }
     }
 
@@ -294,32 +366,34 @@ impl SharedViewStore {
             (view, Arc::clone(&source.source), sid)
         };
         // Lock order: view, then source.
-        let outcome = (|| -> Option<(String, Option<usize>, Option<usize>)> {
-            if View::is_shared_read(request) {
-                let (v, s) = (view.read().ok()?, src.read().ok()?);
-                if let Some(answer) = guarded(|| v.run_shared(&s, request))? {
-                    return Some((answer, None, None));
+        let outcome =
+            (|| -> Option<(String, Option<usize>, Option<usize>, Option<(String, u64)>)> {
+                if View::is_shared_read(request) {
+                    let (v, s) = (view.read().ok()?, src.read().ok()?);
+                    if let Some(answer) = guarded(|| v.run_shared(&s, request))? {
+                        return Some((answer, None, None, None));
+                    }
                 }
-            }
-            let mut v = view.write().ok()?;
-            let (answer, mut bytes, adopt) = {
-                let s = src.read().ok()?;
-                let answer = guarded(|| v.run(&s, request))?;
-                (answer, v.heap_estimate(&s), v.wants_adopt())
-            };
-            // What the view built and the source took is now the source's weight (counted once, with the source), and no
-            // longer the view's: both are weighed again.
-            let mut source_bytes = None;
-            if adopt {
-                if let Ok(mut s) = src.write() {
-                    s.adopt(v.cache());
-                    bytes = v.heap_estimate(&s);
-                    source_bytes = Some(s.heap_estimate());
+                let mut v = view.write().ok()?;
+                let (answer, mut bytes, adopt) = {
+                    let s = src.read().ok()?;
+                    let answer = guarded(|| v.run(&s, request))?;
+                    (answer, v.heap_estimate(&s), v.wants_adopt())
+                };
+                // What the view built and the source took is now the source's weight (counted once, with the source), and no
+                // longer the view's: both are weighed again.
+                let mut source_bytes = None;
+                if adopt {
+                    if let Ok(mut s) = src.write() {
+                        s.adopt(v.cache());
+                        bytes = v.heap_estimate(&s);
+                        source_bytes = Some(s.heap_estimate());
+                    }
+                    v.adopted();
                 }
-                v.adopted();
-            }
-            Some((answer, Some(bytes), source_bytes))
-        })();
+                let seen = (v.view_key().to_string(), v.source_revision());
+                Some((answer, Some(bytes), source_bytes, Some(seen)))
+            })();
         let mut book = self.book();
         let used = book.tick();
         if let Some(source) = book.sources.get_mut(&sid) {
@@ -330,7 +404,7 @@ impl SharedViewStore {
                 book.views.remove(&id);
                 failed("view")
             }
-            Some((answer, bytes, source_bytes)) => {
+            Some((answer, bytes, source_bytes, seen)) => {
                 if let (Some(entry), Some(source_bytes)) =
                     (book.sources.get_mut(&sid), source_bytes)
                 {
@@ -341,6 +415,10 @@ impl SharedViewStore {
                     entry.used = used;
                     if let Some(bytes) = bytes {
                         entry.bytes = bytes;
+                    }
+                    if let Some((key, revision)) = seen {
+                        entry.key = key;
+                        entry.revision = revision;
                     }
                 }
                 if bytes.is_some() {

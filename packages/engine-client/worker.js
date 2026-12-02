@@ -27,7 +27,7 @@ self.onmessage=async({data})=>{
   if(data.source!==undefined||data.view!==undefined){
    if(!run.openSource)throw Error('This engine has no sources');
    if(data.source==='open'){
-    const source=run.openSource(data.graph);const id=++nextSource;sources.set(id,source);
+    const source=run.openSource(data.graph,data.id===undefined?undefined:{id:data.id});const id=++nextSource;sources.set(id,source);
     self.postMessage({requestId:data.requestId,...source.info,ok:true,source:id});return;
    }
    if(data.view!==undefined){
@@ -41,7 +41,9 @@ self.onmessage=async({data})=>{
    if(!source)throw Error('Unknown source');
    if(data.close){source.close();sources.delete(data.source);for(const [id,v] of views)if(v.sourceId===source.id)views.delete(id);self.postMessage({requestId:data.requestId,ok:true});return;}
    if(data.openView){
-    const view=source.openView(data.openView);const id=++nextView;views.set(id,view);
+    const view=source.openView(data.openView);
+    if(view.ok===false){self.postMessage({requestId:data.requestId,...view});return;}
+    const id=++nextView;views.set(id,view);
     self.postMessage({requestId:data.requestId,...view.opened,ok:true,view:id});return;
    }
    running=data.requestId;const result=source.write(data.request);running=null;

@@ -915,6 +915,28 @@ opened with `force`.
 `back()` and `forward()` undo and redo the view's decisions as the engine's values (`intent` and `restore`), one engine
 step each, in every mode.
 
+### A view as a value: the descriptor and `viewKey` (provisional, #367)
+
+A view of a [source](../docs/adr/0033-addendum-views-over-a-source.md) can be described, kept by the host and rebuilt on any
+process, without a client-side journal:
+
+```js
+const source = await engine.openSource(graph, {id: 'my-data-set'});     // the id goes into every descriptor
+const view = await source.openView({limit: 200});
+const edit = await view.run({op: 'toggle', nodeId});                     // every edit answers the new viewKey
+const {descriptor, viewKey} = await view.descriptor();                   // canonical JSON, and its 64-bit content address
+// later, on any process that has this source at this revision:
+let again = await source.openView({viewKey});                            // hit: the view the engine holds under that key
+if (again.unknown) again = await source.openView({descriptor, viewKey}); // miss: send the descriptor once
+if (again.stale) { /* the descriptor is for an older source revision: again.sourceRevision is the current one */ }
+```
+
+The descriptor holds only what differs from the defaults, with sorted keys, so equal views give equal bytes. A view rebuilt
+from it answers what the original answered (its `revision` and `layoutVersion` start again). A descriptor of an older source
+revision is never answered as new. The handle of a hit on a key alone is the held view itself (shared; leases, #368, will make
+it private). `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the edits are kept as a
+history, not normalized into sets, so another order of the same edits is another key.
+
 ## 8. Concurrency
 
 - The core is synchronous, pure and deterministic; asynchrony lives in the host.

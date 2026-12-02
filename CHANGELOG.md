@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **View descriptor and `viewKey` (#367; provisional, ADR 0033 step 3).** `view.descriptor()` answers the canonical JSON of a view
+  (source id, source revision, the options that differ from the defaults, the edits it accepted: opened and closed containers,
+  pinned positions, measured sizes; the lens and selection the host records; what a catch-up dropped) and its content address
+  `viewKey`, a portable 64-bit hash (16 hex digits) of the canonical bytes, the same on native and WASM. Every view edit and every
+  catch-up answers the new `viewKey`. `source.openView({descriptor})` draws the view again and it answers like the original;
+  `openView({viewKey})` alone answers from an open view that holds the key, else `{unknown: "view"}` (send the descriptor); a
+  descriptor of an older source revision answers `{stale: true, sourceRevision}`. `openSource(graph, {id})` names the source.
+  Typed in `@arqlet/engine-client` and `@arqlet/node`; see `docs/adr/0033-addendum-view-descriptor.md`. Leases are #368.
+
 - **Views over a shared source (#366; provisional, ADR 0033 step 2, first slice).** `openSource(graph)` (`@arqlet/node`, the WASM
   engine of `@arqlet/engine-client`, its worker) opens a source: the graph, its read structures (index, tree, row maps,
   property indexes) and its content once, with any number of views (`source.openView({limit, options})`) that hold only their

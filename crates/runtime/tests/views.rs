@@ -41,7 +41,7 @@ fn parse(text: &str) -> Value {
 /// An answer without the fields only a view adds.
 fn plain(mut v: Value) -> Value {
     if let Some(map) = v.as_object_mut() {
-        for key in ["sourceRevision", "caughtUp", "view"] {
+        for key in ["sourceRevision", "caughtUp", "view", "viewKey"] {
             map.remove(key);
         }
     }
@@ -762,4 +762,237 @@ fn a_view_opened_without_a_layout_answers_like_a_deferred_session() {
     ));
     assert_eq!(after["ok"], json!(true), "{after}");
     assert_eq!(after["caughtUp"]["rebuilt"], json!(true));
+}
+
+// ---- #367: the canonical descriptor and the viewKey ----
+
+fn open_named(store: &SharedViewStore, graph: &Value, id: &str) -> u64 {
+    let answer = parse(&store.open_source(&json!({"graph": graph, "id": id}).to_string()));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    assert_eq!(answer["sourceId"], json!(id));
+    answer["source"].as_u64().unwrap()
+}
+
+fn descriptor_of(store: &SharedViewStore, view: u64) -> (Value, String) {
+    let answer = parse(&store.view_run(view, r#"{"op":"descriptor"}"#));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    (
+        answer["descriptor"].clone(),
+        answer["viewKey"].as_str().unwrap().to_string(),
+    )
+}
+
+fn edits_for_descriptor() -> Vec<Value> {
+    vec![
+        json!({"op": "toggle", "nodeId": "d0"}),
+        json!({"op": "direction", "direction": "tb"}),
+        json!({"op": "reveal", "nodeIds": ["f2"]}),
+        json!({"op": "toggle", "nodeId": "d1"}),
+    ]
+}
+
+#[test]
+fn equal_views_give_equal_keys_and_the_key_is_pinned() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_named(&store, &g, "code");
+    // The same request written in another key order: the same view.
+    let a = parse(&store.open_view(source, r#"{"limit":12,"options":{"direction":"tb"}}"#));
+    let b = parse(&store.open_view(source, r#"{"options":{"direction":"tb"},"limit":12}"#));
+    assert_eq!(a["viewKey"], b["viewKey"], "{a}");
+    let (v1, _) = open_view(&store, source, 12, Some(json!({"direction": "tb"})));
+    let (v2, _) = open_view(&store, source, 12, Some(json!({"direction": "tb"})));
+    let (v3, _) = open_view(&store, source, 12, None);
+    let ((d1, k1), (d2, k2), (_, k3)) = (
+        descriptor_of(&store, v1),
+        descriptor_of(&store, v2),
+        descriptor_of(&store, v3),
+    );
+    assert_eq!(d1.to_string(), d2.to_string());
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+    // Defaults are left out, ids and keys are sorted, the source and its revision are named.
+    assert_eq!(d1["source"], json!("code"));
+    assert_eq!(d1["sourceRevision"], json!(1));
+    assert!(d1.get("edits").is_none() && d1.get("lens").is_none());
+    // The same edits give the same key, whichever view they were made on.
+    for edit in edits_for_descriptor() {
+        for v in [v1, v2] {
+            let answer = parse(&store.view_run(v, &edit.to_string()));
+            assert_eq!(answer["viewKey"].as_str().unwrap().len(), 16, "{edit}");
+        }
+    }
+    let (da, ka) = descriptor_of(&store, v1);
+    let (db, kb) = descriptor_of(&store, v2);
+    assert_eq!(da.to_string(), db.to_string());
+    assert_eq!(ka, kb);
+    assert_ne!(ka, k1);
+    // The last edit's answer carries the key the descriptor has.
+    let last = parse(&store.view_run(v1, r#"{"op":"toggle","nodeId":"d2"}"#));
+    assert_eq!(
+        last["viewKey"].as_str().unwrap(),
+        descriptor_of(&store, v1).1
+    );
+    // Pinned: the hash is the same bytes on every platform (this value is also checked on WASM by tools/platform-parity.mjs).
+    let pinned = arqlet_runtime::views::view_key(&json!({"b": [1, 2], "a": {"y": 1, "x": "z"}}));
+    assert_eq!(
+        pinned, "ababbc800cdf3afb",
+        "update this and the parity test together"
+    );
+}
+
+#[test]
+fn a_view_rebuilt_from_its_descriptor_answers_like_the_original() {
+    let g = graph(6, 40);
+    for (limit, options) in [
+        (12u64, None),
+        (40, Some(json!({"direction": "tb"}))),
+        (
+            12,
+            Some(json!({"visibleNodeBudget": 20, "direction": "lr"})),
+        ),
+    ] {
+        let store = SharedViewStore::default();
+        let source = open_named(&store, &g, "code");
+        let (view, _) = open_view(&store, source, limit, options.clone());
+        for edit in edits_for_descriptor() {
+            let answer = parse(&store.view_run(view, &edit.to_string()));
+            assert_eq!(answer["ok"], json!(true), "{edit}: {answer}");
+        }
+        let note = parse(&store.view_run(
+            view,
+            r#"{"op":"descriptor","lens":{"name":"flow"},"selection":{"node":"f1"}}"#,
+        ));
+        assert_eq!(note["descriptor"]["lens"], json!({"name": "flow"}));
+        let (descriptor, key) = descriptor_of(&store, view);
+        // Through the text of the descriptor and into another store (another process), as a host would carry it.
+        let carried: Value = serde_json::from_str(&descriptor.to_string()).unwrap();
+        let other = SharedViewStore::default();
+        let source2 = open_named(&other, &g, "code");
+        let opened = parse(&other.open_view(
+            source2,
+            &json!({"descriptor": carried, "viewKey": key}).to_string(),
+        ));
+        assert_eq!(opened["ok"], json!(true), "{opened}");
+        assert_eq!(opened["viewKey"], json!(key));
+        let rebuilt = opened["view"].as_u64().unwrap();
+        assert_eq!(descriptor_of(&other, rebuilt), (descriptor.clone(), key));
+        for step in steps().into_iter().chain([
+            json!({"op": "details", "nodeId": "f3"}),
+            json!({"op": "find", "query": "file-2"}),
+            json!({"op": "scene"}),
+        ]) {
+            let a = store.view_run(view, &step.to_string());
+            let b = other.view_run(rebuilt, &step.to_string());
+            // Each step may edit; strip the key (it is compared above) and compare the rest byte for byte.
+            assert_eq!(
+                plain(parse(&a)),
+                plain(parse(&b)),
+                "step {step} (limit {limit}, {options:?})"
+            );
+        }
+        // The opening answer of a descriptor is the view's scene (the edits applied), not that of the first drawing.
+        let (d_now, _) = descriptor_of(&store, view);
+        let scene_now = parse(&store.view_run(view, r#"{"op":"scene"}"#));
+        let third = parse(&other.open_view(source2, &json!({"descriptor": d_now}).to_string()));
+        assert_eq!(third["ok"], json!(true), "{third}");
+        assert_eq!(plain(third)["scene"], plain(scene_now)["scene"]);
+    }
+}
+
+#[test]
+fn a_request_with_a_viewkey_alone_hits_a_held_view_and_misses_an_unknown_one() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_named(&store, &g, "code");
+    let (view, _) = open_view(&store, source, 12, None);
+    store.view_run(view, r#"{"op":"toggle","nodeId":"d0"}"#);
+    let (_, key) = descriptor_of(&store, view);
+    let hit = parse(&store.open_view(source, &json!({"viewKey": key}).to_string()));
+    assert_eq!(hit["ok"], json!(true), "{hit}");
+    assert_eq!(hit["view"].as_u64(), Some(view));
+    assert_eq!(hit["cached"], json!(true));
+    assert!(hit.get("scene").is_some());
+    let bare =
+        parse(&store.open_view(source, &json!({"viewKey": key, "scene": false}).to_string()));
+    assert_eq!(bare["ok"], json!(true));
+    assert!(bare.get("scene").is_none());
+    // After another edit the old key is no view's key any more.
+    store.view_run(view, r#"{"op":"toggle","nodeId":"d1"}"#);
+    let miss = parse(&store.open_view(source, &json!({"viewKey": key}).to_string()));
+    assert_eq!(miss["ok"], json!(false));
+    assert_eq!(miss["unknown"], json!("view"), "{miss}");
+    let nonsense =
+        parse(&store.open_view(source, &json!({"viewKey": "0000000000000000"}).to_string()));
+    assert_eq!(nonsense["unknown"], json!("view"));
+    // A key with a descriptor that does not give it is refused.
+    let (descriptor, _) = descriptor_of(&store, view);
+    let wrong = parse(&store.open_view(
+        source,
+        &json!({"descriptor": descriptor, "viewKey": key}).to_string(),
+    ));
+    assert_eq!(wrong["ok"], json!(false), "{wrong}");
+}
+
+#[test]
+fn a_descriptor_of_an_older_source_revision_is_stale_never_answered_as_new() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_named(&store, &g, "code");
+    let (view, _) = open_view(&store, source, 12, None);
+    store.view_run(view, r#"{"op":"toggle","nodeId":"d0"}"#);
+    let (descriptor, key) = descriptor_of(&store, view);
+    let (patch, _) = patched(&g);
+    let write =
+        parse(&store.source_run(source, &json!({"op": "patch", "patch": patch}).to_string()));
+    assert_eq!(write["sourceRevision"], json!(2));
+    let stale = parse(&store.open_view(source, &json!({"descriptor": descriptor}).to_string()));
+    assert_eq!(stale["ok"], json!(false));
+    assert_eq!(stale["stale"], json!(true), "{stale}");
+    assert_eq!(stale["sourceRevision"], json!(2));
+    // The held view is on revision 1 until it is asked: its key is stale too, not a hit.
+    let by_key = parse(&store.open_view(source, &json!({"viewKey": key}).to_string()));
+    assert_eq!(by_key["stale"], json!(true), "{by_key}");
+    assert_eq!(by_key["sourceRevision"], json!(2));
+    // The view catches up on its next request and answers the new descriptor and key.
+    let caught = parse(&store.view_run(view, r#"{"op":"details","nodeId":"f1"}"#));
+    assert_eq!(caught["caughtUp"]["to"], json!(2));
+    let (fresh, fresh_key) = descriptor_of(&store, view);
+    assert_eq!(fresh["sourceRevision"], json!(2));
+    assert_ne!(fresh_key, key);
+    let again = parse(&store.open_view(source, &json!({"descriptor": fresh}).to_string()));
+    assert_eq!(again["ok"], json!(true), "{again}");
+    // A descriptor for another source, one ahead of the source, and one of an unknown version are refused.
+    let mut other = fresh.clone();
+    other["source"] = json!("elsewhere");
+    let mut ahead = fresh.clone();
+    ahead["sourceRevision"] = json!(9);
+    let mut future = fresh.clone();
+    future["v"] = json!(2);
+    for bad in [other, ahead, future] {
+        let answer = parse(&store.open_view(source, &json!({"descriptor": bad}).to_string()));
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        assert!(answer.get("stale").is_none() || bad["sourceRevision"] != json!(9));
+    }
+}
+
+#[test]
+fn what_a_catch_up_dropped_is_part_of_the_descriptor() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_named(&store, &g, "code");
+    let (view, _) = open_view(&store, source, 12, None);
+    store.view_run(view, r#"{"op":"toggle","nodeId":"f1"}"#);
+    store.source_run(
+        source,
+        &json!({"op": "patch", "patch": {"removeNodes": ["f1"]}}).to_string(),
+    );
+    let caught = parse(&store.view_run(view, r#"{"op":"scene"}"#));
+    let skipped = caught["caughtUp"]["skipped"].as_u64().unwrap_or(0);
+    let (descriptor, _) = descriptor_of(&store, view);
+    assert_eq!(
+        descriptor["dropped"].as_array().map_or(0, |d| d.len()) as u64,
+        skipped,
+        "{descriptor}"
+    );
 }

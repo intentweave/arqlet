@@ -20,7 +20,7 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
    * Provisional (ADR 0033 step 2, #366): opens a source: the graph, its read structures and its content, kept once in the
    * engine, with any number of views over it. Throws the engine's error.
    */
-  openSource?: (graph: unknown) => EngineSource<'sync'>;
+  openSource?: (graph: unknown, options?: OpenSourceOptions) => EngineSource<'sync'>;
   openSession?: () => {
     /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
     run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;
@@ -54,16 +54,72 @@ export interface SourceInfo {
   [field: string]: unknown;
 }
 
+/** Provisional (#367): `openSource`'s options. */
+export interface OpenSourceOptions {
+  /** The host's name for the data set: part of every view descriptor (a descriptor of another source is refused). */
+  id?: string;
+}
+
 /** Provisional (#366): the first view of a view, as `import` takes it: the most nodes it selects and the layout options. */
 export interface OpenViewOptions {
   /** The most nodes the view selects from the source (1 to 10000, as `import`'s `limit`). Required. */
   limit: number;
+  /** Provisional (#367): the lens the host looks through (`{name}` or a definition); part of the descriptor, not applied by the engine. */
+  lens?: unknown;
+  /** Provisional (#367): the host's selection (any JSON); part of the descriptor, not applied by the engine. */
+  selection?: unknown;
   /** The layout options of the view, as `import` takes them. */
   options?: Record<string, unknown>;
   /** `false` leaves the scene out of the opening answer. */
   scene?: boolean;
   /** `'defer'` opens the view without laying out (as `import`'s, #350): the first request that needs the drawing makes it. */
   layout?: 'defer' | 'now';
+}
+
+/**
+ * Provisional (#367): the canonical, deterministic description of a view: equal views give equal bytes. Keys are sorted, defaults are
+ * left out. `viewKey` is the content address of these bytes.
+ */
+export interface ViewDescriptor {
+  /** The form's version (1). */
+  v: 1;
+  /** The host's name of the source (`openSource(graph, {id})`); absent when none was given. */
+  source?: string;
+  /** The source revision the view is for. */
+  sourceRevision: number;
+  limit: number;
+  /** The layout options that differ from the defaults. */
+  options?: Record<string, unknown>;
+  /** `'defer'`: the view is drawn on demand. */
+  layout?: 'defer';
+  lens?: unknown;
+  selection?: unknown;
+  /** The edits the view accepted, in order (toggle, reveal, filter, pin, measure, ...: opened and closed containers, pinned positions, measured sizes). */
+  edits?: Record<string, unknown>[];
+  /** The edits a catch-up could not replay on a new graph, with why. */
+  dropped?: Record<string, unknown>[];
+}
+
+/** Provisional (#367): what `openView({descriptor})` or `openView({viewKey})` answers instead of a view. */
+export interface OpenViewRefused {
+  ok: false;
+  error: string;
+  /** `'view'`: the engine holds no view under that `viewKey`; send the descriptor. */
+  unknown?: 'view';
+  /** The descriptor (or the held view) is for an older source revision than the source holds: build a new descriptor from the current state. */
+  stale?: true;
+  /** The source's current revision, with `stale`. */
+  sourceRevision?: number;
+}
+
+/** Provisional (#367): `openView` by descriptor or by `viewKey` alone. */
+export interface OpenViewByDescriptor {
+  /** The view a descriptor describes, drawn again from it; it answers what the original answered. A descriptor of an older source revision is `stale`. */
+  descriptor?: ViewDescriptor;
+  /** Alone (no descriptor): the open view of this source that holds this key (`cached: true` in the answer, the handle is that view itself, shared); else `unknown`. With a descriptor: checked against it. */
+  viewKey?: string;
+  /** `false` leaves the scene out of the opening answer. */
+  scene?: boolean;
 }
 
 /**
@@ -85,6 +141,12 @@ export interface EngineView<M extends CallMode = 'sync'> {
   /** The answer to opening the view, as an `import`'s (state, scene and counts), with `sourceRevision`. */
   readonly opened: {[field: string]: any};
   run(request: EngineRequest, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
+  /**
+   * Provisional (#367): `{ok, descriptor, viewKey}`: the canonical descriptor of the view as it is (it catches up first) and its content
+   * address. `lens` and `selection` record what the host keeps there before (`null` clears). Every edit and every catch-up answers
+   * the new `viewKey` too.
+   */
+  descriptor(record?: {lens?: unknown; selection?: unknown}): Answer<M, {ok: boolean; descriptor?: ViewDescriptor; viewKey?: string; error?: string; sourceRevision?: number}>;
   /** Closes the view; the source stays. */
   close(): Answer<M, boolean | {ok: boolean}>;
 }
@@ -103,5 +165,7 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    */
   write(request: EngineRequest, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   openView(options: OpenViewOptions): Answer<M, EngineView<M>>;
+  /** Provisional (#367): a view from its descriptor, or from a `viewKey` the engine may hold; a miss or a stale descriptor is answered, not thrown. */
+  openView(options: OpenViewByDescriptor): Answer<M, EngineView<M> | OpenViewRefused>;
   close(): Answer<M, boolean | {ok: boolean}>;
 }
