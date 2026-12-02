@@ -609,7 +609,11 @@ export function workerRefineRun(worker: Worker): RefineRun;
 export function workerRun(
   worker: Worker,
   init?: {onPublication?: (requestId: number, message: unknown) => void},
-): ((request: EngineRequest) => Promise<EngineResponse>) & {openSession(): Promise<ResidentSession>};
+): ((request: EngineRequest) => Promise<EngineResponse>) & {
+  openSession(): Promise<ResidentSession>;
+  /** Provisional (ADR 0033 step 2, #366): a source and its views kept in the worker. */
+  openSource(graph: unknown): Promise<import('./wasm-client.js').EngineSource<'async'>>;
+};
 
 /**
  * Provisional: a backend as an asynchronous run (`${base}/op`), with sessions kept in the backend

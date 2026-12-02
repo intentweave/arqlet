@@ -77,5 +77,29 @@ export async function createEngine(bytes,{onPublish}={}) {
       return {run,close:()=>api.lw_session_close(id),...(api.lw_session_column?{columns}:{}),...(api.lw_session_overview_column?{overview}:{})};
     };
   }
+  // Provisional (ADR 0033 step 2, #366): one source and its views in this module. The source holds the graph, its read
+  // structures and the content once; each view holds only its own drawing. Synchronous, on the calling thread.
+  if(api.lw_source_open){
+    run.openSource=graph=>{
+      const opened=exchange({graph},(ptr,len)=>api.lw_source_open(ptr,len));
+      if(!opened.ok) throw Error(opened.error);
+      const {source:id,...info}=opened;
+      return {
+        id,info,
+        write:request=>exchange(request,(ptr,len)=>api.lw_source_run(id,ptr,len)),
+        openView:({limit,options,scene}={})=>{
+          const answer=exchange({limit,...(options?{options}:{}),...(scene===false?{scene:false}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
+          if(!answer.ok) throw Error(answer.error);
+          const {view:viewId,...state}=answer;
+          return {
+            id:viewId,sourceId:id,opened:state,
+            run:request=>exchange(request,(ptr,len)=>api.lw_view_run(viewId,ptr,len)),
+            close:()=>Boolean(api.lw_view_close(viewId)),
+          };
+        },
+        close:()=>Boolean(api.lw_source_close(id)),
+      };
+    };
+  }
   return run;
 }

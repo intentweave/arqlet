@@ -16,6 +16,7 @@
 #![deny(clippy::all)]
 
 use arqlet_runtime::shared_sessions::{Missing, SharedSessionStore};
+use arqlet_runtime::shared_views::SharedViewStore;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
 use napi::{Env, Task};
 use napi_derive::napi;
@@ -54,6 +55,8 @@ fn install_clock() {
 #[napi]
 pub struct NativeEngine {
     store: Arc<SharedSessionStore>,
+    /// Provisional (ADR 0033 step 2, #366): the sources and views of the engine, beside the sessions.
+    views: Arc<SharedViewStore>,
 }
 
 #[napi]
@@ -68,6 +71,7 @@ impl NativeEngine {
             .map(|b| b as usize);
         NativeEngine {
             store: Arc::new(SharedSessionStore::with_limit(limit)),
+            views: Arc::new(SharedViewStore::with_limit(limit)),
         }
     }
 
@@ -136,6 +140,113 @@ impl NativeEngine {
     #[napi]
     pub fn sessions(&self) -> String {
         self.store.list()
+    }
+
+    /// Provisional (ADR 0033 step 2, #366): opens a source on a graph (`{"graph": {...}}`, JSON text) on the thread pool;
+    /// resolves with `{ok, source, sourceRevision, nodes, edges}`.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn open_source(&self, request: String) -> AsyncTask<ViewTask> {
+        AsyncTask::new(ViewTask {
+            views: Arc::clone(&self.views),
+            call: ViewCall::OpenSource,
+            request,
+            cancel: None,
+        })
+    }
+
+    /// Provisional (#366): a write to source `id` (`patch`, `payload`, `change`, `diff`): publishes the next source revision.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn source_run(&self, id: u32, request: String) -> AsyncTask<ViewTask> {
+        AsyncTask::new(ViewTask {
+            views: Arc::clone(&self.views),
+            call: ViewCall::SourceRun(u64::from(id)),
+            request,
+            cancel: None,
+        })
+    }
+
+    /// Provisional (#366): opens a view on source `source` (`{"limit": n, "options"?: {...}}`).
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn open_view(&self, source: u32, request: String) -> AsyncTask<ViewTask> {
+        AsyncTask::new(ViewTask {
+            views: Arc::clone(&self.views),
+            call: ViewCall::OpenView(u64::from(source)),
+            request,
+            cancel: None,
+        })
+    }
+
+    /// Provisional (#366): one request on view `id`. Reads of different views, and of one view, run at the same time; a
+    /// `CancelToken` stops a read as for `sessionRun`.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn view_run(
+        &self,
+        id: u32,
+        request: String,
+        cancel: Option<&CancelToken>,
+    ) -> AsyncTask<ViewTask> {
+        AsyncTask::new(ViewTask {
+            views: Arc::clone(&self.views),
+            call: ViewCall::ViewRun(u64::from(id)),
+            request,
+            cancel: cancel.map(|t| Arc::clone(&t.flag)),
+        })
+    }
+
+    /// Provisional (#366): closes a view; answers whether it was open. The source stays.
+    #[napi]
+    pub fn close_view(&self, id: u32) -> bool {
+        self.views.close_view(u64::from(id))
+    }
+
+    /// Provisional (#366): closes a source and its views; answers whether it was open.
+    #[napi]
+    pub fn close_source(&self, id: u32) -> bool {
+        self.views.close_source(u64::from(id))
+    }
+
+    /// Provisional (#366): the open sources and views: `{"ok": true, "sources": [ids], "views": [{view, source}], "bytes": n,
+    /// "evictedViews": n, "evictedSources": n}` (JSON text).
+    #[napi]
+    pub fn views(&self) -> String {
+        self.views.list()
+    }
+}
+
+/// What a `ViewTask` does.
+pub enum ViewCall {
+    OpenSource,
+    SourceRun(u64),
+    OpenView(u64),
+    ViewRun(u64),
+}
+
+/// A call on the sources and views of the engine, on the thread pool (provisional, #366).
+pub struct ViewTask {
+    views: Arc<SharedViewStore>,
+    call: ViewCall,
+    request: String,
+    cancel: Option<arqlet_runtime::guard::CancelFlag>,
+}
+
+impl Task for ViewTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        let request = std::mem::take(&mut self.request);
+        Ok(guarded(|| {
+            arqlet_runtime::guard::run_cancellable(self.cancel.take(), || match self.call {
+                ViewCall::OpenSource => self.views.open_source(&request),
+                ViewCall::SourceRun(id) => self.views.source_run(id, &request),
+                ViewCall::OpenView(source) => self.views.open_view(source, &request),
+                ViewCall::ViewRun(id) => self.views.view_run(id, &request),
+            })
+        }))
+    }
+
+    fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
+        Ok(output)
     }
 }
 

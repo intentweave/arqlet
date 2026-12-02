@@ -101,7 +101,9 @@ pub struct QueryCache {
 }
 
 struct Kept {
-    index: arqlet_query_model::ModelIndex,
+    /// Shared, not owned, by the views of one source (ADR 0033 step 2): `QueryCache::share` hands them the same index, tree, row
+    /// maps and property indexes. A session's own cache holds the only reference, so changing them in place copies nothing.
+    index: std::sync::Arc<arqlet_query_model::ModelIndex>,
     ignored: usize,
     /// Whether `ignored` must be counted again before use (a patch removed ids).
     recount: bool,
@@ -113,13 +115,13 @@ struct Kept {
     source: Option<std::sync::Arc<arqlet_model::Graph>>,
     /// Provisional (#304): the content row of every node and edge of the source graph (by position), so that a read of a
     /// property needs no look-up by id; valid while the graph and the content's assignment of rows are the ones it was made for.
-    rows: Option<RowMaps>,
+    rows: Option<std::sync::Arc<RowMaps>>,
     /// Property indexes (#304), built on first use of a key: the nodes that have a value of the key, ordered by it. Each says
     /// which state of the column and of the row assignment it describes.
     orders: std::collections::HashMap<String, OrderEntry>,
     /// Provisional (#352): the tree of the nodes (parent and children by position), for `details`, `find` and `neighbourhood`.
     /// Made on first use; dropped by a patch (it is made again from the graph when a read needs it).
-    tree: Option<crate::reads::Tree>,
+    tree: Option<std::sync::Arc<crate::reads::Tree>>,
     /// Provisional (#352): the structure of the view when it differs from the source graph (communities, groups, rests of a
     /// partial reveal, a compacting filter), for a snapshot that holds none, and the tree of its nodes. Valid while it is the
     /// structure `structure_of_parts` gives for the snapshot's source and options.
@@ -139,6 +141,7 @@ pub(crate) enum Readiness<'a> {
 }
 
 /// The content row of every node and edge of a graph (`NONE`: the id has no row), for the layouts of the content it was made for.
+#[derive(Clone)]
 struct RowMaps {
     node_layout: u64,
     edge_layout: u64,
@@ -232,6 +235,8 @@ impl Kept {
         let rows = self.rows.take();
         let orders = std::mem::take(&mut self.orders);
         let Some(rows) = rows else { return (false, 0) };
+        // Views of one source may still share the old row maps: this revision's are then a copy, the old ones stay theirs.
+        let rows = std::sync::Arc::try_unwrap(rows).unwrap_or_else(|shared| (*shared).clone());
         let (nodes, edges) = (content.side(true), content.side(false));
         if rows.node_layout != nodes.layout() || rows.edge_layout != edges.layout() {
             return (false, 0);
@@ -321,12 +326,12 @@ impl Kept {
                 );
             }
         }
-        self.rows = Some(RowMaps {
+        self.rows = Some(std::sync::Arc::new(RowMaps {
             node_layout: rows.node_layout,
             edge_layout: rows.edge_layout,
             nodes: node_rows,
             edges: edge_rows,
-        });
+        }));
         (true, carried)
     }
 }
@@ -353,6 +358,91 @@ pub enum Carried {
 }
 
 impl QueryCache {
+    /// Provisional (ADR 0033 step 2): the cache of a view on the same source as this cache's: the index, the tree, the row maps
+    /// and the property indexes are the same objects (reference counted, not copied); the view's own structure and kept view
+    /// data start empty. Only for a view whose whole graph is the very `Arc` the index describes (a graph that is not shared has
+    /// no address a second view could use); otherwise the view's cache is empty and builds its own. Nothing is built here.
+    pub(crate) fn share_for(&self, snapshot: &Snapshot) -> QueryCache {
+        let mut out = QueryCache::default();
+        let Some(k) = self.kept.as_ref() else {
+            return out;
+        };
+        let shared = match (&k.source, snapshot.whole_arc()) {
+            (Some(kept), Some(now)) => std::sync::Arc::ptr_eq(kept, now) && k.index.fits(now),
+            _ => false,
+        };
+        if shared {
+            out.kept = Some(Kept {
+                index: k.index.clone(),
+                ignored: k.ignored,
+                recount: k.recount,
+                content_revision: k.content_revision,
+                snapshot_revision: snapshot.revision,
+                source: k.source.clone(),
+                rows: k.rows.clone(),
+                orders: k.orders.clone(),
+                tree: k.tree.clone(),
+                structure: None,
+                views: Default::default(),
+            });
+        }
+        out
+    }
+
+    /// Whether both caches hold the very index (not a copy): the views of one source share it (tests).
+    #[doc(hidden)]
+    pub fn shares_index_with(&self, other: &QueryCache) -> bool {
+        match (self.kept.as_ref(), other.kept.as_ref()) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.index, &b.index),
+            _ => false,
+        }
+    }
+
+    /// How many row maps and property indexes the cache holds (a view that built one has more than it was given).
+    pub(crate) fn parts(&self) -> usize {
+        self.kept.as_ref().map_or(0, |k| {
+            usize::from(k.rows.is_some()) + k.orders.len() + usize::from(!k.recount)
+        })
+    }
+
+    /// Makes the index and the tree describe the snapshot's graph (see `ensure_reads`); nothing is answered.
+    pub(crate) fn warm(&mut self, snapshot: &Snapshot) {
+        let _ = self.ensure_reads(snapshot);
+    }
+
+    /// Provisional (ADR 0033 step 2): takes over what a view's cache built that this (the source's) cache lacks and that both
+    /// describe the same index: the row maps, property indexes and the count of ignored content. The next view shares them
+    /// instead of building its own. Whatever does not fit the content is checked on use, as for any kept part.
+    pub(crate) fn adopt(&mut self, view: &QueryCache) {
+        let (Some(mine), Some(theirs)) = (self.kept.as_mut(), view.kept.as_ref()) else {
+            return;
+        };
+        if !std::sync::Arc::ptr_eq(&mine.index, &theirs.index) {
+            return;
+        }
+        if mine.rows.is_none() {
+            mine.rows = theirs.rows.clone();
+        }
+        if mine.rows.is_some()
+            && theirs
+                .rows
+                .as_ref()
+                .zip(mine.rows.as_ref())
+                .is_some_and(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+        {
+            for (key, entry) in &theirs.orders {
+                mine.orders
+                    .entry(key.clone())
+                    .or_insert_with(|| entry.clone());
+            }
+        }
+        if mine.recount && !theirs.recount {
+            mine.ignored = theirs.ignored;
+            mine.recount = false;
+            mine.content_revision = theirs.content_revision;
+        }
+    }
+
     /// Forgets the index (the source graph or the content may have changed).
     pub fn clear(&mut self) {
         let stats = self.stats();
@@ -407,7 +497,7 @@ impl QueryCache {
         let graph = crate::reads::graph_of(snapshot);
         if self.is_stale(graph, snapshot) {
             self.stats.builds += 1;
-            let index = arqlet_query_model::ModelIndex::new(graph);
+            let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(graph));
             self.kept = Some(Kept {
                 index,
                 ignored: 0,
@@ -428,7 +518,10 @@ impl QueryCache {
             return None;
         }
         if kept.tree.is_none() {
-            kept.tree = Some(crate::reads::Tree::new(graph, &kept.index));
+            kept.tree = Some(std::sync::Arc::new(crate::reads::Tree::new(
+                graph,
+                &kept.index,
+            )));
         }
         // The view's structure, when it is not the graph the index describes: a view that is a selection of the whole import
         // (#349: the tree above its boxes is the selection's), or a derived one.
@@ -577,7 +670,7 @@ impl QueryCache {
                 return None;
             }
             if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, content)) {
-                kept.rows = Some(RowMaps::new(graph, content));
+                kept.rows = Some(std::sync::Arc::new(RowMaps::new(graph, content)));
                 kept.orders.clear();
             }
             let maps = kept.rows.as_ref()?;
@@ -599,12 +692,33 @@ impl QueryCache {
 
     /// Approximate heap bytes of the kept index.
     pub fn heap_bytes(&self) -> usize {
+        self.heap_bytes_of(true)
+    }
+
+    /// `heap_bytes` without the parts that other caches hold too (the index, the tree, the row maps and the property indexes a
+    /// view shares with its source, ADR 0033 step 2): what this cache alone keeps alive.
+    pub(crate) fn heap_bytes_unshared(&self) -> usize {
+        self.heap_bytes_of(false)
+    }
+
+    fn heap_bytes_of(&self, shared_too: bool) -> usize {
+        use std::sync::Arc;
+        let mine = |count: usize| shared_too || count == 1;
         self.kept.as_ref().map_or(0, |k| {
-            k.index.heap_bytes()
-                + k.rows
-                    .as_ref()
-                    .map_or(0, |r| (r.nodes.capacity() + r.edges.capacity()) * 4)
-                + k.tree.as_ref().map_or(0, |t| t.heap_bytes())
+            usize::from(mine(Arc::strong_count(&k.index))) * k.index.heap_bytes()
+                + k.rows.as_ref().map_or(0, |r| {
+                if mine(Arc::strong_count(r)) {
+                    (r.nodes.capacity() + r.edges.capacity()) * 4
+                } else {
+                    0
+                }
+            }) + k.tree.as_ref().map_or(0, |t| {
+                if mine(Arc::strong_count(t)) {
+                    t.heap_bytes()
+                } else {
+                    0
+                }
+            })
                 // A structure kept for a snapshot that holds none (#352): its view graph (counted whole, an upper bound where
                 // it shares nodes with the source), its index and the tree of its nodes.
                 + k.structure.as_ref().map_or(0, |(s, t)| {
@@ -612,6 +726,7 @@ impl QueryCache {
                 })
                 + k.orders
                     .values()
+                    .filter(|o| mine(Arc::strong_count(&o.order)))
                     .map(|o| o.order.heap_bytes())
                     .sum::<usize>()
                 // The kept `ViewData` (a shared read makes it too; see `SharedSessionStore::with_session_shared`).
@@ -725,7 +840,8 @@ impl QueryCache {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             return Carried::Overlay;
         }
-        let outcome = match kept.index.apply_patch(&old, new, patch) {
+        let outcome = match std::sync::Arc::make_mut(&mut kept.index).apply_patch(&old, new, patch)
+        {
             Ok(Applied::Overlay) => Carried::Overlay,
             Ok(Applied::Compacted) => Carried::Compacted,
             Err(_) => return Carried::Dropped,
@@ -1111,7 +1227,7 @@ fn answer_on(
                 let source = ContentSource {
                     content,
                     skipped: &skipped,
-                    rows: kept.rows.as_ref(),
+                    rows: kept.rows.as_deref(),
                     orders: RefCell::new(kept.orders.clone()),
                 };
                 let result = arqlet_query_json::run_indexed_stoppable(
@@ -1141,7 +1257,7 @@ fn answer_on(
             let stale = cache.is_stale(graph, snapshot);
             if stale {
                 cache.stats.builds += 1;
-                let index = arqlet_query_model::ModelIndex::new(graph);
+                let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(graph));
                 let ignored = index.ignored_payload(graph, &plain);
                 cache.kept = Some(Kept {
                     index,
@@ -1166,14 +1282,14 @@ fn answer_on(
             // The row maps (#304): by position in the graph, made once for the content's assignment of rows.
             if let Some(c) = content {
                 if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, c)) {
-                    kept.rows = Some(RowMaps::new(graph, c));
+                    kept.rows = Some(std::sync::Arc::new(RowMaps::new(graph, c)));
                     kept.orders.clear();
                 }
             }
             let source = ContentSource {
                 content,
                 skipped: &skipped,
-                rows: kept.rows.as_ref(),
+                rows: kept.rows.as_deref(),
                 orders: RefCell::new(std::mem::take(&mut kept.orders)),
             };
             let result = arqlet_query_json::run_indexed_stoppable(

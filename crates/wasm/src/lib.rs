@@ -109,6 +109,77 @@ pub unsafe extern "C" fn lw_session_run(id: u32, ptr: *const u8, len: usize) -> 
     (size << 32) | (address & 0xffffffff)
 }
 
+// Provisional (ADR 0033 step 2, #366): one source and its views in this module. WASM runs on one thread, so a thread-local
+// store is the whole store (the same `SharedViewStore` the native engine uses: its locks are never contended here); handles are
+// not reused while the module lives. Sources and views have a handle space each, from 1.
+thread_local! {
+    static VIEWS: arqlet_runtime::shared_views::SharedViewStore = arqlet_runtime::shared_views::SharedViewStore::default();
+}
+
+/// Reads the `len` bytes at `ptr` as UTF-8 text, runs `work` on it and hands the answer over as `lw_run` does.
+///
+/// # Safety
+/// `ptr` must be a valid live allocation of `len` bytes, which the caller keeps.
+unsafe fn with_text(ptr: *const u8, len: usize, work: impl FnOnce(&str) -> String) -> u64 {
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    let result = match std::str::from_utf8(bytes) {
+        Ok(text) => work(text),
+        Err(_) => "{\"ok\":false,\"error\":\"Invalid UTF-8\"}".into(),
+    };
+    let out = result.into_bytes().into_boxed_slice();
+    let size = out.len() as u64;
+    let address = Box::into_raw(out) as *mut u8 as u64;
+    (size << 32) | (address & 0xffffffff)
+}
+
+/// # Safety
+/// As for `lw_run`: `ptr` must be a valid live allocation of `len` bytes (`{"graph": {...}}`), which the caller keeps; the
+/// answer (`{ok, source, sourceRevision, nodes, edges}`) is returned as pointer (low 32 bits) and length (high 32 bits) and
+/// freed by the caller with `lw_free`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_source_open(ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| VIEWS.with(|v| v.open_source(text)))
+}
+
+/// # Safety
+/// As for `lw_source_open`; the request is a write (`patch`, `payload`, `change`, `diff`) to source `id`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_source_run(id: u32, ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| {
+        VIEWS.with(|v| v.source_run(u64::from(id), text))
+    })
+}
+
+/// Closes a source and its views. Answers 1 if it was open, else 0.
+#[no_mangle]
+pub extern "C" fn lw_source_close(id: u32) -> u32 {
+    VIEWS.with(|v| u32::from(v.close_source(u64::from(id))))
+}
+
+/// # Safety
+/// As for `lw_source_open`; the request is `{"limit": n, "options"?: {...}}` for a view of source `source`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_view_open(source: u32, ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| {
+        VIEWS.with(|v| v.open_view(u64::from(source), text))
+    })
+}
+
+/// # Safety
+/// As for `lw_source_open`; the request is run on view `id` (an unknown view answers with an error).
+#[no_mangle]
+pub unsafe extern "C" fn lw_view_run(id: u32, ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| {
+        VIEWS.with(|v| v.view_run(u64::from(id), text))
+    })
+}
+
+/// Closes a view. Answers 1 if it was open, else 0.
+#[no_mangle]
+pub extern "C" fn lw_view_close(id: u32) -> u32 {
+    VIEWS.with(|v| u32::from(v.close_view(u64::from(id))))
+}
+
 /// Provisional (ADR 0019, step 4): the memory of one column of the session's last `columns` request, as pointer (low 32
 /// bits) and length in bytes (high 32 bits). `index` is the column's position in that answer's `columns` list. The
 /// memory belongs to the session: the host must not free it, reads it as a typed-array view of the module's memory and

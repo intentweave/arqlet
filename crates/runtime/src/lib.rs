@@ -37,7 +37,9 @@ pub mod session;
 pub mod session_store;
 pub mod settle;
 pub mod shared_sessions;
+pub mod shared_views;
 pub mod trace;
+pub mod views;
 
 use execution::{
     ArchiveEntry, CandidateId, CandidateOutcome, CandidateRecord, Exclusion, InputIdentity,
@@ -1206,10 +1208,45 @@ pub(crate) fn prepare_import(
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
     resolved_source(&mut graph);
+    prepare_selection(std::sync::Arc::new(graph), found, omitted, limit, options)
+}
+
+/// Provisional (ADR 0033 step 2, #366): `prepare_import` for a graph that was prepared before (made a whole graph by an
+/// earlier import: taps, resolved edges) and is shared, not owned: the views of one source each select from the same `Arc`
+/// without a copy of it. `omitted` is the count the first import found. Validates as `prepare_import` does, so a view's
+/// options are checked as an import's.
+pub(crate) fn prepare_import_shared(
+    graph: std::sync::Arc<Graph>,
+    omitted: usize,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<PreparedImport, String> {
+    if limit == 0 || limit > MAX_VIEW_LIMIT {
+        return Err(format!("View limit must be between 1 and {MAX_VIEW_LIMIT}"));
+    }
+    let single_pass = options
+        .single_pass_auto
+        .then(|| single_pass_options(options));
+    let options = single_pass.as_ref().unwrap_or(options);
+    let budgeted = budget_communities(options);
+    let options = budgeted.as_ref().unwrap_or(options);
+    let found = arqlet_model::validate_resolved(&graph)?;
+    options.validate_grouping()?;
+    arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
+    prepare_selection(graph, found, omitted, limit, options)
+}
+
+/// The rest of `prepare_import`: selection, structure and projection of the first view, on a prepared graph.
+fn prepare_selection(
+    graph_in: std::sync::Arc<Graph>,
+    found: arqlet_model::Resolved,
+    omitted: usize,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<PreparedImport, String> {
     // With an abstracting view, the limit counts what the first view shows (`select_visible`); otherwise the most
     // connected neighbourhoods of the graph's nodes.
     // What the selection structured already: reused below when it keeps every node (the graph is then the same).
-    let graph_in = std::sync::Arc::new(graph);
     let graph: &Graph = &graph_in;
     let mut prepared: Option<(Option<Graph>, GraphIndex, BTreeSet<String>)> = None;
     let (selected, pulled) = if abstracts(options) && graph.nodes.len() > limit {
@@ -1313,15 +1350,15 @@ pub(crate) fn prepare_import(
     } else {
         // The selection's index (it holds the graph) is no longer needed: nothing is reused when a node goes.
         prepared = None;
-        let mut whole_graph =
-            std::sync::Arc::try_unwrap(graph_in).unwrap_or_else(|shared| (*shared).clone());
         // Provisional (#349): the whole graph stays as the session's graph (`Snapshot::full_graph`); the selection is a copy
-        // of its kept parts. The lists leave the graph while its other fields are copied, so the copy does not clone them.
-        let nodes = std::mem::take(&mut whole_graph.nodes);
-        let ports = std::mem::take(&mut whole_graph.ports);
-        let edges = std::mem::take(&mut whole_graph.edges);
-        let edge_ports = std::mem::take(&mut whole_graph.edge_ports);
-        let mut graph = whole_graph.clone();
+        // of its kept parts. Its other fields are copied by `shell`, which leaves the lists out, so the copy does not clone
+        // them; the whole graph itself is the shared `Arc` (never copied: the views of one source share it, ADR 0033).
+        let whole_graph = &*graph_in;
+        let nodes = &whole_graph.nodes;
+        let ports = &whole_graph.ports;
+        let edges = &whole_graph.edges;
+        let edge_ports = &whole_graph.edge_ports;
+        let mut graph = whole_graph.shell();
         graph.nodes = nodes
             .iter()
             .zip(&keep_node)
@@ -1354,13 +1391,9 @@ pub(crate) fn prepare_import(
                 .cloned()
                 .collect();
         }
-        whole_graph.nodes = nodes;
-        whole_graph.ports = ports;
-        whole_graph.edges = edges;
-        whole_graph.edge_ports = edge_ports;
         // The source graph is kept with the snapshot (and a session) for its lifetime; the lists a selection builds keep room.
         graph.shrink_to_fit();
-        full = Some(std::sync::Arc::new(whole_graph));
+        full = Some(graph_in.clone());
         owned = Some(graph);
     }
     let bounded = full.map(|full| Bounds { whole, full, limit });

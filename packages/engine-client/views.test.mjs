@@ -1,0 +1,96 @@
+// Provisional (ADR 0033 step 2, #366): a source with views in the WASM engine, directly and through the worker protocol
+// (`worker.js` and `workerRun`, run in this process with a stand-in for the worker's globals).
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync, existsSync} from 'node:fs';
+import {createEngine} from './wasm-client.js';
+import {workerRun} from './session.js';
+
+const shipped = new URL('./arqlet.wasm', import.meta.url);
+const built = new URL('../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm', import.meta.url);
+const wasm = existsSync(shipped) ? shipped : built;
+const bytes = existsSync(wasm) ? readFileSync(wasm) : null;
+const engine = bytes ? await createEngine(bytes) : null;
+const skip = engine?.openSource ? false : 'no WASM engine with sources';
+
+function graph(n) {
+  const nodes = [];
+  for (let d = 0; d < 6; d++) nodes.push({id: `d${d}`, kind: 'directory', label: `Dir ${d}`});
+  for (let i = 0; i < n; i++) nodes.push({id: `f${i}`, kind: 'file', label: `file-${i}.rs`, parentId: `d${i % 6}`});
+  const edges = Array.from({length: n}, (_, i) => ({id: `e${i}`, kind: 'calls', source: `f${i}`, target: `f${(i * 7 + 3) % n}`}));
+  return {nodes, edges};
+}
+const plain = ({sourceRevision, caughtUp, view, ...rest}) => rest;
+const steps = [
+  {op: 'toggle', nodeId: 'd0'},
+  {op: 'neighbourhood', nodeId: 'f1', hops: 2},
+  {op: 'details', nodeId: 'f1'},
+  {op: 'find', query: 'file-1'},
+  {op: 'direction', direction: 'tb'},
+  {op: 'scene'},
+];
+
+test('a WASM view answers what a session with the same steps answers', {skip}, () => {
+  const g = graph(60);
+  const source = engine.openSource(g);
+  const a = source.openView({limit: 20});
+  const b = source.openView({limit: 20, options: {direction: 'tb'}});
+  const session = engine.openSession();
+  const imported = session.run({op: 'import', graph: g, limit: 20});
+  assert.deepEqual(plain(a.opened), plain(imported));
+  for (const step of steps) {
+    const got = a.run(step);
+    assert.equal(got.sourceRevision, 1);
+    assert.deepEqual(plain(got), plain(session.run(step)), JSON.stringify(step));
+  }
+  // The second view is untouched by the first one's edits.
+  assert.notDeepEqual(b.run({op: 'scene'}).scene, a.run({op: 'scene'}).scene);
+});
+
+test('a write to a WASM source makes its views catch up', {skip}, () => {
+  const source = engine.openSource(graph(60));
+  const view = source.openView({limit: 20});
+  view.run({op: 'toggle', nodeId: 'd0'});
+  const write = source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: []}});
+  assert.equal(write.ok, true, write.error);
+  assert.equal(write.sourceRevision, 2);
+  const answer = view.run({op: 'details', nodeId: 'extra'});
+  assert.equal(answer.ok, true, answer.error);
+  assert.equal(answer.sourceRevision, 2);
+  assert.equal(answer.caughtUp.replayed, 1);
+  assert.equal(view.run({op: 'patch', patch: {}}).ok, false);
+  assert.equal(view.close(), true);
+  assert.equal(view.run({op: 'scene'}).ok, false);
+  assert.equal(source.close(), true);
+  assert.throws(() => engine.openSource({nodes: 5}));
+});
+
+test('sources and views work through the worker protocol', {skip}, async () => {
+  // The worker's own script, with the globals it expects: `self`, and `fetch` for its module.
+  const listeners = [];
+  const fakeSelf = {
+    location: {href: 'http://localhost/worker.js?wasm=http://localhost/arqlet.wasm'},
+    postMessage: data => queueMicrotask(() => listeners.forEach(l => l({data}))),
+    onmessage: null,
+  };
+  globalThis.self = fakeSelf;
+  globalThis.fetch = async () => ({ok: true, arrayBuffer: async () => bytes});
+  await import('./worker.js?views-test');
+  const worker = {
+    postMessage: data => fakeSelf.onmessage({data: structuredClone(data)}),
+    addEventListener: (type, listener) => listeners.push(listener),
+  };
+  const run = workerRun(worker);
+  const g = graph(60);
+  const source = await run.openSource(g);
+  const view = await source.openView({limit: 20});
+  const direct = engine.openSource(g).openView({limit: 20});
+  assert.deepEqual(plain(view.opened), plain(direct.opened));
+  for (const step of steps) assert.deepEqual(await view.run(step), direct.run(step), JSON.stringify(step));
+  const write = await source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: []}});
+  assert.equal(write.sourceRevision, 2);
+  assert.equal((await view.run({op: 'details', nodeId: 'extra'})).caughtUp.from, 1);
+  assert.equal((await view.close()).ok, true);
+  assert.equal((await view.run({op: 'scene'})).ok, false);
+  assert.equal((await source.close()).ok, true);
+});

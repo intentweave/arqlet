@@ -88,6 +88,63 @@ function typed(listed, buffers) {
   return result;
 }
 
+// Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`) of one
+// session (or one view, #366) run at the same time (the engine answers them from one revision, each as if alone): a read waits for
+// the last call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of
+// libuv's pool (`UV_THREADPOOL_SIZE`, default 4); the pool also serves other sessions.
+function orderedCalls() {
+  let writeTail = Promise.resolve();
+  let reads = new Set();
+  const schedule = (isRead, step) => {
+    if (isRead) {
+      const result = writeTail.then(step);
+      const done = result.catch(() => {});
+      reads.add(done);
+      done.then(() => reads.delete(done));
+      return result;
+    }
+    const result = Promise.all([writeTail, ...reads]).then(step);
+    writeTail = result.catch(() => {});
+    reads = new Set();
+    return result;
+  };
+  return schedule;
+}
+
+// Whether the text is a request the engine may answer shared: short, and one of the reads. (Parsed to be sure; a request that
+// is not one is just as correct treated as a write.)
+const isRead = body => {
+  // The engine's limit is in bytes (UTF-8), not in UTF-16 units: a text of 20000 characters of 4 bytes is past it.
+  if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find)"/.test(body)) return false;
+  try { return READS.has(JSON.parse(body).op); } catch { return false; }
+};
+
+// Provisional (#353): the answer text of a call that was cancelled (the engine's own for one it stopped).
+const cancelledText = '{"cancelled":true,"error":"cancelled","ok":false}';
+
+// A call of text `body` through `send(body, token)` (the engine's call, with a `CancelToken` for a read), in the order `schedule`
+// keeps, with the `signal` of the call: see `NativeSession.run`.
+function call(schedule, CancelToken, send, body, {signal} = {}) {
+  const read = isRead(body);
+  if (!signal) return schedule(read, () => send(body));
+  if (signal.aborted) return Promise.resolve(cancelledText);
+  // A call that is not one of the reads does not take the token (the engine would not look at it); it is only not sent if the
+  // signal was aborted before.
+  if (!read) return schedule(false, () => (signal.aborted ? cancelledText : send(body)));
+  const token = new CancelToken();
+  let started = false;
+  const result = schedule(true, () => { started = true; return send(body, token); });
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      token.cancel();
+      // Still waiting for an earlier write: answer now; the read, when its turn comes, finds the token set and does nothing.
+      if (!started) resolve(cancelledText);
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    result.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 /**
  * Loads the native engine. `sessionBytes` limits the sessions' estimated weight together (the least recently used idle
  * session is dropped beyond it and answered as unknown afterwards). Answers an asynchronous `run` with `openSession()`,
@@ -103,55 +160,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   run.sessions = () => JSON.parse(engine.sessions());
   run.openSession = async () => {
     const id = engine.openSession();
-    // Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`) of
-    // one session run at the same time (the engine answers them from one revision, each as if alone): a read waits for the last
-    // call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of libuv's
-    // pool (`UV_THREADPOOL_SIZE`, default 4); the pool also serves other sessions.
-    let writeTail = Promise.resolve();
-    let reads = new Set();
-    const schedule = (isRead, step) => {
-      if (isRead) {
-        const result = writeTail.then(step);
-        const done = result.catch(() => {});
-        reads.add(done);
-        done.then(() => reads.delete(done));
-        return result;
-      }
-      const result = Promise.all([writeTail, ...reads]).then(step);
-      writeTail = result.catch(() => {});
-      reads = new Set();
-      return result;
-    };
+    const schedule = orderedCalls();
     const serial = step => schedule(false, step);
-    // Whether the text is a request the engine may answer shared: short, and one of the reads. (Parsed to be sure; a request that
-    // is not one is just as correct treated as a write.)
-    const isRead = body => {
-      // The engine's limit is in bytes (UTF-8), not in UTF-16 units: a text of 20000 characters of 4 bytes is past it.
-      if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find)"/.test(body)) return false;
-      try { return READS.has(JSON.parse(body).op); } catch { return false; }
-    };
-    // Provisional (#353): the answer text of a call that was cancelled (the engine's own for one it stopped).
-    const cancelledText = '{"cancelled":true,"error":"cancelled","ok":false}';
-    const text = (body, {signal} = {}) => {
-      const read = isRead(body);
-      if (!signal) return schedule(read, () => engine.sessionRun(id, body));
-      if (signal.aborted) return Promise.resolve(cancelledText);
-      // A call that is not one of the reads does not take the token (the engine would not look at it); it is only not sent if the
-      // signal was aborted before.
-      if (!read) return schedule(false, () => (signal.aborted ? cancelledText : engine.sessionRun(id, body)));
-      const token = new CancelToken();
-      let started = false;
-      const result = schedule(true, () => { started = true; return engine.sessionRun(id, body, token); });
-      return new Promise((resolve, reject) => {
-        const onAbort = () => {
-          token.cancel();
-          // Still waiting for an earlier write: answer now; the read, when its turn comes, finds the token set and does nothing.
-          if (!started) resolve(cancelledText);
-        };
-        signal.addEventListener('abort', onAbort, {once: true});
-        result.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-      });
-    };
+    const text = (body, init) => call(schedule, CancelToken, (b, token) => engine.sessionRun(id, b, token), body, init);
     return {
       id,
       run: (request, init) => text(JSON.stringify(request), init).then(JSON.parse),
@@ -180,6 +191,37 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
         }
         return {...parsed, overview};
       }),
+    };
+  };
+  run.sourcesAndViews = () => JSON.parse(engine.views());
+  // Provisional (ADR 0033 step 2, #366): a source (the graph, its read structures and its content, once) and views over it
+  // (each its own drawing). Calls of a view are ordered as a session's are (its reads run at the same time); writes to the source
+  // are ordered among themselves. Reads of different views run at the same time, up to libuv's pool.
+  run.openSource = async graph => {
+    const opened = JSON.parse(await engine.openSource(JSON.stringify({graph})));
+    if (!opened.ok) throw Error(opened.error);
+    const {source: id, ok, ...info} = opened;
+    const writes = orderedCalls();
+    const parse = promise => promise.then(JSON.parse);
+    return {
+      id,
+      info,
+      write: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify(request), init)),
+      openView: async ({limit, options, scene} = {}) => {
+        const request = {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {})};
+        const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
+        if (!answer.ok) throw Error(answer.error);
+        const {view: viewId, ...state} = answer;
+        const schedule = orderedCalls();
+        return {
+          id: viewId,
+          sourceId: id,
+          opened: state,
+          run: (request, init) => parse(call(schedule, CancelToken, (b, token) => engine.viewRun(viewId, b, token), JSON.stringify(request), init)),
+          close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
+        };
+      },
+      close: () => writes(false, () => ({ok: engine.closeSource(id)})),
     };
   };
   return run;

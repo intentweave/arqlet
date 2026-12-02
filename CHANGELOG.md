@@ -5,6 +5,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Views over a shared source (#366; provisional, ADR 0033 step 2, first slice).** `openSource(graph)` (`@arqlet/node`, the WASM
+  engine of `@arqlet/engine-client`, its worker) opens a source: the graph, its read structures (index, tree, row maps,
+  property indexes) and its content once, with any number of views (`source.openView({limit, options})`) that hold only their
+  own drawing and share the rest by reference. Reads of one view and of different views run at the same time (native);
+  `source.write({op: 'patch' | 'payload' | 'change' | 'diff'})` publishes the next source revision, and a view on an older one
+  catches up on its next request (`caughtUp`; its edits are replayed on the new graph) and names `sourceRevision` in every
+  answer, so nothing stale is answered silently. A view refuses writes and `import`/`load`. Eviction drops views before sources.
+  The session API and its answers are unchanged (the query store's index, tree and row maps are now reference counted).
+  Measurements: `benchmarks/results/views-memory-20261202.md`. Remains: the session as a source plus one view, patching a view
+  instead of drawing it again after a write, sources read without a view (docs/adr/0033-addendum-views-over-a-source.md).
+
 - **Budget and cancel per read (#353; provisional, ADR 0033 addendum, section 4).** `neighbourhood`, `details` and `find` take
   `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`) as `query` does: the work is counted in deterministic steps,
   a call that goes over fails with `... stopped after N steps (the work budget is M)` or, with `"answer"`, answers what the budget
