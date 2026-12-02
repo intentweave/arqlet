@@ -499,21 +499,42 @@ pub fn trace_along(
     mode: TraceMode,
     follow: impl Fn(&arqlet_model::Edge) -> bool,
 ) -> Result<Trace, String> {
+    trace_along_bounded(graph, from, to, mode, follow, &Bound::default()).map(|(t, _)| t)
+}
+
+/// Provisional (#353): [`trace_along`] under a [`Bound`]. The searches (from the start, then from the end; then back, when the
+/// first found no path) take one step per edge end of every node they expand, in a fixed order, and a node that does not fit
+/// the budget is not expanded. When the budget runs out the trace is empty (no path was found within it) and the cut says
+/// where: an empty trace without a cut is a graph without a path. For a given budget the result is the same every time;
+/// without a budget it is that of [`trace_along`]. In mode `Shortest` the searches stop as soon as they have what the shortest
+/// paths need (the start's search at the end node, the end's at the length), which does not change the trace.
+pub fn trace_along_bounded(
+    graph: &Graph,
+    from: &str,
+    to: &str,
+    mode: TraceMode,
+    follow: impl Fn(&arqlet_model::Edge) -> bool,
+    bound: &Bound,
+) -> Result<(Trace, Option<Cut>), String> {
     for id in [from, to] {
         if !graph.nodes.iter().any(|n| n.id == id) {
             return Err(format!("Unknown node: {id}"));
         }
     }
-    let forward = trace_directed(graph, from, to, mode, &follow);
-    if forward.length.is_some() {
-        return Ok(forward);
+    let mut steps = 0u64;
+    match trace_directed(graph, from, to, mode, &follow, bound, &mut steps)? {
+        Err(cut) => return Ok((Trace::default(), Some(cut))),
+        Ok(forward) if forward.length.is_some() => return Ok((forward, None)),
+        Ok(_) => {}
     }
-    let mut back = trace_directed(graph, to, from, mode, &follow);
-    if back.length.is_some() {
-        back.reversed = true;
-        return Ok(back);
+    match trace_directed(graph, to, from, mode, &follow, bound, &mut steps)? {
+        Err(cut) => Ok((Trace::default(), Some(cut))),
+        Ok(mut back) if back.length.is_some() => {
+            back.reversed = true;
+            Ok((back, None))
+        }
+        Ok(_) => Ok((Trace::default(), None)),
     }
-    Ok(Trace::default())
 }
 
 fn trace_directed(
@@ -522,7 +543,9 @@ fn trace_directed(
     to: &str,
     mode: TraceMode,
     follow: &impl Fn(&arqlet_model::Edge) -> bool,
-) -> Trace {
+    bound: &Bound,
+    steps: &mut u64,
+) -> Result<Result<Trace, Cut>, String> {
     let index: BTreeMap<&str, usize> = graph
         .nodes
         .iter()
@@ -555,12 +578,40 @@ fn trace_directed(
         out[a].push(b);
         into[b].push(a);
     }
-    // Hop distances from the start along the edges, and to the end against them.
-    let bfs = |start: usize, next: &Vec<Vec<usize>>| {
+    // Hop distances from the start along the edges, and to the end against them. `Err(cut)`: the budget ran out; `limit`:
+    // a node whose distance is not below it is not expanded; `until`: the search ends when this node is reached.
+    let bfs = |start: usize,
+               next: &Vec<Vec<usize>>,
+               limit: usize,
+               until: Option<usize>,
+               steps: &mut u64|
+     -> Result<Result<Vec<usize>, Cut>, String> {
         let mut dist = vec![usize::MAX; n];
         dist[start] = 0;
         let mut queue = std::collections::VecDeque::from([start]);
+        let mut popped = 0usize;
         while let Some(v) = queue.pop_front() {
+            if until.is_some_and(|u| dist[u] != usize::MAX) {
+                break;
+            }
+            if dist[v] >= limit {
+                continue;
+            }
+            popped += 1;
+            if popped % 256 == 0 && bound.stop.is_some_and(|stop| stop()) {
+                return Err(CANCELLED.into());
+            }
+            let cost = next[v].len() as u64;
+            if bound
+                .max_steps
+                .is_some_and(|max| steps.saturating_add(cost) > max)
+            {
+                return Ok(Err(Cut {
+                    steps: steps.saturating_add(cost),
+                    hops: dist[v],
+                }));
+            }
+            *steps += cost;
             for &w in &next[v] {
                 if dist[w] == usize::MAX {
                     dist[w] = dist[v] + 1;
@@ -568,12 +619,29 @@ fn trace_directed(
                 }
             }
         }
-        dist
+        Ok(Ok(dist))
     };
+    if bound.stop.is_some_and(|stop| stop()) {
+        return Err(CANCELLED.into());
+    }
+    let shortest = mode == TraceMode::Shortest;
     let (s, t) = (index[from], index[to]);
-    let (from_start, to_end) = (bfs(s, &out), bfs(t, &into));
+    let from_start = match bfs(s, &out, usize::MAX, shortest.then_some(t), steps)? {
+        Ok(d) => d,
+        Err(cut) => return Ok(Err(cut)),
+    };
     let Some(length) = (from_start[t] != usize::MAX).then_some(from_start[t]) else {
-        return Trace::default();
+        return Ok(Ok(Trace::default()));
+    };
+    let to_end = match bfs(
+        t,
+        &into,
+        if shortest { length } else { usize::MAX },
+        None,
+        steps,
+    )? {
+        Ok(d) => d,
+        Err(cut) => return Ok(Err(cut)),
     };
     let reached = |v: usize| from_start[v] != usize::MAX && to_end[v] != usize::MAX;
     let on_node = |v: usize| match mode {
@@ -584,7 +652,7 @@ fn trace_directed(
         TraceMode::Shortest => reached(a) && reached(b) && from_start[a] + 1 + to_end[b] == length,
         TraceMode::All => reached(a) && reached(b),
     };
-    Trace {
+    Ok(Ok(Trace {
         nodes: (0..n)
             .filter(|&v| on_node(v))
             .map(|v| graph.nodes[v].id.clone())
@@ -600,7 +668,7 @@ fn trace_directed(
         },
         length: Some(length),
         reversed: false,
-    }
+    }))
 }
 
 /// Provisional: which way a `neighbourhood` follows edges.

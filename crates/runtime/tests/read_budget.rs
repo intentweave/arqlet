@@ -56,14 +56,22 @@ fn ask(op: Value, extra: Value) -> Value {
 /// The same read from the session's kept structures (twice: the first may build them), from the whole-graph functions and from
 /// a shared read of a store; all must be one text. Returns it.
 fn same_everywhere(s: &mut EngineSession, v: &Value) -> Value {
+    same_in_sessions(s, v, true)
+}
+
+/// `same_everywhere`, with the whole-graph comparison only where the read has a path from kept structures (`trace` has the
+/// whole-graph path only, in every session).
+fn same_in_sessions(s: &mut EngineSession, v: &Value, whole_graph: bool) -> Value {
     let first = s.run_value(v);
     let kept = s.run_value(v);
     assert_eq!(first, kept);
-    assert_eq!(
-        s.read_whole_graph(v),
-        kept,
-        "kept and whole-graph paths differ for {v}"
-    );
+    if whole_graph {
+        assert_eq!(
+            s.read_whole_graph(v),
+            kept,
+            "kept and whole-graph paths differ for {v}"
+        );
+    }
     let store = SharedSessionStore::default();
     let id = store.open();
     store.run(
@@ -118,6 +126,93 @@ fn neighbourhood_stops_at_the_level_that_does_not_fit() {
     let again =
         session(3000).run_value(&ask(base, json!({"maxSteps": 100, "overBudget": "answer"})));
     assert_eq!(again, cut);
+}
+
+#[test]
+fn trace_counts_the_edge_ends_it_expands() {
+    let mut s = session(3000);
+    let base = json!({"op": "trace", "from": "h", "to": "c0_0"});
+    let full = s.run_value(&base);
+    assert_eq!(full["found"], true, "{full}");
+    assert_eq!(full["length"], 2);
+    assert!(full.get("truncated").is_none(), "no budget, no new field");
+    // Forward: the hub's 40 edge ends, then `l0`'s 3 (which reaches `c0_0`); backward from `c0_0` to the length: 1 + 1.
+    let at = |max: u64| {
+        ask(
+            base.clone(),
+            json!({"maxSteps": max, "overBudget": "answer"}),
+        )
+    };
+    let cut = same_in_sessions(&mut s, &at(44), false);
+    assert_eq!(cut["truncated"], true, "{cut}");
+    assert_eq!(cut["found"], false);
+    assert_eq!(cut["nodes"], json!([]));
+    let again = session(3000).run_value(&at(44));
+    assert_eq!(again, cut, "the same cut for a given budget");
+    let fits = same_in_sessions(&mut s, &at(45), false);
+    assert_eq!(fits["truncated"], false, "{fits}");
+    let mut plain = fits.clone();
+    plain.as_object_mut().unwrap().remove("truncated");
+    assert_eq!(plain, full);
+    let refused = s.run_value(&ask(base.clone(), json!({"maxSteps": 44})));
+    assert_eq!(
+        refused["error"],
+        "Trace stopped after 45 steps (the work budget is 44)"
+    );
+    let roomy = s.run_value(&ask(base.clone(), json!({"maxSteps": 1_000_000})));
+    assert_eq!(roomy, full, "a budget that is not reached changes nothing");
+    // A graph without a path is not a cut one: `truncated: false` with the budget that was enough.
+    let none = s.run_value(&json!({"op": "trace", "from": "c0_0", "to": "c1_0",
+        "maxSteps": 1_000_000, "overBudget": "answer"}));
+    assert_eq!(none["found"], false);
+    assert_eq!(none["truncated"], false, "{none}");
+    // Mode `all` searches the whole of what the start reaches (the hub's 40 and the leaves' 120) and back (1 + 1).
+    let all = json!({"op": "trace", "from": "h", "to": "c0_0", "mode": "all"});
+    let all_full = s.run_value(&all);
+    assert_eq!(all_full["found"], true);
+    let all_cut = s.run_value(&ask(
+        all.clone(),
+        json!({"maxSteps": 161, "overBudget": "answer"}),
+    ));
+    assert_eq!(all_cut["truncated"], true, "{all_cut}");
+    let all_fits = same_in_sessions(
+        &mut s,
+        &ask(all, json!({"maxSteps": 162, "overBudget": "answer"})),
+        false,
+    );
+    assert_eq!(all_fits["truncated"], false, "{all_fits}");
+    assert_eq!(all_fits["nodes"], all_full["nodes"]);
+}
+
+#[test]
+fn a_cut_trace_that_found_no_path_forward_goes_on_backward_within_one_budget() {
+    // `c0_0` to `h` has no forward path; the way back (the reversed trace) is found, and the steps of both searches add up.
+    let mut s = session(0);
+    let base = json!({"op": "trace", "from": "c0_0", "to": "h"});
+    let full = s.run_value(&base);
+    assert_eq!(full["reversed"], true, "{full}");
+    let huge = s.run_value(&ask(
+        base.clone(),
+        json!({"maxSteps": 1_000_000, "overBudget": "answer"}),
+    ));
+    assert_eq!(huge["truncated"], false);
+    assert_eq!(huge["nodes"], full["nodes"]);
+    let cut = s.run_value(&ask(base, json!({"maxSteps": 44, "overBudget": "answer"})));
+    assert_eq!(cut["truncated"], true, "{cut}");
+    assert_eq!(cut["found"], false);
+}
+
+#[test]
+fn a_budget_of_trace_is_checked_for_its_form() {
+    let mut s = session(0);
+    for bad in [
+        json!({"maxSteps": "many"}),
+        json!({"maxSteps": -1}),
+        json!({"overBudget": "sometimes"}),
+    ] {
+        let a = s.run_value(&ask(json!({"op": "trace", "from": "h", "to": "l0"}), bad));
+        assert_eq!(a["ok"], false, "{a}");
+    }
 }
 
 #[test]
@@ -237,6 +332,8 @@ fn a_cancelled_read_answers_cancelled_and_changes_nothing() {
         json!({"op": "neighbourhood", "nodeId": "m0", "hops": 1000}),
         json!({"op": "find", "query": "many", "limit": 5}),
         json!({"op": "find", "query": "zzz"}),
+        // Never reaches its end, so the search crosses the check every 256 nodes it expands.
+        json!({"op": "trace", "from": "m0", "to": "h", "mode": "all"}),
     ];
     let before: Vec<Value> = reads.iter().map(|r| s.run_value(r)).collect();
     let scene = s.run_value(&json!({"op": "digest"}));

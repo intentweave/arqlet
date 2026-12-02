@@ -83,6 +83,26 @@ test('maxSteps and overBudget bound neighbourhood, find and details', {skip}, as
   assert.equal(details.ok, true);
 });
 
+test('maxSteps and overBudget bound trace, and a signal cancels it', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(2000), limit: 500});
+  const ask = {op: 'trace', from: 'n1', to: 'n300', mode: 'all'};
+  const full = await session.run(ask);
+  assert.equal(full.ok, true);
+  assert.equal(full.truncated, undefined);
+  const cut = await session.run({...ask, maxSteps: 3, overBudget: 'answer'});
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.found, false);
+  assert.deepEqual(await session.run({...ask, maxSteps: 3, overBudget: 'answer'}), cut);
+  const refused = await session.run({...ask, maxSteps: 3});
+  assert.match(refused.error, /^Trace stopped after \d+ steps \(the work budget is 3\)$/);
+  const roomy = await session.run({...ask, maxSteps: 1e9, overBudget: 'answer'});
+  assert.equal(roomy.truncated, false);
+  assert.deepEqual({...roomy, truncated: undefined}, {...full, truncated: undefined});
+  assert.deepEqual(await session.run(ask, {signal: AbortSignal.abort()}), {ok: false, cancelled: true, error: 'cancelled'});
+});
+
 test('a signal aborted before the call, or while it waits behind a write, answers cancelled without running it', {skip}, async () => {
   const engine = loadNativeEngine();
   const session = await engine.openSession();

@@ -35,15 +35,20 @@ test('the budget of a read goes into the request, the signal goes beside it', as
   await session.find('x', {maxSteps: 8, overBudget: 'answer', signal});
   await session.details({nodeId: 'a'}, {maxSteps: 9, signal});
   await session.query('MATCH (n) RETURN n', {maxSteps: 10, signal});
+  await session.trace('a', 'b', {maxSteps: 11, overBudget: 'answer', signal});
   const reads = seen.slice(1);
   assert.deepEqual(reads.map(r => [r.request.op, r.request.maxSteps, r.request.overBudget]),
-    [['neighbourhood', 7, 'answer'], ['find', 8, 'answer'], ['details', 9, undefined], ['query', 10, undefined]]);
+    [['neighbourhood', 7, 'answer'], ['find', 8, 'answer'], ['details', 9, undefined], ['query', 10, undefined], ['trace', 11, 'answer']]);
   assert.ok(reads.every(r => r.options?.signal === signal && !('signal' in r.request)));
   // Without them the request is what it was.
   await session.find('x');
   const plain = seen.at(-1);
   assert.equal('maxSteps' in plain.request || 'overBudget' in plain.request, false);
   assert.equal(plain.options, undefined);
+  await session.trace('a', 'b');
+  const plainTrace = seen.at(-1);
+  assert.equal('maxSteps' in plainTrace.request || 'overBudget' in plainTrace.request, false);
+  assert.equal(plainTrace.options, undefined);
 });
 
 test('a signal aborted before the call: nothing is sent', async () => {
@@ -54,6 +59,7 @@ test('a signal aborted before the call: nothing is sent', async () => {
   const before = seen.length;
   assert.deepEqual(await session.find('x', {signal: AbortSignal.abort()}), CANCELLED);
   assert.deepEqual(await session.neighbourhood('a', {signal: AbortSignal.abort()}), CANCELLED);
+  assert.deepEqual(await session.trace('a', 'b', {signal: AbortSignal.abort()}), CANCELLED);
   assert.equal(seen.length, before);
 });
 

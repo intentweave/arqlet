@@ -276,8 +276,11 @@ impl Run<'_> {
     }
 
     /// `MATCH (n[:L] {id: X})` and `MATCH (n[:L]) WHERE n.id = X [AND …]` (X a literal or parameter), and label scans:
-    /// visits only the candidate nodes (the nodes of that id, the nodes of that label), in the order of the scan, and
-    /// counts the steps the full scan would have counted, so rows, order, errors and the budget are the scan's. Returns the
+    /// visits only the candidate nodes (the nodes of that id, the nodes of that label), in the order of the scan. A property
+    /// seek or a label scan counts the steps the full scan would have counted, so rows, order, errors and the budget are the
+    /// scan's. An id seek (provisional, #390) counts what it does instead: one step for the lookup of each input row and one
+    /// for each candidate it yields (and one more for each of them the fused `WHERE` filter is evaluated for), so that a work
+    /// budget below the node count serves an anchored query; its rows, their order and its errors are the scan's. Returns the
     /// rows and how many operations it took (2 when the `WHERE` filter was fused in).
     fn scan_nodes(
         &self,
@@ -291,6 +294,8 @@ impl Run<'_> {
         let n = self.store.node_count();
         // The first condition on `id` (as property, or as the leftmost conjunct of the WHERE): the seek.
         let mut seek: Option<(Vec<NodeId>, bool)> = None;
+        // Whether the seek is by id, and charges its candidates (see above).
+        let mut by_id = false;
         if let Some((key, expr)) = props.first() {
             if key == "id" {
                 if let Some(found) = self
@@ -298,6 +303,7 @@ impl Run<'_> {
                     .and_then(|id| self.store.nodes_by_id(&id))
                 {
                     seek = Some((found, false));
+                    by_id = true;
                 }
             } else if let Some(found) = self.property_seek(key, expr) {
                 // The properties of the pattern are checked for every node, in order; the seek only names the candidates.
@@ -307,6 +313,7 @@ impl Run<'_> {
             if let Some((expr, in_list)) = id_conjunct(filter, slot) {
                 if let Some(found) = self.id_candidates(expr, in_list) {
                     seek = Some((found, true));
+                    by_id = true;
                 } else if in_list && fusable {
                     if let Some(found) = self.filter_seek(filter, slot) {
                         seek = Some((found, true));
@@ -362,10 +369,17 @@ impl Run<'_> {
         let mut kept: Vec<(usize, usize, usize)> = Vec::new(); // (row, out index, rank), for a fused filter
         for (r, row) in rows.iter().enumerate() {
             let mut charged = 0usize;
+            if by_id {
+                self.tick_each(1)?;
+            }
             for c in &candidates {
                 let p = c.0 as usize;
-                self.tick_each((p + 1 - charged) as u64)?;
-                charged = p + 1;
+                if by_id {
+                    self.tick_each(1)?;
+                } else {
+                    self.tick_each((p + 1 - charged) as u64)?;
+                    charged = p + 1;
+                }
                 if self.node_matches(*c, label, props, row)? {
                     let mut next = row.clone();
                     next[slot] = Value::Node(*c);
@@ -375,7 +389,9 @@ impl Run<'_> {
                     out.push(next);
                 }
             }
-            self.tick_each((n - charged) as u64)?;
+            if !by_id {
+                self.tick_each((n - charged) as u64)?;
+            }
         }
         if !fuse {
             if from_filter && (label.is_none() || labelled.is_some()) {
@@ -393,18 +409,24 @@ impl Run<'_> {
             while at < kept.len() && kept[at].0 == r {
                 let (_, index, rank) = kept[at];
                 at += 1;
-                // u64 and saturating: usize is 32-bit on wasm32, and the row count times the label count is request-sized.
-                let target = (per_row as u64)
-                    .saturating_mul(r as u64)
-                    .saturating_add(rank as u64);
-                self.tick_each(target - charged)?;
-                charged = target;
+                if by_id {
+                    self.tick_each(1)?;
+                } else {
+                    // u64 and saturating: usize is 32-bit on wasm32, and the row count times the label count is request-sized.
+                    let target = (per_row as u64)
+                        .saturating_mul(r as u64)
+                        .saturating_add(rank as u64);
+                    self.tick_each(target - charged)?;
+                    charged = target;
+                }
                 if truth(&self.eval(filter, &out[index])?, "WHERE")? == Some(true) {
                     result.push(std::mem::take(&mut out[index]));
                 }
             }
         }
-        self.tick_each((per_row as u64).saturating_mul(rows.len() as u64) - charged)?;
+        if !by_id {
+            self.tick_each((per_row as u64).saturating_mul(rows.len() as u64) - charged)?;
+        }
         Ok((result, 2))
     }
 

@@ -5,6 +5,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Budget for `trace`; id seeks charge their candidates (#353, #390; provisional).** `trace` takes `maxSteps` and `overBudget`
+  as `neighbourhood` does (`@arqlet/node`, the engine-client session with its `.d.ts`, `signal` to cancel): the steps are the edge
+  ends of the nodes the searches expand (from the start, then from the end, then back when the first found no path), in a fixed
+  order, so a given budget gives the same answer; over it the call fails with `Trace stopped after N steps (the work budget is
+  M)`, or with `overBudget: "answer"` answers an empty trace (`found: false`) with `truncated: true` (`false` when the budget was
+  enough, also for a graph without a path). Without them the answer is byte-identical; mode `shortest` now stops each search as
+  soon as it has what the shortest paths need (the same trace, less work). `arqlet_view::trace_along_bounded` is the typed form.
+  The id seeks of the query layer (`MATCH (a {id: $s})`, `WHERE id(a) = $s` and its forms, #322 and #379) no longer charge one step
+  per node of the graph for the start scan: they charge one step for the lookup of each input row and one for each candidate
+  they yield (one more for each the fused `WHERE` runs for), so `maxSteps` below the node count serves an anchored query (a 6-hop
+  query on 50 000 nodes under `maxSteps: 10000`). Rows, their order and the errors are unchanged; property seeks and label scans
+  keep the scan's steps. See *Upgrading from 0.12*.
+
 - **View descriptor and `viewKey` (#367; provisional, ADR 0033 step 3).** `view.descriptor()` answers the canonical JSON of a view
   (source id, source revision, the options that differ from the defaults, the edits it accepted: opened and closed containers,
   pinned positions, measured sizes; the lens and selection the host records; what a catch-up dropped) and its content address
@@ -256,6 +269,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Upgrading from 0.12
 
+- **Step counts of queries that take an id seek change (#390).** An anchored query (`{id: X}` or `WHERE id(n) = X` and its forms)
+  counts far fewer steps than before: the start costs the lookup and the candidates, not the nodes of the graph. A `maxSteps` you
+  set to fit the old count (about the node count plus the work after it) is now more than enough, an `overBudget: "answer"`
+  answer may be complete where it was cut, and the text of a work-budget or row-limit error names another step number. Rows, order
+  and every other error are as before; a query without an id seek counts what it counted. `trace` accepts `maxSteps` and
+  `overBudget` (a request that already sent them to `trace` had them ignored; a non-number is now refused).
 - **`groups` values are `GroupPaths` (#376).** Rust: `OverviewLayoutOptions.groups` and `LensDefinition.groups` are `Option<BTreeMap<String, GroupPaths>>` (`GroupPaths::One(Vec<GroupStep>)` is the old path; `vec.into()` converts). TypeScript: a value is `Array<Array<GroupStep>> | Array<GroupStep>`. A list of one or two names such as `[["a"]]`, once read by accident as an identified step, now means a list of paths.
 - **The type of `groups` in the overview request changes (#355).** Rust: `OverviewLayoutOptions.groups` is
   `Option<BTreeMap<String, Vec<GroupStep>>>` (was `Vec<String>`; `GroupStep::Name(String)` is the old step), and the struct

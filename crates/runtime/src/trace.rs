@@ -4,7 +4,9 @@
 //! path, so that a renderer can highlight the path and fade the rest. Read only: the snapshot is not changed.
 use crate::structured;
 use arqlet_model::{NeighbourhoodAnswer, Snapshot, TraceAnswer, VisibleParts};
-use arqlet_view::{neighbourhood, neighbourhood_bounded, trace_along, Bound, Reach, TraceMode};
+use arqlet_view::{
+    neighbourhood, neighbourhood_bounded, trace_along, trace_along_bounded, Bound, Reach, TraceMode,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -46,9 +48,24 @@ pub fn trace_answer_on(snapshot: &Snapshot, v: &Value) -> Result<TraceAnswer, St
     let kinds = edge_kinds_of(v, "Trace")?;
     let navigable = navigable(snapshot);
     let canonical = navigable.as_ref();
-    let path = trace_along(canonical, from, to, mode, |e| {
-        kinds.as_ref().is_none_or(|k| k.contains(&e.kind))
-    })?;
+    // Provisional (#353): the work budget (`maxSteps`, `overBudget`) and the cancel flag of the call.
+    let budget = crate::guard::ReadBudget::of(v, "Trace")?;
+    let stop = crate::guard::stopped;
+    let bound = Bound {
+        max_steps: budget.max_steps,
+        stop: Some(&stop),
+    };
+    let (path, cut) = trace_along_bounded(
+        canonical,
+        from,
+        to,
+        mode,
+        |e| kinds.as_ref().is_none_or(|k| k.contains(&e.kind)),
+        &bound,
+    )?;
+    if let Some(cut) = cut.filter(|_| !budget.partial) {
+        return Err(budget.error("Trace", cut.steps));
+    }
     let (nodes, routes, distance) = on_view(snapshot, &path.nodes, &path.edges, &kinds)?;
     Ok(TraceAnswer {
         found: path.length.is_some(),
@@ -61,6 +78,7 @@ pub fn trace_answer_on(snapshot: &Snapshot, v: &Value) -> Result<TraceAnswer, St
             routes: routes.into_iter().collect(),
         },
         distance,
+        truncated: budget.partial.then_some(cut.is_some()),
     })
 }
 
