@@ -122,3 +122,68 @@ fn a_bad_lens_is_refused_and_changes_nothing() {
     );
     assert_eq!(after, first);
 }
+
+#[test]
+fn a_lens_with_options_that_are_not_an_object_is_refused_as_such() {
+    for options in [json!(3), json!(null)] {
+        let r = stateless(
+            json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders", "options": options}),
+        );
+        assert_eq!(r["ok"], false);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("options must be an object"),
+            "{r}"
+        );
+    }
+    // `groups: null` with a lens is refused too (one source of groups).
+    let r = stateless(
+        json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders",
+        "options": {"groups": null}}),
+    );
+    assert_eq!(r["ok"], false, "{r}");
+}
+
+#[test]
+fn a_focus_keeps_its_node_where_it_was() {
+    let mut session = OverviewSession::default();
+    let at = |o: &Value, id: &str| {
+        let i = o["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|x| x == id)
+            .unwrap();
+        (o["x"][i].clone(), o["y"][i].clone())
+    };
+    let first = session.run(
+        &json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders", "options": {"communities": 0}}),
+        1,
+    );
+    let switched = session.run(
+        &json!({"op": "overview", "lens": "modules", "focus": "d", "options": {"communities": 0}}),
+        1,
+    );
+    assert_eq!(switched["ok"], true, "{switched}");
+    assert_eq!(at(&switched["overview"], "d"), at(&first["overview"], "d"));
+    // Deterministic: the same switch again from the same state gives the same answer.
+    let mut other = OverviewSession::default();
+    other.run(
+        &json!({"op": "overview", "graph": graph(), "lenses": lenses(), "lens": "folders", "options": {"communities": 0}}),
+        1,
+    );
+    let again = other.run(
+        &json!({"op": "overview", "lens": "modules", "focus": "d", "options": {"communities": 0}}),
+        4,
+    );
+    assert_eq!(again, switched);
+    let r = session.run(&json!({"op": "overview", "lens": "folders", "focus": "nope", "options": {"communities": 0}}), 1);
+    assert_eq!(r["ok"], false);
+    // Without earlier places a focus is refused.
+    let r = stateless(
+        json!({"op": "overview", "graph": graph(), "focus": "a", "options": {"communities": 0}}),
+    );
+    assert_eq!(r["ok"], false);
+}

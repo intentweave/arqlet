@@ -640,7 +640,9 @@ export interface OverviewSession {
    * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. Provisional
    * (ADR 0034, #356): `lenses: {name: groups}` registers named hierarchies over the same nodes (the session keeps the
    * last ones given) and `lens: name` shows one as `options.groups` (not both); switching needs no new graph, and
-   * `start: {carry: true}` carries places across the switch. */
+   * `start: {carry: true}` carries places across the switch; `focus: nodeId` (with an earlier overview) keeps that node at
+   * its earlier place by shifting the whole overview rigidly. The client resends the registered lenses with every request
+   * that names a lens. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;

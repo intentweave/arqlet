@@ -411,6 +411,15 @@ fn hints_of(
     Ok((hints, continuation, ignored))
 }
 
+/// `focus` of a request (ADR 0034, provisional): the id of the node that keeps its earlier place.
+fn focus_of(v: &Value) -> Result<Option<String>, String> {
+    match v.get("focus") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id.clone())),
+        Some(_) => Err("Overview focus must be a node id".into()),
+    }
+}
+
 /// `start.carry` of a request (#239).
 fn carry_of(start: &Value) -> Result<bool, String> {
     match start.get("carry") {
@@ -657,6 +666,9 @@ fn resolve_lens(
     v: &Value,
     known: Option<&Value>,
 ) -> Result<(Option<Value>, Option<Value>), String> {
+    if v.get("options").is_some_and(|o| !o.is_object()) {
+        return Err("Overview options must be an object".into());
+    }
     let given = match v.get("lenses") {
         None | Some(Value::Null) => None,
         Some(l) if l.is_object() => Some(l.clone()),
@@ -1017,10 +1029,28 @@ fn lay_out(
             .collect::<Vec<String>>()
     });
     let count = |n: usize| n as u32;
-    let (x, y) = (
+    let (mut x, mut y) = (
         o.x.iter().map(|&x| round(x)).collect::<Vec<f64>>(),
         o.y.iter().map(|&y| round(y)).collect::<Vec<f64>>(),
     );
+    // Provisional (ADR 0034, step 2): `focus` keeps one node at its earlier place; the whole overview is shifted rigidly.
+    if let Some(focus) = focus_of(v)? {
+        let at = h
+            .ids
+            .iter()
+            .position(|id| *id == focus)
+            .ok_or_else(|| format!("Overview focus {focus} is not a node of the overview"))?;
+        let place = from_places
+            .and_then(|(places, _, _)| places.get(&focus))
+            .ok_or_else(|| {
+                format!("Overview focus {focus} has no earlier place (start.nodes or start.carry)")
+            })?;
+        let (dx, dy) = (place.x - x[at], place.y - y[at]);
+        for (px, py) in x.iter_mut().zip(y.iter_mut()) {
+            *px = round(*px + dx);
+            *py = round(*py + dy);
+        }
+    }
     let root_radius = round(o.root_radius);
     let shown_by = flag_of(v, "shownBy")?.then(|| shown_by_of(h, &kinds, &kind, &representation));
     let movement = match from_places {
@@ -1353,6 +1383,16 @@ impl OverviewSession {
                 (&lensed, registered)
             }
             (None, registered) => (v, registered),
+        };
+        // A focus continues from the last overview by id, as `start: {carry: true}` (ADR 0034).
+        let focused;
+        let v = if focus_of(v)?.is_some() && v.get("start").is_none() {
+            let mut request = without_graph(v);
+            request["start"] = json!({"carry": true});
+            focused = request;
+            &focused
+        } else {
+            v
         };
         // `start: {carry: true}` without positions (#239): continue by id from the last overview, with each node's
         // parent, as a host sends `start.nodes` from that answer; also after the groups or the graph changed.

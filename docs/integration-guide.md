@@ -469,7 +469,7 @@ await session.layOut({options: {communities: 0}, lens: 'folders', start: {carry:
 - A lens is a `groups` definition (steps are names or `{id, label?}`); `lens` and `options.groups` together are refused,
   and so is an unknown name. A request that gives `lenses` replaces the set the session had.
 - The answer of a lens is that of a request with its `groups`; the session builds the hierarchy of the new lens from the
-  graph it has. A node in several groups, a focus that keeps one node in place, and a cut depth are not built yet (ADR 0034).
+  graph it has. `focus: nodeId` keeps that node where it was (the whole overview is shifted; it implies `start: {carry: true}`). A node in several groups and a cut depth are not built yet (ADR 0034).
 
 Tests: `crates/runtime/tests/overview_lenses.rs`.
 

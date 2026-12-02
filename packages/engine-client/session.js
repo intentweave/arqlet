@@ -1141,7 +1141,12 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
   let lenses = null;
   const clustersAsked = request => clustersOf(request.options, request.lens, request.lenses ?? lenses);
 
-  const send = async request => {
+  const send = async given => {
+    // The registered lenses go along with every request that names a lens: an engine that forgot its session (a release
+    // of the overview, a restart) is told again, so resident and sent-along sessions behave the same.
+    const lensed = given.lens && !given.lenses && lenses ? {...given, lenses} : given;
+    // A focus continues from the last overview by id, as the engine's session does.
+    const request = lensed.focus && !lensed.start ? {...lensed, start: {carry: true}} : lensed;
     if (resident) {
       // On the graph the engine has, only what moves comes back (`positionsOnly`) while the clusters stay; it is put
       // together with the last overview here, so every answer is a whole overview.
@@ -1161,8 +1166,7 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
       }
       return answer;
     }
-    // Without a resident session the registered lenses go along with each request.
-    const sent = {...request, graph: request.graph ?? graph, ...(request.lens && !request.lenses && lenses ? {lenses} : {})};
+    const sent = {...request, graph: request.graph ?? graph};
     const start = request.start;
     if (start && start.x === undefined && start.nodes === undefined) {
       // `carry` (#239): continue by id from the last overview, also after the groups or the graph changed.
@@ -1221,7 +1225,7 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
         if (request.lenses) lenses = request.lenses;
         // An explicit start by index after a continuation by id stays on those clusters (converted in `send`) while the
         // graph stays; a new graph with `start: {}` continues by id.
-        const start = request.start;
+        const start = request.start ?? (request.focus ? {carry: true} : undefined);
         byPlaces = !!start && (start.nodes !== undefined || (start.x === undefined ? (byPlaces || !!start.carry || !!request.graph) : byPlaces && !request.graph && sameClusters));
         if (fresh && !resident) graph = request.graph;
       }

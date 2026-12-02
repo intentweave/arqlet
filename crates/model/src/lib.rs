@@ -4957,6 +4957,11 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub lens: Option<String>,
+    /// Provisional (ADR 0034, step 2): a node that keeps its earlier place when the hierarchy changes (the whole overview
+    /// is shifted rigidly after the layout); continues from the last overview by id as `start: {carry: true}` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus: Option<String>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]

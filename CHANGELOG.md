@@ -9,7 +9,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   overview request registers hierarchies (a session keeps the last ones given) and `lens: name` shows one as `options.groups`
   (not both), so a host switches between folder path, modules, containment ... without a new import. A switch A, B, A gives the
   answers of fresh requests with those `groups`; without the fields answers are unchanged. Typed in `@arqlet/contracts` and
-  `session.d.ts`. Focus on a switch, cut depth and multiple membership are next steps in the ADR.
+  `session.d.ts`. `focus: nodeId` keeps a node at its earlier place across a switch (rigid shift; `benchmarks/results/lenses-20261202.md`). Cut depth and multiple membership are next steps in the ADR.
 
 - **Overview: group ids, compressed chains, `shownBy`, compact `ignored` (#355; provisional, all opt-in).** A step of a path in
   the option `groups` may be `{id, label?}`: the group node gets that id, so two groups with the same label no longer collide

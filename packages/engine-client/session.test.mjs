@@ -269,6 +269,41 @@ test('an overview session switches between lenses without a new graph (ADR 0034)
   }
 });
 
+test('lenses survive a release of the engine session\'s overview (resent with the lens)', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const lenses = {a: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]])), b: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))};
+  const options = {communities: 0};
+  let kept;
+  const run = Object.assign((...args) => engine(...args), {openSession: () => (kept = engine.openSession())});
+  const s = createOverviewSession(run);
+  assert.equal((await s.open(graph, {options, lenses, lens: 'a'})).ok, true);
+  const released = await kept.run({op: 'release', parts: ['overview']});
+  assert.equal(released.ok, true, released.error);
+  const again = await s.open(graph, {options, lens: 'b'});
+  assert.equal(again.ok, true, again.error);
+  const plain = createOverviewSession(engine, {resident: false});
+  assert.deepEqual(again, await plain.open(graph, {options: {...options, groups: lenses.b}}));
+  await s.close();
+});
+
+test('a focus keeps its node in place across a lens switch', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const lenses = {a: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]])), b: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))};
+  const options = {communities: 0};
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    const first = await s.open(graph, {options, lenses, lens: 'a'});
+    const focus = ids[1];
+    const at = o => [o.x[o.ids.indexOf(focus)], o.y[o.ids.indexOf(focus)]];
+    const switched = await s.layOut({options, lens: 'b', focus});
+    assert.equal(switched.ok, true, switched.error);
+    assert.deepEqual(at(switched.overview), at(first.overview));
+    const missing = await s.layOut({options, lens: 'a', focus: 'nope'});
+    assert.equal(missing.ok, false);
+    await s.close();
+  }
+});
+
 test('a trace follows only the edge kinds asked for', {skip: !engine}, async () => {
   const kinds = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'file', label: id})), edges: [
     {id: 'ab', kind: 'calls', source: 'a', target: 'b'}, {id: 'bc', kind: 'imports', source: 'b', target: 'c'}]};

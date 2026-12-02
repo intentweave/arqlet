@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several hierarchies over the same nodes
 
 Date: 2026-12-02.
-Status: proposed. Provisional; step 1 (named lenses and switching) is built, the rest is not. Builds on the overview
+Status: proposed. Provisional; step 1 (named lenses and switching) and step 2 (focus) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -35,6 +35,11 @@ Request (provisional):
 - `lens: name` shows that lens: the request is read as if `options.groups` were the lens's `groups`. `lens` together
   with `options.groups` is refused, and so is a name that is not registered; a refused request changes nothing.
 
+The session's registry is a **stopgap** until the view descriptor of ADR 0033 (#367) carries the lenses. Until then a host
+resends `lenses` whenever the engine may have forgotten them (after `release` of the overview, a restart, recovery);
+`createOverviewSession` does it with every request that names a lens. `options.groups: null` together with `lens` is
+refused (any `groups` key is), and `options` that is not an object gives the usual "options must be an object" error.
+
 Because the lens becomes `options.groups`, the session's hierarchy key (`groups`, `compressGroups`, `communities`, ...)
 already tells whether its clusters hold. Switching builds the other hierarchy from the graph the session has: no import,
 no new graph on the wire. Switching back builds it again (no per-lens cache in step 1), and the answer is the one a fresh
@@ -49,19 +54,24 @@ group, linked to the primary by the same mechanism as hub references, and counte
 a host can highlight all places of a node. Not built; the graph stays a tree in every answer, so layout, routing of
 edges and the columnar answer keep their shape.
 
-### 3. Switching with a focus (next step)
+### 3. Switching with a focus (step 2, built)
 
 `start.carry` places new leaves at their earlier absolute places, then arranges each container with the forces from
 those places and centres it again, passing the shift up. Containers of the new lens have no earlier disc, so their radii
 are measured anew, and the forces and separation move every leaf; nothing is pinned, so even the leaf the user looks at
 moves with the rest.
 
-A focus (`focus: nodeId`) adds an anchor: after the layout the whole overview is shifted rigidly so that the focus node
-stands where it stood (same screen place, same zoom). The nodes near it (its neighbourhood within a number of hops, or
-its container) start from their earlier places with a stronger pull (`CARRY_ALPHA` raised for them), the rest as with
-carry. The focus is a request field like `carry`, and it works across lenses and across other changes of `groups`. The
-cost is the rigid shift only; the claim that the neighbourhood stays readable needs a measurement (displacement of the
-neighbourhood against plain carry on the fixture graphs) before it is stated.
+`focus: nodeId` (provisional) continues from the last overview by id as `start: {carry: true}` does (or from
+`start.nodes`), lays out, and then shifts the whole overview rigidly so that the focus node stands exactly where it
+stood. Deterministic (a translation of the answer, rounded to hundredths), identical for any thread count. A focus that
+is not a node of the overview, or has no earlier place, is refused. The overview is no longer centred on the origin after
+a focus switch. Not done: keeping the focus node's group in place when both lenses show it in a group with the same id
+(a rigid shift can hold only one point); neighbours pulled harder than the rest.
+
+Measured (`benchmarks/results/lenses-20261202.md`, one generated graph, 2000 nodes, 10 foci): the focus node moves 0
+instead of 227 units; its direct neighbours move 188 instead of 246; but the mean movement of all nodes grows from 233 to
+329, since the shift moves what carry had kept. It gives a fixed point and a steadier neighbourhood, not less movement
+overall.
 
 ### 4. Cut depth (next step)
 
@@ -94,7 +104,7 @@ different lenses at the same time without a copy of the graph. Today's single ov
   form of a lens.
 - Built (step 1): `lenses`, `lens`, switching in a session and without one, `start.carry` across a switch as today
   (unchanged: it keeps what it kept), typed in `@arqlet/contracts` and `session.d.ts`.
-- Next steps, in this order: (a) focus on a switch (needs the displacement measurement); (b) cut depth per lens or by
+- Next steps, in this order: (a) the group of the focus, and a pull on its neighbourhood instead of the rigid shift alone; (b) cut depth per lens or by
   size; (c) multiple membership with references; (d) a per-lens hierarchy cache in a session, if switching back is
   measured to be slow (no figure exists yet); (e) lenses as part of ADR 0033's view descriptor when it is built.
 - No performance claim is made.

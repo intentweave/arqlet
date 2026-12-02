@@ -63,6 +63,11 @@ lenses?: { [key in string]: { [key in string]: Array<GroupStep> } },
  */
 lens?: string,
 /**
+ * Provisional (ADR 0034, step 2): a node that keeps its earlier place when the hierarchy changes (the whole overview
+ * is shifted rigidly after the layout); continues from the last overview by id as `start: {carry: true}` does.
+ */
+focus?: string,
+/**
  * Worker threads (native only); the answer is the same for any number.
  */
 threads?: number, };
