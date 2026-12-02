@@ -327,6 +327,8 @@ impl Run<'_> {
             Some((_, true)) => fusable && (label.is_none() || labelled.is_some()),
             _ => false,
         };
+        // A seek named by the `WHERE` leaves out nodes the scan would have handed on: the scan's row limit still applies (#379).
+        let from_filter = matches!(seek, Some((_, true)));
         let candidates: Option<Vec<NodeId>> = match seek {
             Some((found, _)) => Some(found),
             None => labelled.clone(),
@@ -376,6 +378,9 @@ impl Run<'_> {
             self.tick_each((n - charged) as u64)?;
         }
         if !fuse {
+            if from_filter && (label.is_none() || labelled.is_some()) {
+                self.within_row_limit(per_row.saturating_mul(rows.len()))?;
+            }
             return Ok((out, 1));
         }
         // The scan alone would have handed on `per_row` rows for every row, then the filter ticked once for each.

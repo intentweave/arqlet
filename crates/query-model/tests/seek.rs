@@ -526,3 +526,34 @@ fn a_late_start_in_the_where_is_answered_in_full_under_a_small_budget() {
         "the budget is small enough to cut the scan"
     );
 }
+
+/// #379: a seek named by a `WHERE` after relationships keeps the scan's row limit: `maxRows` below the node count is the
+/// scan's error, not an answer.
+#[test]
+fn a_where_seek_keeps_the_row_limit_of_the_scan() {
+    let (graph, payload) = world(29, 60, false);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let x = BTreeMap::from([("x".to_string(), Value::String("n7".into()))]);
+    for q in [
+        "MATCH (a)-[]->(b) WHERE id(a) = 'n7' RETURN id(b)",
+        "MATCH (a)-[]->(b) WHERE id(a) = $x RETURN id(b)",
+        "MATCH (a:a)-[]->(b) WHERE id(a) IN [$x] RETURN id(b)",
+    ] {
+        for max_rows in [1usize, 10, 59, 60, 100, 2_000_000] {
+            let limits = Limits {
+                max_rows,
+                ..Limits::default()
+            };
+            let fast = run(q, &store, &x, limits);
+            let slow = run(q, &plain, &x, limits);
+            // Below the node count the scan itself is over the limit; above it only a later operation of the scan's
+            // answer can be, which the seek does not reach (cheaper by design): then an answer equals the scan's.
+            if max_rows < graph.nodes.len() {
+                assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            } else if slow.is_ok() {
+                assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            }
+        }
+    }
+}
