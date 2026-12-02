@@ -60,7 +60,6 @@ test('random change sequences: PGlite, twin and native vs WASM agree', {skip: sk
           items.forEach((item, i) => assert.ok(same(per.native[i], per.wasm[i]), `after step ${stepNo} (${what}): native and WASM differ on ${item.name}\n  native: ${JSON.stringify(per.native[i]).slice(0, 300)}\n  wasm: ${JSON.stringify(per.wasm[i]).slice(0, 300)}`));
         };
         await compare(0, 'import');
-        let structural = false;
         for (let i = 1; i <= STEPS; i++) {
           const step = model.step(random);
           const strategy = random.pick(['separate', 'change', 'diff']);
@@ -69,10 +68,7 @@ test('random change sequences: PGlite, twin and native vs WASM agree', {skip: sk
           await publish(db, SOURCE, step.pg);
           // The engine keeps the key of the content as the host names it; a diff by key is answered from the session.
           const key = model.key();
-          // Until a change of structure has been applied, a session that was imported with a deferred layout cannot record a key
-          // (found by #384, see the `todo` test below).
-          structural ||= Object.keys(step.patch).length > 0;
-          if (structural) for (const [kind, session] of Object.entries(sessions)) {
+          for (const [kind, session] of Object.entries(sessions)) {
             const set = await session.revisionKey(key);
             assert.equal(set.revisionKey, key, `step ${i} (${step.what}): ${kind} did not keep the revision key: ${JSON.stringify(set)}`);
             const byKey = await session.diff(undefined, {revisionKey: key});
@@ -114,10 +110,9 @@ test('random change sequences: PGlite, twin and native vs WASM agree', {skip: sk
   }
 });
 
-// Found by this suite (#384), not fixed here: a session imported with `layout: 'defer'` does not record a revision key until its
-// layout is made or a structural change was applied: `revisionKey(key)` answers `null` where the doc says it records the key for
-// the source graph as it is, and `diff(undefined, {revisionKey})` is then refused as unknown.
-test('revisionKey records a key right after a deferred import', {skip: skipReason, todo: 'found by #384: import(g, {layout: "defer"}); revisionKey("k1") answers {ok: true, revisionKey: null}; with an eager import it answers "k1"'}, async () => {
+// Found by this suite (#384), fixed in #387: a session imported with `layout: 'defer'` answered `null` to `revisionKey(key)`
+// until its layout was made or a structural change was applied (a plain import has no shared source graph before its layout).
+test('revisionKey records a key right after a deferred import', {skip: skipReason}, async () => {
   const graph = {nodes: [{id: 'a', kind: 'm', label: 'a'}, {id: 'b', kind: 'm', label: 'b'}], edges: [{id: 'e', kind: 'k', source: 'a', target: 'b'}]};
   for (const run of [openNative(), await openWasm()]) {
     const session = createSession(run, {resident: true});
