@@ -1,0 +1,775 @@
+//! Provisional (ADR 0033 step 2, #366): one source, many views.
+//!
+//! A [`Source`] holds what is the same for every client of a data set: the whole graph, its read structures (the query
+//! store: index, tree, row maps, property indexes) and the content. A [`View`] holds only what one client chose (the
+//! limit and options of its view, the edits it made) and what that derives (the drawing: a snapshot of the view's
+//! selection, and a cache of reads). Views of one source share the graph and the query structures by reference
+//! (`Arc`): a second view of a million-node source costs its own drawing, not another copy of the source.
+//!
+//! The session (`EngineSession`) is unchanged: a standalone session is a source and one view in one object, and answers the
+//! bytes it always did. A view answers what a session with the same steps answers, plus `sourceRevision`.
+//!
+//! **Source writes.** `patch`, `payload`, `change` and `diff` with `apply` go through [`Source::write`]. Each successful write
+//! publishes the next *source revision* (a counter, 1 at open). The writer is an `EngineSession` over the whole graph with an
+//! empty view (a bounded import of limit 1 that is never laid out), which keeps the graph, the content and the query store
+//! across writes exactly as a session does (patches carry the index over).
+//!
+//! **Staleness.** A view remembers the source revision it was made for. A request to a view on an older revision first catches
+//! up: when only the content changed, the view reads on; when the graph changed, the view is built again on the new graph from
+//! its state (`ViewState`: limit, options and the edits it accepted, replayed in order; an edit that no longer applies is
+//! dropped and counted). The answer names the revision (`sourceRevision`) and, after a catch-up, says what it did
+//! (`caughtUp`). A view's `revision` and `layoutVersion` go on counting from the drawing it replaces, so a host's expected
+//! values of the old drawing are refused as stale, never applied silently.
+//!
+//! **Not here** (see ADR 0033): the canonical descriptor and `viewKey` (#367, `ViewState` is the struct it serializes), leases
+//! (#368), reads that go to the source without a view, and the session expressed as a source plus a view.
+use crate::engine_session::EngineSession;
+use crate::query::QueryCache;
+use arqlet_model::{Graph, LayoutOptions, Snapshot};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// What a view refuses, with the reason: the graph, the content and the change log are the source's, and a view is opened, not
+/// imported or loaded; its state is its edits.
+fn refusal(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "patch" | "payload" | "change" | "diff" => {
+            "belongs to the source, not to a view: write to the source (the views catch up)"
+        }
+        "add" => {
+            "adds a node to a view's own snapshot, which would leave the source's graph: add nodes with a patch to the source"
+        }
+        "import" | "load" | "keep" | "recall" => {
+            "is not for a view: a view is opened on a source, and its state is its edits"
+        }
+        "content" | "changesSince" | "revisionKey" => {
+            "describes the source's content and change log, which a view does not hold"
+        }
+        "release" => {
+            "has nothing to give back in a view (its drawing is rebuilt from its state): close the view, or release the source"
+        }
+        "layoutMode" => "is a mode of a session; a view lays out when its drawing is needed",
+        _ => return None,
+    })
+}
+
+/// The operations that edit one view and are kept in its state to be replayed when the view is built again.
+const EDITS: [&str; 16] = [
+    "direction",
+    "strategy",
+    "routing",
+    "move",
+    "toggle",
+    "reveal",
+    "filter",
+    "configure",
+    "port",
+    "settle",
+    "pin",
+    "restore",
+    "shape",
+    "measure",
+    "refine",
+    "refineProgressive",
+];
+
+/// The reads of a view that go through the shared query structures.
+const CACHED_READS: [&str; 4] = ["query", "neighbourhood", "details", "find"];
+
+/// What a source holds for all its views. Provisional.
+pub struct Source {
+    /// The writer: whole graph, content, query store, change log. Its view is empty and never laid out.
+    owner: EngineSession,
+    revision: u64,
+    /// The whole graph as a shared object when the writer holds none (a graph of fewer than two nodes is not a bounded import of
+    /// limit 1): made once per graph, so every call gives the same `Arc`.
+    tiny: Option<Arc<Graph>>,
+    /// The connected selection of the graph for a view limit (a pure function of the graph and the limit), kept so that a view
+    /// of a limit already seen does not select again; entries of an older graph are dropped.
+    selections: std::sync::Mutex<
+        std::collections::HashMap<(usize, usize), std::collections::BTreeSet<String>>,
+    >,
+}
+
+impl Source {
+    /// Opens a source on a graph: a request `{"graph": {...}}` (the graph as `import` takes it). Answers the source and
+    /// what it holds (`{ok, sourceRevision: 1, nodes, edges}`).
+    pub fn open(request: &str) -> Result<(Source, Value), String> {
+        #[derive(serde::Deserialize)]
+        struct Open<'a> {
+            #[serde(borrow)]
+            graph: Option<&'a serde_json::value::RawValue>,
+        }
+        let open: Open = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let graph = open.graph.ok_or("openSource needs `graph`")?;
+        let mut owner = EngineSession::new();
+        let mode = owner.run(&json!({"op": "layoutMode", "mode": "onDemand"}).to_string());
+        debug_assert!(mode.contains("\"ok\":true"));
+        // The graph is read into its type in one pass by the session (not through a value of the whole request).
+        let import = format!(
+            "{{\"op\":\"import\",\"limit\":1,\"layout\":\"defer\",\"scene\":false,\"graph\":{}}}",
+            graph.get()
+        );
+        let answer: Value = serde_json::from_str(&owner.run(&import)).map_err(|e| e.to_string())?;
+        if answer["ok"].as_bool() != Some(true) {
+            return Err(answer["error"]
+                .as_str()
+                .unwrap_or("Import failed")
+                .to_string());
+        }
+        owner.forget_pending_changes();
+        owner.warm_reads();
+        let source = Source {
+            owner,
+            revision: 1,
+            tiny: None,
+            selections: Default::default(),
+        };
+        let mut source = source;
+        source.refresh_tiny(true);
+        let answer = source.describe();
+        Ok((source, answer))
+    }
+
+    /// The source revision: 1 at open, plus one per successful write.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn snapshot(&self) -> &Snapshot {
+        self.owner
+            .snapshot_ref()
+            .expect("a source always holds its snapshot")
+    }
+
+    /// The whole graph, shared (the views select from this very object).
+    fn graph(&self) -> Arc<Graph> {
+        match self.snapshot().whole_arc() {
+            Some(arc) => arc.clone(),
+            None => self.tiny.clone().expect("a tiny graph is kept"),
+        }
+    }
+
+    /// Keeps the shared object of a graph the writer holds unshared (fewer than two nodes), made again only when the graph changed.
+    fn refresh_tiny(&mut self, changed: bool) {
+        self.tiny = match self.snapshot().whole_arc() {
+            Some(_) => None,
+            None if changed || self.tiny.is_none() => {
+                Some(Arc::new(self.snapshot().whole_graph().clone()))
+            }
+            None => self.tiny.take(),
+        };
+    }
+
+    fn omitted(&self) -> usize {
+        self.snapshot().omitted_unresolved_edges
+    }
+
+    fn describe(&self) -> Value {
+        let graph = self.snapshot().whole_graph();
+        json!({"ok": true, "sourceRevision": self.revision, "nodes": graph.nodes.len(),
+            "edges": graph.edges.len()})
+    }
+
+    /// The source's weight in heap bytes (graph, content, query structures, once for all its views).
+    pub fn heap_estimate(&self) -> usize {
+        self.owner.heap_estimate()
+    }
+
+    /// Whether `op` is a write the source takes.
+    pub fn is_write(input: &str) -> bool {
+        matches!(
+            crate::protocol::peek_field(input, "op")
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("patch" | "payload" | "change" | "diff")
+        )
+    }
+
+    /// A write to the source: `patch`, `payload`, `change` or `diff` (a `diff` that does not `apply` only reads and publishes
+    /// no revision). Answers what the session answers, plus `sourceRevision` and `graphChanged`. A refused write changes
+    /// nothing. The views on the old revision catch up on their next request.
+    pub fn write(&mut self, input: &str) -> String {
+        let op = crate::protocol::peek_field(input, "op")
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if !matches!(op.as_deref(), Some("patch" | "payload" | "change" | "diff")) {
+            return json!({"ok": false, "error": "A source takes patch, payload, change and diff; views take the rest"})
+                .to_string();
+        }
+        // The writer's own counters are hidden: a host's expected values of a drawing mean nothing to the source. The source's
+        // optimistic check is its revision.
+        for field in ["expectedRevision", "expectedLayoutVersion"] {
+            if crate::protocol::peek_field(input, field).is_some_and(|v| !v.is_null()) {
+                return json!({"ok": false, "sourceRevision": self.revision,
+                    "error": format!("{field} does not apply to a source write: use expectedSourceRevision")})
+                .to_string();
+            }
+        }
+        if let Some(expected) =
+            crate::protocol::peek_field(input, "expectedSourceRevision").filter(|v| !v.is_null())
+        {
+            if expected.as_u64() != Some(self.revision) {
+                return json!({"ok": false, "stale": true, "sourceRevision": self.revision,
+                    "error": format!("Stale source write: expected source revision {expected}, the source is at {}", self.revision)})
+                .to_string();
+            }
+        }
+        let before = self.snapshot().whole_arc().cloned();
+        let answer = self.owner.run(input);
+        let mut value: Value = match serde_json::from_str(&answer) {
+            Ok(v) => v,
+            Err(e) => return json!({"ok": false, "error": e.to_string()}).to_string(),
+        };
+        if value["ok"].as_bool() != Some(true) {
+            return answer;
+        }
+        let applies = op.as_deref() != Some("diff")
+            || value
+                .get("applied")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    serde_json::from_str::<Value>(input)
+                        .ok()
+                        .and_then(|v| v["apply"].as_bool())
+                        .unwrap_or(false)
+                });
+        let after = self.snapshot().whole_arc().cloned();
+        // A graph the writer holds unshared has no object to compare: a payload leaves it, a patch (also inside a change) or an
+        // applied diff changes it.
+        let unshared_changed = match op.as_deref() {
+            Some("payload") => false,
+            Some("change") => {
+                crate::protocol::peek_field(input, "patch").is_some_and(|v| !v.is_null())
+            }
+            _ => true,
+        };
+        let graph_changed = match (&before, &after) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => unshared_changed,
+            _ => true,
+        };
+        if applies {
+            self.revision += 1;
+            // The writer never draws: its pending record would only grow with every write.
+            self.owner.forget_pending_changes();
+            self.refresh_tiny(graph_changed);
+            self.owner.warm_reads();
+        }
+        // A deferred layout is not the source's business: its view is empty. The writer's own answer carries its state; the
+        // source's is the revision.
+        if let Some(map) = value.as_object_mut() {
+            map.remove("scene");
+            map.insert("sourceRevision".into(), json!(self.revision));
+            map.insert("graphChanged".into(), json!(applies && graph_changed));
+        }
+        value.to_string()
+    }
+
+    /// Takes over what a view built that the source's cache lacks (row maps, property indexes), so that the next view shares it.
+    pub(crate) fn adopt(&mut self, cache: &QueryCache) {
+        self.owner.adopt_reads(cache);
+    }
+
+    /// The content (shared by every view's reads).
+    fn content(&self) -> &crate::content::Content {
+        self.owner.content_ref()
+    }
+}
+
+/// Provisional (#367 serializes it): what makes a view, apart from what it derives. A view built again from it on the same
+/// source revision draws what the view drew.
+#[derive(Clone, Debug, Default)]
+pub struct ViewState {
+    /// The view limit the first selection was made with.
+    pub limit: u64,
+    /// The options patch of the first view (as `import` takes it), if any.
+    pub options: Option<Value>,
+    /// The edits the view accepted, in order (without `expected*` and `scene`).
+    pub edits: Vec<Value>,
+    /// The source revision the view was made for.
+    pub source_revision: u64,
+    /// `layout: "defer"` at open: the view was opened without laying out (and is built again so after a rebuild).
+    pub layout_deferred: bool,
+    /// The edits a catch-up could not replay on a new graph, with what they were and why: `{op, request, error, from, to}`. They
+    /// are no longer part of the view (`edits`), and are kept so that nothing the view lost is lost silently.
+    pub dropped: Vec<Value>,
+}
+
+/// One view of a source. Provisional.
+pub struct View {
+    state: ViewState,
+    /// The drawing and the edits on it: an `EngineSession` that holds no graph or content of its own beyond the view's selection.
+    session: EngineSession,
+    /// The reads' cache: the source's structures by reference, plus this view's own structure and view data.
+    cache: QueryCache,
+    /// The address of the source graph the drawing was made from (to tell a write that changed the graph from one that did not).
+    graph_id: usize,
+    /// Whether the cache holds something the source's lacks (set by a read that built it).
+    adoptable: bool,
+}
+
+fn graph_id(graph: &Arc<Graph>) -> usize {
+    Arc::as_ptr(graph) as usize
+}
+
+fn with_field(mut answer: String, name: &str, value: &str) -> String {
+    if answer.ends_with('}') && answer.len() > 2 {
+        answer.pop();
+        answer.push_str(&format!(",\"{name}\":{value}}}"));
+    }
+    answer
+}
+
+impl View {
+    /// Opens a view of `source`: `{"limit": n, "options"?: {...}}` as `import` takes them. Answers as an `import` does, plus
+    /// `sourceRevision`.
+    pub fn open(source: &Source, request: &Value) -> Result<(View, Value), String> {
+        let limit = request["limit"].as_u64().ok_or("Missing limit")?;
+        usize::try_from(limit).map_err(|e| e.to_string())?;
+        let options = request.get("options").filter(|o| !o.is_null()).cloned();
+        let with_scene = request["scene"].as_bool() != Some(false);
+        let defer = match request.get("layout") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(l)) if l == "defer" => true,
+            Some(Value::String(l)) if l == "now" => false,
+            Some(_) => return Err("layout must be \"defer\" or \"now\"".into()),
+        };
+        let graph = source.graph();
+        let (snapshot, initial, id) = Self::draw(source, &graph, limit, options.as_ref(), defer)?;
+        let mut session = EngineSession::new();
+        let mut answer = match initial {
+            Some(initial) => session.start_view_deferred(snapshot, initial, with_scene)?,
+            None => session.start_view(snapshot, with_scene)?,
+        };
+        let cache = Self::cache_for(source, &session);
+        answer["sourceRevision"] = json!(source.revision);
+        Ok((
+            View {
+                state: ViewState {
+                    limit,
+                    options,
+                    edits: Vec::new(),
+                    source_revision: source.revision,
+                    layout_deferred: defer,
+                    dropped: Vec::new(),
+                },
+                session,
+                cache,
+                graph_id: id,
+                adoptable: false,
+            },
+            answer,
+        ))
+    }
+
+    /// The first drawing of a view of the source's graph: the selection and layout an import makes, from the shared graph.
+    fn draw(
+        source: &Source,
+        graph: &Arc<Graph>,
+        limit: u64,
+        options: Option<&Value>,
+        defer: bool,
+    ) -> Result<(Snapshot, Option<crate::deferred::Initial>, usize), String> {
+        let options = match options {
+            Some(patch) => crate::options_from_patch(patch)?,
+            None => LayoutOptions::default(),
+        };
+        let id = graph_id(graph);
+        let select = |g: &Graph, limit: usize| {
+            let mut kept = source
+                .selections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            kept.retain(|(graph, _), _| *graph == id);
+            kept.entry((id, limit))
+                .or_insert_with(|| crate::select_connected(g, limit))
+                .clone()
+        };
+        let prepared = crate::prepare_import_shared(
+            graph.clone(),
+            &select,
+            source.omitted(),
+            limit as usize,
+            &options,
+        )?;
+        if defer {
+            let (snapshot, initial) = crate::defer_prepared(prepared);
+            return Ok((snapshot, Some(initial), id));
+        }
+        let (snapshot, _) = crate::layout_prepared_keeping(prepared).map_err(|(e, _)| e)?;
+        Ok((snapshot, None, id))
+    }
+
+    fn cache_for(source: &Source, session: &EngineSession) -> QueryCache {
+        match session.snapshot_ref() {
+            Some(snapshot) => source.owner.query_cache_ref().share_for(snapshot),
+            None => QueryCache::default(),
+        }
+    }
+
+    /// The view's state.
+    pub fn state(&self) -> &ViewState {
+        &self.state
+    }
+
+    /// The source revision this view is on.
+    pub fn source_revision(&self) -> u64 {
+        self.state.source_revision
+    }
+
+    /// The view's weight in heap bytes: its drawing, its edits and what its cache holds that the source does not.
+    pub fn heap_estimate(&self, source: &Source) -> usize {
+        let graph = source.owner.snapshot_ref().and_then(|s| s.whole_arc());
+        self.session.heap_estimate_beside(graph)
+            + self
+                .state
+                .edits
+                .iter()
+                .map(|e| e.to_string().len())
+                .sum::<usize>()
+    }
+
+    /// Whether `run_shared` may answer `input`: a read of the shared structures.
+    pub fn is_shared_read(input: &str) -> bool {
+        EngineSession::is_shared_read(input)
+    }
+
+    /// Whether the view must catch up with the source before it answers.
+    pub fn is_stale(&self, source: &Source) -> bool {
+        self.state.source_revision != source.revision
+    }
+
+    /// `run` for a read, with the view and the source held shared: any number run at once. The bytes `run` gives; `None` when `run`
+    /// has to change something first (the view is stale, or a structure of the cache is missing): the caller then calls `run`.
+    pub fn run_shared(&self, source: &Source, input: &str) -> Option<String> {
+        if self.is_stale(source) || !Self::is_shared_read(input) || self.session.layout_is_pending()
+        {
+            return None;
+        }
+        let snapshot = self.session.snapshot_ref()?;
+        let v: Value = serde_json::from_str(input).ok()?;
+        let (content, cache) = (source.content(), &self.cache);
+        let answer = match v["op"].as_str()? {
+            "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
+            "details" => crate::details::details_shared(snapshot, &v, content, cache)?,
+            "find" => crate::find::find_shared(snapshot, &v, content, cache)?,
+            _ => crate::query::query_shared(snapshot, Some(content), cache, &v)?,
+        };
+        let text = answer
+            .unwrap_or_else(|error| json!({"ok": false, "error": error}))
+            .to_string();
+        Some(with_field(
+            text,
+            "sourceRevision",
+            &source.revision.to_string(),
+        ))
+    }
+
+    /// Whether the view built something the source's cache lacks (`Source::adopt` takes it, then `adopted` is called).
+    pub fn wants_adopt(&self) -> bool {
+        self.adoptable
+    }
+
+    /// The cache, for `Source::adopt`.
+    pub(crate) fn cache(&self) -> &QueryCache {
+        &self.cache
+    }
+
+    pub(crate) fn adopted(&mut self) {
+        self.adoptable = false;
+    }
+
+    /// Catches the view up with the source: what was written since the revision the view is on. Answers what it did.
+    fn catch_up(&mut self, source: &Source) -> Result<Value, String> {
+        let from = self.state.source_revision;
+        let graph = source.graph();
+        let rebuilt = graph_id(&graph) != self.graph_id;
+        let mut replayed = 0usize;
+        let mut dropped: Vec<Value> = Vec::new();
+        if rebuilt {
+            let old = self.session.snapshot_ref();
+            let (revision, layout_version) =
+                old.map_or((0, 0), |s| (s.revision + 1, s.layout_version + 1));
+            let (snapshot, initial, id) = Self::draw(
+                source,
+                &graph,
+                self.state.limit,
+                self.state.options.as_ref(),
+                self.state.layout_deferred,
+            )?;
+            let mut session = EngineSession::new();
+            match initial {
+                Some(initial) => session.start_view_deferred(snapshot, initial, false)?,
+                None => session.start_view(snapshot, false)?,
+            };
+            let mut kept = Vec::new();
+            for edit in std::mem::take(&mut self.state.edits) {
+                let mut request = edit.clone();
+                if let Some(map) = request.as_object_mut() {
+                    map.insert("scene".into(), json!(false));
+                }
+                let answer: Value =
+                    serde_json::from_str(&session.run(&request.to_string())).unwrap_or(Value::Null);
+                if answer["ok"].as_bool() == Some(true) {
+                    replayed += 1;
+                    kept.push(edit);
+                } else {
+                    let error = answer["error"].as_str().unwrap_or("refused").to_string();
+                    let lost = json!({"op": edit["op"], "request": edit, "error": error,
+                        "from": from, "to": source.revision});
+                    dropped.push(
+                        json!({"op": edit["op"], "nodeId": edit.get("nodeId"), "error": error}),
+                    );
+                    self.state.dropped.push(lost);
+                }
+            }
+            session.count_on_from(revision, layout_version);
+            self.state.edits = kept;
+            self.session = session;
+            self.graph_id = id;
+        }
+        self.cache = Self::cache_for(source, &self.session);
+        self.adoptable = false;
+        self.state.source_revision = source.revision;
+        Ok(
+            json!({"from": from, "to": source.revision, "rebuilt": rebuilt,
+            "replayed": replayed, "skipped": dropped.len(), "dropped": dropped}),
+        )
+    }
+
+    /// Runs one request on the view: the reads of the shared structures, the edits of the view, and the reads of its drawing
+    /// (`scene`, `trace`, `export`, ...). The graph and the content are the source's: `patch`, `payload`, `change`, `diff` and
+    /// `add` are refused (send them to `Source::write`), as are `import` and `load`. A view on an older source revision
+    /// catches up first, and the answer says so (`caughtUp`); every answer names the revision (`sourceRevision`).
+    pub fn run(&mut self, source: &Source, input: &str) -> String {
+        let v: Value = match serde_json::from_str(input) {
+            Ok(v) => v,
+            Err(e) => return json!({"ok": false, "error": e.to_string()}).to_string(),
+        };
+        let op = v["op"].as_str().unwrap_or_default().to_string();
+        if let Some(why) = refusal(&op) {
+            return json!({"ok": false, "sourceRevision": source.revision,
+                "error": format!("`{op}` {why}")})
+            .to_string();
+        }
+        let mut caught_up = None;
+        if self.is_stale(source) {
+            match self.catch_up(source) {
+                Ok(done) => caught_up = Some(done),
+                Err(error) => {
+                    return json!({"ok": false, "stale": true, "sourceRevision": source.revision,
+                        "viewRevision": self.state.source_revision,
+                        "error": format!("The view is on source revision {} and could not catch up with {}: {error}",
+                            self.state.source_revision, source.revision)})
+                    .to_string()
+                }
+            }
+        }
+        // A request that names the drawing it was made for (`expectedRevision`, `expectedLayoutVersion`) was made for the one the
+        // catch-up replaced: refused, the host takes the new state from the answer.
+        if let Some(done) = caught_up.as_ref().filter(|d| d["rebuilt"] == json!(true)) {
+            if ["expectedRevision", "expectedLayoutVersion"]
+                .iter()
+                .any(|k| v.get(*k).is_some_and(|x| !x.is_null()))
+            {
+                let snapshot = self.session.snapshot_ref();
+                return json!({"ok": false, "stale": true, "sourceRevision": source.revision, "caughtUp": done,
+                    "revision": snapshot.map(|s| s.revision), "layoutVersion": snapshot.map(|s| s.layout_version),
+                    "error": "Stale edit revision: the view was drawn again for a newer source revision before this request; take its state from this answer"})
+                .to_string();
+            }
+        }
+        let answer = if op == "memory" {
+            self.memory(source)
+        } else if CACHED_READS.contains(&op.as_str()) {
+            self.cached_read(source, &v)
+        } else {
+            let answer = self.session.run(input);
+            if EDITS.contains(&op.as_str()) {
+                self.after_edit(source, &v, &answer);
+            }
+            answer
+        };
+        let mut answer = with_field(answer, "sourceRevision", &source.revision.to_string());
+        if let Some(done) = caught_up {
+            answer = with_field(answer, "caughtUp", &done.to_string());
+        }
+        answer
+    }
+
+    /// `memory` of a view: what the view alone holds (its drawing, its edits, what its cache holds that the source does not),
+    /// beside the source's own weight, which its views share (not the view's).
+    fn memory(&self, source: &Source) -> String {
+        json!({"ok": true, "estimated": true, "scope": "view", "total": self.heap_estimate(source),
+            "sharedSourceTotal": source.heap_estimate(), "edits": self.state.edits.len(),
+            "dropped": self.state.dropped.len()})
+        .to_string()
+    }
+
+    /// A read of the shared structures, the exclusive way: the cache may build what it lacks.
+    fn cached_read(&mut self, source: &Source, v: &Value) -> String {
+        let Some(snapshot) = self.session.snapshot_ref() else {
+            return json!({"ok": false, "error": "The view has no drawing"}).to_string();
+        };
+        let content = source.content();
+        // What the source's cache holds since this view took its share (row maps and property indexes another view built and
+        // handed over): take them instead of building the same again.
+        if source.owner.query_cache_ref().parts() > self.cache.parts() {
+            self.cache = Self::cache_for(source, &self.session);
+        }
+        let cache = &mut self.cache;
+        let before = cache.parts();
+        let answer = match v["op"].as_str().unwrap_or_default() {
+            "neighbourhood" => crate::trace::neighbourhood_cached(snapshot, v, cache),
+            "details" => crate::details::details_cached(snapshot, v, content, cache),
+            "find" => crate::find::find_cached(snapshot, v, content, cache),
+            _ => crate::query::query_cached(snapshot, Some(content), cache, v),
+        };
+        self.adoptable = self.cache.parts() > before;
+        // As a session's `details` while its first layout is pending: the answer says the drawing is.
+        let answer = answer.map(|a| {
+            if v["op"].as_str() == Some("details") && self.session.layout_is_pending() {
+                self.session.answer_with_pending(a)
+            } else {
+                a
+            }
+        });
+        answer
+            .unwrap_or_else(|error| json!({"ok": false, "error": error}))
+            .to_string()
+    }
+
+    /// Keeps an accepted edit in the state and gives the cache the drawing's new revision.
+    fn after_edit(&mut self, source: &Source, v: &Value, answer: &str) {
+        let accepted = crate::protocol::peek_field(answer, "ok")
+            .as_ref()
+            .and_then(Value::as_bool)
+            == Some(true);
+        if !accepted {
+            return;
+        }
+        let mut edit = v.clone();
+        if let Some(map) = edit.as_object_mut() {
+            for key in [
+                "expectedRevision",
+                "expectedLayoutVersion",
+                "scene",
+                "timings",
+            ] {
+                map.remove(key);
+            }
+        }
+        self.state.edits.push(edit);
+        // The edit may have made the drawing from another graph object (it did not, for these operations); then the view reads
+        // through a cache of its own.
+        self.cache = Self::cache_for(source, &self.session);
+        self.adoptable = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    fn big(n: usize) -> String {
+        let nodes: Vec<String> = (0..n)
+            .map(|i| format!("{{\"id\":\"n{i}\",\"kind\":\"x\",\"label\":\"node {i}\"}}"))
+            .collect();
+        let edges: Vec<String> = (0..n)
+            .map(|i| {
+                format!(
+                    "{{\"id\":\"e{i}\",\"kind\":\"x\",\"source\":\"n{i}\",\"target\":\"n{}\"}}",
+                    (i * 7 + 1) % n
+                )
+            })
+            .collect();
+        format!(
+            "{{\"graph\":{{\"nodes\":[{}],\"edges\":[{}]}}}}",
+            nodes.join(","),
+            edges.join(",")
+        )
+    }
+
+    #[test]
+    fn a_graph_of_fewer_than_two_nodes_is_one_shared_object_until_it_changes() {
+        let one = r#"{"graph":{"nodes":[{"id":"a","kind":"x","label":"A"}],"edges":[]}}"#;
+        let (mut source, _) = Source::open(one).unwrap();
+        let first = source.graph();
+        assert!(Arc::ptr_eq(&first, &source.graph()));
+        // A content write leaves the graph, so a view's drawing is of the same object.
+        let payload = r#"{"op":"payload","set":{"nodes":{"a":{"k":1}}}}"#;
+        assert!(source.write(payload).contains("\"graphChanged\":false"));
+        assert!(Arc::ptr_eq(&first, &source.graph()));
+        let patch =
+            r#"{"op":"patch","patch":{"nodes":[{"id":"b","kind":"x","label":"B"}],"edges":[]}}"#;
+        assert!(source.write(patch).contains("\"graphChanged\":true"));
+        assert!(Arc::ptr_eq(&source.graph(), &source.graph()));
+    }
+
+    #[test]
+    fn an_adoption_checks_what_the_view_built_against_the_content_as_it_is() {
+        let (mut source, _) = Source::open(&big(400)).unwrap();
+        let tags = r#"{"op":"payload","set":{"nodes":{"n1":{"tag":"a"},"n2":{"tag":"b"},"n3":{"tag":"a"}}}}"#;
+        assert!(source.write(tags).contains("\"ok\":true"));
+        let (mut view, _) = View::open(&source, &json!({"limit": 30})).unwrap();
+        let find = r#"{"op":"find","key":"tag","query":"a"}"#;
+        assert!(view.run(&source, find).contains("\"ok\":true"));
+        assert!(view.wants_adopt());
+        let before = source.owner.query_cache_ref().parts();
+        // A content write slips in between the read and the adoption (new rows: the row assignment changes).
+        let more = r#"{"op":"payload","set":{"nodes":{"n7":{"tag":"c"}}}}"#;
+        assert!(source.write(more).contains("\"ok\":true"));
+        source.adopt(view.cache());
+        assert_eq!(
+            source.owner.query_cache_ref().parts(),
+            before,
+            "stale structures were taken"
+        );
+        // Without the write between, the same adoption is taken.
+        let (mut other, _) = View::open(&source, &json!({"limit": 30})).unwrap();
+        assert!(other.run(&source, find).contains("\"ok\":true"));
+        source.adopt(other.cache());
+        assert!(source.owner.query_cache_ref().parts() > before);
+        // And the answers stay those of a fresh session on the same graph and content.
+        let (mut third, _) = View::open(&source, &json!({"limit": 30})).unwrap();
+        assert_eq!(third.run(&source, find), other.run(&source, find));
+    }
+
+    #[test]
+    fn views_share_the_graph_and_the_read_structures_of_their_source() {
+        let (source, _) = Source::open(&big(3000)).unwrap();
+        let open = |options: Option<Value>| {
+            let mut request = json!({"limit": 60});
+            if let Some(o) = options {
+                request["options"] = o;
+            }
+            View::open(&source, &request).unwrap().0
+        };
+        let (a, b) = (open(None), open(Some(json!({"direction": "tb"}))));
+        assert!(a.cache.shares_index_with(source.owner.query_cache_ref()));
+        assert!(b.cache.shares_index_with(&a.cache));
+        // The whole graph is the same object in the source and in both views' snapshots.
+        let whole = source.owner.snapshot_ref().unwrap().whole_arc().unwrap();
+        for v in [&a, &b] {
+            let theirs = v.session.snapshot_ref().unwrap().whole_arc().unwrap();
+            assert!(Arc::ptr_eq(whole, theirs));
+        }
+        // A view weighs its drawing, not the graph or the index: far less than the source.
+        let (sw, aw) = (source.heap_estimate(), a.heap_estimate(&source));
+        assert!(aw * 10 < sw, "view {aw} bytes against source {sw}");
+        assert_eq!(
+            a.cache.heap_bytes_unshared() < source.owner.query_cache_ref().heap_bytes() / 10,
+            true
+        );
+    }
+
+    #[test]
+    fn sources_and_views_are_send_and_sync() {
+        assert_send_sync::<Source>();
+        assert_send_sync::<View>();
+    }
+}

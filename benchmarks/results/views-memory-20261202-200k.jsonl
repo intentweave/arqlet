@@ -1,0 +1,25 @@
+{"nodes":200000,"limit":400,"what":"source","heapMB":86.3,"ms":395}
+{"nodes":200000,"limit":400,"what":"view","views":1,"heapMB":93.3,"extraViewMB":7.1,"openMs":1282}
+{"nodes":200000,"limit":400,"what":"view","views":2,"heapMB":100.4,"extraViewMB":7.1,"openMs":1276}
+{"nodes":200000,"limit":400,"what":"view","views":3,"heapMB":107.5,"extraViewMB":7.1,"openMs":1265}
+{"nodes":200000,"limit":400,"what":"view","views":4,"heapMB":114.6,"extraViewMB":7.1,"openMs":1267}
+{"nodes":200000,"limit":400,"what":"view","views":5,"heapMB":121.7,"extraViewMB":7.1,"openMs":1251}
+{"nodes":200000,"limit":400,"what":"view","views":6,"heapMB":128.8,"extraViewMB":7.1,"openMs":1277}
+{"nodes":200000,"limit":400,"what":"view","views":7,"heapMB":135.8,"extraViewMB":7.1,"openMs":1269}
+{"nodes":200000,"limit":400,"what":"view","views":8,"heapMB":142.9,"extraViewMB":7.1,"openMs":1274}
+{"nodes":200000,"limit":400,"what":"views warm","views":8,"heapMB":172.3}
+{"nodes":200000,"limit":400,"what":"session","sessions":1,"extraSessionMB":68.2}
+{"nodes":200000,"limit":400,"what":"session","sessions":2,"extraSessionMB":68.2}
+{"nodes":200000,"limit":400,"what":"session","sessions":3,"extraSessionMB":68.2}
+{"nodes":200000,"limit":400,"what":"session","sessions":4,"extraSessionMB":68.2}
+{"nodes":200000,"limit":400,"what":"throughput","callers":1,"mode":"views of one source","callsPerSecond":7427}
+{"nodes":200000,"limit":400,"what":"throughput","callers":1,"mode":"sessions","callsPerSecond":7094}
+{"nodes":200000,"limit":400,"what":"throughput","callers":1,"mode":"one session","callsPerSecond":7228}
+{"nodes":200000,"limit":400,"what":"throughput","callers":2,"mode":"views of one source","callsPerSecond":13884}
+{"nodes":200000,"limit":400,"what":"throughput","callers":2,"mode":"sessions","callsPerSecond":13362}
+{"nodes":200000,"limit":400,"what":"throughput","callers":2,"mode":"one session","callsPerSecond":12269}
+{"nodes":200000,"limit":400,"what":"throughput","callers":4,"mode":"views of one source","callsPerSecond":20230}
+{"nodes":200000,"limit":400,"what":"throughput","callers":4,"mode":"sessions","callsPerSecond":18632}
+{"nodes":200000,"limit":400,"what":"throughput","callers":4,"mode":"one session","callsPerSecond":19883}
+{"nodes":200000,"limit":400,"what":"throughput","callers":8,"mode":"views of one source","callsPerSecond":14676}
+{"nodes":200000,"limit":400,"what":"throughput","callers":8,"mode":"one session","callsPerSecond":14688}

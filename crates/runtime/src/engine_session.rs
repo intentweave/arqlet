@@ -245,6 +245,97 @@ impl EngineSession {
         self.pending.is_some()
     }
 
+    /// Provisional (ADR 0033 step 2): the session part of a view over a shared source (`crate::views`): starts on the snapshot an
+    /// import of the source's graph gave and answers as that import does (state, scene and counts of a bounded selection).
+    pub(crate) fn start_view(
+        &mut self,
+        snapshot: Snapshot,
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        self.load(snapshot);
+        let mut answer = self.summary(with_scene)?;
+        self.add_import_counts(&mut answer);
+        Ok(answer)
+    }
+
+    /// `start_view` for a view that opens without laying out (`layout: "defer"`, #350): the placeholder snapshot of the
+    /// import and its first layout pending; the layout is made by the first request that needs the drawing.
+    pub(crate) fn start_view_deferred(
+        &mut self,
+        snapshot: Snapshot,
+        initial: crate::deferred::Initial,
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        self.load(snapshot);
+        self.pending = Some(Pending::first(initial));
+        let mut answer = self.summary(with_scene)?;
+        self.add_import_counts(&mut answer);
+        Ok(answer)
+    }
+
+    /// Takes over what a view's cache built (see `QueryCache::adopt`), checked against this session's graph and content.
+    pub(crate) fn adopt_reads(&mut self, view: &crate::query::QueryCache) {
+        if let Some(s) = self.snapshot.as_ref() {
+            self.query_cache.adopt(view, s.whole_graph(), &self.content);
+        }
+    }
+
+    /// Whether the view's first layout (or one a patch deferred) is still to be made.
+    pub(crate) fn layout_is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// The answer with the fields a pending layout adds (`details` of a placeholder says the drawing is pending).
+    pub(crate) fn answer_with_pending(&self, answer: Value) -> Value {
+        self.with_pending(answer)
+    }
+
+    /// The source's writer never draws: what its deferred patches recorded (ids by the thousand after many writes, and the
+    /// prepared import of the first layout) is not needed and is let go after each write. The layout stays pending.
+    pub(crate) fn forget_pending_changes(&mut self) {
+        if let Some(p) = self.pending.as_mut() {
+            *p = Pending::new(p.layout_revision, 0);
+        }
+    }
+
+    /// The snapshot as it is (no layout is pending in a view).
+    pub(crate) fn snapshot_ref(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    /// The parts a view reads through, beside its snapshot: the content and the query store of the source's writer.
+    pub(crate) fn content_ref(&self) -> &crate::content::Content {
+        &self.content
+    }
+
+    pub(crate) fn query_cache_ref(&self) -> &crate::query::QueryCache {
+        &self.query_cache
+    }
+
+    /// Builds what a read of the query store needs (index, tree) for the snapshot, so that the views sharing it read at once.
+    pub(crate) fn warm_reads(&mut self) {
+        if let Some(snapshot) = self.snapshot.as_ref() {
+            self.query_cache.warm(snapshot);
+        }
+    }
+
+    /// A view that replaces its drawing with a rebuilt one goes on counting from the one it replaces, so that a host's
+    /// `expectedRevision` and `expectedLayoutVersion` of the old drawing stay stale.
+    pub(crate) fn count_on_from(&mut self, revision: u64, layout_version: u64) {
+        if let Some(s) = self.snapshot.as_mut() {
+            s.revision = s.revision.max(revision);
+            s.layout_version = s.layout_version.max(layout_version);
+        }
+    }
+
+    /// `heap_estimate` of a view: its own parts, not the whole graph and the query structures it shares with its source.
+    pub(crate) fn heap_estimate_beside(
+        &self,
+        shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+    ) -> usize {
+        self.heap_estimate_rest_beside(shared) + self.query_cache.heap_bytes_unshared()
+    }
+
     /// Starts the session on a snapshot (a hand-over from another engine, or a saved one).
     pub fn load(&mut self, snapshot: Snapshot) {
         self.weight_rest.set(None);
@@ -1095,7 +1186,18 @@ impl EngineSession {
 
     /// The parts of `heap_estimate` that only a request that is not `reads_only` changes.
     fn heap_estimate_rest(&self) -> usize {
+        self.heap_estimate_rest_beside(None)
+    }
+
+    /// `heap_estimate_rest`, leaving out the whole graph `shared` (a view's weight beside its source's, ADR 0033 step 2).
+    fn heap_estimate_rest_beside(
+        &self,
+        shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+    ) -> usize {
         use crate::memory;
+        let is_shared = |g: &std::sync::Arc<arqlet_model::Graph>| {
+            shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, g))
+        };
         let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
@@ -1105,13 +1207,14 @@ impl EngineSession {
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);
         if let Some(s) = &self.snapshot {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
-            total += memory::graph(source)
-                + memory::boxes(&s.boxes)
-                + memory::routes(&s.routes, s.routes.capacity());
+            if !s.source_graph.as_ref().is_some_and(is_shared) {
+                total += memory::graph(source);
+            }
+            total += memory::boxes(&s.boxes) + memory::routes(&s.routes, s.routes.capacity());
             if s.source_graph.is_some() {
                 total += memory::graph(&s.graph);
             }
-            if let Some(full) = &s.full_graph {
+            if let Some(full) = s.full_graph.as_ref().filter(|f| !is_shared(f)) {
                 total += memory::graph(full);
             }
             if let Some(structure) = &s.structure {

@@ -1,0 +1,12 @@
+{"nodes":1000000,"limit":400,"what":"source","heapMB":415.4,"ms":1878}
+{"nodes":1000000,"limit":400,"what":"view","views":1,"heapMB":444.8,"extraViewMB":29.5,"openMs":15671}
+{"nodes":1000000,"limit":400,"what":"view","views":2,"heapMB":474.3,"extraViewMB":29.5,"openMs":15752}
+{"nodes":1000000,"limit":400,"what":"views warm","views":2,"heapMB":517.4}
+{"nodes":1000000,"limit":400,"what":"session","sessions":1,"extraSessionMB":338.3}
+{"nodes":1000000,"limit":400,"what":"session","sessions":2,"extraSessionMB":338.3}
+{"nodes":1000000,"limit":400,"what":"throughput","callers":1,"mode":"views of one source","callsPerSecond":1879}
+{"nodes":1000000,"limit":400,"what":"throughput","callers":1,"mode":"sessions","callsPerSecond":1822}
+{"nodes":1000000,"limit":400,"what":"throughput","callers":1,"mode":"one session","callsPerSecond":1892}
+{"nodes":1000000,"limit":400,"what":"throughput","callers":2,"mode":"views of one source","callsPerSecond":2991}
+{"nodes":1000000,"limit":400,"what":"throughput","callers":2,"mode":"sessions","callsPerSecond":2498}
+{"nodes":1000000,"limit":400,"what":"throughput","callers":2,"mode":"one session","callsPerSecond":2538}

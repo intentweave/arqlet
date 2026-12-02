@@ -1,0 +1,107 @@
+// Provisional (ADR 0033 step 2, #366): views over a shared source through the native module. A view answers what a session with
+// the same steps answers (apart from `sourceRevision`), reads of several views run together, and a write to the source makes the
+// views catch up. Needs the native module (see index.test.mjs).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {loadNativeEngine, nativeAvailable, nativeLoadError} from './index.js';
+
+const native = nativeAvailable();
+if (!native && (process.env.CI || process.env.ARQLET_REQUIRE_NATIVE)) throw nativeLoadError();
+const skip = native ? false : 'no native module';
+
+function graph(n) {
+  const nodes = [];
+  for (let d = 0; d < 6; d++) nodes.push({id: `d${d}`, kind: 'directory', label: `Dir ${d}`});
+  for (let i = 0; i < n; i++) nodes.push({id: `f${i}`, kind: 'file', label: `file-${i}.rs`, parentId: `d${i % 6}`});
+  const edges = Array.from({length: n}, (_, i) => ({id: `e${i}`, kind: 'calls', source: `f${i}`, target: `f${(i * 7 + 3) % n}`}));
+  return {nodes, edges};
+}
+
+const plain = ({sourceRevision, caughtUp, view, ...rest}) => rest;
+
+test('a view answers what a session with the same steps answers', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const g = graph(60);
+  const source = await engine.openSource(g);
+  assert.equal(source.info.sourceRevision, 1);
+  const view = await source.openView({limit: 20});
+  const session = await engine.openSession();
+  const imported = await session.run({op: 'import', graph: g, limit: 20});
+  assert.deepEqual(plain(view.opened), plain(imported));
+  for (const step of [
+    {op: 'toggle', nodeId: 'd0'},
+    {op: 'neighbourhood', nodeId: 'f1', hops: 2},
+    {op: 'details', nodeId: 'f1'},
+    {op: 'find', query: 'file-1'},
+    {op: 'direction', direction: 'tb'},
+    {op: 'scene'},
+  ]) {
+    const a = await view.run(step);
+    assert.equal(a.sourceRevision, 1);
+    assert.deepEqual(plain(a), plain(await session.run(step)), JSON.stringify(step));
+  }
+});
+
+test('reads of several views run together and answer as one after the other', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(400));
+  const views = await Promise.all([20, 20, 40].map(limit => source.openView({limit})));
+  const requests = Array.from({length: 30}, (_, i) => ({op: 'neighbourhood', nodeId: `f${i * 7}`, hops: 2}));
+  const expected = [];
+  for (const v of views) expected.push(await Promise.all(requests.map(r => v.run(r))));
+  const again = await Promise.all(views.map(v => Promise.all(requests.map(r => v.run(r)))));
+  assert.deepEqual(again, expected);
+  const list = engine.sourcesAndViews();
+  assert.equal(list.sources.length, 1);
+  assert.equal(list.views.length, 3);
+});
+
+test('a write to the source makes the views catch up, and a closed view or source is unknown', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const a = await source.openView({limit: 20});
+  const b = await source.openView({limit: 20, options: {direction: 'tb'}});
+  await a.run({op: 'toggle', nodeId: 'd0'});
+  const write = await source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: [{id: 'ex', kind: 'calls', source: 'f1', target: 'extra'}]}});
+  assert.equal(write.ok, true, write.error);
+  assert.equal(write.sourceRevision, 2);
+  const answer = await a.run({op: 'details', nodeId: 'extra'});
+  assert.equal(answer.ok, true, answer.error);
+  assert.equal(answer.sourceRevision, 2);
+  assert.equal(answer.caughtUp.rebuilt, true);
+  assert.equal(answer.caughtUp.replayed, 1);
+  const refused = await a.run({op: 'patch', patch: {}});
+  assert.equal(refused.ok, false);
+  assert.equal((await b.run({op: 'details', nodeId: 'extra'})).caughtUp.from, 1);
+  assert.deepEqual(await a.close(), {ok: true});
+  assert.equal((await a.run({op: 'scene'})).ok, false);
+  assert.equal((await b.run({op: 'scene'})).ok, true);
+  assert.deepEqual(await source.close(), {ok: true});
+  assert.equal((await b.run({op: 'scene'})).ok, false);
+  assert.equal(engine.sourcesAndViews().sources.length, 0);
+});
+
+test('a view read can be cancelled with an AbortSignal', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const view = await source.openView({limit: 20});
+  const controller = new AbortController();
+  controller.abort();
+  const answer = await view.run({op: 'details', nodeId: 'f1'}, {signal: controller.signal});
+  assert.equal(answer.cancelled, true);
+  assert.equal((await view.run({op: 'details', nodeId: 'f1'})).ok, true);
+});
+
+test('a source write can be refused as stale, and a view can open without a layout', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const patch = id => ({op: 'patch', patch: {nodes: [{id, kind: 'file', label: id, parentId: 'd1'}], edges: []}});
+  assert.equal((await source.write({...patch('w1'), expectedSourceRevision: 1})).sourceRevision, 2);
+  const stale = await source.write({...patch('w2'), expectedSourceRevision: 1});
+  assert.equal(stale.ok, false);
+  assert.equal(stale.stale, true);
+  const view = await source.openView({limit: 20, layout: 'defer'});
+  assert.equal(view.opened.layoutPending, true);
+  assert.equal((await view.run({op: 'details', nodeId: 'w1'})).ok, true);
+  assert.equal((await view.run({op: 'content'})).ok, false);
+});

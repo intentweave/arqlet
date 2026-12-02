@@ -1,0 +1,71 @@
+# ADR 0033, addendum: views over a shared source (#366)
+
+Date: 2026-12-02.
+Status: proposed; the first slice of step 2 is built, provisional (#366). Builds on [ADR 0033](0033-shared-source-many-views.md)
+and its [addendum on concurrent reads](0033-addendum-concurrent-reads.md) (#353). The canonical descriptor and `viewKey` (#367) and
+leases (#368) are not part of it.
+
+## What is built
+
+A **source** (`arqlet_runtime::views::Source`) holds what is the same for every client of a data set: the whole graph, the query
+store (index, tree, row maps, property indexes) and the content. A **view** (`views::View`) holds what one client chose and what
+that derives: a `ViewState` (the view limit, the options, the edits it accepted, the source revision it is on) and a drawing (the
+snapshot of the view's selection, an `EngineSession` that holds no graph or content of its own beyond that selection) with a cache
+of reads. `shared_views::SharedViewStore` keeps sources and views by handle for a process (native, `@arqlet/node`) and in the WASM
+module (one thread, the same store); `EngineSource` and `EngineView` are the API of `@arqlet/engine-client` and `@arqlet/node`
+(`openSource(graph)`, `source.openView({limit, options})`, `source.write(request)`, `view.run(request)`, `close`).
+
+- **Sharing.** The whole graph is one `Arc<Graph>`: a view's selection (`prepare_import_shared`) takes it as the snapshot's whole
+  graph, and a view of a graph within its limit shares it as its structure. The query store's index, tree, row maps and property
+  indexes are reference counted (`QueryCache` keeps them in `Arc`s; a session holds the only reference, so changing them in place
+  copies nothing and a session's answers and weight are unchanged): `QueryCache::share_for` gives a view a cache over the same
+  objects, with its own structure and view data. A read that builds something the source's cache lacks (the row maps of a
+  property read, a property index) hands it to the source afterwards (`adopt`), so the next view shares it. A graph of more nodes
+  than the view limit is the case measured; a graph within the limit and without a derived structure is copied by a view (it is
+  at most 10 000 nodes).
+- **The source's writer** is an `EngineSession` over the whole graph with an empty view (a bounded import of limit 1, never laid
+  out, in the session mode `onDemand`). It takes `patch`, `payload`, `change` and `diff` with `apply` exactly as a session does (a
+  patch carries the index over). Each successful write publishes the next **source revision** (1 at open). The writer is the
+  step 1 object: one revision in place under the write lock, readers under the read lock. A write does not touch the views.
+- **Locks.** The store's book, then the view, then the source. A read of a view takes view and source shared (any number at once,
+  also on one view); a read that must build, and an edit, take the view exclusively and the source shared (edits of different
+  views run at once and none holds the source's write lock); a write takes the source exclusively and waits for the readers.
+- **Staleness.** A view on revision N when the source is at N+1 is stale. Its next request first catches up and the answer says
+  so: `caughtUp: {from, to, rebuilt, replayed, skipped}`. When only the content changed (`graphChanged: false`) the view keeps
+  its drawing and reads on; when the graph changed the view is drawn again from its state on the new graph, its accepted edits
+  replayed in order (an edit that no longer applies is dropped and counted in `skipped`). The drawing is not patched
+  incrementally in this slice: a catch-up costs one layout and the replay (a view may be bounded, so the layout is). Its `revision`
+  and `layoutVersion` go on counting from the drawing it replaces, so a host's expected values from before are refused. Every
+  answer of a view names `sourceRevision`; a view never answers an older revision silently.
+- **What a view refuses.** `patch`, `payload`, `change`, `diff`, `add` (the graph and the content are the source's; add nodes with a
+  patch to the source), `content`, `changesSince`, `revisionKey` (the content and the change log are the source's), `release`,
+  `layoutMode`, `import`, `load`, `keep` and `recall` (a view is opened, not imported; its state is its edits), each with a reason.
+  `memory` answers for the view alone (`scope: "view"`, beside the source's weight). `layout: "defer"` at `openView` opens without laying out.
+- **Source writes** take `expectedSourceRevision` (refused as stale when the source has moved on) and refuse `expectedRevision` and
+  `expectedLayoutVersion`. The writer's record of deferred patches is let go after each write. What a catch-up cannot replay is answered
+  in `caughtUp.dropped` and kept in `ViewState.dropped`; a request that names a drawing from before such a catch-up is refused. The other operations are the session's:
+  edits (toggle, reveal, direction, ...), `scene`, `export`, `trace`, `peek`, `columns` and so on, on the view's drawing.
+- **Eviction.** One limit in bytes over all (`sessionBytes` for the native engine's views). A source is weighed once (graph,
+  content, read structures), a view by its own drawing and what its cache holds alone. Over the limit the least recently used idle
+  view goes first (it answers `{unknown: "view"}`; the host opens it again from its state), then an idle source that no view holds.
+  A source that views hold is not dropped for the limit (the limit is soft); closing a source closes its views (they answer
+  unknown). The alternative of dropping a source and giving its views "unknown" is not built.
+- **The session is unchanged.** `EngineSession` is still one object holding source and view; its answers, fingerprints and
+  platform parity are the same bytes. Expressing it as a source plus one view is not done.
+
+## Measured
+
+`benchmarks/results/views-memory-20261202.md`: the live heap of the native module per extra view and per extra session at 200k
+nodes, and calls per second with K views against K sessions. See there for machine, revision and load.
+
+## Remains of step 2
+
+- The session as a source plus one view (one implementation of the two parts; today the writer is a session and a view's drawing
+  is a session without content).
+- Catch-up by applying the patch to the view's projection and drawing instead of drawing again.
+- Reads that need no view (`query`, traversals, `find` without `shownAs`) answered by the source directly.
+- Several revisions kept for views that still name an old one (a view now always catches up to the current revision).
+- `ViewState` is the struct #367 serializes (limit, options, edits); pinned positions and measured sizes are part of the
+  edits it keeps today, not a separate state.
+- Note (performance, not changed): a source write while views still hold the old revision copies the whole index (`Arc::make_mut`
+  of the shared index, once per write); the old copy lives until the views catch up.
