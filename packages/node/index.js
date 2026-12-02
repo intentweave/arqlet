@@ -70,7 +70,7 @@ export function nativeLoadError(options) {
   try { nativeBinding(options); return null; } catch (error) { return error; }
 }
 
-const READS = new Set(['query', 'neighbourhood', 'details', 'find']);
+const READS = new Set(['query', 'neighbourhood', 'details', 'find', 'trace']);
 
 const views = {f32: Float32Array, u32: Uint32Array, i32: Int32Array, f64: Float64Array};
 
@@ -88,7 +88,7 @@ function typed(listed, buffers) {
   return result;
 }
 
-// Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`) of one
+// Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`, `trace`) of one
 // session (or one view, #366) run at the same time (the engine answers them from one revision, each as if alone): a read waits for
 // the last call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of
 // libuv's pool (`UV_THREADPOOL_SIZE`, default 4); the pool also serves other sessions.
@@ -115,7 +115,7 @@ function orderedCalls() {
 // is not one is just as correct treated as a write.)
 const isRead = body => {
   // The engine's limit is in bytes (UTF-8), not in UTF-16 units: a text of 20000 characters of 4 bytes is past it.
-  if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find)"/.test(body)) return false;
+  if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find|trace)"/.test(body)) return false;
   try { return READS.has(JSON.parse(body).op); } catch { return false; }
 };
 

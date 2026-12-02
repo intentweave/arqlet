@@ -4604,6 +4604,11 @@ pub struct TraceAnswer {
     pub visible: VisibleParts,
     /// Hops of every visible node from the path through the drawn edges (for fading); unreachable nodes are left out.
     pub distance: BTreeMap<String, usize>,
+    /// Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the search short (`true`: no path
+    /// was found within the budget, so the trace is empty; the same for a given budget). Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub truncated: Option<bool>,
 }
 
 /// Provisional (view details): the answer of `details` (besides `ok`) for a node or an edge: what the engine knows about it

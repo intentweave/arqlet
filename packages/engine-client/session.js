@@ -688,11 +688,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     /**
      * Provisional (path cut-out): the paths from `from` to `to` in the current snapshot (read only, nothing changes):
      * `{ok, found, reversed, length, nodes, edges, visible: {nodes, routes}, distance}`. `mode`: `shortest` (default) or
-     * `all`. `edgeKinds`: follow only edges of these kinds (default: every edge).
+     * `all`. `edgeKinds`: follow only edges of these kinds (default: every edge). Provisional (#353): `maxSteps` and
+     * `overBudget: 'answer'` bound the search as for `neighbourhood` (steps: edge ends of the nodes expanded); a cut answer is
+     * an empty trace with `truncated: true` (no path found within the budget). `signal` cancels the call.
      */
-    async trace(from, to, {mode = 'shortest', edgeKinds} = {}) {
+    async trace(from, to, {mode = 'shortest', edgeKinds, maxSteps, overBudget, signal} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
-      return call({op: 'trace', snapshot, from, to, mode, ...(edgeKinds ? {edgeKinds} : {})});
+      return call({op: 'trace', snapshot, from, to, mode, ...(edgeKinds ? {edgeKinds} : {}),
+        ...budgetOf({maxSteps, overBudget})}, {signal});
     },
 
     /**
@@ -822,7 +825,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     },
 
     /**
-     * Provisional (#353, for `find`, `details`, `neighbourhood` and `query`): `maxSteps` bounds the work of the call in deterministic
+     * Provisional (#353, for `find`, `details`, `neighbourhood`, `trace` and `query`): `maxSteps` bounds the work of the call in deterministic
      * steps (`find`: nodes looked at; `details`: nodes below the node and edges a line is checked for; `neighbourhood`: edge ends
      * of the levels expanded; `query`: see there); beyond it the call fails (`{ok: false, error: '... stopped after N steps (the
      * work budget is M)'}`), or with `overBudget: 'answer'` answers what the budget allowed and `truncated: true` (`false`

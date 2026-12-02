@@ -239,7 +239,7 @@ export type DetailTarget = {nodeId: string; edgeId?: never} | {edgeId: string; n
 /** The answer of a read-only request (`trace`, `neighbourhood`): its fields beside `ok: true`, or the error. */
 /**
  * Provisional (#353): the work budget and cancel of a read. `maxSteps` bounds the call in deterministic steps (`find`: nodes looked
- * at; `details`: nodes below the node and edges a line is checked for; `neighbourhood`: edge ends of the levels expanded);
+ * at; `details`: nodes below the node and edges a line is checked for; `neighbourhood`: edge ends of the levels expanded; `trace`: edge ends of the nodes the search expands);
  * beyond it the call fails with `... stopped after N steps (the work budget is M)`, or with `overBudget: 'answer'` answers what
  * the budget allowed with `truncated: true` (`false` when it was enough; the same answer for a given budget). Without
  * `maxSteps` the answer is the one it always was. `signal` cancels the call: it answers `{ok: false, cancelled: true, error:
@@ -371,8 +371,16 @@ export interface Session {
    * Provisional (path cut-out): the paths between two nodes of the current snapshot, read only. `visible` names the boxes
    * and routes of the current view that carry them; `distance` the hops of every visible node from the path.
    * `edgeKinds`: the paths follow only edges of these kinds (default: every edge).
+   *
+   * Provisional (#353): `maxSteps` and `overBudget` bound the search (see {@link BudgetInit}; steps are the edge ends of the nodes
+   * the search expands); with `overBudget: 'answer'` a cut answer is an empty trace (`found: false`) with `truncated: true`, and
+   * `truncated: false` says there is really no path. `signal` cancels the call.
    */
-  trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<TraceAnswer>>;
+  trace(
+    from: string,
+    to: string,
+    init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]} & BudgetInit,
+  ): Promise<ReadAnswer<TraceAnswer>>;
   /**
    * Provisional: the nodes within `hops` edges (default 1) of a node or of each of a list, read only, answered as
    * `trace` (`nodes`, `edges`, `visible`, `distance`) plus the `hops` of every node; `nodes` can go to `reveal`.

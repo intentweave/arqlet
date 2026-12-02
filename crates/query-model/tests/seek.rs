@@ -222,6 +222,12 @@ fn cases(graph: &Graph) -> Vec<BTreeMap<String, Value>> {
     ]
 }
 
+/// Whether the query may take an id seek (it names `id` or `elementId` in a pattern or a `WHERE`), whose steps are not the scan's
+/// (#390). Generous: a query it wrongly names is still checked against the scan's answer.
+fn takes_id_seek(q: &str) -> bool {
+    (q.contains("id") || q.contains("Id")) && (q.contains("WHERE") || q.contains('{'))
+}
+
 fn same_everywhere(seed: u64, n: usize, repeat: bool) {
     let (graph, payload) = world(seed, n, repeat);
     let store = ModelStore::new(&graph, &payload);
@@ -238,10 +244,27 @@ fn same_everywhere(seed: u64, n: usize, repeat: bool) {
                     };
                     let fast = run(&q, &store, &p, limits);
                     let slow = run(&q, &plain, &p, limits);
-                    assert_eq!(
-                        format!("{fast:?}"),
-                        format!("{slow:?}"),
+                    let (fast, slow) = (format!("{fast:?}"), format!("{slow:?}"));
+                    let context = format!(
                         "seed {seed} n {n} repeat {repeat}: {q} with {p:?} under {limits:?}"
+                    );
+                    if !takes_id_seek(&q) || fast == slow {
+                        assert_eq!(fast, slow, "{context}");
+                        continue;
+                    }
+                    // #390: an id seek charges its candidates, not the nodes the scan walks: the steps (and so where a work
+                    // budget stops) differ. What it answers does not: an answer that is not the work budget's error is the
+                    // scan's answer with all the budget it needs.
+                    let roomy = Limits {
+                        max_steps: 20_000_000,
+                        ..limits
+                    };
+                    let reference = format!("{:?}", run(&q, &plain, &p, roomy));
+                    // (A row-limit error says after how many steps, which differs too: compare the text up to it.)
+                    let upto = |r: &str| r.split(" after ").next().unwrap_or(r).to_string();
+                    assert!(
+                        fast.contains("the work budget is") || upto(&fast) == upto(&reference),
+                        "{context}: {fast} against {reference}"
                     );
                 }
             }
@@ -549,11 +572,110 @@ fn a_where_seek_keeps_the_row_limit_of_the_scan() {
             let slow = run(q, &plain, &x, limits);
             // Below the node count the scan itself is over the limit; above it only a later operation of the scan's
             // answer can be, which the seek does not reach (cheaper by design): then an answer equals the scan's.
+            // (#390: the error says after how many steps, which an id seek counts by its candidates: the text up to it.)
+            let upto = |r: &str| r.split(" after ").next().unwrap_or(r).to_string();
             if max_rows < graph.nodes.len() {
-                assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+                assert_eq!(
+                    upto(&format!("{fast:?}")),
+                    upto(&format!("{slow:?}")),
+                    "{q} {max_rows}"
+                );
             } else if slow.is_ok() {
                 assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
             }
         }
     }
+}
+
+/// #390: an id seek charges the candidates it yields (and a constant), not the nodes of the graph: an anchored query on a graph of
+/// 50 000 nodes runs under a work budget of 10 000, in the forms that name the id, with the rows the scan gives.
+#[test]
+fn an_anchored_six_hop_query_runs_under_a_budget_below_the_node_count() {
+    let n = 50_000usize;
+    let nodes: Vec<_> = (0..n)
+        .map(|i| serde_json::json!({"id": format!("n{i}"), "kind": "a", "label": format!("l{i}")}))
+        .collect();
+    // A chain with a shortcut every 7 nodes, so that the hops fan out a little.
+    let mut edges: Vec<_> = (0..n - 1)
+        .map(|i| {
+            serde_json::json!({"id": format!("e{i}"), "kind": "r",
+            "source": format!("n{i}"), "target": format!("n{}", i + 1)})
+        })
+        .collect();
+    for i in (0..n - 9).step_by(7) {
+        edges.push(serde_json::json!({"id": format!("s{i}"), "kind": "r",
+            "source": format!("n{i}"), "target": format!("n{}", i + 9)}));
+    }
+    let graph: Graph =
+        serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap();
+    let payload = Payload::default();
+    let store = ModelStore::new(&graph, &payload);
+    let x = BTreeMap::from([("s".to_string(), Value::String("n100".into()))]);
+    let tight = Limits {
+        max_steps: 10_000,
+        ..Limits::default()
+    };
+    let roomy = Limits {
+        max_steps: 20_000_000,
+        ..Limits::default()
+    };
+    for q in [
+        "MATCH (a {id: $s})-[]->(b)-[]->(c)-[]->(d)-[]->(e)-[]->(f)-[]->(g) RETURN id(g) ORDER BY id(g)",
+        "MATCH (a) WHERE id(a) = $s MATCH (a)-[*6]->(g) RETURN DISTINCT id(g) ORDER BY id(g)",
+        "MATCH (a:a)-[]->(b)-[]->(c)-[]->(d)-[]->(e)-[]->(f)-[]->(g) WHERE id(a) = $s RETURN id(g) ORDER BY id(g)",
+        "MATCH (a) WHERE id(a) IN [$s, 'n7'] MATCH (a)-[*1..6]->(g) RETURN count(g) AS c",
+    ] {
+        let seeked = run(q, &store, &x, tight);
+        let seeked = seeked.unwrap_or_else(|e| panic!("{q}: {e:?}"));
+        assert!(!seeked.rows.is_empty(), "{q}");
+        // The scan gives the same rows with the budget it needs; with this one it walks out of it.
+        let scan = run(q, &Plain(&store), &x, roomy).unwrap();
+        assert_eq!(seeked, scan, "{q}");
+        assert!(run(q, &Plain(&store), &x, tight).is_err(), "{q}");
+    }
+}
+
+/// #390: the steps of an id seek are the lookup of each input row and one for each candidate (one more for each the fused
+/// `WHERE` is evaluated for): a budget just under that is a work-budget error, and the answer is the same under any budget.
+#[test]
+fn an_id_seek_charges_its_candidates_and_a_constant() {
+    let (graph, payload) = world(31, 40, false);
+    let store = ModelStore::new(&graph, &payload);
+    let x = BTreeMap::from([("x".to_string(), Value::String(graph.nodes[5].id.clone()))]);
+    let steps_of = |q: &str| {
+        // The least budget under which the query answers.
+        (0u64..200)
+            .find(|&m| {
+                run(
+                    q,
+                    &store,
+                    &x,
+                    Limits {
+                        max_steps: m,
+                        ..Limits::default()
+                    },
+                )
+                .is_ok()
+            })
+            .unwrap()
+    };
+    // One candidate. The pattern form: 1 (lookup) + 1, and the `RETURN` takes 1 for the row.
+    assert_eq!(steps_of("MATCH (n {id: $x}) RETURN n.id"), 3);
+    // The `WHERE` form fused with the scan: the lookup, the candidate, the filter once for it, and the `RETURN`.
+    assert_eq!(steps_of("MATCH (n) WHERE id(n) = $x RETURN n.id"), 4);
+    let err = run(
+        "MATCH (n {id: $x}) RETURN n.id",
+        &store,
+        &x,
+        Limits {
+            max_steps: 2,
+            ..Limits::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.message
+            .contains("stopped after 3 steps (the work budget is 2)"),
+        "{err:?}"
+    );
 }

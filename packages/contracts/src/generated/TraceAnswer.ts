@@ -10,4 +10,9 @@ export type TraceAnswer = { found: boolean, reversed: boolean, length: number | 
 /**
  * Hops of every visible node from the path through the drawn edges (for fading); unreachable nodes are left out.
  */
-distance: { [key in string]: number }, };
+distance: { [key in string]: number },
+/**
+ * Provisional (#353): with `overBudget: "answer"`, whether the work budget (`maxSteps`) cut the search short (`true`: no path
+ * was found within the budget, so the trace is empty; the same for a given budget). Omitted otherwise.
+ */
+truncated?: boolean, };
