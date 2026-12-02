@@ -98,6 +98,16 @@ fill?: OverviewFill,
  */
 movement?: OverviewMovement,
 /**
+ * Provisional (ADR 0034), for a request with `focus`: whether the focus node stands where it stood (the anchor held).
+ * It does not when its new group or container had nothing carried to hold it: it is placed fresh, and
+ * `focus_displacement` says how far it moved.
+ */
+focusHeld?: boolean,
+/**
+ * Provisional (ADR 0034): how far the focus node moved from its earlier place, when it was not held.
+ */
+focusDisplacement?: number,
+/**
  * Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
  * shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
  * of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is

@@ -122,6 +122,8 @@ mod overview_budget;
 mod overview_fill;
 #[path = "overview_leftovers.rs"]
 mod overview_leftovers;
+#[path = "overview_lenses.rs"]
+mod overview_lenses;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]

@@ -29,7 +29,9 @@ function fakeEngine(log = []) {
       run(request) {
         log.push([request.op, id]);
         switch (request.op) {
-          case 'estimate': return {ok: true, estimate: {bytes: BYTES_PER_NODE * request.request.graph.nodes.length}};
+          case 'estimate':
+            if (request.request.op === 'import' && request.request.limit === undefined) return {ok: false, error: 'Missing limit'};
+            return {ok: true, estimate: {bytes: BYTES_PER_NODE * request.request.graph.nodes.length}};
           case 'memory': return {ok: true, total: BYTES_PER_NODE * (graph?.nodes.length ?? 0)};
           case 'import': graph = request.graph; revision++; content = {nodes: {}, edges: {}}; return {ok: true, ...state()};
           case 'payload':
@@ -335,6 +337,14 @@ test('queued calls keep their source from being evicted', async () => {
   await Promise.all([first, queued, c]);
   assert.deepEqual(cache.stats().sources.map(s => s.sourceId).sort(), ['a', 'c']);
   assert.equal(log.filter(([op]) => op === 'import').length, 3);   // no reload of `a`
+});
+
+test('an import without importLimit is estimated with the default limit and no failure is counted (#380)', async () => {
+  const engine = fakeEngine();
+  const source = fakeSource({a: {revision: 1, ids: nodes(5)}});
+  const cache = createSourceCache({source, engine, budgetBytes: 100000});
+  await cache.use('a', () => {});
+  assert.equal(cache.stats().estimateFailures, 0);
 });
 
 test('a failed estimate admits a conservative size and is counted', async () => {

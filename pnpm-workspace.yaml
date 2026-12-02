@@ -2,3 +2,4 @@ packages:
   - packages/*
   - apps/*
   - examples/react-flow
+  - tests/e2e

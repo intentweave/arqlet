@@ -1,0 +1,17 @@
+{
+  "name": "arqlet-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end suite (provisional, #384): drives the public packages and checks every answer against independent references (PGlite, a twin import, native vs WASM). Not published.",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"*.test.mjs\"",
+    "test:large": "E2E_LARGE=1 node --test --test-concurrency=1 \"*.test.mjs\""
+  },
+  "dependencies": {
+    "@arqlet/engine-client": "workspace:*",
+    "@arqlet/node": "workspace:*"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
+  }
+}

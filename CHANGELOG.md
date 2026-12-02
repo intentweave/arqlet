@@ -16,6 +16,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   Measurements: `benchmarks/results/views-memory-20261202.md`. Remains: the session as a source plus one view, patching a view
   instead of drawing it again after a write, sources read without a view (docs/adr/0033-addendum-views-over-a-source.md).
 
+- **Overview lenses: named viewpoints on the same graph (#356, ADR 0034; provisional, opt-in).** `lenses: {name: {groups?, options?,
+  configSet?, intent?, depth?}}` on an overview request registers lenses (a session keeps the last ones given; the client resends them) and
+  `lens: name` applies one, so a host switches between folder path, modules, containment ... without a new import. A lens only
+  groups and hides (the representation of its `configSet` and `intent`; the overview has no separate filter) and holds no per-user
+  state, which belongs to the view (ADR 0033). The request's `options` merge with the lens's; a key both give is refused. A
+  switch A, B, A gives the answers of fresh requests; without the fields answers are unchanged. `focus: nodeId` keeps a node at
+  its earlier place across a switch: it and its linked neighbours in its new group are anchors, held where they started in
+  every container while the rest settles around them (`benchmarks/results/lenses-20261202.md`). `depth: n` in a lens cuts
+  every path to its first `n` steps, so deeper groups fold into their ancestor. Typed in `@arqlet/contracts`
+  (`LensDefinition`) and `session.d.ts`. Multiple membership is a next step in the ADR.
+
 - **Budget and cancel per read (#353; provisional, ADR 0033 addendum, section 4).** `neighbourhood`, `details` and `find` take
   `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`) as `query` does: the work is counted in deterministic steps,
   a call that goes over fails with `... stopped after N steps (the work budget is M)` or, with `"answer"`, answers what the budget

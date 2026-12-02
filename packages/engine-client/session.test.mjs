@@ -243,6 +243,88 @@ test('an overview session keeps the graph in the engine and answers as one that 
   await kept.close();
 });
 
+test('an overview session switches between lenses without a new graph (ADR 0034)', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const lenses = {
+    parity: {groups: Object.fromEntries(ids.map((id, i) => [id, [`p${i % 2}`]]))},
+    thirds: {groups: Object.fromEntries(ids.map((id, i) => [id, [{id: `t:${i % 3}`, label: `third ${i % 3}`}]]))},
+  };
+  const options = {communities: 0};
+  const fresh = async name => {
+    const s = createOverviewSession(engine, {resident: false});
+    const a = await s.open(graph, {options: {...options, groups: lenses[name].groups}});
+    await s.close();
+    return a;
+  };
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    assert.deepEqual(await s.open(graph, {options, lenses, lens: 'parity'}), await fresh('parity'));
+    assert.deepEqual(await s.layOut({options, lens: 'thirds'}), await fresh('thirds'));
+    assert.deepEqual(await s.layOut({options, lens: 'parity'}), await fresh('parity'));
+    const carried = await s.layOut({options, lens: 'thirds', start: {carry: true}});
+    assert.equal(carried.ok, true, carried.error);
+    const refused = await s.layOut({options, lens: 'nope'});
+    assert.equal(refused.ok, false);
+    await s.close();
+  }
+});
+
+test('lenses survive a release of the engine session\'s overview (resent with the lens)', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const lenses = {a: {groups: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]))}, b: {groups: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))}};
+  const options = {communities: 0};
+  let kept;
+  const run = Object.assign((...args) => engine(...args), {openSession: () => (kept = engine.openSession())});
+  const s = createOverviewSession(run);
+  assert.equal((await s.open(graph, {options, lenses, lens: 'a'})).ok, true);
+  const released = await kept.run({op: 'release', parts: ['overview']});
+  assert.equal(released.ok, true, released.error);
+  const again = await s.open(graph, {options, lens: 'b'});
+  assert.equal(again.ok, true, again.error);
+  const plain = createOverviewSession(engine, {resident: false});
+  assert.deepEqual(again, await plain.open(graph, {options: {...options, groups: lenses.b.groups}}));
+  await s.close();
+});
+
+test('a focus keeps its node in place across a lens switch', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const lenses = {a: {groups: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]))}, b: {groups: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))}};
+  const options = {communities: 0};
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    const first = await s.open(graph, {options, lenses, lens: 'a'});
+    const focus = ids[1];
+    const at = o => [o.x[o.ids.indexOf(focus)], o.y[o.ids.indexOf(focus)]];
+    const switched = await s.layOut({options, lens: 'b', focus});
+    assert.equal(switched.ok, true, switched.error);
+    assert.deepEqual(at(switched.overview), at(first.overview));
+    assert.equal(switched.overview.focusHeld, true);
+    const missing = await s.layOut({options, lens: 'a', focus: 'nope'});
+    assert.equal(missing.ok, false);
+    await s.close();
+  }
+});
+
+test('a lens depth cuts the paths, in both kinds of session', {skip: !engine}, async () => {
+  const ids = graph.nodes.map(n => n.id);
+  const deep = Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`, `b${i % 3}`]]));
+  const cut = Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]));
+  const options = {communities: 0};
+  const plain = createOverviewSession(engine, {resident: false});
+  const expected = await plain.open(graph, {options: {...options, groups: cut}});
+  for (const resident of [true, false]) {
+    const s = createOverviewSession(engine, {resident});
+    assert.deepEqual(await s.open(graph, {options, lenses: {deep: {groups: deep, depth: 1}}, lens: 'deep'}), expected);
+    // The same lens again continues on its clusters (the cut is part of the client's cluster key).
+    const again = await s.layOut({options, lens: 'deep', start: {}});
+    assert.equal(again.ok, true, again.error);
+    const nulled = createOverviewSession(engine, {resident});
+    assert.deepEqual(await nulled.open(graph, {options, lenses: {n: {groups: cut, depth: null}}, lens: 'n'}), expected);
+    await nulled.close();
+    await s.close();
+  }
+});
+
 test('a trace follows only the edge kinds asked for', {skip: !engine}, async () => {
   const kinds = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'file', label: id})), edges: [
     {id: 'ab', kind: 'calls', source: 'a', target: 'b'}, {id: 'bc', kind: 'imports', source: 'b', target: 'c'}]};
@@ -569,6 +651,15 @@ test('query: rows over the source graph and the content, in a resident and a pla
   assert.equal(bad.ok, false);
   assert.match(bad.error, /^query syntax:/);
   assert.equal((await createSession(queryEngine).query('RETURN 1')).ok, false, 'nothing imported yet');
+});
+
+test('an estimate of an import without limit applies the limit import defaults to (#380)', async () => {
+  const sent = [];
+  const session = createSession(async request => { sent.push(request); return {ok: true, estimate: {bytes: 1}}; });
+  await session.estimate({op: 'import', graph});
+  assert.equal(sent[0].request.limit, Math.min(graph.nodes.length, 10000));
+  await session.estimate({op: 'import', graph, limit: 7});
+  assert.equal(sent[1].request.limit, 7);
 });
 
 test('a session estimates a request before it runs, on its current view, resident or not (ADR 0024, C3)', {skip: !engine}, async () => {

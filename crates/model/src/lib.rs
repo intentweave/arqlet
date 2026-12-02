@@ -4202,6 +4202,16 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// Provisional (ADR 0034), for a request with `focus`: whether the focus node stands where it stood (the anchor held).
+    /// It does not when its new group or container had nothing carried to hold it: it is placed fresh, and
+    /// `focus_displacement` says how far it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_held: Option<bool>,
+    /// Provisional (ADR 0034): how far the focus node moved from its earlier place, when it was not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_displacement: Option<f64>,
     /// Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
     /// shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
     /// of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is
@@ -4818,6 +4828,16 @@ pub struct OverviewPositions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// Provisional (ADR 0034), for a request with `focus`: whether the focus node stands where it stood (the anchor held).
+    /// It does not when its new group or container had nothing carried to hold it: it is placed fresh, and
+    /// `focus_displacement` says how far it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_held: Option<bool>,
+    /// Provisional (ADR 0034): how far the focus node moved from its earlier place, when it was not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_displacement: Option<f64>,
     /// For a request with `ignoredSamples` (`Overview::ignored_counts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -4841,6 +4861,8 @@ impl OverviewPositions {
             work: overview.work,
             fill: overview.fill,
             movement: overview.movement,
+            focus_held: overview.focus_held,
+            focus_displacement: overview.focus_displacement,
             ignored_counts: overview.ignored_counts,
         }
     }
@@ -4964,10 +4986,51 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ignored_samples: Option<u32>,
+    /// Provisional (ADR 0034, #356): named lenses over the same nodes (see `LensDefinition`). A session keeps the last ones
+    /// given; giving them again replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lenses: Option<BTreeMap<String, LensDefinition>>,
+    /// Provisional (ADR 0034): the lens to apply (its groups, options, config set and intent). The request's own `options`
+    /// merge with the lens's; a key both give is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lens: Option<String>,
+    /// Provisional (ADR 0034, step 2): a node that keeps its earlier place when the hierarchy changes (the whole overview
+    /// is shifted rigidly after the layout); continues from the last overview by id as `start: {carry: true}` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus: Option<String>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub threads: Option<u32>,
+}
+
+/// Provisional (ADR 0034, #356): a lens, a named and reusable definition of how to show the same model: a grouping
+/// (`groups`), the representation that hides what a lens does not show (`config_set` rules and `intent` decisions, the
+/// overview's existing mechanism) and layout `options`. It holds no per-user state (focus, positions, what is open);
+/// that belongs to the view. The whole graph stays the model: a lens only groups and hides.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LensDefinition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub groups: Option<BTreeMap<String, Vec<GroupStep>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub options: Option<OverviewLayoutOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub config_set: Option<ConfigSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub intent: Option<OverviewIntent>,
+    /// Groups deeper than this many levels fold into their ancestor: a path is cut to its first `depth` steps (0: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub depth: Option<u32>,
 }
 
 /// Provisional (#355): one step of a node's path in the overview option `groups`: a name (the group's id is then derived

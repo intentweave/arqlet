@@ -50,6 +50,7 @@ export * from './LabelSpec';
 export * from './LayoutConfig';
 export * from './LayoutOptions';
 export * from './LayoutStrategy';
+export * from './LensDefinition';
 export * from './LevelOfDetail';
 export * from './LineDetails';
 export * from './Measurement';

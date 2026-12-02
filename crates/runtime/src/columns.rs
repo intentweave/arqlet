@@ -498,6 +498,12 @@ impl OverviewColumns {
             if let Some(movement) = &overview.movement {
                 meta["movement"] = serde_json::to_value(movement).unwrap_or_default();
             }
+            if let Some(held) = overview.focus_held {
+                meta["focusHeld"] = serde_json::json!(held);
+            }
+            if let Some(d) = overview.focus_displacement {
+                meta["focusDisplacement"] = serde_json::json!(d);
+            }
             if let Some(counts) = &overview.ignored_counts {
                 meta["ignoredCounts"] = serde_json::to_value(counts).unwrap_or_default();
             }

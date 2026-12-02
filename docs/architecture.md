@@ -541,6 +541,17 @@ A dependency of `crates/node` (`arqlet-node`, `publish = false`) only, recorded 
   `platforms.yml` (tested in `tools/third-party-notices.test.mjs`). Nothing is distributed yet: `@arqlet/node` is
   `private`, and publishing is a separate issue (ADR 0030, section 9).
 
+## Dependency of the end-to-end suite (#384)
+
+A development dependency of the private package `tests/e2e` (`arqlet-e2e`, not published, in the pnpm workspace) only, recorded
+here before it was added (2026-12-02). Nothing of it is linked into an engine, a crate or a published package.
+
+- **PGlite** (https://github.com/electric-sql/pglite, `Apache-2.0`; no code copied, used as a dependency): `@electric-sql/pglite`
+  =0.6.1 (exact; npm integrity `sha512-vdKk6mgzw8uqouCyPa20eNhPafF1OI5LXTvdWBj2plJhDHT2j5ohDdVdZUClJrWwU5MZZB018z68qZec/JmjRw==`,
+  pinned in `pnpm-lock.yaml`; its package carries `LICENSE`). PostgreSQL in WASM, in memory: the independent reference of the suite
+  (plain SQL over rows the harness wrote itself), run on Linux in CI without Docker. `examples/graph-postgres` (#378) lists the same
+  version as an optional dependency of the example. No notices are distributed: the suite is a test tool.
+
 ## Reuse candidates, not selected dependencies
 
 - https://github.com/paddison/rust-sugiyama
