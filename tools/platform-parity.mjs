@@ -255,6 +255,13 @@ requests.push(
   ['overview with compressed groups, ignored samples', {op: 'overview', graph: large, options: {communities: 0, groups: chained, compressGroups: true},
     start: {nodes: {gone1: {x: 0, y: 0, r: 4}, gone2: {x: 0, y: 0, r: 4}, gone3: {x: 0, y: 0, r: 4}}}, ignoredSamples: 1}],
 );
+// Lenses (#356, ADR 0034): a request that registers two and shows one.
+requests.push(
+  ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'identified', shownBy: true}],
+  ['overview with a lens cut to depth 1', {op: 'overview', graph: large, options: {communities: 0}, lenses: {deep: {groups: Object.fromEntries(leaves.map((n, i) => [n.id, [`d${i % 3}`, `e${i % 5}`]])), depth: 1}}, lens: 'deep'}],
+  ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
+    start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
+);
 // The long form of a view that changed its source graph (#195), read against the view as imported: its digest is found
 // again by writing the bookmark's decisions into that graph, with the same answer natively and in WASM.
 const ask = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());

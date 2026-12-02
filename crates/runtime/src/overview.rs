@@ -355,6 +355,34 @@ fn hints_of(
                 }
             }
         };
+        // Provisional (ADR 0034): `focus` (and its neighbours) keep their earlier places as anchors across the switch.
+        if let Some(focus) = focus_of(v)? {
+            let at = *index
+                .get(focus.as_str())
+                .ok_or_else(|| format!("Overview focus {focus} is not a node of the overview"))?;
+            if from_places.is_none_or(|(places, _, _)| !places.contains_key(&focus)) {
+                return Err(format!(
+                    "Overview focus {focus} has no earlier place (start.nodes or start.carry)"
+                ));
+            }
+            previous.anchors.push(at);
+            if FOCUS_NEIGHBOURS {
+                let mut near: Vec<usize> = h
+                    .edges
+                    .iter()
+                    .filter_map(|&(a, b)| {
+                        (a == at && b != at)
+                            .then_some(b)
+                            .or((b == at && a != at).then_some(a))
+                    })
+                    .filter(|n| !previous.anew.contains(n) || previous.carried.contains(n))
+                    .filter(|&n| h.parent[n] == h.parent[at])
+                    .collect();
+                near.sort_unstable();
+                near.dedup();
+                previous.anchors.extend(near);
+            }
+        }
         // `settle: true` lets the changed containers settle again (for a host that animates the change).
         previous.settle = start["settle"].as_bool().unwrap_or(false);
         if let Some(moved) = start.get("moved") {
@@ -408,7 +436,25 @@ fn hints_of(
         }
         hints.start = Some(previous);
     }
+    if let (None, Some(focus)) = (&hints.start, focus_of(v)?) {
+        return Err(format!(
+            "Overview focus {focus} has no earlier place (start.nodes or start.carry)"
+        ));
+    }
     Ok((hints, continuation, ignored))
+}
+
+/// Whether `focus` anchors, besides the node, its linked neighbours that its new group holds too (ADR 0034). Measured
+/// (`benchmarks/results/lenses-20261202.md`): all neighbours as anchors moved every node more; those of its group do not.
+const FOCUS_NEIGHBOURS: bool = true;
+
+/// `focus` of a request (ADR 0034, provisional): the id of the node that keeps its earlier place.
+fn focus_of(v: &Value) -> Result<Option<String>, String> {
+    match v.get("focus") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id.clone())),
+        Some(_) => Err("Overview focus must be a node id".into()),
+    }
 }
 
 /// `start.carry` of a request (#239).
@@ -626,6 +672,14 @@ pub fn overview_response(v: &Value, threads: usize) -> Value {
 
 pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String> {
     let graph = graph_of(v)?;
+    let lensed;
+    let v = match resolve_lens(v, None)?.0 {
+        Some(resolved) => {
+            lensed = resolved;
+            &lensed
+        }
+        None => v,
+    };
     let options = options_of(v)?;
     let work = work_of(v)?;
     let mut budget = budget_of(work);
@@ -639,6 +693,104 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         threads,
         work.map(|w| (w, budget)),
     )
+}
+
+/// Provisional (ADR 0034): the request with what its `lens` defines. `lenses` maps a name to a lens, `{groups?, options?,
+/// configSet?, intent?}` (nothing else); `lens` picks one (from this request's `lenses`, else `known`, those the session
+/// registered) and applies all of it. The request's own `options` merge key by key with the lens's; a key (`groups`
+/// included) or a `configSet` or `intent` that both give is refused, so a lens never silently loses to the request or
+/// the other way round. The first part is `None` when the request names no lens (it is then used as it is), the second
+/// when it gives no `lenses`. The copy has no `graph`.
+fn resolve_lens(
+    v: &Value,
+    known: Option<&Value>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    if v.get("options").is_some_and(|o| !o.is_object()) {
+        return Err("Overview options must be an object".into());
+    }
+    let given = match v.get("lenses") {
+        None | Some(Value::Null) => None,
+        Some(l) if l.is_object() => Some(l.clone()),
+        Some(_) => return Err("Overview lenses must map a name to a lens".into()),
+    };
+    let lens = match v.get("lens") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.as_str()),
+        Some(_) => return Err("Overview lens must be the name of a lens".into()),
+    };
+    let Some(name) = lens else {
+        return Ok((None, given));
+    };
+    let definition = given
+        .as_ref()
+        .or(known)
+        .and_then(|l| l.get(name))
+        .ok_or_else(|| format!("Overview lens {name} is not among the lenses"))?;
+    let definition = definition.as_object().ok_or_else(|| {
+        format!("Overview lens {name} must be an object {{groups?, options?, configSet?, intent?, depth?}}")
+    })?;
+    if let Some(key) = definition
+        .keys()
+        .find(|k| !["groups", "options", "configSet", "intent", "depth"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "Overview lens {name} has the key {key}; a lens is {{groups?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
+        ));
+    }
+    let mut resolved = without_graph(v);
+    if !resolved["options"].is_object() {
+        resolved["options"] = json!({});
+    }
+    let mut from_lens = serde_json::Map::new();
+    if let Some(o) = definition.get("options") {
+        let o = o
+            .as_object()
+            .ok_or_else(|| format!("Overview lens {name}: options must be an object"))?;
+        from_lens.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    if let Some(groups) = definition.get("groups") {
+        if from_lens.contains_key("groups") {
+            return Err(format!(
+                "Overview lens {name} gives groups twice (groups and options.groups)"
+            ));
+        }
+        from_lens.insert("groups".into(), groups.clone());
+    }
+    // `depth` (ADR 0034): the groups below that depth fold into their ancestor, so a node stays a direct child of the
+    // group at the cut (0: no groups at all). Cut before the groups are read, so that `compressGroups` runs after.
+    if let Some(depth) = definition.get("depth").filter(|d| !d.is_null()) {
+        let depth = depth
+            .as_u64()
+            .ok_or_else(|| format!("Overview lens {name}: depth must be a number of levels >= 0"))?
+            as usize;
+        if let Some(Value::Object(groups)) = from_lens.get_mut("groups") {
+            for path in groups.values_mut() {
+                if let Value::Array(steps) = path {
+                    steps.truncate(depth);
+                }
+            }
+        }
+    }
+    for (key, value) in from_lens {
+        if resolved["options"].get(&key).is_some() {
+            return Err(format!(
+                "Overview: the lens {name} and the request both give options.{key}; give it in one place"
+            ));
+        }
+        resolved["options"][key] = value;
+    }
+    for key in ["configSet", "intent"] {
+        let Some(value) = definition.get(key) else {
+            continue;
+        };
+        if resolved.get(key).is_some_and(|x| !x.is_null()) {
+            return Err(format!(
+                "Overview: the lens {name} and the request both give {key}; give it in one place"
+            ));
+        }
+        resolved[key] = value.clone();
+    }
+    Ok((Some(resolved), given))
 }
 
 /// The graph of a request, checked.
@@ -981,6 +1133,20 @@ fn lay_out(
         }
         _ => None,
     };
+    // `focus` (ADR 0034): the anchor holds when the focus node is where it was; else say how far it moved.
+    let (focus_held, focus_displacement) = match (focus_of(v)?, from_places) {
+        (Some(focus), Some((places, _, _))) => {
+            let at = h.ids.iter().position(|id| *id == focus);
+            match (at, places.get(&focus)) {
+                (Some(at), Some(place)) => {
+                    let d = round((x[at] - place.x).hypot(y[at] - place.y));
+                    (Some(d <= 0.02), (d > 0.02).then_some(d))
+                }
+                _ => (None, None),
+            }
+        }
+        _ => (None, None),
+    };
     let ignored_samples = ignored_samples_of(v)?;
     let mut overview = Overview {
         schema_version: 1,
@@ -1030,6 +1196,8 @@ fn lay_out(
         work,
         fill,
         movement,
+        focus_held,
+        focus_displacement,
         shown_by,
         ignored_counts: None,
     };
@@ -1042,7 +1210,9 @@ fn lay_out(
 /// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
 /// representation, which may have changed, so the whole overview is answered).
 fn positions_only(v: &Value) -> bool {
-    v["positionsOnly"].as_bool() == Some(true) && v["shownBy"].as_bool() != Some(true)
+    v["positionsOnly"].as_bool() == Some(true)
+        && v["shownBy"].as_bool() != Some(true)
+        && v.get("focus").is_none_or(Value::is_null)
 }
 
 /// `shownBy` (#355): for every node, the outermost ancestor (or itself) that the representation collapses, else itself.
@@ -1180,6 +1350,8 @@ pub struct OverviewSession {
     last: Option<(Value, Value, (bool, bool, bool, bool))>,
     /// The numbers of the last answer to a request with `columns: true`; dropped by the next request.
     columns: Option<crate::columns::OverviewColumns>,
+    /// Provisional (ADR 0034): the lenses (name → `groups`) the last request that gave `lenses` registered.
+    lenses: Option<Value>,
 }
 
 impl OverviewSession {
@@ -1190,6 +1362,7 @@ impl OverviewSession {
             + self.hierarchy.as_ref().map_or(0, |(options, graph, ..)| {
                 crate::memory::value(options) + crate::memory::graph(graph)
             })
+            + self.lenses.as_ref().map_or(0, crate::memory::value)
             + self.last.as_ref().map_or(0, |(a, b, _)| {
                 crate::memory::value(a) + crate::memory::value(b)
             })
@@ -1294,6 +1467,25 @@ impl OverviewSession {
                 )
             }
         };
+        // A lens (ADR 0034) is its groups: the rest of the request, and the session's hierarchy key, see them as `groups`.
+        let lensed;
+        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref())? {
+            (Some(resolved), registered) => {
+                lensed = resolved;
+                (&lensed, registered)
+            }
+            (None, registered) => (v, registered),
+        };
+        // A focus continues from the last overview by id, as `start: {carry: true}` (ADR 0034).
+        let focused;
+        let v = if focus_of(v)?.is_some() && v.get("start").is_none() {
+            let mut request = without_graph(v);
+            request["start"] = json!({"carry": true});
+            focused = request;
+            &focused
+        } else {
+            v
+        };
         // `start: {carry: true}` without positions (#239): continue by id from the last overview, with each node's
         // parent, as a host sends `start.nodes` from that answer; also after the groups or the graph changed.
         let carried;
@@ -1397,6 +1589,9 @@ impl OverviewSession {
         }
         if let Some(g) = new_graph {
             self.graph = Some(g);
+        }
+        if new_lenses.is_some() {
+            self.lenses = new_lenses;
         }
         self.last = Some(last);
         Ok((overview, same_clusters))

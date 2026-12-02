@@ -40,6 +40,16 @@ fill?: OverviewFill,
  */
 movement?: OverviewMovement,
 /**
+ * Provisional (ADR 0034), for a request with `focus`: whether the focus node stands where it stood (the anchor held).
+ * It does not when its new group or container had nothing carried to hold it: it is placed fresh, and
+ * `focus_displacement` says how far it moved.
+ */
+focusHeld?: boolean,
+/**
+ * Provisional (ADR 0034): how far the focus node moved from its earlier place, when it was not held.
+ */
+focusDisplacement?: number,
+/**
  * For a request with `ignoredSamples` (`Overview::ignored_counts`).
  */
 ignoredCounts?: OverviewIgnoredCounts, };

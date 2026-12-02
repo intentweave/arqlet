@@ -456,6 +456,33 @@ o.shownBy[o.ids.indexOf('mod/parse')];   // index of the node that shows it
 - **`ignoredSamples: n`** keeps the first `n` ids of `continuation.ignored`, `fill.ignored` and `work.radiiIgnored` and
   answers the totals as `ignoredCounts: {start, fill, radii}`. Asked each time, like `edgeIds`.
 
+**Several viewpoints on the same graph: lenses (provisional, ADR 0034, #356).** A lens is a named, reusable definition:
+`{groups?, options?, configSet?, intent?, depth?}`. The graph stays the model; a lens only groups it and chooses what the
+representation collapses (there is no separate filter). What is open, the focus and pinned positions are the view's
+state, sent per request. Give the definitions once and switch by name; the graph is not sent again.
+
+```js
+const session = createOverviewSession(run);
+const lenses = {folders: {groups: byFolder}, modules: {groups: byModule, options: {compressGroups: true}}};
+await session.open(graph, {options: {communities: 0}, lenses, lens: 'folders'});
+await session.layOut({options: {communities: 0}, lens: 'modules'});                     // as groups: byModule, compressGroups
+await session.layOut({options: {communities: 0}, lens: 'folders', focus: 'svc/a'});      // svc/a stays where it was
+```
+
+- `lens` applies all of the lens. The request's `options` merge with the lens's; a key both give (`groups` included), or
+  a `configSet` or `intent` both give, is refused. An unknown name, or a lens with another key (a bare `groups` object is
+  not a lens), is refused.
+- A request that gives `lenses` replaces the set the session had; the client resends the registered ones with every
+  request that names a lens, so an engine that lost its session is told again.
+- `depth: n` cuts every path of the lens's groups to its first `n` steps: deeper groups fold into their ancestor and the
+  node stays a direct child of the group at the cut (`0`: no groups), so a deep hierarchy needs no reduction on your side.
+  `compressGroups` runs after the cut.
+- `focus: nodeId` continues from the last overview by id (as `start: {carry: true}`) and anchors that node (and its linked
+  neighbours in its new group): they are held where they started while the rest settles around them, so the node keeps
+  its place exactly. The answer has `focusHeld` (and `focusDisplacement` when false): the anchor is best effort, and a node whose new container had nothing carried is placed fresh and moves. A request with `focus` is answered whole. `depth: null` means no depth. It is not part of a lens. A node in several groups is not built yet (ADR 0034).
+
+Tests: `crates/runtime/tests/overview_lenses.rs`.
+
 Tests: `crates/runtime/tests/overview_355.rs`.
 
 **Switching between two partitions of the same nodes.** Send the other partition as `groups` and the places of the last
