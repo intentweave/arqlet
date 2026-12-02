@@ -4219,11 +4219,31 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number[]"))]
     pub shown_by: Option<Vec<u32>>,
+    /// Provisional (ADR 0034, #376), only when `groups` lists a node in several groups: the references. Entry `k` says
+    /// that the overview node `reference[k]` (kind `reference`, in the group it is a reference in, labelled like the
+    /// node) refers to the node `of[k]`, whose primary place it is the other place of. Both index `ids`. A reference
+    /// has no edges; a host maps a click on it to `of[k]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub references: Option<OverviewReferences>,
     /// Provisional (#355), for a request with `ignoredSamples`: how many ids each list of ignored ids had before it was
     /// cut to its samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub ignored_counts: Option<OverviewIgnoredCounts>,
+}
+
+/// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewReferences {
+    /// The index in `ids` of each reference.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub reference: Vec<u32>,
+    /// The index in `ids` of the node each reference refers to (its primary place).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub of: Vec<u32>,
 }
 
 /// Provisional (#355): the totals behind the samples of `ignoredSamples`, per reason. A reason without a list in the
@@ -5022,7 +5042,7 @@ pub struct OverviewRequest {
 pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub groups: Option<BTreeMap<String, Vec<GroupStep>>>,
+    pub groups: Option<BTreeMap<String, GroupPaths>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub options: Option<OverviewLayoutOptions>,
@@ -5036,6 +5056,26 @@ pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub depth: Option<u32>,
+}
+
+/// Provisional (ADR 0034, #376): where a node is in the overview option `groups`: one path of steps (as before), or, for
+/// multiple membership, a list of paths. The first path is the node's primary place (its box, which its edges attach
+/// to); every other path gets a reference (a small disc of kind `reference`) in the path's last group. A list of
+/// paths needs a lens or request that gives it; a list of steps stays a single path.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum GroupPaths {
+    // `Several` first: serde reads a list of one or two names as a `GroupIdentity` (a struct accepts a sequence), so a
+    // list of short paths would otherwise be read as one path of identified steps.
+    Several(Vec<Vec<GroupStep>>),
+    One(Vec<GroupStep>),
+}
+
+impl From<Vec<GroupStep>> for GroupPaths {
+    fn from(path: Vec<GroupStep>) -> Self {
+        GroupPaths::One(path)
+    }
 }
 
 /// Provisional (#355): one step of a node's path in the overview option `groups`: a name (the group's id is then derived
@@ -5110,7 +5150,7 @@ pub struct OverviewLayoutOptions {
     /// for a group with an id of its own (see `GroupStep`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub groups: Option<BTreeMap<String, Vec<GroupStep>>>,
+    pub groups: Option<BTreeMap<String, GroupPaths>>,
     /// Provisional (#355): show a chain of groups that each hold nothing but the next one as one group, labelled with the
     /// names joined by `/` (`a/b/c`) and with the id of the innermost (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]

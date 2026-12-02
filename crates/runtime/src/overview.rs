@@ -452,7 +452,11 @@ const FOCUS_NEIGHBOURS: bool = true;
 fn focus_of(v: &Value) -> Result<Option<String>, String> {
     match v.get("focus") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(id)) => Ok(Some(id.clone())),
+        // A reference (ADR 0034, #376) stands for its node: the focus is the node.
+        Some(Value::String(id)) => Ok(Some(
+            arqlet_layout::communities::parse_reference(id)
+                .map_or_else(|| id.clone(), |(_, node)| node),
+        )),
         Some(_) => Err("Overview focus must be a node id".into()),
     }
 }
@@ -766,7 +770,24 @@ fn resolve_lens(
         if let Some(Value::Object(groups)) = from_lens.get_mut("groups") {
             for path in groups.values_mut() {
                 if let Value::Array(steps) = path {
-                    steps.truncate(depth);
+                    // A list of paths (multiple membership, #376) is cut path by path; emptied paths go and paths
+                    // that are the same after the cut are one (the first stays).
+                    if steps.first().is_some_and(Value::is_array) {
+                        let mut kept: Vec<Value> = Vec::new();
+                        for each in steps.iter_mut() {
+                            if let Value::Array(each) = each {
+                                each.truncate(depth);
+                            }
+                            if each.as_array().is_some_and(|e| !e.is_empty())
+                                && !kept.contains(each)
+                            {
+                                kept.push(each.clone());
+                            }
+                        }
+                        *steps = kept;
+                    } else {
+                        steps.truncate(depth);
+                    }
                 }
             }
         }
@@ -850,30 +871,46 @@ fn hierarchy_of(
 ) -> Result<(Graph, overview::Hierarchy, Option<FromPlaces>), String> {
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
-    let groups: BTreeMap<String, Vec<arqlet_model::GroupStep>> = match v["options"].get("groups") {
+    let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
         Some(g) => serde_json::from_value(g.clone()).map_err(|e| {
             format!(
-                "Overview option groups must map node ids to paths whose steps are a name or {{id, label?}} (no other keys): {e}"
+                "Overview option groups must map node ids to a path (or, for several groups, a list of paths) whose steps are a name or {{id, label?}} (no other keys): {e}"
             )
         })?,
         None => Default::default(),
     };
-    let groups: BTreeMap<String, Vec<arqlet_layout::communities::GroupStep>> = groups
-        .into_iter()
-        .map(|(node, path)| {
-            let path = path
-                .into_iter()
-                .map(|step| match step {
-                    arqlet_model::GroupStep::Name(name) => (None, name),
-                    arqlet_model::GroupStep::Identified(g) => {
-                        let name = g.label.unwrap_or_else(|| g.id.clone());
-                        (Some(g.id), name)
-                    }
-                })
-                .collect();
-            (node, path)
-        })
-        .collect();
+    let steps = |path: Vec<arqlet_model::GroupStep>| -> Vec<arqlet_layout::communities::GroupStep> {
+        path.into_iter()
+            .map(|step| match step {
+                arqlet_model::GroupStep::Name(name) => (None, name),
+                arqlet_model::GroupStep::Identified(g) => {
+                    let name = g.label.unwrap_or_else(|| g.id.clone());
+                    (Some(g.id), name)
+                }
+            })
+            .collect()
+    };
+    // Multiple membership (ADR 0034, #376): the first path of a list is the primary place, the others are references.
+    let mut groups: BTreeMap<String, Vec<arqlet_layout::communities::GroupStep>> = BTreeMap::new();
+    let mut others: BTreeMap<String, Vec<Vec<arqlet_layout::communities::GroupStep>>> =
+        BTreeMap::new();
+    for (node, paths) in given_groups {
+        match paths {
+            arqlet_model::GroupPaths::One(path) => {
+                groups.insert(node, steps(path));
+            }
+            arqlet_model::GroupPaths::Several(mut paths) => {
+                if paths.is_empty() {
+                    continue;
+                }
+                let first = paths.remove(0);
+                groups.insert(node.clone(), steps(first));
+                if !paths.is_empty() {
+                    others.insert(node, paths.into_iter().map(&steps).collect());
+                }
+            }
+        }
+    }
     let compress = v["options"]
         .get("compressGroups")
         .and_then(Value::as_bool)
@@ -888,9 +925,10 @@ fn hierarchy_of(
     // layout and `trace` see them, so the overview draws their bus lines too.
     let expanded = arqlet_layout::with_bus_nodes(graph);
     let given = expanded.as_ref().unwrap_or(graph).nodes.len();
-    let graph = arqlet_layout::communities::with_identified_groups(
+    let (graph, _) = arqlet_layout::communities::with_group_references(
         expanded.as_ref().unwrap_or(graph),
         &groups,
+        &others,
         compress,
     )?;
     let base = overview::hierarchy(&graph);
@@ -1147,6 +1185,7 @@ fn lay_out(
         }
         _ => (None, None),
     };
+    let references = references_of(h, &kinds, &kind);
     let ignored_samples = ignored_samples_of(v)?;
     let mut overview = Overview {
         schema_version: 1,
@@ -1199,6 +1238,7 @@ fn lay_out(
         focus_held,
         focus_displacement,
         shown_by,
+        references,
         ignored_counts: None,
     };
     if let Some(samples) = ignored_samples {
@@ -1213,6 +1253,43 @@ fn positions_only(v: &Value) -> bool {
     v["positionsOnly"].as_bool() == Some(true)
         && v["shownBy"].as_bool() != Some(true)
         && v.get("focus").is_none_or(Value::is_null)
+}
+
+/// The references of a multiple membership (ADR 0034, #376), read from the hierarchy: a leaf of kind `reference` with
+/// the id `ref:<id of an ancestor group>:<node id>` whose node is a real node of the overview. (A community the
+/// clustering put between the group and the leaf does not matter: the id names the group.) `None` without any.
+fn references_of(
+    h: &overview::Hierarchy,
+    kinds: &[&str],
+    kind: &[u32],
+) -> Option<arqlet_model::OverviewReferences> {
+    use arqlet_layout::communities::{REFERENCE_KIND, REFERENCE_PREFIX};
+    let at: std::collections::HashMap<&str, usize> = h
+        .ids
+        .iter()
+        .take(h.real)
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut found = arqlet_model::OverviewReferences::default();
+    for (i, id) in h.ids.iter().enumerate().take(h.real) {
+        if !id.starts_with(REFERENCE_PREFIX) || kinds[kind[i] as usize] != REFERENCE_KIND {
+            continue;
+        }
+        let Some((group, node)) = arqlet_layout::communities::parse_reference(id) else {
+            continue;
+        };
+        let node = std::iter::successors(h.parent[i], |&p| h.parent[p])
+            .any(|p| h.ids[p] == group)
+            .then(|| at.get(node.as_str()).copied())
+            .flatten()
+            .filter(|&of| kinds[kind[of] as usize] != REFERENCE_KIND);
+        if let Some(of) = node.filter(|&of| of != i) {
+            found.reference.push(i as u32);
+            found.of.push(of as u32);
+        }
+    }
+    (!found.reference.is_empty()).then_some(found)
 }
 
 /// `shownBy` (#355): for every node, the outermost ancestor (or itself) that the representation collapses, else itself.

@@ -18,6 +18,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   query on 50 000 nodes under `maxSteps: 10000`). Rows, their order and the errors are unchanged; property seeks and label scans
   keep the scan's steps. See *Upgrading from 0.12*.
 
+- **View descriptor and `viewKey` (#367; provisional, ADR 0033 step 3).** `view.descriptor()` answers the canonical JSON of a view
+  (source id, source revision, the options that differ from the defaults, the edits it accepted: opened and closed containers,
+  pinned positions, measured sizes; the lens and selection the host records; what a catch-up dropped) and its content address
+  `viewKey`, a portable 64-bit hash (16 hex digits) of the canonical bytes, the same on native and WASM. Every view edit and every
+  catch-up answers the new `viewKey`. `source.openView({descriptor})` draws the view again and it answers like the original;
+  `openView({viewKey})` alone gives a view of your own drawn from an open view's descriptor, else `{unknown: "view"}` (send the descriptor); a
+  descriptor of an older source revision answers `{stale: true, sourceRevision}`. `openSource(graph, {id})` names the source.
+  Typed in `@arqlet/engine-client` and `@arqlet/node`; see `docs/adr/0033-addendum-view-descriptor.md`. Leases are #368.
+
 - **Views over a shared source (#366; provisional, ADR 0033 step 2, first slice).** `openSource(graph)` (`@arqlet/node`, the WASM
   engine of `@arqlet/engine-client`, its worker) opens a source: the graph, its read structures (index, tree, row maps,
   property indexes) and its content once, with any number of views (`source.openView({limit, options})`) that hold only their
@@ -38,7 +47,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   its earlier place across a switch: it and its linked neighbours in its new group are anchors, held where they started in
   every container while the rest settles around them (`benchmarks/results/lenses-20261202.md`). `depth: n` in a lens cuts
   every path to its first `n` steps, so deeper groups fold into their ancestor. Typed in `@arqlet/contracts`
-  (`LensDefinition`) and `session.d.ts`. Multiple membership is a next step in the ADR.
+  (`LensDefinition`) and `session.d.ts`. Multiple membership (#376): `groups[node]` may list
+  several paths; the first is the primary place (box, edges), each other path gets a reference leaf (kind `reference`, id
+  `ref:<group>:<node>`) with no edges, listed in the answer's `references: {reference, of}`; a lens without lists is answered
+  byte for byte as before. `GroupPaths` and `OverviewReferences` are typed in `@arqlet/contracts`. Upgrading: in `options.groups` a list of one or two
+  names such as `[["a"]]` was read by accident as one identified step; it now means a list of paths (use `[{id: "a"}]`), and
+  an own group id starting with `ref:` is refused.
 
 - **Budget and cancel per read (#353; provisional, ADR 0033 addendum, section 4).** `neighbourhood`, `details` and `find` take
   `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`) as `query` does: the work is counted in deterministic steps,
@@ -261,6 +275,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   answer may be complete where it was cut, and the text of a work-budget or row-limit error names another step number. Rows, order
   and every other error are as before; a query without an id seek counts what it counted. `trace` accepts `maxSteps` and
   `overBudget` (a request that already sent them to `trace` had them ignored; a non-number is now refused).
+- **`groups` values are `GroupPaths` (#376).** Rust: `OverviewLayoutOptions.groups` and `LensDefinition.groups` are `Option<BTreeMap<String, GroupPaths>>` (`GroupPaths::One(Vec<GroupStep>)` is the old path; `vec.into()` converts). TypeScript: a value is `Array<Array<GroupStep>> | Array<GroupStep>`. A list of one or two names such as `[["a"]]`, once read by accident as an identified step, now means a list of paths.
 - **The type of `groups` in the overview request changes (#355).** Rust: `OverviewLayoutOptions.groups` is
   `Option<BTreeMap<String, Vec<GroupStep>>>` (was `Vec<String>`; `GroupStep::Name(String)` is the old step), and the struct
   has the new field `compress_groups`, so a struct literal needs it (`..Default::default()`); `OverviewRequest` has

@@ -5,6 +5,7 @@ import type { OverviewContinuation } from "./OverviewContinuation";
 import type { OverviewFill } from "./OverviewFill";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
 import type { OverviewMovement } from "./OverviewMovement";
+import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
 import type { OverviewWork } from "./OverviewWork";
@@ -114,6 +115,13 @@ focusDisplacement?: number,
  * collapsed). Applied, in the order of the viewer: `intent.decisions`, then the rules by kind (`collapsed` and `organic` decide, `structured` does not), then the config set's `levelOfDetail` (`depth` and `kinds`). Not applied: the zoom (`auto`) and the budgets `nodes` and `edges` (layered view only).
  */
 shownBy?: number[],
+/**
+ * Provisional (ADR 0034, #376), only when `groups` lists a node in several groups: the references. Entry `k` says
+ * that the overview node `reference[k]` (kind `reference`, in the group it is a reference in, labelled like the
+ * node) refers to the node `of[k]`, whose primary place it is the other place of. Both index `ids`. A reference
+ * has no edges; a host maps a click on it to `of[k]`.
+ */
+references?: OverviewReferences,
 /**
  * Provisional (#355), for a request with `ignoredSamples`: how many ids each list of ignored ids had before it was
  * cut to its samples.

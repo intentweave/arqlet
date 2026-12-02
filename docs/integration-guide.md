@@ -479,7 +479,16 @@ await session.layOut({options: {communities: 0}, lens: 'folders', focus: 'svc/a'
   `compressGroups` runs after the cut.
 - `focus: nodeId` continues from the last overview by id (as `start: {carry: true}`) and anchors that node (and its linked
   neighbours in its new group): they are held where they started while the rest settles around them, so the node keeps
-  its place exactly. The answer has `focusHeld` (and `focusDisplacement` when false): the anchor is best effort, and a node whose new container had nothing carried is placed fresh and moves. A request with `focus` is answered whole. `depth: null` means no depth. It is not part of a lens. A node in several groups is not built yet (ADR 0034).
+  its place exactly. The answer has `focusHeld` (and `focusDisplacement` when false): the anchor is best effort, and a node whose new container had nothing carried is placed fresh and moves. A request with `focus` is answered whole. `depth: null` means no depth. It is not part of a lens.
+- **A node in several groups (multiple membership, #376, provisional, opt-in).** `groups[node]` may be a list of paths
+  instead of one path: `{'svc/a': [[{id: 'm:1'}], [{id: 'm:2'}]]}`. The first path is the node's primary place (its box, where
+  its edges attach); every further path gets a reference, a small leaf of kind `reference` (id `ref:<group id>:<node id>` with `\` and `:` escaped by `\`,
+  labelled like the node) in that path's last group, with no edges. The answer has `references: {reference: [i], of: [j]}`
+  (indices into `ids`): map a click on `ids[i]` to the node `ids[j]`; `shownBy`, `details`, `find`, `focus` and selection use the
+  node id and so name the primary only. `shownBy` of a reference is the reference's own place (or its collapsed group). A
+  node listed twice in one group, with a further path that has no group, or with no group in its first path is refused, and
+  so is a graph node whose id starts with `ref:`. `depth` cuts every path of a list. A lens whose groups give every node one
+  path is answered exactly as before.
 
 Tests: `crates/runtime/tests/overview_lenses.rs`.
 
@@ -914,6 +923,28 @@ opened with `force`.
 
 `back()` and `forward()` undo and redo the view's decisions as the engine's values (`intent` and `restore`), one engine
 step each, in every mode.
+
+### A view as a value: the descriptor and `viewKey` (provisional, #367)
+
+A view of a [source](../docs/adr/0033-addendum-views-over-a-source.md) can be described, kept by the host and rebuilt on any
+process, without a client-side journal:
+
+```js
+const source = await engine.openSource(graph, {id: 'my-data-set'});     // the id goes into every descriptor
+const view = await source.openView({limit: 200});
+const edit = await view.run({op: 'toggle', nodeId});                     // every edit answers the new viewKey
+const {descriptor, viewKey} = await view.descriptor();                   // canonical JSON, and its 64-bit content address
+// later, on any process that has this source at this revision:
+let again = await source.openView({viewKey});                            // hit: the view the engine holds under that key
+if (again.unknown) again = await source.openView({descriptor, viewKey}); // miss: send the descriptor once
+if (again.stale) { /* the descriptor is for an older source revision: again.sourceRevision is the current one */ }
+```
+
+The descriptor holds only what differs from the defaults, with sorted keys, so equal views give equal bytes. A view rebuilt
+from it answers what the original answered (its `revision` and `layoutVersion` start again). A descriptor of an older source
+revision is never answered as new. A hit on a key alone gives a view of your own, drawn again from the held descriptor (never the holder's view); a request that
+carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the edits are kept as a
+history, not normalized into sets, so another order of the same edits is another key.
 
 ## 8. Concurrency
 

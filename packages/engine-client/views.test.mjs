@@ -20,7 +20,7 @@ function graph(n) {
   const edges = Array.from({length: n}, (_, i) => ({id: `e${i}`, kind: 'calls', source: `f${i}`, target: `f${(i * 7 + 3) % n}`}));
   return {nodes, edges};
 }
-const plain = ({sourceRevision, caughtUp, view, ...rest}) => rest;
+const plain = ({sourceRevision, caughtUp, view, viewKey, ...rest}) => rest;
 const steps = [
   {op: 'toggle', nodeId: 'd0'},
   {op: 'neighbourhood', nodeId: 'f1', hops: 2},
@@ -63,6 +63,44 @@ test('a write to a WASM source makes its views catch up', {skip}, () => {
   assert.equal(view.run({op: 'scene'}).ok, false);
   assert.equal(source.close(), true);
   assert.throws(() => engine.openSource({nodes: 5}));
+});
+
+
+test('a view descriptor rebuilds the view; a viewKey alone hits or misses; an old revision is stale (#367)', {skip},  () => {
+  
+  const source =  engine.openSource(graph(60), {id: 'code'});
+  const view =  source.openView({limit: 20, options: {direction: 'tb'}});
+  const edit =  view.run({op: 'toggle', nodeId: 'd0'});
+  assert.match(edit.viewKey, /^[0-9a-f]{16}$/);
+  const described =  view.descriptor({lens: {name: 'flow'}});
+  assert.equal(described.ok, true, described.error);
+  assert.equal(described.descriptor.source, 'code');
+  assert.deepEqual(described.descriptor.lens, {name: 'flow'});
+  assert.notEqual(described.viewKey, edit.viewKey);
+  // Rebuilt from the descriptor: the same descriptor, the same key, the same answers.
+  const rebuilt =  source.openView({descriptor: JSON.parse(JSON.stringify(described.descriptor)), viewKey: described.viewKey});
+  assert.equal(rebuilt.opened.viewKey, described.viewKey);
+  assert.deepEqual(( rebuilt.descriptor()).descriptor, described.descriptor);
+  for (const step of [{op: 'scene'}, {op: 'details', nodeId: 'f1'}, {op: 'find', query: 'file-1'}]) {
+    assert.deepEqual( rebuilt.run(step),  view.run(step), JSON.stringify(step));
+  }
+  // A key alone: a hit answers from the held view, a miss says so.
+  const hit =  source.openView({viewKey: described.viewKey});
+  assert.equal(hit.opened.cached, true);
+  const miss =  source.openView({viewKey: '0000000000000000'});
+  assert.equal(miss.ok, false);
+  assert.equal(miss.unknown, 'view');
+  // A write: the old descriptor is stale (with the current revision), the view's new key is for the new revision.
+  const write =  source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: []}});
+  assert.equal(write.sourceRevision, 2);
+  const stale =  source.openView({descriptor: described.descriptor});
+  assert.equal(stale.ok, false);
+  assert.equal(stale.stale, true);
+  assert.equal(stale.sourceRevision, 2);
+  const now =  view.descriptor();
+  assert.equal(now.descriptor.sourceRevision, 2);
+  assert.equal(( source.openView({descriptor: now.descriptor})).opened.sourceRevision, 2);
+   source.close();
 });
 
 test('sources and views work through the worker protocol', {skip}, async () => {

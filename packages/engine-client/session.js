@@ -82,20 +82,25 @@ export function workerRun(worker, {onPublication} = {}) {
   };
   // Provisional (ADR 0033 step 2, #366): a source and its views kept in the worker (see `createEngine`'s `openSource`; here every
   // call is asynchronous). The views share the source's graph and read structures inside the worker's module.
-  run.openSource = async graph => {
-    const opened = await post({source: 'open', graph});
+  run.openSource = async (graph, {id: sourceId} = {}) => {
+    const opened = await post({source: 'open', graph, ...(sourceId === undefined ? {} : {id: sourceId})});
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, ...info} = opened;
     return {
       id, info,
       write: (request, options) => post({source: id, request}, options),
-      openView: async ({limit, options, scene, layout} = {}) => {
-        const answer = await post({source: id, openView: {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {})}});
-        if (!answer.ok) throw Error(answer.error);
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection} = {}) => {
+        const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {})}});
+        if (!answer.ok) {
+          if (answer.unknown === 'view' || answer.stale) return answer;
+          throw Error(answer.error);
+        }
         const {view: viewId, ...state} = answer;
         return {
           id: viewId, sourceId: id, opened: state,
           run: (request, init) => post({view: viewId, request}, init),
+          descriptor: (record = {}) => post({view: viewId, request: {op: 'descriptor', ...record}}),
           close: () => post({view: viewId, close: true}),
         };
       },

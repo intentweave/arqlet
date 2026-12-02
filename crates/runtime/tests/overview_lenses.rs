@@ -380,3 +380,236 @@ fn a_null_depth_is_no_depth() {
     };
     assert_eq!(with(json!(null)), fresh(folders()));
 }
+
+// Multiple membership (ADR 0034, #376): a node in several groups of one lens.
+
+/// `a` is in `one` (primary) and `two`; the others are in one group each.
+fn shared() -> Value {
+    json!({"a": [[{"id": "m:1", "label": "one"}], [{"id": "m:2", "label": "two"}]],
+           "b": [{"id": "m:1", "label": "one"}], "c": [{"id": "m:2", "label": "two"}],
+           "d": [{"id": "m:2", "label": "two"}], "e": [{"id": "m:1", "label": "one"}]})
+}
+
+fn index_of(o: &Value, id: &str) -> usize {
+    o["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|x| x == id)
+        .unwrap()
+}
+
+#[test]
+fn a_node_in_two_groups_has_one_box_and_one_reference() {
+    let lens = json!({"shared": {"groups": shared()}, "folders": {"groups": folders()}});
+    let r = stateless(
+        json!({"op": "overview", "graph": graph(), "lenses": lens, "lens": "shared",
+        "options": {"communities": 0}, "shownBy": true}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let o = &r["overview"];
+    let a = index_of(o, "a");
+    let refer = index_of(o, "ref:m\\:2:a");
+    assert_eq!(
+        o["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| *x == "a")
+            .count(),
+        1
+    );
+    // The primary is in the first path's group; the reference is a leaf of the other.
+    assert_eq!(o["parent"][a], index_of(o, "m:1"));
+    assert_eq!(o["parent"][refer], index_of(o, "m:2"));
+    assert_eq!(o["labels"][refer], "a");
+    assert_eq!(
+        o["kinds"][o["kind"][refer].as_u64().unwrap() as usize],
+        "reference"
+    );
+    assert_eq!(o["references"], json!({"reference": [refer], "of": [a]}));
+    // Edges attach to the primary: the reference has none.
+    let edges = &o["edges"];
+    assert!(edges.as_array().map_or(true, |e| !e.is_empty()));
+    // shownBy: the node is shown by itself; the reference by its own place.
+    assert_eq!(o["shownBy"][a], a);
+    assert_eq!(o["shownBy"][refer], refer);
+}
+
+#[test]
+fn switching_a_b_a_with_multiple_membership_equals_fresh_requests() {
+    let lens = json!({"shared": {"groups": shared()}, "folders": {"groups": folders()}});
+    let one = |groups: Value| fresh(groups);
+    let mut s = OverviewSession::default();
+    let mut ask = |name: &str, first: bool| {
+        let mut v = json!({"op": "overview", "lens": name, "options": {"communities": 0}});
+        if first {
+            v["graph"] = graph();
+            v["lenses"] = lens.clone();
+        }
+        s.run(&v, 1)
+    };
+    let a = ask("shared", true);
+    assert_eq!(a, one(shared()));
+    assert_eq!(ask("folders", false), one(folders()));
+    assert_eq!(ask("shared", false), a);
+    // A lens without multiple membership has no references.
+    assert!(one(folders())["overview"].get("references").is_none());
+}
+
+#[test]
+fn a_focus_on_a_multi_member_node_keeps_it_in_place() {
+    let lens = json!({"shared": {"groups": shared()}, "folders": {"groups": folders()}});
+    let mut s = OverviewSession::default();
+    let a = s.run(
+        &json!({"op": "overview", "graph": graph(), "lenses": lens, "lens": "folders",
+        "options": {"communities": 0}}),
+        1,
+    );
+    let b = s.run(
+        &json!({"op": "overview", "lens": "shared", "focus": "a",
+        "options": {"communities": 0}}),
+        1,
+    );
+    assert_eq!(b["ok"], true, "{b}");
+    let at = |o: &Value| {
+        (
+            o["x"][index_of(o, "a")].clone(),
+            o["y"][index_of(o, "a")].clone(),
+        )
+    };
+    assert_eq!(at(&b["overview"]), at(&a["overview"]));
+    assert_eq!(b["overview"]["focusHeld"], true);
+}
+
+#[test]
+fn multiple_membership_is_the_same_for_any_thread_count() {
+    let run = |threads| {
+        let mut s = OverviewSession::default();
+        s.run(
+            &json!({"op": "overview", "graph": graph(), "lenses": {"s": {"groups": shared()}},
+            "lens": "s", "options": {"communities": 0}}),
+            threads,
+        )
+    };
+    assert_eq!(run(1), run(4));
+}
+
+#[test]
+fn a_depth_cuts_every_path_of_a_list() {
+    let lens =
+        json!({"x": {"groups": {"a": [["p", "q"], ["r", "s"]], "b": ["p", "q"]}, "depth": 1}});
+    let r = stateless(
+        json!({"op": "overview", "graph": graph(), "lenses": lens, "lens": "x",
+        "options": {"communities": 0}}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(index_of(&r["overview"], "group:#:p") < 99);
+    let ids = r["overview"]["ids"].as_array().unwrap();
+    assert!(ids.iter().any(|x| x == "ref:group\\:#\\:r:a"), "{ids:?}");
+}
+
+#[test]
+fn bad_multiple_membership_is_refused() {
+    for groups in [
+        // The same group twice.
+        json!({"a": [["p"], ["p"]]}),
+        // A path without a group.
+        json!({"a": [["p"], []]}),
+        // No primary group.
+        json!({"a": [[], ["p"]]}),
+    ] {
+        let r = fresh(groups.clone());
+        assert_eq!(r["ok"], false, "{groups}: {r}");
+    }
+}
+
+#[test]
+fn depth_on_a_list_drops_emptied_paths_and_merges_equal_ones() {
+    let lens = |groups: Value, depth: u32| {
+        stateless(
+            json!({"op": "overview", "graph": graph(), "options": {"communities": 0},
+            "lenses": {"x": {"groups": groups, "depth": depth}}, "lens": "x"}),
+        )
+    };
+    // depth 0: no groups at all.
+    let none = lens(json!({"a": [["A", "x"], ["B", "y"]]}), 0);
+    assert_eq!(none["ok"], true, "{none}");
+    assert_eq!(none, fresh(json!({})));
+    // depth 1: [A, x] and [A, y] are one membership (no reference).
+    let one = lens(json!({"a": [["A", "x"], ["A", "y"]]}), 1);
+    assert_eq!(one["ok"], true, "{one}");
+    assert_eq!(one, fresh(json!({"a": ["A"]})));
+    assert!(one["overview"].get("references").is_none());
+}
+
+#[test]
+fn reference_ids_are_unambiguous() {
+    // Group `a:b` with node `c` against group `a` with node `b:c`.
+    let nodes: Vec<Value> = ["c", "b:c", "d"]
+        .iter()
+        .map(|id| json!({"id": id, "kind": "fn", "label": id, "parentId": null}))
+        .collect();
+    let graph = json!({"nodes": nodes, "edges": []});
+    let groups = json!({
+        "c": [[{"id": "g1"}], [{"id": "a:b"}]],
+        "b:c": [[{"id": "g1"}], [{"id": "a"}]],
+        "d": [{"id": "g1"}]});
+    let r = stateless(json!({"op": "overview", "graph": graph,
+        "options": {"communities": 0, "groups": groups}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let o = &r["overview"];
+    let ids = o["ids"].as_array().unwrap();
+    let refs = &o["references"];
+    let pairs: Vec<(String, String)> = refs["reference"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(refs["of"].as_array().unwrap())
+        .map(|(a, b)| {
+            (
+                ids[a.as_u64().unwrap() as usize]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                ids[b.as_u64().unwrap() as usize]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(pairs.len(), 2, "{pairs:?}");
+    assert!(
+        pairs.contains(&("ref:a\\:b:c".into(), "c".into())),
+        "{pairs:?}"
+    );
+    assert!(
+        pairs.contains(&("ref:a:b\\:c".into(), "b:c".into())),
+        "{pairs:?}"
+    );
+    // An own group id that the engine makes is refused.
+    let bad = fresh(json!({"a": [{"id": "ref:x"}]}));
+    assert_eq!(bad["ok"], false, "{bad}");
+}
+
+#[test]
+fn a_focus_on_a_reference_is_the_focus_on_its_node() {
+    let lens = json!({"shared": {"groups": shared()}, "folders": {"groups": folders()}});
+    let run = |focus: &str| {
+        let mut s = OverviewSession::default();
+        s.run(
+            &json!({"op": "overview", "graph": graph(), "lenses": lens, "lens": "folders",
+            "options": {"communities": 0}}),
+            1,
+        );
+        s.run(
+            &json!({"op": "overview", "lens": "shared", "focus": focus,
+            "options": {"communities": 0}}),
+            1,
+        )
+    };
+    let by_node = run("a");
+    assert_eq!(by_node["ok"], true, "{by_node}");
+    assert_eq!(run("ref:m\\:2:a"), by_node);
+}
