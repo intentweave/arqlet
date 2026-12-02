@@ -33,14 +33,14 @@ async function checkRoutes(db, state, hidden, context) {
     const row = byId.get(route.id);
     assert.ok(row, `${context}: route ${route.id} is not an edge in the database`);
     assert.equal(route.kind, row.kind, `${context}: route ${route.id} has kind ${route.kind}, the row has ${row.kind}`);
-    // A route lifted onto collapsed containers can stand for several edges and is named after the first one: see the `todo` test below.
+    // A route lifted onto collapsed containers can stand for several edges and is named after the first edge still shown (#387).
     const lifted = route.source !== row.src || route.target !== row.dst;
     if (!lifted) assert.ok(!hidden.includes(route.kind), `${context}: route ${route.id} of the hidden kind ${route.kind} is drawn`);
     assert.ok(showsEnd(route.source, row.src), `${context}: route ${route.id} starts at ${route.source}, which neither is nor contains ${row.src}`);
     assert.ok(showsEnd(route.target, row.dst), `${context}: route ${route.id} ends at ${route.target}, which neither is nor contains ${row.dst}`);
     drawn.add(route.id);
   }
-  // Completeness is not asserted here: see the `todo` test below (an edge between drawn boxes without a route).
+  // Completeness is not asserted here: an edge lifted onto a route of other ends is named by `details` (the test below).
   return [...drawn].sort(byText);
 }
 
@@ -110,9 +110,9 @@ test('lens switch with focus: routes match the edge rows, and a fresh session sh
   }
 });
 
-// Found by this suite (#384), not fixed here: with a kind hidden by a lens, a route lifted onto collapsed containers that now
+// Found by this suite (#384), fixed in #387: with a kind hidden by a lens, a route lifted onto collapsed containers that now
 // stands only for edges of other kinds is still named after the hidden edge (its id and its `kind`).
-test('a lifted route does not carry the identity of a hidden edge', {skip: skipReason, todo: 'found by #384: hiding edge kind "tests" leaves the lifted route of e1 (tests) and e2 (imports) named e1, kind tests, weight 1'}, async () => {
+test('a lifted route does not carry the identity of a hidden edge', {skip: skipReason}, async () => {
   const graph = {
     nodes: [{id: 'p', kind: 'package', label: 'p'}, {id: 'q', kind: 'package', label: 'q'},
       ...[['a', 'p'], ['c', 'p'], ['b', 'q'], ['d', 'q']].map(([id, parentId]) => ({id, kind: 'm', label: id, parentId}))],
@@ -128,10 +128,10 @@ test('a lifted route does not carry the identity of a hidden edge', {skip: skipR
   }
 });
 
-// Found by this suite (#384), not fixed here: with `levelOfDetail` an edge between two boxes that are both drawn, in a package
+// Found by this suite (#384), fixed in #387 (`details` names the carrying route): with `levelOfDetail` an edge between two boxes that are both drawn, in a package
 // pair that also has an edge the other way, has no route of its own: the scene lifts it onto the packages (as `backWeight` of
 // the other edge's route) and `details` of the edge answers `route: null`. Without `levelOfDetail` it is a route a -> b.
-test('an edge between two drawn boxes is a route or says where it went', {skip: skipReason, todo: 'found by #384: levelOfDetail {nodes: 250}, a(p1)->b(p11) imports and d(p11)->c(p1) tests: the scene has one route p11->p1 (id of the tests edge, backWeight 1) and details(e2).route is null'}, async () => {
+test('an edge between two drawn boxes is a route or says where it went', {skip: skipReason}, async () => {
   const graph = {
     nodes: [{id: 'p1', kind: 'package', label: 'p1'}, {id: 'p11', kind: 'package', label: 'p11'},
       ...[['a', 'p1'], ['c', 'p1'], ['b', 'p11'], ['d', 'p11']].map(([id, parentId]) => ({id, kind: 'module', label: id, parentId}))],

@@ -719,6 +719,13 @@ impl EngineSession {
             Ok((mut snapshot, _)) => {
                 snapshot.revision = placeholder.revision;
                 snapshot.base_revision = placeholder.base_revision;
+                // (#387) The source graph the placeholder shares stays the snapshot's (a `revisionKey` recorded before the
+                // layout binds to it). Not after patches: they replace it (`lay_out_pending`).
+                if pending.patches == 0 {
+                    if let Some(shared) = placeholder.source_graph.clone() {
+                        snapshot.source_graph = Some(shared);
+                    }
+                }
                 self.snapshot = Some(snapshot);
                 self.pending = Some(pending);
                 self.columns = None;

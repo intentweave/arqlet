@@ -319,3 +319,42 @@ fn a_compacting_filter_lays_the_view_out_again_without_the_hidden() {
     assert!(in_graph(&calls, "e1/f0"));
     assert!(route_ids(&scene(&calls)).iter().all(|r| r.starts_with('s')));
 }
+
+/// #387: a route lifted onto collapsed containers is named after an edge that is still shown, not after a hidden one: with
+/// kind `tests` hidden, the route of e1 (tests) and e2 (imports) between the packages is e2 (imports); when only an edge the
+/// other way is left, the route runs the other way.
+#[test]
+fn a_lifted_route_is_not_named_after_a_hidden_edge() {
+    let node = |id: &str, parent: Option<&str>| {
+        let kind = if parent.is_some() { "m" } else { "package" };
+        json!({"id": id, "kind": kind, "label": id, "parentId": parent})
+    };
+    let nodes = json!([
+        node("p", None),
+        node("q", None),
+        node("a", Some("p")),
+        node("c", Some("p")),
+        node("b", Some("q")),
+        node("d", Some("q"))
+    ]);
+    let routes_hiding = |edges: Value| -> Vec<[String; 4]> {
+        let graph = json!({"nodes": nodes, "edges": edges});
+        let imported = ok(call(json!({"op": "import", "graph": graph, "limit": 100,
+            "options": {"levelOfDetail": {"depth": 0}}})));
+        let hidden = ok(filter(&imported, json!({"edgeKinds": ["tests"]})));
+        scene(&hidden)["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| ["id", "kind", "source", "target"].map(|k| r[k].as_str().unwrap().to_string()))
+            .collect()
+    };
+    let same_way = routes_hiding(json!([
+        {"id": "e1", "kind": "tests", "source": "a", "target": "b"},
+        {"id": "e2", "kind": "imports", "source": "c", "target": "d"}]));
+    assert_eq!(same_way, [["e2", "imports", "p", "q"].map(String::from)]);
+    let other_way = routes_hiding(json!([
+        {"id": "e1", "kind": "tests", "source": "a", "target": "b"},
+        {"id": "e3", "kind": "imports", "source": "d", "target": "c"}]));
+    assert_eq!(other_way, [["e3", "imports", "q", "p"].map(String::from)]);
+}

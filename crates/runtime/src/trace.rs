@@ -179,6 +179,8 @@ pub(crate) struct ViewData {
     pairs: BTreeMap<(String, String), Vec<String>>,
     trunk_taps: BTreeSet<String>,
     hub_refs: BTreeSet<String>,
+    /// (#387) Whether the view lifts the edges between boxes of different containers (`lift_edges`).
+    lifts: bool,
     /// The visible nodes next to each node through the drawn edges, both ways (made when a distance is asked for).
     next: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
     key: ViewKey,
@@ -377,6 +379,7 @@ impl ViewData {
             pairs,
             trunk_taps,
             hub_refs,
+            lifts: snapshot.options.lifts_edges(),
             next: std::sync::OnceLock::new(),
             key: ViewKey::of(snapshot),
             bytes: std::sync::atomic::AtomicUsize::new(bytes),
@@ -411,7 +414,15 @@ impl<'a> ViewMap<'a> {
     /// Provisional (#352): the nodes of the source graph (positions) whose box is `owner`'s, or a superset of them: the
     /// descendants of `owner` in the view's structure, down a collapsed box all of them, else only through nodes the view does
     /// not show (a shown node is its own box, or is held by a collapsed one). Every one is checked with `owner` by the caller.
-    pub(crate) fn region(&self, reads: &crate::reads::Reads, owner: &str) -> Vec<u32> {
+    ///
+    /// (#387) With `through_visible` (a view that lifts its edges) also through the nodes the view shows: a line lifted onto an
+    /// open container carries the edges of the boxes inside it.
+    pub(crate) fn region(
+        &self,
+        reads: &crate::reads::Reads,
+        owner: &str,
+        through_visible: bool,
+    ) -> Vec<u32> {
         let Some(root) = reads.view_node(owner) else {
             return Vec::new();
         };
@@ -420,7 +431,7 @@ impl<'a> ViewMap<'a> {
         let mut stack = vec![root];
         while let Some(v) = stack.pop() {
             for &c in reads.view_children(v) {
-                if collapsed || !self.visible.contains(reads.view_id(c)) {
+                if collapsed || through_visible || !self.visible.contains(reads.view_id(c)) {
                     found.push(c);
                     stack.push(c);
                 }
@@ -501,6 +512,24 @@ impl<'a> ViewMap<'a> {
         {
             return Some(edge.to_string());
         }
+        // (#387) A view that lifts the edges between boxes in different containers (the abstracting views) draws them between the
+        // children of the lowest common container: the line that carries this edge joins those, not the boxes that show its
+        // ends (as the view's `lift_edges` and `project_merged_indexed` do).
+        let (a, b) = {
+            let (pa, pb): (Vec<&str>, Vec<&str>) = (
+                self.up(&a).collect::<Vec<_>>().into_iter().rev().collect(),
+                self.up(&b).collect::<Vec<_>>().into_iter().rev().collect(),
+            );
+            let common = pa.iter().zip(&pb).take_while(|(x, y)| x == y).count();
+            let lifted = common != pa.len() && common != pb.len();
+            let direct = self.pairs.contains_key(&(a.clone(), b.clone()))
+                || self.pairs.contains_key(&(b.clone(), a.clone()));
+            if self.lifts && lifted && !direct {
+                (pa[common].to_string(), pb[common].to_string())
+            } else {
+                (a, b)
+            }
+        };
         let none = Vec::new();
         let forth = self.pairs.get(&(a.clone(), b.clone())).unwrap_or(&none);
         let back = self.pairs.get(&(b, a)).unwrap_or(&none);

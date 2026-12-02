@@ -171,6 +171,10 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
     let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut edge_kind: BTreeMap<&str, &str> = BTreeMap::new();
     let mut edge_count: BTreeMap<&str, usize> = BTreeMap::new();
+    // (#387) The first edge still shown between the nodes that stand for its ends, and the edges still shown at all: a route
+    // lifted onto collapsed containers is named after one of them, never after a hidden edge.
+    let mut first_shown: BTreeMap<(String, String), (&str, &str)> = BTreeMap::new();
+    let mut shown_edges: BTreeSet<&str> = BTreeSet::new();
     for edge in &canonical.edges {
         edge_kind.insert(edge.id.as_str(), edge.kind.as_str());
         edge_count.insert(edge.id.as_str(), edge.count());
@@ -182,6 +186,10 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
         }
         if let (Some(a), Some(b)) = (shown_as(&edge.source), shown_as(target)) {
             // By weight (`Edge::weight`); saturating, as `usize` is 32-bit in WASM.
+            shown_edges.insert(edge.id.as_str());
+            first_shown
+                .entry((a.clone(), b.clone()))
+                .or_insert((edge.id.as_str(), edge.kind.as_str()));
             let n = count.entry((a, b)).or_default();
             *n = n.saturating_add(edge.count());
         }
@@ -243,6 +251,30 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
                 route.weight = forward.max(1);
                 if route.back_weight.is_some() {
                     route.back_weight = Some(backward);
+                }
+                // (#387) The route is named after an edge that is hidden: it stands for the edges still shown, so it takes the
+                // identity of the first of them, running the way that edge runs.
+                if edge_kind.contains_key(route.id.as_str())
+                    && !shown_edges.contains(route.id.as_str())
+                {
+                    let (from, to) = if forward > 0 {
+                        (route.source.clone(), route.target.clone())
+                    } else {
+                        (route.target.clone(), route.source.clone())
+                    };
+                    if let Some(&(id, kind)) = first_shown.get(&(from, to)) {
+                        dropped.insert(route.id.clone());
+                        if forward == 0 {
+                            std::mem::swap(&mut route.source, &mut route.target);
+                            route.points.reverse();
+                            route.weight = backward;
+                            if route.back_weight.is_some() {
+                                route.back_weight = Some(0);
+                            }
+                        }
+                        route.id = id.to_string();
+                        route.kind = kind.to_string();
+                    }
                 }
                 true
             }
