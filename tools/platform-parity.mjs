@@ -367,7 +367,7 @@ if (node) {
 // The canonical view descriptor and its `viewKey` (#367): equal views give equal keys on every platform. The same steps on a source
 // with views in the WASM engine (and, with --node, in the native module) must give the same answers, and the final key is pinned:
 // a hash computed in u64 over canonical bytes, so a platform that computes another one breaks this line.
-const PINNED_VIEW_KEY = '3d5090ec48e3a729';
+const PINNED_VIEW_KEY = 'a593f9388e2891a9';
 let viewsDiffer = 0;
 {
   const small = graph('examples/fixtures/small.json');

@@ -81,8 +81,8 @@ export interface OpenViewOptions {
  * left out. `viewKey` is the content address of these bytes.
  */
 export interface ViewDescriptor {
-  /** The form's version (1). */
-  v: 1;
+  /** The form's version (1); reserved for when the engine applies `lens` and `selection` itself. */
+  descriptorVersion: 1;
   /** The host's name of the source (`openSource(graph, {id})`); absent when none was given. */
   source?: string;
   /** The source revision the view is for. */
@@ -116,7 +116,7 @@ export interface OpenViewRefused {
 export interface OpenViewByDescriptor {
   /** The view a descriptor describes, drawn again from it; it answers what the original answered. A descriptor of an older source revision is `stale`. */
   descriptor?: ViewDescriptor;
-  /** Alone (no descriptor): the open view of this source that holds this key (`cached: true` in the answer, the handle is that view itself, shared); else `unknown`. With a descriptor: checked against it. */
+  /** Alone (no descriptor): the open view of this source that holds this key: you get a view of your own, drawn again from the held descriptor (`cached: true`), never the holder's; else `unknown`. With a descriptor: checked against it. Neither takes `limit`, `options`, `layout`, `lens` or `selection` beside them (refused). */
   viewKey?: string;
   /** `false` leaves the scene out of the opening answer. */
   scene?: boolean;

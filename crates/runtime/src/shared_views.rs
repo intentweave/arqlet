@@ -78,6 +78,10 @@ fn unknown(what: &str) -> String {
     json!({"ok": false, "error": format!("Unknown {what}"), "unknown": what}).to_string()
 }
 
+fn parse_answer(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
+}
+
 fn failed(what: &str) -> String {
     json!({"ok": false, "error": format!("The {what} failed and was closed")}).to_string()
 }
@@ -143,6 +147,12 @@ impl SharedViewStore {
         if crate::protocol::peek_field(request, "viewKey").is_some() {
             if let Ok(v) = serde_json::from_str::<Value>(request) {
                 if v.get("descriptor").is_none_or(Value::is_null) {
+                    if let Some(field) = ["limit", "options", "layout", "lens", "selection"]
+                        .into_iter()
+                        .find(|f| v.get(*f).is_some_and(|x| !x.is_null()))
+                    {
+                        return json!({"ok": false, "error": format!("`{field}` next to a viewKey alone: the key names the view, send one or the other")}).to_string();
+                    }
                     return self.open_by_key(source, &v);
                 }
             }
@@ -210,10 +220,10 @@ impl SharedViewStore {
         }
     }
 
-    /// `openView({viewKey})`: the open view of this source whose descriptor has that `viewKey` (the one opened first when
-    /// several have it), answered like a request of that view (its scene, unless `scene: false`) plus its handle `view`,
-    /// `viewKey` and `cached: true`. The handle is the view itself: edits through it change that view for every holder (leases
-    /// are #368). No such view: `{unknown: "view"}`, the host sends its descriptor. A view on an older source revision than
+    /// `openView({viewKey})`: the open view of this source whose descriptor has that `viewKey` (the lowest handle when several
+    /// have it: the views are kept in handle order, never in hash order). The client gets a view of its own, drawn again from the
+    /// held descriptor (an edit through it changes no other view), answered like the opening from a descriptor, plus `view`,
+    /// `viewKey` and `cached: true`. No such view: `{unknown: "view"}`, the host sends its descriptor. A view on an older source revision than
     /// the source is `stale` (its descriptor names a revision the source has left); the answer names the current one.
     fn open_by_key(&self, source: u64, v: &Value) -> String {
         let Some(key) = v["viewKey"].as_str() else {
@@ -246,22 +256,21 @@ impl SharedViewStore {
                 "error": format!("Stale viewKey: the view is for source revision {revision}, the source is at {current}")})
             .to_string();
         }
-        let request = if v["scene"].as_bool() == Some(false) {
-            r#"{"op":"descriptor"}"#
-        } else {
-            r#"{"op":"scene"}"#
+        // The held view stays its holder's: the client gets a view of its own, drawn again from the held descriptor (same bytes,
+        // same key), so that an edit of either never reaches the other.
+        let held = parse_answer(&self.view_run(id, r#"{"op":"descriptor"}"#));
+        let Some(descriptor) = held.get("descriptor").filter(|_| held["ok"] == json!(true)) else {
+            return held.to_string();
         };
-        let answer = self.view_run(id, request);
-        // The view may have gone (evicted or closed) between the lookup and the read: then it is unknown.
-        match serde_json::from_str::<Value>(&answer) {
-            Ok(mut a) if a["ok"] == json!(true) => {
-                a["view"] = json!(id);
-                a["viewKey"] = json!(key);
-                a["cached"] = json!(true);
-                a.to_string()
-            }
-            _ => answer,
+        let mut request = json!({"descriptor": descriptor, "viewKey": key});
+        if v["scene"].as_bool() == Some(false) {
+            request["scene"] = json!(false);
         }
+        let mut answer = parse_answer(&self.open_view(source, &request.to_string()));
+        if answer["ok"] == json!(true) {
+            answer["cached"] = json!(true);
+        }
+        answer.to_string()
     }
 
     /// Closes a view; answers whether it was open. The source stays.

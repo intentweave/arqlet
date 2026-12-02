@@ -910,14 +910,24 @@ fn a_request_with_a_viewkey_alone_hits_a_held_view_and_misses_an_unknown_one() {
     let (_, key) = descriptor_of(&store, view);
     let hit = parse(&store.open_view(source, &json!({"viewKey": key}).to_string()));
     assert_eq!(hit["ok"], json!(true), "{hit}");
-    assert_eq!(hit["view"].as_u64(), Some(view));
+    assert_ne!(
+        hit["view"].as_u64(),
+        Some(view),
+        "a hit is a view of its own"
+    );
     assert_eq!(hit["cached"], json!(true));
     assert!(hit.get("scene").is_some());
     let bare =
         parse(&store.open_view(source, &json!({"viewKey": key, "scene": false}).to_string()));
     assert_eq!(bare["ok"], json!(true));
     assert!(bare.get("scene").is_none());
-    // After another edit the old key is no view's key any more.
+    // After another edit the old key is no view's key any more (the copies the hits made are views of their own: closed here).
+    for copy in [
+        hit["view"].as_u64().unwrap(),
+        bare["view"].as_u64().unwrap(),
+    ] {
+        assert!(store.close_view(copy));
+    }
     store.view_run(view, r#"{"op":"toggle","nodeId":"d1"}"#);
     let miss = parse(&store.open_view(source, &json!({"viewKey": key}).to_string()));
     assert_eq!(miss["ok"], json!(false));
@@ -968,7 +978,7 @@ fn a_descriptor_of_an_older_source_revision_is_stale_never_answered_as_new() {
     let mut ahead = fresh.clone();
     ahead["sourceRevision"] = json!(9);
     let mut future = fresh.clone();
-    future["v"] = json!(2);
+    future["descriptorVersion"] = json!(2);
     for bad in [other, ahead, future] {
         let answer = parse(&store.open_view(source, &json!({"descriptor": bad}).to_string()));
         assert_eq!(answer["ok"], json!(false), "{answer}");
@@ -995,4 +1005,130 @@ fn what_a_catch_up_dropped_is_part_of_the_descriptor() {
         skipped,
         "{descriptor}"
     );
+}
+
+#[test]
+fn a_key_hit_is_a_private_view_and_conflicting_fields_are_refused() {
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_named(&store, &g, "code");
+    let (first, _) = open_view(&store, source, 12, None);
+    // A second view with the same state: two holders of one key; the lowest handle is the one asked.
+    let (second, _) = open_view(&store, source, 12, None);
+    store.view_run(first, r#"{"op":"toggle","nodeId":"d0"}"#);
+    store.view_run(second, r#"{"op":"toggle","nodeId":"d0"}"#);
+    let (_, key) = descriptor_of(&store, first);
+    assert_eq!(descriptor_of(&store, second).1, key);
+    let by_key = json!({"viewKey": key}).to_string();
+    let a = parse(&store.open_view(source, &by_key));
+    let b = parse(&store.open_view(source, &by_key));
+    let (a_id, b_id) = (a["view"].as_u64().unwrap(), b["view"].as_u64().unwrap());
+    assert!(a_id != b_id && ![first, second].contains(&a_id));
+    assert_eq!(plain(a.clone()), plain(b.clone()));
+    // The lowest holder going away does not stop the hit.
+    assert!(store.close_view(first));
+    assert_eq!(parse(&store.open_view(source, &by_key))["ok"], json!(true));
+    // One client edits its copy: the other's answers and key, and the held view's, stay as they were.
+    let before = store.view_run(b_id, r#"{"op":"scene"}"#);
+    let edit = parse(&store.view_run(a_id, r#"{"op":"toggle","nodeId":"d1"}"#));
+    assert_ne!(edit["viewKey"].as_str().unwrap(), key);
+    assert_eq!(store.view_run(b_id, r#"{"op":"scene"}"#), before);
+    assert_eq!(descriptor_of(&store, b_id).1, key);
+    assert_eq!(descriptor_of(&store, second).1, key);
+    assert_eq!(parse(&store.open_view(source, &by_key))["ok"], json!(true));
+    // Fields that conflict with a key alone, or with a descriptor, are refused, not ignored.
+    for extra in [
+        json!({"limit": 5}),
+        json!({"options": {"direction": "tb"}}),
+        json!({"layout": "defer"}),
+    ] {
+        let mut request = json!({"viewKey": key});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let answer = parse(&store.open_view(source, &request.to_string()));
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        let (descriptor, _) = descriptor_of(&store, second);
+        let mut request = json!({"descriptor": descriptor});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(
+            parse(&store.open_view(source, &request.to_string()))["ok"],
+            json!(false)
+        );
+    }
+}
+
+#[test]
+fn numbers_in_a_descriptor_have_one_spelling() {
+    let key =
+        |text: &str| arqlet_runtime::views::view_key(&serde_json::from_str::<Value>(text).unwrap());
+    assert_eq!(key(r#"{"x":10.0,"y":-0.0}"#), key(r#"{"y":0,"x":10}"#));
+    assert_ne!(key(r#"{"x":10.5}"#), key(r#"{"x":10}"#));
+}
+
+/// A scene without the counters of the drawing (a rebuilt view counts again from its own first drawing).
+fn drawn(store: &SharedViewStore, view: u64) -> Value {
+    let mut answer = parse(&store.view_run(view, r#"{"op":"scene"}"#));
+    for key in ["revision", "layoutVersion"] {
+        answer["scene"].as_object_mut().map(|m| m.remove(key));
+    }
+    plain(answer)
+}
+
+#[test]
+fn a_view_rebuilt_from_a_descriptor_after_a_catch_up_with_dropped_edits_answers_like_the_original()
+{
+    let g = json!({"nodes": [
+        {"id": "c", "kind": "directory", "label": "C"},
+        {"id": "x", "kind": "file", "label": "X", "parentId": "c"},
+        {"id": "y", "kind": "file", "label": "Y", "parentId": "c"},
+        {"id": "z", "kind": "file", "label": "Z"},
+        {"id": "w", "kind": "file", "label": "W"}], "edges": [{"id": "e", "kind": "k", "source": "z", "target": "w"}]});
+    let store = SharedViewStore::default();
+    let source = open_named(&store, &g, "code");
+    let (view, _) = open_view(&store, source, 10, None);
+    for edit in [
+        r#"{"op":"toggle","nodeId":"c"}"#,
+        r#"{"op":"direction","direction":"tb"}"#,
+    ] {
+        assert_eq!(
+            parse(&store.view_run(view, edit))["ok"],
+            json!(true),
+            "{edit}"
+        );
+    }
+    store.source_run(
+        source,
+        &json!({"op": "patch", "patch": {"removeNodes": ["c", "x", "y"]}}).to_string(),
+    );
+    let caught = parse(&store.view_run(view, r#"{"op":"scene"}"#));
+    assert_eq!(caught["caughtUp"]["skipped"], json!(1), "{caught}");
+    let (descriptor, key) = descriptor_of(&store, view);
+    assert!(descriptor["dropped"]
+        .as_array()
+        .is_some_and(|d| !d.is_empty()));
+    assert_eq!(descriptor["sourceRevision"], json!(2));
+    let rebuilt = parse(&store.open_view(
+        source,
+        &json!({"descriptor": descriptor, "viewKey": key}).to_string(),
+    ));
+    assert_eq!(rebuilt["ok"], json!(true), "{rebuilt}");
+    let rebuilt = rebuilt["view"].as_u64().unwrap();
+    assert_eq!(descriptor_of(&store, rebuilt), (descriptor, key));
+    assert_eq!(drawn(&store, rebuilt), drawn(&store, view));
+    for step in [
+        json!({"op": "details", "nodeId": "z"}),
+        json!({"op": "find", "query": "W"}),
+        json!({"op": "neighbourhood", "nodeId": "z", "hops": 2}),
+    ] {
+        assert_eq!(
+            plain(parse(&store.view_run(rebuilt, &step.to_string()))),
+            plain(parse(&store.view_run(view, &step.to_string()))),
+            "{step}"
+        );
+    }
 }

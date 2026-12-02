@@ -933,8 +933,8 @@ if (again.stale) { /* the descriptor is for an older source revision: again.sour
 
 The descriptor holds only what differs from the defaults, with sorted keys, so equal views give equal bytes. A view rebuilt
 from it answers what the original answered (its `revision` and `layoutVersion` start again). A descriptor of an older source
-revision is never answered as new. The handle of a hit on a key alone is the held view itself (shared; leases, #368, will make
-it private). `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the edits are kept as a
+revision is never answered as new. A hit on a key alone gives a view of your own, drawn again from the held descriptor (never the holder's view); a request that
+carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the edits are kept as a
 history, not normalized into sets, so another order of the same edits is another key.
 
 ## 8. Concurrency

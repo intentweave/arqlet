@@ -10,7 +10,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   pinned positions, measured sizes; the lens and selection the host records; what a catch-up dropped) and its content address
   `viewKey`, a portable 64-bit hash (16 hex digits) of the canonical bytes, the same on native and WASM. Every view edit and every
   catch-up answers the new `viewKey`. `source.openView({descriptor})` draws the view again and it answers like the original;
-  `openView({viewKey})` alone answers from an open view that holds the key, else `{unknown: "view"}` (send the descriptor); a
+  `openView({viewKey})` alone gives a view of your own drawn from an open view's descriptor, else `{unknown: "view"}` (send the descriptor); a
   descriptor of an older source revision answers `{stale: true, sourceRevision}`. `openSource(graph, {id})` names the source.
   Typed in `@arqlet/engine-client` and `@arqlet/node`; see `docs/adr/0033-addendum-view-descriptor.md`. Leases are #368.
 

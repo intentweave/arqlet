@@ -336,7 +336,8 @@ pub struct View {
 /// The version of the descriptor's form.
 const DESCRIPTOR_VERSION: u64 = 1;
 
-/// A value with the keys of every object in sorted order (so its text does not depend on how it was built).
+/// A value with the keys of every object in sorted order and one spelling per number (so its text does not depend on how it
+/// was built).
 pub fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -345,6 +346,12 @@ pub fn canonical(value: &Value) -> Value {
             Value::Object(sorted.into_iter().map(|(k, v)| (k.clone(), v)).collect())
         }
         Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        // One spelling per number: `-0.0` and `0.0` are 0, a float with an integral value (below 2^53) is that integer.
+        Value::Number(n) if n.is_f64() => match n.as_f64() {
+            Some(f) if f == 0.0 => json!(0),
+            Some(f) if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 => json!(f as i64),
+            _ => value.clone(),
+        },
         other => other.clone(),
     }
 }
@@ -466,6 +473,14 @@ impl View {
         let Some(descriptor) = request.get("descriptor").filter(|d| !d.is_null()) else {
             return Self::open(source, request).map_err(failed);
         };
+        if let Some(field) = ["limit", "options", "layout", "lens", "selection"]
+            .into_iter()
+            .find(|f| request.get(*f).is_some_and(|x| !x.is_null()))
+        {
+            return Err(failed(format!(
+                "`{field}` next to a descriptor: the descriptor holds it, send one or the other"
+            )));
+        }
         let state = Self::state_of(source, descriptor)?;
         let with_scene = request["scene"].as_bool() != Some(false);
         let (view, answer) = Self::start(source, state, with_scene).map_err(failed)?;
@@ -487,7 +502,7 @@ impl View {
             .as_object()
             .ok_or_else(|| failed("A descriptor must be an object".into()))?;
         const KNOWN: [&str; 10] = [
-            "v",
+            "descriptorVersion",
             "source",
             "sourceRevision",
             "limit",
@@ -501,7 +516,7 @@ impl View {
         if let Some(extra) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(failed(format!("Unknown descriptor field `{extra}`")));
         }
-        if map.get("v") != Some(&json!(DESCRIPTOR_VERSION)) {
+        if map.get("descriptorVersion") != Some(&json!(DESCRIPTOR_VERSION)) {
             return Err(failed(format!(
                 "Unsupported descriptor version (this engine reads v {DESCRIPTOR_VERSION})"
             )));
@@ -561,7 +576,7 @@ impl View {
     /// it answers what this view answers.
     pub fn descriptor(&self, source: &Source) -> Value {
         let mut map = serde_json::Map::new();
-        map.insert("v".into(), json!(DESCRIPTOR_VERSION));
+        map.insert("descriptorVersion".into(), json!(DESCRIPTOR_VERSION));
         if let Some(id) = source.id() {
             map.insert("source".into(), json!(id));
         }
