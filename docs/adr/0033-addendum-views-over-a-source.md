@@ -2,8 +2,8 @@
 
 Date: 2026-12-02.
 Status: proposed; the first slice of step 2 is built, provisional (#366). Builds on [ADR 0033](0033-shared-source-many-views.md)
-and its [addendum on concurrent reads](0033-addendum-concurrent-reads.md) (#353). The canonical descriptor and `viewKey` (#367) and
-leases (#368) are not part of it.
+and its [addendum on concurrent reads](0033-addendum-concurrent-reads.md) (#353). The canonical descriptor and `viewKey` (#367) are in
+[their own addendum](0033-addendum-view-descriptor.md); leases (#368) are not built.
 
 ## What is built
 
@@ -65,7 +65,7 @@ nodes, and calls per second with K views against K sessions. See there for machi
 - Catch-up by applying the patch to the view's projection and drawing instead of drawing again.
 - Reads that need no view (`query`, traversals, `find` without `shownAs`) answered by the source directly.
 - Several revisions kept for views that still name an old one (a view now always catches up to the current revision).
-- `ViewState` is the struct #367 serializes (limit, options, edits); pinned positions and measured sizes are part of the
+- `ViewState` is the struct #367 serializes (limit, options, edits, lens, selection, dropped); pinned positions and measured sizes are part of the
   edits it keeps today, not a separate state.
 - Note (performance, not changed): a source write while views still hold the old revision copies the whole index (`Arc::make_mut`
   of the shared index, once per write); the old copy lives until the views catch up.

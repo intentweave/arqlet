@@ -80,20 +80,25 @@ export async function createEngine(bytes,{onPublish}={}) {
   // Provisional (ADR 0033 step 2, #366): one source and its views in this module. The source holds the graph, its read
   // structures and the content once; each view holds only its own drawing. Synchronous, on the calling thread.
   if(api.lw_source_open){
-    run.openSource=graph=>{
-      const opened=exchange({graph},(ptr,len)=>api.lw_source_open(ptr,len));
+    run.openSource=(graph,{id:sourceId}={})=>{
+      const opened=exchange({graph,...(sourceId===undefined?{}:{id:sourceId})},(ptr,len)=>api.lw_source_open(ptr,len));
       if(!opened.ok) throw Error(opened.error);
       const {source:id,...info}=opened;
       return {
         id,info,
         write:request=>exchange(request,(ptr,len)=>api.lw_source_run(id,ptr,len)),
-        openView:({limit,options,scene,layout}={})=>{
-          const answer=exchange({limit,...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
-          if(!answer.ok) throw Error(answer.error);
+        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection}={})=>{
+          const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
+            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
+          if(!answer.ok){
+            if(answer.unknown==='view'||answer.stale) return answer;
+            throw Error(answer.error);
+          }
           const {view:viewId,...state}=answer;
           return {
             id:viewId,sourceId:id,opened:state,
             run:request=>exchange(request,(ptr,len)=>api.lw_view_run(viewId,ptr,len)),
+            descriptor:(record={})=>exchange({op:'descriptor',...record},(ptr,len)=>api.lw_view_run(viewId,ptr,len)),
             close:()=>Boolean(api.lw_view_close(viewId)),
           };
         },

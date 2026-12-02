@@ -1,8 +1,8 @@
 import type {EngineRequest, EngineResponse, Run} from '@arqlet/engine-client/wasm-client.js';
 import type {SceneColumns} from '@arqlet/engine-client/columns.js';
-import type {EngineSource} from '@arqlet/engine-client/wasm-client.js';
+import type {EngineSource, OpenSourceOptions} from '@arqlet/engine-client/wasm-client.js';
 
-export type {EngineRequest, EngineResponse, EngineSource, EngineView, OpenViewOptions, SourceInfo} from '@arqlet/engine-client/wasm-client.js';
+export type {EngineRequest, EngineResponse, EngineSource, EngineView, OpenSourceOptions, OpenViewByDescriptor, OpenViewOptions, OpenViewRefused, SourceInfo, ViewDescriptor} from '@arqlet/engine-client/wasm-client.js';
 
 /** The open sessions of a native engine, their estimated weight together and how many the byte limit dropped so far. */
 export interface SessionList {
@@ -55,7 +55,7 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
    * views run at the same time on libuv's pool; a write to the source (`source.write`) publishes the next revision, and the views
    * catch up on their next request. The session API is unchanged.
    */
-  openSource(graph: unknown): Promise<EngineSource<'async'>>;
+  openSource(graph: unknown, options?: OpenSourceOptions): Promise<EngineSource<'async'>>;
   /** Provisional (#366): the open sources and views and their estimated weight. */
   sourcesAndViews(): ViewList;
 };

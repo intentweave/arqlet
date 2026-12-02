@@ -364,5 +364,39 @@ if (node) {
   nodeSessionsDiffer = sessionDiffer;
   console.error(`native Node module: ${requests.length} requests and ${script.length} session requests compared with WASM byte for byte (memory with layout-command), ${sessionDiffer ? 'DIFFERENT' : 'same'}`);
 }
+// The canonical view descriptor and its `viewKey` (#367): equal views give equal keys on every platform. The same steps on a source
+// with views in the WASM engine (and, with --node, in the native module) must give the same answers, and the final key is pinned:
+// a hash computed in u64 over canonical bytes, so a platform that computes another one breaks this line.
+const PINNED_VIEW_KEY = 'a593f9388e2891a9';
+let viewsDiffer = 0;
+{
+  const small = graph('examples/fixtures/small.json');
+  const topLevel = small.nodes.find(n => small.nodes.some(m => m.parentId === n.id))?.id ?? small.nodes[0].id;
+  const script = async source => {
+    const out = [];
+    const view = await source.openView({limit: 100, options: {direction: 'tb'}});
+    const strip = ({scene, ...rest}) => rest;
+    out.push(strip(view.opened));
+    out.push(strip(await view.run({op: 'toggle', nodeId: topLevel})));
+    out.push(strip(await view.run({op: 'direction', direction: 'lr'})));
+    const described = await view.descriptor({selection: {nodeId: small.nodes[0].id}});
+    out.push(described);
+    const rebuilt = await source.openView({descriptor: described.descriptor, viewKey: described.viewKey});
+    out.push(strip(rebuilt.opened));
+    out.push(await rebuilt.run({op: 'scene'}));
+    out.push(strip(await source.openView({viewKey: described.viewKey})));
+    out.push(await source.openView({viewKey: '0000000000000000'}));
+    await view.close();
+    await rebuilt.close();
+    await source.close();
+    return {out, key: described.viewKey};
+  };
+  const here = await script(run.openSource(small, {id: 'small'}));
+  let there = null;
+  if (node) there = await script(await node.openSource(small, {id: 'small'}));
+  const same = (!there || JSON.stringify(here.out) === JSON.stringify(there.out)) && here.key === PINNED_VIEW_KEY;
+  if (!same) { viewsDiffer = 1; console.error(`view descriptor: key ${here.key}${there ? ` (native module ${there.key})` : ''}, pinned ${PINNED_VIEW_KEY}`); }
+  console.log(`${same ? 'same     ' : 'DIFFERENT'} view descriptor and viewKey${digest ? `  ${here.key}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer ? 1 : 0);

@@ -612,7 +612,7 @@ export function workerRun(
 ): ((request: EngineRequest) => Promise<EngineResponse>) & {
   openSession(): Promise<ResidentSession>;
   /** Provisional (ADR 0033 step 2, #366): a source and its views kept in the worker. */
-  openSource(graph: unknown): Promise<import('./wasm-client.js').EngineSource<'async'>>;
+  openSource(graph: unknown, options?: import('./wasm-client.js').OpenSourceOptions): Promise<import('./wasm-client.js').EngineSource<'async'>>;
 };
 
 /**

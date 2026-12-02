@@ -78,6 +78,8 @@ const CACHED_READS: [&str; 4] = ["query", "neighbourhood", "details", "find"];
 
 /// What a source holds for all its views. Provisional.
 pub struct Source {
+    /// The host's name for this data set (`openSource`'s `id`), which a view descriptor carries; none unless the host gave one.
+    id: Option<String>,
     /// The writer: whole graph, content, query store, change log. Its view is empty and never laid out.
     owner: EngineSession,
     revision: u64,
@@ -99,9 +101,13 @@ impl Source {
         struct Open<'a> {
             #[serde(borrow)]
             graph: Option<&'a serde_json::value::RawValue>,
+            id: Option<String>,
         }
         let open: Open = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let graph = open.graph.ok_or("openSource needs `graph`")?;
+        if open.id.as_ref().is_some_and(|id| id.is_empty()) {
+            return Err("openSource `id` must not be empty".into());
+        }
         let mut owner = EngineSession::new();
         let mode = owner.run(&json!({"op": "layoutMode", "mode": "onDemand"}).to_string());
         debug_assert!(mode.contains("\"ok\":true"));
@@ -120,6 +126,7 @@ impl Source {
         owner.forget_pending_changes();
         owner.warm_reads();
         let source = Source {
+            id: open.id,
             owner,
             revision: 1,
             tiny: None,
@@ -167,8 +174,17 @@ impl Source {
 
     fn describe(&self) -> Value {
         let graph = self.snapshot().whole_graph();
-        json!({"ok": true, "sourceRevision": self.revision, "nodes": graph.nodes.len(),
-            "edges": graph.edges.len()})
+        let mut answer = json!({"ok": true, "sourceRevision": self.revision, "nodes": graph.nodes.len(),
+            "edges": graph.edges.len()});
+        if let Some(id) = &self.id {
+            answer["sourceId"] = json!(id);
+        }
+        answer
+    }
+
+    /// The host's name for the data set, if it gave one.
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
     }
 
     /// The source's weight in heap bytes (graph, content, query structures, once for all its views).
@@ -295,6 +311,11 @@ pub struct ViewState {
     /// The edits a catch-up could not replay on a new graph, with what they were and why: `{op, request, error, from, to}`. They
     /// are no longer part of the view (`edits`), and are kept so that nothing the view lost is lost silently.
     pub dropped: Vec<Value>,
+    /// Provisional (#367): the lens the host looks through (`{name}` or a definition, as the host keeps it), part of the
+    /// descriptor. The engine does not apply it; `overview` takes its own `lens`.
+    pub lens: Option<Value>,
+    /// Provisional (#367): the host's selection (any JSON), part of the descriptor.
+    pub selection: Option<Value>,
 }
 
 /// One view of a source. Provisional.
@@ -308,6 +329,40 @@ pub struct View {
     graph_id: usize,
     /// Whether the cache holds something the source's lacks (set by a read that built it).
     adoptable: bool,
+    /// The `viewKey` of the descriptor as it is (kept up to date by every change of the state).
+    key: String,
+}
+
+/// The version of the descriptor's form.
+const DESCRIPTOR_VERSION: u64 = 1;
+
+/// A value with the keys of every object in sorted order and one spelling per number (so its text does not depend on how it
+/// was built).
+pub fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: std::collections::BTreeMap<&String, Value> =
+                map.iter().map(|(k, v)| (k, canonical(v))).collect();
+            Value::Object(sorted.into_iter().map(|(k, v)| (k.clone(), v)).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        // One spelling per number: `-0.0` and `0.0` are 0, a float with an integral value (below 2^53) is that integer.
+        Value::Number(n) if n.is_f64() => match n.as_f64() {
+            Some(f) if f == 0.0 => json!(0),
+            Some(f) if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 => json!(f as i64),
+            _ => value.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// The content address of a canonical descriptor: 16 hexadecimal digits of the project's 64-bit hash (`u64`, wrapping, fixed
+/// byte order: the same on every platform) of its text.
+pub fn view_key(descriptor: &Value) -> String {
+    format!(
+        "{:016x}",
+        arqlet_model::ids::hash_id(&canonical(descriptor).to_string())
+    )
 }
 
 fn graph_id(graph: &Arc<Graph>) -> usize {
@@ -324,10 +379,9 @@ fn with_field(mut answer: String, name: &str, value: &str) -> String {
 
 impl View {
     /// Opens a view of `source`: `{"limit": n, "options"?: {...}}` as `import` takes them. Answers as an `import` does, plus
-    /// `sourceRevision`.
+    /// `sourceRevision` and `viewKey`.
     pub fn open(source: &Source, request: &Value) -> Result<(View, Value), String> {
         let limit = request["limit"].as_u64().ok_or("Missing limit")?;
-        usize::try_from(limit).map_err(|e| e.to_string())?;
         let options = request.get("options").filter(|o| !o.is_null()).cloned();
         let with_scene = request["scene"].as_bool() != Some(false);
         let defer = match request.get("layout") {
@@ -336,32 +390,238 @@ impl View {
             Some(Value::String(l)) if l == "now" => false,
             Some(_) => return Err("layout must be \"defer\" or \"now\"".into()),
         };
+        let mut state = ViewState {
+            limit,
+            options,
+            source_revision: source.revision,
+            layout_deferred: defer,
+            ..ViewState::default()
+        };
+        for (field, slot) in [
+            ("lens", &mut state.lens),
+            ("selection", &mut state.selection),
+        ] {
+            *slot = request.get(field).filter(|o| !o.is_null()).cloned();
+        }
+        Self::start(source, state, with_scene)
+    }
+
+    /// Opens a view from what makes it: the state of a descriptor, drawn on the source's graph, its edits replayed in order.
+    fn start(
+        source: &Source,
+        mut state: ViewState,
+        with_scene: bool,
+    ) -> Result<(View, Value), String> {
+        usize::try_from(state.limit).map_err(|e| e.to_string())?;
         let graph = source.graph();
-        let (snapshot, initial, id) = Self::draw(source, &graph, limit, options.as_ref(), defer)?;
+        let (snapshot, initial, id) = Self::draw(
+            source,
+            &graph,
+            state.limit,
+            state.options.as_ref(),
+            state.layout_deferred,
+        )?;
+        let replay = !state.edits.is_empty();
         let mut session = EngineSession::new();
         let mut answer = match initial {
-            Some(initial) => session.start_view_deferred(snapshot, initial, with_scene)?,
-            None => session.start_view(snapshot, with_scene)?,
+            Some(initial) => {
+                session.start_view_deferred(snapshot, initial, with_scene && !replay)?
+            }
+            None => session.start_view(snapshot, with_scene && !replay)?,
         };
+        let edits = std::mem::take(&mut state.edits);
+        for (n, edit) in edits.iter().enumerate() {
+            let mut request = edit.clone();
+            if let Some(map) = request.as_object_mut() {
+                map.insert("scene".into(), json!(false));
+            }
+            let done: Value =
+                serde_json::from_str(&session.run(&request.to_string())).unwrap_or(Value::Null);
+            if done["ok"].as_bool() != Some(true) {
+                return Err(format!(
+                    "The descriptor's edit {n} (`{}`) is refused: {}",
+                    edit["op"].as_str().unwrap_or("?"),
+                    done["error"].as_str().unwrap_or("refused")
+                ));
+            }
+        }
+        state.edits = edits;
+        if replay && with_scene {
+            answer = serde_json::from_str(&session.run(r#"{"op":"scene"}"#))
+                .map_err(|e| e.to_string())?;
+        }
         let cache = Self::cache_for(source, &session);
         answer["sourceRevision"] = json!(source.revision);
-        Ok((
-            View {
-                state: ViewState {
-                    limit,
-                    options,
-                    edits: Vec::new(),
-                    source_revision: source.revision,
-                    layout_deferred: defer,
-                    dropped: Vec::new(),
-                },
-                session,
-                cache,
-                graph_id: id,
-                adoptable: false,
-            },
-            answer,
-        ))
+        let mut view = View {
+            state,
+            session,
+            cache,
+            graph_id: id,
+            adoptable: false,
+            key: String::new(),
+        };
+        view.refresh_key(source);
+        answer["viewKey"] = json!(view.key);
+        Ok((view, answer))
+    }
+
+    /// `open` for a request of the host: `{descriptor}` (the view a descriptor describes, drawn again; a descriptor of an older
+    /// source revision answers `stale` with the current one) or the first state (`limit`, `options`). Answers an `Err` as the
+    /// answer to give.
+    pub fn open_from(source: &Source, request: &Value) -> Result<(View, Value), Value> {
+        let failed = |error: String| json!({"ok": false, "error": error});
+        let Some(descriptor) = request.get("descriptor").filter(|d| !d.is_null()) else {
+            return Self::open(source, request).map_err(failed);
+        };
+        if let Some(field) = ["limit", "options", "layout", "lens", "selection"]
+            .into_iter()
+            .find(|f| request.get(*f).is_some_and(|x| !x.is_null()))
+        {
+            return Err(failed(format!(
+                "`{field}` next to a descriptor: the descriptor holds it, send one or the other"
+            )));
+        }
+        let state = Self::state_of(source, descriptor)?;
+        let with_scene = request["scene"].as_bool() != Some(false);
+        let (view, answer) = Self::start(source, state, with_scene).map_err(failed)?;
+        if let Some(key) = request.get("viewKey").and_then(Value::as_str) {
+            if key != view.key {
+                return Err(failed(format!(
+                    "The viewKey {key} is not that of the descriptor ({})",
+                    view.key
+                )));
+            }
+        }
+        Ok((view, answer))
+    }
+
+    /// The state a descriptor describes, checked against the source: the source it names, and that its revision is the source's.
+    fn state_of(source: &Source, descriptor: &Value) -> Result<ViewState, Value> {
+        let failed = |error: String| json!({"ok": false, "error": error});
+        let map = descriptor
+            .as_object()
+            .ok_or_else(|| failed("A descriptor must be an object".into()))?;
+        const KNOWN: [&str; 10] = [
+            "descriptorVersion",
+            "source",
+            "sourceRevision",
+            "limit",
+            "options",
+            "layout",
+            "lens",
+            "selection",
+            "edits",
+            "dropped",
+        ];
+        if let Some(extra) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+            return Err(failed(format!("Unknown descriptor field `{extra}`")));
+        }
+        if map.get("descriptorVersion") != Some(&json!(DESCRIPTOR_VERSION)) {
+            return Err(failed(format!(
+                "Unsupported descriptor version (this engine reads v {DESCRIPTOR_VERSION})"
+            )));
+        }
+        if map.get("source").and_then(Value::as_str) != source.id() {
+            return Err(failed(format!(
+                "The descriptor names source {} and this source is {}",
+                map.get("source").unwrap_or(&Value::Null),
+                source.id().map_or(Value::Null, |i| json!(i))
+            )));
+        }
+        let revision = map
+            .get("sourceRevision")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| failed("A descriptor needs `sourceRevision`".into()))?;
+        if revision < source.revision {
+            return Err(
+                json!({"ok": false, "stale": true, "sourceRevision": source.revision,
+                "descriptorRevision": revision,
+                "error": format!("Stale descriptor: it is for source revision {revision}, the source is at {}", source.revision)}),
+            );
+        }
+        if revision > source.revision {
+            return Err(failed(format!(
+                "The descriptor is for source revision {revision}, ahead of the source ({})",
+                source.revision
+            )));
+        }
+        let list = |name: &str| -> Result<Vec<Value>, Value> {
+            match map.get(name) {
+                None => Ok(Vec::new()),
+                Some(Value::Array(items)) => Ok(items.clone()),
+                Some(_) => Err(failed(format!("`{name}` must be a list"))),
+            }
+        };
+        let options = map.get("options").filter(|o| !o.is_null()).cloned();
+        if let Some(options) = &options {
+            crate::options_from_patch(options).map_err(failed)?;
+        }
+        Ok(ViewState {
+            limit: map
+                .get("limit")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| failed("A descriptor needs `limit`".into()))?,
+            options,
+            edits: list("edits")?,
+            source_revision: revision,
+            layout_deferred: map.get("layout") == Some(&json!("defer")),
+            dropped: list("dropped")?,
+            lens: map.get("lens").filter(|o| !o.is_null()).cloned(),
+            selection: map.get("selection").filter(|o| !o.is_null()).cloned(),
+        })
+    }
+
+    /// Provisional (#367): the canonical descriptor of this view: what it is, in a form in which equal views give equal bytes
+    /// (keys sorted, what equals the defaults left out). Opened again on the same source revision with `openView({descriptor})`
+    /// it answers what this view answers.
+    pub fn descriptor(&self, source: &Source) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("descriptorVersion".into(), json!(DESCRIPTOR_VERSION));
+        if let Some(id) = source.id() {
+            map.insert("source".into(), json!(id));
+        }
+        map.insert("sourceRevision".into(), json!(self.state.source_revision));
+        map.insert("limit".into(), json!(self.state.limit));
+        // The options that differ from the defaults: what `LayoutOptions` serializes (it leaves its defaults out).
+        if let Some(options) = self
+            .state
+            .options
+            .as_ref()
+            .and_then(|o| crate::options_from_patch(o).ok())
+            .and_then(|o| serde_json::to_value(o).ok())
+            .filter(|o| o.as_object().is_some_and(|m| !m.is_empty()))
+        {
+            map.insert("options".into(), options);
+        }
+        if self.state.layout_deferred {
+            map.insert("layout".into(), json!("defer"));
+        }
+        for (name, value) in [
+            ("lens", &self.state.lens),
+            ("selection", &self.state.selection),
+        ] {
+            if let Some(value) = value {
+                map.insert(name.into(), value.clone());
+            }
+        }
+        for (name, list) in [
+            ("edits", &self.state.edits),
+            ("dropped", &self.state.dropped),
+        ] {
+            if !list.is_empty() {
+                map.insert(name.into(), Value::Array(list.clone()));
+            }
+        }
+        canonical(&Value::Object(map))
+    }
+
+    /// The `viewKey` of the view as it is: the content address of its descriptor.
+    pub fn view_key(&self) -> &str {
+        &self.key
+    }
+
+    fn refresh_key(&mut self, source: &Source) {
+        self.key = view_key(&self.descriptor(source));
     }
 
     /// The first drawing of a view of the source's graph: the selection and layout an import makes, from the shared graph.
@@ -533,6 +793,7 @@ impl View {
         self.cache = Self::cache_for(source, &self.session);
         self.adoptable = false;
         self.state.source_revision = source.revision;
+        self.refresh_key(source);
         Ok(
             json!({"from": from, "to": source.revision, "rebuilt": rebuilt,
             "replayed": replayed, "skipped": dropped.len(), "dropped": dropped}),
@@ -583,6 +844,8 @@ impl View {
         }
         let answer = if op == "memory" {
             self.memory(source)
+        } else if op == "descriptor" {
+            self.descriptor_op(source, &v)
         } else if CACHED_READS.contains(&op.as_str()) {
             self.cached_read(source, &v)
         } else {
@@ -593,10 +856,29 @@ impl View {
             answer
         };
         let mut answer = with_field(answer, "sourceRevision", &source.revision.to_string());
+        // An edit, a catch-up and `descriptor` answer the content address of the view as it now is (#367).
+        if caught_up.is_some() || EDITS.contains(&op.as_str()) {
+            answer = with_field(answer, "viewKey", &json!(self.key).to_string());
+        }
         if let Some(done) = caught_up {
             answer = with_field(answer, "caughtUp", &done.to_string());
         }
         answer
+    }
+
+    /// `descriptor`: the view's canonical descriptor and its `viewKey`. With `lens` or `selection` it first records what the host
+    /// keeps there (`null` clears it); the engine does not apply them, they are part of what the view is.
+    fn descriptor_op(&mut self, source: &Source, v: &Value) -> String {
+        for (field, slot) in [
+            ("lens", &mut self.state.lens),
+            ("selection", &mut self.state.selection),
+        ] {
+            if let Some(value) = v.get(field) {
+                *slot = Some(value.clone()).filter(|x| !x.is_null());
+            }
+        }
+        self.refresh_key(source);
+        json!({"ok": true, "descriptor": self.descriptor(source), "viewKey": self.key}).to_string()
     }
 
     /// `memory` of a view: what the view alone holds (its drawing, its edits, what its cache holds that the source does not),
@@ -666,6 +948,7 @@ impl View {
         // through a cache of its own.
         self.cache = Self::cache_for(source, &self.session);
         self.adoptable = false;
+        self.refresh_key(source);
     }
 }
 

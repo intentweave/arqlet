@@ -197,8 +197,8 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   // Provisional (ADR 0033 step 2, #366): a source (the graph, its read structures and its content, once) and views over it
   // (each its own drawing). Calls of a view are ordered as a session's are (its reads run at the same time); writes to the source
   // are ordered among themselves. Reads of different views run at the same time, up to libuv's pool.
-  run.openSource = async graph => {
-    const opened = JSON.parse(await engine.openSource(JSON.stringify({graph})));
+  run.openSource = async (graph, {id: sourceId} = {}) => {
+    const opened = JSON.parse(await engine.openSource(JSON.stringify({graph, ...(sourceId === undefined ? {} : {id: sourceId})})));
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, ...info} = opened;
     const writes = orderedCalls();
@@ -207,10 +207,16 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       id,
       info,
       write: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify(request), init)),
-      openView: async ({limit, options, scene, layout} = {}) => {
-        const request = {limit, ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {})};
+      // Provisional (#367): `{descriptor}` opens the view a descriptor describes, `{viewKey}` alone the view the engine holds under
+      // that key. A miss (`unknown`) or a stale descriptor (`stale`) is not thrown: `openView` answers it (`{ok: false, ...}`).
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection} = {}) => {
+        const request = {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {})};
         const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
-        if (!answer.ok) throw Error(answer.error);
+        if (!answer.ok) {
+          if (answer.unknown === 'view' || answer.stale) return answer;
+          throw Error(answer.error);
+        }
         const {view: viewId, ...state} = answer;
         const schedule = orderedCalls();
         return {
@@ -218,6 +224,8 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
           sourceId: id,
           opened: state,
           run: (request, init) => parse(call(schedule, CancelToken, (b, token) => engine.viewRun(viewId, b, token), JSON.stringify(request), init)),
+          /** The canonical descriptor and `viewKey` of the view as it is; `lens` and `selection` record what the host keeps there. */
+          descriptor: (record = {}) => parse(call(schedule, CancelToken, (b, token) => engine.viewRun(viewId, b, token), JSON.stringify({op: 'descriptor', ...record}), {})),
           close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
         };
       },

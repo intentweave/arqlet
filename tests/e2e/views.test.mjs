@@ -56,6 +56,29 @@ test('several views on one source with writes in between', {skip, timeout: 600_0
           const fresh = await check({items, ask: (text, init) => twin.query(text, init), context: 'twin'});
           const viewAnswers = await check({items, ask: ask(views[1]), context: 'view 1'});
           items.forEach((item, j) => assert.ok(same(fresh.answers[j], viewAnswers.answers[j]), `view 1 differs from a fresh import of the final graph on ${item.name}`));
+          // #367: the descriptor of a view that went through the writes and an edit rebuilds a view that answers alike (queries and
+          // scene), a viewKey alone finds the held view, an unknown one says so, and the descriptor goes stale with the next write.
+          const edit = ok(await views[1].run({op: 'direction', direction: 'lr'}), 'edit before the descriptor');
+          const described = await views[1].descriptor();
+          ok(described, 'descriptor');
+          assert.equal(described.viewKey, edit.viewKey, 'the edit answered the key of the descriptor');
+          const rebuilt = await source.openView({descriptor: JSON.parse(JSON.stringify(described.descriptor)), viewKey: described.viewKey});
+          ok(rebuilt.opened, 'rebuilt from the descriptor');
+          assert.deepEqual((await rebuilt.descriptor()).descriptor, described.descriptor, 'the rebuilt view describes itself the same');
+          const again = await check({items, ask: ask(rebuilt), context: 'rebuilt view'});
+          const original = await check({items, ask: ask(views[1]), context: 'original view'});
+          items.forEach((item, j) => assert.ok(same(original.answers[j], again.answers[j]), `rebuilt view differs from the original on ${item.name}`));
+          // (The counters `revision` and `layoutVersion` go on counting from the drawings a view replaced; a rebuilt view starts again.)
+          const drawn = async view => { const {scene: {revision, layoutVersion, ...scene}, ...rest} = await view.run({op: 'scene'}); return {...rest, scene}; };
+          assert.deepEqual(await drawn(rebuilt), await drawn(views[1]), 'the rebuilt view draws what the original draws');
+          assert.equal((await source.openView({viewKey: described.viewKey})).opened.cached, true, 'a viewKey alone finds the held view');
+          assert.equal((await source.openView({viewKey: '0123456789abcdef'})).unknown, 'view');
+          const next = model.step(random);
+          ok(await source.write({op: 'change', ...(Object.keys(next.patch).length ? {patch: next.patch} : {}), ...(next.payload ? {payload: next.payload} : {})}), 'write after the descriptor');
+          const stale = await source.openView({descriptor: described.descriptor});
+          assert.equal(stale.stale, true, 'a descriptor of an older source revision is stale');
+          assert.equal(stale.sourceRevision, revision + 1);
+          await rebuilt.close();
           // A cancelled read answers cancelled and changes nothing.
           // (A WASM engine on the calling thread cannot be interrupted: there the raw view call has no cancel; a session discards
           // the answer instead, see BudgetInit.)
