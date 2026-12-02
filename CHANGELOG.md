@@ -28,7 +28,9 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (`LensDefinition`) and `session.d.ts`. Multiple membership (#376): `groups[node]` may list
   several paths; the first is the primary place (box, edges), each other path gets a reference leaf (kind `reference`, id
   `ref:<group>:<node>`) with no edges, listed in the answer's `references: {reference, of}`; a lens without lists is answered
-  byte for byte as before. `GroupPaths` and `OverviewReferences` are typed in `@arqlet/contracts`.
+  byte for byte as before. `GroupPaths` and `OverviewReferences` are typed in `@arqlet/contracts`. Upgrading: in `options.groups` a list of one or two
+  names such as `[["a"]]` was read by accident as one identified step; it now means a list of paths (use `[{id: "a"}]`), and
+  an own group id starting with `ref:` is refused.
 
 - **Budget and cancel per read (#353; provisional, ADR 0033 addendum, section 4).** `neighbourhood`, `details` and `find` take
   `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`) as `query` does: the work is counted in deterministic steps,
@@ -245,6 +247,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Upgrading from 0.12
 
+- **`groups` values are `GroupPaths` (#376).** Rust: `OverviewLayoutOptions.groups` and `LensDefinition.groups` are `Option<BTreeMap<String, GroupPaths>>` (`GroupPaths::One(Vec<GroupStep>)` is the old path; `vec.into()` converts). TypeScript: a value is `Array<Array<GroupStep>> | Array<GroupStep>`. A list of one or two names such as `[["a"]]`, once read by accident as an identified step, now means a list of paths.
 - **The type of `groups` in the overview request changes (#355).** Rust: `OverviewLayoutOptions.groups` is
   `Option<BTreeMap<String, Vec<GroupStep>>>` (was `Vec<String>`; `GroupStep::Name(String)` is the old step), and the struct
   has the new field `compress_groups`, so a struct literal needs it (`..Default::default()`); `OverviewRequest` has

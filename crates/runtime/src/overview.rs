@@ -452,7 +452,11 @@ const FOCUS_NEIGHBOURS: bool = true;
 fn focus_of(v: &Value) -> Result<Option<String>, String> {
     match v.get("focus") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(id)) => Ok(Some(id.clone())),
+        // A reference (ADR 0034, #376) stands for its node: the focus is the node.
+        Some(Value::String(id)) => Ok(Some(
+            arqlet_layout::communities::parse_reference(id)
+                .map_or_else(|| id.clone(), |(_, node)| node),
+        )),
         Some(_) => Err("Overview focus must be a node id".into()),
     }
 }
@@ -766,13 +770,21 @@ fn resolve_lens(
         if let Some(Value::Object(groups)) = from_lens.get_mut("groups") {
             for path in groups.values_mut() {
                 if let Value::Array(steps) = path {
-                    // A list of paths (multiple membership, #376) is cut path by path.
+                    // A list of paths (multiple membership, #376) is cut path by path; emptied paths go and paths
+                    // that are the same after the cut are one (the first stays).
                     if steps.first().is_some_and(Value::is_array) {
+                        let mut kept: Vec<Value> = Vec::new();
                         for each in steps.iter_mut() {
                             if let Value::Array(each) = each {
                                 each.truncate(depth);
                             }
+                            if each.as_array().is_some_and(|e| !e.is_empty())
+                                && !kept.contains(each)
+                            {
+                                kept.push(each.clone());
+                            }
                         }
+                        *steps = kept;
                     } else {
                         steps.truncate(depth);
                     }
@@ -1264,12 +1276,14 @@ fn references_of(
         if !id.starts_with(REFERENCE_PREFIX) || kinds[kind[i] as usize] != REFERENCE_KIND {
             continue;
         }
-        let rest = &id[REFERENCE_PREFIX.len()..];
-        let node = std::iter::successors(h.parent[i], |&p| h.parent[p]).find_map(|p| {
-            rest.strip_prefix(h.ids[p].as_str())
-                .and_then(|r| r.strip_prefix(':'))
-                .and_then(|r| at.get(r).copied())
-        });
+        let Some((group, node)) = arqlet_layout::communities::parse_reference(id) else {
+            continue;
+        };
+        let node = std::iter::successors(h.parent[i], |&p| h.parent[p])
+            .any(|p| h.ids[p] == group)
+            .then(|| at.get(node.as_str()).copied())
+            .flatten()
+            .filter(|&of| kinds[kind[of] as usize] != REFERENCE_KIND);
         if let Some(of) = node.filter(|&of| of != i) {
             found.reference.push(i as u32);
             found.of.push(of as u32);

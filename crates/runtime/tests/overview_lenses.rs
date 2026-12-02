@@ -409,7 +409,7 @@ fn a_node_in_two_groups_has_one_box_and_one_reference() {
     assert_eq!(r["ok"], true, "{r}");
     let o = &r["overview"];
     let a = index_of(o, "a");
-    let refer = index_of(o, "ref:m:2:a");
+    let refer = index_of(o, "ref:m\\:2:a");
     assert_eq!(
         o["ids"]
             .as_array()
@@ -506,7 +506,7 @@ fn a_depth_cuts_every_path_of_a_list() {
     assert_eq!(r["ok"], true, "{r}");
     assert!(index_of(&r["overview"], "group:#:p") < 99);
     let ids = r["overview"]["ids"].as_array().unwrap();
-    assert!(ids.iter().any(|x| x == "ref:group:#:r:a"), "{ids:?}");
+    assert!(ids.iter().any(|x| x == "ref:group\\:#\\:r:a"), "{ids:?}");
 }
 
 #[test]
@@ -522,4 +522,94 @@ fn bad_multiple_membership_is_refused() {
         let r = fresh(groups.clone());
         assert_eq!(r["ok"], false, "{groups}: {r}");
     }
+}
+
+#[test]
+fn depth_on_a_list_drops_emptied_paths_and_merges_equal_ones() {
+    let lens = |groups: Value, depth: u32| {
+        stateless(
+            json!({"op": "overview", "graph": graph(), "options": {"communities": 0},
+            "lenses": {"x": {"groups": groups, "depth": depth}}, "lens": "x"}),
+        )
+    };
+    // depth 0: no groups at all.
+    let none = lens(json!({"a": [["A", "x"], ["B", "y"]]}), 0);
+    assert_eq!(none["ok"], true, "{none}");
+    assert_eq!(none, fresh(json!({})));
+    // depth 1: [A, x] and [A, y] are one membership (no reference).
+    let one = lens(json!({"a": [["A", "x"], ["A", "y"]]}), 1);
+    assert_eq!(one["ok"], true, "{one}");
+    assert_eq!(one, fresh(json!({"a": ["A"]})));
+    assert!(one["overview"].get("references").is_none());
+}
+
+#[test]
+fn reference_ids_are_unambiguous() {
+    // Group `a:b` with node `c` against group `a` with node `b:c`.
+    let nodes: Vec<Value> = ["c", "b:c", "d"]
+        .iter()
+        .map(|id| json!({"id": id, "kind": "fn", "label": id, "parentId": null}))
+        .collect();
+    let graph = json!({"nodes": nodes, "edges": []});
+    let groups = json!({
+        "c": [[{"id": "g1"}], [{"id": "a:b"}]],
+        "b:c": [[{"id": "g1"}], [{"id": "a"}]],
+        "d": [{"id": "g1"}]});
+    let r = stateless(json!({"op": "overview", "graph": graph,
+        "options": {"communities": 0, "groups": groups}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let o = &r["overview"];
+    let ids = o["ids"].as_array().unwrap();
+    let refs = &o["references"];
+    let pairs: Vec<(String, String)> = refs["reference"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(refs["of"].as_array().unwrap())
+        .map(|(a, b)| {
+            (
+                ids[a.as_u64().unwrap() as usize]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                ids[b.as_u64().unwrap() as usize]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(pairs.len(), 2, "{pairs:?}");
+    assert!(
+        pairs.contains(&("ref:a\\:b:c".into(), "c".into())),
+        "{pairs:?}"
+    );
+    assert!(
+        pairs.contains(&("ref:a:b\\:c".into(), "b:c".into())),
+        "{pairs:?}"
+    );
+    // An own group id that the engine makes is refused.
+    let bad = fresh(json!({"a": [{"id": "ref:x"}]}));
+    assert_eq!(bad["ok"], false, "{bad}");
+}
+
+#[test]
+fn a_focus_on_a_reference_is_the_focus_on_its_node() {
+    let lens = json!({"shared": {"groups": shared()}, "folders": {"groups": folders()}});
+    let run = |focus: &str| {
+        let mut s = OverviewSession::default();
+        s.run(
+            &json!({"op": "overview", "graph": graph(), "lenses": lens, "lens": "folders",
+            "options": {"communities": 0}}),
+            1,
+        );
+        s.run(
+            &json!({"op": "overview", "lens": "shared", "focus": focus,
+            "options": {"communities": 0}}),
+            1,
+        )
+    };
+    let by_node = run("a");
+    assert_eq!(by_node["ok"], true, "{by_node}");
+    assert_eq!(run("ref:m\\:2:a"), by_node);
 }

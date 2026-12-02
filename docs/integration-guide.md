@@ -482,7 +482,7 @@ await session.layOut({options: {communities: 0}, lens: 'folders', focus: 'svc/a'
   its place exactly. The answer has `focusHeld` (and `focusDisplacement` when false): the anchor is best effort, and a node whose new container had nothing carried is placed fresh and moves. A request with `focus` is answered whole. `depth: null` means no depth. It is not part of a lens.
 - **A node in several groups (multiple membership, #376, provisional, opt-in).** `groups[node]` may be a list of paths
   instead of one path: `{'svc/a': [[{id: 'm:1'}], [{id: 'm:2'}]]}`. The first path is the node's primary place (its box, where
-  its edges attach); every further path gets a reference, a small leaf of kind `reference` (id `ref:<group id>:<node id>`,
+  its edges attach); every further path gets a reference, a small leaf of kind `reference` (id `ref:<group id>:<node id>` with `\` and `:` escaped by `\`,
   labelled like the node) in that path's last group, with no edges. The answer has `references: {reference: [i], of: [j]}`
   (indices into `ids`): map a click on `ids[i]` to the node `ids[j]`; `shownBy`, `details`, `find`, `focus` and selection use the
   node id and so name the primary only. `shownBy` of a reference is the reference's own place (or its collapsed group). A

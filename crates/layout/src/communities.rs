@@ -255,8 +255,38 @@ pub fn with_identified_groups(
 
 /// The kind of a reference (provisional, ADR 0034, #376): the other place of a node that is in several groups.
 pub const REFERENCE_KIND: &str = "reference";
-/// The id prefix of a reference: `ref:<group id>:<node id>`.
+/// The id prefix of a reference: `ref:<group id>:<node id>`, each part with `\` and `:` escaped by a `\`, so the id
+/// names exactly one (group, node) pair whatever the ids contain.
 pub const REFERENCE_PREFIX: &str = "ref:";
+
+fn escape_part(part: &str) -> String {
+    part.replace('\\', "\\\\").replace(':', "\\:")
+}
+
+/// The id of the reference of `node` in `group`.
+pub fn reference_id(group: &str, node: &str) -> String {
+    format!(
+        "{REFERENCE_PREFIX}{}:{}",
+        escape_part(group),
+        escape_part(node)
+    )
+}
+
+/// The (group id, node id) a reference id names; `None` for an id that is not of the form of `reference_id`.
+pub fn parse_reference(id: &str) -> Option<(String, String)> {
+    let rest = id.strip_prefix(REFERENCE_PREFIX)?;
+    let (mut parts, mut current, mut chars) = (Vec::new(), String::new(), rest.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => current.push(chars.next()?),
+            ':' => parts.push(std::mem::take(&mut current)),
+            c => current.push(c),
+        }
+    }
+    parts.push(current);
+    let [group, node]: [String; 2] = parts.try_into().ok()?;
+    Some((group, node))
+}
 
 /// A reference of a node that is in several groups (provisional, ADR 0034, #376): the leaf `id` in `group`, which
 /// refers to `node` (the primary place).
@@ -321,10 +351,11 @@ pub fn with_group_references(
                 && (id.is_empty()
                     || id.starts_with(GROUP_PREFIX)
                     || id.starts_with("community:")
-                    || id.starts_with(REST_PREFIX))
+                    || id.starts_with(REST_PREFIX)
+                    || id.starts_with(REFERENCE_PREFIX))
             {
                 return Err(format!(
-                    "A group id of its own must not be empty or one the engine makes (group:, community:, rest:): {id:?}"
+                    "A group id of its own must not be empty or one the engine makes (group:, community:, rest:, ref:): {id:?}"
                 ));
             }
             match made.get(&id) {
@@ -381,7 +412,7 @@ pub fn with_group_references(
                 }
                 places.push(group.clone());
                 let group = group.unwrap_or_default();
-                let id = format!("{REFERENCE_PREFIX}{group}:{}", node.id);
+                let id = reference_id(&group, &node.id);
                 leaves.push(Node {
                     id: id.clone(),
                     kind: REFERENCE_KIND.into(),

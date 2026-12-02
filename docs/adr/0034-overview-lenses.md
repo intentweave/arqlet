@@ -72,8 +72,9 @@ request with that `groups` gives, byte for byte.
 ### 2. Multiple membership (built, #376; provisional, opt-in)
 
 **Data model.** In `groups` (a lens's or a request's), `groups[node]` is one path of steps (as before) or a **list of
-paths**: `{"svc/a": [[{"id": "m:1"}, "core"], [{"id": "m:2"}]]}`. (`GroupPaths` in `crates/model`; a list of paths is
-refused today, so no existing input changes meaning.) A list whose paths are all given as lists is read as several paths
+paths**: `{"svc/a": [[{"id": "m:1"}, "core"], [{"id": "m:2"}]]}`. (`GroupPaths` in `crates/model`.) A list of lists was refused before, except that a list of one or two
+names, such as `[["a"]]`, was read by accident as one identified step `{id, label}`; it now means a list of paths. Nothing
+documented changes meaning, but that degenerate input does. A list whose paths are all given as lists is read as several paths
 even when each path has one or two names; a path is a list of steps, never a list of lists.
 
 **Primary rule.** The **first path of the list is the primary place**: the node's box, which every edge attaches to, and
@@ -83,7 +84,8 @@ is deterministic and the same for any thread count. (An explicit marker can be a
 for another purpose.)
 
 **Drawing rule.** Every other path gets a **reference**: a leaf disc of kind `reference` in the path's last group, with
-the id `ref:<group id>:<node id>` and the node's label, built by `with_group_references` after the graph's nodes and
+the id `ref:<group id>:<node id>` (each part with `\` and `:` escaped by `\`, so the id names one pair; `ref:` is refused as an
+own group id) and the node's label, built by `with_group_references` after the graph's nodes and
 before the groups. A reference has **no edges**: the graph stays a tree and the node's edges stay at the primary, so
 layout, routing and the columnar answer keep their shape. A reference is an ordinary leaf for the layout (it takes a
 disc's room in its group and counts in `stats.nodes` and the group's size); the answer names it:
@@ -91,11 +93,13 @@ disc's room in its group and counts in `stats.nodes` and the group's size); the 
 and maps a click on `ids[i]` to the node `ids[j]` and can highlight all places of a node. Optional lightweight reference
 edges (a faint link from the reference to the primary, as hub references are drawn) are not built. `shownBy` of a
 reference entry is that entry's own place (itself, or its collapsed ancestor), because it is drawn there; its node is
-`of`. `depth` cuts every path of a list; `compressGroups` and `start.carry` (ids are stable) work as for other groups.
+`of`. `depth` cuts every path of a list, drops emptied paths (`depth: 0`: no groups) and keeps the first of paths that are equal after
+the cut (so `[[A,x],[A,y]]` at depth 1 is one membership); `focus` takes the node id or a reference's id (mapped to the node);
+`details` and `find` are operations on the graph and take the node id (a reference is not a graph node: map it with `references.of`); `compressGroups` and `start.carry` (ids are stable) work as for other groups.
 
 **Refused** (nothing changes): the same group twice for one node, a further path without a group, a first path without a
 group, and a graph node whose id starts with `ref:` (only when a list is used). Not changed: a lens or request whose groups
-give every node one path is answered byte for byte as before (tests `overview_lenses::`). Tests: a node in two groups
+give every node one path (a list of steps) is answered byte for byte as before (tests `overview_lenses::`). Tests: a node in two groups
 (one box, one reference, `shownBy`), A, B, A equals fresh requests, `focus` on a multi-member node, identical answers for
 threads 1 and 4, `depth` on a list, refusals.
 
