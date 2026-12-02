@@ -144,6 +144,10 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
       - run: node --test packages/node/index.test.mjs packages/node/recovery.test.mjs
+      # End-to-end suite (#384, tests/e2e): the public packages (native, WASM, sessions, source cache, view controller) driven
+      # through scenarios and checked against PGlite (PostgreSQL in WASM, no Docker), a twin import and native vs WASM. Seeded;
+      # a failure prints its seed. Needs the native module and the query WASM build above (CI makes a missing engine a failure).
+      - run: node --test --test-concurrency=1 tests/e2e/*.test.mjs
       - run: pnpm --filter @arqlet/contracts run typecheck
       - run: pnpm --filter @arqlet/playground run typecheck
       # The hand-written declarations of the published npm packages.
