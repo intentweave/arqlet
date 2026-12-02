@@ -94,3 +94,9 @@ partial answer (`overBudget`, below).
 
 `MIT OR Apache-2.0`, at your option. The module contains third-party Rust crates, among them the parser
 [decypher](https://github.com/sunsided/decypher); their notices are in `THIRD_PARTY_NOTICES.md`.
+
+## Trademarks
+
+The query layer reads a subset of the Cypher® query language as described by the
+[openCypher](https://opencypher.org/) project. Arqlet is developed independently of Neo4j, Inc., which neither
+endorses nor sponsors it. Cypher® and Neo4j® are registered trademarks of Neo4j, Inc.

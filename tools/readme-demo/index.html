@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Arqlet — explore a graph</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101b2a;color:#edf3fb;font:17px system-ui,sans-serif;width:1000px;height:640px;display:grid;grid-template-rows:92px 1fr 76px}header{padding:24px 32px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #354c62}h1{font-size:30px;margin:0}header span{font-size:16px;color:#adc0d2}main{min-height:0;padding:24px 32px;position:relative}svg{width:100%;height:100%;display:block}footer{padding:0 32px;display:flex;align-items:center;gap:12px;border-top:1px solid #354c62}button{background:#213b4d;color:#edf3fb;border:1px solid #49667e;border-radius:8px;padding:10px 14px;font:inherit}button[aria-pressed=true]{color:#80dfc0;border-color:#80dfc0}#status{margin-left:auto;color:#adc0d2;font-size:15px}#caption{position:absolute;left:40px;bottom:12px;color:#adc0d2;font-size:14px}
+</style>
+<header><h1>Arqlet</h1><span>Interactive graphs, continuously arranged.</span></header>
+<main><svg id="graph" aria-label="Synthetic dependency graph"></svg><div id="caption">A compact view of a connected system</div></main>
+<footer><button id="open">Open service</button><button id="trace">Follow a path</button><button id="close">Collapse</button><span id="status">Loading…</span></footer>
+<script type="module">
+import {createEngine} from '/packages/engine-client/wasm-client.js';
+import {createSession} from '/packages/engine-client/session.js';
+import {createViewController} from '/packages/engine-client/view-controller.js';
+import {renderSvg} from '/packages/viewer/svg.js';
+const graph={defaultDirection:'lr',containerDirections:{orders:'tb'},nodes:[
+{id:'client',kind:'service',label:'Web app'},
+{id:'orders',kind:'service',label:'Order service'},
+{id:'api',kind:'component',label:'API',parentId:'orders'},
+{id:'validate',kind:'component',label:'Validate',parentId:'orders'},
+{id:'save',kind:'component',label:'Save order',parentId:'orders'},
+{id:'db',kind:'database',label:'Order store'},
+{id:'events',kind:'service',label:'Event stream'},
+],edges:[
+{id:'request',kind:'calls',source:'client',target:'api'},
+{id:'check',kind:'calls',source:'api',target:'validate'},
+{id:'save-order',kind:'calls',source:'validate',target:'save'},
+{id:'persist',kind:'writes',source:'save',target:'db'},
+{id:'publish',kind:'emits',source:'save',target:'events'},
+]};
+const run=await createEngine(await(await fetch('/engine.wasm')).arrayBuffer());
+const view=createViewController(createSession(run));
+function draw(){const s=view.getState();if(s.error)throw Error(JSON.stringify(s.error));if(!s.scene)return;const a=s.highlight?.answer;renderSvg(document.getElementById('graph'),s.scene,{trace:a?{...a.visible,distance:a.distance,fade:true}:undefined});document.querySelector('#graph').setAttribute('preserveAspectRatio','xMidYMid meet');}
+async function step(name){
+ for(const b of document.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.id===name));
+ if(name==='open'){view.clearHighlight();await view.open('orders');document.getElementById('caption').textContent='Open a container to inspect its components';}
+ if(name==='trace'){await view.trace('api','db');document.getElementById('caption').textContent='Follow API → Validate → Save order → Order store';}
+ if(name==='close'){view.clearHighlight();await view.close('orders');document.getElementById('caption').textContent='Return to the compact view of the same graph';}
+ draw();document.getElementById('status').textContent='WASM · synthetic graph';window.demoStep=name;
+}
+for(const b of document.querySelectorAll('button'))b.onclick=()=>step(b.id).catch(e=>{window.demoError=String(e);throw e;});
+await view.import(graph);await step('close');window.demoReady=true;
+</script>
+</html>
