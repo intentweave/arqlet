@@ -1,5 +1,7 @@
 # Arqlet
 
+![Arqlet — Interactive graphs, continuously arranged. A hierarchy, a flow and a graph connected in one diagram.](docs/assets/brand/arqlet-cover.svg)
+
 **Interactive graphs, continuously arranged.**
 
 **An embeddable graph runtime for querying, exploring, and visualizing connected data.**
@@ -16,7 +18,9 @@ the engine independently, connect your own renderer, or build on Arqlet's viewer
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. See [Status and limits](#status-and-limits) before integrating.
+> packages yet. New on `main` for 0.13: a session as a graph cache next to a database
+> (property indexes, traversals with partial answers, import without layout, parallel reads;
+> [guide](docs/integration-guide.md)), lenses over one source, and several views on one shared source. See [Status and limits](#status-and-limits) before integrating.
 
 ## See it in action
 
@@ -224,6 +228,17 @@ node as a labelled box. Level of detail, grouped edges and path reveal can keep
 the detailed view bounded. [Overview and session examples](packages/arqlet/README.md)
 and the [integration guide](docs/integration-guide.md) describe the contracts.
 
+`trace` finds the paths between two nodes (also inside collapsed groups) and names the boxes and routes that carry them; `reveal` opens only the groups on the way; `neighbourhood` answers the same for the nodes within some hops:
+
+```js
+const path = await session.trace('a', 'z');                 // read only; {mode: 'all'} for every path
+const flow = await session.trace('a', 'z', {edgeKinds: ['imports']});   // along these edge kinds only
+const near = await session.neighbourhood('a', {hops: 2, direction: 'out'}); // what a leads to, two hops; 'in', 'both'
+await session.reveal(near.nodes);
+renderSvg(svg, await session.scene(), {trace: {...path.visible, distance: path.distance, fade: true}});
+await session.reveal(path.nodes);                            // only as far as needed; {partial: false} opens whole
+```
+
 A bounded drawing is not necessarily a bounded source graph in memory. Property
 loading, view limits and source completeness have different meanings; consult
 the guide when querying a large source or handing work to the browser.
@@ -244,8 +259,9 @@ the guide when querying a large source or handing work to the browser.
   rendering are different workloads. Some operations have measurements up to
   1M nodes on one machine; there is no general 100K+/1M performance guarantee.
   Start with the [benchmark guide](benchmarks/README.md) and its recorded results.
-- **Roadmap, not current guarantees:** multiple lightweight views over one shared
-  source, structural block loading, Cypher writes and broader dependency analyses
+- **Shared source, many views:** several views over one shared source are on `main`
+  (unreleased, provisional; ADR 0033); view descriptors and leases follow.
+- **Roadmap, not current guarantees:** structural block loading, Cypher writes and broader dependency analyses
   are ongoing proposals or follow-ups. See [open issues](https://github.com/intentweave/arqlet/issues).
 
 Arqlet previously used the working name Layerweave. Older benchmark records and
@@ -268,6 +284,43 @@ Open <http://127.0.0.1:8765/> for the editor or
 <http://127.0.0.1:8765/overview.html> for the cluster overview. The build script
 also runs checks. Use synthetic examples when sharing screenshots or recordings;
 see the [playground guide](apps/playground/README.md).
+
+## Repository structure
+
+| Path | Contents |
+|---|---|
+| `crates/model` | canonical graph, identities, layout options |
+| `crates/view` | visible and aggregated projection |
+| `crates/layout` | layering, ordering, placement, ports, constraints |
+| `crates/routing` | edge routes and bundles |
+| `crates/scene` | renderer-independent geometry and metrics |
+| `crates/topology` | planarity embedding and straight-line grid drawings |
+| `crates/runtime` | dispatcher, snapshots, patches, incremental scheduling; `snapshot` and `layout-command` binaries |
+| `crates/elk` | adapter for graphs in ELK's JSON form |
+| `crates/reference` | curated reference diagrams (canonical JSON, validation, SVG) |
+| `crates/wasm` | browser ABI (`lw_alloc`, `lw_free`, `lw_run` with JSON payloads) |
+| `crates/contracts` | generates the TypeScript contract types (tooling) |
+| `crates/query*` | the read-only openCypher query layer, usable without layout (ADR 0021, provisional) |
+| `crates/node` | native Node.js adapter (napi-rs): dispatch and sessions on libuv's thread pool (ADR 0030, provisional) |
+| `crates/arqlet` | facade crate: re-exports the engine crates and `dispatch` |
+| `packages/arqlet` | npm entry point: re-exports engine client and viewer |
+| `packages/engine-client` | the WASM engine with loader, worker protocol, presets, ELK-style API; a second module with the operation `query` (`loadEngine({query: true})`, provisional) |
+| `packages/viewer` | SVG rendering, navigation, React Flow adapter |
+| `packages/node` | `@arqlet/node`: the engine as a native Node.js module with a WASM fallback (provisional) |
+| `packages/node-<platform>` | `@arqlet/node-darwin-arm64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64-msvc`: the prebuilt module per platform, installed by `@arqlet/node` (generated by `tools/node-platforms.mjs`) |
+| `packages/query` | `@arqlet/query`: the query layer as WASM, without the layout engine (provisional) |
+| `packages/containment-tree` | interactive containment tree of a scene |
+| `packages/contracts` | generated TypeScript types for snapshot, scene and config sets |
+| `apps/playground` | demo UI, comparison view and loopback backend |
+| `examples/react-flow` | React Flow example |
+| `examples/graph-store` | source cache, warm start, sessions across pods |
+| `examples/graph-postgres` | a session next to PostgreSQL (PGlite for tests), answers checked against SQL |
+| `tests/e2e` | end-to-end tests through the public packages, checked against PGlite, twin imports and native vs WASM |
+| `tools/intentweave-export` | standalone exporter for Intentweave graphs (Node 24+) |
+| `benchmarks/` | datasets, measurement scripts, recorded results, external-engine evaluation |
+
+The core crates are synchronous, pure and deterministic. They have no browser,
+Node, file system or network dependencies; only `serde` and `serde_json`.
 
 ## Documentation
 
