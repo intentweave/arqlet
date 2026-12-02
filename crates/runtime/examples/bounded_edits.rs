@@ -130,8 +130,17 @@ fn main() {
         );
         return;
     }
-    let request =
-        format!("{{\"op\":\"import\",\"graph\":{graph},\"limit\":10000,\"scene\":false}}");
+    // `LIMIT` (default 10000; 0 takes every node, so the view is not bounded) and `OPTIONS` (a JSON object of layout options, default
+    // none) for the unbounded twin and for runs under `incrementalPatch`.
+    let limit: usize = std::env::var("LIMIT")
+        .ok()
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(10_000);
+    let options = std::env::var("OPTIONS").unwrap_or_else(|_| "{}".into());
+    let limit = format!("\"limit\":{},", if limit == 0 { node_count } else { limit });
+    let request = format!(
+        "{{\"op\":\"import\",\"graph\":{graph},{limit}\"options\":{options},\"scene\":false}}"
+    );
     drop(graph);
     let mut session = EngineSession::new();
     let (import_ms, answer) = run(&mut session, &request);
