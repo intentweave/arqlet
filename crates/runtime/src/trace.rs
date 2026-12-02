@@ -179,6 +179,8 @@ pub(crate) struct ViewData {
     pairs: BTreeMap<(String, String), Vec<String>>,
     trunk_taps: BTreeSet<String>,
     hub_refs: BTreeSet<String>,
+    /// (#387) Whether the view lifts the edges between boxes of different containers (`lift_edges`).
+    lifts: bool,
     /// The visible nodes next to each node through the drawn edges, both ways (made when a distance is asked for).
     next: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
     key: ViewKey,
@@ -377,6 +379,7 @@ impl ViewData {
             pairs,
             trunk_taps,
             hub_refs,
+            lifts: snapshot.options.lifts_edges(),
             next: std::sync::OnceLock::new(),
             key: ViewKey::of(snapshot),
             bytes: std::sync::atomic::AtomicUsize::new(bytes),
@@ -521,7 +524,7 @@ impl<'a> ViewMap<'a> {
             let lifted = common != pa.len() && common != pb.len();
             let direct = self.pairs.contains_key(&(a.clone(), b.clone()))
                 || self.pairs.contains_key(&(b.clone(), a.clone()));
-            if lifted && !direct {
+            if self.lifts && lifted && !direct {
                 (pa[common].to_string(), pb[common].to_string())
             } else {
                 (a, b)

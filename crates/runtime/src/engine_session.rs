@@ -628,6 +628,13 @@ impl EngineSession {
             Ok((mut snapshot, _)) => {
                 snapshot.revision = placeholder.revision;
                 snapshot.base_revision = placeholder.base_revision;
+                // (#387) The source graph the placeholder shares stays the snapshot's (a `revisionKey` recorded before the
+                // layout binds to it). Not after patches: they replace it (`lay_out_pending`).
+                if pending.patches == 0 {
+                    if let Some(shared) = placeholder.source_graph.clone() {
+                        snapshot.source_graph = Some(shared);
+                    }
+                }
                 self.snapshot = Some(snapshot);
                 self.pending = Some(pending);
                 self.columns = None;
@@ -1741,12 +1748,6 @@ impl EngineSession {
     /// `revisionKey`: with `set`, records the host's key for the content of the source graph as it is; always answers the
     /// key held now (`null` when none is, or the source graph changed since it was recorded).
     fn revision_key_op(&mut self, v: &Value) -> Result<Value, String> {
-        // (#387) The placeholder of a deferred import of a plain (unprojected) graph has no shared source graph yet: the first
-        // layout makes it. A key recorded before would belong to nothing, so that layout is made first. A placeholder that has
-        // its source graph (a projected or bounded import) keeps it through the layout and needs no layout here.
-        if self.current()?.whole_arc().is_none() {
-            self.lay_out_pending()?;
-        }
         self.current()?;
         if let Some(key) = v.get("set").filter(|k| !k.is_null()) {
             let key = key.as_str().ok_or("revisionKey set must be a string")?;
