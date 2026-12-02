@@ -361,6 +361,12 @@ engines (elkjs, elk-rs, dagre) are used only for evaluation in `benchmarks/eval`
 and keep their own licenses. ELK and Eclipse are trademarks of the Eclipse
 Foundation; Arqlet is not affiliated with it.
 
+## Trademarks
+
+Arqlet's query layer reads a subset of the Cypher® property graph language, based on the
+[openCypher](https://opencypher.org/) specification. Arqlet is an independent project and is not affiliated
+with, endorsed by, or sponsored by Neo4j, Inc. Cypher® and Neo4j® are registered trademarks of Neo4j, Inc.
+
 ## License
 
 Copyright 2026 Benjamin Becker.

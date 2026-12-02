@@ -94,3 +94,9 @@ partial answer (`overBudget`, below).
 
 `MIT OR Apache-2.0`, at your option. The module contains third-party Rust crates, among them the parser
 [decypher](https://github.com/sunsided/decypher); their notices are in `THIRD_PARTY_NOTICES.md`.
+
+## Trademarks
+
+This project is independent and is not affiliated with, endorsed by, or sponsored by Neo4j, Inc.
+Cypher® and Neo4j® are registered trademarks of Neo4j, Inc. The supported language is a subset of Cypher based on the
+[openCypher](https://opencypher.org/) specification.
