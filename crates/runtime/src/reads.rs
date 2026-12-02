@@ -10,7 +10,7 @@
 //! session's structure (`ViewStructure`: the snapshot's own, or the one the cache keeps for a snapshot that has none), with a tree
 //! of its nodes kept beside it. The twin tests (`tests/reads.rs`) compare both paths.
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
-use arqlet_view::{Neighbourhood, Reach};
+use arqlet_view::{Bound, Cut, Neighbourhood, Reach};
 
 /// The graph a read answers from: the snapshot's whole graph (#349: the whole import when the view is a selection of it, else
 /// the source graph, else the view's). The one place that says so.
@@ -285,11 +285,14 @@ impl<'a> Reads<'a> {
     }
 
     /// How many nodes are below this one (bounded by the node count, so that a parent cycle ends).
-    pub(crate) fn descendants(&self, node: u32) -> usize {
+    pub(crate) fn descendants(&self, node: u32, steps: &crate::guard::Steps) -> usize {
         let n = self.graph.nodes.len();
         let mut count = 0usize;
         let mut stack: Vec<u32> = self.tree.children(node).to_vec();
         while let Some(c) = stack.pop() {
+            if !steps.spend(1) {
+                break;
+            }
             count += 1;
             if count > n {
                 break;
@@ -324,16 +327,17 @@ impl<'a> Reads<'a> {
         edges
     }
 
-    /// `arqlet_view::neighbourhood` over the edge rows: the same nodes (in the graph's order), edges (in the edge list's order)
-    /// and hops, and the same error for an unknown start.
+    /// `arqlet_view::neighbourhood_bounded` over the edge rows: the same nodes (in the graph's order), edges (in the edge list's
+    /// order) and hops, the same cut under the same budget, and the same error for an unknown start. Level by level, as there.
     pub(crate) fn neighbourhood(
         &self,
         starts: &[&str],
         hops: usize,
         reach: Reach,
         follow: impl Fn(&arqlet_model::Edge) -> bool,
-    ) -> Result<Neighbourhood, String> {
-        use std::collections::{HashMap, VecDeque};
+        bound: &Bound,
+    ) -> Result<(Neighbourhood, Option<Cut>), String> {
+        use std::collections::HashMap;
         let mut start = Vec::new();
         for id in starts {
             start.push(self.node(id).ok_or_else(|| format!("Unknown node: {id}"))?);
@@ -342,34 +346,59 @@ impl<'a> Reads<'a> {
         let inward = matches!(reach, Reach::In | Reach::Both);
         let edges = &self.graph.edges;
         let mut dist: HashMap<u32, usize> = HashMap::new();
-        let mut queue = VecDeque::new();
+        let mut level: Vec<u32> = Vec::new();
         for &s in &start {
             if dist.insert(s, 0).is_none() {
-                queue.push_back(s);
+                level.push(s);
             }
         }
-        while let Some(v) = queue.pop_front() {
-            let d = dist[&v];
-            if d >= hops {
-                continue;
+        let stopped = || bound.stop.is_some_and(|stop| stop());
+        let mut steps = 0u64;
+        let mut cut = None;
+        let mut done = 0usize;
+        while done < hops && !level.is_empty() {
+            if stopped() {
+                return Err(arqlet_view::CANCELLED.into());
             }
-            if out {
-                for (e, _, t) in self.index.edges_out(v) {
-                    if follow(&edges[e as usize]) && !dist.contains_key(&t) {
-                        dist.insert(t, d + 1);
-                        queue.push_back(t);
+            let ends = |v: u32| {
+                let outgoing = out
+                    .then(|| self.index.edges_out(v))
+                    .into_iter()
+                    .flatten()
+                    .filter(|&(e, _, _)| follow(&edges[e as usize]))
+                    .map(|(_, _, t)| t);
+                let incoming = inward
+                    .then(|| self.index.edges_in(v))
+                    .into_iter()
+                    .flatten()
+                    .filter(|&(e, _, _)| follow(&edges[e as usize]))
+                    .map(|(_, s, _)| s);
+                outgoing.chain(incoming)
+            };
+            let cost: u64 = level.iter().map(|&v| ends(v).count() as u64).sum();
+            if let Some(max) = bound.max_steps {
+                if steps.saturating_add(cost) > max {
+                    cut = Some(Cut {
+                        steps: steps.saturating_add(cost),
+                        hops: done,
+                    });
+                    break;
+                }
+            }
+            steps += cost;
+            let mut following = Vec::new();
+            for &v in &level {
+                for w in ends(v) {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = dist.entry(w) {
+                        slot.insert(done + 1);
+                        following.push(w);
                     }
                 }
             }
-            if inward {
-                for (e, s, _) in self.index.edges_in(v) {
-                    if follow(&edges[e as usize]) && !dist.contains_key(&s) {
-                        dist.insert(s, d + 1);
-                        queue.push_back(s);
-                    }
-                }
-            }
+            level = following;
+            done += 1;
         }
+        let hops = cut.map_or(hops, |c: Cut| c.hops);
         // The edges a node closer than the limit leaves in an allowed direction.
         let mut used: Vec<u32> = Vec::new();
         for (&v, &d) in &dist {
@@ -397,16 +426,19 @@ impl<'a> Reads<'a> {
         used.dedup();
         let mut reached: Vec<(u32, usize)> = dist.into_iter().collect();
         reached.sort_unstable();
-        Ok(Neighbourhood {
-            nodes: reached
-                .iter()
-                .map(|&(v, _)| self.graph.nodes[v as usize].id.clone())
-                .collect(),
-            edges: used.iter().map(|&e| edges[e as usize].id.clone()).collect(),
-            hops: reached
-                .iter()
-                .map(|&(v, d)| (self.graph.nodes[v as usize].id.clone(), d))
-                .collect(),
-        })
+        Ok((
+            Neighbourhood {
+                nodes: reached
+                    .iter()
+                    .map(|&(v, _)| self.graph.nodes[v as usize].id.clone())
+                    .collect(),
+                edges: used.iter().map(|&e| edges[e as usize].id.clone()).collect(),
+                hops: reached
+                    .iter()
+                    .map(|&(v, d)| (self.graph.nodes[v as usize].id.clone(), d))
+                    .collect(),
+            },
+            cut,
+        ))
     }
 }

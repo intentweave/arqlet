@@ -1,6 +1,7 @@
 //! Provisional (search): the `find` operation. The nodes of the source graph whose label or id contains a query, best
 //! first, with the box of the current view that shows each, so that a host can find a node the view hides and `reveal`
 //! it. Read only: the snapshot is not changed.
+use crate::guard::{ReadBudget, Steps};
 use crate::reads::Reads;
 use crate::trace::{answered, kept_reads, navigable, reads_apply, CacheRef, ViewMap};
 use arqlet_model::{FindAnswer, FindMatch, Snapshot};
@@ -95,7 +96,9 @@ pub fn find_cached(
     }
     // The index of the key first (it needs the cache for itself), then the structures borrowed from it.
     let order = match v["key"].as_str() {
-        Some(key) if reads_apply(snapshot) => cache.key_order(snapshot, content, key),
+        Some(key) if reads_apply(snapshot) && !budgeted(v) => {
+            cache.key_order(snapshot, content, key)
+        }
         _ => None,
     };
     find_with(snapshot, v, content, CacheRef::Mut(cache), order)
@@ -113,7 +116,9 @@ pub fn find_shared(
         return None;
     }
     let order = match v["key"].as_str() {
-        Some(key) if reads_apply(snapshot) => cache.key_order_ref(snapshot, content, key)?,
+        Some(key) if reads_apply(snapshot) && !budgeted(v) => {
+            cache.key_order_ref(snapshot, content, key)?
+        }
         _ => None,
     };
     Some(find_with(
@@ -123,6 +128,11 @@ pub fn find_shared(
         CacheRef::Shared(cache),
         order,
     ))
+}
+
+/// Whether the request has a work budget (#353).
+fn budgeted(v: &Value) -> bool {
+    v.get("maxSteps").is_some_and(|m| !m.is_null())
 }
 
 #[allow(clippy::type_complexity)]
@@ -225,12 +235,15 @@ pub fn find_answer_on_with(
                 .map_err(|_| "Find nodeKinds must be a list of node kinds")?,
         ),
     };
+    // Provisional (#353): the work budget (`maxSteps`, `overBudget`): one step per node looked at, in the graph's order.
+    let steps = Steps::new(ReadBudget::of(v, "Find")?);
     let navigable = navigable(snapshot);
     let canonical = navigable.as_ref();
     // Ranked as (rank, label in lower case, id), so that equal matches come in a fixed order.
     let mut found: Vec<(u8, String, &arqlet_model::Node)> = canonical
         .nodes
         .iter()
+        .take_while(|_| steps.spend(1))
         .filter(|n| kinds.as_ref().is_none_or(|k| k.contains(&n.kind)))
         .filter_map(|n| {
             let label = n.label.to_lowercase();
@@ -284,6 +297,7 @@ pub fn find_answer_on_with(
         matches,
         total,
         content_revision: key.and(content.map(|c| c.revision)),
+        truncated: steps.finish("Find")?,
     })
 }
 
@@ -355,6 +369,10 @@ fn find_answer_kept(
                 .map_err(|_| "Find nodeKinds must be a list of node kinds")?,
         ),
     };
+    // The budget counts nodes looked at in the graph's order. The index of a key lists them in the order of the values, so a
+    // budgeted search does not use it: the answer would then depend on whether a session had built the index.
+    let steps = Steps::new(ReadBudget::of(v, "Find")?);
+    let order = order.filter(|_| steps.budget().max_steps.is_none());
     let graph = reads.graph;
     let in_scope = |p: u32| {
         kinds
@@ -381,6 +399,9 @@ fn find_answer_kept(
                 // `0.0` and `-0.0` share a run and read differently: floats are ranked one by one.
                 let shared = (*kind != crate::content::Kind::Float).then(|| value_rank(list[i]));
                 for &p in &list[i..j] {
+                    if !steps.spend(1) {
+                        break;
+                    }
                     if !in_scope(p) {
                         continue;
                     }
@@ -398,6 +419,9 @@ fn find_answer_kept(
         (Some(key), None) => {
             let side = content.side(true);
             for (p, n) in graph.nodes.iter().enumerate() {
+                if !steps.spend(1) {
+                    break;
+                }
                 if !in_scope(p as u32) {
                     continue;
                 }
@@ -414,6 +438,9 @@ fn find_answer_kept(
         }
         (None, _) => {
             for (p, n) in graph.nodes.iter().enumerate() {
+                if !steps.spend(1) {
+                    break;
+                }
                 if !in_scope(p as u32) {
                     continue;
                 }
@@ -458,6 +485,7 @@ fn find_answer_kept(
         matches,
         total,
         content_revision: key.map(|_| content.revision),
+        truncated: steps.finish("Find")?,
     })
 }
 

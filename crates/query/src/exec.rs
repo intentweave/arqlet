@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The limits of one execution (ADR 0021 item 11). The defaults are provisional: they are set by measurement in M2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// The work budget in deterministic steps: rows considered or produced by any operation. Never milliseconds, so that
     /// an answer does not depend on the machine.
@@ -32,7 +32,17 @@ pub struct Limits {
     pub max_rows: usize,
     /// The most edges a path of an unbounded `*` may have; a longer one is a limit error (provisional).
     pub max_hops: u32,
+    /// Provisional (#353): asked every [`STOP_EVERY`] steps; when it answers `true` the query stops with a limit error whose
+    /// message is [`CANCELLED`]. The host's cancel flag is behind it (a plain function, so that `Limits` stays `Copy` and
+    /// this crate takes no host API). `None`: never asked, and the cost is one test of the option per step.
+    pub stop: Option<fn() -> bool>,
 }
+
+/// How many steps pass between two calls of [`Limits::stop`].
+pub const STOP_EVERY: u64 = 1024;
+
+/// The message of the limit error of a query that [`Limits::stop`] stopped.
+pub const CANCELLED: &str = "cancelled";
 
 impl Default for Limits {
     fn default() -> Self {
@@ -40,6 +50,7 @@ impl Default for Limits {
             max_steps: 20_000_000,
             max_rows: 2_000_000,
             max_hops: 64,
+            stop: None,
         }
     }
 }
@@ -214,6 +225,7 @@ impl Run<'_> {
     /// the same step with the same message.
     fn tick_each(&self, n: u64) -> Result<(), QueryError> {
         let steps = self.steps.get();
+        self.check_stop(steps, n)?;
         if steps.saturating_add(n) > self.budget.get() {
             let at = self.budget.get().saturating_add(1);
             self.steps.set(at);
@@ -897,7 +909,19 @@ impl Run<'_> {
         }
     }
 
+    /// The look at `Limits::stop`: when `n` more steps after `before` cross a multiple of `STOP_EVERY`.
+    #[inline]
+    fn check_stop(&self, before: u64, n: u64) -> Result<(), QueryError> {
+        if let Some(stop) = self.limits.stop {
+            if before / STOP_EVERY != before.saturating_add(n) / STOP_EVERY && stop() {
+                return Err(QueryError::limit(CANCELLED));
+            }
+        }
+        Ok(())
+    }
+
     fn tick(&self, n: usize) -> Result<(), QueryError> {
+        self.check_stop(self.steps.get(), n as u64)?;
         let steps = self.steps.get().saturating_add(n as u64);
         self.steps.set(steps);
         if steps > self.budget.get() {

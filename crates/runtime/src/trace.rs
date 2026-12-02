@@ -4,7 +4,7 @@
 //! path, so that a renderer can highlight the path and fade the rest. Read only: the snapshot is not changed.
 use crate::structured;
 use arqlet_model::{NeighbourhoodAnswer, Snapshot, TraceAnswer, VisibleParts};
-use arqlet_view::{neighbourhood, trace_along, Reach, TraceMode};
+use arqlet_view::{neighbourhood, neighbourhood_bounded, trace_along, Bound, Reach, TraceMode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -182,6 +182,9 @@ pub(crate) struct ViewData {
     /// The visible nodes next to each node through the drawn edges, both ways (made when a distance is asked for).
     next: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
     key: ViewKey,
+    /// Provisional (#353): the heap bytes of the maps above, estimated when they were made (and of `next` when it is made), so that
+    /// a session's weight can include them without walking them again.
+    bytes: std::sync::atomic::AtomicUsize,
 }
 
 /// What identifies the snapshot a `ViewData` was made from, beside the session dropping it at every change it cannot follow.
@@ -320,7 +323,7 @@ impl ViewData {
             .filter_map(|e| Some((e.id.clone(), (e.source.clone(), e.target.clone()?))))
             .chain(taps().map(|(id, ends, _)| (id, ends)))
             .collect();
-        let drawn_kind = snapshot
+        let drawn_kind: BTreeMap<String, String> = snapshot
             .graph
             .edges
             .iter()
@@ -344,9 +347,31 @@ impl ViewData {
             .collect();
         // A reference to a hub (`hubRefs`) is drawn as a stub with the edge's id.
         let hub_refs = snapshot.hub_refs.iter().map(|r| r.edge.clone()).collect();
+        let collapsed: BTreeSet<String> = snapshot.collapsed_ids.iter().cloned().collect();
+        // An estimate: each entry of an ordered map or set costs about its strings and a node of the tree.
+        const ENTRY: usize = 48;
+        let set = |s: &BTreeSet<String>| s.iter().map(|x| x.len() + 24 + ENTRY).sum::<usize>();
+        let bytes = set(&visible)
+            + set(&collapsed)
+            + set(&trunk_taps)
+            + set(&hub_refs)
+            + drawn
+                .iter()
+                .map(|(k, (a, b))| k.len() + a.len() + b.len() + 72 + ENTRY)
+                .sum::<usize>()
+            + drawn_kind
+                .iter()
+                .map(|(k, v)| k.len() + v.len() + 48 + ENTRY)
+                .sum::<usize>()
+            + pairs
+                .iter()
+                .map(|((a, b), ids)| {
+                    a.len() + b.len() + 72 + ENTRY + ids.iter().map(|i| i.len() + 24).sum::<usize>()
+                })
+                .sum::<usize>();
         ViewData {
             visible,
-            collapsed: snapshot.collapsed_ids.iter().cloned().collect(),
+            collapsed,
             drawn,
             drawn_kind,
             pairs,
@@ -354,7 +379,13 @@ impl ViewData {
             hub_refs,
             next: std::sync::OnceLock::new(),
             key: ViewKey::of(snapshot),
+            bytes: std::sync::atomic::AtomicUsize::new(bytes),
         }
+    }
+
+    /// Provisional (#353): the heap bytes of this, estimated (see `bytes`).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The nodes next to each node through the drawn edges, both ways.
@@ -365,6 +396,12 @@ impl ViewData {
                 next.entry(s.clone()).or_default().push(t.clone());
                 next.entry(t.clone()).or_default().push(s.clone());
             }
+            let weight: usize = next
+                .iter()
+                .map(|(k, v)| k.len() + 72 + v.iter().map(|x| x.len() + 24).sum::<usize>())
+                .sum();
+            self.bytes
+                .fetch_add(weight, std::sync::atomic::Ordering::Relaxed);
             next
         })
     }
@@ -406,9 +443,8 @@ impl<'a> ViewMap<'a> {
     /// The visible box that shows node `id`: the outermost visible node on its way up, a collapsed one first; `None` when
     /// the view shows none of them.
     pub(crate) fn owner(&self, id: &str) -> Option<String> {
-        let mut at = Some(id);
         let mut shown = None;
-        while let Some(node) = at {
+        for node in self.up(id) {
             if self.visible.contains(node) {
                 // The outermost visible one: a node inside an expanded container is visible as itself.
                 shown.get_or_insert(node);
@@ -416,9 +452,25 @@ impl<'a> ViewMap<'a> {
                     shown = Some(node);
                 }
             }
-            at = self.parent_of(node);
         }
         shown.map(String::from)
+    }
+
+    /// `id` and the nodes above it, innermost first. Bounded by the number of nodes, so that a `parent_id` cycle in a snapshot that
+    /// was loaded without validation ends (#364) instead of looping.
+    pub(crate) fn up<'s>(&'s self, id: &'s str) -> impl Iterator<Item = &'s str> + 's {
+        let bound = match &self.parent {
+            Parents::Map(m) => m.len(),
+            Parents::Kept(r) => r.graph.nodes.len(),
+        };
+        let mut at = Some(id);
+        let mut taken = 0usize;
+        std::iter::from_fn(move || {
+            let node = at.filter(|_| taken <= bound)?;
+            taken += 1;
+            at = self.parent_of(node);
+            Some(node)
+        })
     }
 
     /// The drawn line that carries edge `edge` of the source graph: the edge itself when it is drawn, else the edge the
@@ -500,13 +552,11 @@ pub(crate) fn on_view_with(
     let mut distance: BTreeMap<String, usize> = BTreeMap::new();
     let mut queue = VecDeque::new();
     for node in &nodes {
-        let mut at = Some(node.as_str());
-        while let Some(n) = at {
+        for n in map.up(node) {
             if visible.contains(n) && !distance.contains_key(n) {
                 distance.insert(n.to_string(), 0);
                 queue.push_back(n.to_string());
             }
-            at = map.parent_of(n);
         }
     }
     let next = map.adjacency();
@@ -619,19 +669,31 @@ fn neighbourhood_answer_with(
     let canonical = navigable.as_ref();
     // The structures of the session, when this view's graph is the source's (no buses as nodes, no derived structure).
     let reads = kept_reads(snapshot, cache);
-    let (found, nodes, mut routes, distance) = match &reads {
+    // Provisional (#353): the work budget (`maxSteps`, `overBudget`) and the cancel flag of the call, asked between the levels.
+    let budget = crate::guard::ReadBudget::of(v, "Neighbourhood")?;
+    let stop = crate::guard::stopped;
+    let bound = Bound {
+        max_steps: budget.max_steps,
+        stop: Some(&stop),
+    };
+    let ((found, cut), nodes, mut routes, distance) = match &reads {
         Some(reads) => {
-            let found = reads.neighbourhood(&starts, hops, reach, follow)?;
+            let found = reads.neighbourhood(&starts, hops, reach, follow, &bound)?;
             let map = ViewMap::kept(snapshot, reads)?;
-            let (nodes, routes, distance) = on_view_with(&map, &found.nodes, &found.edges, &kinds);
+            let (nodes, routes, distance) =
+                on_view_with(&map, &found.0.nodes, &found.0.edges, &kinds);
             (found, nodes, routes, distance)
         }
         None => {
-            let found = neighbourhood(canonical, &starts, hops, reach, follow)?;
-            let (nodes, routes, distance) = on_view(snapshot, &found.nodes, &found.edges, &kinds)?;
+            let found = neighbourhood_bounded(canonical, &starts, hops, reach, follow, &bound)?;
+            let (nodes, routes, distance) =
+                on_view(snapshot, &found.0.nodes, &found.0.edges, &kinds)?;
             (found, nodes, routes, distance)
         }
     };
+    if let Some(cut) = cut.filter(|_| !budget.partial) {
+        return Err(budget.error("Neighbourhood", cut.steps));
+    }
     // #144: a bus given as data and drawn as lines (`busStyle: lines`) has no box of its own; reached, it is shown by its
     // lines, as a bar is shown by itself, so the neighbourhood looks across it in every bus style.
     let reached: BTreeSet<&str> = found.nodes.iter().map(String::as_str).collect();
@@ -657,6 +719,7 @@ fn neighbourhood_answer_with(
             routes: routes.into_iter().collect(),
         },
         distance,
+        truncated: budget.partial.then_some(cut.is_some()),
     })
 }
 

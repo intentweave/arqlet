@@ -28,6 +28,9 @@ struct Kept {
     used: u64,
     /// Requests that have taken the session and not given it back yet; a session with any is never dropped.
     active: usize,
+    /// Counts the exclusive requests that stored a weight: a shared read stores its own weight only if no exclusive request
+    /// stored one since the read was admitted (its weight would then be older than the stored one).
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -103,6 +106,7 @@ impl SharedSessionStore {
                 bytes: 0,
                 used,
                 active: 0,
+                generation: 0,
             },
         );
         id
@@ -190,6 +194,7 @@ impl SharedSessionStore {
                 if let Some(kept) = book.open.get_mut(&id) {
                     kept.active -= 1;
                     kept.bytes = bytes;
+                    kept.generation += 1;
                     kept.used = clock;
                 }
                 let dropped = self.keep_within_limit(&mut book, id);
@@ -200,32 +205,45 @@ impl SharedSessionStore {
 
     /// Provisional (#353): runs `work` on session `id` held shared: any number of these run at once, and none runs while a
     /// `with_session` request holds the session (it waits for it, and the writer waits for the readers). `work` sees the session
-    /// as one revision: nothing changes it while it runs. Nothing is weighed or evicted afterwards (a shared read leaves the
-    /// session as it was). Blocks only while a request holds the session exclusively.
+    /// as one revision: nothing changes it while it runs. The session is weighed again afterwards (a read may have made the
+    /// kept `ViewData`, which is part of its weight) and idle sessions beyond the limit are dropped if it grew. Blocks only
+    /// while a request holds the session exclusively.
     pub fn with_session_shared<R>(
         &self,
         id: u64,
         work: impl FnOnce(&EngineSession) -> R,
     ) -> Result<R, Missing> {
-        let session = {
+        let (session, generation) = {
             let mut book = self.book();
             book.clock += 1;
             let clock = book.clock;
             let kept = book.open.get_mut(&id).ok_or(Missing::Unknown)?;
             kept.active += 1;
             kept.used = clock;
-            Arc::clone(&kept.session)
+            (Arc::clone(&kept.session), kept.generation)
         };
         let outcome = match session.read() {
-            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&guard)))
-                .map_err(Some),
+            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (work(&guard), guard.heap_estimate())
+            }))
+            .map_err(Some),
             Err(_) => Err(None),
         };
         let mut book = self.book();
         match outcome {
-            Ok(answer) => {
+            Ok((answer, bytes)) => {
+                let mut grew = false;
                 if let Some(kept) = book.open.get_mut(&id) {
                     kept.active -= 1;
+                    // Only when the session still is the one that was read and no exclusive request stored a (newer) weight
+                    // since this read was admitted.
+                    if Arc::ptr_eq(&kept.session, &session) && kept.generation == generation {
+                        grew = bytes > kept.bytes;
+                        kept.bytes = bytes;
+                    }
+                }
+                if grew {
+                    self.keep_within_limit(&mut book, id);
                 }
                 Ok(answer)
             }
@@ -542,6 +560,59 @@ mod tests {
             handles.into_iter().all(|h| h.join().unwrap())
         });
         assert!(both, "two readers were not in the session together");
+    }
+
+    #[test]
+    fn a_shared_read_that_makes_the_view_data_is_weighed() {
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(60)[0]);
+        let ask = r#"{"op":"neighbourhood","nodeId":"n1","hops":2,"direction":"both"}"#;
+        // A read that fails after it built the kept structures (an unknown start) leaves no `ViewData` behind; the next read,
+        // shared now, makes it.
+        store.run(id, r#"{"op":"neighbourhood","nodeId":"missing"}"#);
+        let before = store.bytes();
+        let answer = store
+            .with_session_shared(id, |s| s.run_shared(ask))
+            .unwrap();
+        assert!(answer.is_some(), "the read went the exclusive way");
+        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
+        assert!(store.bytes() > before, "the session was not weighed again");
+        assert_eq!(store.bytes(), fresh);
+    }
+
+    #[test]
+    fn a_stale_shared_weight_does_not_overwrite_a_newer_one() {
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(60)[0]);
+        let patch = r#"{"op":"patch","scene":false,"patch":{"nodes":[{"id":"extra","kind":"service","label":"Extra"}],"edges":[{"id":"ex","kind":"calls","source":"n1","target":"extra"}]}}"#;
+        // A reader is admitted and weighs the session; a writer queues behind it and stores a newer weight. Whichever of the two
+        // reaches the book first, the book must end with the writer's weight.
+        let store = &store;
+        let stale = std::thread::scope(|scope| {
+            let (admitted_tx, admitted_rx) = std::sync::mpsc::channel();
+            let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+            let reader = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |s| {
+                        admitted_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                        s.heap_estimate()
+                    })
+                    .unwrap()
+            });
+            admitted_rx.recv().unwrap();
+            // The writer waits for the reader's lock; release the reader, then the writer finishes after it.
+            let writer = scope.spawn(move || store.run(id, patch));
+            go_tx.send(()).unwrap();
+            let stale = reader.join().unwrap();
+            assert!(writer.join().unwrap().contains("\"ok\":true"));
+            stale
+        });
+        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
+        assert_eq!(store.bytes(), fresh, "the book holds the writer's weight");
+        assert!(stale <= fresh);
     }
 
     #[test]

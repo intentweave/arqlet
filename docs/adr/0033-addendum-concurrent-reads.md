@@ -1,7 +1,7 @@
 # ADR 0033, addendum: concurrent reads in one session (#353)
 
 Date: 2026-12-01.
-Status: proposed; the reads of one session at once are built, provisional (#353). Several views on one source is #366 (ADR 0033, `0033-shared-source-many-views.md` on branch `adr-0033`), not built here. Builds on
+Status: proposed; the reads of one session at once, the budget and the cancel of a call are built, provisional (#353). Several views on one source is #366 (ADR 0033, `0033-shared-source-many-views.md` on branch `adr-0033`), not built here. Builds on
 [ADR 0019](0019-engine-interface.md), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (primary and replicas),
 [ADR 0024](0024-concurrent-sessions-in-a-backend.md), [ADR 0030](0030-native-node-adapter.md) (sessions parallel between
 them, serial within one: section 6 is amended here) and [ADR 0032](0032-partial-graph-sessions.md).
@@ -42,7 +42,7 @@ session in an `RwLock` (it was a `Mutex`).
   `key_order`, `query_cached`); the readers after it find it. So a cache is built by one thread, under the write lock, and
   the result does not depend on which reader got there first. There is no `OnceLock` or per-cache `Mutex` to reason about:
   the one cache with interior mutability, the kept `ViewData` of a view (`reads::Reads::view_data`), is a `Mutex<Option<Arc>>`
-  whose content is a pure function of the revision, so whichever reader makes it makes the same value.
+  whose content is a pure function of the revision, so whichever reader makes it makes the same value. Readers that arrive together at a revision whose `ViewData` is not made yet wait for one another while it is made (the mutex is held during the build, O(the view)): a cost once per revision, accepted; `ViewData` is part of the session's weight (`QueryCache::heap_bytes`), and a shared read weighs the session again afterwards (`with_session_shared`), so the byte limit sees what a read built.
 - A write that keeps the query store (`patch`, `payload`, `change`, `diff`: ADR 0021, #314, #318) carries it over, so a read
   after it finds the store warm; one that drops it makes the next read rebuild it exclusively.
 - The core crates do not change in kind: still synchronous and pure, no thread, atomic or lock inside them. The few
@@ -80,14 +80,32 @@ built and extended by one writer per revision) and the copy on write at a `patch
 except that the cache is still owned by the session and `ViewData` is kept per cache (it describes one view: a second view on the
 same source needs its own, keyed by the view).
 
-### 4. Budget and cancel per call (partly built)
+### 4. Budget and cancel per call (built)
 
-`arqlet_view::neighbourhood_bounded` (a work budget in edge ends per level, the answer being the neighbourhood within the
-hops that fit, and a stop callback) and `runtime::guard` (`maxSteps` and `overBudget` of a request, the cancel flag of a call
-installed per thread with `guard::scope`) exist; the reads do not use them yet. After 1, wire `maxSteps`/`overBudget` into
-the four reads (as `query` has) and `AbortSignal` into `@arqlet/node` and `engine-client` (a flag set from JavaScript, read
-by `stopped()` between levels, 1024 nodes of a scan and the executor's steps). With reads running together, a slow read no
-longer blocks the fast ones, which removes most of the need; the budget still bounds a call's cost.
+**Budget.** `neighbourhood`, `details` and `find` take `maxSteps` and `overBudget` (`"error"`, the default, or `"answer"`), as
+`query` does (`arqlet_runtime::guard::ReadBudget`, `Steps`). A step is deterministic: for `neighbourhood` the edge ends of a level
+(`arqlet_view::neighbourhood_bounded` and its twin over the kept edge rows, `Reads::neighbourhood`: a level that would take the
+count over the budget is not expanded, so the answer is the whole neighbourhood within the hops that fit); for `details` a node
+below the node asked for and an edge a drawn line is checked for; for `find` a node looked at, in the graph's order (a budgeted
+`find` by key does not use the property index, whose order depends on whether a session built it). Over the budget the call fails
+with `<Op> stopped after N steps (the work budget is M)`, or with `"answer"` it answers what the budget allowed and `truncated:
+true` (`false` when it was enough; the field is absent without `overBudget`). The same budget gives the same answer from the
+kept structures, the whole-graph path, a fresh session and a shared read (twin tests). `trace` has no budget (its walk is not
+bounded by `trace_along`; not cheap to add). `truncated` is an optional field of the three typed answers (and their generated
+TypeScript types).
+
+**Cancel.** The cancel flag of a call is installed per thread with `guard::scope` / `guard::run_cancellable`; the native adapter
+(`CancelToken`, set from JavaScript) installs it around `SharedSessionStore::run` for a read. A read asks `guard::stopped()`
+between levels of a walk, every 1024 steps of `Steps::spend` (a scan, a walk below a node, a line's edges) and every 1024 steps of
+the query executor (`arqlet_query::Limits::stop`, a plain function pointer, so the crate takes no host API). A stopped read fails;
+the call answers `{ok: false, cancelled: true, error: "cancelled"}` whatever the read made of it. A flag that is set before the
+call starts answers at once. The session is as it was: a read changes nothing, and a layout a read had to make first is undone as
+for any refused read. `@arqlet/node` and `createSession` take an `AbortSignal` (`signal`): a call whose signal is aborted before
+it is sent, or while it still waits behind an earlier write, is not run (the answer comes at once); a native read in flight stops
+at its next check; a read that finishes first answers for real in `@arqlet/node` (and is reported as cancelled by `createSession`,
+for which an aborted signal always means a dropped answer). In WASM on the calling thread nothing can be interrupted: the call
+runs to its end and cancel means dropping the answer; a worker or a backend likewise drops the answer (a backend's time limit
+bounds the call there). Cost of the check: `benchmarks/results/cancel-overhead-20261201.md`.
 
 ## Consequences
 

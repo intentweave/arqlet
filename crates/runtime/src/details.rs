@@ -2,6 +2,7 @@
 //! view and the host cannot see in the scene: the containers above a node, what a collapsed box holds, the box that shows
 //! a hidden node, and for a drawn line the edges of the source graph it stands for in either direction. Domain attributes
 //! stay with the host, which looks them up by id. Read only: the snapshot is not changed.
+use crate::guard::Steps;
 use crate::reads::Reads;
 use crate::trace::{answered, kept_reads, navigable, CacheRef, ViewMap};
 use arqlet_model::math::PortableMath;
@@ -157,6 +158,10 @@ fn details_answer_with(
             .ok_or("Details limit must be a whole number")?
             .min(usize::MAX as u64) as usize,
     };
+    // Provisional (#353): the work budget (`maxSteps`, `overBudget`): the nodes below a node and the edges a line is checked for count
+    // one step each; a cut answer has the counts so far. The cancel flag is looked at in the same loops.
+    let budget = crate::guard::ReadBudget::of(v, "Details")?;
+    let steps = Steps::new(budget);
     let navigable = navigable(snapshot);
     let canonical = navigable.as_ref();
     let map = match reads {
@@ -166,8 +171,8 @@ fn details_answer_with(
     let mut answer = DetailsAnswer::default();
     if let Some(id) = node_id {
         let mut node = match reads {
-            Some(reads) => node_details_kept(snapshot, reads, &map, id)?,
-            None => node_details(snapshot, canonical, &map, id)?,
+            Some(reads) => node_details_kept(snapshot, reads, &map, id, &steps)?,
+            None => node_details(snapshot, canonical, &map, id, &steps)?,
         };
         if let Some(properties) = content.and_then(|c| c.node(id)) {
             node.properties = properties;
@@ -195,7 +200,7 @@ fn details_answer_with(
             carried
         };
         answer.route = match line {
-            Some(line) => route_details(snapshot, canonical, &map, &line, limit, reads),
+            Some(line) => route_details(snapshot, canonical, &map, &line, limit, reads, &steps),
             None => None,
         };
         if answer.edge.is_none() && answer.route.is_none() {
@@ -203,6 +208,7 @@ fn details_answer_with(
         }
     }
     answer.content_revision = content.filter(|c| !c.is_empty()).map(|c| c.revision);
+    answer.truncated = steps.finish("Details")?;
     Ok(answer)
 }
 
@@ -212,6 +218,7 @@ fn node_details_kept(
     reads: &Reads,
     map: &ViewMap,
     id: &str,
+    steps: &Steps,
 ) -> Result<NodeDetails, String> {
     let at = reads
         .node(id)
@@ -229,7 +236,7 @@ fn node_details_kept(
         bounds,
         collapsed: snapshot.collapsed_ids.iter().any(|c| c == id),
         children: reads.children(at),
-        descendants: reads.descendants(at),
+        descendants: reads.descendants(at, steps),
         incoming,
         outgoing,
         properties: BTreeMap::new(),
@@ -242,6 +249,7 @@ fn node_details(
     canonical: &arqlet_model::Graph,
     map: &ViewMap,
     id: &str,
+    steps: &Steps,
 ) -> Result<NodeDetails, String> {
     let node = canonical
         .nodes
@@ -272,6 +280,9 @@ fn node_details(
     let mut descendants = 0usize;
     let mut stack: Vec<&str> = children_of.get(id).cloned().unwrap_or_default();
     while let Some(n) = stack.pop() {
+        if !steps.spend(1) {
+            break;
+        }
         descendants += 1;
         if descendants > canonical.nodes.len() {
             break;
@@ -385,6 +396,7 @@ fn route_details(
     id: &str,
     limit: usize,
     reads: Option<&Reads>,
+    steps: &Steps,
 ) -> Option<LineDetails> {
     let route = snapshot.routes.iter().find(|r| r.id == id);
     let source_edge = |id: &str| match reads {
@@ -442,6 +454,9 @@ fn route_details(
         }
     };
     for e in candidates {
+        if !steps.spend(1) {
+            break;
+        }
         if map.route_of(&e.id, &None).as_deref() != Some(id) {
             continue;
         }

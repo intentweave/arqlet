@@ -1,0 +1,114 @@
+// Provisional (#353): the budget and the AbortSignal of a session's reads, against engines that are stubs (no WASM needed).
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createSession, workerRun, httpRun} from './session.js';
+
+const CANCELLED = {ok: false, cancelled: true, error: 'cancelled'};
+const state = {revision: 0, layoutVersion: 0, collapsedIds: []};
+
+/** A resident engine whose reads wait for `release()`; it records what it was given. */
+function stub() {
+  const seen = [];
+  let release = () => {};
+  const gate = new Promise(resolve => { release = resolve; });
+  const run = () => { throw Error('plain run is not used by a resident session'); };
+  run.openSession = async () => ({
+    run: async (request, options) => {
+      seen.push({request, options});
+      if (request.op === 'import') return {ok: true, ...state};
+      await gate;
+      return {ok: true, echo: request.op};
+    },
+    close: async () => ({ok: true}),
+  });
+  return {run, seen, release};
+}
+
+test('the budget of a read goes into the request, the signal goes beside it', async () => {
+  const {run, seen, release} = stub();
+  release();
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  const controller = new AbortController();
+  const signal = controller.signal;
+  await session.neighbourhood('a', {hops: 2, maxSteps: 7, overBudget: 'answer', signal});
+  await session.find('x', {maxSteps: 8, overBudget: 'answer', signal});
+  await session.details({nodeId: 'a'}, {maxSteps: 9, signal});
+  await session.query('MATCH (n) RETURN n', {maxSteps: 10, signal});
+  const reads = seen.slice(1);
+  assert.deepEqual(reads.map(r => [r.request.op, r.request.maxSteps, r.request.overBudget]),
+    [['neighbourhood', 7, 'answer'], ['find', 8, 'answer'], ['details', 9, undefined], ['query', 10, undefined]]);
+  assert.ok(reads.every(r => r.options?.signal === signal && !('signal' in r.request)));
+  // Without them the request is what it was.
+  await session.find('x');
+  const plain = seen.at(-1);
+  assert.equal('maxSteps' in plain.request || 'overBudget' in plain.request, false);
+  assert.equal(plain.options, undefined);
+});
+
+test('a signal aborted before the call: nothing is sent', async () => {
+  const {run, seen, release} = stub();
+  release();
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  const before = seen.length;
+  assert.deepEqual(await session.find('x', {signal: AbortSignal.abort()}), CANCELLED);
+  assert.deepEqual(await session.neighbourhood('a', {signal: AbortSignal.abort()}), CANCELLED);
+  assert.equal(seen.length, before);
+});
+
+test('a signal aborted while the engine runs the call: cancelled, even from an engine that cannot stop', async () => {
+  const {run, release} = stub();
+  const session = createSession(run);
+  // The import answers at once; the reads wait for the gate.
+  await session.import({nodes: [], edges: []});
+  const controller = new AbortController();
+  const call = session.find('x', {signal: controller.signal});
+  controller.abort();
+  release();
+  assert.deepEqual(await call, CANCELLED);
+  // The session is usable after it.
+  assert.equal((await session.find('x')).ok, true);
+});
+
+test('workerRun answers an aborted call at once and drops the worker answer when it comes', async () => {
+  const listeners = [];
+  const posted = [];
+  const worker = {addEventListener: (type, f) => listeners.push(f), postMessage: m => posted.push(m)};
+  const reply = (m, answer) => listeners.forEach(f => f({data: {requestId: m.requestId, ...answer}}));
+  const run = workerRun(worker);
+  const opening = run.openSession();
+  reply(posted[0], {ok: true, session: 3});
+  const handle = await opening;
+  const controller = new AbortController();
+  const call = handle.run({op: 'find', query: 'x'}, {signal: controller.signal});
+  assert.equal(posted.length, 2, 'the call is sent');
+  controller.abort();
+  assert.deepEqual(await call, CANCELLED);
+  reply(posted[1], {ok: true, late: true});
+  // A later call is not confused with the dropped one.
+  const next = handle.run({op: 'find', query: 'y'});
+  reply(posted[2], {ok: true, second: true});
+  assert.deepEqual(await next, {ok: true, second: true});
+  assert.deepEqual(await handle.run({op: 'find'}, {signal: AbortSignal.abort()}), CANCELLED);
+  assert.equal(posted.length, 3, 'an aborted signal sends nothing');
+});
+
+test('httpRun passes the signal to fetch and answers cancelled when fetch is aborted', async () => {
+  const signals = [];
+  const fetchImpl = (url, init) => new Promise((resolve, reject) => {
+    const body = JSON.parse(init.body);
+    if (body.session === 'open') { resolve({status: 200, json: async () => ({ok: true, session: 'k'})}); return; }
+    signals.push(init.signal);
+    init.signal.addEventListener('abort', () => reject(Object.assign(Error('aborted'), {name: 'AbortError'})), {once: true});
+  });
+  const run = httpRun('/api', {fetchImpl});
+  const handle = await run.openSession();
+  const controller = new AbortController();
+  const call = handle.run({op: 'find', query: 'x'}, {signal: controller.signal});
+  controller.abort();
+  assert.deepEqual(await call, CANCELLED);
+  assert.equal(signals[0], controller.signal);
+  assert.deepEqual(await handle.run({op: 'find'}, {signal: AbortSignal.abort()}), CANCELLED);
+  assert.equal(signals.length, 1, 'an aborted signal sends nothing');
+});
