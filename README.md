@@ -14,11 +14,11 @@ Cypher, explore neighbourhoods and paths, and load properties on demand.
 The same Rust engine runs natively and in the browser through WebAssembly. Use
 the engine independently, connect your own renderer, or build on Arqlet's viewer.
 
-> **Prototype: engine `0.12.0`.** Published on [npm](https://www.npmjs.com/package/arqlet)
+> **Prototype: engine `0.13.0`.** Published on [npm](https://www.npmjs.com/package/arqlet)
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. New on `main` for 0.13: a session as a graph cache next to a database
+> packages yet. New in 0.13: a session as a graph cache next to a database
 > (property indexes, traversals with partial answers, import without layout, parallel reads;
 > [guide](docs/integration-guide.md)), lenses over one source, and several views on one shared source. See [Status and limits](#status-and-limits) before integrating.
 
@@ -215,7 +215,7 @@ Every one-shot call lays out from scratch. Use a session for edits and drill-dow
 that continue an existing view. ELK options without a counterpart are reported
 as diagnostics; this is a format adapter, not the ELK implementation.
 
-In Rust, add `arqlet = "0.12"` and pass JSON requests to
+In Rust, add `arqlet = "0.13"` and pass JSON requests to
 `arqlet::dispatch(&request)`. For newer work on `main`, depend on the repository
 revision instead. The `layout-command` binary exposes the same dispatcher on
 stdin; `--sessions` keeps graphs resident between requests.

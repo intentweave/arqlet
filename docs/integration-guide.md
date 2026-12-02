@@ -1330,8 +1330,8 @@ await view.select({nodeId: 'n1'});   // state.details.properties === 'loading' (
 
 ### Using a session as a graph cache next to a database (0.13)
 
-The pieces below are provisional and ship in 0.13 (they are under *Unreleased* in the [CHANGELOG](../CHANGELOG.md) until
-then). Together they let a Node server hold a large graph next to its database, answer reads from memory, and reload
+The pieces below are provisional and ship in 0.13 (see the [CHANGELOG](../CHANGELOG.md).
+Together they let a Node server hold a large graph next to its database, answer reads from memory, and reload
 cheaply. The example assumes `session` is a resident session of `@arqlet/engine-client` on `loadEngine()` of `@arqlet/node`.
 
 1. **Ids of a traversal: sort them.** A variable-length step whose paths nobody reads goes breadth first (one row per end

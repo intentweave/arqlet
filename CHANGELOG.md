@@ -5,6 +5,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-02
+
+A release that makes a session a graph cache next to a database. The content of a graph sits in columns with property
+indexes, and `query` seeks by id and by range; traversals return ids and can answer partially under a budget; `import` with
+`layout: "defer"` keeps the whole graph without drawing it, and `neighbourhood`, `details` and `find` answer from the
+structures the session keeps instead of the whole graph (200k nodes: `neighbourhood` 304.5 to 2.3 ms, at 1M 822.4 to 3.5 ms,
+`benchmarks/results/reads-352-20261201.md`; a property equality seek at 1M 400.9 ms to 0.02 ms after the first run builds its
+index, `content-columns-20261201.md`; a deferred import at 100k nodes 385 ms against 11.6 s with the first layout,
+`import-modes-20261201.md`; all on a loaded shared machine, so indicative). A host reloads cheaply with `revisionKey`, reads run
+in parallel on a native session (`concurrent-reads-20261201.md`), and `maxSteps`, `overBudget` and a cancel signal bound each
+call. The overview answers group ids and `shownBy`, and its lenses take `depth`, an anchored `focus` and multiple membership.
+Several views can share one source, with view descriptors and `viewKey` (an extra view at 200k nodes 7.1 MB against 68.2 MB for
+an extra session, `views-memory-20261202.md`), and nodes carry properties. Query uses decypher 0.5.0. A Postgres example
+(`examples/graph-postgres`) and an end-to-end suite (`tests/e2e`) drive the public packages. Default layouts are unchanged:
+against the 0.12.0 file the reference fingerprints (`fingerprints-20261202-default-0.13.0.jsonl`) differ in metadata only; `layerweave-code`, generated from the source and now 2 263 nodes and 5 394 edges, has the same geometry as a release build of v0.12.0 on the same graph.
+
 - **Budget for `trace`; id seeks charge their candidates (#353, #390; provisional).** `trace` takes `maxSteps` and `overBudget`
   as `neighbourhood` does (`@arqlet/node`, the engine-client session with its `.d.ts`, `signal` to cancel): the steps are the edge
   ends of the nodes the searches expand (from the start, then from the end, then back when the first found no path), in a fixed
@@ -269,6 +285,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ### Upgrading from 0.12
 
+- **The engine version is `0.13.0`**: edits of a snapshot from an earlier engine are refused, so import the graph again.
 - **Step counts of queries that take an id seek change (#390).** An anchored query (`{id: X}` or `WHERE id(n) = X` and its forms)
   counts far fewer steps than before: the start costs the lookup and the candidates, not the nodes of the graph. A `maxSteps` you
   set to fit the old count (about the node count plus the work after it) is now more than enough, an `overBudget: "answer"`
@@ -282,6 +299,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `shown_by` and `ignored_samples`, `Overview` has `shown_by` and `ignored_counts`, `OverviewPositions` has
   `ignored_counts`. TypeScript (`@arqlet/contracts`): `groups?: { [key: string]: Array<GroupStep> }` with
   `GroupStep = string | GroupIdentity`. JSON requests with paths of names are unchanged and answered as before.
+
+### Known limitations
+
+- A change to a large layered view (thousands of drawn nodes) lays the whole view out again: about 10 to 20 seconds at about 11 000
+  drawn nodes (`benchmarks/results/bounded-edits-20261202.md`, shared machine). Use level of detail or `layout: "defer"` until
+  incremental layout for every view lands (#257).
+- `shape` and `direction` lay out at once, even in `layoutMode: "onDemand"`.
+
+Views, view descriptors, lenses and the additions to the query and session protocol are provisional (see the
+[stability page](docs/stability.md) and ADR [0033](docs/adr/0033-shared-source-many-views.md) and
+[0034](docs/adr/0034-overview-lenses.md)).
 
 ## 0.12.0 — 2026-11-30
 
