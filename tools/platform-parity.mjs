@@ -262,6 +262,11 @@ requests.push(
   ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
     start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
 );
+// Multiple membership (#376): every third leaf is also in a second group, drawn as a reference.
+const shared = Object.fromEntries(leaves.map((n, i) => [n.id, i % 3 === 0 ? [[`s${i % 2}`], [`s${(i + 1) % 2}`, 'x']] : [`s${i % 2}`]]));
+requests.push(
+  ['overview with multiple membership', {op: 'overview', graph: large, options: {communities: 0}, lenses: {shared: {groups: shared}}, lens: 'shared', shownBy: true, threads: 4}],
+);
 // The long form of a view that changed its source graph (#195), read against the view as imported: its digest is found
 // again by writing the bookmark's decisions into that graph, with the same answer natively and in WASM.
 const ask = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());

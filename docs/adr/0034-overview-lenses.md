@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional; step 1 (named lenses and switching) and step 2 (focus) and step 3 (cut depth) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional; step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth) and multiple membership (#376) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -16,7 +16,7 @@ that wants to show these gets one overview per hierarchy, today by sending a new
 - Two overviews of one source share almost no nodes: the group nodes differ, and every container's disc is measured from
   its own arrangement. `start.carry` starts the leaves from their earlier places, but the forces, the new padding and
   the re-centring of each container move them again, so little of the earlier picture is left.
-- A node that belongs to two modules can be in only one group of a hierarchy.
+- A node that belongs to two modules could be in only one group of a hierarchy (now: a primary place and references, section 2).
 - A deep hierarchy has to be cut by the host before it is sent.
 
 ## Terminology: model, lens, view
@@ -69,14 +69,39 @@ already tells whether its clusters hold. Switching builds the other hierarchy fr
 no new graph on the wire. Switching back builds it again (no per-lens cache in step 1), and the answer is the one a fresh
 request with that `groups` gives, byte for byte.
 
-### 2. Multiple membership (next step)
+### 2. Multiple membership (built, #376; provisional, opt-in)
 
-In a lens a node may be listed in several paths: `groups[node]` takes a list of paths. The overview is a tree, so one
-placement is primary (the first path, or the one marked) and the others are **references**: a small disc in the other
-group, linked to the primary by the same mechanism as hub references, and counted in neither group's size nor in
-`shownBy` (a reference maps to its primary). Edges attach to the primary. The answer lists `references` per node so that
-a host can highlight all places of a node. Not built; the graph stays a tree in every answer, so layout, routing of
-edges and the columnar answer keep their shape.
+**Data model.** In `groups` (a lens's or a request's), `groups[node]` is one path of steps (as before) or a **list of
+paths**: `{"svc/a": [[{"id": "m:1"}, "core"], [{"id": "m:2"}]]}`. (`GroupPaths` in `crates/model`.) A list of lists was refused before, except that a list of one or two
+names, such as `[["a"]]`, was read by accident as one identified step `{id, label}`; it now means a list of paths. Nothing
+documented changes meaning, but that degenerate input does. A list whose paths are all given as lists is read as several paths
+even when each path has one or two names; a path is a list of steps, never a list of lists.
+
+**Primary rule.** The **first path of the list is the primary place**: the node's box, which every edge attaches to, and
+which is the node's place in `shownBy`, `details`, `find`, `focus` and selection (they use the node id and so name the
+primary only). There is no separate `primary` marker: a host that wants another primary reorders the list, so the choice
+is deterministic and the same for any thread count. (An explicit marker can be added if a host needs to keep the list order
+for another purpose.)
+
+**Drawing rule.** Every other path gets a **reference**: a leaf disc of kind `reference` in the path's last group, with
+the id `ref:<group id>:<node id>` (each part with `\` and `:` escaped by `\`, so the id names one pair; `ref:` is refused as an
+own group id) and the node's label, built by `with_group_references` after the graph's nodes and
+before the groups. A reference has **no edges**: the graph stays a tree and the node's edges stay at the primary, so
+layout, routing and the columnar answer keep their shape. A reference is an ordinary leaf for the layout (it takes a
+disc's room in its group and counts in `stats.nodes` and the group's size); the answer names it:
+`references: {reference: [i...], of: [j...]}` (indices into `ids`; absent without references), so a host draws the marker
+and maps a click on `ids[i]` to the node `ids[j]` and can highlight all places of a node. Optional lightweight reference
+edges (a faint link from the reference to the primary, as hub references are drawn) are not built. `shownBy` of a
+reference entry is that entry's own place (itself, or its collapsed ancestor), because it is drawn there; its node is
+`of`. `depth` cuts every path of a list, drops emptied paths (`depth: 0`: no groups) and keeps the first of paths that are equal after
+the cut (so `[[A,x],[A,y]]` at depth 1 is one membership); `focus` takes the node id or a reference's id (mapped to the node);
+`details` and `find` are operations on the graph and take the node id (a reference is not a graph node: map it with `references.of`); `compressGroups` and `start.carry` (ids are stable) work as for other groups.
+
+**Refused** (nothing changes): the same group twice for one node, a further path without a group, a first path without a
+group, and a graph node whose id starts with `ref:` (only when a list is used). Not changed: a lens or request whose groups
+give every node one path (a list of steps) is answered byte for byte as before (tests `overview_lenses::`). Tests: a node in two groups
+(one box, one reference, `shownBy`), A, B, A equals fresh requests, `focus` on a multi-member node, identical answers for
+threads 1 and 4, `depth` on a list, refusals.
 
 ### 3. Switching with a focus (step 2, built; anchored)
 
@@ -132,6 +157,6 @@ different lenses at the same time without a copy of the graph. Today's single ov
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
 - Built (step 1): `lenses`, `lens`, switching in a session and without one, `start.carry` across a switch as today
   (unchanged: it keeps what it kept), typed in `@arqlet/contracts` and `session.d.ts`.
-- Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) multiple membership with references; (c) a per-lens hierarchy cache in a session, if switching back is
+- Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) reference edges for multiple membership (not built); (c) a per-lens hierarchy cache in a session, if switching back is
   measured to be slow (no figure exists yet); (d) lenses as part of ADR 0033's view descriptor when it is built.
 - No performance claim is made.
