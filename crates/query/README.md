@@ -15,6 +15,6 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 
 ## Trademarks
 
-This project is independent and is not affiliated with, endorsed by, or sponsored by Neo4j, Inc.
-Cypher® and Neo4j® are registered trademarks of Neo4j, Inc. The supported language is a subset of Cypher based on the
-[openCypher](https://opencypher.org/) specification.
+The query layer reads a subset of the Cypher® query language as described by the
+[openCypher](https://opencypher.org/) project. Arqlet is developed independently of Neo4j, Inc., which neither
+endorses nor sponsors it. Cypher® and Neo4j® are registered trademarks of Neo4j, Inc.
