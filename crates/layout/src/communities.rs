@@ -231,14 +231,34 @@ pub fn with_given_groups(
     graph: &Graph,
     groups: &BTreeMap<String, Vec<String>>,
 ) -> Result<Graph, String> {
+    let steps: BTreeMap<String, Vec<GroupStep>> = groups
+        .iter()
+        .map(|(id, path)| (id.clone(), path.iter().map(|n| (None, n.clone())).collect()))
+        .collect();
+    with_identified_groups(graph, &steps, false)
+}
+
+/// Provisional (#355): one step of a path: the group's own id (else derived from the path) and its label.
+pub type GroupStep = (Option<String>, String);
+
+/// `with_given_groups` with paths whose steps may carry an id of their own (the id of the group node, verbatim; a step
+/// without one gets `group:<container>:<names joined by />`), and, with `compress`, a chain of groups that each hold only
+/// the next group shown as one group: the label joins the names with `/`, the id is the innermost's. A given id that a
+/// node of the graph has, or that is used with another container, parent group or label, is refused.
+pub fn with_identified_groups(
+    graph: &Graph,
+    groups: &BTreeMap<String, Vec<GroupStep>>,
+    compress: bool,
+) -> Result<Graph, String> {
     if groups.is_empty() {
         return Ok(graph.clone());
     }
     let taken: std::collections::BTreeSet<&str> =
         graph.nodes.iter().map(|n| n.id.as_str()).collect();
     let mut out = graph.clone();
-    let mut made: BTreeMap<String, ()> = BTreeMap::new();
-    let mut added = Vec::new();
+    // id → index into `added`, to check that a group used again is the same group.
+    let mut made: BTreeMap<String, usize> = BTreeMap::new();
+    let mut added: Vec<Node> = Vec::new();
     for node in &mut out.nodes {
         let Some(path) = groups.get(&node.id).filter(|p| !p.is_empty()) else {
             continue;
@@ -246,26 +266,91 @@ pub fn with_given_groups(
         let container = node.parent_id.clone();
         let base = container.clone().unwrap_or_else(|| "#".into());
         let mut parent = container;
-        for depth in 0..path.len() {
-            let id = format!("{GROUP_PREFIX}{base}:{}", path[..=depth].join("/"));
+        let names: Vec<&str> = path.iter().map(|(_, n)| n.as_str()).collect();
+        for (depth, (own, name)) in path.iter().enumerate() {
+            let id = match own {
+                Some(id) => id.clone(),
+                None => format!("{GROUP_PREFIX}{base}:{}", names[..=depth].join("/")),
+            };
             if taken.contains(id.as_str()) {
                 return Err(format!("A node of the graph has the id of a group: {id}"));
             }
-            if made.insert(id.clone(), ()).is_none() {
-                added.push(Node {
-                    id: id.clone(),
-                    kind: GROUP_KIND.into(),
-                    label: path[depth].clone(),
-                    parent_id: parent.clone(),
-                    shape: Default::default(),
-                });
+            if own.is_some()
+                && (id.is_empty()
+                    || id.starts_with(GROUP_PREFIX)
+                    || id.starts_with("community:")
+                    || id.starts_with(REST_PREFIX))
+            {
+                return Err(format!(
+                    "A group id of its own must not be empty or one the engine makes (group:, community:, rest:): {id:?}"
+                ));
+            }
+            match made.get(&id) {
+                None => {
+                    made.insert(id.clone(), added.len());
+                    added.push(Node {
+                        id: id.clone(),
+                        kind: GROUP_KIND.into(),
+                        label: name.clone(),
+                        parent_id: parent.clone(),
+                        shape: Default::default(),
+                    });
+                }
+                Some(&i) => {
+                    if added[i].parent_id != parent || added[i].label != *name {
+                        return Err(format!(
+                            "The group {id} is used with another container, parent group or label"
+                        ));
+                    }
+                }
             }
             parent = Some(id);
         }
         node.parent_id = parent;
     }
+    if compress {
+        compress_chains(&out.nodes, &mut added);
+    }
     out.nodes.extend(added);
     Ok(out)
+}
+
+/// Merges every group whose only child is a group into that child (outer groups come first in `added`, so a chain
+/// accumulates its label on the way in).
+fn compress_chains(nodes: &[Node], added: &mut Vec<Node>) {
+    let mut children: BTreeMap<&str, usize> = BTreeMap::new();
+    for n in nodes.iter().chain(added.iter()) {
+        if let Some(p) = &n.parent_id {
+            *children.entry(p.as_str()).or_insert(0) += 1;
+        }
+    }
+    let single: std::collections::BTreeSet<String> = added
+        .iter()
+        .filter(|g| children.get(g.id.as_str()) == Some(&1))
+        .map(|g| g.id.clone())
+        .collect();
+    drop(children);
+    let at: BTreeMap<String, usize> = added
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (g.id.clone(), i))
+        .collect();
+    let mut gone = vec![false; added.len()];
+    for i in 0..added.len() {
+        let Some(p) = added[i].parent_id.clone() else {
+            continue;
+        };
+        if !single.contains(&p) {
+            continue;
+        }
+        let Some(&pi) = at.get(&p) else { continue };
+        let (label, up) = (added[pi].label.clone(), added[pi].parent_id.clone());
+        added[i].label = format!("{label}/{}", added[i].label);
+        added[i].parent_id = up;
+        gone[pi] = true;
+    }
+    let mut keep = gone.iter().map(|g| !g);
+    added.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// `graph` with the communities of every container that has more than `threshold` children (`with_communities`) as

@@ -65,6 +65,10 @@ impl GraphIds {
         }
     }
 
+    pub(crate) fn node_position(&self, graph: &Graph, id: &str) -> Option<usize> {
+        self.nodes.get(id, |p| graph.nodes[p].id.as_str())
+    }
+
     /// Heap bytes of the tables.
     pub fn heap_bytes(&self) -> usize {
         self.nodes.heap_bytes() + self.edges.heap_bytes()

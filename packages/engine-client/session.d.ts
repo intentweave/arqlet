@@ -438,8 +438,8 @@ export interface Session {
   estimate(request: {op: string; [field: string]: unknown}): Promise<MemoryEstimate | {ok: false; error?: string; heavy?: boolean}>;
   /** Provisional (ADR 0023, R7): gives parts back; the snapshot stays. */
   release(parts: Array<'content' | 'changeLog' | 'columns' | 'overview'>, init?: {keys?: string[]}): Promise<(SessionMemory & {released: number}) | {ok: false; error?: string; stale?: true}>;
-  /** Provisional (ADR 0023, R2): the whole content and the log's sequence (for a resync). */
-  content(): Promise<{ok: true; contentRevision: number; sequence: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>} | {ok: false; error?: string}>;
+  /** Provisional: without options, the whole content for a resync. With nodeIds, only those nodes (no edges or loaded marks); keys omitted loads all their properties, keys set reads just those cells. In demand mode, missing cells/rows answer with a demand. */
+  content(options?: DemandInit & {nodeIds: string[]; keys?: string[]}): Promise<{ok: true; contentRevision: number; sequence: number; nodes: Record<string, Record<string, unknown>>; edges: Record<string, Record<string, unknown>>} | {ok: false; error?: string; demand?: Demand}>;
   /** Provisional (read only): a look into a collapsed container without opening it. */
   peek(nodeId: string, init?: {limit?: number}): Promise<ReadAnswer<PeekAnswer>>;
   /**
@@ -652,7 +652,10 @@ export interface OverviewSession {
    * arranges those containers anew inside their discs and keeps every other place (`fill` in the answer, ask each
    * time). Provisional (#239): `start: {carry: true}` continues by id from the last overview, also after `groups` (or
    * the graph, with `open`) changed: nodes whose container changed start from their earlier places, and the answer
-   * says how far the nodes moved (`movement`, ask each time). */
+   * says how far the nodes moved (`movement`, ask each time). Provisional (#355): `options.groups` steps may be
+   * `{id, label?}` (a group with an id of its own), `options.compressGroups: true` shows a chain of single-child groups as
+   * one (`a/b/c`), `shownBy: true` answers per node the overview node that shows it (`shownBy`, ask each time), and
+   * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;

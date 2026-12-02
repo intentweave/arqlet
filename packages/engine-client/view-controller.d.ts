@@ -1,4 +1,4 @@
-import type {DetailsAnswer, FindAnswer, Graph, Hidden, Intent, NeighbourhoodAnswer, Scene, Snapshot, TraceAnswer} from '@arqlet/contracts';
+import type {DetailsAnswer, FindAnswer, Graph, Hidden, Intent, NeighbourhoodAnswer, Scene, SceneNode, Snapshot, TraceAnswer} from '@arqlet/contracts';
 import type {Demand, DetailTarget, PayloadAnswer, PayloadChange, PeekAnswer, ReadAnswer, RefineRun, Session, SessionResult} from './session.js';
 import type {EngineRequest} from './wasm-client.js';
 
@@ -75,11 +75,33 @@ export interface StructuralDetails {
 /** Provisional (#336): `state.details`: the engine's full answer, or the structural details while its properties load. */
 export type ProgressiveDetails = (DetailsAnswer & {ok: true}) | StructuralDetails;
 
+/** Provisional (#338): formatted display content; never stored in the portable engine scene. */
+export interface PropertyLine { key: string; text: string }
+export type ViewScene = Omit<Scene, 'nodes'> & {nodes: Array<SceneNode & {propertyLines?: PropertyLine[]; propertyMode?: 'inside' | 'grow'}>};
+export interface ShowPropertiesOptions {
+  /** Selected additional property keys, or every property of each eligible visible node. */
+  keys: string[] | 'all';
+  mode: 'inside' | 'grow' | 'rows';
+  /** Eligible visible leaves, in scene order; default 200. Containers/aggregations are excluded. */
+  maxNodes?: number;
+  /** Optional per-node property cap and global formatted-line cap. Omissions are reported in state.properties. */
+  maxProperties?: number;
+  maxLines?: number;
+  format?: (key: string, value: unknown, node: SceneNode) => string | null | undefined;
+}
+export interface ViewProperties {
+  keys: string[] | 'all'; mode: ShowPropertiesOptions['mode']; maxNodes: number;
+  maxProperties?: number; maxLines?: number;
+  shownLines: number; omittedLines: number; omittedNodes: number;
+}
+
 export interface ViewState {
   /** The session's snapshot (with a resident session only its state). */
   readonly snapshot: Snapshot | null;
   /** The scene to draw. */
-  readonly scene: Scene | null;
+  readonly scene: ViewScene | null;
+  /** Provisional (#338): active property display and its bounded-view counts; null when off. */
+  readonly properties: ViewProperties | null;
   /** What the last step changed in the scene, for animation. */
   readonly diff: SceneDiff | null;
   /** Whether a step is running or queued. */
@@ -138,6 +160,10 @@ export interface ViewController {
   toggle(id: string): Promise<ViewResult>;
   /** The next `count` (default `page`) children of a `+N more` box, or the first page of a collapsed container; `container` or `rest:<container>`. */
   showRest(container: string, count?: number): Promise<ViewResult>;
+  /** Provisional: all hidden direct children of a visible container, community or `rest:<container>`, in one step. Refuses above maxChildren (default 500); never silently truncates. Nested collapse decisions and filters are retained. */
+  showAll(container: string, options?: {maxChildren?: number}): Promise<ViewResult>;
+  /** Provisional (#338): display properties of visible leaves on a resident content session. null removes the display and restores owned sizes/rows; content remains cached. */
+  showProperties(options: ShowPropertiesOptions | null): Promise<ViewResult & {unsupported?: boolean; stale?: boolean}>;
   reveal(nodeIds: string[], init?: {partial?: boolean}): Promise<ViewResult>;
   filter(hide?: Hidden): Promise<ViewResult>;
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<TraceAnswer> & {cancelled?: boolean}>;
@@ -224,6 +250,8 @@ export function createViewController(session: Session, options?: {page?: number;
   prefetchVisible?: boolean | {maxNodes?: number; batchSize?: number};
   /** Provisional (#336): ids one prefetch looks at (default 500). */
   maxPrefetchIds?: number;
+  /** Provisional (#338): text-only dimensions in layout units (12px property text, 16-unit lines in the supplied viewer). Required for grow; optional for rows. The controller adds padding/header; an omitted height means 16 per line. */
+  measureText?: (lines: string[], node: SceneNode) => {width: number; height?: number} | Promise<{width: number; height?: number}>;
 }): ViewController;
 
 export function sceneDiff(before: Scene | null, after: Scene | null): SceneDiff;

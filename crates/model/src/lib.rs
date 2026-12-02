@@ -4202,6 +4202,32 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
+    /// shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
+    /// of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is
+    /// collapsed). Applied, in the order of the viewer: `intent.decisions`, then the rules by kind (`collapsed` and `organic` decide, `structured` does not), then the config set's `levelOfDetail` (`depth` and `kinds`). Not applied: the zoom (`auto`) and the budgets `nodes` and `edges` (layered view only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number[]"))]
+    pub shown_by: Option<Vec<u32>>,
+    /// Provisional (#355), for a request with `ignoredSamples`: how many ids each list of ignored ids had before it was
+    /// cut to its samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ignored_counts: Option<OverviewIgnoredCounts>,
+}
+
+/// Provisional (#355): the totals behind the samples of `ignoredSamples`, per reason. A reason without a list in the
+/// answer counts 0.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewIgnoredCounts {
+    /// Entries of `start.nodes` that name no node (`continuation.ignored`).
+    pub start: u32,
+    /// Ids in `start.fill` that name no container (`fill.ignored`).
+    pub fill: u32,
+    /// Ids in `radii` of clusters the hierarchy does not have (`work.radiiIgnored`).
+    pub radii: u32,
 }
 
 /// Provisional (#239): how far the nodes of the graph moved from their entries in `start.nodes`, for a host that
@@ -4792,6 +4818,10 @@ pub struct OverviewPositions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub movement: Option<OverviewMovement>,
+    /// For a request with `ignoredSamples` (`Overview::ignored_counts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ignored_counts: Option<OverviewIgnoredCounts>,
 }
 
 impl OverviewPositions {
@@ -4811,6 +4841,7 @@ impl OverviewPositions {
             work: overview.work,
             fill: overview.fill,
             movement: overview.movement,
+            ignored_counts: overview.ignored_counts,
         }
     }
 }
@@ -4924,10 +4955,44 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub over_budget: Option<OverBudget>,
+    /// Provisional (#355): answer for every node the overview node that shows it (`Overview::shown_by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub shown_by: Option<bool>,
+    /// Provisional (#355): report what a request left out compactly: each list of ignored ids (`continuation.ignored`,
+    /// `fill.ignored`, `work.radiiIgnored`) keeps its first this many ids, and `Overview::ignored_counts` has the totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub ignored_samples: Option<u32>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub threads: Option<u32>,
+}
+
+/// Provisional (#355): one step of a node's path in the overview option `groups`: a name (the group's id is then derived
+/// from the path, `group:<container>:<names joined by />`), or a group with an id of its own, which is the id of the
+/// overview node (two groups with the same label do not collide; the id maps the group back to the host's entity).
+/// An own id must not be the id of a node of the graph, and the same id must have the same container, parent group and
+/// label everywhere it is used.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum GroupStep {
+    Name(String),
+    Identified(GroupIdentity),
+}
+
+/// Provisional (#355): a group with an id of its own (`GroupStep::Identified`); other keys are refused.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct GroupIdentity {
+    pub id: String,
+    /// The group's label; the id when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub label: Option<String>,
 }
 
 /// Provisional: the layout options of an overview (defaults in brackets).
@@ -4973,10 +5038,16 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ticks: Option<u32>,
-    /// Groups the data gives: node id → path of group names.
+    /// Groups the data gives: node id → path of groups, outermost first. A step is a name, or (provisional) `{id, label?}`
+    /// for a group with an id of its own (see `GroupStep`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub groups: Option<BTreeMap<String, Vec<String>>>,
+    pub groups: Option<BTreeMap<String, Vec<GroupStep>>>,
+    /// Provisional (#355): show a chain of groups that each hold nothing but the next one as one group, labelled with the
+    /// names joined by `/` (`a/b/c`) and with the id of the innermost (false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub compress_groups: Option<bool>,
     /// Children left out of Louvain (hubs), as `LayoutOptions::community_hubs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

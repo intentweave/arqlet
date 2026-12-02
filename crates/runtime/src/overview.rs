@@ -39,6 +39,12 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
             // Groups the data gives and hubs are read by `hierarchy_of`, which builds the clusters with them.
             "groups" | "hubs" => {}
+            // Provisional (#355): read by `hierarchy_of`, with the groups.
+            "compressGroups" => {
+                value
+                    .as_bool()
+                    .ok_or("Overview option compressGroups must be true or false")?;
+            }
             "chains" => {
                 options.chains = value
                     .as_bool()
@@ -677,6 +683,7 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         "communityResolution": options.detection.resolution,
         "satellites": options.satellites,
         "groups": v["options"].get("groups"),
+        "compressGroups": v["options"].get("compressGroups"),
         "hubs": v["options"].get("hubs"),
     })
 }
@@ -691,12 +698,34 @@ fn hierarchy_of(
 ) -> Result<(Graph, overview::Hierarchy, Option<FromPlaces>), String> {
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
-    let groups: std::collections::BTreeMap<String, Vec<String>> = match v["options"].get("groups") {
+    let groups: BTreeMap<String, Vec<arqlet_model::GroupStep>> = match v["options"].get("groups") {
         Some(g) => serde_json::from_value(g.clone()).map_err(|e| {
-            format!("Overview option groups must map node ids to paths of names: {e}")
+            format!(
+                "Overview option groups must map node ids to paths whose steps are a name or {{id, label?}} (no other keys): {e}"
+            )
         })?,
         None => Default::default(),
     };
+    let groups: BTreeMap<String, Vec<arqlet_layout::communities::GroupStep>> = groups
+        .into_iter()
+        .map(|(node, path)| {
+            let path = path
+                .into_iter()
+                .map(|step| match step {
+                    arqlet_model::GroupStep::Name(name) => (None, name),
+                    arqlet_model::GroupStep::Identified(g) => {
+                        let name = g.label.unwrap_or_else(|| g.id.clone());
+                        (Some(g.id), name)
+                    }
+                })
+                .collect();
+            (node, path)
+        })
+        .collect();
+    let compress = v["options"]
+        .get("compressGroups")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // Hubs: left out of Louvain, so that one hub does not pull its container into one community.
     let hubs: arqlet_model::CommunityHubs = match v["options"].get("hubs") {
         Some(h) => serde_json::from_value(h.clone())
@@ -707,8 +736,11 @@ fn hierarchy_of(
     // layout and `trace` see them, so the overview draws their bus lines too.
     let expanded = arqlet_layout::with_bus_nodes(graph);
     let given = expanded.as_ref().unwrap_or(graph).nodes.len();
-    let graph =
-        arqlet_layout::communities::with_given_groups(expanded.as_ref().unwrap_or(graph), &groups)?;
+    let graph = arqlet_layout::communities::with_identified_groups(
+        expanded.as_ref().unwrap_or(graph),
+        &groups,
+        compress,
+    )?;
     let base = overview::hierarchy(&graph);
     let hubs = crate::hubs_of(&hubs);
     if let Some(places) = places_of(v)? {
@@ -942,13 +974,15 @@ fn lay_out(
         o.y.iter().map(|&y| round(y)).collect::<Vec<f64>>(),
     );
     let root_radius = round(o.root_radius);
+    let shown_by = flag_of(v, "shownBy")?.then(|| shown_by_of(h, &kinds, &kind, &representation));
     let movement = match from_places {
         Some((places, _, given)) if carried => {
             Some(movement_of(h, places, *given, &x, &y, root_radius))
         }
         _ => None,
     };
-    Ok(Overview {
+    let ignored_samples = ignored_samples_of(v)?;
+    let mut overview = Overview {
         schema_version: 1,
         representation,
         ids: h.ids.clone(),
@@ -996,7 +1030,104 @@ fn lay_out(
         work,
         fill,
         movement,
-    })
+        shown_by,
+        ignored_counts: None,
+    };
+    if let Some(samples) = ignored_samples {
+        compact_ignored(&mut overview, samples);
+    }
+    Ok(overview)
+}
+
+/// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
+/// representation, which may have changed, so the whole overview is answered).
+fn positions_only(v: &Value) -> bool {
+    v["positionsOnly"].as_bool() == Some(true) && v["shownBy"].as_bool() != Some(true)
+}
+
+/// `shownBy` (#355): for every node, the outermost ancestor (or itself) that the representation collapses, else itself.
+fn shown_by_of(
+    h: &overview::Hierarchy,
+    kinds: &[&str],
+    kind: &[u32],
+    representation: &OverviewRepresentation,
+) -> Vec<u32> {
+    use arqlet_model::Representation::{Collapsed, Organic};
+    // Depth of a node (the top level is 0).
+    let depth = |mut i: usize| {
+        let mut d = 0;
+        while let Some(p) = h.parent[i] {
+            d += 1;
+            i = p;
+        }
+        d
+    };
+    let lod = representation.level_of_detail.as_ref();
+    let collapsed = |i: usize| {
+        // The order user, rules, level of detail (as the viewer's): a decision, else the rule of the kind (a
+        // `structured` rule does not decide), else the level of detail's depth and kinds.
+        let kind_name = kinds[kind[i] as usize];
+        match representation
+            .decisions
+            .get(&h.ids[i])
+            .or_else(|| representation.rules.get(kind_name))
+        {
+            Some(&Collapsed) => return true,
+            Some(&Organic) => return false,
+            Some(_) | None => {}
+        }
+        if let Some(l) = lod {
+            if l.depth.is_some_and(|d| depth(i) >= d) {
+                return true;
+            }
+            if l.kinds.iter().any(|k| k == kind_name) {
+                return true;
+            }
+        }
+        false
+    };
+    (0..h.ids.len())
+        .map(|i| {
+            let mut shown = i;
+            let mut up = h.parent[i];
+            while let Some(p) = up {
+                if collapsed(p) {
+                    shown = p;
+                }
+                up = h.parent[p];
+            }
+            shown as u32
+        })
+        .collect()
+}
+
+/// `ignoredSamples` of a request (#355): how many ids of each list of ignored ids to keep, or none.
+fn ignored_samples_of(v: &Value) -> Result<Option<usize>, String> {
+    match v.get("ignoredSamples") {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n
+            .as_u64()
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| "Overview ignoredSamples must be a non-negative integer".into()),
+    }
+}
+
+/// Cuts the lists of ignored ids of `overview` to `samples` ids each, with the totals in `ignored_counts`.
+fn compact_ignored(overview: &mut Overview, samples: usize) {
+    let mut counts = arqlet_model::OverviewIgnoredCounts::default();
+    if let Some(c) = overview.continuation.as_mut() {
+        counts.start = c.ignored.len() as u32;
+        c.ignored.truncate(samples);
+    }
+    if let Some(f) = overview.fill.as_mut() {
+        counts.fill = f.ignored.len() as u32;
+        f.ignored.truncate(samples);
+    }
+    if let Some(w) = overview.work.as_mut() {
+        counts.radii = w.radii_ignored.len() as u32;
+        w.radii_ignored.truncate(samples);
+    }
+    overview.ignored_counts = Some(counts);
 }
 
 /// The `edgeData` of a request.
@@ -1046,7 +1177,7 @@ pub struct OverviewSession {
     clustering: (u64, bool),
     /// The cluster options and the positions (`x`, `y`, `r`, as answered) of the last layout, and whether it was
     /// answered with the edges' data and with the containers' stats (`edgeData`, `containerStats`).
-    last: Option<(Value, Value, (bool, bool, bool))>,
+    last: Option<(Value, Value, (bool, bool, bool, bool))>,
     /// The numbers of the last answer to a request with `columns: true`; dropped by the next request.
     columns: Option<crate::columns::OverviewColumns>,
 }
@@ -1093,17 +1224,15 @@ impl OverviewSession {
         let columnar = v["columns"].as_bool() == Some(true);
         match self.overview(v, graph, threads) {
             Ok((overview, same)) if columnar => {
-                let columns = crate::columns::OverviewColumns::of(
-                    overview,
-                    same && v["positionsOnly"].as_bool() == Some(true),
-                );
+                let columns =
+                    crate::columns::OverviewColumns::of(overview, same && positions_only(v));
                 let answer = json!({"ok": true, "overview": columns.describe()});
                 self.columns = Some(columns);
                 answer
             }
             // `positionsOnly`: on the clusters of the last overview, only what moves (`OverviewPositions`); the host keeps
             // the rest from its last answer.
-            Ok((overview, true)) if v["positionsOnly"].as_bool() == Some(true) => {
+            Ok((overview, true)) if positions_only(v) => {
                 json!({"ok": true, "overview": OverviewPositions::of(overview)})
             }
             Ok((overview, _)) => json!({"ok": true, "overview": overview}),
@@ -1245,6 +1374,7 @@ impl OverviewSession {
             edge_data_of(v)?,
             flag_of(v, "containerStats")?,
             flag_of(v, "edgeIds")?,
+            flag_of(v, "shownBy")?,
         );
         let same_clusters = new_graph.is_none()
             && self

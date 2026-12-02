@@ -33,6 +33,17 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
 > **Status: prototype.** The API, the JSON protocol and the snapshot format are
 > provisional and may change in any release.
 
+## Properties on nodes (provisional)
+
+The engine client's `view.showProperties(...)` decorates the controller's `state.scene` with formatted `propertyLines`
+and a `propertyMode` on visible leaves. Pass that scene to `renderSvg` or `toReactFlow`. This is view-only content,
+not an extension to the portable engine scene protocol. SVG clips the lines to the existing node outline, uses the
+theme's row colour (or the node's text style), and keeps the full value in a title. In `grow` mode the host's measured
+text is drawn in full, still clipped to the actual outline. `rows` uses the engine's existing row rectangles instead.
+The React Flow adapter carries the same fields in each node's `data`; the example's custom node type renders both
+property lines and engine rows. At far zoom levels the GPU view keeps its existing abstraction; the SVG/React Flow
+near layer shows the property text.
+
 Part of [Arqlet](https://github.com/intentweave/arqlet), an incremental graph-layout
 engine in Rust. See the repository for documentation and the current status.
 

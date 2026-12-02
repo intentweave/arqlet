@@ -6,10 +6,10 @@ export function toReactFlow(scene,{overlayNode=false,draggable=false,style:sheet
  const style=sheet?createStyle(sheet):null,T=style?.theme;
  const looks=style?.bind(scene);
  const nodeLook=n=>{const o=looks.node(n);return {fill:o.fill??(n.container?T.frameFill:T.leafFill),stroke:o.stroke??(n.container?T.frameStroke:T.leafStroke),text:o.text??(n.container?T.title:T.text),
-  strokeWidth:o.strokeWidth??1,...(o.dash?{dash:o.dash}:{}),...(o.radius!==undefined?{radius:o.radius}:{}),...(o.glyph?{glyph:o.glyph,glyphSize:o.glyphSize??({tick:9,pill:11}[o.glyph]??7)}:{}),...tickOf(n),selectedFill:T.selectedFill,selectedStroke:T.selectedStroke,invalid:T.invalid};};
+  strokeWidth:o.strokeWidth??1,...(o.dash?{dash:o.dash}:{}),...(o.radius!==undefined?{radius:o.radius}:{}),...(o.glyph&&!n.propertyLines?.length?{glyph:o.glyph,glyphSize:o.glyphSize??({tick:9,pill:11}[o.glyph]??7)}:{}),...tickOf(n),selectedFill:T.selectedFill,selectedStroke:T.selectedStroke,invalid:T.invalid};};
  // A glyph's routes run on to the dot's middle (`routeToGlyphs`); the look carries those points.
  const glyphs=new Map();
- if(style)for(const n of scene.nodes)if(!n.container&&n.kind!=='attribute'&&!n.rows?.length){const g=glyphOf(looks.node(n),n.bounds);if(g)glyphs.set(n.id,g);}
+ if(style)for(const n of scene.nodes)if(!n.container&&n.kind!=='attribute'&&!n.rows?.length&&!n.propertyLines?.length){const g=glyphOf(looks.node(n),n.bounds);if(g)glyphs.set(n.id,g);}
  if(style)orientGlyphs(glyphs,scene);
  // A tick (a station on one line, across its line): its stub and where its name goes, relative to the node's box; a pill
  // (an interchange): its middle, length, thickness, border width and angle in degrees, and where its name goes.

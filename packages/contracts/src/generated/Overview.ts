@@ -3,6 +3,7 @@ import type { OverviewBusLine } from "./OverviewBusLine";
 import type { OverviewContainerStats } from "./OverviewContainerStats";
 import type { OverviewContinuation } from "./OverviewContinuation";
 import type { OverviewFill } from "./OverviewFill";
+import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
@@ -95,4 +96,16 @@ fill?: OverviewFill,
 /**
  * Provisional (#239), for a request with `start.carry`: how far the graph's nodes moved from their entries.
  */
-movement?: OverviewMovement, };
+movement?: OverviewMovement,
+/**
+ * Provisional (#355), for a request with `shownBy`: per node (indexed as `ids`) the index of the overview node that
+ * shows it under the representation of the request: the outermost ancestor decided `collapsed` (by `intent.decisions`
+ * of its id, else by the rule of its kind), else the node itself (a cluster or group shows its members when it is
+ * collapsed). Applied, in the order of the viewer: `intent.decisions`, then the rules by kind (`collapsed` and `organic` decide, `structured` does not), then the config set's `levelOfDetail` (`depth` and `kinds`). Not applied: the zoom (`auto`) and the budgets `nodes` and `edges` (layered view only).
+ */
+shownBy?: number[],
+/**
+ * Provisional (#355), for a request with `ignoredSamples`: how many ids each list of ignored ids had before it was
+ * cut to its samples.
+ */
+ignoredCounts?: OverviewIgnoredCounts, };

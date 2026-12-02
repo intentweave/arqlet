@@ -60,6 +60,29 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const markers=new Map([[T.arrow,markerId]]);
  const markerFor=colour=>{if(!colour||colour===T.arrow)return markerId;if(!markers.has(colour)){const id=`${markerId}-${markers.size}`;const m=element('marker',{id,viewBox:'0 0 10 10',refX:9,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse'});m.append(element('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:colour}));defs.append(m);markers.set(colour,id);}return markers.get(colour);};
  const nodes=new Map(scene.nodes.map(n=>[n.id,n])),absolute=new Map(scene.nodes.map(n=>[n.id,n.bounds]));
+ // Property lines are view-only content (#338). Clip to the existing outline: painting must never resize a node.
+ let propertyClip=0;
+ const propertyLines=(group,n,colour)=>{
+  if(!n.propertyLines?.length||n.rows?.length)return;
+  const b=n.bounds,id=`${markerId}-properties-${++propertyClip}`,clip=element('clipPath',{id});
+  clip.append(n.shape==='circle'?element('circle',{cx:b.x+b.width/2,cy:b.y+b.height/2,r:Math.max(0,Math.min(b.width,b.height)/2-2)})
+   :element('rect',{x:b.x+2,y:b.y+2,width:Math.max(0,b.width-4),height:Math.max(0,b.height-4)}));
+  defs.append(clip);
+  const g=element('g',{'clip-path':`url(#${id})`,class:'lw-properties'});
+  const full=n.propertyLines.map(line=>String(line.text)).join('\n');
+  g.append(element('title',{},full));
+  const chars=Math.max(0,Math.floor(((n.shape==='circle'?Math.min(b.width,b.height):b.width)-20)/7));
+  const top=n.shape==='circle'?b.y+(b.height-Math.min(b.height,50+n.propertyLines.length*16))/2:b.y;
+  n.propertyLines.forEach((line,i)=>{
+   if(top+46+i*16>b.y+b.height-6)return;
+   const text=String(line.text),letters=Array.from(text);
+   const shown=n.propertyMode!=='grow'&&letters.length>chars?(chars?letters.slice(0,Math.max(0,chars-1)).join('')+'…':''):text;
+   const t=element('text',{x:n.shape==='circle'?b.x+b.width/2:b.x+10,y:top+46+i*16,...(n.shape==='circle'?{'text-anchor':'middle'}:{}),fill:colour,'font-size':12,'data-property-key':line.key},shown);
+   t.append(element('title',{},text));g.append(t);
+  });
+  // Keep the full text discoverable even when the box is too small to show any property line.
+  group.append(element('title',{},full),g);
+ };
  const parents=new Set(scene.nodes.filter(n=>n.container).map(n=>n.id));
  // Every party of every conflict is marked, whatever its kind: the nodes a conflict names (also a node a route runs through) and
  // its routes, each with the reasons as its hint.
@@ -202,7 +225,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const active=scene.routes.find(r=>r.id===selectedRoute),endpoints=new Set(active?[active.source,active.target]:[]);
  // Leaves drawn as glyphs (a style's `glyph: 'dot'`): their routes run on to the dot's middle.
  const glyphs=new Map();
- for(const n of nodes.values())if(!parents.has(n.id)&&n.kind!=='attribute'&&!n.rows?.length){const gl=glyphOf(looks.node(n),n.bounds);if(gl)glyphs.set(n.id,gl);}
+ for(const n of nodes.values())if(!parents.has(n.id)&&n.kind!=='attribute'&&!n.rows?.length&&!n.propertyLines?.length){const gl=glyphOf(looks.node(n),n.bounds);if(gl)glyphs.set(n.id,gl);}
  // A tick (a station on one line) or a pill (an interchange) stands across its lines.
  orientGlyphs(glyphs,scene);
  for(const route of scene.routes){const weight=route.weight??1,isActive=route===active,dim=!!active&&!isActive;
@@ -279,12 +302,13 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  // A tick's or a pill's name beyond its tip or end.
  if(glyph?.kind==='tick'||glyph?.kind==='pill')g.append(element('text',{x:glyph.labelX,y:glyph.labelY,'text-anchor':glyph.align==='left'?'start':glyph.align==='right'?'end':'middle','dominant-baseline':glyph.baseline==='middle'?'middle':glyph.baseline==='top'?'text-before-edge':'text-after-edge',fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));
  else if(glyph)g.append(element('text',{x:glyph.labelX,y:glyph.labelY,fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));
- else if(!n.rows?.length)g.append(element('text',round?{x:cx,y:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+32,fill:own.text??T.text,'font-size':13},(collapsed.has(n.id)&&!onToggle?'▸ ':'')+n.label.slice(0,23)));
+ else if(!n.rows?.length)g.append(element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13},(collapsed.has(n.id)&&!onToggle?'▸ ':'')+n.label.slice(0,23)));
+ propertyLines(g,n,own.text??T.row);
  if(toggled)g.append(toggleControl(n,r.x+4,r.y+(r.height-size)/2,size));
  // Rows of a node (ADR 0011): the engine gives each row its rectangle; the viewer draws the text inside it. The first row
 // is the title, a rule separates it from the others.
 if(n.rows?.length){
-  n.rows.forEach((row,i)=>{const b=row.bounds;g.append(element('text',{x:b.x+6,y:b.y+b.height/2+5,fill:i===0?own.text??T.text:T.row,'font-size':i===0?14:13,'font-weight':i===0?'600':'400','pointer-events':'none'},row.label));});
+  n.rows.forEach((row,i)=>{const b=row.bounds,t=element('text',{x:b.x+6,y:b.y+b.height/2+5,fill:i===0?own.text??T.text:T.row,'font-size':i===0?14:13,'font-weight':i===0?'600':'400',...(row.id?.startsWith('arqlet:property:')?{}:{'pointer-events':'none'})},row.label);if(row.id?.startsWith('arqlet:property:'))t.append(element('title',{},row.label));g.append(t);});
   const t=n.rows[0].bounds;
   if(n.rows.length>1)g.append(element('line',{x1:r.x,y1:t.y+t.height+2,x2:r.x+r.width,y2:t.y+t.height+2,stroke:T.frameStroke,'pointer-events':'none'}));
 }

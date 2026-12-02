@@ -44,6 +44,15 @@ workBudget?: number,
  */
 overBudget?: OverBudget,
 /**
+ * Provisional (#355): answer for every node the overview node that shows it (`Overview::shown_by`).
+ */
+shownBy?: boolean,
+/**
+ * Provisional (#355): report what a request left out compactly: each list of ignored ids (`continuation.ignored`,
+ * `fill.ignored`, `work.radiiIgnored`) keeps its first this many ids, and `Overview::ignored_counts` has the totals.
+ */
+ignoredSamples?: number,
+/**
  * Worker threads (native only); the answer is the same for any number.
  */
 threads?: number, };
