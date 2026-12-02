@@ -671,3 +671,62 @@ fn placeholder_reads_equal_the_immediate_ones_in_bounded_and_abstracting_views()
         }
     }
 }
+
+/// #363: a patch of a bounded view is laid out as a patch of the unbounded view of the same selection is: the two imports
+/// draw the same selection, take the same (local) path under `incrementalPatch`, and the patch gives the same drawing.
+#[test]
+fn a_bounded_patch_is_laid_out_as_the_unbounded_twin_of_its_selection() {
+    let mut graph = many_roots(GRAPH.0, GRAPH.1);
+    graph["defaultStrategy"] = json!("organic");
+    let options = json!({"options": {"incrementalPatch": true}});
+    let (mut bounded, _) = import(&graph, 80, options.clone());
+    let selection = export(&mut bounded)["sourceGraph"].clone();
+    let mut twin_graph = selection.clone();
+    twin_graph["defaultStrategy"] = json!("organic");
+    let (mut twin, _) = import(&twin_graph, 1000, options);
+    // A view at its limit takes no new node, so the patch removes a leaf and adds an edge between two others.
+    let leaves: Vec<Value> = selection["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| !n["parentId"].is_null())
+        .map(|n| n["id"].clone())
+        .collect();
+    let patch = json!({"removeNodes": [leaves[2]],
+        "edges": [{"id": "qe", "kind": "calls", "source": leaves[0], "target": leaves[4]}]});
+    for s in [&mut bounded, &mut twin] {
+        ok(s.run_value(&json!({"op": "patch", "patch": patch, "scene": false})));
+    }
+    let (b, t) = (export(&mut bounded), export(&mut twin));
+    for s in [&b, &t] {
+        let notes = s["layoutDiagnostics"].to_string();
+        assert!(notes.contains("incrementalPatch: local"), "{notes}");
+        // Complete: every edge of the view has a route.
+        assert_eq!(
+            s["routes"].as_array().unwrap().len(),
+            s["graph"]["edges"].as_array().unwrap().len()
+        );
+    }
+    let ids = |s: &Value| -> Vec<String> {
+        s["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].to_string())
+            .collect()
+    };
+    let (bi, ti) = (ids(&b), ids(&t));
+    assert!(
+        bi == ti,
+        "nodes: {} against {}; only bounded {:?}; only twin {:?}",
+        bi.len(),
+        ti.len(),
+        bi.iter().filter(|i| !ti.contains(i)).collect::<Vec<_>>(),
+        ti.iter().filter(|i| !bi.contains(i)).collect::<Vec<_>>()
+    );
+    assert!(b["graph"]["nodes"] == t["graph"]["nodes"], "node records");
+    assert!(!bi.contains(&leaves[2].to_string()));
+    assert!(b["boxes"] == t["boxes"], "boxes");
+    assert!(b["routes"] == t["routes"], "routes");
+    assert_eq!(b["fullGraph"]["nodes"].as_array().unwrap().len(), 239);
+}
