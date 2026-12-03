@@ -10,7 +10,7 @@
 //! session's structure (`ViewStructure`: the snapshot's own, or the one the cache keeps for a snapshot that has none), with a tree
 //! of its nodes kept beside it. The twin tests (`tests/reads.rs`) compare both paths.
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
-use arqlet_view::{Bound, Cut, Neighbourhood, Reach};
+use arqlet_view::{Bound, Cut, Neighbourhood, Reach, Trace, TraceMode};
 
 /// The graph a read answers from: the snapshot's whole graph (#349: the whole import when the view is a selection of it, else
 /// the source graph, else the view's). The one place that says so.
@@ -325,6 +325,197 @@ impl<'a> Reads<'a> {
         edges.sort_unstable();
         edges.dedup();
         edges
+    }
+
+    /// The ends of the edges a search at node `v` follows, as `trace_directed` lists them (#407): `forward` along the edges (the
+    /// node's out-edges), else against them; the edges of a bus line (a medium) both ways, each pair once more the other way.
+    /// Pushes (position of the edge, the node it leads to, whether it is the reversed copy).
+    fn steps(
+        &self,
+        v: u32,
+        forward: bool,
+        follow: &impl Fn(&arqlet_model::Edge) -> bool,
+        into: &mut Vec<(u32, u32, bool)>,
+    ) {
+        let edges = &self.graph.edges;
+        let medium =
+            |n: u32| self.graph.nodes[n as usize].shape == arqlet_model::NodeShape::BusLine;
+        let here = medium(v);
+        if forward {
+            for (e, _, t) in self.index.edges_out(v) {
+                if follow(&edges[e as usize]) {
+                    into.push((e, t, false));
+                }
+            }
+            for (e, s, _) in self.index.edges_in(v) {
+                if s != v && (here || medium(s)) && follow(&edges[e as usize]) {
+                    into.push((e, s, true));
+                }
+            }
+        } else {
+            for (e, s, _) in self.index.edges_in(v) {
+                if follow(&edges[e as usize]) {
+                    into.push((e, s, false));
+                }
+            }
+            for (e, _, t) in self.index.edges_out(v) {
+                if t != v && (here || medium(t)) && follow(&edges[e as usize]) {
+                    into.push((e, t, true));
+                }
+            }
+        }
+    }
+
+    /// `arqlet_view::trace_along_bounded` over the edge rows (#407): the same trace (path order, reversed when only the way back
+    /// has a path), the same cut under the same budget and the same errors. The searches keep their distances in maps of what
+    /// they reached, so the cost follows the search and not the size of the graph.
+    pub(crate) fn trace(
+        &self,
+        from: &str,
+        to: &str,
+        mode: TraceMode,
+        follow: impl Fn(&arqlet_model::Edge) -> bool,
+        bound: &Bound,
+    ) -> Result<(Trace, Option<Cut>), String> {
+        let mut ends = [0u32; 2];
+        for (slot, id) in ends.iter_mut().zip([from, to]) {
+            *slot = self.node(id).ok_or_else(|| format!("Unknown node: {id}"))?;
+        }
+        let [a, b] = ends;
+        let mut steps = 0u64;
+        match self.trace_directed(a, b, mode, &follow, bound, &mut steps)? {
+            Err(cut) => return Ok((Trace::default(), Some(cut))),
+            Ok(forward) if forward.length.is_some() => return Ok((forward, None)),
+            Ok(_) => {}
+        }
+        match self.trace_directed(b, a, mode, &follow, bound, &mut steps)? {
+            Err(cut) => Ok((Trace::default(), Some(cut))),
+            Ok(mut back) if back.length.is_some() => {
+                back.reversed = true;
+                back.nodes.reverse();
+                back.edges.reverse();
+                Ok((back, None))
+            }
+            Ok(_) => Ok((Trace::default(), None)),
+        }
+    }
+
+    fn trace_directed(
+        &self,
+        s: u32,
+        t: u32,
+        mode: TraceMode,
+        follow: &impl Fn(&arqlet_model::Edge) -> bool,
+        bound: &Bound,
+        steps: &mut u64,
+    ) -> Result<Result<Trace, Cut>, String> {
+        use std::collections::HashMap;
+        let mut scratch: Vec<(u32, u32, bool)> = Vec::new();
+        // Hop distances from `start` (along the edges, or against them), as the view crate's `trace_directed` takes them.
+        let mut bfs = |start: u32,
+                       forward: bool,
+                       limit: usize,
+                       until: Option<u32>,
+                       steps: &mut u64|
+         -> Result<Result<HashMap<u32, usize>, Cut>, String> {
+            let mut dist: HashMap<u32, usize> = HashMap::from([(start, 0)]);
+            let mut queue = std::collections::VecDeque::from([start]);
+            let mut popped = 0usize;
+            while let Some(v) = queue.pop_front() {
+                if until.is_some_and(|u| dist.contains_key(&u)) {
+                    break;
+                }
+                let d = dist[&v];
+                if d >= limit {
+                    continue;
+                }
+                popped += 1;
+                if popped % 256 == 0 && bound.stop.is_some_and(|stop| stop()) {
+                    return Err(arqlet_view::CANCELLED.into());
+                }
+                scratch.clear();
+                self.steps(v, forward, follow, &mut scratch);
+                let cost = scratch.len() as u64;
+                if bound
+                    .max_steps
+                    .is_some_and(|max| steps.saturating_add(cost) > max)
+                {
+                    return Ok(Err(Cut {
+                        steps: steps.saturating_add(cost),
+                        hops: d,
+                    }));
+                }
+                *steps += cost;
+                for &(_, w, _) in &scratch {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = dist.entry(w) {
+                        slot.insert(d + 1);
+                        queue.push_back(w);
+                    }
+                }
+            }
+            Ok(Ok(dist))
+        };
+        if bound.stop.is_some_and(|stop| stop()) {
+            return Err(arqlet_view::CANCELLED.into());
+        }
+        let shortest = mode == TraceMode::Shortest;
+        let from_start = match bfs(s, true, usize::MAX, shortest.then_some(t), steps)? {
+            Ok(d) => d,
+            Err(cut) => return Ok(Err(cut)),
+        };
+        let Some(&length) = from_start.get(&t) else {
+            return Ok(Ok(Trace::default()));
+        };
+        let to_end = match bfs(
+            t,
+            false,
+            if shortest { length } else { usize::MAX },
+            None,
+            steps,
+        )? {
+            Ok(d) => d,
+            Err(cut) => return Ok(Err(cut)),
+        };
+        let reached = |v: u32| from_start.contains_key(&v) && to_end.contains_key(&v);
+        let on_node = |v: u32| match mode {
+            TraceMode::Shortest => reached(v) && from_start[&v] + to_end[&v] == length,
+            TraceMode::All => reached(v),
+        };
+        let on_edge = |a: u32, b: u32| match mode {
+            TraceMode::Shortest => {
+                reached(a) && reached(b) && from_start[&a] + 1 + to_end[&b] == length
+            }
+            TraceMode::All => reached(a) && reached(b),
+        };
+        let mut nodes: Vec<u32> = from_start.keys().copied().filter(|&v| on_node(v)).collect();
+        nodes.sort_by_key(|&v| (from_start[&v], v));
+        // (hops of the edge's start, the edge's position, forward copy before the reversed one)
+        let mut on_path: Vec<(usize, u32, bool)> = Vec::new();
+        for &v in &nodes {
+            scratch.clear();
+            self.steps(v, true, follow, &mut scratch);
+            for &(e, w, rev) in &scratch {
+                if on_edge(v, w) {
+                    on_path.push((from_start[&v], e, rev));
+                }
+            }
+        }
+        on_path.sort_unstable();
+        let mut seen = std::collections::HashSet::new();
+        Ok(Ok(Trace {
+            nodes: nodes
+                .iter()
+                .map(|&v| self.graph.nodes[v as usize].id.clone())
+                .collect(),
+            edges: on_path
+                .iter()
+                .map(|&(_, e, _)| self.graph.edges[e as usize].id.as_str())
+                .filter(|id| seen.insert(*id))
+                .map(str::to_string)
+                .collect(),
+            length: Some(length),
+            reversed: false,
+        }))
     }
 
     /// `arqlet_view::neighbourhood_bounded` over the edge rows: the same nodes (in the graph's order), edges (in the edge list's

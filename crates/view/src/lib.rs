@@ -472,7 +472,8 @@ pub enum TraceMode {
     All,
 }
 
-/// The nodes and edges between two nodes (`trace`), in the graph's order.
+/// The nodes and edges between two nodes (`trace`), in path order (#407): by hops from `from`, ties in the graph's order; for
+/// `reversed` the same, listed from `from` to `to` too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
     pub nodes: Vec<String>,
@@ -531,6 +532,9 @@ pub fn trace_along_bounded(
         Err(cut) => Ok((Trace::default(), Some(cut))),
         Ok(mut back) if back.length.is_some() => {
             back.reversed = true;
+            // Listed from `from` to `to`, as the forward trace is: the search ran from `to`, so the list is turned round.
+            back.nodes.reverse();
+            back.edges.reverse();
             Ok((back, None))
         }
         Ok(_) => Ok((Trace::default(), None)),
@@ -652,20 +656,20 @@ fn trace_directed(
         TraceMode::Shortest => reached(a) && reached(b) && from_start[a] + 1 + to_end[b] == length,
         TraceMode::All => reached(a) && reached(b),
     };
+    // Along the path (#407): by hops from the start, ties in the graph's order (nodes) and the edge list's order (edges).
+    let mut nodes: Vec<usize> = (0..n).filter(|&v| on_node(v)).collect();
+    nodes.sort_by_key(|&v| (from_start[v], v));
+    let mut on_path: Vec<&(usize, usize, &str)> =
+        edges.iter().filter(|&&(a, b, _)| on_edge(a, b)).collect();
+    on_path.sort_by_key(|&&(a, _, _)| from_start[a]);
+    let mut seen = BTreeSet::new();
     Ok(Ok(Trace {
-        nodes: (0..n)
-            .filter(|&v| on_node(v))
-            .map(|v| graph.nodes[v].id.clone())
+        nodes: nodes.iter().map(|&v| graph.nodes[v].id.clone()).collect(),
+        edges: on_path
+            .iter()
+            .filter(|&&&(_, _, id)| seen.insert(id))
+            .map(|&&(_, _, id)| id.to_string())
             .collect(),
-        edges: {
-            let mut seen = BTreeSet::new();
-            edges
-                .iter()
-                .filter(|&&(a, b, _)| on_edge(a, b))
-                .filter(|&&(_, _, id)| seen.insert(id))
-                .map(|&(_, _, id)| id.to_string())
-                .collect()
-        },
         length: Some(length),
         reversed: false,
     }))

@@ -225,6 +225,7 @@ impl EngineSession {
         let result = match (self.snapshot.as_ref(), v["op"].as_str()) {
             (None, _) => Err("The session has no view yet: import or load one first.".to_string()),
             (Some(s), Some("neighbourhood")) => crate::trace::neighbourhood_on(s, v),
+            (Some(s), Some("trace")) => crate::trace::trace_on(s, v),
             (Some(s), Some("details")) => {
                 crate::details::details_on_with(s, v, Some(&self.content))
             }
@@ -429,8 +430,36 @@ impl EngineSession {
                 crate::protocol::peek_field(input, "op")
                     .as_ref()
                     .and_then(Value::as_str),
-                Some("query" | "neighbourhood" | "details" | "find")
+                Some("query" | "neighbourhood" | "trace" | "details" | "find")
             )
+    }
+
+    /// Provisional (#408): builds what a shared read of `input` finds missing in the query store (the index, the tree, the count
+    /// of ignored content, the row maps), and nothing else: no answer is made, so the caller holds the session exclusively for
+    /// the time of the builds and not for the read itself, and answers it with `run_shared` after. A property index a query
+    /// builds for its own use is not made here (it depends on the query); such a read still takes the exclusive way.
+    pub fn prepare_read(&mut self, input: &str) {
+        if !Self::is_shared_read(input) || self.pending.is_some() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let op = crate::protocol::peek_field(input, "op");
+        if op.as_ref().and_then(Value::as_str) == Some("query") {
+            // The exclusive path of a query makes all of it before it runs; a query that returns a constant makes just that.
+            let _ = crate::query::query_cached(
+                snapshot,
+                Some(&self.content),
+                &mut self.query_cache,
+                &json!({"op": "query", "query": "RETURN 1"}),
+            );
+        }
+        // The structures of the other reads too: a small read that arrives while this one runs would otherwise find the tree
+        // missing and wait for the write lock behind it.
+        if crate::trace::reads_apply(snapshot) {
+            self.query_cache.warm(snapshot);
+        }
     }
 
     /// Provisional (#353): `run` for a read, with the session held shared (`&self`), so that several reads run at once on one
@@ -447,6 +476,7 @@ impl EngineSession {
         let cache = &self.query_cache;
         let answer = match v["op"].as_str()? {
             "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
+            "trace" => crate::trace::trace_shared(snapshot, &v, cache)?,
             "details" => crate::details::details_shared(snapshot, &v, &self.content, cache)?,
             "find" => crate::find::find_shared(snapshot, &v, &self.content, cache)?,
             _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
@@ -908,7 +938,7 @@ impl EngineSession {
                 "neighbourhood" => {
                     crate::trace::neighbourhood_cached(snapshot, v, &mut self.query_cache)?
                 }
-                "trace" => crate::trace::trace_on(snapshot, v)?,
+                "trace" => crate::trace::trace_cached(snapshot, v, &mut self.query_cache)?,
                 "find" => {
                     crate::find::find_cached(snapshot, v, &self.content, &mut self.query_cache)?
                 }
@@ -1123,7 +1153,13 @@ impl EngineSession {
                     .clamp(1, crate::MAX_THREADS as u64) as usize;
                 Ok(self.overview.run(v, threads))
             }
-            Some("trace") => crate::trace::trace_on(self.current()?, v),
+            Some("trace") => {
+                let snapshot = self
+                    .snapshot
+                    .as_ref()
+                    .ok_or("The session has no view yet: import or load one first.")?;
+                crate::trace::trace_cached(snapshot, v, &mut self.query_cache)
+            }
             Some("neighbourhood") => {
                 let snapshot = self
                     .snapshot
