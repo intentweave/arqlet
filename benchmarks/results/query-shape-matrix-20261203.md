@@ -510,3 +510,9 @@ Steps by graph (`length(p)` returned; the other three returns of a shape have th
 | path variable one hop | one 14 | one 6 | one 5.0k | one 6 | one 14 | one 14 | one 100k | one 6 |
 | shortestPath to a label (end scanned) | sp 303k | sp 95k | sp 14M | sp 15k | sp 6.1M | sp 2.3M | sp ERR-steps 20M | sp 300k |
 | the same by reach (fast spelling) | bfs 272 | bfs 81 | bfs 35k | bfs 11 | bfs 272 | bfs 100 | bfs 743k | bfs 11 |
+
+Note on block C (added with the review of #428): the jsonl above was recorded before the unbounded `*` of a shortest path was capped at
+`max_hops` (64) and before `pathOf` charged the neighbours it looks at. With the cap, the cells whose shortest path is longer than 64
+edges (the chain with `*` at 10k and 200k nodes, 600k and 30k steps above) now end in the hop-limit error; the `*..6` and `:calls*` cells
+and every other graph are unchanged in plan, and the steps of cells that return a path grow by the neighbours `pathOf` reads. The
+file was not rerun.

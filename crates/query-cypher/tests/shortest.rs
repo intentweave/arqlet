@@ -461,3 +461,47 @@ fn paths_are_values_that_compare_group_and_sort() {
         vec![vec![Value::Int(0), Value::Int(1)]]
     );
 }
+
+#[test]
+fn an_unbounded_search_obeys_the_hop_limit_and_path_building_is_charged() {
+    // A chain of 10 edges: with a hop limit of 5 the unbounded search that cannot reach the end is a limit error, a maximum is not.
+    let edges: Vec<(u32, u32, &'static str)> = (0..10).map(|i| (i, i + 1, "A")).collect();
+    let g = MemStore { nodes: 11, edges };
+    let q = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b {id: 'n10'})) RETURN length(p)";
+    let short = Limits {
+        max_hops: 5,
+        ..Limits::default()
+    };
+    let (class, message) = paths(&g, q, short).unwrap_err();
+    assert_eq!(class, ErrorClass::Limit);
+    assert!(message.contains("hop limit"), "{message}");
+    assert!(run(q, &g, &BTreeMap::new(), Limits::default()).is_ok());
+    let bounded =
+        "MATCH p = shortestPath((a {id: 'n0'})-[*..10]->(b {id: 'n10'})) RETURN length(p)";
+    assert!(run(bounded, &g, &BTreeMap::new(), short).is_ok());
+    // A hub: building the path searches the hub's neighbours, and the budget counts them.
+    let hub: Vec<(u32, u32, &'static str)> = (1..=2000).map(|i| (0, i, "A")).collect();
+    let g = MemStore {
+        nodes: 2001,
+        edges: hub,
+    };
+    let q = "MATCH p = (a {id: 'n0'})-[r]->(b {id: 'n2000'}) RETURN length(p)";
+    let (result, steps) = execute_counted(
+        &lower(q).unwrap(),
+        &g,
+        &BTreeMap::new(),
+        Limits::default(),
+        false,
+    );
+    result.unwrap();
+    assert!(
+        steps > 2000,
+        "{steps} steps: the neighbours looked at are charged"
+    );
+    let tight = Limits {
+        max_steps: 1500,
+        ..Limits::default()
+    };
+    let (class, _) = paths(&g, &q.replace("RETURN length(p)", "RETURN p"), tight).unwrap_err();
+    assert_eq!(class, ErrorClass::Limit);
+}

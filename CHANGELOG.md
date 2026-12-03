@@ -23,7 +23,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   36 `path-*` cases (an independent level-by-level enumeration; `RETURN p` is compared by the store's node and edge indices) and `MIN_PASSING`
   317; property tests against a brute-force reference over 40 random graphs with cycles, loops and parallel edges
   (`crates/query-cypher/tests/shortest.rs`); shape matrix block C (624 cells, `benchmarks/results/query-shape-matrix-20261203.md`).
-  Not built: a bidirectional search, one search for all ends when the end is not fixed (it costs a search per end node; fix the end by id), the
+  `length` is a function of paths only: `length(n.name)` is now a runtime error (it was refused at lowering as an unknown function, so it raised no error on an empty match). The unbounded `*` of a shortest path stops with the walk's hop-limit error when the search would need more than `max_hops` (64) edges. Not built: a bidirectional search, one search for all ends when the end is not fixed (it costs a search per end node; fix the end by id), the
   partial answer for a cut search.
 - **`trace` answers from the kept structures, lists its path from start to end (#407); a cold read no longer holds the session's write lock for its query (#408; provisional).**
   `trace` searched over the whole graph on every call (an id map, edge lists and distance arrays of the graph's size, and the

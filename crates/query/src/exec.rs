@@ -1526,6 +1526,12 @@ impl Run<'_> {
         let mut depth = 0u64;
         let mut reached = false;
         while !frontier.is_empty() && !reached && max.is_none_or(|m| depth < u64::from(m)) {
+            if max.is_none() && depth >= u64::from(self.limits.max_hops) {
+                let cap = self.limits.max_hops;
+                return Err(QueryError::limit(format!(
+                    "stopped: a path of an unbounded `*` is longer than {cap} edges (the hop limit)"
+                )));
+            }
             depth += 1;
             let mut next = Vec::new();
             'level: for &node in &frontier {
@@ -2520,13 +2526,20 @@ impl Run<'_> {
         let mut here = start;
         for &edge in &edges {
             self.tick(1)?;
+            // One step for every neighbour looked at, so that the search along a hub is charged to the budget.
             let (first, len) = self.adj_range(here, Direction::Both);
-            let found = (first..first + len)
-                .map(|p| self.adj_edge(Direction::Both, p))
-                .find(|f| f.edge == edge)
-                .ok_or_else(|| {
-                    QueryError::runtime("a path takes a relationship that does not leave its node")
-                })?;
+            let mut found = None;
+            for p in first..first + len {
+                self.tick(1)?;
+                let f = self.adj_edge(Direction::Both, p);
+                if f.edge == edge {
+                    found = Some(f);
+                    break;
+                }
+            }
+            let found = found.ok_or_else(|| {
+                QueryError::runtime("a path takes a relationship that does not leave its node")
+            })?;
             here = found.other;
             nodes.push(here);
         }

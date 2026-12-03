@@ -691,6 +691,8 @@ walk, because the projection reads the edge list; the shape matrix shows the cos
 types of `@arqlet/query` have the form. The oracle compares paths through the functions (`nodes(p)`, `relationships(p)` mapped to ids) and
 `RETURN p` through the store's indices.
 
+**Hop limit.** An unbounded `*` stops with the walk's hop-limit error when the search has to go beyond `Limits::max_hops` levels without reaching the end; a maximum is honoured as written. `pathOf` charges a step for every neighbour it looks at while it finds the next node of a path.
+
 **Budget, cancel, EXPLAIN.** The same tick as the other operators (`Limits::max_steps`, `stop`, the rows limit); the operator is not part of
 the partial answer (a search that runs out of budget is a limit error, never a cut list). `EXPLAIN` prints `ShortestPath` or
 `AllShortestPaths` with "shortest path (breadth-first, parents; stops at the level of the end node; …)".
