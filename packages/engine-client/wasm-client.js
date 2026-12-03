@@ -102,9 +102,17 @@ export async function createEngine(bytes,{onPublish}={}) {
             close:()=>Boolean(api.lw_view_close(viewId)),
           };
         },
+        // Provisional (ADR 0033 step 4, #368): one request on the view cache of this source; `now` is the host's time (ms).
+        cache:request=>exchange({now:Date.now(),...request},(ptr,len)=>api.lw_cache_run(id,ptr,len)),
         close:()=>Boolean(api.lw_source_close(id)),
       };
     };
+    if(api.lw_cache_stats){
+      run.cacheStats=()=>{
+        const packed=api.lw_cache_stats();const out=Number(packed & 0xffffffffn),len=Number(packed >> 32n);
+        try {return JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer,out,len)));} finally {api.lw_free(out,len);}
+      };
+    }
   }
   return run;
 }

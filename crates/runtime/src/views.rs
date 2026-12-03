@@ -333,6 +333,49 @@ pub struct View {
     key: String,
 }
 
+/// Provisional (#368): the edits as the descriptor lists them, reduced to the state they reach: a `toggle` of a node right after
+/// a `toggle` of the same node cancels it, and a `direction` right after a `direction` of the same container replaces it. So the same state reached by
+/// different edits has one descriptor and one `viewKey` (the history in `ViewState::edits` stays as it was made). Opened again
+/// from the descriptor, the view replays the reduced list.
+fn normalized_edits(edits: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let op = edit["op"].as_str().unwrap_or_default();
+        match out.last() {
+            Some(last) if op == "toggle" && last == edit => {
+                out.pop();
+            }
+            // Same container (`nodeId`, absent for the root) and nothing else besides the direction differs.
+            Some(last)
+                if op == "direction"
+                    && last["op"].as_str() == Some("direction")
+                    && same_but_direction(last, edit) =>
+            {
+                out.pop();
+                out.push(edit.clone());
+            }
+            _ => out.push(edit.clone()),
+        }
+    }
+    out
+}
+
+/// Whether two edits differ in nothing but their `direction` field.
+fn same_but_direction(a: &Value, b: &Value) -> bool {
+    match (a.as_object(), b.as_object()) {
+        (Some(a), Some(b)) => {
+            let rest = |m: &serde_json::Map<String, Value>| {
+                m.iter()
+                    .filter(|(k, _)| k.as_str() != "direction")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            rest(a) == rest(b)
+        }
+        _ => false,
+    }
+}
+
 /// The version of the descriptor's form.
 const DESCRIPTOR_VERSION: u64 = 1;
 
@@ -604,10 +647,8 @@ impl View {
                 map.insert(name.into(), value.clone());
             }
         }
-        for (name, list) in [
-            ("edits", &self.state.edits),
-            ("dropped", &self.state.dropped),
-        ] {
+        let edits = normalized_edits(&self.state.edits);
+        for (name, list) in [("edits", &edits), ("dropped", &self.state.dropped)] {
             if !list.is_empty() {
                 map.insert(name.into(), Value::Array(list.clone()));
             }
@@ -694,6 +735,40 @@ impl View {
     /// Whether `run_shared` may answer `input`: a read of the shared structures.
     pub fn is_shared_read(input: &str) -> bool {
         EngineSession::is_shared_read(input)
+    }
+
+    /// Provisional (#368): whether `input` leaves the view as it is (a read, `scene`, `memory`, a `descriptor` that records
+    /// nothing). Anything else is an edit (or unknown) and gets a private copy of a shared view first.
+    pub fn is_read_only(input: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(input) else {
+            return false;
+        };
+        match v["op"].as_str().unwrap_or_default() {
+            "descriptor" => ["lens", "selection"].iter().all(|f| v.get(*f).is_none()),
+            "scene" | "memory" => true,
+            op => CACHED_READS.contains(&op),
+        }
+    }
+
+    /// Provisional (#368): a copy of the view that shares the graph and the read structures and draws nothing again: the
+    /// drawing (the snapshot) is cloned, the state is the same. `None` while the first layout is pending (the caller then opens
+    /// the view again from its descriptor).
+    pub fn fork(&self, source: &Source) -> Option<View> {
+        if self.session.layout_is_pending() {
+            return None;
+        }
+        let snapshot = self.session.snapshot_ref()?.clone();
+        let mut session = EngineSession::new();
+        session.start_view(snapshot, false).ok()?;
+        let cache = Self::cache_for(source, &session);
+        Some(View {
+            state: self.state.clone(),
+            session,
+            cache,
+            graph_id: self.graph_id,
+            adoptable: false,
+            key: self.key.clone(),
+        })
     }
 
     /// Whether the view must catch up with the source before it answers.

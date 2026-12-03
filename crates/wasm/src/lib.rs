@@ -180,6 +180,30 @@ pub extern "C" fn lw_view_close(id: u32) -> u32 {
     VIEWS.with(|v| u32::from(v.close_view(u64::from(id))))
 }
 
+/// Provisional (ADR 0033 step 4, #368): one request on the view cache of source `source` (`descriptor`, `viewKey` or
+/// `leaseToken`, optional `request` and `lease`; `now`, a number, is the host's time and is required).
+///
+/// # Safety
+/// As for `lw_source_open`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_cache_run(source: u32, ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| {
+        VIEWS.with(|v| v.cache_request_text(u64::from(source), text))
+    })
+}
+
+/// Provisional (#368): what the view cache did (`hits`, `misses`, `forks`, `catchUps`, `expiredLeases`, ...), as `lw_run` answers.
+#[no_mangle]
+pub extern "C" fn lw_cache_stats() -> u64 {
+    let out = VIEWS
+        .with(|v| v.cache_stats())
+        .into_bytes()
+        .into_boxed_slice();
+    let size = out.len() as u64;
+    let address = Box::into_raw(out) as *mut u8 as u64;
+    (size << 32) | (address & 0xffffffff)
+}
+
 /// Provisional (ADR 0019, step 4): the memory of one column of the session's last `columns` request, as pointer (low 32
 /// bits) and length in bytes (high 32 bits). `index` is the column's position in that answer's `columns` list. The
 /// memory belongs to the session: the host must not free it, reads it as a typed-array view of the module's memory and

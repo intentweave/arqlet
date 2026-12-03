@@ -943,8 +943,39 @@ if (again.stale) { /* the descriptor is for an older source revision: again.sour
 The descriptor holds only what differs from the defaults, with sorted keys, so equal views give equal bytes. A view rebuilt
 from it answers what the original answered (its `revision` and `layoutVersion` start again). A descriptor of an older source
 revision is never answered as new. A hit on a key alone gives a view of your own, drawn again from the held descriptor (never the holder's view); a request that
-carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the edits are kept as a
+carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the descriptor reduces an edit that undoes the one before it (`toggle` twice, `direction` twice), but otherwise the edits are kept as a
 history, not normalized into sets, so another order of the same edits is another key.
+
+### A cache of views with leases (provisional, #368)
+
+A host that serves many clients keeps no per-client state and lets the engine's store be a cache of views. One request names the
+view by what the client holds (`source.cache(request)` in `@arqlet/node`, the WASM engine and its worker; typed as
+`CacheRequest` and `CacheAnswer`; `now` defaults to `Date.now()`; `SharedViewStore::cache_request_text` is the Rust entry):
+
+```js
+const answer = await source.cache({viewKey, request: {op: 'toggle', nodeId}});   // or {descriptor} or {limit, options}
+// answer.viewKey is the new state's key; answer.cache = {hit, shared, forked, admitted}; answer.sourceRevision is the revision
+if (answer.unknown === 'view') /* send the descriptor once */;
+const leased = await source.cache({viewKey, lease: {ttlMs: 60000}});                        // a private view with a token
+await source.cache({leaseToken: leased.lease.token, request});                              // extends the lease; 'unknown' = lease ended
+```
+
+- A key hit shares the held view read-only and costs no layout. An edit runs on a copy made from the held drawing, so a key hit
+  never sees another client's edits; the copy is held under its own key, so the same edit by another client is a hit.
+- A lease is for a client that keeps changing a view: the token reaches a private view, each use extends it by `ttlMs`. Time is
+  the host's (`now`, one unit, never going back): the engine reads no clock, so tests are deterministic. Every cache request drops the
+  leases that ended by its `now`; `SharedViewStore::cache_sweep(now)` (Rust) does it between requests.
+- A token is a handle, not a secret: the generated one is predictable. A host that relies on tokens to keep clients apart gives
+  its own unguessable `lease.token` and checks who may use it; a token already in use is refused (`conflict: "lease"`). An
+  extension never moves the end of a lease earlier.
+- Views are evicted by the store's byte limit (least recently used, leased views last); a view that cannot fit beside its source
+  is answered and not kept (`cache.admitted: false`). Losing a view is never an error beyond `unknown`: send the descriptor.
+- A view held on an older source revision is never answered as current: it is copied and caught up (or rebuilt), held under
+  its new key, and the answer names the new `sourceRevision`, `viewKey` and `caughtUp`. A descriptor of an older revision
+  answers `stale` with the current one.
+- Routing is optional and correctness never depends on it: any process can answer any request from the source revision and the
+  descriptor; routing by data set id only raises the hit rate. `examples/view-cache/` is a stateless HTTP host (`QUERY` with the
+  request as its body, `POST` accepted for proxies that do not pass `QUERY`; 404 unknown, 409 stale).
 
 ## 8. Concurrency
 

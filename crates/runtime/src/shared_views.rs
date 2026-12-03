@@ -20,6 +20,8 @@
 //! the limit (the limit is then soft), and closing a source closes its views.
 //!
 //! The store holds no thread, clock or I/O: the host decides which thread runs a request.
+mod cache;
+
 use crate::views::{Source, View};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -42,6 +44,10 @@ struct ViewEntry {
     bytes: usize,
     used: u64,
     active: usize,
+    /// Provisional (#368): held by the view cache for any client with this key (read-only; an edit goes to a copy).
+    shared: bool,
+    /// Provisional (#368): the lease that keeps this private view: `(token, ttl, expires)`, in the host's time unit.
+    lease: Option<(String, u64, u64)>,
 }
 
 #[derive(Default)]
@@ -53,6 +59,7 @@ struct Book {
     clock: u64,
     evicted_views: u64,
     evicted_sources: u64,
+    counters: cache::Counters,
 }
 
 impl Book {
@@ -212,6 +219,8 @@ impl SharedViewStore {
                         bytes,
                         used,
                         active: 0,
+                        shared: false,
+                        lease: None,
                     },
                 );
                 self.keep_within_limit(&mut book, Some(id), Some(source));
@@ -452,7 +461,8 @@ impl SharedViewStore {
                 .views
                 .iter()
                 .filter(|(id, v)| Some(**id) != current_view && v.active == 0 && v.bytes > 0)
-                .min_by_key(|(id, v)| (v.used, **id))
+                // Leased views go last (a client keeps changing them), then least recently used.
+                .min_by_key(|(id, v)| (v.lease.is_some(), v.used, **id))
                 .map(|(id, _)| *id);
             if let Some(id) = view {
                 book.views.remove(&id);

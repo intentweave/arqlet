@@ -21,6 +21,8 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
    * engine, with any number of views over it. Throws the engine's error.
    */
   openSource?: (graph: unknown, options?: OpenSourceOptions) => EngineSource<'sync'>;
+  /** Provisional (#368): what the view cache did. */
+  cacheStats?: () => CacheStats;
   openSession?: () => {
     /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
     run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;
@@ -148,7 +150,62 @@ export interface EngineView<M extends CallMode = 'sync'> {
    */
   descriptor(record?: {lens?: unknown; selection?: unknown}): Answer<M, {ok: boolean; descriptor?: ViewDescriptor; viewKey?: string; error?: string; sourceRevision?: number}>;
   /** Closes the view; the source stays. */
+  /**
+   * Provisional (ADR 0033 step 4, #368): one request on the view cache of this source. The cache keeps views by (source revision,
+   * `viewKey`), shares a held view read-only, runs an edit on a copy, leases a private view for a time, and catches a view on an
+   * older revision up. `now` (milliseconds) defaults to `Date.now()`: the engine reads no clock.
+   */
+  cache(request: CacheRequest): Answer<M, CacheAnswer>;
   close(): Answer<M, boolean | {ok: boolean}>;
+}
+
+/** Provisional (#368): a request to the view cache. Name the view by `descriptor`, by `limit` (and `options`), by `viewKey` or by `leaseToken`. */
+export interface CacheRequest {
+  /** The host's time, any unit that does not go back (`ttlMs` is in it). Defaults to `Date.now()` in the clients. */
+  now?: number;
+  descriptor?: ViewDescriptor;
+  limit?: number;
+  options?: Record<string, unknown>;
+  layout?: 'defer' | 'now';
+  lens?: unknown;
+  selection?: unknown;
+  /** A held view by its content address; `unknown: 'view'` when the cache holds none (send the descriptor). */
+  viewKey?: string;
+  /** A private view leased earlier; `unknown: 'lease'` when it ended or was evicted. Each use extends it. */
+  leaseToken?: string;
+  /** An operation on the view (default `{op: 'descriptor'}`). Reads run on the shared view; anything else on a copy. */
+  request?: EngineRequest;
+  /** Keep the (copied) view as the host's own for `ttlMs`; `token` is the host's own token (default: made by the engine, not secret). */
+  lease?: {ttlMs: number; token?: string};
+}
+
+/** Provisional (#368): what the cache answers: the view's answer plus these fields. A miss is `{ok: false, unknown}`, a stale descriptor `{ok: false, stale: true}`. */
+export type CacheAnswer = EngineResponse & {
+  /** The content address of the view as it is after the request. */
+  viewKey?: string;
+  /** The source revision the answer is for (never an older one). */
+  sourceRevision?: number;
+  /** Present when the view was caught up with a newer source revision for this request. */
+  caughtUp?: {from: number; to: number; rebuilt: boolean; replayed: number; skipped: number; dropped: unknown[]};
+  cache?: {hit: boolean; shared: boolean; forked: boolean; admitted: boolean};
+  lease?: {token: string; ttlMs: number; expiresAt: number};
+  unknown?: 'view' | 'lease' | 'source';
+  stale?: true;
+};
+
+/** Provisional (#368): what the view cache did. */
+export interface CacheStats {
+  ok: true;
+  shared: number;
+  leases: number;
+  hits: number;
+  misses: number;
+  forks: number;
+  catchUps: number;
+  expiredLeases: number;
+  notAdmitted: number;
+  bytes: number;
+  evictedViews: number;
 }
 
 /**
