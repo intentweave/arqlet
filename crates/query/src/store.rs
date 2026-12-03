@@ -110,11 +110,43 @@ pub trait GraphStore {
         None
     }
 
+    /// Whether the store would answer the seek `probe` (provisional, #411), asked without reading any candidates: it is what
+    /// `explain` uses to say which seek a query takes, and it must not do work in proportion to the graph or to the answer. It
+    /// agrees with the method the probe names (`Some` there is `true` here) for the constants it is given. The default asks that
+    /// method and drops the answer, which is right for any store but copies the candidates: a store that keeps indexes overrides it.
+    fn can_seek(&self, probe: SeekProbe<'_>) -> bool {
+        match probe {
+            SeekProbe::Id(id) => self.nodes_by_id(id).is_some(),
+            SeekProbe::Label(l) => self.nodes_labelled(l).is_some(),
+            SeekProbe::LabelCounts => self.label_counts().is_some(),
+            SeekProbe::Property(k, v) => self.nodes_with_property(k, v).is_some(),
+            SeekProbe::Range(k, r) => self.nodes_in_range(k, r).is_some(),
+            SeekProbe::Order(k) => self.nodes_ordered_by(k, None, false, false, 0, 0).is_some(),
+        }
+    }
+
     /// Whether reading the property `key` of a node has no effect beyond giving its value (a virtual property, or a payload key
     /// whose values the store reads without refusing or counting any). The default says no.
     fn property_reads_cleanly(&self, _key: &str) -> bool {
         false
     }
+}
+
+/// What [`GraphStore::can_seek`] is asked (provisional, #411): the seek, with the constants it is made for.
+#[derive(Clone, Copy, Debug)]
+pub enum SeekProbe<'a> {
+    /// [`GraphStore::nodes_by_id`].
+    Id(&'a str),
+    /// [`GraphStore::nodes_labelled`].
+    Label(&'a str),
+    /// [`GraphStore::label_counts`].
+    LabelCounts,
+    /// [`GraphStore::nodes_with_property`].
+    Property(&'a str, &'a Value),
+    /// [`GraphStore::nodes_in_range`].
+    Range(&'a str, &'a PropertyRange),
+    /// [`GraphStore::nodes_ordered_by`] on the key.
+    Order(&'a str),
 }
 
 /// What [`GraphStore::nodes_in_range`] is asked: `n.key` against a constant (provisional, #344).
