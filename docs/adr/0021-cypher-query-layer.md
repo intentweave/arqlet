@@ -659,3 +659,18 @@ walk: `min` 2 and more, properties other than the id (`1` and `1.0` group togeth
 first expansion of a partial run that exhaust the budget answer with the longest prefix of the expansion's rows (found by bisection;
 allowance `3 * max_steps` in all after a cut, else the steps used plus `2 * max_steps`) for which they fit, `truncated: true` (when that prefix is a whole expansion the answer is complete: `truncated: false`, `exceededBudget: true`). A larger
 budget never gives fewer rows (tests `a_larger_budget_never_answers_less_*`); measurement `benchmarks/results/query-reach-unsorted-late-budget-20261203.md`.
+
+**Addendum (#416, #413, #417, provisional): steps are the work; first-k; edge count.** Every seek (equality, range, `STARTS WITH`, `IN`,
+label index), the ordered index page and label counts charge one step for the lookup and one for each candidate or entry they read, as
+the id seek does since #390; the step numbers (and where a budget stops a query) differ from the scan's by design, rows, order and the
+row limit do not (the differential tests compare the answers, and the text of an error up to its step count). A `LIMIT` that follows only
+operations handing on their rows one by one in order (scan, check, expansion, filter, `UNWIND`, projection, `DISTINCT`), with an optional
+`SKIP` directly before it, runs those operations for a prefix of the rows with a cap on what each scan and expansion hands on, growing the
+cap by four until the prefix holds `skip + limit` rows or nothing was cut: the rows are those of the run without `LIMIT`, in its order
+(a depth-first walk and the search of the breadth-first step each stop at their own first rows), so row choice stays deterministic and
+identical on every platform. Never across a sort, an aggregation, `OPTIONAL MATCH` or `UNION`, and not in a partial (`overBudget`) run,
+which keeps the eager pipeline. What the early stop does not evaluate (a later row's error, the hop limit, the step limit) is not
+reported: such errors can become answers. `MATCH (a)-[r]->(b) RETURN count(*)` with one unrestricted outgoing or incoming hop and no
+filter is the store's `edge_count` (one step; the executor falls back to the operations when the scan alone would exceed the row limit);
+per-type counts are not a store method yet. `EXPLAIN` names the paths (`EdgeCount`, `first-k` on the `Limit` line, the seek forms with
+what they charge). Measurement: `benchmarks/results/query-shape-matrix-20261203.md`, section "Batch 1".

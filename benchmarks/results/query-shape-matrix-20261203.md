@@ -66,6 +66,44 @@ end node; **N2** reach plan for `DISTINCT` of end-node properties; **N3** first-
 shared multi-source search for `EXISTS` with a variable-length step; **N5** charge the index forms what they do (steps = work);
 **N6** edge counts from the store. G1 (#313) and G4 (#404) are the two existing issues that remove the most cells from the walk.
 
+## Batch 1 of #411 step 4: before and after (#416, #413, #417)
+
+The same matrix (same command, graphs, seed and cells, `query-shape-matrix-20261203-batch1.jsonl`) rerun after the three changes
+(G7, G5, G8 above): the index forms charge what they read (#416), a `LIMIT` without `ORDER BY` stops early (#413), the count of
+all edges comes from the store (#417). The "before" is the jsonl of the table above. Same machine (Apple M3, 8 cores, shared:
+load average 6 at the start of the run, so the times in the jsonl are indicative only); build `cargo test --profile fast -j 4`,
+`QM_SIZES=10000,200000`. The steps are exact and deterministic; they are the measure.
+
+- **Rows:** identical in all 1 944 cells that answer both before and after (0 differ). No cell uses more steps than before.
+- **Errors:** 301 cells ended in a limit before, 217 after: 84 cells that ran into the step or row limit now answer (all `LIMIT`
+  over a walk: `out`, `in`, `both`, depth `*1..3` to `*`, `b.id LIMIT 10` and the path list with `LIMIT 3`). The unbounded `*` with
+  a `LIMIT` and no `ORDER BY` no longer ends in the hop limit. Every cell with a `LIMIT` that still ends in a limit has an `ORDER BY`
+  (a sort needs all rows).
+- 342 cells changed in steps or outcome. Steps at hub 200 000 (the largest graph), before then after:
+
+| shape | before | after | what changed |
+|---|---|---|---|
+| `limit without order` (`MATCH (n) RETURN n.id LIMIT 10`) | 400 000 | 40 | #413 |
+| `out *1..3 b.id LIMIT 10` | 20 000 001 (step limit) | 62 | #413 |
+| `out * path list LIMIT 3` | hop limit | 26 | #413 |
+| `out 1 hop b.id LIMIT 10` | 50 002 | 42 | #413 |
+| `count all edges` | 1 399 968 | 1 | #417 |
+| `count all` / `count label` / `count by kind` (label counts) | 400 000 / 250 000 / 400 000 | 2 / 2 / 5 | #416 (lookup plus the counts read) |
+| `ordered page` (`ORDER BY n.score LIMIT 10`) | 600 000 | 11 | #416 (lookup plus the page) |
+| `equality seek (props)` / `(WHERE)` | 220 000 / 420 000 | 40 001 / 60 001 | #416 (candidates, plus the fused filter) |
+| `range seek` | 440 058 | 120 175 | #416 |
+| `STARTS WITH seek` | 449 934 | 149 803 | #416 |
+| `IN seek` | 439 853 | 119 560 | #416 |
+| `filter then sort limit` | 480 116 | 160 233 | #416 (the seek under the sort) |
+| `join of two labels` / `join with node filter` | 362 506 / 510 060 | 212 507 / 360 061 | #416 (label index) |
+| `EXISTS one hop` | 412 508 | 262 509 | #416 (label index of the candidates) |
+
+What is left of G5, G7 and G8: the steps of a seek are now its candidates, so a seek whose candidates are a large share of the
+nodes (`score = 3` on 20 000 of 200 000 nodes) still costs steps in proportion; that is the work. G6 (`EXISTS` with a
+variable-length step) is unchanged. The first-k run grows its cap by four (first cap `max(8, 2 * (skip + limit))`), so a `LIMIT`
+over a filter that rejects almost everything runs the pipeline again with the larger cap: at most about a third more steps than
+the full run in the worst case, none of the work of the full run when the first rows come early.
+
 ## Tables
 
 ### Outcomes per graph

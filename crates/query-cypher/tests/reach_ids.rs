@@ -247,10 +247,16 @@ fn distinct_ids_without_order_by_equal_the_path_walk_as_a_set_and_fit_a_small_bu
         let fast = query("", 1, Some(8), "out", tail, false);
         assert!(rows(&store, &fast, small).is_ok(), "{fast}");
         let slow = query("", 1, Some(8), "out", tail, true);
-        assert_eq!(
-            rows(&store, &slow, small).unwrap_err().class,
-            ErrorClass::Limit
-        );
+        if tail.contains("LIMIT") && !tail.contains("ORDER BY") {
+            // #413: a LIMIT without ORDER BY stops the walk early, so the walk answers where it used to run out of budget.
+            assert!(rows(&store, &slow, small).is_ok(), "{slow}");
+        } else {
+            assert_eq!(
+                rows(&store, &slow, small).unwrap_err().class,
+                ErrorClass::Limit,
+                "{slow}"
+            );
+        }
     }
     // min 2 and a property of the end node other than its id keep the walk.
     for q in [

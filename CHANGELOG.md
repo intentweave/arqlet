@@ -5,6 +5,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: index seeks count what they read, `LIMIT` without `ORDER BY` stops early, `count` of all edges from the store (#411 step 4, #416, #413, #417; provisional).**
+  (1) Equality, range, `STARTS WITH` and `IN` seeks, label scans, the ordered index page and label counts charge one step for the lookup and
+  one for each candidate or entry they read (as the id seek since #390), no longer the steps of the scan they replace. `maxSteps`, the
+  `steps` of a `plan: true` answer and a step-limit error therefore change for these forms: a query that ran into the work budget on a
+  graph with more nodes than `maxSteps` can now answer, the step count in a row-limit error differs, and an `overBudget: "answer"` answer may
+  be complete where it was cut. Rows, their order and the row limit are the scan's. (2) A `LIMIT` (with or without `SKIP`) that follows only
+  scans, expansions (also variable-length), filters, `UNWIND`, projections and `DISTINCT` stops the work once `skip + limit` rows exist: the
+  operations before it run for a prefix first (each scan and expansion stops at a cap that starts at `max(8, 2 * (skip + limit))` and grows
+  by four until the prefix is enough), so the answer is the first rows of the run without `LIMIT`, in its order, and the work that was not
+  needed (and the errors it would have met, such as the step or hop limit) is gone. Not across a sort, an aggregation, `OPTIONAL MATCH` or
+  `UNION`, and not in `overBudget` runs. (3) `MATCH ()-[r]->() RETURN count(*)` (also `<-`, `count(r)`, `count(a)`, `count(b)`; no type, label,
+  property or `WHERE`) is the store's edge count, one step. `EXPLAIN` names the new paths (`EdgeCount`, `first-k` on the `Limit` line).
+  Defaults without `plan` are unchanged in content; the steps, and so where a budget stops a query, are the intended change. Shape matrix
+  before and after (same machine, rows identical in every cell, no cell with more steps, 84 cells that ended in a limit now answer):
+  `benchmarks/results/query-shape-matrix-20261203.md`. Oracle: 12 new supported cases (`lim-*`, `edge-*`), `MIN_PASSING` 258.
+
 - **Query: the plan as text, `EXPLAIN`, and a shape matrix (#411 steps 1 and 2, #313; provisional).** `EXPLAIN <query>` (or `explain: true`)
   answers with the plan and runs nothing; `plan: true` runs the query and adds `plan` and `steps` (the steps of work the run counted:
   deterministic, the measure `maxSteps` limits) to the answer. The plan is text, one operator per line, indented by nesting (`OPTIONAL

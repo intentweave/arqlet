@@ -56,6 +56,14 @@ impl Cx<'_> {
                     i += used;
                     continue;
                 }
+                if crate::exec::edge_count_shape(plan) {
+                    let _ = writeln!(
+                        out,
+                        "{ind}EdgeCount -> the store's number of edges, no scan of nodes or edges (charges the read)"
+                    );
+                    i += 3;
+                    continue;
+                }
                 if let Some(text) = self.counts(plan) {
                     let _ = writeln!(out, "{ind}LabelCounts {text}");
                     i += 2;
@@ -172,7 +180,19 @@ impl Cx<'_> {
                     let _ = writeln!(out, "{ind}Skip {}", expr(e));
                 }
                 Op::Limit(e) => {
-                    let _ = writeln!(out, "{ind}Limit {}", expr(e));
+                    let early = main
+                        && crate::exec::first_k_range(plan)
+                            .is_some_and(|(_, l)| std::ptr::eq(l, e));
+                    let _ = writeln!(
+                        out,
+                        "{ind}Limit {}{}",
+                        expr(e),
+                        if early {
+                            " -> first-k: the operations before it stop once skip + limit rows exist (a prefix of the full run, same order; not with overBudget)"
+                        } else {
+                            ""
+                        }
+                    );
                 }
                 Op::Union { branches, distinct } => {
                     let _ = writeln!(out, "{ind}Union{}", if *distinct { "" } else { " ALL" });
@@ -510,7 +530,7 @@ impl Cx<'_> {
         Some((
             used,
             format!(
-                "({key}{}, skip {skipped}, limit {take}) -> page read from the store's order, no scan of all rows (when within the budget)",
+                "({key}{}, skip {skipped}, limit {take}) -> page read from the store's order, no scan of all rows (charges the lookup, the entries it passes and the page)",
                 if sort.descending { " DESC" } else { "" }
             ),
         ))
@@ -554,7 +574,7 @@ impl Cx<'_> {
         }
         self.store.label_counts()?;
         Some(format!(
-            "({}) -> counts read from the store's label index, no node scan",
+            "({}) -> counts read from the store's label index, no node scan (charges the lookup and the counts it reads)",
             if by_label { "by label" } else { "total" }
         ))
     }

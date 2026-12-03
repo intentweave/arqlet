@@ -523,6 +523,53 @@ fn a_node_pattern_on_a_null_variable_drops_the_row() {
     );
 }
 
+/// #416: the property seeks (equality, range, STARTS WITH, IN) and the ordered index page of a session charge what they read: the
+/// steps of the run (`plan: true`) are a small multiple of the candidates, far below the node count, with the plain answer.
+#[test]
+fn the_seeks_and_the_ordered_page_of_a_session_charge_what_they_read() {
+    let n = 600usize;
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("l{i}")}))
+        .collect();
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": {"nodes": nodes, "edges": []}, "limit": 1000, "scene": false})));
+    let content: serde_json::Map<String, Value> = (0..n)
+        .map(|i| {
+            (
+                format!("n{i}"),
+                json!({"loc": i % 100, "tag": format!("t{}", i % 50)}),
+            )
+        })
+        .collect();
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": content}})));
+    let mut run = |q: &str| {
+        let a = ok(s.run_value(&json!({"op": "query", "query": q, "plan": true})));
+        (
+            a["steps"].as_u64().unwrap(),
+            a["rowCount"].as_u64().unwrap(),
+        )
+    };
+    for (q, rows) in [
+        ("MATCH (m {loc: 7}) RETURN m.id", 6),
+        ("MATCH (m) WHERE m.loc = 7 RETURN m.id", 6),
+        ("MATCH (m) WHERE m.loc >= 98 RETURN m.id", 12),
+        ("MATCH (m) WHERE m.tag STARTS WITH 't4' RETURN m.id", 132),
+        ("MATCH (m) WHERE m.loc IN [1, 2] RETURN m.id", 12),
+        ("MATCH (m) RETURN m.id ORDER BY m.loc DESC LIMIT 3", 3),
+        ("MATCH (m:fn) RETURN count(*)", 1),
+        // #417: the store's edge count, not a scan of 600 nodes.
+        ("MATCH ()-[r]->() RETURN count(*)", 1),
+    ] {
+        let (steps, count) = run(q);
+        assert_eq!(count, rows, "{q}");
+        // lookup + candidates + the operations after the seek (filter, projection), never the scan's 600 and more.
+        assert!(steps <= 1 + 3 * rows + 4, "{q}: {steps} steps");
+        if rows < 100 {
+            assert!(steps < n as u64 / 4, "{q}: {steps} steps");
+        }
+    }
+}
+
 fn splitmix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -801,6 +848,16 @@ fn the_plan_is_asked_for_by_explain_or_plan_and_changes_nothing_else() {
         ),
         ("MATCH (n) RETURN n.id ORDER BY n.loc LIMIT 9", "top-k heap"),
         ("MATCH (n:fn) RETURN count(*)", "LabelCounts (total)"),
+        (
+            "MATCH ()-[r]->() RETURN count(r)",
+            "EdgeCount -> the store's number of edges",
+        ),
+        ("MATCH (n) RETURN n.id LIMIT 2", "first-k"),
+        ("MATCH (n) RETURN n.id SKIP 1 LIMIT 2", "first-k"),
+        (
+            "MATCH (a {id: 'x'})-[*1..3]->(b) RETURN b.id LIMIT 2",
+            "first-k",
+        ),
         (
             "MATCH (n {id: 'a'})-[*1..4]->(m) RETURN count(DISTINCT m)",
             "breadth-first reach",
