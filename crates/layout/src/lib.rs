@@ -1123,9 +1123,23 @@ fn compute_counted_inner(
                 Some(earlier) => reroute_touching(&snapshot, &touched_routes(&snapshot, earlier)),
                 None => reroute(&snapshot),
             };
-        labels::decorate(&mut routed);
+        // `reroute_with` decorated its result already (the decoration only depends on the snapshot, so a second one gives the
+        // same labels and conflicts); it does not when every edge is straight.
+        if all_edges_straight(
+            &snapshot,
+            &snapshot.straight_edges.iter().cloned().collect(),
+        ) {
+            labels::decorate(&mut routed);
+        }
         let mut repaired = finish(routed)?;
-        labels::decorate(&mut repaired);
+        // `finish` changes nothing that the decoration reads when every edge is orthogonal and none is straight: no straight
+        // segment is applied, no orthogonal route improved, and it only adds capability diagnostics that the decoration
+        // listed already.
+        if !(repaired.straight_edges.is_empty()
+            && styles::only_orthogonal(&repaired.graph, &repaired.options))
+        {
+            labels::decorate(&mut repaired);
+        }
         if repaired.route_conflicts.len() < snapshot.route_conflicts.len() {
             snapshot = repaired;
         }
@@ -10551,6 +10565,18 @@ pub fn reroute_extended_counted(
     (result, counters)
 }
 
+/// Every edge with a target is straight, so `reroute_with` has nothing for the orthogonal router to improve (and does not
+/// decorate the result).
+fn all_edges_straight(snapshot: &Snapshot, straight: &BTreeSet<String>) -> bool {
+    !straight.is_empty()
+        && snapshot
+            .graph
+            .edges
+            .iter()
+            .filter(|e| e.target.is_some())
+            .all(|e| straight.contains(&e.id))
+}
+
 fn reroute_with(
     snapshot: &Snapshot,
     select: bool,
@@ -10560,18 +10586,8 @@ fn reroute_with(
     touched: Option<&BTreeSet<String>>,
 ) -> Result<Snapshot, arqlet_routing::channel::Stopped> {
     let mut result = snapshot.clone();
-    let port_context = ports::PortContext::new(&snapshot.graph)
-        .with_flow_sides(snapshot.options.layered_construction)
-        .with_loop_space(snapshot.options.loop_space);
     let straight: BTreeSet<String> = snapshot.straight_edges.iter().cloned().collect();
-    if !straight.is_empty()
-        && snapshot
-            .graph
-            .edges
-            .iter()
-            .filter(|e| e.target.is_some())
-            .all(|e| straight.contains(&e.id))
-    {
+    if all_edges_straight(snapshot, &straight) {
         // Every edge is straight: nothing for the orthogonal router to improve. The graph was validated by `compute`.
         let port_started = stage_timer_start();
         styles::apply_straight_edges(&mut result, &straight).ok();
@@ -10581,6 +10597,9 @@ fn reroute_with(
         return Ok(result);
     }
     if snapshot.options.routing_engine == RoutingEngine::Channel {
+        let port_context = ports::PortContext::new(&snapshot.graph)
+            .with_flow_sides(snapshot.options.layered_construction)
+            .with_loop_space(snapshot.options.loop_space);
         let routing_started = stage_timer_start();
         let routes = best_channel_routes(
             &snapshot.graph,
@@ -10635,12 +10654,10 @@ fn reroute_with(
         // Provisional (`incrementalPatch`): only the new routes that share a segment with another or are in conflict are
         // routed again, around all others, which stay as they are.
         let shared: BTreeSet<&str> = match touched {
-            None => (0..drawn.len())
-                .flat_map(|i| {
-                    (i + 1..drawn.len())
-                        .filter(move |&j| prepared.shares_segment(i, j))
-                        .flat_map(move |j| [drawn_ref[i].id.as_str(), drawn_ref[j].id.as_str()])
-                })
+            None => prepared
+                .sharing_pairs()
+                .into_iter()
+                .flat_map(|(i, j)| [drawn_ref[i].id.as_str(), drawn_ref[j].id.as_str()])
                 .chain(conflicting)
                 .collect(),
             Some(touched) => (0..drawn.len())

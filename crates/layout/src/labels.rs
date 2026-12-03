@@ -36,22 +36,109 @@ pub(super) fn route_node_conflicts(snapshot: &Snapshot) -> Vec<(String, String)>
         .filter(|r| r.bundle_of.is_none())
         .collect();
     let prepared = arqlet_routing::PreparedRoutes::new(&drawn);
+    let grid = OutlineGrid::new(&outlines);
     let mut found = Vec::new();
+    let mut near = Vec::new();
     for (i, route) in drawn.iter().enumerate() {
         if let Some(edge) = edges.get(route.id.as_str()) {
-            let skip = exclusions.of(edge);
-            for &(id, ref outline) in &outlines {
+            // The endpoints and their ancestors, only for a route that hits an outline.
+            let mut skip: Option<BTreeSet<String>> = None;
+            // Only the outlines that a segment's box reaches can be hit; they are tested in the order of `outlines`.
+            let all = grid.near(&route.points, &mut near);
+            let mut test = |at: usize| {
+                let (id, outline) = &outlines[at];
                 if prepared.hits_outline(i, outline)
-                    && (!skip.contains(id)
-                        || id == &edge.source
-                        || edge.target.as_ref() == Some(id))
+                    && (!skip
+                        .get_or_insert_with(|| exclusions.of(edge))
+                        .contains(*id)
+                        || *id == &edge.source
+                        || edge.target.as_ref() == Some(*id))
                 {
-                    found.push((route.id.clone(), id.clone()));
+                    found.push((route.id.clone(), (*id).clone()));
                 }
+            };
+            if all {
+                (0..outlines.len()).for_each(&mut test);
+            } else {
+                near.iter().copied().for_each(&mut test);
             }
         }
     }
     found
+}
+
+/// A uniform grid over the boxes of outlines: which outlines a route's segments can reach. Every outline whose box touches the
+/// box of a segment is found, so testing the found outlines in index order gives the same hits as testing all of them.
+struct OutlineGrid {
+    cells: BTreeMap<(i64, i64), Vec<usize>>,
+    /// Outlines spanning too many cells for the grid: always candidates.
+    large: Vec<usize>,
+}
+
+impl OutlineGrid {
+    const SIZE: f64 = 256.;
+    const MAX_CELLS: i64 = 1024;
+
+    fn range(lo: f64, hi: f64) -> Option<(i64, i64)> {
+        let (a, b) = ((lo / Self::SIZE).floor(), (hi / Self::SIZE).floor());
+        (a.is_finite() && b.is_finite() && a.abs() < 1e12 && b.abs() < 1e12)
+            .then_some((a as i64, b as i64))
+    }
+
+    fn new(outlines: &[(&String, arqlet_model::outline::Outline)]) -> Self {
+        let mut grid = OutlineGrid {
+            cells: BTreeMap::new(),
+            large: Vec::new(),
+        };
+        for (at, (_, outline)) in outlines.iter().enumerate() {
+            let b = outline.bounds();
+            let (Some(xs), Some(ys)) = (
+                Self::range(b.x, b.x + b.width),
+                Self::range(b.y, b.y + b.height),
+            ) else {
+                grid.large.push(at);
+                continue;
+            };
+            if (xs.1 - xs.0 + 1).saturating_mul(ys.1 - ys.0 + 1) > Self::MAX_CELLS {
+                grid.large.push(at);
+                continue;
+            }
+            for cx in xs.0..=xs.1 {
+                for cy in ys.0..=ys.1 {
+                    grid.cells.entry((cx, cy)).or_default().push(at);
+                }
+            }
+        }
+        grid
+    }
+
+    /// Fills `out` with the indices (ascending, once each) of the outlines that may be hit by `points`. Returns true when the
+    /// route cannot be bounded (then every outline is a candidate).
+    fn near(&self, points: &[Point], out: &mut Vec<usize>) -> bool {
+        out.clear();
+        out.extend(self.large.iter().copied());
+        for w in points.windows(2) {
+            let (Some(xs), Some(ys)) = (
+                Self::range(w[0].x.min(w[1].x), w[0].x.max(w[1].x)),
+                Self::range(w[0].y.min(w[1].y), w[0].y.max(w[1].y)),
+            ) else {
+                return true;
+            };
+            if (xs.1 - xs.0 + 1).saturating_mul(ys.1 - ys.0 + 1) > Self::MAX_CELLS {
+                return true;
+            }
+            for cx in xs.0..=xs.1 {
+                for cy in ys.0..=ys.1 {
+                    if let Some(list) = self.cells.get(&(cx, cy)) {
+                        out.extend(list.iter().copied());
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        false
+    }
 }
 
 pub(super) fn decorate(snapshot: &mut Snapshot) {
@@ -102,7 +189,8 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
         }
         occupied.push(r);
     }
-    for (edge_id, node_id) in route_node_conflicts(snapshot) {
+    let cf = route_node_conflicts(snapshot);
+    for (edge_id, node_id) in cf {
         snapshot
             .routing_issues
             .push(format!("Edge {edge_id} passes through node {node_id}"));
