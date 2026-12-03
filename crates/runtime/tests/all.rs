@@ -184,6 +184,8 @@ mod single_pass_reversed;
 mod source_delivery;
 #[path = "sparse_stress.rs"]
 mod sparse_stress;
+#[path = "stable_order.rs"]
+mod stable_order;
 #[path = "stacked_containers.rs"]
 mod stacked_containers;
 #[path = "straight_detours.rs"]

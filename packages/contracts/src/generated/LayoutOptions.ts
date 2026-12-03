@@ -275,6 +275,14 @@ sparseRepairGrid?: boolean,
  */
 incrementalPatch?: boolean,
 /**
+ * Provisional (#257, ADR 0035): a layout that continues an earlier drawing (a `patch`, which starts every area from the
+ * order of the earlier plans) also runs the hierarchical order of all areas, from that order; a run
+ * (that one, or a reversed or shuffled start) takes over only when it draws 2 % fewer crossings, so the order of areas the change does not
+ * touch stays what it was (the shuffles draw a new order everywhere when one wins by a hair). Only where all areas of
+ * the earlier drawing flow along one axis. An import is not affected. Omitted when off.
+ */
+stableOrder?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

@@ -2821,6 +2821,13 @@ pub struct LayoutOptions {
     /// snapshot's `layoutDiagnostics` says which path ran). Omitted when off; a patch is then laid out as before.
     #[serde(default, skip_serializing_if = "is_false")]
     pub incremental_patch: bool,
+    /// Provisional (#257, ADR 0035): a layout that continues an earlier drawing (a `patch`, which starts every area from the
+    /// order of the earlier plans) also runs the hierarchical order of all areas, from that order; a run
+    /// (that one, or a reversed or shuffled start) takes over only when it draws 2 % fewer crossings, so the order of areas the change does not
+    /// touch stays what it was (the shuffles draw a new order everywhere when one wins by a hair). Only where all areas of
+    /// the earlier drawing flow along one axis. An import is not affected. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stable_order: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3430,6 +3437,7 @@ impl Default for LayoutOptions {
             organic_gap: None,
             sparse_repair_grid: false,
             incremental_patch: false,
+            stable_order: false,
             continue_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,

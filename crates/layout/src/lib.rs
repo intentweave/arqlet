@@ -4,6 +4,7 @@ use arqlet_model::math::PortableMath;
 pub mod abstract_routing;
 mod block_placement;
 mod border_alignment;
+pub mod border_contract;
 mod bus;
 mod bus_layout;
 mod bus_line;
@@ -5121,9 +5122,31 @@ fn compute_once(
     // so that the steps after the placement see the plans of all layered areas, not only of those placed again. The plans of
     // the other areas only give the order their placement starts from, and are dropped after it.
     let mut reused = BTreeSet::new();
+    // `stableOrder` (ADR 0035): a layout that continues an earlier drawing with every node placed again (a patch) orders from
+    // the earlier orders. Only where all areas of that drawing flow along one axis: with mixed axes (legs, side nodes) the
+    // earlier orders did not carry over in the measurement (benchmarks/results/stable-order-20261203.md).
+    let warm_order = options.stable_order
+        && previous.is_some_and(|p| {
+            p.layered_plans
+                .values()
+                .map(|plan| plan.vertical)
+                .collect::<BTreeSet<_>>()
+                .len()
+                <= 1
+        })
+        && graph.nodes.iter().all(|n| dirty.contains(&n.id));
     if options.layered_construction {
         let earlier = previous.map_or(&run.earlier, |p| &p.layered_plans);
-        let (kept, starts) = reused_plans(earlier, previous.is_some(), &index, dirty);
+        let (kept, mut starts) = reused_plans(earlier, previous.is_some(), &index, dirty);
+        // `stableOrder` (ADR 0035): the earlier orders are the start of the placement as they are, new elements inserted after
+        // their predecessors, not improved area by area first; the hierarchical sweep below runs from them.
+        // Only where the sweep runs (one axis, hierarchical ordering on): frozen orders without it would leave new elements at
+        // their predecessor's place with no crossing reduction at all.
+        if warm_order && options.hierarchical_ordering {
+            for plan in starts.values_mut() {
+                plan.fixed = true;
+            }
+        }
         reused = kept.keys().cloned().collect();
         run.plans = starts;
         run.plans.extend(kept);
@@ -5199,7 +5222,14 @@ fn compute_once(
     // Experimental (consistent layered pipeline, step 1): the plans of all areas are ordered together, a container's border
     // order agreeing with the order outside in every sweep; when that lowers the crossings of all plans, the drawing is
     // placed again with these orders (the ranks, dummies and border nodes are the same).
-    if options.layered_construction && options.hierarchical_ordering && previous.is_none() {
+    // `stableOrder`: the sweep runs too, from the order the earlier plans gave; every run, the first (the sweep from that order)
+    // included, must win against the earlier order by a margin: without it on the first run, a sweep winning a few crossings
+    // moved half of the areas (stable-order-20261203.md).
+    let warm_sweep = warm_order;
+    if options.layered_construction
+        && options.hierarchical_ordering
+        && (previous.is_none() || warm_sweep)
+    {
         let parent_of: BTreeMap<String, String> = graph
             .nodes
             .iter()
@@ -5284,7 +5314,7 @@ fn compute_once(
             } else {
                 hierarchy_order::IDLE_SWEEPS
             };
-            let (before, after) = hierarchy_order::hierarchical_sweep(
+            let (before, after) = hierarchy_order::hierarchical_sweep_margin(
                 &mut ordered,
                 &parent_of,
                 &edges,
@@ -5292,6 +5322,11 @@ fn compute_once(
                 idle_limit,
                 options.order_seed,
                 &fixed_places,
+                if warm_sweep {
+                    hierarchy_order::STABLE_MARGIN_PERCENT
+                } else {
+                    0
+                },
             );
             let hierarchy_improved = after < before;
             if hierarchy_improved {
@@ -5362,7 +5397,7 @@ fn compute_once(
                 );
             }
             let mut ordered = run.plans.clone();
-            let (before, after) = hierarchy_order::hierarchical_sweep(
+            let (before, after) = hierarchy_order::hierarchical_sweep_margin(
                 &mut ordered,
                 &parent_of,
                 &edges,
@@ -5370,6 +5405,11 @@ fn compute_once(
                 hierarchy_order::IDLE_SWEEPS,
                 options.order_seed,
                 &fixed_places,
+                if warm_sweep {
+                    hierarchy_order::STABLE_MARGIN_PERCENT
+                } else {
+                    0
+                },
             );
             if after < before {
                 // The orders start the placement, which still improves each area's order from there (measured: following
