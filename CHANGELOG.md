@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **The second routing of routes in conflict no longer tests all pairs of routes or decorates three times (#257, option b; output
+  byte-identical).** `reroute` found the routes to route again by testing every pair of routes (`PreparedRoutes::sharing_pairs`
+  now sorts the segments by their line and tests only routes with a segment on the same line), built the port context of the
+  whole graph where it was not used, and the result was decorated again before and after `finish` where nothing had changed;
+  `route_node_conflicts` now tests per route only the outlines near its segments. Fingerprints: the 15 views identical to
+  `fingerprints-20261202-default-0.13.0.jsonl` at threads 1 and 4, and identical to the base revision under `loopSpace: false`
+  and under the channels-by-demand options. Synthetic patch (node and edge in a file) on a loaded M3, minimum of runs: 3000
+  nodes fixed patch 888 to 789 ms, 12 000 nodes 9889 to 9029 ms (the second routing still takes about 1 s there; the port
+  resolution of `finish_routes` and the legacy improvement are not local yet). Results: `benchmarks/results/reroute-local-257-20261203.md`.
 - **Query: the breadth-first plan without `ORDER BY`, partial answers after the expansion (#405, #406; provisional).** `RETURN DISTINCT
   id(b)` (also `b.id`, `elementId(b)`, the end node itself, other plain slots; `Skip`, `Limit`, `count`/`collect` of them may follow) over a
   variable-length step of `min` 0 or 1 now goes breadth first without a sort, as with `ORDER BY`: the spelling no longer decides between an

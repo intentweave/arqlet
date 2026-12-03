@@ -207,6 +207,15 @@ the same tie-breaking as today, and no step depends on scheduling: output is ide
 responses (`tools/platform-parity.mjs`): no new `sin`/`cos`, hashes of contracts in `u64`, never `usize` arithmetic
 that overflows on 32-bit. Fixed blocks are translated by exact differences of the same `f64` values, not recomputed.
 
+## Note: the second routing of a patch (#257, option b)
+
+The evidence file (`fixed-routes-evidence-20261203.md`) found 24 to 27 % of a 12 000-node patch in `reroute` and the labels with two
+conflicting routes. The cause was not the obstacles of the routes moved but all-pairs work and repeated work around them (a test of
+every pair of routes, two decorations that repeat the one before). Removing those leaves the output byte-identical
+(`benchmarks/results/reroute-local-257-20261203.md`) and takes about 0.9 s of 9.9 s at 12 000 nodes. What remains of the second
+routing is the whole-graph port resolution and the legacy improvement, whose rails are global; making them local needs a proof
+that the result stays identical (or an option), and is not done.
+
 ## Link to #272 and drill-down
 
 - #272 (independent containers laid out in parallel): a stable block and an independent container are the same unit of work

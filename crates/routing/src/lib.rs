@@ -271,6 +271,43 @@ impl<'a> PreparedRoutes<'a> {
         shares_probe(&self.probes[i], &self.probes[j])
     }
 
+    /// Every pair `(i, j)`, `i < j`, with `shares_segment(i, j)`, in no particular order. The same pairs as testing all of
+    /// them: two routes share a segment only through a horizontal segment of each at (nearly) the same `y`, or a vertical
+    /// one of each at the same `x`, so the segments are sorted by that coordinate and only routes with a segment within
+    /// `EPS` of one another are tested (with `shares_segment` itself).
+    pub fn sharing_pairs(&self) -> Vec<(usize, usize)> {
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
+        for axis_is_y in [true, false] {
+            // (coordinate of the segment's line, route)
+            let mut lines: Vec<(f64, usize)> = Vec::new();
+            for (i, p) in self.probes.iter().enumerate() {
+                for w in p.route.points.windows(2) {
+                    if axis_is_y && horizontal(&w[0], &w[1]) {
+                        lines.push((w[0].y, i));
+                    } else if !axis_is_y && vertical(&w[0], &w[1]) {
+                        lines.push((w[0].x, i));
+                    }
+                }
+            }
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            lines.dedup();
+            for (at, &(line, i)) in lines.iter().enumerate() {
+                for &(other, j) in &lines[at + 1..] {
+                    if other - line >= EPS {
+                        break;
+                    }
+                    if i != j {
+                        candidates.push((i.min(j), i.max(j)));
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates.retain(|&(i, j)| shares_probe(&self.probes[i], &self.probes[j]));
+        candidates
+    }
+
     /// `hits(routes[i], r)`.
     pub fn hits(&self, i: usize, r: &Rect) -> bool {
         hits_probe(&self.probes[i], r)
@@ -580,7 +617,8 @@ fn improve_raw(
     }
     // The separation builds its groups once, so the moves of one group can bring back an overlap in another. The
     // overlaps that remain are resolved one by one, and only by moves that lower the overlap count (ADR 0005).
-    Ok(resolve_overlaps(graph, rects, &spread, params))
+    let r = resolve_overlaps(graph, rects, &spread, params);
+    Ok(r)
 }
 
 /// Rounds of the overlap resolution in one routing run.
