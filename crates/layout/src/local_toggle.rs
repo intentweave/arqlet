@@ -33,6 +33,13 @@ const CONSTRUCT_AT_MOST: usize = 24;
 struct Shift {
     x: Vec<(f64, f64)>,
     y: Vec<(f64, f64)>,
+    /// Where the map folds (a box closed up: the shift falls by `d` at `c`, so the coordinates in `c - d .. c` would map
+    /// across those of `c ..`): a route with a bend there is not carried.
+    fold_x: Vec<(f64, f64)>,
+    fold_y: Vec<(f64, f64)>,
+    /// A box of the area got smaller (a container closed): only then are folds looked at. A push that grows a box folds the
+    /// map around boxes it did not move too, and routes there were kept (they are checked against the boxes).
+    closing: bool,
 }
 
 impl Shift {
@@ -51,12 +58,26 @@ impl Shift {
             y: p.y + Self::at(&self.y, p.y),
         }
     }
+    fn folded(&self, p: &Point) -> bool {
+        self.closing
+            && (self
+                .fold_x
+                .iter()
+                .any(|(lo, hi)| p.x >= *lo - EPS && p.x < *hi - EPS)
+                || self
+                    .fold_y
+                    .iter()
+                    .any(|(lo, hi)| p.y >= *lo - EPS && p.y < *hi - EPS))
+    }
     fn is_identity(&self) -> bool {
         self.x.iter().chain(&self.y).all(|(_, s)| s.abs() < EPS)
     }
 }
 
 fn samples_of(old: &Rect, new: &Rect, out: &mut Shift) {
+    if new.width < old.width - EPS || new.height < old.height - EPS {
+        out.closing = true;
+    }
     out.x.push((old.x, new.x - old.x));
     out.x
         .push((old.x + old.width, (new.x + new.width) - (old.x + old.width)));
@@ -71,6 +92,15 @@ fn sorted(mut shift: Shift) -> Shift {
     let by = |a: &(f64, f64), b: &(f64, f64)| a.0.total_cmp(&b.0);
     shift.x.sort_by(by);
     shift.y.sort_by(by);
+    let folds = |samples: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        samples
+            .windows(2)
+            .filter(|w| w[0].1 - w[1].1 > EPS)
+            .map(|w| (w[1].0 - (w[0].1 - w[1].1), w[1].0))
+            .collect()
+    };
+    shift.fold_x = folds(&shift.x);
+    shift.fold_y = folds(&shift.y);
     shift
 }
 
@@ -379,6 +409,11 @@ pub(crate) fn complete(
             let area = parent_of.get(edge.source.as_str()).copied().flatten();
             let points: Vec<Point> = match shifts.get(&area) {
                 Some(shift) if !shift.is_identity() => {
+                    // The bends between the end stubs (which are attached to the ports anyway) must not lie where the map folds.
+                    let n = route.points.len();
+                    if n > 4 && route.points[2..n - 2].iter().any(|p| shift.folded(p)) {
+                        return None;
+                    }
                     route.points.iter().map(|p| shift.map(p)).collect()
                 }
                 _ => route.points.clone(),

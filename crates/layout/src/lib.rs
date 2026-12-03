@@ -1798,7 +1798,9 @@ fn push_grown(
         if dw.abs() < 1e-9 && dh.abs() < 1e-9 {
             continue;
         }
-        if fresh.keep_room {
+        // `localToggle`: only a child that got no larger lets the others close up. One that grew in one direction and
+        // shrank in the other (a wide container opened over a small box) pushes by its growth and leaves the room it freed.
+        if fresh.close_up && (dw > 1e-9 || dh > 1e-9) {
             dw = dw.max(0.);
             dh = dh.max(0.);
         }
@@ -1810,6 +1812,32 @@ fn push_grown(
                 other.y += dh;
             }
         };
+        // `localToggle`: a child that got smaller (a container closed) lets the others close up, the inverse of the push, when
+        // that overlaps nothing; else it leaves its room and the others stay.
+        if fresh.close_up && (dw < -1e-9 || dh < -1e-9) {
+            let mut closed = rects.clone();
+            for (id, other) in closed.iter_mut() {
+                if id != &child.id {
+                    push(other);
+                }
+            }
+            let own = closed.get_mut(&child.id).expect("a child of the area");
+            own.width = width;
+            own.height = height;
+            if !any_overlap(&closed) {
+                rects = closed;
+                if let Some(plan) = plans.get_mut(&area) {
+                    for d in plan.dummies.values_mut() {
+                        push(d);
+                    }
+                }
+            } else {
+                let own = rects.get_mut(&child.id).expect("a child of the area");
+                own.width = width;
+                own.height = height;
+            }
+            continue;
+        }
         for (id, other) in rects.iter_mut() {
             if id != &child.id {
                 push(other);
@@ -1848,10 +1876,34 @@ fn push_grown(
         .map(|b| (b.width, b.height))
         .unwrap_or(before);
     boxes.extend(rects);
+    if fresh.close_up {
+        // The area follows its content in both directions.
+        return (
+            (earlier.0 + (after.0 - before.0)).max(0.),
+            (earlier.1 + (after.1 - before.1)).max(0.),
+        );
+    }
     (
         earlier.0 + (after.0 - before.0).max(0.),
         earlier.1 + (after.1 - before.1).max(0.),
     )
+}
+
+/// Whether two of the boxes overlap (a shared edge does not count). Sorted along x; deterministic.
+fn any_overlap(rects: &BTreeMap<String, Rect>) -> bool {
+    let mut by_x: Vec<&Rect> = rects.values().collect();
+    by_x.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    for (i, a) in by_x.iter().enumerate() {
+        for b in &by_x[i + 1..] {
+            if b.x >= a.x + a.width - 1e-9 {
+                break;
+            }
+            if b.y < a.y + a.height - 1e-9 && a.y < b.y + b.height - 1e-9 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Provisional (`incrementalPatch`): what `push_grown` needs to place children that have no earlier box: for each, the
@@ -1860,8 +1912,9 @@ fn push_grown(
 struct NewChildren {
     anchors: BTreeMap<String, Vec<String>>,
     gap: f64,
-    /// `localToggle`: a child that got smaller (a container closed) leaves its room: the others stay where they are.
-    keep_room: bool,
+    /// `localToggle`: a child that got smaller (a container closed) lets the others close up (and the area shrink) when that
+    /// overlaps nothing.
+    close_up: bool,
 }
 
 /// Provisional (`incrementalPatch`): the place of a new child of size `size` among the boxes `rects` of its area: the free
@@ -7508,7 +7561,7 @@ fn place(
             boxes,
             plans,
             &NewChildren {
-                keep_room: options.continue_toggle,
+                close_up: options.continue_toggle,
                 ..NewChildren::default()
             },
         );
@@ -7566,7 +7619,7 @@ fn place(
                 .organic_gap
                 .unwrap_or(24.)
                 .max(routing_margin(options)),
-            keep_room: false,
+            close_up: false,
         };
         return push_grown(parent, &children, &sizes, boxes, plans, &fresh);
     }

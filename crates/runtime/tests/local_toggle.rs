@@ -145,11 +145,11 @@ fn expand_and_collapse_continue_the_drawing() {
         .unwrap()
         .iter()
         .any(|r| r["id"] == "loop"));
-    // Close it again: the other boxes stay where they are.
+    // Close it again: the other boxes close up to where they were before it opened.
     let c = toggled(&b, "p0f0");
     assert_valid(&c);
     for id in ["p1", "p2", "p3"] {
-        assert_eq!(c["boxes"][id], b["boxes"][id], "{id} stays");
+        assert_eq!(c["boxes"][id], a["boxes"][id], "{id} closes up");
     }
 }
 
@@ -182,4 +182,50 @@ fn a_toggle_it_cannot_continue_is_laid_out_as_before() {
     let b = toggled(&plain, "p0");
     assert_eq!(a["boxes"], b["boxes"]);
     assert_eq!(a["routes"], b["routes"]);
+}
+
+/// No two boxes of one area overlap.
+fn assert_no_overlap(s: &Value) {
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let parent = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["parentId"].as_str().map(String::from))
+    };
+    let boxes = s["boxes"].as_object().unwrap();
+    for (a, ra) in boxes {
+        for (b, rb) in boxes {
+            if a >= b || parent(a) != parent(b) {
+                continue;
+            }
+            let apart = num(&ra["x"]) + num(&ra["width"]) <= num(&rb["x"]) + 1e-9
+                || num(&rb["x"]) + num(&rb["width"]) <= num(&ra["x"]) + 1e-9
+                || num(&ra["y"]) + num(&ra["height"]) <= num(&rb["y"]) + 1e-9
+                || num(&rb["y"]) + num(&rb["height"]) <= num(&ra["y"]) + 1e-9;
+            assert!(apart, "{a} and {b} overlap");
+        }
+    }
+}
+
+#[test]
+fn collapse_closes_up_and_cycles_do_not_drift() {
+    let start = import(json!({"localToggle": true}));
+    let mut current = start.clone();
+    for _ in 0..4 {
+        for id in ["p0", "p0f0", "p0f0", "p0"] {
+            current = toggled(&current, id);
+            assert_valid(&current);
+            assert_no_overlap(&current);
+            assert!(diagnostic(&current, "Local toggle:").is_some());
+        }
+        // The same boxes as before the cycle: the neighbours closed up as far as they had been pushed.
+        assert_eq!(current["boxes"], start["boxes"]);
+    }
+    // Opening two containers, then closing the first, overlaps nothing and is deterministic.
+    let a = toggled(&toggled(&start, "p1"), "p2");
+    let b = toggled(&a, "p1");
+    assert_no_overlap(&b);
+    assert_valid(&b);
+    assert_eq!(b, toggled(&toggled(&toggled(&start, "p1"), "p2"), "p1"));
 }

@@ -3,7 +3,10 @@
 //! expand a top-level container, expand a deep container (ancestors open), collapse. One JSON line per case and run:
 //! total ms, phase times (host clock), crossings, bends, line-node hits, area, moved boxes, snapshot revision rules.
 //!
-//!   cargo run --release -p arqlet-runtime --example toggle_baseline -- N REPS [OPTIONS_JSON]
+//!   cargo run --release -p arqlet-runtime --example toggle_baseline -- N REPS [OPTIONS_JSON [cycles]]
+//!
+//! With `cycles`, REPS is the number of expand/collapse cycles (p0, then p0d0 inside it, closed again in reverse) on one
+//! drawing: one line per cycle with the time of its four toggles, the area, and how many boxes moved against the start.
 //!
 //! `OPTIONS_JSON` is a patch over the defaults (for example `{"localToggle": true}`).
 use arqlet_model::{Graph, LayoutOptions, LevelOfDetail, Snapshot};
@@ -161,6 +164,31 @@ fn main() {
     let doc = synthetic(n);
     let nodes = doc["nodes"].as_array().unwrap().len();
     let graph: Graph = serde_json::from_value(doc).unwrap();
+    if args.get(3).map(String::as_str) == Some("cycles") {
+        let start = arqlet_runtime::import_graph_with(graph, 10_000, &options).expect("import");
+        let mut current = start.clone();
+        for cycle in 0..reps {
+            let mut total = 0.;
+            let mut last = None;
+            for id in ["p0", "p0d0", "p0d0", "p0"] {
+                let (next, ms, _) = toggle(&current, id);
+                total += ms;
+                last = Some(next.clone());
+                current = next;
+            }
+            let end = last.unwrap();
+            let m = arqlet_layout::published_metrics(&end).expect("metrics");
+            let (same, moved) = moved(&start, &end);
+            println!(
+                "{}",
+                json!({"cycle": cycle, "nodes": nodes, "ms": (total * 10.).round() / 10., "area": area(&end), "crossings": m.crossings,
+                       "bends": m.bends, "lineNodeHits": m.line_node_hits, "boxesSameAsStart": same, "boxesMovedFromStart": moved,
+                       "geometryIssues": end.geometry_issues.len(),
+                       "local": end.layout_diagnostics.iter().any(|d| d.starts_with("Local toggle:"))})
+            );
+        }
+        return;
+    }
     for rep in 0..reps {
         let t = Instant::now();
         let _ = arqlet_model::clock::take();
