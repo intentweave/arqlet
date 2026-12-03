@@ -17,7 +17,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `examples/view-cache/` (stateless HTTP, `QUERY` and `POST`). Defaults unchanged. Measurement:
   `benchmarks/results/view-cache-368-20261203.md`. `source.cache(request)` in `@arqlet/node` (native `cacheRun`, with the WASM
   fallback), in the WASM engine and its worker, typed in `@arqlet/engine-client`; the example host runs on `@arqlet/node`.
-- The descriptor reduces edits that cancel (`toggle` twice, `direction` twice), so the `viewKey` of a view with such an edit pair
+- The descriptor reduces edits that cancel (`toggle` of a node twice, `direction` of the same container twice), so the `viewKey` of a view with such an edit pair
   changes; views without edits keep theirs (reference fingerprints unchanged: 15 views identical).
 
 ## 0.13.0 — 2026-12-02

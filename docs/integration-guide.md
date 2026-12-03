@@ -965,6 +965,9 @@ await source.cache({leaseToken: leased.lease.token, request});                  
 - A lease is for a client that keeps changing a view: the token reaches a private view, each use extends it by `ttlMs`. Time is
   the host's (`now`, one unit, never going back): the engine reads no clock, so tests are deterministic. Every cache request drops the
   leases that ended by its `now`; `SharedViewStore::cache_sweep(now)` (Rust) does it between requests.
+- A token is a handle, not a secret: the generated one is predictable. A host that relies on tokens to keep clients apart gives
+  its own unguessable `lease.token` and checks who may use it; a token already in use is refused (`conflict: "lease"`). An
+  extension never moves the end of a lease earlier.
 - Views are evicted by the store's byte limit (least recently used, leased views last); a view that cannot fit beside its source
   is answered and not kept (`cache.admitted: false`). Losing a view is never an error beyond `unknown`: send the descriptor.
 - A view held on an older source revision is never answered as current: it is copied and caught up (or rebuilt), held under
