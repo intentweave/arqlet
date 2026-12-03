@@ -131,11 +131,7 @@ fn a_step_on_the_path_walk_says_why() {
     let walk = "path walk (edge-unique DFS): ";
     has(
         "MATCH (a {id: $x})-[*2..4]->(b) RETURN count(DISTINCT b)",
-        &["breadth-first reach", "min >= 2: per start node"],
-    );
-    has(
-        "MATCH (a {id: $x})-[r*2..4]->(b) RETURN r",
-        &[walk, "a projection reads the list of edges"],
+        &[walk, "min >= 2"],
     );
     has(
         "MATCH (a {id: $x})-[r*1..3]->(b) RETURN r",
@@ -255,7 +251,7 @@ fn exists_and_union_and_optional_are_nested() {
     );
     has(
         "MATCH (a:a) WHERE EXISTS { (a)-[r*2..3]->(b) } RETURN a.id",
-        &["Exists", "breadth-first reach", "min >= 2: per start node"],
+        &["Exists", "path walk (edge-unique DFS): min >= 2"],
     );
     has(
         "MATCH (a {id: $x}) OPTIONAL MATCH (a)-[:r]->(b) RETURN a.id, b.id",

@@ -1464,13 +1464,6 @@ impl Run<'_> {
                         self.reach(x, row, from, min == 0, max, out)?;
                         continue;
                     }
-                    if reach
-                        && min >= 2
-                        && !x.rel_bound
-                        && self.reach_min(x, row, from, u64::from(min), max, out)?
-                    {
-                        continue;
-                    }
                     self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)?;
                 }
             }
@@ -1844,122 +1837,6 @@ impl Run<'_> {
             }
         }
         Ok(())
-    }
-
-    /// A variable-length step of `min >= 2` whose paths nobody observes (see [`reach_only`]), breadth first where the end
-    /// nodes as a set are provably those of the edge-unique walk (#313); `Ok(false)` (nothing appended) when they are not
-    /// proven, and the caller walks this start node.
-    ///
-    /// Edge uniqueness can forbid a node at a length: a node at distance `d < min` may be reachable only by walks that
-    /// use an edge twice, so (node, depth) states are inexact in general. Two bounds meet here, from the layers `F_k` (the
-    /// nodes some walk of exactly `k` edges ends at; a node first appears in `F_d`, `d` its distance):
-    ///
-    /// - *under*: a node at distance `d` with `min <= d <= max` is an end node (a shortest path is simple, so it uses no
-    ///   edge twice);
-    /// - *over*: a node an edge-unique path of `min..=max` edges reaches is reached by a walk of that many edges, so it is in
-    ///   `F_k` for a `k` in `min..=max`; without a `max` it is in the closure of `F_min`.
-    ///
-    /// When no node of the over set has `d < min`, over and under coincide, and that set is the answer. Otherwise (some node
-    /// at distance below `min` can be walked back to) the exact answer needs the edge-unique search, and the walk does it;
-    /// the check stops at the first such node, so a start in a cycle (the common case on a dense graph) costs `min` layers.
-    /// Trees and directed acyclic regions pass; `both` never does when an edge can be taken back (the walk cannot, but this
-    /// check does not know it). The rows come in the order of the search, as for `min` 0 and 1. The steps are the edges
-    /// looked at, once per layer a node is in.
-    fn reach_min(
-        &self,
-        x: &Expand,
-        row: &Row,
-        from: NodeId,
-        min: u64,
-        max: Option<u64>,
-        out: &mut Vec<Row>,
-    ) -> Result<bool, QueryError> {
-        let step = |layer: &[NodeId]| -> Result<Vec<NodeId>, QueryError> {
-            let mut seen: HashSet<u32> = HashSet::new(); // only to find a node seen before
-            let mut nodes = Vec::new();
-            for node in layer {
-                let (start, len) = self.adj_range(*node, x.direction);
-                for position in start..start + len {
-                    let found = self.adj_edge(x.direction, position);
-                    self.tick(1)?;
-                    if self.edge_fits(x, found.edge, row, &[])? && seen.insert(found.other.0) {
-                        nodes.push(found.other);
-                    }
-                }
-            }
-            Ok(nodes)
-        };
-        // The distance of every node seen, and the nodes in the order they first appear.
-        let mut first: HashMap<u32, u64> = HashMap::new(); // lookups only; never iterated
-        first.insert(from.0, 0);
-        let mut order: Vec<(NodeId, u64)> = vec![(from, 0)];
-        let mut layer = vec![from];
-        match max {
-            Some(max) => {
-                for k in 1..=max {
-                    layer = step(&layer)?;
-                    if layer.is_empty() {
-                        break;
-                    }
-                    for node in &layer {
-                        match first.get(&node.0) {
-                            Some(d) => {
-                                if k >= min && *d < min {
-                                    return Ok(false);
-                                }
-                            }
-                            None => {
-                                first.insert(node.0, k);
-                                order.push((*node, k));
-                            }
-                        }
-                    }
-                }
-                for (node, depth) in &order {
-                    if *depth >= min {
-                        self.tick(1)?;
-                        self.arrive(x, row, *node, &[], true, out)?;
-                    }
-                }
-            }
-            None => {
-                // `F_0..F_(min-1)` give the nodes at a distance below `min`; then the closure of `F_min` is the over set.
-                for k in 1..min {
-                    layer = step(&layer)?;
-                    for node in &layer {
-                        first.entry(node.0).or_insert(k);
-                    }
-                }
-                let mut frontier = step(&layer)?;
-                let mut seen: HashSet<u32> = frontier.iter().map(|n| n.0).collect();
-                let mut ends: Vec<NodeId> = Vec::new();
-                while !frontier.is_empty() {
-                    let mut fresh = Vec::new();
-                    for node in &frontier {
-                        if first.contains_key(&node.0) {
-                            return Ok(false);
-                        }
-                        ends.push(*node);
-                        let (start, len) = self.adj_range(*node, x.direction);
-                        for position in start..start + len {
-                            let found = self.adj_edge(x.direction, position);
-                            self.tick(1)?;
-                            if self.edge_fits(x, found.edge, row, &[])?
-                                && seen.insert(found.other.0)
-                            {
-                                fresh.push(found.other);
-                            }
-                        }
-                    }
-                    frontier = fresh;
-                }
-                for node in &ends {
-                    self.tick(1)?;
-                    self.arrive(x, row, *node, &[], true, out)?;
-                }
-            }
-        }
-        Ok(true)
     }
 
     /// The length of the shortest closed walk that leaves `from` and returns to it over edges that are all different, or
@@ -3181,8 +3058,11 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
     let Op::Expand(x) = &plan.ops[i] else {
         return Err("not a variable-length step");
     };
-    if x.hops.is_none() {
+    let Some((min, _)) = x.hops else {
         return Err("not a variable-length step");
+    };
+    if min > 1 {
+        return Err("min >= 2 (edge uniqueness makes (node, depth) states inexact)");
     }
     if x.rel_bound {
         return Err("the list of edges is bound already");
@@ -3437,8 +3317,11 @@ pub(crate) fn exists_decision(plan: &Plan, i: usize) -> Result<(), &'static str>
     let Op::Expand(x) = &plan.ops[i] else {
         return Err("not a variable-length step");
     };
-    if x.hops.is_none() {
+    let Some((min, _)) = x.hops else {
         return Err("not a variable-length step");
+    };
+    if min > 1 {
+        return Err("min >= 2");
     }
     if x.rel_bound {
         return Err("the list of edges is bound already");
@@ -4323,9 +4206,8 @@ mod tests {
         let slow = distinct_count(&[], 1, Some(3), Direction::Out, true);
         assert!(reach_only(&fast, 1));
         assert!(!reach_only(&slow, 1));
-        // min 2 goes breadth first too (#313, exact per start node or the walk); a plan that returns the nodes themselves
-        // (their order is observable) does not.
-        assert!(reach_only(
+        // min 2 keeps the walk, as does a plan that returns the nodes themselves (their order is observable).
+        assert!(!reach_only(
             &distinct_count(&[], 2, Some(3), Direction::Out, false),
             1
         ));
@@ -4436,7 +4318,7 @@ mod tests {
                     ] {
                         let fast = by_property("n", grouped, min, max, direction, false);
                         let slow = by_property("n", grouped, min, max, direction, true);
-                        assert!(reach_only(&fast, 1));
+                        assert_eq!(reach_only(&fast, 1), min <= 1);
                         assert!(!reach_only(&slow, 1));
                         let go = |p: &Plan| {
                             sorted(
@@ -4606,40 +4488,6 @@ mod tests {
         assert_eq!(e.class, crate::ErrorClass::Limit);
         let (_, steps) = execute_counted(&fast, &graph, &BTreeMap::new(), Limits::default(), true);
         assert!(steps < 2000, "{steps}");
-    }
-
-    #[test]
-    fn min_two_is_breadth_first_where_the_layered_check_proves_it_and_walks_elsewhere() {
-        let steps_of = |graph: &Gen, direction, observed| {
-            let plan = distinct_count(&[], 2, Some(12), direction, observed);
-            let (result, steps) =
-                execute_counted(&plan, graph, &BTreeMap::new(), Limits::default(), false);
-            (result.map(|(r, _, _)| r.rows), steps)
-        };
-        // Layers of two nodes, each joined to both of the next (an acyclic region with 2^12 paths): over and under
-        // coincide, so the step is linear where the walk is not.
-        let mut edges = vec![(0, 1), (0, 2)];
-        for layer in 0..11u32 {
-            for a in 0..2 {
-                for b in 0..2 {
-                    edges.push((1 + 2 * layer + a, 3 + 2 * layer + b));
-                }
-            }
-        }
-        let tree = Gen { nodes: 25, edges };
-        let (fast, fast_steps) = steps_of(&tree, Direction::Out, false);
-        let (walk, walk_steps) = steps_of(&tree, Direction::Out, true);
-        assert_eq!(fast.unwrap(), walk.unwrap());
-        assert!(fast_steps < walk_steps, "{fast_steps} < {walk_steps}");
-        // A cycle: node 0 is walked back to by an edge-unique path of 3 edges, though it is at distance 0 < 2: the check
-        // fails, the walk answers (and the answer is the walk's).
-        let cycle = Gen {
-            nodes: 3,
-            edges: vec![(0, 1), (1, 2), (2, 0)],
-        };
-        let (fast, _) = steps_of(&cycle, Direction::Out, false);
-        let (walk, _) = steps_of(&cycle, Direction::Out, true);
-        assert_eq!(fast.unwrap(), walk.unwrap());
     }
 
     #[test]

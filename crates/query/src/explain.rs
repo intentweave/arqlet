@@ -318,9 +318,6 @@ impl Cx<'_> {
                     "breadth-first reach (visited set; the last step stops at its first end node)"
                 };
                 let mut how = tail.to_string();
-                if min >= 2 {
-                    how.push_str("; min >= 2: per start node when the layered walk check proves the end nodes exact, else the path walk");
-                }
                 if by_values {
                     how.push_str("; values of the end node: the query runs again on the path walk if two equal values of different kinds (1 and 1.0) meet in a group");
                 }

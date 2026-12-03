@@ -632,16 +632,12 @@ The shape matrix (`crates/runtime/tests/query_shape_matrix.rs`, ignored; results
 runs every traversal shape (direction, depth, `min`, what is returned) and 39 other shapes over four graph shapes at two sizes through
 the operation, recording plan, steps, rows, time and the error per cell; the gaps it shows are mapped to issues in the results file.
 
-## Batch 2 of the shape-matrix findings (#411 step 4: #313, #414, #404, #415; 2026-12-03)
+## Batch 2 of the shape-matrix findings (#411 step 4: #414, #404, #415; 2026-12-03)
 
-Provisional. Four more shapes leave the path walk; each states what makes it exact and what stays on the walk. The decisions are
+Provisional. Three more shapes leave the path walk; each states what makes it exact and what stays on the walk. The decisions are
 functions shared by the executor and `explain` (`reach_decision_with`, `edge_reach_decision`, `exists_multi_decision`).
 
-- **`min >= 2` (#313).** Edge uniqueness can forbid a node at an exact depth, so (node, depth) states are not sound alone. Per start
-  node: the nodes at distance `d` with `min <= d <= max` are end nodes (a shortest path is simple), and every end node is reached by a
-  walk of `min..max` edges, so it is in a layer `F_k` of the walk reach (`F_min`'s closure when unbounded). If no node of the upper set has
-  `d < min` the bounds coincide and the set is the answer; otherwise the walk answers that start node. Trees and acyclic regions pass; a
-  start in a cycle fails after `min` layers; `both` fails wherever an edge can be taken back (the walk cannot, the check does not know).
+- **`min >= 2` (#313) stays on the walk.** A layered walk check (nodes at distance `min..max` are end nodes; nodes a walk of `min..max` edges reaches bound the set from above; exact when no node of the upper set is nearer than `min`) was built and parked on the local branch `park-313-min2`: on the shape matrix it gained nothing (every start of the dense hub is in a cycle) and cost up to 1.27 times the steps where the walk was linear.
 - **End-node properties (#414).** A `DISTINCT` projection of an expression that does not read the list of edges, and an aggregation
   grouped by one, depend only on the set of end nodes per input row. The one order dependence is which of two equal values of different
   kinds (`1`, `1.0`) a group keeps; the breadth-first run keeps the first row's values per group, notes a merge of values that are equal

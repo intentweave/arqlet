@@ -5,26 +5,20 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
-- **Query: `min >= 2`, end-node properties, the edges of a reach set and `EXISTS` over many starts leave the path walk (#411 step 4 batch 2, #313, #414, #404, #415; provisional).**
-  (1) A variable-length step of `min >= 2` whose paths nobody observes (the shapes that were breadth first for `min` 0 and 1:
-  `count(DISTINCT x)`, `DISTINCT` projections, also inside `EXISTS`) goes breadth first per start node when the layered walk check proves
-  the end nodes exact: nodes at distance `min..max` are end nodes (shortest paths are trails), nodes some walk of `min..max` edges reaches
-  bound the set from above, and when no node of the upper set is at a distance below `min` the two coincide; otherwise (a start in a cycle,
-  `both` over an edge that can be taken back) the walk answers that start node, so the answer is the walk's in every case. (2) A `DISTINCT`
-  projection of any expression that does not read the list of edges (properties of the end node) and an aggregation grouped by one go
-  breadth first (`RETURN b.kind, count(DISTINCT b)`, `RETURN DISTINCT b.score`). Equal values of different kinds (`1` and `1.0`) in
-  one group would make the value kept depend on the order of the rows: the run notes such a merge and the query runs again on the walk
-  (the `steps` of both runs are counted; only data that mixes the two kinds pays). (3) `UNWIND r AS e` over a variable-length step of
-  `min` 0 or 1 with a free end node, followed by `DISTINCT` or `count(DISTINCT)` of `e`, gives one row per edge seen within the depth
-  (exactly the edges of the edge-unique paths); `min >= 2` and an end node with a label, property or binding stay on the walk. (4) An
-  `EXISTS` with one variable-length step of `min` 0 or 1 and constant conditions switches, once its per-start searches have cost more than
-  one search from the targets (the store's nodes and edges, in steps, so deterministic), to one reverse multi-source search that answers
-  every later start node that is not a target itself. `EXPLAIN` names each new path and its fallback. Rows are identical to the walk in
-  every cell of the shape matrix that answers both before and after; the unbounded `*` now answers (as for the nodes) where the walk raised
-  the hop limit. A query whose walk was already linear can use up to 1.4 times the steps of before (`min >= 2` on trees and chains, `both`
-  with properties): the check and the layers cost what they cost. Before and after of the matrix, 217 cells ended in a limit and 114 do:
-  `benchmarks/results/query-shape-matrix-20261203.md` (batch 2). Oracle: 26 new supported cases (`min2-*`, `prop-*`, `edges-*`, `reachx-*`),
-  `MIN_PASSING` 284.
+- **Query: end-node properties, the edges of a reach set and `EXISTS` over many starts leave the path walk (#411 step 4 batch 2, #414, #404, #415; provisional).**
+  (1) A `DISTINCT` projection of any expression that does not read the list of edges (properties of the end node) and an aggregation
+  grouped by one go breadth first (`RETURN b.kind, count(DISTINCT b)`, `RETURN DISTINCT b.score`). Equal values of different kinds
+  (`1` and `1.0`) in one group would make the value kept depend on the order of the rows: the run notes such a merge and the query runs
+  again on the walk (the `steps` of both runs are counted; only data that mixes the two kinds pays). (2) `UNWIND r AS e` over a
+  variable-length step of `min` 0 or 1 with a free end node, followed by `DISTINCT` or `count(DISTINCT)` of `e`, gives one row per edge
+  seen within the depth (exactly the edges of the edge-unique paths); `min >= 2` and an end node with a label, property or binding stay on
+  the walk. (3) An `EXISTS` with one variable-length step of `min` 0 or 1 and constant conditions switches, once its per-start searches
+  have cost more than one search from the targets (the store's nodes and edges, in steps, so deterministic), to one reverse multi-source
+  search that answers every later start node that is not a target itself. `min >= 2` stays on the walk everywhere (#313 is not part of this
+  change). `EXPLAIN` names each new path and its fallback. Rows are identical to the walk in every cell of the shape matrix that answers
+  both before and after; the unbounded `*` now answers (as for the nodes) where the walk raised the hop limit. Shape matrix before and
+  after: `benchmarks/results/query-shape-matrix-20261203.md` (batch 2). Oracle: 26 new supported cases (`min2-*` check the walk,
+  `prop-*`, `edges-*`, `reachx-*`), `MIN_PASSING` 284.
 
 - **Query: index seeks count what they read, `LIMIT` without `ORDER BY` stops early, `count` of all edges from the store (#411 step 4, #416, #413, #417; provisional).**
   (1) Equality, range, `STARTS WITH` and `IN` seeks, label scans, the ordered index page and label counts charge one step for the lookup and

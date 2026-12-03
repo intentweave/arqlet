@@ -144,6 +144,6 @@ test('the plan is asked for with EXPLAIN, explain or plan, and left out otherwis
     assert.deepEqual([asked.rowCount, asked.rows, asked.columns], [0, [], ['c']]);
   }
   const walk = engine.query("MATCH (a {id: 'main'})-[r*2..3]->(b) RETURN b", {explain: true});
-  assert.match(walk.plan, /path walk \(edge-unique DFS\): .*every path is returned/);
+  assert.match(walk.plan, /path walk \(edge-unique DFS\): min >= 2/);
   assert.equal(engine.query('PROFILE MATCH (n) RETURN n').ok, false);
 });
