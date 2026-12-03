@@ -20,7 +20,6 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   after: `benchmarks/results/query-shape-matrix-20261203.md` (batch 2). Oracle: 26 new supported cases (`min2-*` check the walk,
   `prop-*`, `edges-*`, `reachx-*`), `MIN_PASSING` 284.
 
-
 - **Quadratic lookups in the layout pipeline removed, output byte-identical.** The linear searches of `Graph::nearest` and
   `routing_constraint` with nothing declared, the all-pairs track conflict check (now a sweep over segment ranges), the per-area
   walks over all edges and nodes in `place`, `area_ranks` and `plan_port_offsets` (`GraphIndex` has a depth-first order, incident
