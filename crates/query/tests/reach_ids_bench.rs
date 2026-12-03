@@ -11,7 +11,8 @@
 
 use arqlet_query::plan::{AggFunc, Aggregate, Column, Expand, Expr, Function, Op, SortKey};
 use arqlet_query::{
-    execute, execute_partial, Direction, EdgeId, EdgeRef, GraphStore, Limits, NodeId, Plan, Value,
+    execute, execute_partial, execute_partial_report, Direction, EdgeId, EdgeRef, GraphStore,
+    Limits, NodeId, Plan, Value,
 };
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -297,12 +298,12 @@ fn budget_between_expansion_and_sort() {
             max_steps: hi / 100 * percent,
             ..Limits::default()
         };
-        let what = match execute_partial(&p, &graph, &BTreeMap::new(), limits) {
-            Ok((r, truncated)) => {
+        let what = match execute_partial_report(&p, &graph, &BTreeMap::new(), limits) {
+            Ok((r, truncated, exceeded)) => {
                 let n = r.rows.len();
                 let note = if n < last { " LESS THAN BEFORE" } else { "" };
                 last = n;
-                format!("{n} rows truncated={truncated}{note}")
+                format!("{n} rows truncated={truncated} exceeded={exceeded}{note}")
             }
             Err(e) => format!("error: {}", e.message),
         };

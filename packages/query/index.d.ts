@@ -35,8 +35,11 @@ export interface QueryInit {
    * `'answer'` answers with the rows that step had found (breadth first where the query allows it: the nearest end nodes
    * first) and `truncated: true`; the operations after it run on them within one further allowance, so that the budget of
    * the whole query is three times `maxSteps` (a second expansion that runs out after the cut, a budget that runs out in
-   * another operation or inside an `EXISTS`, and the hop limit are errors). A count or a list is of what was found. The
-   * same budget gives the same answer.
+   * another operation or inside an `EXISTS`, and the hop limit are errors). A count or a list is of what was found. When
+   * the operations after the expansion run out of budget (a sort, `DISTINCT`, an aggregation; #406), the answer is the rest
+   * of the query over the longest prefix of the expansion's rows that fits (`truncated: true`), or, if that is every row of
+   * a whole expansion, the complete answer with `exceededBudget: true`. A larger budget never gives fewer rows. The same
+   * budget gives the same answer.
    */
   overBudget?: 'error' | 'answer';
 }
@@ -76,6 +79,8 @@ export interface QueryAnswer {
   ignoredContent?: number;
   /** Only with `overBudget: 'answer'`: whether the rows are partial because the work budget ran out. */
   truncated?: boolean;
+  /** Only with `overBudget: 'answer'` and only when true (#406): the rows are complete, but the query needed more than `maxSteps` (the operations after the expansion ran into the extended allowance). Never together with `truncated: true`. */
+  exceededBudget?: boolean;
 }
 
 /** An error is an answer, not an exception. A query error reads `query <class>: message`. */

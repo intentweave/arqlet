@@ -71,7 +71,7 @@ pub fn execute(
     params: &BTreeMap<String, Value>,
     limits: Limits,
 ) -> Result<ResultSet, QueryError> {
-    run_plan(plan, store, params, limits, false).map(|(result, _)| result)
+    run_plan(plan, store, params, limits, false).map(|(result, _, _)| result)
 }
 
 /// [`execute`] that answers with what it has when the work budget (`Limits::max_steps`) or the rows limit runs out in an
@@ -85,7 +85,7 @@ pub fn execute(
 ///   is three times `max_steps` (the cut used about one, so the rest share at least two). Only the first cut is made;
 /// - when the operations after the first expansion run out of budget (a sort, a `DISTINCT`, an aggregation; #406), the
 ///   answer is that of the longest prefix of the expansion's rows, in the order it produced them, for which they fit
-///   (see `tail_partial`), marked truncated: the same rule whether or not the expansion itself was cut, so that a larger
+///   (see `tail_partial`), marked truncated (or, when the prefix is the whole expansion, complete with `exceeded`, see [`execute_partial_report`]): the same rule whether or not the expansion itself was cut, so that a larger
 ///   budget does not give fewer rows than a smaller one;
 ///
 /// so the answer has the query's own shape (projection, sort, aggregation) over what was found; a count or a list is of
@@ -99,6 +99,19 @@ pub fn execute_partial(
     params: &BTreeMap<String, Value>,
     limits: Limits,
 ) -> Result<(ResultSet, bool), QueryError> {
+    run_plan(plan, store, params, limits, true).map(|(result, truncated, _)| (result, truncated))
+}
+
+/// [`execute_partial`] that also says whether the answer is complete but needed more than `max_steps` (provisional, #406):
+/// `(rows, truncated, exceeded)`. `exceeded` is true when the expansion was whole but the operations after it ran past the
+/// budget and finished within the extended allowance; the rows are then the full answer (`truncated` false). It is false
+/// for a cut answer (`truncated` true) and for one within the budget.
+pub fn execute_partial_report(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+) -> Result<(ResultSet, bool, bool), QueryError> {
     run_plan(plan, store, params, limits, true)
 }
 
@@ -108,12 +121,13 @@ fn run_plan(
     params: &BTreeMap<String, Value>,
     limits: Limits,
     partial: bool,
-) -> Result<(ResultSet, bool), QueryError> {
+) -> Result<(ResultSet, bool, bool), QueryError> {
     let run = Run {
         budget: Cell::new(limits.max_steps),
         nested: Cell::new(0),
         partial,
         truncated: Cell::new(false),
+        exceeded: Cell::new(false),
         over_steps: Cell::new(false),
         store,
         params,
@@ -125,7 +139,7 @@ fn run_plan(
         first_only: Cell::new(false),
     };
     let result = run.run(plan)?;
-    Ok((result, run.truncated.get()))
+    Ok((result, run.truncated.get(), run.exceeded.get()))
 }
 
 struct Run<'a> {
@@ -137,6 +151,8 @@ struct Run<'a> {
     partial: bool,
     /// Set when it did.
     truncated: Cell<bool>,
+    /// Set when the answer is complete but the operations after the expansion needed the extended allowance (#406).
+    exceeded: Cell<bool>,
     /// Set by the tick that went over the work budget, so that this error is told from the other limit errors.
     over_steps: Cell<bool>,
     store: &'a dyn GraphStore,
@@ -1230,7 +1246,7 @@ impl Run<'_> {
         } else {
             steps.saturating_add(self.limits.max_steps.saturating_mul(2))
         };
-        let mut best: Option<(Vec<Row>, u64)> = None;
+        let mut best: Option<(Vec<Row>, u64, usize)> = None;
         // After a cut the whole of `found` failed above, within this very allowance; else it may fit the larger one.
         let (mut lo, mut hi) = (0usize, found.len() + usize::from(!truncated));
         // Invariant: the rest fails for `hi` rows (or `hi` is past the end), and may fit for fewer.
@@ -1242,7 +1258,7 @@ impl Run<'_> {
             self.over_steps.set(false);
             match self.rows_from(plan, start, found[..mid].to_vec(), main) {
                 Ok(rows) => {
-                    best = Some((rows, self.steps.get()));
+                    best = Some((rows, self.steps.get(), mid));
                     lo = mid + 1;
                 }
                 Err(_) if self.over_steps.get() && self.nested.get() == 0 => hi = mid,
@@ -1250,7 +1266,7 @@ impl Run<'_> {
             }
         }
         // `lo` is one past the longest prefix that fit (0 when even the empty one failed).
-        let Some((rows, used)) = best else {
+        let Some((rows, used, kept)) = best else {
             self.steps.set(steps);
             self.budget.set(budget);
             self.truncated.set(truncated);
@@ -1258,7 +1274,12 @@ impl Run<'_> {
         };
         self.steps.set(used);
         self.budget.set(allowance);
-        self.truncated.set(true);
+        if kept == found.len() && !truncated {
+            // Every row of a whole expansion went through the rest: the answer is complete, only the budget was exceeded.
+            self.exceeded.set(true);
+        } else {
+            self.truncated.set(true);
+        }
         self.over_steps.set(false);
         Ok(rows)
     }
@@ -4202,11 +4223,13 @@ mod tests {
                         max_steps,
                         ..Limits::default()
                     };
-                    match execute_partial(&plan, &graph, &params, limits) {
-                        Ok((rows, truncated)) => {
+                    match execute_partial_report(&plan, &graph, &params, limits) {
+                        Ok((rows, truncated, exceeded)) => {
                             if let Ok(full) = execute(&plan, &graph, &params, limits) {
-                                assert_eq!((&full, false), (&rows, truncated));
+                                assert_eq!((&full, false, false), (&rows, truncated, exceeded));
                             } else {
+                                // Cut, or whole but over the budget: never both, and never neither.
+                                assert!(truncated != exceeded, "kind {kind} at {max_steps}");
                                 cut_after += 1;
                             }
                             let n = size(&rows);

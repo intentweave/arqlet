@@ -5,7 +5,8 @@
 //! it fits a small budget only breadth first. Then the opt-in partial answer at the step limit.
 
 use arqlet_query::{
-    execute_partial, Direction, EdgeId, EdgeRef, ErrorClass, GraphStore, Limits, NodeId, Value,
+    execute_partial, execute_partial_report, Direction, EdgeId, EdgeRef, ErrorClass, GraphStore,
+    Limits, NodeId, Value,
 };
 use arqlet_query_cypher::{lower, run};
 use std::collections::BTreeMap;
@@ -284,8 +285,8 @@ fn a_larger_budget_never_answers_less_when_the_sort_or_distinct_runs_out_after_t
                 max_steps,
                 ..Limits::default()
             };
-            match execute_partial(&plan, &store, &params, limits) {
-                Ok((r, truncated)) => {
+            match execute_partial_report(&plan, &store, &params, limits) {
+                Ok((r, truncated, exceeded)) => {
                     let n = match r.rows.as_slice() {
                         [row] => match &row[0] {
                             Value::List(l) => l.len(),
@@ -298,8 +299,9 @@ fn a_larger_budget_never_answers_less_when_the_sort_or_distinct_runs_out_after_t
                         "{q}: {n} at {max_steps} after {last:?}"
                     );
                     last = Some(n);
+                    assert!(!(truncated && exceeded), "{q}");
                     partial_after_expansion |=
-                        truncated && run(q, &store, &params, limits).is_err();
+                        (truncated || exceeded) && run(q, &store, &params, limits).is_err();
                 }
                 Err(e) => {
                     assert_eq!(e.class, ErrorClass::Limit);

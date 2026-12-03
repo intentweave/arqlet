@@ -631,5 +631,5 @@ only by `Skip`, `Limit`, `Distinct` or an aggregation that reads nothing the ste
 (input row, distance, order of the edges): deterministic, not the walk's, unspecified by the language. Refused as before, so they
 walk: `min` 2 and more, properties other than the id (`1` and `1.0` group together), a bound list of edges. The operations after the
 first expansion of a partial run that exhaust the budget answer with the longest prefix of the expansion's rows (found by bisection;
-allowance `3 * max_steps` in all after a cut, else the steps used plus `2 * max_steps`) for which they fit, `truncated: true`. A larger
+allowance `3 * max_steps` in all after a cut, else the steps used plus `2 * max_steps`) for which they fit, `truncated: true` (when that prefix is a whole expansion the answer is complete: `truncated: false`, `exceededBudget: true`). A larger
 budget never gives fewer rows (tests `a_larger_budget_never_answers_less_*`); measurement `benchmarks/results/query-reach-unsorted-late-budget-20261203.md`.

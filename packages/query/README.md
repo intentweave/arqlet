@@ -71,7 +71,9 @@ partial answer (`overBudget`, below).
   (a variable-length step, or a one-hop step), with the rows that step had found and `truncated: true` instead of the error.
   The operations after it run on those rows within one further allowance: the budget of the whole query is then three times
   `maxSteps`. Only the first cut is made; a later expansion, another operation or an `EXISTS` that runs out, and the hop limit,
-  are errors. A count or list is of what was found. The default, `'error'`, is the limit error; the same budget gives the
+  are errors. A count or list is of what was found. When the operations after the expansion run out of budget, the answer is the
+  rest of the query over the longest prefix of the expansion's rows that fits (`truncated: true`); if that is the whole
+  expansion the answer is complete and carries `exceededBudget: true` instead (#406). The default, `'error'`, is the limit error; the same budget gives the
   same answer.
 - A variable-length step goes breadth first (one row per end node, so it stays cheap on dense graphs) when the order and the
   number of paths cannot show, which for ids needs a sort on the id: `MATCH (a {id: 'x'})-[*1..6]-(b) RETURN DISTINCT id(b) AS i

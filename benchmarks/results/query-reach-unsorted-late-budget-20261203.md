@@ -29,10 +29,10 @@ Walk (the list of edges is read, so no breadth-first step), `RETURN DISTINCT id(
 | budget | before | after |
 |---|---|---|
 | 30 % of S | 39 475 rows, truncated | 39 475 rows, truncated |
-| 35 % to 95 % of S | work budget error | 45 000 rows, truncated |
+| 35 % to 95 % of S | work budget error | 45 000 rows, complete: `truncated=false`, `exceededBudget=true` |
 | 100 % of S | 45 000 rows, complete | 45 000 rows, complete |
 
-Before, the budgets 35 % to 95 % failed with the step-limit error where 30 % had answered (a larger budget gave less). After, the rows grow with the budget. Here the expansion ends below 35 % of S and the sort and projection that follow need the rest.
+The budget was run again after the answer fields changed (same machine, load average 3 to 9). Before, the budgets 35 % to 95 % failed with the step-limit error where 30 % had answered (a larger budget gave less). After, the rows grow with the budget. Here the expansion ends below 35 % of S and the sort and projection that follow need the rest.
 
 `execute_partial` at 1M to 20M steps for the same kind of walk on the 200k graph with the top-degree start (in and both): the rows are the same before and after (in: 164 253, 184 776, then 192 503 from 4M; both: 154 601, 179 623, 192 418, then 192 784 from 6M); the times in the raw output differ with the load of the machine (before 0.3 to 1.6 s, after 0.3 to 4.3 s, load average 9 to 27) and are not a measurement of the cost of the new path. That cost is the copy of the expansion's rows held for a retry and, only when the rest runs out of budget, a bisection over the prefix (about log2 of the rows probes, each a run of the rest of the query).
 

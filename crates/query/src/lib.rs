@@ -16,7 +16,9 @@ pub mod plan;
 pub mod store;
 pub mod value;
 
-pub use exec::{execute, execute_partial, Limits, ResultSet, CANCELLED, STOP_EVERY};
+pub use exec::{
+    execute, execute_partial, execute_partial_report, Limits, ResultSet, CANCELLED, STOP_EVERY,
+};
 pub use functions::MAX_VALUE_BYTES;
 pub use plan::Plan;
 pub use store::{Direction, EdgeRef, GraphStore, OrderedPage, PropertyRange, PropertySeek};
