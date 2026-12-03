@@ -80,27 +80,28 @@ pub fn check_organic_areas(graph: &Graph, sparse: bool, scalable: bool) -> Resul
         MAX_NODES
     };
     let mut areas: Vec<Option<&str>> = vec![None];
+    // The containers, in node order: a node that some node names as its parent.
+    let parents: std::collections::BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
     areas.extend(
         graph
             .nodes
             .iter()
-            .filter(|n| {
-                graph
-                    .nodes
-                    .iter()
-                    .any(|c| c.parent_id.as_deref() == Some(n.id.as_str()))
-            })
+            .filter(|n| parents.contains(n.id.as_str()))
             .map(|n| Some(n.id.as_str())),
     );
+    let mut children: std::collections::BTreeMap<Option<&str>, usize> = Default::default();
+    for n in &graph.nodes {
+        *children.entry(n.parent_id.as_deref()).or_default() += 1;
+    }
     for parent in areas {
         if graph.area_mode(parent)? != Mode::Organic {
             continue;
         }
-        let count = graph
-            .nodes
-            .iter()
-            .filter(|n| n.parent_id.as_deref() == parent)
-            .count();
+        let count = children.get(&parent).copied().unwrap_or(0);
         if count > bound {
             return Err(format!(
                 "organic placement is bounded to {bound} children per area; {} has {count}",

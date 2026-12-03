@@ -208,6 +208,21 @@ def cases():
     add("small-06", "small", "MATCH ()-[r]->() RETURN count(r)", "supported", lambda g: count(len(g.edges)), ["count(r)"], note="five edges in the file, four resolved")
     add("small-07", "small", "MATCH (n) WHERE n.nope IS NULL RETURN count(n)", "supported", lambda g: count(len(g.nodes)), ["count(n)"], note="a property the node does not have is null")
 
+    # #413: LIMIT without ORDER BY gives the first rows of the run without it, in the store's order (nodes as exported, the edges
+    # of a node in the order of the export); #417: the count of all edges.
+    add("lim-01", "layerweave-code", "MATCH (n) RETURN n.id LIMIT 10", "supported", lambda g: [[p["id"]] for p in g.nodes.values()][:10], ["n.id"], ordered=True, note="the first ten nodes of the export")
+    add("lim-02", "layerweave-code", "MATCH (n:function) RETURN n.id SKIP 2 LIMIT 3", "supported", lambda g: [[p["id"]] for p in g.nodes_of("function")][2:5], ["n.id"], ordered=True)
+    add("lim-03", "layerweave-code", "MATCH (n) RETURN n.id LIMIT 0", "supported", lambda g: [], ["n.id"], ordered=True)
+    add("lim-04", "layerweave-code", "MATCH (n) RETURN DISTINCT n.label LIMIT 5", "supported", lambda g: [[l] for l in list(dict.fromkeys(p["label"] for p in g.nodes.values()))[:5]], ["n.label"], ordered=True, note="the first five different labels")
+    add("lim-05", "layerweave-code", "MATCH (a)-[r:calls]->(b) RETURN a.id, b.id LIMIT 7", "supported", lambda g: [[e["source"], e["target"]] for p in g.nodes.values() for e in g.of_kind("calls") if e["source"] == p["id"]][:7], ["a.id", "b.id"], ordered=True, note="edges of a node in export order, nodes in export order")
+    add("lim-06", "layerweave-code", "MATCH (a)-[r:calls]->(b) WHERE b.label = 'run' RETURN a.id SKIP 1 LIMIT 3", "supported", lambda g: [[e["source"]] for p in g.nodes.values() for e in g.of_kind("calls") if e["source"] == p["id"] and g.nodes[e["target"]]["label"] == "run"][1:4], ["a.id"], ordered=True)
+    add("lim-07", "layerweave-code", "MATCH (n) RETURN n.id LIMIT 1000", "supported", lambda g: [[p["id"]] for p in g.nodes.values()], ["n.id"], ordered=True, note="a limit above the row count")
+    add("edge-01", "layerweave-code", "MATCH ()-[r]->() RETURN count(*)", "supported", lambda g: count(len(g.edges)), ["count(*)"])
+    add("edge-02", "layerweave-code", "MATCH (a)-[r]->(b) RETURN count(r) AS c", "supported", lambda g: count(len(g.edges)), ["c"])
+    add("edge-03", "small", "MATCH ()-[r:calls]->() RETURN count(*)", "supported", lambda g: count(len(g.of_kind("calls"))), ["count(*)"], note="a type restriction: counted per type or scanned")
+    add("edge-04", "small", "MATCH ()-[r:nothing]->() RETURN count(r)", "supported", lambda g: count(0), ["count(r)"], note="a type no edge has")
+    add("edge-05", "small", "MATCH (a)-[r]->(b) RETURN count(*) + 1 AS c", "supported", lambda g: count(len(g.edges) + 1), ["c"])
+
     # layerweave-code.json: 148 nodes; five labels occur more than once (`run` twice, `lib.rs` eight times).
     add("code-01", "layerweave-code", "MATCH (n:function) RETURN count(n)", "supported", lambda g: count(len(g.nodes_of("function"))), ["count(n)"])
     add("code-02", "layerweave-code", "MATCH (a)-[r:calls]->(b) RETURN count(r)", "supported", lambda g: count(len(g.of_kind("calls"))), ["count(r)"])

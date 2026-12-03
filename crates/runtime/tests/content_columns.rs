@@ -491,6 +491,20 @@ mod queries {
         }
     }
 
+    /// Whether `got` (the indexed answer) is the oracle's `want` (the scan over the map form), modulo the steps (#416): the index
+    /// charges what it reads, so a step count in an error differs, and a query the scan ran out of work budget for may answer.
+    fn same_modulo_steps(got: &Value, want: &Value) -> bool {
+        if got == want {
+            return true;
+        }
+        let err = |v: &Value| v["error"].as_str().map(str::to_string);
+        match (err(got), err(want)) {
+            (Some(a), Some(b)) => a.split(" after ").next() == b.split(" after ").next(),
+            (None, Some(b)) => b.contains("the work budget is"),
+            _ => false,
+        }
+    }
+
     fn oracle(s: &mut EngineSession, r: &Reference, request: &Value) -> Value {
         let export = s.run_value(&json!({"op": "export"}));
         let graph: arqlet_model::Graph =
@@ -818,10 +832,9 @@ mod queries {
                         }
                         let got = s.run_value(&request);
                         let want = oracle(&mut s, &r, &request);
-                        assert_eq!(
-                            got.to_string(),
-                            want.to_string(),
-                            "seed {seed} step {step}: {request}"
+                        assert!(
+                            same_modulo_steps(&got, &want),
+                            "seed {seed} step {step}: {request}\n{got}\n{want}"
                         );
                     }
                 }
@@ -943,10 +956,9 @@ mod queries {
                             "seed {seed} step {step}: {request}"
                         );
                         let want = oracle(a, r, &request);
-                        assert_eq!(
-                            got.to_string(),
-                            want.to_string(),
-                            "seed {seed} step {step}: {request}"
+                        assert!(
+                            same_modulo_steps(&got, &want),
+                            "seed {seed} step {step}: {request}\n{got}\n{want}"
                         );
                         compared += 1;
                     }

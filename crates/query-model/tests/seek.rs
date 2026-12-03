@@ -225,7 +225,9 @@ fn cases(graph: &Graph) -> Vec<BTreeMap<String, Value>> {
 /// Whether the query may take an id seek (it names `id` or `elementId` in a pattern or a `WHERE`), whose steps are not the scan's
 /// (#390). Generous: a query it wrongly names is still checked against the scan's answer.
 fn takes_id_seek(q: &str) -> bool {
-    (q.contains("id") || q.contains("Id")) && (q.contains("WHERE") || q.contains('{'))
+    // #416: every seek and index charges what it reads, so any query may differ from the scan in its steps.
+    let _ = q;
+    true
 }
 
 fn same_everywhere(seed: u64, n: usize, repeat: bool) {
@@ -465,7 +467,13 @@ fn the_count_shortcut_stands_down_exactly_at_the_row_limit() {
             let none = BTreeMap::new();
             let fast = run(q, &store, &none, limits);
             let slow = run(q, &plain, &none, limits);
-            assert_eq!(format!("{fast:?}"), format!("{slow:?}"), "{q} {max_rows}");
+            // (A row-limit error says after how many steps; those are what each reads, #416: compare the text up to it.)
+            let upto = |r: &str| r.split(" after ").next().unwrap_or(r).to_string();
+            assert_eq!(
+                upto(&format!("{fast:?}")),
+                upto(&format!("{slow:?}")),
+                "{q} {max_rows}"
+            );
             // The scan stops with a limit error below `matched` rows (the aggregation's own rows are fewer).
             assert_eq!(fast.is_err(), max_rows < matched, "{q} {max_rows}");
         }
@@ -678,4 +686,124 @@ fn an_id_seek_charges_its_candidates_and_a_constant() {
             .contains("stopped after 3 steps (the work budget is 2)"),
         "{err:?}"
     );
+}
+
+/// #416: the label index and the label counts charge what they read (a lookup and
+/// each candidate or count; the property seeks and the ordered page of a session are in the runtime's tests), not the nodes of the scan they replace: each answers under a budget far below the node count,
+/// with the rows the scan gives, and the plain store needs more.
+#[test]
+fn the_index_forms_charge_what_they_read() {
+    let (graph, payload) = world(41, 600, false);
+    let store = ModelStore::new(&graph, &payload);
+    let n = graph.nodes.len() as u64;
+    let none = BTreeMap::new();
+    let with = |s: &dyn GraphStore, q: &str, m: u64| {
+        run(
+            q,
+            s,
+            &none,
+            Limits {
+                max_steps: m,
+                ..Limits::default()
+            },
+        )
+    };
+    let steps_of = |q: &str| {
+        (0u64..n)
+            .find(|&m| with(&store, q, m).is_ok())
+            .unwrap_or_else(|| panic!("{q}: needs the node count or more"))
+    };
+    for q in [
+        "MATCH (n:solo) RETURN n.id",
+        "MATCH (n) RETURN count(*)",
+        "MATCH (n) RETURN n.kind AS k, count(*) AS c",
+        "MATCH (n:a) RETURN count(*)",
+    ] {
+        let used = steps_of(q);
+        assert!(used < n / 2, "{q}: {used} steps");
+        let answer = run(q, &store, &none, Limits::default()).unwrap();
+        let scan = run(q, &Plain(&store), &none, Limits::default()).unwrap();
+        assert_eq!(answer, scan, "{q}");
+        assert!(with(&Plain(&store), q, used).is_err(), "{q}");
+    }
+    // The counts: a lookup and the one count taken, then the aggregation's row.
+    assert_eq!(steps_of("MATCH (n) RETURN count(*)"), 2);
+    assert_eq!(steps_of("MATCH (n:a) RETURN count(*)"), 2);
+}
+
+/// #413: a `LIMIT` without `ORDER BY` gives the first rows of the run without it, in its order, whatever stands between (filter,
+/// projection, `DISTINCT`, `SKIP`, an expansion, a second `MATCH`), over the index and the plain store; and it stops early: a
+/// budget far below the full run's answers it.
+#[test]
+fn a_limit_without_order_by_is_a_prefix_of_the_run_without_it() {
+    let (graph, payload) = world(43, 700, false);
+    let store = ModelStore::new(&graph, &payload);
+    let none = BTreeMap::new();
+    let roomy = Limits::default();
+    for q in [
+        "MATCH (n) RETURN n.id",
+        "MATCH (n:a) RETURN n.id, n.label",
+        "MATCH (n) WHERE n.label = 'l1' RETURN n.id",
+        "MATCH (n) RETURN DISTINCT n.label",
+        "MATCH (n) WITH n.label AS l RETURN DISTINCT l",
+        "MATCH (a)-[r:r]->(b) RETURN a.id, b.id",
+        "MATCH (a)-[r]-(b) RETURN b.id",
+        "MATCH (a:b)-[r]->(b)-[s]->(c) RETURN a.id, c.id",
+        "MATCH (a)-[*1..2]->(b) RETURN id(b)",
+        "MATCH (a:a)-[r*1..3]->(b) RETURN DISTINCT id(b)",
+        "MATCH (a:a) MATCH (b:b) RETURN a.id, b.id",
+        "MATCH (a:a) WHERE EXISTS { MATCH (a)-[:r]->(b) } RETURN a.id",
+        "UNWIND [1, 2, 3] AS u MATCH (n:solo) RETURN u, n.id",
+        "MATCH (n) WHERE n.score > 1 RETURN n.id",
+    ] {
+        let full = run(q, &store, &none, roomy).unwrap();
+        assert_eq!(full, run(q, &Plain(&store), &none, roomy).unwrap(), "{q}");
+        for (skip, limit) in [
+            (0, 0),
+            (0, 1),
+            (0, 7),
+            (3, 5),
+            (0, 100),
+            (5, 100_000),
+            (100_000, 3),
+        ] {
+            let page = if skip == 0 {
+                format!("{q} LIMIT {limit}")
+            } else {
+                format!("{q} SKIP {skip} LIMIT {limit}")
+            };
+            let want: Vec<_> = full.rows.iter().skip(skip).take(limit).cloned().collect();
+            for s in [&store as &dyn GraphStore, &Plain(&store)] {
+                let got = run(&page, s, &none, roomy).unwrap();
+                assert_eq!(got.rows, want, "{page}");
+                assert_eq!(got.columns, full.columns, "{page}");
+            }
+        }
+    }
+    // It stops early: nodes 700, edges 1400, and a budget of 200 steps answers where the full run does not.
+    let tight = Limits {
+        max_steps: 200,
+        ..Limits::default()
+    };
+    for q in [
+        "MATCH (n) RETURN n.id",
+        "MATCH (n) WHERE n.label = 'l1' RETURN n.id",
+        "MATCH (a)-[r:r]->(b) RETURN a.id, b.id",
+        "MATCH (a)-[*1..3]->(b) RETURN id(b)",
+    ] {
+        assert!(run(q, &Plain(&store), &none, tight).is_err(), "{q}");
+        let page = run(&format!("{q} LIMIT 5"), &Plain(&store), &none, tight);
+        assert_eq!(page.unwrap().rows.len(), 5, "{q}");
+    }
+    // Across a sort, an aggregation or a second LIMIT's input, nothing stops early (the answer is the full one's).
+    for q in [
+        "MATCH (n) RETURN n.id ORDER BY n.id LIMIT 5",
+        "MATCH (n) RETURN n.kind AS k, count(*) AS c LIMIT 2",
+        "MATCH (n) RETURN count(*) LIMIT 1",
+    ] {
+        assert!(
+            run(q, &Plain(&store), &none, tight).is_err() || q.contains("count(*) LIMIT 1"),
+            "{q}"
+        );
+    }
 }
