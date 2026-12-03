@@ -5135,8 +5135,54 @@ fn compute_once(
                 <= 1
         })
         && graph.nodes.iter().all(|n| dirty.contains(&n.id));
+    // `fixedBlocks` (ADR 0035 step 3): the containers a patch does not touch keep their boxes as blocks; only the touched ones
+    // (and the root) are placed again. The dirty set is the touched set from here on.
+    let mut fixed_note: Option<String> = None;
+    // Whether every node is placed in this layout (an import, or a patch that places all): only then the placement state
+    // for the next patch is written.
+    let all_placed = previous.is_none() || graph.nodes.iter().all(|n| dirty.contains(&n.id));
+    if previous.is_some() && options.fixed_blocks && !warm_order {
+        fixed_note = Some(format!(
+            "Fixed blocks: off ({})",
+            if !options.stable_order {
+                "stableOrder is off"
+            } else if !all_placed {
+                "the layout places only part of the drawing"
+            } else {
+                "the earlier drawing flows along more than one axis"
+            }
+        ));
+    }
+    let fixed_dirty = match previous.filter(|_| warm_order && options.fixed_blocks) {
+        Some(p) => match fixed_block_dirty(graph, p, options, &index, &ordering.pins) {
+            Ok(set) => Some(set),
+            Err(reason) => {
+                fixed_note = Some(format!("Fixed blocks: off ({reason})"));
+                None
+            }
+        },
+        None => None,
+    };
+    let mut dirty = fixed_dirty.as_ref().unwrap_or(dirty);
+    let extended: BTreeSet<String>;
+    // The blocks keep the boxes of the placement before the growth (`Snapshot::placement_boxes`), not the grown ones.
+    if let (Some(_), Some(p)) = (&fixed_dirty, previous) {
+        boxes = p
+            .placement_boxes
+            .iter()
+            .filter(|(id, _)| known.contains(id.as_str()))
+            .map(|(id, r)| (id.clone(), r.clone()))
+            .collect();
+    }
     if options.layered_construction {
-        let earlier = previous.map_or(&run.earlier, |p| &p.layered_plans);
+        // With fixed blocks, the plans of the placement before the growth (the grown ones hold other places of the dummies).
+        let earlier = previous.map_or(&run.earlier, |p| {
+            if fixed_dirty.is_some() {
+                &p.placement_plans
+            } else {
+                &p.layered_plans
+            }
+        });
         let (kept, mut starts) = reused_plans(earlier, previous.is_some(), &index, dirty);
         // `stableOrder` (ADR 0035): the earlier orders are the start of the placement as they are, new elements inserted after
         // their predecessors, not improved area by area first; the hierarchical sweep below runs from them.
@@ -5218,6 +5264,75 @@ fn compute_once(
     );
     run.plans
         .retain(|area, _| reused.contains(area) || changed.iter().any(|c| c == area));
+    // `fixedBlocks`: an edge the cycle break now reverses (or no longer reverses) between two containers changes the side of
+    // the border nodes of the containers at its ends, whatever the patch touched: those containers are no blocks. They are
+    // placed again with the areas above them.
+    if let (Some(p), true) = (&fixed_dirty, previous.is_some()) {
+        let earlier: layered_plan::LayeredPlans = previous
+            .map(|p| &p.placement_plans)
+            .into_iter()
+            .flatten()
+            .filter_map(|(a, plan)| Some((a.clone(), layered_plan::AreaPlan::from_stored(plan)?)))
+            .collect();
+        let mut more: BTreeSet<String> = BTreeSet::new();
+        for edge in &graph.edges {
+            let Some(target) = edge.target.as_deref() else {
+                continue;
+            };
+            let now = reversed_above(
+                &index,
+                &run.plans,
+                &ordering.reversals,
+                &edge.source,
+                target,
+            );
+            let was = reversed_above(&index, &earlier, &ordering.reversals, &edge.source, target);
+            if now == was {
+                continue;
+            }
+            for end in [edge.source.as_str(), target] {
+                let mut at = Some(end);
+                while let Some(id) = at {
+                    if !p.contains(id) {
+                        more.insert(id.to_string());
+                    }
+                    at = index
+                        .node(id)
+                        .and_then(|n| n.parent_id.as_deref())
+                        .filter(|q| index.node(q).is_some());
+                }
+            }
+        }
+        if !more.is_empty() {
+            extended = dirty.iter().cloned().chain(more).collect();
+            dirty = &extended;
+            changed.clear();
+            run.search.next_placement_pass_reason = Some("fixed_blocks_reversal".into());
+            place(
+                None,
+                graph,
+                &index,
+                &mut boxes,
+                false,
+                dirty,
+                &mut changed,
+                &mut orientations,
+                optimize,
+                options,
+                minimum,
+                &gaps,
+                &mut run.search,
+                &mut run.plans,
+                &mut ordering,
+                &mut run.capacity_seeds,
+            );
+            fixed_note = Some(format!(
+                "Fixed blocks: {} elements placed again, {} of them for a reversed edge",
+                dirty.len(),
+                dirty.len() - p.len()
+            ));
+        }
+    }
     ordering.order_only = false;
     // Experimental (consistent layered pipeline, step 1): the plans of all areas are ordered together, a container's border
     // order agreeing with the order outside in every sweep; when that lowers the crossings of all plans, the drawing is
@@ -5280,7 +5395,11 @@ fn compute_once(
             // hierarchical order is chosen on the ranks the final placement keeps.
             let mut backward_between = backward_between && ordering.reversals.is_empty();
             if options.single_pass && backward_between {
-                boxes = BTreeMap::new();
+                // `fixedBlocks`: the blocks keep their boxes (their plans already hold the border ranks of the backward
+                // edges); only the areas placed again are placed once more.
+                if fixed_dirty.is_none() {
+                    boxes = BTreeMap::new();
+                }
                 changed.clear();
                 run.search.next_placement_pass_reason = Some("backward_edge_rebuild".into());
                 place(
@@ -5288,7 +5407,7 @@ fn compute_once(
                     graph,
                     &index,
                     &mut boxes,
-                    true,
+                    fixed_dirty.is_none(),
                     dirty,
                     &mut changed,
                     &mut orientations,
@@ -5303,7 +5422,14 @@ fn compute_once(
                 );
                 backward_between = false;
             }
-            let mut ordered = run.plans.clone();
+            // The sweep reorders the plans in place, from a copy of the orders only (a copy of the plans, with their boxes
+            // and maps, cost 120 ms at 2772 nodes, more than the sweep); the orders go back when it gains nothing.
+            let earlier_ranks: BTreeMap<String, Vec<Vec<String>>> = run
+                .plans
+                .iter()
+                .map(|(area, plan)| (area.clone(), plan.ranks.clone()))
+                .collect();
+            let mut moved_blocks: Vec<String> = Vec::new();
             let runs = if options.single_pass {
                 hierarchy_order::RUNS_SINGLE_PASS
             } else {
@@ -5315,7 +5441,7 @@ fn compute_once(
                 hierarchy_order::IDLE_SWEEPS
             };
             let (before, after) = hierarchy_order::hierarchical_sweep_margin(
-                &mut ordered,
+                &mut run.plans,
                 &parent_of,
                 &edges,
                 runs,
@@ -5334,14 +5460,76 @@ fn compute_once(
                 // the inner ranks around them (measured: fewer crossings than re-ordering every rank, fewer bends than
                 // freezing every rank).
                 if options.single_pass {
-                    for plan in ordered.values_mut() {
+                    for plan in run.plans.values_mut() {
                         plan.fixed_borders = true;
                     }
                 }
-                fix_areas_with_ports(&mut ordered, &fixed_places, &parent_of);
-                run.plans = ordered;
+                fix_areas_with_ports(&mut run.plans, &fixed_places, &parent_of);
+                // `fixedBlocks`: a block whose order the sweep changed is no block: it and the containers above it are placed
+                // again, the others keep their boxes.
+                if fixed_dirty.is_some() {
+                    for (area, plan) in &run.plans {
+                        if earlier_ranks
+                            .get(area)
+                            .is_some_and(|old| *old != plan.ranks)
+                            && reused.contains(area)
+                        {
+                            moved_blocks.push(area.clone());
+                        }
+                    }
+                }
+            } else {
+                for (area, ranks) in earlier_ranks {
+                    if let Some(plan) = run.plans.get_mut(&area) {
+                        plan.ranks = ranks;
+                    }
+                }
             }
-            if backward_between || hierarchy_improved || order_only {
+            if fixed_dirty.is_some() && !backward_between && !order_only && hierarchy_improved {
+                let mut again = dirty.clone();
+                for area in &moved_blocks {
+                    let mut at = Some(area.as_str());
+                    while let Some(id) = at {
+                        if area.as_str() != "<root>" && !again.insert(id.to_string()) {
+                            break;
+                        }
+                        at = parent_of
+                            .get(id)
+                            .map(String::as_str)
+                            .filter(|p| *p != "<root>");
+                    }
+                }
+                fixed_note = Some(format!(
+                    "Fixed blocks: {} of {} nodes touched or moved, placed again; {} blocks moved by the order",
+                    again.len(),
+                    parent_of.len(),
+                    moved_blocks.len()
+                ));
+                changed.clear();
+                run.search.next_placement_pass_reason =
+                    Some("fixed_blocks_hierarchical_ordering".into());
+                place(
+                    None,
+                    graph,
+                    &index,
+                    &mut boxes,
+                    false,
+                    &again,
+                    &mut changed,
+                    &mut orientations,
+                    optimize,
+                    options,
+                    minimum,
+                    &gaps,
+                    &mut run.search,
+                    &mut run.plans,
+                    &mut ordering,
+                    &mut run.capacity_seeds,
+                );
+            } else if backward_between || hierarchy_improved || order_only {
+                if fixed_dirty.is_some() {
+                    fixed_note = Some("Fixed blocks: off (the whole view is placed again)".into());
+                }
                 boxes = BTreeMap::new();
                 changed.clear();
                 run.search.next_placement_pass_reason = Some(
@@ -5682,8 +5870,25 @@ fn compute_once(
             return Err(Abort::Stopped);
         }
         let mut snapshot = completed.snapshot;
+        if options.fixed_blocks && options.stable_order && (all_placed || fixed_dirty.is_some()) {
+            snapshot.placement_boxes = input.boxes.clone();
+            snapshot.placement_plans = run
+                .plans
+                .iter()
+                .map(|(area, plan)| (area.clone(), plan.to_stored_full()))
+                .collect();
+        }
         apply_buses(&mut snapshot);
         snapshot.geometry_issues.extend(input.geometry_issues);
+        if let Some(note) = fixed_note.take() {
+            snapshot.layout_diagnostics.push(note);
+        } else if fixed_dirty.is_some() {
+            snapshot.layout_diagnostics.push(format!(
+                "Fixed blocks: {} of {} nodes touched, placed again",
+                dirty.len(),
+                graph.nodes.len()
+            ));
+        }
         snapshot.layout_diagnostics.push(if options.single_pass {
             format!(
                 "Single pass: {} constructed, {} delegated drawn as seed routes, {} unresolved strict track pairs",
@@ -6223,6 +6428,8 @@ fn placed_snapshot(
         edit_report: None,
         area_orientations: orientations,
         area_strategies: Default::default(),
+        placement_boxes: BTreeMap::new(),
+        placement_plans: BTreeMap::new(),
         corridor_gaps: gaps
             .iter()
             .filter(|((a, b), _)| a < b)
@@ -6396,6 +6603,167 @@ fn reversed_above(
             index.nodes[t[j - 1]].id.clone(),
         ))
     })
+}
+
+/// Provisional (`fixedBlocks`, ADR 0035 step 3): the elements a patch touches, as the set the placement lays out again.
+/// A node is touched when it is new, changed or removed (its former parent then), or an end of a new, changed or removed
+/// edge; so is every container above a touched node. A container that is not touched has the same content and the same
+/// edges at its border as in the drawing before, so its inside is a fixed block: its boxes stay, and the placement takes
+/// its size as it was. `Err(reason)` when the layout cannot continue that drawing this way (it is then laid out as without
+/// the option).
+fn fixed_block_dirty(
+    graph: &Graph,
+    previous: &Snapshot,
+    options: &LayoutOptions,
+    index: &GraphIndex<'_>,
+    pins: &pinned::Places,
+) -> Result<BTreeSet<String>, String> {
+    if !(options.single_pass
+        && options.abstract_routing
+        && options.layered_construction
+        && options.hierarchical_ordering)
+    {
+        return Err("needs single pass with abstract routing and the hierarchical order".into());
+    }
+    if previous.placement_boxes.is_empty() || previous.placement_plans.is_empty() {
+        return Err(
+            "the earlier drawing has no placement boxes (it was laid out without the option)"
+                .into(),
+        );
+    }
+    if !pins.is_empty() || !graph.buses.is_empty() || !previous.graph.buses.is_empty() {
+        return Err("pins or buses".into());
+    }
+    let mut earlier_options = previous.options.clone();
+    earlier_options.continue_patch = options.continue_patch;
+    earlier_options.stable_order = options.stable_order;
+    earlier_options.fixed_blocks = options.fixed_blocks;
+    // The runtime turns it off for the layout of a patch and writes it back into the snapshot.
+    earlier_options.incremental_patch = options.incremental_patch;
+    if earlier_options != *options {
+        return Err("the options differ from those of the earlier drawing".into());
+    }
+    // Everything besides the nodes and edges must be the same: directions, strategies, ports.
+    let rest = |g: &Graph| {
+        format!(
+            "{:?}",
+            Graph {
+                nodes: Vec::new().into(),
+                edges: Vec::new().into(),
+                ..g.clone()
+            }
+        )
+    };
+    if rest(graph) != rest(&previous.graph) {
+        return Err("the graph differs beyond its nodes and edges".into());
+    }
+    let old_nodes: BTreeMap<&str, &Node> = previous
+        .graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n))
+        .collect();
+    let new_nodes: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let old_edges: BTreeMap<&str, &Edge> = previous
+        .graph
+        .edges
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
+    let new_edges: BTreeMap<&str, &Edge> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut touched: BTreeSet<String> = BTreeSet::new();
+    let mut seeds: Vec<&str> = Vec::new();
+    for (id, n) in &new_nodes {
+        match old_nodes.get(id) {
+            Some(o) if o == n => {}
+            Some(o) => {
+                seeds.push(id);
+                seeds.extend(o.parent_id.as_deref());
+            }
+            None => seeds.push(id),
+        }
+    }
+    for (id, o) in &old_nodes {
+        if !new_nodes.contains_key(id) {
+            seeds.extend(o.parent_id.as_deref());
+        }
+    }
+    for (id, e) in &new_edges {
+        if old_edges.get(id) != Some(e) {
+            seeds.push(&e.source);
+            seeds.extend(e.target.as_deref());
+            if let Some(o) = old_edges.get(id) {
+                seeds.push(&o.source);
+                seeds.extend(o.target.as_deref());
+            }
+        }
+    }
+    for (id, o) in &old_edges {
+        if !new_edges.contains_key(id) {
+            seeds.push(&o.source);
+            seeds.extend(o.target.as_deref());
+        }
+    }
+    // A layered area without a stored plan that holds exactly its children cannot be kept as a block.
+    for n in &graph.nodes {
+        let children = index.children_of(Some(&n.id));
+        if children.is_empty()
+            || !matches!(
+                direction_for(graph, Some(&n.id)),
+                Mode::Orientation(_) | Mode::Chooser(_)
+            )
+        {
+            continue;
+        }
+        let members: BTreeSet<&str> = children
+            .iter()
+            .map(|&i| index.nodes[i].id.as_str())
+            .collect();
+        let kept = previous
+            .layered_plans
+            .get(&n.id)
+            .and_then(layered_plan::AreaPlan::from_stored)
+            .is_some_and(|plan| {
+                plan.ranks
+                    .iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(|id| !id.starts_with(DUMMY_PREFIX))
+                    .collect::<BTreeSet<_>>()
+                    == members
+            });
+        if !kept {
+            seeds.push(&n.id);
+        }
+    }
+    for seed in seeds {
+        let mut at = new_nodes.get(seed).map(|_| seed);
+        while let Some(id) = at {
+            if !touched.insert(id.to_string()) {
+                break;
+            }
+            at = new_nodes
+                .get(id)
+                .and_then(|n| n.parent_id.as_deref())
+                .filter(|p| new_nodes.contains_key(p));
+        }
+    }
+    let containers = graph
+        .nodes
+        .iter()
+        .filter(|n| !index.children_of(Some(&n.id)).is_empty())
+        .count();
+    let touched_containers = graph
+        .nodes
+        .iter()
+        .filter(|n| touched.contains(&n.id) && !index.children_of(Some(&n.id)).is_empty())
+        .count();
+    if touched_containers * 2 > containers {
+        return Err(format!(
+            "the patch touches {touched_containers} of {containers} containers"
+        ));
+    }
+    Ok(touched)
 }
 
 /// Experimental: the stored plans `earlier` of the drawing a pass continues (`partial`: an edit that places only the dirty

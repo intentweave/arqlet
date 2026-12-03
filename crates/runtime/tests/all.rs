@@ -62,6 +62,8 @@ mod explicit_constraints;
 mod filter;
 #[path = "find.rs"]
 mod find;
+#[path = "fixed_blocks.rs"]
+mod fixed_blocks;
 #[path = "force_directed.rs"]
 mod force_directed;
 #[path = "geometry_update.rs"]

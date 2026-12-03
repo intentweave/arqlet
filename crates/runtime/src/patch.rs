@@ -669,7 +669,31 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)?
         } else {
             let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
-            arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?
+            let mut full = arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?;
+            // Provisional (`fixedBlocks`, #257, ADR 0035 step 3): the result that kept the untouched containers as blocks is
+            // accepted only when it is not worse than the drawing before; otherwise the patch is laid out as without the
+            // option (every node placed again).
+            // Only a result that kept blocks is checked: one that says "Fixed blocks: off" was laid out whole already.
+            let kept_blocks = full
+                .layout_diagnostics
+                .iter()
+                .any(|n| n.starts_with("Fixed blocks:") && !n.starts_with("Fixed blocks: off"));
+            if plain.fixed_blocks && kept_blocks {
+                if let Err(reason) = fixed_blocks_acceptable(snapshot, &full) {
+                    // Laid out whole again, with the option on so that the snapshot still carries the placement state for
+                    // the next patch: the earlier drawing's state is left out of the input, which makes the blocks fall
+                    // back (its note is replaced by the reason here).
+                    let mut stripped = snapshot.clone();
+                    stripped.placement_boxes.clear();
+                    stripped.placement_plans.clear();
+                    full = arqlet_layout::compute(&projected, Some(&stripped), &dirty, &plain)?;
+                    full.layout_diagnostics
+                        .retain(|n| !n.starts_with("Fixed blocks:"));
+                    full.layout_diagnostics
+                        .push(format!("Fixed blocks: off ({reason})"));
+                }
+            }
+            full
         };
         full.options.incremental_patch = layout_options.incremental_patch;
         full
@@ -1229,6 +1253,45 @@ fn re_ended_edges(before: &Graph, patch: &GraphPatch) -> Vec<String> {
         })
         .map(|e| e.id.clone())
         .collect()
+}
+
+/// Share of crossings and bends a layout with `fixedBlocks` may have above the drawing before the patch (a heuristic: a
+/// fresh import of the patched view is not computed; the patches measured differ from it by under 0.7 %).
+const FIXED_BLOCKS_SLACK: f64 = 0.02;
+
+/// `Err(reason)` when a layout with fixed blocks has more geometry issues or routes through nodes than the drawing before,
+/// or more than `FIXED_BLOCKS_SLACK` above its crossings or bends. A result that kept no block (the option said so in its
+/// diagnostics) is the plain layout and passes.
+fn fixed_blocks_acceptable(before: &Snapshot, after: &Snapshot) -> Result<(), String> {
+    if after.geometry_issues.len() > before.geometry_issues.len() {
+        return Err("more geometry issues than before".into());
+    }
+    let (Ok(b), Ok(a)) = (
+        arqlet_layout::published_metrics(before),
+        arqlet_layout::published_metrics(after),
+    ) else {
+        return Err("the drawing could not be measured".into());
+    };
+    if a.line_node_hits > b.line_node_hits {
+        return Err(format!(
+            "{} routes through nodes (before: {})",
+            a.line_node_hits, b.line_node_hits
+        ));
+    }
+    // An edge more or less in the patch may add a few crossings and bends of its own.
+    let ids =
+        |s: &Snapshot| -> BTreeSet<String> { s.graph.edges.iter().map(|e| e.id.clone()).collect() };
+    let changed = ids(before).symmetric_difference(&ids(after)).count();
+    let room = 10. + 6. * changed as f64;
+    let above =
+        |now: usize, then: usize| now as f64 > then as f64 * (1. + FIXED_BLOCKS_SLACK) + room;
+    if above(a.crossings, b.crossings) || above(a.bends, b.bends) {
+        return Err(format!(
+            "{} crossings and {} bends against {} and {} before",
+            a.crossings, a.bends, b.crossings, b.bends
+        ));
+    }
+    Ok(())
 }
 
 /// The checks after a local layout: `Err(reason)` when the result has more geometry issues, more overlapping sibling boxes,

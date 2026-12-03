@@ -773,6 +773,16 @@ pub struct Snapshot {
     /// Omitted when no corridor was widened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corridor_gaps: Vec<CorridorGap>,
+    /// Provisional (#257, ADR 0035 step 3, `fixedBlocks`): the boxes of the placement before the channels were grown for the
+    /// routes (relative to their parents, like `boxes`). `boxes` holds the grown geometry, which a later layout cannot use as
+    /// the start of its placement (the growth would be applied twice); a layout with `fixedBlocks` keeps the boxes of the
+    /// containers a patch does not touch from here. Written only with that option; omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placement_boxes: BTreeMap<String, Rect>,
+    /// Provisional (`fixedBlocks`): the plans of the placement before the growth (`layered_plans` holds the grown ones, with
+    /// the places of the dummies), for the same use as `placement_boxes`. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placement_plans: BTreeMap<String, StoredAreaPlan>,
     /// What an edit that laid out only part of the drawing did. Absent for a complete layout, so default output is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_report: Option<EditReport>,
@@ -1009,6 +1019,34 @@ pub struct StoredAreaPlan {
     /// parent's flow uses, when the parent's flow runs across this area's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sides: BTreeMap<String, String>,
+    /// Provisional (`fixedBlocks`, only in `Snapshot::placement_plans`): the places of the ports along their node sides, by
+    /// edge and end, which the placement computed and the ports take.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_offsets: Vec<StoredPortOffset>,
+    /// Provisional (`fixedBlocks`, only in `Snapshot::placement_plans`): where an edge crosses a dummy, by dummy and edge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lane_offsets: Vec<StoredLaneOffset>,
+    /// Provisional (`fixedBlocks`, only in `Snapshot::placement_plans`): the lane of every element.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lanes: BTreeMap<String, usize>,
+}
+/// See `StoredAreaPlan::port_offsets`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StoredPortOffset {
+    pub edge: String,
+    pub source: bool,
+    pub offset: f64,
+}
+/// See `StoredAreaPlan::lane_offsets`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StoredLaneOffset {
+    pub dummy: String,
+    pub edge: String,
+    pub offset: f64,
 }
 /// A link of a stored plan with the dummies it passes (see `StoredAreaPlan::chains`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -2828,6 +2866,12 @@ pub struct LayoutOptions {
     /// the earlier drawing flow along one axis. An import is not affected. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stable_order: bool,
+    /// Provisional (#257, ADR 0035 step 3): with `stableOrder`, a layout that continues an earlier drawing with every node
+    /// placed again (a `patch`) keeps the containers whose content and border contract the patch does not change as fixed
+    /// blocks: their inner boxes are taken over from the earlier drawing, and only the changed containers, the chain to
+    /// the root and the root are placed again. Without `stableOrder` it does nothing. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fixed_blocks: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3438,6 +3482,7 @@ impl Default for LayoutOptions {
             sparse_repair_grid: false,
             incremental_patch: false,
             stable_order: false,
+            fixed_blocks: false,
             continue_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,

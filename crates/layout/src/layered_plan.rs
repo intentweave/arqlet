@@ -99,6 +99,35 @@ impl AreaPlan {
             dummies: self.dummies.clone(),
             borders: self.borders.clone(),
             sides: self.sides.clone(),
+            port_offsets: Vec::new(),
+            lane_offsets: Vec::new(),
+            lanes: BTreeMap::new(),
+        }
+    }
+
+    /// `to_stored` with the places the placement computed besides the order (`Snapshot::placement_plans`, `fixedBlocks`).
+    pub fn to_stored_full(&self) -> StoredAreaPlan {
+        StoredAreaPlan {
+            port_offsets: self
+                .port_offsets
+                .iter()
+                .map(|((edge, source), offset)| arqlet_model::StoredPortOffset {
+                    edge: edge.clone(),
+                    source: *source,
+                    offset: *offset,
+                })
+                .collect(),
+            lane_offsets: self
+                .lane_offsets
+                .iter()
+                .map(|((dummy, edge), offset)| arqlet_model::StoredLaneOffset {
+                    dummy: dummy.clone(),
+                    edge: edge.clone(),
+                    offset: *offset,
+                })
+                .collect(),
+            lanes: self.lanes.clone(),
+            ..self.to_stored()
         }
     }
 
@@ -123,9 +152,17 @@ impl AreaPlan {
             sides: stored.sides.clone(),
             fixed: false,
             fixed_borders: false,
-            port_offsets: BTreeMap::new(),
-            lane_offsets: BTreeMap::new(),
-            lanes: BTreeMap::new(),
+            port_offsets: stored
+                .port_offsets
+                .iter()
+                .map(|o| ((o.edge.clone(), o.source), o.offset))
+                .collect(),
+            lane_offsets: stored
+                .lane_offsets
+                .iter()
+                .map(|o| ((o.dummy.clone(), o.edge.clone()), o.offset))
+                .collect(),
+            lanes: stored.lanes.clone(),
         })
     }
 }

@@ -33,6 +33,18 @@ layoutDiagnostics?: Array<string>,
  */
 corridorGaps?: Array<CorridorGap>,
 /**
+ * Provisional (#257, ADR 0035 step 3, `fixedBlocks`): the boxes of the placement before the channels were grown for the
+ * routes (relative to their parents, like `boxes`). `boxes` holds the grown geometry, which a later layout cannot use as
+ * the start of its placement (the growth would be applied twice); a layout with `fixedBlocks` keeps the boxes of the
+ * containers a patch does not touch from here. Written only with that option; omitted when empty.
+ */
+placementBoxes?: { [key in string]: Rect },
+/**
+ * Provisional (`fixedBlocks`): the plans of the placement before the growth (`layered_plans` holds the grown ones, with
+ * the places of the dummies), for the same use as `placement_boxes`. Omitted when empty.
+ */
+placementPlans?: { [key in string]: StoredAreaPlan },
+/**
  * What an edit that laid out only part of the drawing did. Absent for a complete layout, so default output is unchanged.
  */
 editReport?: EditReport | null,
