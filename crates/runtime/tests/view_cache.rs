@@ -199,6 +199,50 @@ fn equal_states_reached_by_different_edits_have_one_key() {
 }
 
 #[test]
+fn directions_of_different_containers_are_both_kept() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &graph(6, 40));
+    let base = first(&store, source);
+    let key = base["viewKey"].as_str().unwrap().to_string();
+    let a = ask(
+        &store,
+        source,
+        1,
+        json!({"viewKey": key, "request": {"op": "direction", "nodeId": "d0", "direction": "lr"}}),
+    );
+    assert_eq!(a["ok"], json!(true), "{a}");
+    let both = ask(
+        &store,
+        source,
+        1,
+        json!({"viewKey": a["viewKey"], "request": {"op": "direction", "nodeId": "d1", "direction": "tb"}}),
+    );
+    assert_eq!(both["ok"], json!(true), "{both}");
+    let only_b = ask(
+        &store,
+        source,
+        1,
+        json!({"viewKey": key, "request": {"op": "direction", "nodeId": "d1", "direction": "tb"}}),
+    );
+    assert_eq!(only_b["ok"], json!(true), "{only_b}");
+    assert_ne!(
+        both["viewKey"], only_b["viewKey"],
+        "two containers, two states"
+    );
+    let read = ask(
+        &store,
+        source,
+        1,
+        json!({"viewKey": both["viewKey"], "request": {"op": "descriptor"}}),
+    );
+    assert_eq!(
+        read["descriptor"]["edits"].as_array().unwrap().len(),
+        2,
+        "{read}"
+    );
+}
+
+#[test]
 fn a_lease_lives_by_the_hosts_time_and_is_extended_on_use() {
     let store = SharedViewStore::default();
     let source = open_source(&store, &graph(6, 40));
@@ -260,6 +304,51 @@ fn a_lease_lives_by_the_hosts_time_and_is_extended_on_use() {
     // A ttl is required.
     let bad = ask(&store, source, 1, json!({"viewKey": key, "lease": {}}));
     assert_eq!(bad["ok"], json!(false));
+}
+
+#[test]
+fn a_given_token_names_one_view_and_an_extension_never_shortens() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &graph(6, 40));
+    let base = first(&store, source);
+    let key = base["viewKey"].as_str().unwrap().to_string();
+    let mine = ask(
+        &store,
+        source,
+        100,
+        json!({"viewKey": key, "lease": {"ttlMs": 50, "token": "t"}, "request": {"op": "toggle", "nodeId": "d0"}}),
+    );
+    assert_eq!(mine["ok"], json!(true), "{mine}");
+    let views = parse(&store.cache_stats())["views"].clone();
+    let theirs = ask(
+        &store,
+        source,
+        100,
+        json!({"viewKey": key, "lease": {"ttlMs": 50, "token": "t"}, "request": {"op": "toggle", "nodeId": "d1"}}),
+    );
+    assert_eq!(theirs["ok"], json!(false), "{theirs}");
+    assert_eq!(theirs["conflict"], json!("lease"));
+    assert_eq!(
+        parse(&store.cache_stats())["views"],
+        views,
+        "the refused copy is dropped"
+    );
+    // The token still reaches the first view, with its edit only.
+    let read = ask(
+        &store,
+        source,
+        120,
+        json!({"leaseToken": "t", "request": {"op": "descriptor"}}),
+    );
+    assert_eq!(
+        read["descriptor"]["edits"].as_array().unwrap().len(),
+        1,
+        "{read}"
+    );
+    assert_eq!(read["lease"]["expiresAt"], json!(170));
+    // A request with an earlier `now` arriving later keeps the end already given.
+    let late = ask(&store, source, 110, json!({"leaseToken": "t"}));
+    assert_eq!(late["lease"]["expiresAt"], json!(170), "{late}");
 }
 
 #[test]

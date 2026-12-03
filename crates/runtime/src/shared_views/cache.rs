@@ -144,6 +144,17 @@ impl SharedViewStore {
             (shared, admitted) = self.keep_shared(&mut book, id);
         }
         if let (Some((ttl, token)), true) = (lease, forked) {
+            // A token the host gives must name one view only: a second view under it would let one holder reach the other's.
+            if let Some(given) = &token {
+                let taken = book.views.iter().any(|(other, e)| {
+                    *other != used && e.lease.as_ref().is_some_and(|l| &l.0 == given)
+                });
+                if taken {
+                    book.views.remove(&used);
+                    return json!({"ok": false, "error": "lease token is in use", "conflict": "lease"})
+                        .to_string();
+                }
+            }
             // The host's view: private, kept by the token.
             if let Some(entry) = book.views.get_mut(&used) {
                 let token = token.unwrap_or_else(|| {
@@ -190,7 +201,7 @@ impl SharedViewStore {
 
     /// A request carrying a lease token: the private view runs it, and the lease is extended from `now`.
     fn on_lease(&self, token: &str, run: &str, now: u64, ttl: Option<u64>) -> String {
-        let (id, ttl) = {
+        let (id, ttl, expires) = {
             let mut book = self.book();
             let used = book.tick();
             let Some((id, entry)) = book
@@ -200,11 +211,13 @@ impl SharedViewStore {
             else {
                 return unknown_lease();
             };
-            let (t, ttl_now, _) = entry.lease.clone().expect("lease");
+            let (t, ttl_now, before) = entry.lease.clone().expect("lease");
             let ttl = ttl.filter(|t| *t > 0).unwrap_or(ttl_now);
-            entry.lease = Some((t, ttl, now.saturating_add(ttl)));
+            // Extending never shortens: requests may arrive out of the order of their `now`.
+            let expires = before.max(now.saturating_add(ttl));
+            entry.lease = Some((t, ttl, expires));
             entry.used = used;
-            (*id, ttl)
+            (*id, ttl, expires)
         };
         let answer = self.view_run(id, run);
         let book = self.book();
@@ -215,7 +228,6 @@ impl SharedViewStore {
         if crate::protocol::peek_field(&answer, "viewKey").is_none() {
             answer = append(answer, "viewKey", &json!(entry.key));
         }
-        let expires = now.saturating_add(ttl);
         let answer = append(
             answer,
             "lease",

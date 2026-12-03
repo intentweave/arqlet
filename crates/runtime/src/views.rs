@@ -334,7 +334,7 @@ pub struct View {
 }
 
 /// Provisional (#368): the edits as the descriptor lists them, reduced to the state they reach: a `toggle` of a node right after
-/// a `toggle` of the same node cancels it, and a `direction` right after a `direction` replaces it. So the same state reached by
+/// a `toggle` of the same node cancels it, and a `direction` right after a `direction` of the same container replaces it. So the same state reached by
 /// different edits has one descriptor and one `viewKey` (the history in `ViewState::edits` stays as it was made). Opened again
 /// from the descriptor, the view replays the reduced list.
 fn normalized_edits(edits: &[Value]) -> Vec<Value> {
@@ -345,7 +345,12 @@ fn normalized_edits(edits: &[Value]) -> Vec<Value> {
             Some(last) if op == "toggle" && last == edit => {
                 out.pop();
             }
-            Some(last) if op == "direction" && last["op"].as_str() == Some("direction") => {
+            // Same container (`nodeId`, absent for the root) and nothing else besides the direction differs.
+            Some(last)
+                if op == "direction"
+                    && last["op"].as_str() == Some("direction")
+                    && same_but_direction(last, edit) =>
+            {
                 out.pop();
                 out.push(edit.clone());
             }
@@ -353,6 +358,22 @@ fn normalized_edits(edits: &[Value]) -> Vec<Value> {
         }
     }
     out
+}
+
+/// Whether two edits differ in nothing but their `direction` field.
+fn same_but_direction(a: &Value, b: &Value) -> bool {
+    match (a.as_object(), b.as_object()) {
+        (Some(a), Some(b)) => {
+            let rest = |m: &serde_json::Map<String, Value>| {
+                m.iter()
+                    .filter(|(k, _)| k.as_str() != "direction")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            rest(a) == rest(b)
+        }
+        _ => false,
+    }
 }
 
 /// The version of the descriptor's form.
