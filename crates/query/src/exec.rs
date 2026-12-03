@@ -168,6 +168,7 @@ fn run_once(
     let run = Run {
         props_reach,
         edge_slot: Cell::new(None),
+        exists_sets: RefCell::new(HashMap::new()),
         guard: Cell::new(false),
         mixed: Cell::new(false),
         budget: Cell::new(limits.max_steps),
@@ -194,9 +195,21 @@ fn run_once(
     (result, run.steps.get(), run.mixed.get())
 }
 
+/// What a run knows of one `EXISTS` with a variable-length step (#415): the steps its start nodes cost one by one so far,
+/// and, once those exceeded the cost of one search from the targets, the answer for every node.
+#[derive(Default)]
+struct MultiSource {
+    spent: u64,
+    /// `(target, reaches)` per node: the node matches the far end of the pattern; the node has a path of `1..=max` edges to
+    /// a target (a target itself is decided by its own search).
+    built: Option<(Vec<bool>, Vec<bool>)>,
+}
+
 struct Run<'a> {
     /// Whether a projection or grouping of an end node's properties may go breadth first (#414); off for the second run.
     props_reach: bool,
+    /// The multi-source answers of the `EXISTS` subqueries of this run (#415), by the address of the `Exists`.
+    exists_sets: RefCell<HashMap<usize, MultiSource>>,
     /// While the expansion of an edge reach runs (#404): the slot its `UNWIND` binds. The step then binds one row per edge
     /// seen within the depth instead of one per path.
     edge_slot: Cell<Option<Slot>>,
@@ -1078,6 +1091,15 @@ impl Run<'_> {
     /// depend on the store's order only.
     fn exists(&self, e: &Exists, outer: &Row) -> Result<bool, QueryError> {
         self.tick(1)?;
+        let multi = exists_multi_decision(e).ok();
+        if let Some((_, from)) = multi {
+            if let Value::Node(a) = &outer[from] {
+                if let Some(answer) = self.multi_answer(e, *a) {
+                    return Ok(answer);
+                }
+            }
+        }
+        let steps_before = self.steps.get();
         let mut row = vec![Value::Null; e.plan.slots];
         for (from, to) in &e.imports {
             row[*to] = outer[*from].clone();
@@ -1087,7 +1109,98 @@ impl Run<'_> {
         let found = self.exists_from(&e.plan, 0, row);
         self.nested.set(self.nested.get() - 1);
         self.slots.set(before);
-        found
+        let found = found?;
+        if let Some((x, _)) = multi {
+            self.multi_account(e, x, self.steps.get().saturating_sub(steps_before))?;
+        }
+        Ok(found)
+    }
+
+    /// The answer of the multi-source search for the start node `a`, once built (#415); `None` before, and for a node that is
+    /// a target itself (its own search decides: a path of one or more edges from it, or a closed one).
+    fn multi_answer(&self, e: &Exists, a: NodeId) -> Option<bool> {
+        let sets = self.exists_sets.borrow();
+        let (target, reaches) = sets.get(&(e as *const Exists as usize))?.built.as_ref()?;
+        let i = a.0 as usize;
+        if target[i] {
+            None
+        } else {
+            Some(reaches[i])
+        }
+    }
+
+    /// Adds the steps one start node's search cost and, when the searches so far cost more than one search from the targets
+    /// would (the nodes and edges of the store), builds that search: the answer for every later start node is then a lookup.
+    /// Steps are deterministic, so is the moment of the switch; the cost is at most twice that of the searches alone.
+    fn multi_account(&self, e: &Exists, x: &Expand, used: u64) -> Result<(), QueryError> {
+        let key = e as *const Exists as usize;
+        {
+            let mut sets = self.exists_sets.borrow_mut();
+            let state = sets.entry(key).or_default();
+            state.spent = state.spent.saturating_add(used);
+            let one_search = (self.store.node_count() + self.store.edge_count()) as u64;
+            if state.built.is_some() || state.spent <= one_search {
+                return Ok(());
+            }
+        }
+        self.nested.set(self.nested.get() + 1);
+        let built = self.multi_build(e, x);
+        self.nested.set(self.nested.get() - 1);
+        let built = built?;
+        if let Some(state) = self.exists_sets.borrow_mut().get_mut(&key) {
+            state.built = Some(built);
+        }
+        Ok(())
+    }
+
+    /// One breadth-first search from all targets at once over the reversed step (#415). A node not a target has a path of
+    /// `1..=max` edges to a target exactly when this search reaches it within `max` edges: a shortest such walk is a simple
+    /// path, so it uses no edge twice, and the edges the step may take depend on nothing in the outer row (see
+    /// [`exists_multi_decision`]).
+    fn multi_build(&self, e: &Exists, x: &Expand) -> Result<(Vec<bool>, Vec<bool>), QueryError> {
+        let n = self.store.node_count();
+        let row = vec![Value::Null; e.plan.slots];
+        let max = x.hops.and_then(|(_, m)| m).map(u64::from);
+        let mut target = vec![false; n];
+        let mut queue: Vec<(NodeId, u64)> = Vec::new();
+        for i in 0..n {
+            self.tick(1)?;
+            let node = NodeId(i as u32);
+            if self.node_matches(node, &x.to_label, &x.to_props, &row)? {
+                target[i] = true;
+                queue.push((node, 0));
+            }
+        }
+        let mut seen = target.clone();
+        let mut reaches = vec![false; n];
+        let reverse = match x.direction {
+            Direction::Out => Direction::In,
+            Direction::In => Direction::Out,
+            Direction::Both => Direction::Both,
+        };
+        let mut next = 0;
+        while next < queue.len() {
+            let (node, depth) = queue[next];
+            next += 1;
+            if max == Some(depth) {
+                continue;
+            }
+            let (start, len) = self.adj_range(node, reverse);
+            for position in start..start + len {
+                let found = self.adj_edge(reverse, position);
+                self.tick(1)?;
+                if !self.edge_fits(x, found.edge, &row, &[])? {
+                    continue;
+                }
+                let other = found.other.0 as usize;
+                if !seen[other] {
+                    seen[other] = true;
+                    reaches[other] = true;
+                    queue.push((found.other, depth + 1));
+                }
+            }
+        }
+        Ok((target, reaches))
     }
 
     fn exists_from(&self, plan: &Plan, i: usize, row: Row) -> Result<bool, QueryError> {
@@ -3290,6 +3403,35 @@ fn decide_rest(
     Err("no DISTINCT projection or count(DISTINCT) after the step: every path is returned")
 }
 
+/// Whether an `EXISTS` may be answered for many start nodes by one search from its targets (#415), with the step and the slot
+/// of the outer row its start is imported from, or why not. The subquery must be one variable-length step of `min` 0 or 1
+/// from an imported node to a free node (not bound to the outer row), whose type, property and end-node conditions are
+/// constants (literals or parameters), so that the targets and the edges the step may take are the same for every start node.
+pub(crate) fn exists_multi_decision(e: &Exists) -> Result<(&Expand, Slot), &'static str> {
+    let [Op::Expand(x)] = e.plan.ops.as_slice() else {
+        return Err("the pattern is not one step");
+    };
+    let Some((min, _)) = x.hops else {
+        return Err("not a variable-length step");
+    };
+    if min > 1 {
+        return Err("min >= 2");
+    }
+    if x.rel_bound || x.to_bound || !x.distinct_from.is_empty() {
+        return Err(
+            "the relationship or the end node is bound, or must differ from another relationship",
+        );
+    }
+    let constant = |(_, v): &(String, Expr)| matches!(v, Expr::Literal(_) | Expr::Param(_));
+    if !x.props.iter().all(constant) || !x.to_props.iter().all(constant) {
+        return Err("a property condition is not a constant");
+    }
+    match e.imports.iter().find(|(_, to)| *to == x.from) {
+        Some((outer, _)) => Ok((x, *outer)),
+        None => Err("the start of the step is not imported"),
+    }
+}
+
 /// Whether the variable-length step at `i` of an existence test may go breadth first: nothing after it reads the edges of
 /// its path (the rest are steps and filters that neither name its relationship slot nor must differ from it).
 fn exists_reach(plan: &Plan, i: usize) -> bool {
@@ -5118,6 +5260,102 @@ mod tests {
             }
         }
         assert!(cut_after > 0);
+    }
+
+    /// `MATCH (a) WHERE EXISTS { (a)-[*min..max]->(b:L {n: 1}) } RETURN a`; with `constant` false the property condition is
+    /// `coalesce(1)`, which is the same value but not a constant of the plan, so every start node has its own search.
+    fn exists_reach_plan(
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        types: &[&str],
+        constant: bool,
+        value: i64,
+    ) -> Plan {
+        use crate::plan::Exists;
+        let mut x = expand(0, 1, 2, direction, types);
+        x.hops = Some((min, max));
+        x.to_label = Some("L".into());
+        let one = if constant {
+            lit(Value::Int(value))
+        } else {
+            Expr::Call(Function::Coalesce, vec![lit(Value::Int(value))])
+        };
+        x.to_props = vec![("n".into(), one)];
+        let sub = Plan {
+            slots: 3,
+            ops: vec![Op::Expand(x)],
+            columns: vec![],
+        };
+        Plan {
+            slots: 2,
+            ops: vec![
+                scan(0),
+                Op::Filter(Expr::Exists(Box::new(Exists {
+                    plan: sub,
+                    imports: vec![(0, 0)],
+                }))),
+            ],
+            columns: vec![Column {
+                name: "a".into(),
+                slot: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn exists_with_a_variable_length_step_is_answered_by_one_search_from_the_targets_and_equals_the_per_start_search(
+    ) {
+        let exists_of = |p: &Plan| match &p.ops[1] {
+            Op::Filter(Expr::Exists(e)) => (**e).clone(),
+            _ => unreachable!(),
+        };
+        let mut compared = 0;
+        for seed in 0..10u64 {
+            // Larger than the cost of one search after a few start nodes, so the switch happens inside the query.
+            let graph = Gen::new(seed + 300, 12 + seed as u32 % 5, 6 + seed as u32 * 2 % 17);
+            for direction in [Direction::Out, Direction::In, Direction::Both] {
+                for types in [&[][..], &["R"][..]] {
+                    for min in 0..=2 {
+                        for max in [Some(1), Some(2), Some(4), None] {
+                            let fast = exists_reach_plan(min, max, direction, types, true, 1);
+                            let slow = exists_reach_plan(min, max, direction, types, false, 1);
+                            assert_eq!(exists_multi_decision(&exists_of(&fast)).is_ok(), min <= 1);
+                            assert!(exists_multi_decision(&exists_of(&slow)).is_err());
+                            let go = |p: &Plan| {
+                                execute(p, &graph, &BTreeMap::new(), Limits::default())
+                                    .unwrap()
+                                    .rows
+                            };
+                            assert_eq!(
+                                go(&fast),
+                                go(&slow),
+                                "seed {seed} {direction:?} {types:?} *{min}..{max:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 10 * 3 * 2 * 3 * 4);
+    }
+
+    #[test]
+    fn exists_with_many_start_nodes_costs_one_search_where_one_search_per_start_node_does_not() {
+        // 400 nodes and no target: every start node searches the part of the graph it reaches (a large one) for nothing.
+        let graph = Gen::new(7, 400, 1200);
+        let fast = exists_reach_plan(1, Some(6), Direction::Out, &[], true, 7);
+        let slow = exists_reach_plan(1, Some(6), Direction::Out, &[], false, 7);
+        let (a, fast_steps) =
+            execute_counted(&fast, &graph, &BTreeMap::new(), Limits::default(), false);
+        let (b, slow_steps) =
+            execute_counted(&slow, &graph, &BTreeMap::new(), Limits::default(), false);
+        assert_eq!(a.unwrap().0.rows, b.unwrap().0.rows);
+        assert!(
+            fast_steps * 3 < slow_steps,
+            "one search: {fast_steps}, per start: {slow_steps}"
+        );
     }
 
     #[test]

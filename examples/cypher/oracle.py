@@ -655,6 +655,25 @@ def cases():
     add("edges-07", "org-chart", "MATCH (a)-[r:`reports to`*1..2]-(b) UNWIND r AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len(edge_ids_of(["reports to"], 1, 2, "both")(g))), ["c"], note="#404: undirected over a tree")
     add("edges-08", "layerweave-code", "MATCH (a)-[r:calls*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["calls"], 1, 3)(g))], ["i"], ordered=True, note="#404: a graph with cycles, self-loops and a parallel edge")
 
+    # #415: EXISTS with a variable-length step, answered for all start nodes by one search from the targets once the
+    # per-start searches cost more than that (the spike graph is small enough that the switch happens within the query).
+    def who_reaches(g, start_kind, kinds, lo, hi, direction, pred, negate=False):
+        out = []
+        for p in g.nodes.values():
+            if p["kind"] != start_kind:
+                continue
+            hit = any(pred(g.nodes[e]) for _, e, _ in trail_ends(g, kinds, lo, hi, direction, {p["id"]}))
+            if hit != negate:
+                out.append(p)
+        return out
+
+    add("reachx-01", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 1, 3, "out", lambda m: m["name"] == "Bob")], ["n.name"], payload=P, note="#415: Ann and Cid reach Bob; Bob only through the cycle (a target decides by its own search)")
+    add("reachx-02", "spike", "MATCH (n:Person) WHERE EXISTS { (n)<-[:KNOWS*1..2]-(:Person {name: 'Ann'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 1, 2, "in", lambda m: m["name"] == "Ann")], ["n.name"], payload=P, note="#415: the other direction")
+    add("reachx-03", "spike", "MATCH (n:Person) WHERE NOT EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Dee'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 1, 3, "out", lambda m: m["name"] == "Dee", negate=True)], ["n.name"], payload=P, note="#415: NOT EXISTS; nobody reaches Dee over KNOWS")
+    add("reachx-04", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*0..2]-(:Person {name: 'Cid'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 0, 2, "both", lambda m: m["name"] == "Cid")], ["n.name"], payload=P, note="#415: undirected, min 0 (a start that is a target is a path of no edges)")
+    add("reachx-05", "layerweave-code", "MATCH (n:function) WHERE EXISTS { (n)-[:calls*1..3]->(:function {label: 'run'}) } RETURN count(n)", "supported", lambda g: count(len(who_reaches(g, "function", ["calls"], 1, 3, "out", lambda m: m["label"] == "run"))), ["count(n)"], note="#415: a graph of 148 nodes, two nodes called `run`")
+    add("reachx-06", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*2..3]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 2, 3, "out", lambda m: m["name"] == "Bob")], ["n.name"], payload=P, note="#415: min 2 keeps the search per start node")
+
     add("exists-18", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(g.nodes[e["target"]]["name"] == "Bob" for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="the pattern form of EXISTS, with a property of the far node")
     add("exists-19", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name", "supported", lambda g: who(g, nested), ["n.name"], payload=P, note="EXISTS inside the WHERE of an EXISTS")
     add("exists-20", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name", "supported", lambda g: [["Dee"]], ["n.name"], payload=P, note="a null variable matches nothing: the rows without m are dropped, Dee's m is Ann")

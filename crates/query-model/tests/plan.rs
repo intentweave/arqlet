@@ -238,6 +238,16 @@ fn the_edges_of_a_reach_set_go_breadth_first_and_say_so() {
 }
 
 #[test]
+fn an_exists_with_a_variable_length_step_names_the_multi_source_search() {
+    has(
+        "MATCH (a:a) WHERE EXISTS { (a)-[*1..3]->(:b {score: 1}) } RETURN a.id",
+        &["multi-source: once the searches of the start nodes"],
+    );
+    let text = plan("MATCH (a:a) WHERE EXISTS { (a)-[*2..3]->(:b {score: 1}) } RETURN a.id");
+    assert!(!text.contains("multi-source"), "{text}");
+}
+
+#[test]
 fn exists_and_union_and_optional_are_nested() {
     has(
         "MATCH (a:a) WHERE EXISTS { (a)-[*1..3]->(:b {score: 1}) } RETURN a.id",

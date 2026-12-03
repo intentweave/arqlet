@@ -16,8 +16,8 @@
 //! can seek, never on the machine: it is the same natively and in WASM. Variables are slots (`s0`, `s1`, …).
 
 use crate::exec::{
-    edge_reach_decision, exists_decision, id_conjunct, later_filter, reach_decision,
-    reach_decision_with,
+    edge_reach_decision, exists_decision, exists_multi_decision, id_conjunct, later_filter,
+    reach_decision, reach_decision_with,
 };
 use crate::plan::{AggFunc, BinOp, CmpOp, Exists, Expand, Expr, Function, Op, Plan, Slot, SortKey};
 use crate::store::{Direction, GraphStore, PropertyRange, SeekProbe};
@@ -242,6 +242,13 @@ impl Cx<'_> {
                 pad(depth),
                 imp.join(", ")
             );
+            if exists_multi_decision(x).is_ok() {
+                let _ = writeln!(
+                    out,
+                    "{}multi-source: once the searches of the start nodes have cost more than one search from the targets (the store's nodes and edges), one reverse search from all targets answers every start node that is not a target itself",
+                    pad(depth + 1)
+                );
+            }
             self.ops(plan, depth + 1, out, Mode::Exists);
             return;
         }
