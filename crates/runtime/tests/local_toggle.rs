@@ -1,0 +1,436 @@
+//! `localToggle` (provisional, ADR 0037): a toggle in a view that lifts its edges continues the earlier drawing. Off by
+//! default, and then nothing changes; a toggle it cannot continue is laid out as before.
+use arqlet_runtime::dispatch;
+use serde_json::{json, Value};
+
+fn call(request: Value) -> Value {
+    serde_json::from_str(&dispatch(&request.to_string())).unwrap()
+}
+
+/// Six packages of three files of four functions: calls in a file, between files, a cycle over the packages, a self-loop and
+/// parallel edges.
+fn graph() -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for p in 0..6 {
+        nodes.push(json!({"id": format!("p{p}"), "kind": "package", "label": format!("p{p}")}));
+        for f in 0..3 {
+            let file = format!("p{p}f{f}");
+            nodes.push(
+                json!({"id": file, "kind": "file", "label": file, "parentId": format!("p{p}")}),
+            );
+            for s in 0..4 {
+                nodes.push(json!({"id": format!("{file}s{s}"), "kind": "fn", "label": format!("s{s}"), "parentId": file}));
+                if s > 0 {
+                    edges.push(json!({"id": format!("{file}e{s}"), "kind": "calls",
+                        "source": format!("{file}s{}", s - 1), "target": format!("{file}s{s}")}));
+                }
+            }
+            if f > 0 {
+                edges.push(json!({"id": format!("p{p}g{f}"), "kind": "calls",
+                    "source": format!("p{p}f{}s3", f - 1), "target": format!("{file}s0")}));
+            }
+        }
+        let next = (p + 1) % 6;
+        edges.push(json!({"id": format!("x{p}"), "kind": "calls",
+            "source": format!("p{p}f0s1"), "target": format!("p{next}f2s2")}));
+        edges.push(json!({"id": format!("y{p}"), "kind": "calls",
+            "source": format!("p{p}f0s1"), "target": format!("p{next}f2s2")}));
+        edges.push(json!({"id": format!("z{p}"), "kind": "calls",
+            "source": format!("p{p}f1s0"), "target": format!("p{}f1s1", (p + 2) % 6)}));
+    }
+    edges.push(json!({"id": "loop", "kind": "calls", "source": "p0f0s0", "target": "p0f0s0"}));
+    json!({"nodes": nodes, "edges": edges})
+}
+
+fn import(options: Value) -> Value {
+    let mut opts = json!({"levelOfDetail": {"depth": 0}});
+    for (k, v) in options.as_object().unwrap() {
+        opts[k] = v.clone();
+    }
+    let r = call(json!({"op": "import", "graph": graph(), "limit": 100, "options": opts}));
+    assert_eq!(r["ok"], true, "{r}");
+    r["snapshot"].clone()
+}
+
+fn toggled(s: &Value, id: &str) -> Value {
+    let r = call(json!({"op": "toggle", "snapshot": s, "nodeId": id,
+        "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]}));
+    assert_eq!(r["ok"], true, "{r}");
+    r["snapshot"].clone()
+}
+
+fn diagnostic(s: &Value, start: &str) -> Option<String> {
+    s["layoutDiagnostics"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|d| d.starts_with(start))
+        .map(String::from)
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap()
+}
+
+/// The drawing is valid: no geometry issue, every route orthogonal and joining the ports of its edge, and a route for each
+/// resolved edge.
+fn assert_valid(s: &Value) {
+    assert_eq!(
+        s["geometryIssues"].as_array().map_or(0, Vec::len),
+        0,
+        "{}",
+        s["geometryIssues"]
+    );
+    let routes = s["routes"].as_array().unwrap();
+    let edges = s["graph"]["edges"].as_array().unwrap();
+    assert_eq!(
+        routes.len(),
+        edges.iter().filter(|e| !e["target"].is_null()).count()
+    );
+    for r in routes {
+        let p = r["points"].as_array().unwrap();
+        for w in p.windows(2) {
+            let d = |k: &str| (num(&w[0][k]) - num(&w[1][k])).abs();
+            assert!(d("x") < 1e-6 || d("y") < 1e-6, "slanted {r}");
+        }
+    }
+    let ports = s["resolvedPorts"].as_array().unwrap();
+    for e in edges.iter().filter(|e| !e["target"].is_null()) {
+        let route = routes.iter().find(|r| r["id"] == e["id"]).expect("a route");
+        let pts = route["points"].as_array().unwrap();
+        for (end, at) in [("source", &pts[0]), ("target", &pts[pts.len() - 1])] {
+            let port = ports
+                .iter()
+                .find(|p| p["edgeId"] == e["id"] && p["endpoint"] == end)
+                .unwrap();
+            assert!((num(&at["x"]) - num(&port["position"]["x"])).abs() < 1e-6);
+            assert!((num(&at["y"]) - num(&port["position"]["y"])).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn off_by_default_and_omitted() {
+    let s = import(json!({}));
+    assert!(s["options"].get("localToggle").is_none());
+    let on = import(json!({"localToggle": true}));
+    assert_eq!(on["options"]["localToggle"], true);
+    // Off, a toggle is the layout it always was: no local diagnostic.
+    let t = toggled(&s, "p0");
+    assert!(diagnostic(&t, "Local toggle").is_none());
+    assert_valid(&t);
+}
+
+#[test]
+fn expand_and_collapse_continue_the_drawing() {
+    let s = import(json!({"localToggle": true}));
+    let a = toggled(&s, "p0");
+    let note = diagnostic(&a, "Local toggle:").expect("continued locally");
+    assert!(note.contains("carried along"), "{note}");
+    assert_valid(&a);
+    assert!(num(&a["boxes"]["p0"]["width"]) >= num(&s["boxes"]["p0"]["width"]));
+    // Revision rules: the revision stays, the layout version goes up.
+    assert_eq!(a["revision"], s["revision"]);
+    assert_eq!(
+        a["layoutVersion"].as_u64().unwrap(),
+        s["layoutVersion"].as_u64().unwrap() + 1
+    );
+    // A deep container with its ancestors open; the self-loop keeps its route.
+    let b = toggled(&a, "p0f0");
+    assert!(diagnostic(&b, "Local toggle:").is_some());
+    assert_valid(&b);
+    assert!(b["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "loop"));
+    // Close it again: the other boxes close up to where they were before it opened.
+    let c = toggled(&b, "p0f0");
+    assert_valid(&c);
+    for id in ["p1", "p2", "p3"] {
+        assert_eq!(c["boxes"][id], a["boxes"][id], "{id} closes up");
+    }
+}
+
+#[test]
+fn deterministic_and_stale_requests_refused() {
+    let s = import(json!({"localToggle": true}));
+    let a = toggled(&s, "p1");
+    let b = toggled(&s, "p1");
+    assert_eq!(a, b);
+    let stale = call(json!({"op": "toggle", "snapshot": a, "nodeId": "p1",
+        "expectedRevision": 99, "expectedLayoutVersion": a["layoutVersion"]}));
+    assert_eq!(stale["ok"], false);
+}
+
+#[test]
+fn a_toggle_it_cannot_continue_is_laid_out_as_before() {
+    // `fixedBlocks` needs the global pass: declined, and the result is the full layout of the toggled view.
+    let pins = json!({"stableOrder": true, "fixedBlocks": true});
+    let mut with = pins.clone();
+    with["localToggle"] = json!(true);
+    let s = import(with);
+    let a = toggled(&s, "p0");
+    assert!(
+        diagnostic(&a, "Local toggle declined").is_some(),
+        "{}",
+        a["layoutDiagnostics"]
+    );
+    assert_valid(&a);
+    let plain = import(pins);
+    let b = toggled(&plain, "p0");
+    assert_eq!(a["boxes"], b["boxes"]);
+    assert_eq!(a["routes"], b["routes"]);
+}
+
+/// No two boxes of one area overlap.
+fn assert_no_overlap(s: &Value) {
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let parent = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["parentId"].as_str().map(String::from))
+    };
+    let boxes = s["boxes"].as_object().unwrap();
+    for (a, ra) in boxes {
+        for (b, rb) in boxes {
+            if a >= b || parent(a) != parent(b) {
+                continue;
+            }
+            let apart = num(&ra["x"]) + num(&ra["width"]) <= num(&rb["x"]) + 1e-9
+                || num(&rb["x"]) + num(&rb["width"]) <= num(&ra["x"]) + 1e-9
+                || num(&ra["y"]) + num(&ra["height"]) <= num(&rb["y"]) + 1e-9
+                || num(&rb["y"]) + num(&rb["height"]) <= num(&ra["y"]) + 1e-9;
+            assert!(apart, "{a} and {b} overlap");
+        }
+    }
+}
+
+#[test]
+fn collapse_closes_up_and_cycles_do_not_drift() {
+    let start = import(json!({"localToggle": true}));
+    let mut current = start.clone();
+    for _ in 0..4 {
+        for id in ["p0", "p0f0", "p0f0", "p0"] {
+            current = toggled(&current, id);
+            assert_valid(&current);
+            assert_no_overlap(&current);
+            assert!(diagnostic(&current, "Local toggle:").is_some());
+        }
+        // The same boxes as before the cycle: the neighbours closed up as far as they had been pushed.
+        assert_eq!(current["boxes"], start["boxes"]);
+    }
+    // Opening two containers, then closing the first, overlaps nothing and is deterministic.
+    let a = toggled(&toggled(&start, "p1"), "p2");
+    let b = toggled(&a, "p1");
+    assert_no_overlap(&b);
+    assert_valid(&b);
+    assert_eq!(b, toggled(&toggled(&toggled(&start, "p1"), "p2"), "p1"));
+}
+
+/// Absolute boxes (x, y, width, height) of the snapshot's nodes.
+fn absolute(s: &Value) -> std::collections::BTreeMap<String, (f64, f64, f64, f64)> {
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let boxes = s["boxes"].as_object().unwrap();
+    let parent = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["parentId"].as_str().map(String::from))
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (id, b) in boxes {
+        let (mut x, mut y) = (num(&b["x"]), num(&b["y"]));
+        let mut at = parent(id);
+        while let Some(p) = at {
+            x += num(&boxes[&p]["x"]);
+            y += num(&boxes[&p]["y"]);
+            at = parent(&p);
+        }
+        out.insert(id.clone(), (x, y, num(&b["width"]), num(&b["height"])));
+    }
+    out
+}
+
+/// Every route end lies on the border of its box and leaves it on the side of its port; no route runs through the inside of a
+/// box that is not an end of the edge or a container of one (the corners of the crossing are the router's business).
+fn assert_geometry(s: &Value, what: &str) {
+    let a = absolute(s);
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let parent = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["parentId"].as_str().map(String::from))
+    };
+    let ancestors = |id: &str| {
+        let mut set = vec![id.to_string()];
+        let mut at = parent(id);
+        while let Some(p) = at {
+            set.push(p.clone());
+            at = parent(&p);
+        }
+        set
+    };
+    let edges = s["graph"]["edges"].as_array().unwrap();
+    for e in edges.iter().filter(|e| !e["target"].is_null()) {
+        let route = s["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == e["id"])
+            .unwrap();
+        let pts: Vec<(f64, f64)> = route["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (num(&p["x"]), num(&p["y"])))
+            .collect();
+        for (end, at, next) in [
+            ("source", pts[0], pts[1]),
+            ("target", pts[pts.len() - 1], pts[pts.len() - 2]),
+        ] {
+            let node = e[end].as_str().unwrap();
+            let port = s["resolvedPorts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["edgeId"] == e["id"] && p["endpoint"] == end)
+                .unwrap();
+            let (x, y, w, h) = a[node];
+            let eps = 1e-3;
+            let (in_x, in_y) = (
+                at.0 >= x - eps && at.0 <= x + w + eps,
+                at.1 >= y - eps && at.1 <= y + h + eps,
+            );
+            let ok = match port["side"].as_str().unwrap() {
+                "left" => (at.0 - x).abs() < eps && in_y && next.0 < at.0 - eps,
+                "right" => (at.0 - x - w).abs() < eps && in_y && next.0 > at.0 + eps,
+                "top" => (at.1 - y).abs() < eps && in_x && next.1 < at.1 - eps,
+                _ => (at.1 - y - h).abs() < eps && in_x && next.1 > at.1 + eps,
+            };
+            assert!(
+                ok,
+                "{what}: {end} of {} is off the border of {node}: {at:?} box {:?}",
+                e["id"], a[node]
+            );
+        }
+        let own: Vec<String> = ancestors(e["source"].as_str().unwrap())
+            .into_iter()
+            .chain(ancestors(e["target"].as_str().unwrap()))
+            .collect();
+        for w in pts.windows(2) {
+            let (x0, x1) = (w[0].0.min(w[1].0), w[0].0.max(w[1].0));
+            let (y0, y1) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            for (id, (x, y, bw, bh)) in &a {
+                if own.contains(id) {
+                    continue;
+                }
+                let inside =
+                    x1 > x + 1e-3 && x0 < x + bw - 1e-3 && y1 > y + 1e-3 && y0 < y + bh - 1e-3;
+                assert!(!inside, "{what}: route of {} runs through {id}", e["id"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn ports_stay_on_the_border_seed_128() {
+    // Found by fuzzing PR 421: a lane of a container's border node, pushed beyond the container, put a port far outside its box.
+    let graph: Value = serde_json::from_str(include_str!("local_toggle_seed128.json")).unwrap();
+    let r = call(json!({"op": "import", "graph": graph, "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let mut s = r["snapshot"].clone();
+    for id in ["p0", "p0f2", "p1", "p0f2", "p0f3", "p0f1"] {
+        s = toggled(&s, id);
+        // Continued locally, not declined into a full layout (which would hide a wrong port).
+        assert!(
+            diagnostic(&s, "Local toggle:").is_some(),
+            "{id}: {:?}",
+            diagnostic(&s, "Local toggle declined")
+        );
+        assert_geometry(&s, id);
+        assert_no_overlap(&s);
+    }
+}
+
+/// A small deterministic generator (an LCG) of graphs of three levels, and a fixed walk of toggles over each.
+fn fuzz_graph(seed: u64) -> (Value, Vec<String>, u64) {
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = move |bound: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % bound.max(1)
+    };
+    let (mut nodes, mut edges, mut leaves, mut containers) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for p in 0..3 + next(3) {
+        let pid = format!("p{p}");
+        nodes.push(json!({"id": pid, "kind": "package", "label": pid}));
+        containers.push(pid.clone());
+        for f in 0..1 + next(4) {
+            let fid = format!("{pid}f{f}");
+            nodes.push(json!({"id": fid, "kind": "file", "label": fid, "parentId": pid}));
+            containers.push(fid.clone());
+            for s in 0..1 + next(5) {
+                let sid = format!("{fid}s{s}");
+                nodes.push(json!({"id": sid, "kind": "fn", "label": sid, "parentId": fid}));
+                leaves.push(sid);
+            }
+        }
+    }
+    for i in 0..leaves.len() as u64 + next(leaves.len() as u64) {
+        let (a, b) = (
+            next(leaves.len() as u64) as usize,
+            next(leaves.len() as u64) as usize,
+        );
+        edges.push(json!({"id": format!("e{i}"), "kind": "calls", "source": leaves[a], "target": leaves[b]}));
+    }
+    let walk = next(1 << 40);
+    (json!({"nodes": nodes, "edges": edges}), containers, walk)
+}
+
+#[test]
+fn deterministic_fuzz_keeps_ports_on_borders_and_overlaps_out() {
+    let mut local = 0;
+    let mut total = 0;
+    for seed in 0..150u64 {
+        let (graph, containers, walk) = fuzz_graph(seed);
+        let r = call(json!({"op": "import", "graph": graph, "limit": 100,
+            "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
+        assert_eq!(r["ok"], true, "{r}");
+        let mut s = r["snapshot"].clone();
+        let mut w = walk;
+        for step in 0..16 {
+            w = w
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let id = &containers[((w >> 33) % containers.len() as u64) as usize];
+            let visible = s["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["id"] == id.as_str());
+            if !visible {
+                continue;
+            }
+            s = toggled(&s, id);
+            total += 1;
+            if diagnostic(&s, "Local toggle:").is_some() {
+                local += 1;
+            }
+            let what = format!("seed {seed} step {step} {id}");
+            assert_geometry(&s, &what);
+            assert_no_overlap(&s);
+        }
+    }
+    assert!(total >= 60, "{total} toggles");
+    // Measured: 1250 of 1250 local; with the lane filter off, 1240 of 1250 (99.2 %).
+    assert!(local * 1000 >= total * 995, "{local} of {total} local");
+}

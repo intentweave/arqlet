@@ -234,3 +234,64 @@ that the result stays identical (or an option), and is not done.
   channels at the root need their own incremental repair.
 - Real views are bounded (`limit`): the spike laid out whole graphs.
 - Sample size: 3 to 5 patch positions, one synthetic shape. A larger sweep is needed before a decision.
+
+## Addendum: `localToggle` (2026-12-03)
+
+A toggle in a view that lifts its edges (`levelOfDetail`, `communities`) lays the whole view out again today (438 ms at 11 781
+nodes for opening one package, 8 ms at 2 772;
+[toggle-local-20261203.md](../../benchmarks/results/toggle-local-20261203.md)). In such a view every edge joins two siblings, so
+an area is self-contained and the inside of an opened container needs no border ports: outer edges end at its frame.
+`LayoutOptions::localToggle` (provisional, off, omitted when off; the runtime sets the internal `continue_toggle` for the one
+layout of a toggle) uses that:
+
+- Placement: the existing continued placement. The opened container is a new area, laid out on its own; the areas above it keep
+  their boxes and `push_grown` moves what lies right of and below a grown child. A closed container lets the others close up
+  (the inverse push, only when that overlaps no box of the area, else it leaves its room; a child that grew in one direction
+  and shrank in the other pushes by its growth only), so ten expand/collapse cycles return to the same boxes and area
+  ([results](../../benchmarks/results/toggle-local-20261203.md), "Closing up on collapse"). Routes with a bend where the map
+  folds (a box closed up) are built again.
+- Routes (`crates/layout/src/local_toggle.rs`): the push is read as a map of the plane (each coordinate moves by the shift of the
+  last box edge of the area at or before it). Routes of unchanged edges are mapped; their ends are re-attached to the ports with
+  one jog; a route is kept if it stays orthogonal and clear of the boxes of its area. Ports of boxes that kept their size and
+  edges are the earlier ports moved with the box; only the changed nodes (the container, its children) are resolved, from the
+  plan's lanes and order. Edges without an earlier route (the inside of the container) are built from the plan's sections; edges
+  whose carried route failed are built the same way when there are at most 24, else repaired.
+- Gate and fallback: `Local toggle declined: ...` (the layout returns it, `compute_mode_plain` passes it on instead of leaving
+  single pass, the runtime lays the view out as before) for fixedBlocks, pins, bundles, buses, hubs, straight edges, explicit
+  ports, an edge between containers, an area without a plan, or more than a quarter of the routes repaired. Not gated:
+  crossings and bends against a full layout (counting them over all routes costs more than the toggle).
+- Not built: re-expanding with the inner drawing of the earlier revision (the inside is laid out again, 9 to 10 routes at 11 781
+  nodes), the post-pass that straightens lines through a border, ports without a resolution step. Checked: all 15 default
+  fingerprints identical, native against WASM for a toggle chain (`tools/platform-parity.mjs`).
+
+### Review fixes (PR 421)
+
+- Ports of containers take no lane from the plan during a toggle: the lane of a border node is plan geometry that a push moves
+  with the boxes but not with the container's size, and it could put a port far outside its box. The order stays the plan's, the
+  ports are spread along the side.
+- `complete` checks every route end: on the border of its box, on the side of its port, the route going outwards or along the
+  border, never into the box (a segment of length 0 is skipped). A route that fails is drawn again by the repair; the toggle is
+  declined (full layout) only if a port itself is off its border or the repair does not help. The decline text names the side, the
+  port, the first route points and the box.
+- The 11 declines of the end check in 3 090 fuzz toggles (0.36 %) were routes built from the plan's sections whose channel lay
+  inside a box that had just grown (first segment from a Right port running left into the box; for example seed 499, step 8: the
+  channel x of the earlier drawing). The port side was right, the resolver is not at fault: such a route was repaired later in the
+  pipeline when not declined. With the repair of failing routes in `complete`, the fuzz has 3 089 of 3 090 local (the last
+  declined because 3 of 5 routes of a small view had to be repaired) and 3 570 of 3 570, 0 findings. Not understood to the end:
+  why the construction takes the earlier channel for an edge at a container that grew (the plan's dummies are pushed with the
+  boxes of the area; the construction may read the channels from the boxes it was given).
+
+### Gate for new routes, and the toggles without a diagnostic
+
+- Decline statistics ([toggle-declines-20261203.md](../../benchmarks/results/toggle-declines-20261203.md), branch `toggle-declines`)
+  found 10 local toggles with more line-node hits than the full toggle and 3 with a geometry issue. `complete` now checks every
+  new or changed route (built, repaired, or drawn again after the end check) against the boxes of its area (siblings, containers
+  with everything in them, and its own ends, which it may only leave along the border), and declines when the drawing has more
+  geometry issues than the one before. Only those routes are tested, against the boxes of their area. Repeating the sweep:
+  0 of 1 092 local toggles in lifted views have more hits or issues (10 before), 1 092 of 1 138 are local (96.0 %; 97.0 % before,
+  the difference is the gate declining toggles that were wrong), fuzz unchanged (3 089 of 3 090 and 3 570 of 3 570, 0 findings),
+  12 000 nodes 15 to 29 ms.
+- The 4 toggles without any local diagnostic were not declined early. The generic edit check in `compute_counted` ran after the local
+  layout: when a local result has more routes through nodes than the drawing before, it lays the whole view out again and takes
+  that if it has fewer, silently. A toggle now says so (`Local toggle declined: the local result ran N routes through nodes ...`).
+  That check only runs when the repair was used, so it did not cover the cases above; the gate does.

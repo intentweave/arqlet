@@ -870,7 +870,7 @@ async function loadInitial(){
  const {groups,...plain}=graph;
  const projected=erProjection(plain);
  const extra={...(budget>0?{visibleNodeBudget:budget}:{}),...(communities>0?{communities}:{}),...(packed?{packComponents:{}}:{}),...(communities>0&&Number($('hub-links').value)>0?{communityHubs:{minLinks:Math.round(Number($('hub-links').value))}}:{}),
-  ...(domainGroups&&groups?{groups}:{}),...(collapseFirst!==''?{levelOfDetail:{depth:Number(collapseFirst)}}:{})};
+  ...(domainGroups&&groups?{groups}:{}),...(collapseFirst!==''?{levelOfDetail:{depth:Number(collapseFirst)}}:{}),...($('local-toggle').checked?{localToggle:true}:{})};
  // Live mode animates from scratch: the import keeps the stress placement (no forces) and turns force-directed behaviour
  // on; reset() then switches the forces on, and the settling animates the drawing from the stress into their equilibrium.
  if($('live').checked)Object.assign(extra,{organicForces:false,forceDirected:true});
@@ -902,6 +902,7 @@ $('communities').onchange=()=>{$('example-info').textContent='';reset();};
 $('hub-links').onchange=()=>{if(Number($('communities').value)>0){$('example-info').textContent='';reset();}};
 $('pack-components').onchange=()=>{$('example-info').textContent='';reset();};
 $('domain-groups').onchange=()=>{$('example-info').textContent='';reset();};
+$('local-toggle').onchange=()=>{$('example-info').textContent='';reset();};
 $('initial-collapse').onchange=()=>{$('example-info').textContent='';reset();};
 // Scene geometry comes from the engine; the demo waits for it before the first draw.
 let sceneRun=null;
