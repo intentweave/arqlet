@@ -14,7 +14,8 @@
 //!
 //! Prints one JSON line per patch kind (means over the samples).
 use arqlet_layout::abstract_routing::{self, Plan};
-use arqlet_layout::layered_plan::{AreaPlan, LayeredPlans};
+use arqlet_layout::border_contract;
+use arqlet_layout::layered_plan::LayeredPlans;
 use arqlet_model::{Graph, LayoutOptions};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -207,63 +208,6 @@ fn lay_out(doc: &Value) -> Layout {
     }
 }
 
-fn content_key(plan: &AreaPlan) -> String {
-    let skip: BTreeSet<&String> = plan.borders.values().chain(plan.sides.values()).collect();
-    let ranks: Vec<Vec<&String>> = plan
-        .ranks
-        .iter()
-        .map(|r| r.iter().filter(|e| !skip.contains(e)).collect::<Vec<_>>())
-        .filter(|r| !r.is_empty())
-        .collect();
-    format!(
-        "{}{}{:?}{:?}{:?}",
-        plan.vertical, plan.reversed, ranks, plan.chains, plan.reversed_links
-    )
-}
-
-/// The membership of the ranks and the chains, without the order inside a rank (what stays when only the order moves).
-fn content_set_key(plan: &AreaPlan) -> String {
-    let skip: BTreeSet<&String> = plan.borders.values().chain(plan.sides.values()).collect();
-    let ranks: Vec<BTreeSet<&String>> = plan
-        .ranks
-        .iter()
-        .map(|r| {
-            r.iter()
-                .filter(|e| !skip.contains(e))
-                .collect::<BTreeSet<_>>()
-        })
-        .filter(|r| !r.is_empty())
-        .collect();
-    format!(
-        "{}{}{:?}{:?}",
-        plan.vertical, plan.reversed, ranks, plan.chains
-    )
-}
-
-fn contract_key(plan: &AreaPlan) -> String {
-    let by_dummy: BTreeMap<&String, (&str, &String)> = plan
-        .borders
-        .iter()
-        .map(|(e, d)| (d, ("b", e)))
-        .chain(plan.sides.iter().map(|(e, d)| (d, ("s", e))))
-        .collect();
-    let rows: Vec<(usize, Vec<(&str, &String)>)> = plan
-        .ranks
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            (
-                i,
-                r.iter()
-                    .filter_map(|e| by_dummy.get(e).copied())
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .filter(|(_, r)| !r.is_empty())
-        .collect();
-    format!("{rows:?}")
-}
-
 /// Per area: (elements of the ranks, sections, assignments).
 fn units(l: &Layout) -> BTreeMap<String, (usize, usize, usize)> {
     let mut u: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
@@ -323,66 +267,22 @@ struct Row {
     after_ms: f64,
 }
 
-fn stable(
-    a: &str,
-    own: &BTreeMap<&str, (bool, bool)>,
-    children: &BTreeMap<&str, Vec<&str>>,
-) -> bool {
-    if own.get(a).is_some_and(|o| !(o.0 && o.1)) {
-        return false;
-    }
-    children
-        .get(a)
-        .is_none_or(|cs| cs.iter().all(|c| stable(c, own, children)))
-}
-
 /// `doc` is the patched graph (a patch adds leaves or edges only, so its containment is the one of both layouts).
 fn compare(doc: &Value, before: &Layout, after: &Layout) -> Row {
-    let parents = parent_of(doc);
-    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (c, p) in &parents {
-        if let Some(p) = p {
-            children.entry(p.as_str()).or_default().push(c.as_str());
-        }
-    }
-    let areas: Vec<&String> = before
-        .plans
-        .keys()
-        .filter(|k| after.plans.contains_key(*k) && k.as_str() != "<root>")
+    let area_of: BTreeMap<String, String> = parent_of(doc)
+        .into_iter()
+        .map(|(id, p)| (id, p.unwrap_or_else(|| "<root>".into())))
         .collect();
-    let mut own: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
-    for a in &areas {
-        let (x, y) = (&before.plans[*a], &after.plans[*a]);
-        own.insert(
-            a.as_str(),
-            (
-                content_key(x) == content_key(y),
-                contract_key(x) == contract_key(y),
-            ),
-        );
-    }
-    if std::env::var_os("BC_DEBUG").is_some() {
-        let (mut r, mut r_set, mut c, mut rl, mut d) = (0, 0, 0, 0, 0);
-        for a in &areas {
-            let (x, y) = (&before.plans[*a], &after.plans[*a]);
-            r += (x.ranks != y.ranks) as usize;
-            fn sorted(p: &AreaPlan) -> Vec<BTreeSet<&String>> {
-                p.ranks.iter().map(|v| v.iter().collect()).collect()
-            }
-            r_set += (sorted(x) != sorted(y)) as usize;
-            c += (x.chains != y.chains) as usize;
-            rl += (x.reversed_links != y.reversed_links) as usize;
-            d += (x.borders != y.borders || x.sides != y.sides) as usize;
-        }
-        eprintln!("differ: ranks {r} (as sets {r_set}) chains {c} reversed {rl} borders/sides {d}");
-    }
-    let n = areas.len() as f64;
+    let st = border_contract::compare(
+        &border_contract::contracts(&before.plans),
+        &border_contract::contracts(&after.plans),
+        &area_of,
+    );
+    let count = |set: &BTreeSet<String>| set.iter().filter(|a| a.as_str() != "<root>").count();
+    let root = before.plans.contains_key("<root>") && after.plans.contains_key("<root>");
+    let n = (st.compared - usize::from(root)) as f64;
     let pct = |k: usize| 100. * k as f64 / n.max(1.);
-    let sub: BTreeSet<&str> = areas
-        .iter()
-        .map(|a| a.as_str())
-        .filter(|a| stable(a, &own, &children))
-        .collect();
+    let sub: BTreeSet<&str> = st.subtree.iter().map(String::as_str).collect();
     let (ub, ua) = (units(before), units(after));
     let (mut tp, mut tr, mut lp, mut lr) = (0f64, 0f64, 0f64, 0f64);
     for (a, v) in &ua {
@@ -400,20 +300,17 @@ fn compare(doc: &Value, before: &Layout, after: &Layout) -> Row {
     let e = shared.len().max(1) as f64;
     Row {
         containers: n,
-        content: pct(own.values().filter(|o| o.0).count()),
-        content_set: pct(areas
-            .iter()
-            .filter(|a| content_set_key(&before.plans[**a]) == content_set_key(&after.plans[**a]))
-            .count()),
-        contract: pct(own.values().filter(|o| o.1).count()),
-        both: pct(own.values().filter(|o| o.0 && o.1).count()),
-        subtree: pct(sub.len()),
+        content: pct(count(&st.content)),
+        content_set: pct(count(&st.membership)),
+        contract: pct(count(&st.contract)),
+        both: pct(count(&st.both)),
+        subtree: pct(count(&st.subtree)),
         edges: shared.len() as f64,
         path: 100. * path as f64 / e,
         lane: 100. * lane as f64 / e,
         place_local: 100. * lp / tp.max(1.),
         route_local: 100. * lr / tr.max(1.),
-        changed_areas: n - sub.len() as f64,
+        changed_areas: n - count(&st.subtree) as f64,
         after_ms: after.millis as f64,
     }
 }

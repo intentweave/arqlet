@@ -38,7 +38,7 @@ Means over 3 to 5 patch positions, plan compared before and after, whole graph, 
   their ranks as sets, 99.4 to 100 % of the edges keep their section sequence. The order inside the ranks is the weak point.
 - One node and one edge in a container: at 11 781 nodes 99.9 % of the containers keep content and contract, and 99.9 % of the
   edges keep path and lane. At 2772 nodes 0.0 %: the order of nearly every container moves although the membership does not
-  (a cascade; cause not investigated, hypothesis: the hierarchical order is one global sweep).
+  (a cascade; cause found, see the next section).
 - Patches with edges across containers change the contract on the path between the ends: 37 to 69 % stable containers at 11 781
   nodes (RemoveAcross 37 %, OneAcross 50 %, TenSpread 69 %), 0 to 9 % at 2772.
 - Over the 8 measured graphs (6 small benchmark inputs and the 2 synthetic ones), containers keeping content and contract: 70 %
@@ -47,6 +47,20 @@ Means over 3 to 5 patch positions, plan compared before and after, whole graph, 
 - Estimate of the share of work in unchanged blocks (units, not time), synthetic 11 781, one node in a container: placement 81 %,
   routing 66 %; the rest is the root and the chain above the change. Applied to the baseline's phases this would be about 3 to 5
   s instead of 13 s. It is an estimate only; nothing was built or timed.
+
+### Cause of the cascade (found)
+
+The default orders all areas together in `hierarchy_order::hierarchical_sweep` (`crates/layout/src/hierarchy_order.rs`, 5 runs in
+single pass). Run 0 starts from the given per-area order, run 1 sweeps the other way, run 2 from the top ranks reversed,
+runs 3 and 4 from every rank of every area shuffled with one xorshift stream (`hierarchy_order.rs:1007` to `1024`). The fewest
+crossings win (`:1044`). At 2772 nodes run 4 (shuffled) wins over run 0 by 76 crossings (0.24 %); at 11 781 nodes run 0 wins by
+1519 (0.33 %). A shuffled winner is a function of the whole random stream, which one added node shifts for every later area: the
+membership stays (99.7 %) and the order of nearly every container changes. So the plan's order is unstable exactly when a
+shuffled restart wins, a coin flip between near-equal crossings, and the 11 781-node case is stable only because run 0 won
+there (cross-container patches leave 37 to 50 % even there). Details and the trace: the results file, section "Cause of the
+order cascade". Fixes, none built, each changes the default output and needs an option and a gate: (1) seed the shuffle per
+area and rank so it is local to an area (cheap, but not byte-identical); (2) let run 0 win unless a shuffle wins by a margin, or
+start the runs from the previous plan on a patch (may cost a little crossings, 0.24 % measured here). They are step 4 below.
 
 So the idea works where the plan's order is stable under the patch, and only there. Whether it is in a given view is not
 a property of the approach but of the ordering, and the spike shows both regimes.
@@ -76,11 +90,11 @@ but stability that makes a block reusable is a deliberate move that pays only if
 
 Option name provisional: `LayoutOptions::borderContracts` (omitted when false, so default outputs stay byte-identical).
 
-1. Contract extraction (pure, no change of output): a `BorderContract` per container from the `AreaPlan` (border and side
-   nodes by rank and order, lane per crossing edge) and a content key; the session keeps them with the snapshot (a hash per
-   container, not the plans). Test: unchanged graph, all stable.
-2. Plan comparison on a patch: the set of stable blocks (subtree rule above). Diagnostic output in the layout diagnostics.
-   Test: matches the spike's numbers on the synthetic graphs.
+1. Contract extraction (pure, no change of output): `crates/layout/src/border_contract.rs` (built as a diagnostic, tests only
+   so far): an `AreaContract` per container from the `AreaPlan` (border and side nodes by rank and order, content key). Still
+   open: the session keeping them with the snapshot (a hash per container, not the plans), and the lane per crossing edge.
+2. Plan comparison on a patch: `border_contract::compare` gives the set of stable blocks (subtree rule above); unit tests for
+   the same graph, a patch inside a container, and concurrent runs. Still open: the output in the layout diagnostics.
 3. Block reuse in placement and routing: stable blocks are rigid boxes with fixed ports; placement and routing run for the rest. The
    result must equal the full layout of the same plan up to translation of blocks (property test on small graphs). Physical
    size of a changed descendant makes its ancestors changed, as in the spike.
@@ -117,8 +131,8 @@ that overflows on 32-bit. Fixed blocks are translated by exact differences of th
 
 ## Open questions
 
-- Why the order cascades at 2772 nodes and not at 11 781 (not investigated); whether a stable order is a property of
-  the graph shape or of the sweep.
+- How many views have a shuffled restart as the winner, and how much quality (crossings, bends) fixes 1 and 2 cost on the
+  benchmark views; the cascade is understood, its price is not measured.
 - How much the root and its ancestors cost physically (the estimate leaves 19 to 34 % of the work there); whether the
   channels at the root need their own incremental repair.
 - Real views are bounded (`limit`): the spike laid out whole graphs.

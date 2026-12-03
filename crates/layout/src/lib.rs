@@ -4,6 +4,7 @@ use arqlet_model::math::PortableMath;
 pub mod abstract_routing;
 mod block_placement;
 mod border_alignment;
+pub mod border_contract;
 mod bus;
 mod bus_layout;
 mod bus_line;

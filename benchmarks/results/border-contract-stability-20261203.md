@@ -104,8 +104,7 @@ RemoveNear / RemoveAcross = 1 edge removed inside one container / across contain
 - The order is not. Across the 8 graphs the mean over containers that keep content and contract is 70 % (OneInFile), 37 %
   (OneAcross), 46 % (TenInOne), 28 % (TenSpread). It depends strongly on the case and not monotonically on size:
   synthetic-3000, OneInFile: 0.0 % (the order of nearly every container moves, content as sets 99.7 % unchanged); synthetic-12000,
-  OneInFile: 99.9 %. The cause of the cascade at 3000 is not investigated (hypothesis: the hierarchical order is one global
-  sweep, so a change of the order at the top permutes the border order, and so the inside, of every container below it).
+  OneInFile: 99.9 %. The cause of the cascade at 3000 is a random restart that wins by a hair (next section).
 - A patch that adds an edge across containers (OneAcross, RemoveAcross, TenSpread) changes the contract of every container on the
   path between the ends and the common ancestor, and with it their subtree; on synthetic-12000 that leaves 37 to 69 % of the
   containers stable where the in-file patches leave 99.8 %.
@@ -124,3 +123,39 @@ Small samples (3 to 5 positions), one seed, one synthetic shape, whole graph (no
 not the physical layout: a container with an unchanged plan could still move if its parent's channel changes its offset
 (that is a translation, not a relayout), or change its size if a descendant changed (counted as changed here). No
 timing of any block-wise relayout exists. The benchmark inputs are small and mostly flat; they say little about code-like views.
+
+## Cause of the order cascade (investigated 2026-12-03, follow-up)
+
+Found by a temporary trace (an `eprintln` in `hierarchical_sweep`, reverted, not committed; `BC_TRACE`, base layout of the
+synthetic graph, `--profile fast`). The default single pass orders all areas together in `hierarchy_order::hierarchical_sweep`
+(`crates/layout/src/hierarchy_order.rs`, called at `crates/layout/src/lib.rs:5288`; `RUNS_SINGLE_PASS` = 5 runs). Run 0 starts from
+the given order (the per-area order, local), run 1 sweeps the other way, run 2 starts from the top ranks reversed, runs 3 and 4
+start from every rank of every area shuffled (`hierarchy_order.rs:1007` to `1024`: one xorshift stream seeded from the run number
+and `order_seed`, consumed rank by rank over `model.areas` in map order). The fewest crossings win, ties keep the earlier run
+(`hierarchy_order.rs:1044`). Crossings of the five runs (the function is called twice per import with the same result):
+
+| graph | before | run 0 | run 1 | run 2 | run 3 | run 4 | winner |
+|---|---|---|---|---|---|---|---|
+| synthetic 2772 nodes | 38182 | 31763 | 32364 | 31763 | 34291 | 31687 | run 4 (shuffled), by 76 (0.24 %) |
+| synthetic 11781 nodes | 480571 | 458075 | 466644 | 459997 | 459594 | 462690 | run 0 (given order), by 1519 (0.33 %) |
+
+So the winner is a coin flip between near-tied runs. When run 0 wins, the result is the given, local order: a patch moves only
+what it touches (99.9 % stable). When a shuffled run wins (2772 nodes), the result is the product of a stream of random numbers
+that is consumed over every rank of every area: one added node changes the length of one rank and so shifts the stream for
+every area after it in map order, which gives a different shuffle everywhere, a different winner order, and a changed order in
+nearly every container (0.0 % stable) with the membership unchanged (99.7 %). This is not size dependent in itself: the
+12 000 case also leaves 50 % (OneAcross) to 37 % (RemoveAcross) when a patch with a cross-container edge lets a shuffled run
+win; whether run 0 or a shuffle wins in a given view is an accident of near-equal crossings.
+
+Not the cause (checked in the code): `Mode::Chooser` and the auto choice (`singlePassAuto`) do not run in this path; the
+earlier order is passed (`placement_order.rs` `follow_order`) but `hierarchical_sweep` starts every shuffled run from scratch;
+`hierarchical_order` in `layered_plan.rs` (global layering) is not called by the default.
+
+Fixes (none built; each changes the default output, so each needs a gate and an option):
+1. Seed each shuffle per area and rank (a hash of area id, rank index, run, `order_seed`) instead of one stream: the shuffles
+   become local, so a patch no longer re-shuffles untouched areas. Cheap (a few lines at `hierarchy_order.rs:1008` to `1022`).
+   Not byte-identical to today: the shuffles differ, so views where a shuffled run wins change their order.
+2. Prefer run 0 with a margin (a shuffled run must win by more than some share of the crossings), or with a previous plan, start
+   only the runs from it: keeps the order of untouched areas, may cost crossings (here 0.2 %).
+3. Both: stability where it is cheap, plus a warm start for the patch. The quality gates decide; the cost measured here is the
+   0.24 % crossings between run 0 and the winner at 2772 nodes.
