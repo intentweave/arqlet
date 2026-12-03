@@ -283,6 +283,13 @@ incrementalPatch?: boolean,
  */
 stableOrder?: boolean,
 /**
+ * Provisional (#257, ADR 0035 step 3): with `stableOrder`, a layout that continues an earlier drawing with every node
+ * placed again (a `patch`) keeps the containers whose content and border contract the patch does not change as fixed
+ * blocks: their inner boxes are taken over from the earlier drawing, and only the changed containers, the chain to
+ * the root and the root are placed again. Without `stableOrder` it does nothing. Omitted when off.
+ */
+fixedBlocks?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

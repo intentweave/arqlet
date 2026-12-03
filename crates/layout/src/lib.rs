@@ -5384,7 +5384,9 @@ fn compute_once(
                 // again, the others keep their boxes.
                 if fixed_dirty.is_some() {
                     for (area, plan) in &run.plans {
-                        if earlier_ranks.get(area).is_some_and(|old| *old != plan.ranks)
+                        if earlier_ranks
+                            .get(area)
+                            .is_some_and(|old| *old != plan.ranks)
                             && reused.contains(area)
                         {
                             moved_blocks.push(area.clone());
@@ -5406,7 +5408,10 @@ fn compute_once(
                         if area.as_str() != "<root>" && !again.insert(id.to_string()) {
                             break;
                         }
-                        at = parent_of.get(id).map(String::as_str).filter(|p| *p != "<root>");
+                        at = parent_of
+                            .get(id)
+                            .map(String::as_str)
+                            .filter(|p| *p != "<root>");
                     }
                 }
                 fixed_note = Some(format!(
@@ -5538,19 +5543,6 @@ fn compute_once(
                 );
             }
         }
-    }
-    if fixed_dirty.is_some() && std::env::var_os("BC_FIXCHECK").is_some() { // TMPDBG
-        let mut b2 = BTreeMap::new();
-        let mut p2 = run.plans.clone();
-        let mut ch2 = Vec::new();
-        let mut seeds2 = run.capacity_seeds.clone();
-        place(None, graph, &index, &mut b2, true, dirty, &mut ch2, &mut orientations.clone(), optimize, options, minimum, &gaps, &mut run.search, &mut p2, &mut ordering, &mut seeds2);
-        let mut diff = 0; let mut first = None;
-        for (id, r) in &b2 { match boxes.get(id) { Some(q) if (q.x-r.x).abs()<1e-6 && (q.y-r.y).abs()<1e-6 && (q.width-r.width).abs()<1e-6 && (q.height-r.height).abs()<1e-6 => {}, other => { diff += 1; if first.is_none() { first = Some((id.clone(), r.clone(), other.cloned())); } } } }
-        eprintln!("TMPDBG fresh vs kept boxes: {} of {} differ, first {:?}", diff, b2.len(), first);
-        let mut pd = 0; let mut pfirst = None;
-        for (a, p) in &p2 { match run.plans.get(a) { Some(q) if q.ranks == p.ranks && q.dummies == p.dummies && q.borders == p.borders && q.chains==p.chains => {}, _ => { pd += 1; if pfirst.is_none() { pfirst = Some(a.clone()); } } } }
-        eprintln!("TMPDBG plans differ {} of {} first {:?}", pd, p2.len(), pfirst);
     }
     if options.single_pass && options.abstract_routing {
         // Each area was placed on its own; a border node now takes the lane of its edge outside or inside, where the edge
@@ -5795,7 +5787,11 @@ fn compute_once(
         let mut snapshot = completed.snapshot;
         if options.fixed_blocks && options.stable_order {
             snapshot.placement_boxes = input.boxes.clone();
-            snapshot.placement_plans = input.layered_plans.clone();
+            snapshot.placement_plans = run
+                .plans
+                .iter()
+                .map(|(area, plan)| (area.clone(), plan.to_stored_full()))
+                .collect();
         }
         apply_buses(&mut snapshot);
         snapshot.geometry_issues.extend(input.geometry_issues);
@@ -6545,7 +6541,10 @@ fn fixed_block_dirty(
         return Err("needs single pass with abstract routing and the hierarchical order".into());
     }
     if previous.placement_boxes.is_empty() || previous.placement_plans.is_empty() {
-        return Err("the earlier drawing has no placement boxes (it was laid out without the option)".into());
+        return Err(
+            "the earlier drawing has no placement boxes (it was laid out without the option)"
+                .into(),
+        );
     }
     if !pins.is_empty() || !graph.buses.is_empty() || !previous.graph.buses.is_empty() {
         return Err("pins or buses".into());
@@ -6577,8 +6576,7 @@ fn fixed_block_dirty(
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
-    let new_nodes: BTreeMap<&str, &Node> =
-        graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let new_nodes: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let old_edges: BTreeMap<&str, &Edge> = previous
         .graph
         .edges

@@ -2,7 +2,7 @@
 
 Date: 2026-12-03.
 Status: proposed (draft after a measurement spike). Built behind `stableOrder` (2026-12-03, provisional, off): fix 2 of the cascade, see
-[Fix 2 built: `stableOrder`](#fix-2-built-stableorder). Steps 3 to 5 are not built; no default changes.
+[Fix 2 built: `stableOrder`](#fix-2-built-stableorder). Step 3 is built in part (placement only) behind `fixedBlocks`, see [Step 3 built (placement)](#step-3-built-placement-fixedblocks); routing reuse, step 5 and rule 4 are not built; no default changes.
 
 Related: [ADR 0029](0029-patch-into-bus-views.md) (patch; option B and its rule 4), [ADR 0017](0017-area-border-legs.md)
 (sides, legs), [ADR 0016](0016-single-pass-default-gate.md) (gates), [ADR 0019](0019-engine-interface.md) (sessions), #257
@@ -128,6 +128,46 @@ identical answers for `threads` 1 and 4 and for repeated runs, every edge keeps 
 layout-version rules and stale refusal, the order of untouched files stays), `border_contract::tests` in the layout crate; all
 pass in the debug profile.
 
+## Step 3 built (placement): `fixedBlocks`
+
+Built 2026-12-03 as a provisional option, `LayoutOptions::fixedBlocks` (default off, omitted when off; it does nothing without
+`stableOrder`). Why its own option: it changes what a snapshot carries (below) and what a patch lays out, and `stableOrder`
+alone must keep meaning "the order only". Measurements: [fixed-blocks-20261203.md](../../benchmarks/results/fixed-blocks-20261203.md).
+
+What it does (`compute_once` in `crates/layout/src/lib.rs`, `fixed_block_dirty`): when a layout continues an earlier drawing with
+`stableOrder` (a patch) and the earlier drawing came from a layout with `fixedBlocks`, the untouched containers are blocks.
+
+- *Touched* = a new, changed or removed node (its former parent too), an end of a new, changed or removed edge, and every
+  container above them. A container not touched has the same content and the same edges at its border; its subtree is a block.
+  The decision is made on the graph difference, before any plan exists, and a container that held a layered area without a
+  matching stored plan is touched. The patch falls back to the whole placement when options, pins, buses or anything beside
+  nodes and edges differ, when the earlier drawing has no placement state, or when more than half the containers are touched.
+- The placement runs for the touched containers and the root only (`place` with the touched set as its dirty set, which already
+  returned the size of a container it was not asked to lay out again). The blocks keep their boxes and their plans.
+- The hierarchical order runs over all plans as with `stableOrder` (it is global and the border contracts agree through it).
+  A block whose order it changes is no block: it and its ancestors are placed again (`Fixed blocks: ... blocks moved by the
+  order` in the diagnostics). The backward-edge rebuild places only the touched containers again.
+- Not everything a block needs is kept in the earlier snapshot. `boxes` and `layeredPlans` hold the geometry after the growth
+  of the channels for the routes; used as the start of a placement, the growth would be applied twice (the first experiment drew
+  18 % more bends). With the option the snapshot therefore also carries `placementBoxes` (the boxes before the growth) and
+  `placementPlans` (the plans before the growth, with the places the placement computed: port offsets, lane offsets, lanes),
+  written only with `stableOrder` and `fixedBlocks`, omitted otherwise. The first version without the port and lane offsets drew
+  18 % more bends, with them it draws fewer than an import. The payload of a snapshot grows by about the size of `boxes` plus
+  the plans.
+- The completion (plan, growth, construction, finalization) is unchanged: it still routes the whole view. Routing reuse of the
+  blocks (step 3's second half) is not built; routing is now the largest part of a patch.
+- Quality gate in the runtime (`fixed_blocks_acceptable`, `patch.rs`): the result is taken only if it has no more geometry issues
+  or line-node hits than the drawing before and not more than 2 % (plus 10 and 6 per edge added or removed) above its crossings
+  and bends; otherwise the patch is laid out again without the option and says so. This is a heuristic against the earlier
+  drawing: an import of the patched view is not computed in the engine. Against an import the measured patches differ by
+  at most 0.7 % in crossings (see the results file).
+- Side effect, default path: the hierarchical sweep no longer clones all plans (it copies the ranks and puts them back when
+  the sweep gains nothing). The output is identical (15 default fingerprints, release, threads 1 and 4).
+
+Open: routing reuse (the construction, growth and finalization of untouched blocks), a local hierarchical sweep (it still
+visits all areas; about 30 ms at 2772 nodes), a mixed-axes view (the option follows `stableOrder`'s uniform-axis guard), and an
+import with the option whose `placementBoxes` double the payload for views that are never patched.
+
 ## Build steps, each behind an option, off by default
 
 Option name provisional: `LayoutOptions::borderContracts` (omitted when false, so default outputs stay byte-identical).
@@ -137,7 +177,7 @@ Option name provisional: `LayoutOptions::borderContracts` (omitted when false, s
    open: the session keeping them with the snapshot (a hash per container, not the plans), and the lane per crossing edge.
 2. Plan comparison on a patch: `border_contract::compare` gives the set of stable blocks (subtree rule above); unit tests for
    the same graph, a patch inside a container, and concurrent runs. Still open: the output in the layout diagnostics.
-3. Block reuse in placement and routing: stable blocks are rigid boxes with fixed ports; placement and routing run for the rest. The
+3. Block reuse in placement and routing (placement built as `fixedBlocks`, routing open): stable blocks are rigid boxes with fixed ports; placement and routing run for the rest. The
    result must equal the full layout of the same plan up to translation of blocks (property test on small graphs). Physical
    size of a changed descendant makes its ancestors changed, as in the spike.
 4. Plan with kept contracts (the warm start above): built as `stableOrder` (see above) for uniform-axis views; open for mixed axes,

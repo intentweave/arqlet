@@ -1019,6 +1019,34 @@ pub struct StoredAreaPlan {
     /// parent's flow uses, when the parent's flow runs across this area's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sides: BTreeMap<String, String>,
+    /// Provisional (`fixedBlocks`, only in `Snapshot::placement_plans`): the places of the ports along their node sides, by
+    /// edge and end, which the placement computed and the ports take.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_offsets: Vec<StoredPortOffset>,
+    /// Provisional (`fixedBlocks`, only in `Snapshot::placement_plans`): where an edge crosses a dummy, by dummy and edge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lane_offsets: Vec<StoredLaneOffset>,
+    /// Provisional (`fixedBlocks`, only in `Snapshot::placement_plans`): the lane of every element.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lanes: BTreeMap<String, usize>,
+}
+/// See `StoredAreaPlan::port_offsets`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StoredPortOffset {
+    pub edge: String,
+    pub source: bool,
+    pub offset: f64,
+}
+/// See `StoredAreaPlan::lane_offsets`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StoredLaneOffset {
+    pub dummy: String,
+    pub edge: String,
+    pub offset: f64,
 }
 /// A link of a stored plan with the dummies it passes (see `StoredAreaPlan::chains`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
