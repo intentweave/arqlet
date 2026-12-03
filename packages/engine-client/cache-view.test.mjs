@@ -112,3 +112,56 @@ test('an older revision is the host\'s to serve: a loadProperties that has no hi
   await view.release();
   await cache.close();
 });
+
+test('a revision another use brought to the session reaches the controller at the next refresh', {skip}, async () => {
+  const {state, source} = database();
+  const cache = createSourceCache({source, engine});
+  const view = await cache.view('d1');
+  await view.controller.select({nodeId: 'a'});
+  state.revision = 2;
+  state.extra = 1;
+  // Another user of the source moves the shared session; this handle's own refresh then finds nothing to do.
+  await cache.use('d1', () => 1);
+  assert.equal((await view.refresh()).how, 'unchanged');
+  const ids = (view.controller.getState().scene?.nodes ?? []).map(n => n.id);
+  assert.ok(ids.includes('x0'), `the controller took the other user's revision: ${ids}`);
+  await view.release();
+  await cache.close();
+});
+
+test('an entry ended while pinned is a clear error until refresh binds the handle again', {skip}, async () => {
+  const {source} = database();
+  const cache = createSourceCache({source, engine});
+  const view = await cache.view('d1');
+  await view.controller.select({nodeId: 'a'});
+  assert.equal(await cache.evict('d1'), true);
+  const refused = await view.controller.select({nodeId: 'b'});
+  assert.equal(refused.ok, false);
+  await assert.rejects(() => view.session.scene(), e => e.code === 'evicted');
+  assert.equal(typeof view.session.scene, 'function', 'never "not a function"');
+  await view.refresh();
+  assert.equal((await view.controller.select({nodeId: 'b'})).ok, true);
+  assert.equal((await view.session.scene()).nodes.length > 0, true);
+  assert.deepEqual(cache.stats().sources.map(s => s.sourceId), ['d1']);
+  await view.release();
+  await cache.close();
+});
+
+test('release unpins even when the controller throws on cancel', {skip}, async () => {
+  const {source} = database();
+  const small = createSourceCache({source, engine, budgetBytes: 1});
+  const need = await small.view('d1').then(() => assert.fail('admitted'), e => e.need);
+  await small.close();
+  const probe = createSourceCache({source, engine});
+  await probe.use('d1', () => 1);
+  const size = probe.stats().heldBytes;
+  await probe.close();
+  const cache = createSourceCache({source, engine, budgetBytes: Math.max(need, size + need - 1)});
+  const view = await cache.view('d1');
+  view.controller.cancel = () => { throw new Error('boom'); };
+  await assert.rejects(() => view.release(), /boom/);
+  await view.release(); // idempotent
+  await cache.use('d2', () => 1); // d1 is not pinned any more: it goes for d2
+  assert.deepEqual(cache.stats().sources.map(s => s.sourceId), ['d2']);
+  await cache.close();
+});
