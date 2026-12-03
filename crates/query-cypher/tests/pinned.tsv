@@ -46,6 +46,18 @@ ok:5e05376311618639	MATCH (n:directory) RETURN count(n)
 ok:04f00e55382080e4	MATCH (a)-[r:calls]-(b) RETURN count(*)
 ok:ead57c0c252761da	MATCH ()-[r]->() RETURN count(r)
 ok:35618d905f84f37e	MATCH (n) WHERE n.nope IS NULL RETURN count(n)
+ok:e26c2c7b7a2033de	MATCH (n) RETURN n.id LIMIT 10
+ok:5c4112433436244d	MATCH (n:function) RETURN n.id SKIP 2 LIMIT 3
+ok:1765cf2bae3c0169	MATCH (n) RETURN n.id LIMIT 0
+ok:7b4bc6ebecc33c05	MATCH (n) RETURN DISTINCT n.label LIMIT 5
+ok:62c2ce95ca92d114	MATCH (a)-[r:calls]->(b) RETURN a.id, b.id LIMIT 7
+ok:ae8da0b0a381f34d	MATCH (a)-[r:calls]->(b) WHERE b.label = 'run' RETURN a.id SKIP 1 LIMIT 3
+ok:1882ee61a3b7b5f6	MATCH (n) RETURN n.id LIMIT 1000
+ok:33f763fe4192bdd2	MATCH ()-[r]->() RETURN count(*)
+ok:8c89624eed572d3f	MATCH (a)-[r]->(b) RETURN count(r) AS c
+ok:b6e5dd1525653283	MATCH ()-[r:calls]->() RETURN count(*)
+ok:a0a557d61a43cbb9	MATCH ()-[r:nothing]->() RETURN count(r)
+ok:38665b5ea9ad11aa	MATCH (a)-[r]->(b) RETURN count(*) + 1 AS c
 ok:953c775b87eb6886	MATCH (n:function) RETURN count(n)
 ok:69e8368c29b3fcff	MATCH (a)-[r:calls]->(b) RETURN count(r)
 ok:93025ce86f8204a8	MATCH (a)-[r]->(a) RETURN a.label ORDER BY a.label

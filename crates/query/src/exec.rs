@@ -115,6 +115,20 @@ pub fn execute_partial_report(
     run_plan(plan, store, params, limits, true)
 }
 
+/// [`execute_partial_report`] (with `partial`) or [`execute`] (without) that also gives the steps the run counted, whether it
+/// succeeded or not (provisional, #411): deterministic, the primary measure of the work a query did. A run that failed on the
+/// work budget counts one step more than the budget. Not part of the answer unless a host asks for it.
+pub fn execute_counted(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> (Result<(ResultSet, bool, bool), QueryError>, u64) {
+    let (result, steps) = run_plan_counted(plan, store, params, limits, partial);
+    (result, steps)
+}
+
 fn run_plan(
     plan: &Plan,
     store: &dyn GraphStore,
@@ -122,6 +136,16 @@ fn run_plan(
     limits: Limits,
     partial: bool,
 ) -> Result<(ResultSet, bool, bool), QueryError> {
+    run_plan_counted(plan, store, params, limits, partial).0
+}
+
+fn run_plan_counted(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> (Result<(ResultSet, bool, bool), QueryError>, u64) {
     let run = Run {
         budget: Cell::new(limits.max_steps),
         nested: Cell::new(0),
@@ -137,9 +161,14 @@ fn run_plan(
         locals: RefCell::new(Vec::new()),
         adj: RefCell::new(Adjacency::new(store.node_count())),
         first_only: Cell::new(false),
+        cap: Cell::new(usize::MAX),
+        cap_hit: Cell::new(false),
+        cap_stopped: Cell::new(false),
     };
-    let result = run.run(plan)?;
-    Ok((result, run.truncated.get(), run.exceeded.get()))
+    let result = run
+        .run(plan)
+        .map(|result| (result, run.truncated.get(), run.exceeded.get()));
+    (result, run.steps.get())
 }
 
 struct Run<'a> {
@@ -167,6 +196,14 @@ struct Run<'a> {
     adj: RefCell<Adjacency>,
     /// Set while the last step of an existence test runs: a variable-length step may stop at its first end node.
     first_only: Cell<bool>,
+    /// First-k (#413): while the operations before a `LIMIT` run for a prefix of the rows, how many rows each producer (a scan,
+    /// an expansion) hands on at most; `usize::MAX` otherwise.
+    cap: Cell<usize>,
+    /// Set when a producer stopped at the cap, so the rows are a prefix of the full run's and maybe not all of them.
+    cap_hit: Cell<bool>,
+    /// Set by `arrive` right before it returns the error that unwinds a walk at the cap; the expansion that called it takes
+    /// the rows found so far (no real error ever sets it).
+    cap_stopped: Cell<bool>,
 }
 
 impl Run<'_> {
@@ -193,15 +230,66 @@ impl Run<'_> {
     }
 
     /// The rows after the last operation of `plan`, starting with `rows` before `plan.ops[start]`.
+    ///
+    /// First-k (provisional, #413): when a `LIMIT` follows only operations that hand on their rows one by one (see
+    /// [`first_k_range`]), the operations before it run for a prefix of the rows first: each scan and expansion stops after
+    /// `cap` rows, and the cap grows (times four) until the prefix holds `skip + limit` rows or nothing was cut. The rows are
+    /// those of the full run, in its order, so `SKIP` and `LIMIT` then give its answer; only the work that was not needed is left
+    /// out (and, with it, the errors it would have met).
     fn rows_from(
         &self,
         plan: &Plan,
         start: usize,
+        rows: Vec<Row>,
+        main: bool,
+    ) -> Result<Vec<Row>, QueryError> {
+        if start == 0 && !self.partial && self.nested.get() == 0 && self.cap.get() == usize::MAX {
+            if let Some((end, need)) = self.first_k(plan) {
+                let mut cap = need.saturating_mul(2).max(8);
+                let prefix = loop {
+                    self.cap.set(cap);
+                    self.cap_hit.set(false);
+                    let found = self.rows_range(plan, 0, end, rows.clone(), main);
+                    self.cap.set(usize::MAX);
+                    let found = found?;
+                    if !self.cap_hit.get() || found.len() >= need {
+                        break found;
+                    }
+                    cap = cap.saturating_mul(4);
+                };
+                return self.rows_range(plan, end, plan.ops.len(), prefix, main);
+            }
+        }
+        self.rows_range(plan, start, plan.ops.len(), rows, main)
+    }
+
+    /// Where the first-k run of `plan` ends and how many rows it needs (`skip + limit`), or `None` when it does not apply or
+    /// the counts are not plain numbers (the operations then run as they are and report the error).
+    fn first_k(&self, plan: &Plan) -> Option<(usize, usize)> {
+        let (end, limit) = first_k_range(plan)?;
+        let steps = self.steps.get();
+        let counts = (|| {
+            let skip = match plan.ops.get(end) {
+                Some(Op::Skip(e)) => self.count(e, "SKIP").ok()?,
+                _ => 0,
+            };
+            Some(skip.saturating_add(self.count(limit, "LIMIT").ok()?))
+        })();
+        self.steps.set(steps);
+        Some((end, counts?))
+    }
+
+    /// The rows after `plan.ops[..end]`, starting with `rows` before `plan.ops[start]`.
+    fn rows_range(
+        &self,
+        plan: &Plan,
+        start: usize,
+        end: usize,
         mut rows: Vec<Row>,
         main: bool,
     ) -> Result<Vec<Row>, QueryError> {
         let mut i = start;
-        while i < plan.ops.len() {
+        while i < end {
             let op = &plan.ops[i];
             let reach = matches!(op, Op::Expand(_)) && reach_only(plan, i);
             // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
@@ -213,6 +301,14 @@ impl Run<'_> {
                             self.within_row_limit(rows.len())?;
                             i += used;
                             continue;
+                        }
+                        if edge_count_shape(plan) {
+                            if let Some(out) = self.edge_count_from_store(plan)? {
+                                rows = out;
+                                self.within_row_limit(rows.len())?;
+                                i += 3;
+                                continue;
+                            }
                         }
                         if let Some(Op::Aggregate { keys, aggregates }) = plan.ops.get(1) {
                             if let Some(out) =
@@ -260,6 +356,15 @@ impl Run<'_> {
             i += used;
         }
         Ok(rows)
+    }
+
+    /// Whether a producer that has `found` rows stops (first-k, #413); then the rows are a prefix, and it says so.
+    fn capped(&self, found: usize) -> bool {
+        let stop = found >= self.cap.get() && self.nested.get() == 0;
+        if stop {
+            self.cap_hit.set(true);
+        }
+        stop
     }
 
     /// `n` steps of the work budget, one after the other: where a scan would have counted them one by one, it stops at
@@ -315,12 +420,12 @@ impl Run<'_> {
     }
 
     /// `MATCH (n[:L] {id: X})` and `MATCH (n[:L]) WHERE n.id = X [AND …]` (X a literal or parameter), and label scans:
-    /// visits only the candidate nodes (the nodes of that id, the nodes of that label), in the order of the scan. A property
-    /// seek or a label scan counts the steps the full scan would have counted, so rows, order, errors and the budget are the
-    /// scan's. An id seek (provisional, #390) counts what it does instead: one step for the lookup of each input row and one
-    /// for each candidate it yields (and one more for each of them the fused `WHERE` filter is evaluated for), so that a work
-    /// budget below the node count serves an anchored query; its rows, their order and its errors are the scan's. Returns the
-    /// rows and how many operations it took (2 when the `WHERE` filter was fused in).
+    /// visits only the candidate nodes (the nodes of that id, the nodes of that label, the nodes a property seek names), in
+    /// the order of the scan. Every seek counts what it does (provisional, #390 for the id seek, #416 for the others): one step
+    /// for the lookup of each input row and one for each candidate it yields (and one more for each of them the fused `WHERE`
+    /// filter is evaluated for), so that a work budget below the node count serves an anchored query; its rows, their order
+    /// and the row limit are the scan's. Returns the rows and how many operations it took (2 when the `WHERE` filter was
+    /// fused in).
     fn scan_nodes(
         &self,
         slot: Slot,
@@ -333,8 +438,6 @@ impl Run<'_> {
         let n = self.store.node_count();
         // The first condition on `id` (as property, or as the leftmost conjunct of the WHERE): the seek.
         let mut seek: Option<(Vec<NodeId>, bool)> = None;
-        // Whether the seek is by id, and charges its candidates (see above).
-        let mut by_id = false;
         if let Some((key, expr)) = props.first() {
             if key == "id" {
                 if let Some(found) = self
@@ -342,7 +445,6 @@ impl Run<'_> {
                     .and_then(|id| self.store.nodes_by_id(&id))
                 {
                     seek = Some((found, false));
-                    by_id = true;
                 }
             } else if let Some(found) = self.property_seek(key, expr) {
                 // The properties of the pattern are checked for every node, in order; the seek only names the candidates.
@@ -352,7 +454,6 @@ impl Run<'_> {
             if let Some((expr, in_list)) = id_conjunct(filter, slot) {
                 if let Some(found) = self.id_candidates(expr, in_list) {
                     seek = Some((found, true));
-                    by_id = true;
                 } else if in_list && fusable {
                     if let Some(found) = self.filter_seek(filter, slot) {
                         seek = Some((found, true));
@@ -384,6 +485,9 @@ impl Run<'_> {
             let mut out = Vec::new();
             for row in &rows {
                 for i in 0..n {
+                    if self.capped(out.len()) {
+                        return Ok((out, 1));
+                    }
                     self.tick(1)?;
                     let node = NodeId(i as u32);
                     if self.node_matches(node, label, props, row)? {
@@ -395,41 +499,30 @@ impl Run<'_> {
             }
             return Ok((out, 1));
         };
-        // Rows the scan produces, with the position of the node in the order of its label (for the filter's step count).
-        let rank = |p: usize| match (&labelled, label) {
-            (Some(list), Some(_)) => list.partition_point(|c| (c.0 as usize) <= p),
-            _ => p + 1,
-        };
         let per_row = match (&labelled, label) {
             (Some(list), Some(_)) => list.len(),
             _ => n,
         };
+        // A seek or a label index charges what it reads (#416, as the id seek since #390): one step for the lookup of each
+        // input row and one for each candidate it yields (and one more for each of them the fused `WHERE` filter is evaluated
+        // for). The rows, their order and the row limit are the scan's.
         let mut out = Vec::new();
-        let mut kept: Vec<(usize, usize, usize)> = Vec::new(); // (row, out index, rank), for a fused filter
+        let mut kept: Vec<(usize, usize)> = Vec::new(); // (row, out index), for a fused filter
         for (r, row) in rows.iter().enumerate() {
-            let mut charged = 0usize;
-            if by_id {
-                self.tick_each(1)?;
-            }
+            self.tick_each(1)?;
             for c in &candidates {
-                let p = c.0 as usize;
-                if by_id {
-                    self.tick_each(1)?;
-                } else {
-                    self.tick_each((p + 1 - charged) as u64)?;
-                    charged = p + 1;
+                if !fuse && self.capped(out.len()) {
+                    return Ok((out, 1));
                 }
+                self.tick_each(1)?;
                 if self.node_matches(*c, label, props, row)? {
                     let mut next = row.clone();
                     next[slot] = Value::Node(*c);
                     if fuse {
-                        kept.push((r, out.len(), rank(p)));
+                        kept.push((r, out.len()));
                     }
                     out.push(next);
                 }
-            }
-            if !by_id {
-                self.tick_each((n - charged) as u64)?;
             }
         }
         if !fuse {
@@ -441,30 +534,12 @@ impl Run<'_> {
         // The scan alone would have handed on `per_row` rows for every row, then the filter ticked once for each.
         self.within_row_limit(per_row.saturating_mul(rows.len()))?;
         let filter = filter.expect("fused with a filter");
-        let mut charged = 0u64;
         let mut result = Vec::new();
-        let mut at = 0;
-        for r in 0..rows.len() {
-            while at < kept.len() && kept[at].0 == r {
-                let (_, index, rank) = kept[at];
-                at += 1;
-                if by_id {
-                    self.tick_each(1)?;
-                } else {
-                    // u64 and saturating: usize is 32-bit on wasm32, and the row count times the label count is request-sized.
-                    let target = (per_row as u64)
-                        .saturating_mul(r as u64)
-                        .saturating_add(rank as u64);
-                    self.tick_each(target - charged)?;
-                    charged = target;
-                }
-                if truth(&self.eval(filter, &out[index])?, "WHERE")? == Some(true) {
-                    result.push(std::mem::take(&mut out[index]));
-                }
+        for (_, index) in kept {
+            self.tick_each(1)?;
+            if truth(&self.eval(filter, &out[index])?, "WHERE")? == Some(true) {
+                result.push(std::mem::take(&mut out[index]));
             }
-        }
-        if !by_id {
-            self.tick_each((per_row as u64).saturating_mul(rows.len() as u64) - charged)?;
         }
         Ok((result, 2))
     }
@@ -688,22 +763,14 @@ impl Run<'_> {
         if skipped.saturating_add(take) >= at_sort {
             return Ok(None);
         }
-        // Steps of the operations: the scan (every node), the filter (each row), the projection and the sort (each row kept).
-        let n = self.store.node_count() as u64;
-        let mut total = n;
-        if present_key.is_some() {
-            total = total.saturating_add(after_scan as u64);
-        }
-        if project.is_some() {
-            total = total.saturating_add(at_sort as u64);
-        }
-        total = total.saturating_add(at_sort as u64);
-        if self.steps.get().saturating_add(total) > self.budget.get()
-            || after_scan > self.limits.max_rows
-            || at_sort > self.limits.max_rows
-        {
+        // The steps are what the index reads (#416): one for the lookup, one for each entry it passes (the skipped ones and the
+        // page). The scan, filter and sort the plan replaces would have counted every node and every row. The row limit is theirs.
+        if after_scan > self.limits.max_rows || at_sort > self.limits.max_rows {
             return Ok(None);
         }
+        let total = 1u64
+            .saturating_add(skipped as u64)
+            .saturating_add(page.nodes.len() as u64);
         self.tick_each(total)?;
         let mut rows = Vec::with_capacity(page.nodes.len());
         for node in &page.nodes {
@@ -720,9 +787,28 @@ impl Run<'_> {
         Ok(Some((rows, used)))
     }
 
+    /// `MATCH ()-[r]->() RETURN count(*)` (see [`edge_count_shape`]), first operations of the plan, answered with the store's
+    /// number of edges (provisional, #417): one step for the read. `None` when the scan or the expansion alone would stop on the
+    /// row limit (the operations run as they are and say so).
+    fn edge_count_from_store(&self, plan: &Plan) -> Result<Option<Vec<Row>>, QueryError> {
+        let Some(Op::Aggregate { aggregates, .. }) = plan.ops.get(2) else {
+            return Ok(None);
+        };
+        let edges = self.store.edge_count();
+        if edges > self.limits.max_rows || self.store.node_count() > self.limits.max_rows {
+            return Ok(None);
+        }
+        self.tick_each(1)?;
+        let mut row = vec![Value::Null; self.slots.get()];
+        for a in aggregates {
+            row[a.slot] = Value::Int(edges as i64);
+        }
+        Ok(Some(vec![row]))
+    }
+
     /// `MATCH (n) RETURN labels(n) | n.kind, count(*) | count(n)` and `MATCH (n:L) RETURN count(*)`, first operations of the
     /// plan, read from the store's label counts. The groups come in the order a scan meets them, and the steps are those
-    /// of the scan and the aggregation. `None` when it does not apply (the operations run as they are).
+    /// of what it reads (#416). `None` when it does not apply (the operations run as they are).
     fn counts_from_index(
         &self,
         slot: Slot,
@@ -772,8 +858,9 @@ impl Run<'_> {
         if matched > self.limits.max_rows {
             return Ok(None);
         }
-        self.tick_each(n as u64)?;
-        self.tick_each(matched as u64)?;
+        // What it reads (#416): one step for the lookup and one for each count it takes (the groups, or the one label's).
+        self.tick_each(1)?;
+        self.tick_each(if by_label { counts.len() as u64 } else { 1 })?;
         let count = |k: usize| Value::Int(k as i64);
         let mut out = Vec::new();
         if !by_label {
@@ -1055,7 +1142,11 @@ impl Run<'_> {
             }
             Op::Expand(x) => {
                 let mut out = Vec::new();
-                self.expand(x, &rows, reach, &mut out)?;
+                match self.expand(x, &rows, reach, &mut out) {
+                    // A first-k run stopped at its cap (#413): the rows found are the prefix.
+                    Err(_) if self.cap_stopped.replace(false) => {}
+                    other => other?,
+                }
                 Ok(out)
             }
             Op::Optional(inner) => {
@@ -1368,6 +1459,12 @@ impl Run<'_> {
             next[x.to] = Value::Node(node);
         }
         out.push(next);
+        if out.len() >= self.cap.get() && self.nested.get() == 0 {
+            // First-k (#413): enough rows from this step; unwind the walk with what it has.
+            self.cap_hit.set(true);
+            self.cap_stopped.set(true);
+            return Err(QueryError::limit("first-k cap".to_string()));
+        }
         Ok(())
     }
 
@@ -2256,7 +2353,7 @@ impl Eq for Ranked<'_> {}
 
 /// The first operation `Filter` of the `WHERE` of the pattern a scan starts: after only relationships, node checks and
 /// other scans (nothing that could change or end the rows for a reason of its own, #379).
-fn later_filter(ops: &[Op]) -> Option<&Expr> {
+pub(crate) fn later_filter(ops: &[Op]) -> Option<&Expr> {
     for op in ops {
         match op {
             Op::Expand(_) | Op::CheckNode { .. } | Op::ScanNodes { .. } => {}
@@ -2270,7 +2367,7 @@ fn later_filter(ops: &[Op]) -> Option<&Expr> {
 /// The expression `X` of the leftmost conjunct `n.id = X` (or `X = n.id`, `id(n) = X`, `elementId(n) = X`), or with `true`
 /// `n.id IN X` (also `id(n) IN X`), of a `WHERE`, for the variable in `slot`. When that conjunct is not true the whole
 /// condition is not true, so a row it rejects needs no evaluation of the rest.
-fn id_conjunct(filter: &Expr, slot: Slot) -> Option<(&Expr, bool)> {
+pub(crate) fn id_conjunct(filter: &Expr, slot: Slot) -> Option<(&Expr, bool)> {
     let is_id = |e: &Expr| match e {
         Expr::Property(base, key) => key == "id" && **base == Expr::Slot(slot),
         Expr::Call(Function::Id, args) => matches!(args.as_slice(), [Expr::Slot(s)] if *s == slot),
@@ -2566,6 +2663,73 @@ impl Acc {
     }
 }
 
+/// Where the first-k run of `plan` ends and its `LIMIT` (provisional, #413): the first `LIMIT` of the plan, when everything
+/// before it (and before the `SKIP` just ahead of it) hands on rows one by one in the order it gets them (scans, checks,
+/// expansions, filters, `UNWIND`, projections, `DISTINCT`), and no sort, aggregation, `OPTIONAL` or other `SKIP` stands between.
+/// The operations before it then give a prefix of the rows of the full run in the same order. `None` otherwise.
+pub(crate) fn first_k_range(plan: &Plan) -> Option<(usize, &Expr)> {
+    let at = plan.ops.iter().position(|o| matches!(o, Op::Limit(_)))?;
+    let Op::Limit(limit) = &plan.ops[at] else {
+        return None;
+    };
+    let end = match at.checked_sub(1).map(|p| &plan.ops[p]) {
+        Some(Op::Skip(_)) => at - 1,
+        _ => at,
+    };
+    let streams = |o: &Op| {
+        matches!(
+            o,
+            Op::ScanNodes { .. }
+                | Op::CheckNode { .. }
+                | Op::Expand(_)
+                | Op::Filter(_)
+                | Op::Unwind { .. }
+                | Op::Project { .. }
+                | Op::Distinct(_)
+        )
+    };
+    let producer = |o: &Op| matches!(o, Op::ScanNodes { .. } | Op::Expand(_));
+    (end > 0 && plan.ops[..end].iter().all(streams) && plan.ops[..end].iter().any(producer))
+        .then_some((end, limit))
+}
+
+/// Whether the first operations of `plan` are `MATCH (a)-[r]->(b) RETURN count(*)` (also `<-`, and `count(r)`, `count(a)`,
+/// `count(b)`): a scan of all nodes with nothing to check, one unrestricted hop out (or in) to a fresh node, and a plain count.
+/// Every edge of the store is then one row, so the count is the store's edge count (provisional, #417). `Both` is not: a
+/// self-loop is listed once, every other edge twice.
+pub(crate) fn edge_count_shape(plan: &Plan) -> bool {
+    let (
+        Some(Op::ScanNodes { slot, label, props }),
+        Some(Op::Expand(x)),
+        Some(Op::Aggregate { keys, aggregates }),
+    ) = (plan.ops.first(), plan.ops.get(1), plan.ops.get(2))
+    else {
+        return false;
+    };
+    label.is_none()
+        && props.is_empty()
+        && x.from == *slot
+        && x.direction != Direction::Both
+        && x.types.is_empty()
+        && x.props.is_empty()
+        && !x.to_bound
+        && !x.rel_bound
+        && x.to_label.is_none()
+        && x.to_props.is_empty()
+        && x.distinct_from.is_empty()
+        && x.hops.is_none()
+        && keys.is_empty()
+        && aggregates.iter().all(|a| {
+            a.func == AggFunc::Count
+                && !a.distinct
+                && match &a.arg {
+                    None => true,
+                    Some(Expr::Slot(s)) => *s == x.from || *s == x.rel || *s == x.to,
+                    _ => false,
+                }
+        })
+}
+
 /// Whether the variable-length step `plan.ops[i]` may visit each end node once instead of walking every path: the list of
 /// edges it binds is read by nothing, and what follows makes the order and multiplicity of its rows unobservable.
 /// Deliberately narrow, after any filters and non-distinct projections that do not read the list:
@@ -2585,14 +2749,26 @@ impl Acc {
 ///
 /// Anything else keeps the path-by-path walk, whose rows, their number and their order are the specified ones.
 fn reach_only(plan: &Plan, i: usize) -> bool {
+    reach_decision(plan, i).is_ok()
+}
+
+/// [`reach_only`] with its reason (provisional, #411): `Ok(())` when the step goes breadth first, else why it stays on the
+/// path-by-path walk. The reasons are fixed strings (the plan text shows them, so they are part of the output).
+pub(crate) fn reach_decision(plan: &Plan, i: usize) -> Result<(), &'static str> {
     let Op::Expand(x) = &plan.ops[i] else {
-        return false;
+        return Err("not a variable-length step");
     };
     let Some((min, _)) = x.hops else {
-        return false;
+        return Err("not a variable-length step");
     };
-    if min > 1 || x.rel_bound || plan.columns.iter().any(|c| c.slot == x.rel) {
-        return false;
+    if min > 1 {
+        return Err("min >= 2 (edge uniqueness makes (node, depth) states inexact)");
+    }
+    if x.rel_bound {
+        return Err("the list of edges is bound already");
+    }
+    if plan.columns.iter().any(|c| c.slot == x.rel) {
+        return Err("the list of edges of the path is returned");
     }
     let mentions = |e: &Expr, slots: &[Slot]| {
         let mut found = false;
@@ -2606,7 +2782,7 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
         match op {
             Op::Filter(e) => {
                 if mentions(e, &[x.rel]) {
-                    return false;
+                    return Err("a filter reads the list of edges of the path");
                 }
             }
             Op::Project {
@@ -2615,7 +2791,7 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
             } => {
                 for (e, slot) in items {
                     if *slot == x.rel || mentions(e, &[x.rel]) {
-                        return false;
+                        return Err("a projection reads the list of edges of the path");
                     }
                     if mentions(e, &tainted) {
                         tainted.push(*slot);
@@ -2673,7 +2849,24 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         _ => rest = false,
                     }
                 }
-                return plain && covered && blind && columns && rest;
+                if !plain {
+                    return Err(
+                        "non-id projection (a property or expression of the end node, or the path)",
+                    );
+                }
+                if !covered {
+                    return Err("ORDER BY does not cover every projected column");
+                }
+                if !blind {
+                    return Err("ORDER BY reads the end node or the path");
+                }
+                if !columns {
+                    return Err("a returned column depends on the step");
+                }
+                if !rest {
+                    return Err("an operation after the projection is not SKIP, LIMIT, DISTINCT or a count over plain slots");
+                }
+                return Ok(());
             }
             Op::Sort(keys) => {
                 // `WITH id(b) AS i ORDER BY i RETURN collect(DISTINCT i)` (or `count`): the ids come out in the order of the
@@ -2684,14 +2877,16 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                     aggregates,
                 }) = plan.ops.get(j + 1)
                 else {
-                    return false;
+                    return Err(
+                        "ORDER BY without a DISTINCT aggregate after it (the rows would keep the walk's order)",
+                    );
                 };
                 let primary = match keys.first().map(|k| &k.expr) {
                     Some(Expr::Slot(s)) if ids.contains(s) => *s,
-                    _ => return false,
+                    _ => return Err("the primary ORDER BY key is not the id of the end node"),
                 };
                 let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &[x.rel]);
-                return keys[1..].iter().all(|k| !reads(&k.expr))
+                let ok = keys[1..].iter().all(|k| !reads(&k.expr))
                     && groups.is_empty()
                     && aggregates.iter().all(|a| {
                         matches!(a.func, AggFunc::Count | AggFunc::Collect)
@@ -2703,9 +2898,14 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         .columns
                         .iter()
                         .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
+                return if ok {
+                    Ok(())
+                } else {
+                    Err("the aggregate after ORDER BY is not count/collect(DISTINCT id of the end node)")
+                };
             }
             Op::Aggregate { keys, aggregates } => {
-                return keys.iter().all(|(e, slot)| {
+                let ok = keys.iter().all(|(e, slot)| {
                     *slot != x.rel && !mentions(e, &tainted) && !mentions(e, &[x.rel])
                 }) && aggregates.iter().all(|a| {
                     a.func == AggFunc::Count
@@ -2713,31 +2913,48 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         && a.slot != x.rel
                         && a.arg.as_ref().is_some_and(|e| !mentions(e, &[x.rel]))
                 });
+                return if ok {
+                    Ok(())
+                } else {
+                    Err("the aggregation is not count(DISTINCT x) grouped by nothing the step binds")
+                };
             }
-            _ => return false,
+            _ => {
+                return Err(
+                    "an operation after the step is not a filter, projection or aggregation",
+                )
+            }
         }
     }
-    false
+    Err("no DISTINCT projection or count(DISTINCT) after the step: every path is returned")
 }
 
 /// Whether the variable-length step at `i` of an existence test may go breadth first: nothing after it reads the edges of
 /// its path (the rest are steps and filters that neither name its relationship slot nor must differ from it).
 fn exists_reach(plan: &Plan, i: usize) -> bool {
+    exists_decision(plan, i).is_ok()
+}
+
+/// [`exists_reach`] with its reason (provisional, #411).
+pub(crate) fn exists_decision(plan: &Plan, i: usize) -> Result<(), &'static str> {
     let Op::Expand(x) = &plan.ops[i] else {
-        return false;
+        return Err("not a variable-length step");
     };
     let Some((min, _)) = x.hops else {
-        return false;
+        return Err("not a variable-length step");
     };
-    if min > 1 || x.rel_bound {
-        return false;
+    if min > 1 {
+        return Err("min >= 2");
+    }
+    if x.rel_bound {
+        return Err("the list of edges is bound already");
     }
     let mentions = |e: &Expr| {
         let mut found = false;
         expr_slots(e, &mut |s| found |= s == x.rel);
         found
     };
-    plan.ops[i + 1..].iter().all(|op| match op {
+    let ok = plan.ops[i + 1..].iter().all(|op| match op {
         Op::Filter(e) => !mentions(e),
         Op::CheckNode { props, .. } => props.iter().all(|(_, e)| !mentions(e)),
         Op::Expand(y) => {
@@ -2746,7 +2963,12 @@ fn exists_reach(plan: &Plan, i: usize) -> bool {
                 && y.props.iter().chain(&y.to_props).all(|(_, e)| !mentions(e))
         }
         _ => false,
-    })
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err("something after the step reads the list of edges or is not a filter, node check or step")
+    }
 }
 
 /// The slot whose element's id `e` reads: `id(x)`, `elementId(x)` or `x.id`. The store's `id` is a string (see

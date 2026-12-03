@@ -273,6 +273,10 @@ export interface QueryInit {
    * budget that runs out elsewhere (another operation, inside an `EXISTS`) stay errors.
    */
   overBudget?: 'error' | 'answer';
+  /** Provisional (#411): the query runs and the answer carries `plan`, the text of the plan (operators, the way each variable-length step and seek goes, why a fast path was not taken). */
+  plan?: boolean;
+  /** Provisional (#411): the plan only, nothing runs (the same as starting the query with `EXPLAIN`): `explain: true`, `plan`, no rows. */
+  explain?: boolean;
   /** Provisional (#278): see {@link DemandInit}. */
   maxDemand?: number;
   maxDemandIds?: number;
@@ -307,6 +311,12 @@ export interface QueryAnswer {
   contentRevision?: number;
   /** Content for ids the graph does not have (kept, ignored by the query). */
   ignoredContent?: number;
+  /** Provisional (#411): with `plan: true`, `explain: true` or a query that starts with `EXPLAIN`: the plan as text, one operator per line, indented by nesting; deterministic (the same natively and in WASM). */
+  plan?: string;
+  /** Provisional (#411): with `plan: true`, the steps of work the run counted (deterministic; the measure `maxSteps` limits). */
+  steps?: number;
+  /** Provisional (#411): `true` when only the plan was asked for (nothing ran; `rows` is empty). */
+  explain?: boolean;
   /** Only with `overBudget: 'answer'`: whether the rows are partial because a limit ran out (see {@link QueryInit}). */
   truncated?: boolean;
   /** Only with `overBudget: 'answer'` and only when true (#406): the rows are complete, but the query needed more than `maxSteps`. Never together with `truncated: true`. */

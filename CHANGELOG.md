@@ -17,6 +17,37 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   and WASM identical (`platform-parity.mjs`). Still superlinear (exponent 1.3 to 1.8, nothing dominant): constructive completion,
   ordering sweeps, string-keyed maps. `Graph::nearest` with declared constraints still scans. Results:
   `benchmarks/results/quadratic-hunt-20261203.md`.
+- **Query: index seeks count what they read, `LIMIT` without `ORDER BY` stops early, `count` of all edges from the store (#411 step 4, #416, #413, #417; provisional).**
+  (1) Equality, range, `STARTS WITH` and `IN` seeks, label scans, the ordered index page and label counts charge one step for the lookup and
+  one for each candidate or entry they read (as the id seek since #390), no longer the steps of the scan they replace. `maxSteps`, the
+  `steps` of a `plan: true` answer and a step-limit error therefore change for these forms: a query that ran into the work budget on a
+  graph with more nodes than `maxSteps` can now answer, the step count in a row-limit error differs, and an `overBudget: "answer"` answer may
+  be complete where it was cut. Rows, their order and the row limit are the scan's. (2) A `LIMIT` (with or without `SKIP`) that follows only
+  scans, expansions (also variable-length), filters, `UNWIND`, projections and `DISTINCT` stops the work once `skip + limit` rows exist: the
+  operations before it run for a prefix first (each scan and expansion stops at a cap that starts at `max(8, 2 * (skip + limit))` and grows
+  by four until the prefix is enough), so the answer is the first rows of the run without `LIMIT`, in its order, and the work that was not
+  needed (and the errors it would have met, such as the step or hop limit) is gone. Not across a sort, an aggregation, `OPTIONAL MATCH` or
+  `UNION`, and not in `overBudget` runs. (3) `MATCH ()-[r]->() RETURN count(*)` (also `<-`, `count(r)`, `count(a)`, `count(b)`; no type, label,
+  property or `WHERE`) is the store's edge count, one step. `EXPLAIN` names the new paths (`EdgeCount`, `first-k` on the `Limit` line).
+  Defaults without `plan` are unchanged in content; the steps, and so where a budget stops a query, are the intended change. Shape matrix
+  before and after (same machine, rows identical in every cell, no cell with more steps, 84 cells that ended in a limit now answer):
+  `benchmarks/results/query-shape-matrix-20261203.md`. Oracle: 12 new supported cases (`lim-*`, `edge-*`), `MIN_PASSING` 258.
+
+- **Query: the plan as text, `EXPLAIN`, and a shape matrix (#411 steps 1 and 2, #313; provisional).** `EXPLAIN <query>` (or `explain: true`)
+  answers with the plan and runs nothing; `plan: true` runs the query and adds `plan` and `steps` (the steps of work the run counted:
+  deterministic, the measure `maxSteps` limits) to the answer. The plan is text, one operator per line, indented by nesting (`OPTIONAL
+  MATCH`, `UNION` branches, `EXISTS`), from `arqlet_query::explain`: for a node scan the seek it takes (`id seek`, `property-index seek`,
+  `range seek`, `STARTS WITH seek`, `label index scan`, `full scan`), for `ORDER BY ... LIMIT` the `OrderedIndexPage`, the `top-k heap` or
+  the plain sort, for counts `LabelCounts`, and for each variable-length step `breadth-first reach` or `path walk (edge-unique DFS)` with the
+  reason it stayed on the walk (`min >= 2`, a bound or returned list of edges, a filter or projection that reads it, a non-id projection,
+  an `ORDER BY` that does not cover the columns, ...), from the very decision the executor takes. The text depends on the plan, the
+  constants and what the store can seek, never on the machine. Through `arqlet-query-json`, the operation `query`, `@arqlet/query` and
+  `@arqlet/engine-client` (typed). Without these fields the answer is byte-identical; `PROFILE` stays unsupported. The text follows the executor's context: the main pipeline and `UNION` branches take seeks and breadth-first steps, `OPTIONAL MATCH` scans without a fused `WHERE` and never goes breadth first, `EXISTS` has its own decision. `explain` reads no candidates: it asks the new `GraphStore::can_seek(SeekProbe)` (default: the seek method itself; `ModelStore` and the session's content answer from their indexes without building or copying anything). `EXPLAIN` is found by its first word (no extra parse). New public
+  functions `arqlet_query::explain`, `arqlet_query::execute_counted`, `arqlet_query_cypher::split_explain`, trait method `GraphStore::can_seek`, `PayloadSource::node_seek_possible`. The shape matrix (every
+  traversal shape and 39 other shapes over tree, sparse, hub and chain graphs at 10 000 and 200 000 nodes; plan, steps, rows, time, error
+  per cell) is the ignored test `crates/runtime/tests/query_shape_matrix.rs`; results and the gaps they show:
+  `benchmarks/results/query-shape-matrix-20261203.md`.
+
 - **The second routing of routes in conflict no longer tests all pairs of routes or decorates three times (#257, option b; output
   byte-identical).** `reroute` found the routes to route again by testing every pair of routes (`PreparedRoutes::sharing_pairs`
   now sorts the segments by their line and tests only routes with a segment on the same line), built the port context of the

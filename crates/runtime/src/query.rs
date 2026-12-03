@@ -1180,6 +1180,51 @@ fn answer_on(
             };
             Some((ascending(&list[lo..hi], nodes), list.len() == nodes))
         }
+        fn node_seek_possible(
+            &self,
+            key: &str,
+            probe: arqlet_query::SeekProbe<'_>,
+            nodes: usize,
+        ) -> bool {
+            // The conditions of `order_of` and `comparator`, without building the index or reading a position (#411).
+            let (Some(content), Some(maps)) = (self.content, self.rows) else {
+                return false;
+            };
+            if content.loaded.is_some() || maps.nodes.len() != nodes {
+                return false;
+            }
+            let Some(kind) = content.side(true).column(key).and_then(|c| c.kind()) else {
+                return false;
+            };
+            use crate::content::Kind;
+            match probe {
+                arqlet_query::SeekProbe::Order(_) => true,
+                arqlet_query::SeekProbe::Property(_, v) => {
+                    matches!(
+                        (kind, v),
+                        (Kind::Int, Cell::Int(_))
+                            | (Kind::Str, Cell::String(_))
+                            | (Kind::Bool, Cell::Bool(_))
+                    ) || matches!((kind, v), (Kind::Float, Cell::Float(w)) if !w.is_nan())
+                }
+                arqlet_query::SeekProbe::Range(_, arqlet_query::PropertyRange::StartsWith(_)) => {
+                    kind == Kind::Str
+                }
+                arqlet_query::SeekProbe::Range(_, r) => {
+                    use arqlet_query::PropertyRange as R;
+                    let (R::Lt(w) | R::Le(w) | R::Gt(w) | R::Ge(w)) = r else {
+                        return false;
+                    };
+                    matches!(
+                        (kind, w),
+                        (Kind::Int, Cell::Int(_))
+                            | (Kind::Str, Cell::String(_))
+                            | (Kind::Bool, Cell::Bool(_))
+                    ) || matches!((kind, w), (Kind::Float, Cell::Float(x)) if !x.is_nan())
+                }
+                _ => false,
+            }
+        }
         fn node_order(&self, key: &str, nodes: usize) -> Option<std::sync::Arc<NodeOrder>> {
             self.order(key, nodes).map(|(order, _)| order)
         }

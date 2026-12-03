@@ -150,6 +150,8 @@ mod pins;
 mod query;
 #[path = "query_exists_bench.rs"]
 mod query_exists_bench;
+#[path = "query_shape_matrix.rs"]
+mod query_shape_matrix;
 #[path = "query_store_bench.rs"]
 mod query_store_bench;
 #[path = "read_budget.rs"]

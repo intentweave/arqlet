@@ -523,6 +523,53 @@ fn a_node_pattern_on_a_null_variable_drops_the_row() {
     );
 }
 
+/// #416: the property seeks (equality, range, STARTS WITH, IN) and the ordered index page of a session charge what they read: the
+/// steps of the run (`plan: true`) are a small multiple of the candidates, far below the node count, with the plain answer.
+#[test]
+fn the_seeks_and_the_ordered_page_of_a_session_charge_what_they_read() {
+    let n = 600usize;
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("l{i}")}))
+        .collect();
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": {"nodes": nodes, "edges": []}, "limit": 1000, "scene": false})));
+    let content: serde_json::Map<String, Value> = (0..n)
+        .map(|i| {
+            (
+                format!("n{i}"),
+                json!({"loc": i % 100, "tag": format!("t{}", i % 50)}),
+            )
+        })
+        .collect();
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": content}})));
+    let mut run = |q: &str| {
+        let a = ok(s.run_value(&json!({"op": "query", "query": q, "plan": true})));
+        (
+            a["steps"].as_u64().unwrap(),
+            a["rowCount"].as_u64().unwrap(),
+        )
+    };
+    for (q, rows) in [
+        ("MATCH (m {loc: 7}) RETURN m.id", 6),
+        ("MATCH (m) WHERE m.loc = 7 RETURN m.id", 6),
+        ("MATCH (m) WHERE m.loc >= 98 RETURN m.id", 12),
+        ("MATCH (m) WHERE m.tag STARTS WITH 't4' RETURN m.id", 132),
+        ("MATCH (m) WHERE m.loc IN [1, 2] RETURN m.id", 12),
+        ("MATCH (m) RETURN m.id ORDER BY m.loc DESC LIMIT 3", 3),
+        ("MATCH (m:fn) RETURN count(*)", 1),
+        // #417: the store's edge count, not a scan of 600 nodes.
+        ("MATCH ()-[r]->() RETURN count(*)", 1),
+    ] {
+        let (steps, count) = run(q);
+        assert_eq!(count, rows, "{q}");
+        // lookup + candidates + the operations after the seek (filter, projection), never the scan's 600 and more.
+        assert!(steps <= 1 + 3 * rows + 4, "{q}: {steps} steps");
+        if rows < 100 {
+            assert!(steps < n as u64 / 4, "{q}: {steps} steps");
+        }
+    }
+}
+
 fn splitmix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -725,4 +772,126 @@ fn a_cancelled_query_stops_between_steps_and_changes_nothing() {
         guard::run_cancellable(Some(quiet), || s.run(&ask.to_string())),
         before.to_string()
     );
+}
+
+/// #411: the plan as text, through the operation. `plan: true` adds it to a run, `EXPLAIN` (or `explain: true`) answers with
+/// it and nothing else, and without either the answer has no `plan` and is as before.
+#[test]
+fn the_plan_is_asked_for_by_explain_or_plan_and_changes_nothing_else() {
+    let mut s = session();
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {
+        "pkg": {"loc": 1, "tag": "t0"}, "a": {"loc": 2, "tag": "t1"},
+        "b": {"loc": 3, "tag": "t1"}, "x": {"loc": 4, "tag": "u"}}}})));
+    let ask = |s: &mut EngineSession, extra: Value| {
+        let mut v = json!({"op": "query"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        s.run_value(&v)
+    };
+    let q = "MATCH (n) WHERE n.loc >= 3 RETURN n.id";
+    let plain = ok(ask(&mut s, json!({"query": q})));
+    assert!(
+        plain.get("plan").is_none() && plain.get("explain").is_none(),
+        "{plain}"
+    );
+    // `plan: true` runs the query and adds the text; the rest of the answer is the plain one.
+    let with = ok(ask(&mut s, json!({"query": q, "plan": true})));
+    let mut rest = with.clone();
+    let text = rest.as_object_mut().unwrap().remove("plan").unwrap();
+    // With the plan comes the count of steps of the run (deterministic): the same for the same query.
+    let steps = rest.as_object_mut().unwrap().remove("steps").unwrap();
+    assert!(steps.as_u64().unwrap() > 0, "{with}");
+    assert_eq!(
+        ok(ask(&mut s, json!({"query": q, "plan": true})))["steps"],
+        steps
+    );
+    assert_eq!(rest, plain);
+    assert!(
+        text.as_str()
+            .unwrap()
+            .contains("range seek (loc >=, from WHERE)"),
+        "{text}"
+    );
+    // `EXPLAIN` and `explain: true`: no rows, the same text.
+    let explained = ok(ask(&mut s, json!({"query": format!("explain {q}")})));
+    assert_eq!(explained["explain"], true);
+    assert_eq!(explained["rowCount"], 0);
+    assert_eq!(explained["rows"], json!([]));
+    assert_eq!(explained["columns"], json!(["n.id"]));
+    assert_eq!(explained["plan"], text);
+    let flagged = ok(ask(&mut s, json!({"query": q, "explain": true})));
+    assert_eq!(flagged["plan"], text);
+    // The seeks and the ordered page that need the content's indexes.
+    let plan = |s: &mut EngineSession, q: &str| {
+        ok(ask(s, json!({"query": q, "explain": true})))["plan"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cases = [
+        (
+            "MATCH (n {loc: 2}) RETURN n.id",
+            "property-index seek (loc =)",
+        ),
+        (
+            "MATCH (n) WHERE n.tag STARTS WITH 't' RETURN n.id",
+            "STARTS WITH seek (tag, from WHERE)",
+        ),
+        (
+            "MATCH (n) WHERE n.loc IN [1, 2] RETURN n.id",
+            "property-index seek (loc IN, from WHERE)",
+        ),
+        (
+            "MATCH (n) RETURN n.id ORDER BY n.loc DESC LIMIT 2",
+            "OrderedIndexPage (loc DESC, skip 0, limit 2)",
+        ),
+        (
+            "MATCH (n) RETURN n.id ORDER BY n.loc LIMIT 9",
+            "when skip + limit is below the rows",
+        ),
+        (
+            "MATCH (n) RETURN n.id ORDER BY n.loc, n.tag LIMIT 2",
+            "top-k heap",
+        ),
+        ("MATCH (n:fn) RETURN count(*)", "LabelCounts (total)"),
+        (
+            "MATCH ()-[r]->() RETURN count(r)",
+            "EdgeCount -> the store's number of edges",
+        ),
+        ("MATCH (n) RETURN n.id LIMIT 2", "first-k"),
+        ("MATCH (n) RETURN n.id SKIP 1 LIMIT 2", "first-k"),
+        (
+            "MATCH (a {id: 'x'})-[*1..3]->(b) RETURN b.id LIMIT 2",
+            "first-k",
+        ),
+        (
+            "MATCH (n {id: 'a'})-[*1..4]->(m) RETURN count(DISTINCT m)",
+            "breadth-first reach",
+        ),
+        (
+            "MATCH (n {id: 'a'})-[r*1..4]->(m) RETURN r",
+            "path walk (edge-unique DFS)",
+        ),
+    ];
+    for (query, expected) in cases {
+        let text = plan(&mut s, query);
+        assert!(text.contains(expected), "{query}\n{text}");
+    }
+    // A wrong flag is a request error; a query that does not lower fails as ever; PROFILE is still not supported.
+    for bad in [
+        json!({"query": "MATCH (n) RETURN n", "plan": "yes"}),
+        json!({"query": "EXPLAIN MATCH (n) CREATE (m)"}),
+        json!({"query": "PROFILE MATCH (n) RETURN n"}),
+    ] {
+        let answer = ask(&mut s, bad.clone());
+        assert_eq!(answer["ok"], false, "{bad}: {answer}");
+    }
+    // The stateless dispatch gives the same text.
+    let snapshot = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    let stateless: Value = serde_json::from_str(&arqlet_runtime::dispatch(
+        &json!({"op": "query", "query": q, "explain": true, "snapshot": snapshot}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(ok(stateless)["explain"], true);
 }
