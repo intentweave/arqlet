@@ -243,12 +243,7 @@ impl Run<'_> {
         rows: Vec<Row>,
         main: bool,
     ) -> Result<Vec<Row>, QueryError> {
-        if start == 0
-            && main
-            && !self.partial
-            && self.nested.get() == 0
-            && self.cap.get() == usize::MAX
-        {
+        if start == 0 && !self.partial && self.nested.get() == 0 && self.cap.get() == usize::MAX {
             if let Some((end, need)) = self.first_k(plan) {
                 let mut cap = need.saturating_mul(2).max(8);
                 let prefix = loop {

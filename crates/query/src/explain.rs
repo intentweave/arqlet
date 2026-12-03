@@ -193,7 +193,7 @@ impl Cx<'_> {
                     let _ = writeln!(out, "{ind}Skip {}", expr(e));
                 }
                 Op::Limit(e) => {
-                    let early = main
+                    let early = mode == Mode::Rows
                         && crate::exec::first_k_range(plan)
                             .is_some_and(|(_, l)| std::ptr::eq(l, e));
                     let _ = writeln!(
