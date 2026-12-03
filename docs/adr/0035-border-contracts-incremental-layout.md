@@ -234,3 +234,29 @@ that the result stays identical (or an option), and is not done.
   channels at the root need their own incremental repair.
 - Real views are bounded (`limit`): the spike laid out whole graphs.
 - Sample size: 3 to 5 patch positions, one synthetic shape. A larger sweep is needed before a decision.
+
+## Addendum: `localToggle` (2026-12-03)
+
+A toggle in a view that lifts its edges (`levelOfDetail`, `communities`) lays the whole view out again today (438 ms at 11 781
+nodes for opening one package, 8 ms at 2 772;
+[toggle-local-20261203.md](../../benchmarks/results/toggle-local-20261203.md)). In such a view every edge joins two siblings, so
+an area is self-contained and the inside of an opened container needs no border ports: outer edges end at its frame.
+`LayoutOptions::localToggle` (provisional, off, omitted when off; the runtime sets the internal `continue_toggle` for the one
+layout of a toggle) uses that:
+
+- Placement: the existing continued placement. The opened container is a new area, laid out on its own; the areas above it keep
+  their boxes and `push_grown` moves what lies right of and below a grown child. A closed container leaves its room (no
+  close-up: shrinking pushes can overlap).
+- Routes (`crates/layout/src/local_toggle.rs`): the push is read as a map of the plane (each coordinate moves by the shift of the
+  last box edge of the area at or before it). Routes of unchanged edges are mapped; their ends are re-attached to the ports with
+  one jog; a route is kept if it stays orthogonal and clear of the boxes of its area. Ports of boxes that kept their size and
+  edges are the earlier ports moved with the box; only the changed nodes (the container, its children) are resolved, from the
+  plan's lanes and order. Edges without an earlier route (the inside of the container) are built from the plan's sections; edges
+  whose carried route failed are built the same way when there are at most 24, else repaired.
+- Gate and fallback: `Local toggle declined: ...` (the layout returns it, `compute_mode_plain` passes it on instead of leaving
+  single pass, the runtime lays the view out as before) for fixedBlocks, pins, bundles, buses, hubs, straight edges, explicit
+  ports, an edge between containers, an area without a plan, or more than a quarter of the routes repaired. Not gated:
+  crossings and bends against a full layout (counting them over all routes costs more than the toggle).
+- Not built: re-expanding with the inner drawing of the earlier revision (the inside is laid out again, 9 to 10 routes at 11 781
+  nodes), the post-pass that straightens lines through a border, a close-up on collapse, ports without a resolution step, a
+  WASM against native parity run.

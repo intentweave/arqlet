@@ -2872,12 +2872,24 @@ pub struct LayoutOptions {
     /// the root and the root are placed again. Without `stableOrder` it does nothing. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed_blocks: bool,
+    /// Provisional (ADR 0037): `toggle` in a view that lifts its edges (`levelOfDetail`, `communities`) continues the earlier
+    /// drawing instead of laying the view out again: the opened container is laid out on its own, the areas above it
+    /// grow and push their neighbours, and only the routes at the container and those a push stretches are routed again.
+    /// Falls back to the full layout when it cannot, or when the result is worse than the gate allows (diagnostic
+    /// `Local toggle:`). Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_toggle: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub continue_patch: bool,
+    /// Internal, never serialized: set by the runtime for the one layout of a `toggle` under `localToggle`, so that the layout
+    /// continues the earlier drawing (ADR 0037). Other operations leave it off, whatever `localToggle` says.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub continue_toggle: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -3483,7 +3495,9 @@ impl Default for LayoutOptions {
             incremental_patch: false,
             stable_order: false,
             fixed_blocks: false,
+            local_toggle: false,
             continue_patch: false,
+            continue_toggle: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,
