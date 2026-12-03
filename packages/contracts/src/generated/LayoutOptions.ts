@@ -298,6 +298,14 @@ fixedBlocks?: boolean,
  */
 separateContainers?: boolean,
 /**
+ * Provisional (ADR 0037): `toggle` in a view that lifts its edges (`levelOfDetail`, `communities`) continues the earlier
+ * drawing instead of laying the view out again: the opened container is laid out on its own, the areas above it
+ * grow and push their neighbours, and only the routes at the container and those a push stretches are routed again.
+ * Falls back to the full layout when it cannot, or when the result is worse than the gate allows (diagnostic
+ * `Local toggle:`). Omitted when off.
+ */
+localToggle?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

@@ -1904,7 +1904,21 @@ fn relayout_collapsed(
     // the view again (at 50 000 nodes, opening 22 groups: 9.6 s and 484 routes handed to the completing router, against
     // 1.4 s and 19; it moved 220 of 291 boxes anyway), so their view is laid out from scratch and depends only on the
     // graph and the view, not on the order of the toggles (benchmarks/results/toggle-layout-20261112.md).
-    let mut result = if expanding && options.visible_node_budget > 0 {
+    // Provisional (`localToggle`, ADR 0037): also a collapse, and a view without a node budget, continues the drawing; a
+    // layout that declines (pins, buses, an edge across containers, too many routes to repair) is made as before.
+    let changed: Vec<String> = if options.local_toggle {
+        let before: BTreeSet<&String> = snapshot.collapsed_ids.iter().collect();
+        let after: BTreeSet<&String> = collapsed.iter().collect();
+        before
+            .symmetric_difference(&after)
+            .map(|s| (*s).clone())
+            .collect()
+    } else {
+        opened.to_vec()
+    };
+    let continued = options.local_toggle && !changed.is_empty() && abstracts(&options);
+    let local = continued || (expanding && options.visible_node_budget > 0);
+    let attempt = |opened: &[String], options: &LayoutOptions| {
         let mut dirty: BTreeSet<String> = opened.iter().cloned().collect();
         for id in opened {
             let mut at = source
@@ -1921,7 +1935,25 @@ fn relayout_collapsed(
                 dirty.insert(p);
             }
         }
-        arqlet_layout::compute(&graph, Some(snapshot), &dirty, &options)?
+        arqlet_layout::compute(&graph, Some(snapshot), &dirty, options)
+    };
+    let mut result = if continued {
+        let mut with = options.clone();
+        with.continue_toggle = true;
+        match attempt(&changed, &with) {
+            Err(e) if e.starts_with(arqlet_layout::LOCAL_TOGGLE_DECLINED) => {
+                let mut full = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
+                full.layout_diagnostics.push(e);
+                full
+            }
+            other => {
+                let mut kept = other?;
+                kept.options.continue_toggle = false;
+                kept
+            }
+        }
+    } else if local {
+        attempt(opened, &options)?
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
