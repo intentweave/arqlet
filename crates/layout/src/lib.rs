@@ -5140,10 +5140,9 @@ fn compute_once(
         let (kept, mut starts) = reused_plans(earlier, previous.is_some(), &index, dirty);
         // `stableOrder` (ADR 0035): the earlier orders are the start of the placement as they are, new elements inserted after
         // their predecessors, not improved area by area first; the hierarchical sweep below runs from them.
-        if options.stable_order
-            && previous.is_some()
-            && graph.nodes.iter().all(|n| dirty.contains(&n.id))
-        {
+        // Only where the sweep runs (one axis, hierarchical ordering on): frozen orders without it would leave new elements at
+        // their predecessor's place with no crossing reduction at all.
+        if warm_order && options.hierarchical_ordering {
             for plan in starts.values_mut() {
                 plan.fixed = true;
             }
@@ -5223,7 +5222,9 @@ fn compute_once(
     // Experimental (consistent layered pipeline, step 1): the plans of all areas are ordered together, a container's border
     // order agreeing with the order outside in every sweep; when that lowers the crossings of all plans, the drawing is
     // placed again with these orders (the ranks, dummies and border nodes are the same).
-    // `stableOrder`: the sweep runs too, from the order the earlier plans gave; the restarts must win by a margin.
+    // `stableOrder`: the sweep runs too, from the order the earlier plans gave; every run, the first (the sweep from that order)
+    // included, must win against the earlier order by a margin: without it on the first run, a sweep winning a few crossings
+    // moved half of the areas (stable-order-20261203.md).
     let warm_sweep = warm_order;
     if options.layered_construction
         && options.hierarchical_ordering

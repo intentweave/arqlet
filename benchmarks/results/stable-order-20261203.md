@@ -143,3 +143,11 @@ The runtime path (`patch` operation) end to end at 12 000 nodes: the driver call
 as the runtime's fallback does; the incremental local path (`continue_patch`) is not touched, and `stableOrder` is off there
 (not every node is placed again). Times on an idle machine. A larger sample than 2 to 5 positions. Edge-only patches at
 12 000 nodes, where `continue_patch` could skip the full layout, are not different from the RemoveNear row here.
+
+## Amendment (review of #399)
+
+The orders are now frozen only where the sweep runs (one axis and `hierarchicalOrdering` on). Before, a patch into a drawing
+with mixed axes froze them without a sweep, so new elements kept their predecessor's place without any crossing reduction. The
+rows of this file on mixed-axis inputs (bpmn-pools, network-vlan, and the other small inputs with mixed axes) were measured
+before this change and are not repeated here; with the change those inputs take the path of today's patch. The one-axis rows
+are unaffected.

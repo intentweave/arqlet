@@ -1065,7 +1065,8 @@ pub fn hierarchical_sweep_margin(
         }
         // Integer arithmetic in `u64` (32-bit `usize` in WASM): the same answer everywhere.
         let wins = run_crossings < best_crossings
-            && (run_crossings as u64) * 100 < (best_crossings as u64) * (100 - margin_percent);
+            && (run_crossings as u64) * 100
+                < (best_crossings as u64) * 100u64.saturating_sub(margin_percent);
         if wins {
             best_crossings = run_crossings;
             best = run_best;
