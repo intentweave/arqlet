@@ -38,6 +38,37 @@ pub fn trace_answer(v: &Value) -> Result<TraceAnswer, String> {
 
 /// The typed answer of `trace_on`.
 pub fn trace_answer_on(snapshot: &Snapshot, v: &Value) -> Result<TraceAnswer, String> {
+    trace_answer_with(snapshot, v, None)
+}
+
+/// `trace_on` for a session (#407): the searches run over the edge rows the session keeps and the view is mapped from its kept
+/// structures, so the cost follows the search and not the size of the graph; the answer is the one `trace_on` gives.
+pub fn trace_cached(
+    snapshot: &Snapshot,
+    v: &Value,
+    cache: &mut crate::query::QueryCache,
+) -> Result<Value, String> {
+    trace_answer_with(snapshot, v, Some(CacheRef::Mut(cache))).and_then(|answer| answered(&answer))
+}
+
+/// Provisional (#353, #407): `trace_cached` on a cache several reads share; `None` when the cache would first have to build
+/// something (the caller then takes the exclusive way).
+pub fn trace_shared(
+    snapshot: &Snapshot,
+    v: &Value,
+    cache: &crate::query::QueryCache,
+) -> Option<Result<Value, String>> {
+    shared_ready(snapshot, cache).then(|| {
+        trace_answer_with(snapshot, v, Some(CacheRef::Shared(cache)))
+            .and_then(|answer| answered(&answer))
+    })
+}
+
+fn trace_answer_with(
+    snapshot: &Snapshot,
+    v: &Value,
+    cache: Option<CacheRef<'_>>,
+) -> Result<TraceAnswer, String> {
     let from = v["from"].as_str().ok_or("Missing from")?;
     let to = v["to"].as_str().ok_or("Missing to")?;
     let mode = match v["mode"].as_str() {
@@ -46,8 +77,10 @@ pub fn trace_answer_on(snapshot: &Snapshot, v: &Value) -> Result<TraceAnswer, St
         Some(other) => return Err(format!("Unknown trace mode: {other}")),
     };
     let kinds = edge_kinds_of(v, "Trace")?;
+    let follow = |e: &arqlet_model::Edge| kinds.as_ref().is_none_or(|k| k.contains(&e.kind));
     let navigable = navigable(snapshot);
     let canonical = navigable.as_ref();
+    let reads = kept_reads(snapshot, cache);
     // Provisional (#353): the work budget (`maxSteps`, `overBudget`) and the cancel flag of the call.
     let budget = crate::guard::ReadBudget::of(v, "Trace")?;
     let stop = crate::guard::stopped;
@@ -55,18 +88,25 @@ pub fn trace_answer_on(snapshot: &Snapshot, v: &Value) -> Result<TraceAnswer, St
         max_steps: budget.max_steps,
         stop: Some(&stop),
     };
-    let (path, cut) = trace_along_bounded(
-        canonical,
-        from,
-        to,
-        mode,
-        |e| kinds.as_ref().is_none_or(|k| k.contains(&e.kind)),
-        &bound,
-    )?;
-    if let Some(cut) = cut.filter(|_| !budget.partial) {
-        return Err(budget.error("Trace", cut.steps));
-    }
-    let (nodes, routes, distance) = on_view(snapshot, &path.nodes, &path.edges, &kinds)?;
+    let ((path, cut), (nodes, routes, distance)) = match &reads {
+        Some(reads) => {
+            let found = reads.trace(from, to, mode, follow, &bound)?;
+            if found.1.is_some() && !budget.partial {
+                return Err(budget.error("Trace", found.1.map_or(0, |c| c.steps)));
+            }
+            let map = ViewMap::kept(snapshot, reads)?;
+            let mapped = on_view_with(&map, &found.0.nodes, &found.0.edges, &kinds);
+            (found, mapped)
+        }
+        None => {
+            let found = trace_along_bounded(canonical, from, to, mode, follow, &bound)?;
+            if found.1.is_some() && !budget.partial {
+                return Err(budget.error("Trace", found.1.map_or(0, |c| c.steps)));
+            }
+            let mapped = on_view(snapshot, &found.0.nodes, &found.0.edges, &kinds)?;
+            (found, mapped)
+        }
+    };
     Ok(TraceAnswer {
         found: path.length.is_some(),
         reversed: path.reversed,

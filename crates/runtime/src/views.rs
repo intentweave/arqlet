@@ -74,7 +74,7 @@ const EDITS: [&str; 16] = [
 ];
 
 /// The reads of a view that go through the shared query structures.
-const CACHED_READS: [&str; 4] = ["query", "neighbourhood", "details", "find"];
+const CACHED_READS: [&str; 5] = ["query", "neighbourhood", "trace", "details", "find"];
 
 /// What a source holds for all its views. Provisional.
 pub struct Source {
@@ -309,6 +309,14 @@ impl Source {
             "sourceRevision",
             &self.revision.to_string(),
         ))
+    }
+
+    /// Provisional (#408): builds what `read_shared` of this request finds missing (see `EngineSession::prepare_read`), so that
+    /// the source is held exclusively for the builds and not for the read.
+    pub fn prepare_read(&mut self, input: &str) {
+        if Self::is_read(input) {
+            self.owner.prepare_read(input);
+        }
     }
 
     /// Provisional (#366): `query` on the whole graph, answered by the source (no view is opened or drawn). Answers as JSON text
@@ -825,6 +833,7 @@ impl View {
         let (content, cache) = (source.content(), &self.cache);
         let answer = match v["op"].as_str()? {
             "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
+            "trace" => crate::trace::trace_shared(snapshot, &v, cache)?,
             "details" => crate::details::details_shared(snapshot, &v, content, cache)?,
             "find" => crate::find::find_shared(snapshot, &v, content, cache)?,
             _ => crate::query::query_shared(snapshot, Some(content), cache, &v)?,
@@ -1017,6 +1026,7 @@ impl View {
         let before = cache.parts();
         let answer = match v["op"].as_str().unwrap_or_default() {
             "neighbourhood" => crate::trace::neighbourhood_cached(snapshot, v, cache),
+            "trace" => crate::trace::trace_cached(snapshot, v, cache),
             "details" => crate::details::details_cached(snapshot, v, content, cache),
             "find" => crate::find::find_cached(snapshot, v, content, cache),
             _ => crate::query::query_cached(snapshot, Some(content), cache, v),

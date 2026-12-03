@@ -4670,7 +4670,9 @@ pub struct VisibleParts {
 
 /// Provisional: the answer of `trace` (besides `ok`): the nodes and edges on the paths between two nodes of the source
 /// graph, and what of them the view shows. `reversed`: no path from `from` to `to`, the paths are those back; `length`
-/// is null without a path.
+/// is null without a path. `nodes` and `edges` are listed along the path (#407): by hops from `from` (ties in the graph's
+/// order), also when `reversed` (the way back, listed from `from` to `to` as well, so its edges are listed against their
+/// direction); before, they came in the graph's order.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
