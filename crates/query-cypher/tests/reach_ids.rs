@@ -258,17 +258,17 @@ fn distinct_ids_without_order_by_equal_the_path_walk_as_a_set_and_fit_a_small_bu
             );
         }
     }
-    // min 2 and a property of the end node other than its id keep the walk.
-    for q in [
-        "MATCH (a)-[r*2..8]->(b) RETURN DISTINCT id(b) AS i",
-        "MATCH (a)-[r*1..8]->(b) RETURN DISTINCT b.name AS i",
-    ] {
-        assert_eq!(
-            rows(&store, q, small).unwrap_err().class,
-            ErrorClass::Limit,
-            "{q}"
-        );
-    }
+    // min 2 on a complete graph (#313): every start is walked back to, so the layered check fails and the walk runs out of
+    // budget as before.
+    let q = "MATCH (a)-[r*2..8]->(b) RETURN DISTINCT id(b) AS i";
+    assert_eq!(
+        rows(&store, q, small).unwrap_err().class,
+        ErrorClass::Limit,
+        "{q}"
+    );
+    // A property of the end node (#414) goes breadth first, with a run again on the walk only when `1` and `1.0` meet.
+    let q = "MATCH (a)-[r*1..8]->(b) RETURN DISTINCT b.name AS i";
+    assert!(rows(&store, q, small).is_ok(), "{q}");
 }
 
 #[test]

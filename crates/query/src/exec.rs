@@ -146,7 +146,29 @@ fn run_plan_counted(
     limits: Limits,
     partial: bool,
 ) -> (Result<(ResultSet, bool, bool), QueryError>, u64) {
+    let first = run_once(plan, store, params, limits, partial, true);
+    // Two equal values of different kinds (`1` and `1.0`) met in a group of a projection that went breadth first on an
+    // end node's property (#414): which one is kept depends on the order of the rows, so the query runs again on the walk.
+    if first.2 {
+        let (result, steps, _) = run_once(plan, store, params, limits, partial, false);
+        return (result, first.1.saturating_add(steps));
+    }
+    (first.0, first.1)
+}
+
+#[allow(clippy::type_complexity)]
+fn run_once(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+    props_reach: bool,
+) -> (Result<(ResultSet, bool, bool), QueryError>, u64, bool) {
     let run = Run {
+        props_reach,
+        guard: Cell::new(false),
+        mixed: Cell::new(false),
         budget: Cell::new(limits.max_steps),
         nested: Cell::new(0),
         partial,
@@ -168,10 +190,16 @@ fn run_plan_counted(
     let result = run
         .run(plan)
         .map(|result| (result, run.truncated.get(), run.exceeded.get()));
-    (result, run.steps.get())
+    (result, run.steps.get(), run.mixed.get())
 }
 
 struct Run<'a> {
+    /// Whether a projection or grouping of an end node's properties may go breadth first (#414); off for the second run.
+    props_reach: bool,
+    /// Set when a step went breadth first by that rule: the dedups then keep what they merge, to notice `1` against `1.0`.
+    guard: Cell<bool>,
+    /// Set when a dedup or a group merged two values that are equal but not the same (`1` and `1.0`).
+    mixed: Cell<bool>,
     /// The work budget in force: `limits.max_steps`, and after the cut of a partial answer three times that in all.
     budget: Cell<u64>,
     /// How deep inside an `EXISTS` the run is: its exhaustion is no cut of the step that evaluates it.
@@ -291,7 +319,7 @@ impl Run<'_> {
         let mut i = start;
         while i < end {
             let op = &plan.ops[i];
-            let reach = matches!(op, Op::Expand(_)) && reach_only(plan, i);
+            let reach = matches!(op, Op::Expand(_)) && self.reach_here(plan, i);
             // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
             let (next, used) = match op {
                 Op::ScanNodes { slot, label, props } => {
@@ -356,6 +384,18 @@ impl Run<'_> {
             i += used;
         }
         Ok(rows)
+    }
+
+    /// [`reach_only`] for this run; notes when the step goes breadth first only by the rule for end-node properties.
+    fn reach_here(&self, plan: &Plan, i: usize) -> bool {
+        if reach_decision_with(plan, i, false).is_ok() {
+            return true;
+        }
+        if self.props_reach && reach_decision_with(plan, i, true).is_ok() {
+            self.guard.set(true);
+            return true;
+        }
+        false
     }
 
     /// Whether a producer that has `found` rows stops (first-k, #413); then the rows are a prefix, and it says so.
@@ -1200,29 +1240,28 @@ impl Run<'_> {
             }
             Op::Project { items, distinct } => {
                 let mut out = Vec::with_capacity(rows.len());
-                let mut seen = HashSet::new();
+                let mut seen = Dedup::new(self.guard.get());
                 for row in &rows {
                     self.tick(1)?;
                     let mut next = row.clone();
                     for (expr, slot) in items {
                         next[*slot] = self.eval(expr, row)?;
                     }
-                    if *distinct {
-                        let key = group_key(items.iter().map(|(_, slot)| &next[*slot]));
-                        if !seen.insert(key) {
-                            continue;
-                        }
+                    if *distinct
+                        && !seen.first(items.iter().map(|(_, slot)| &next[*slot]), &self.mixed)
+                    {
+                        continue;
                     }
                     out.push(next);
                 }
                 Ok(out)
             }
             Op::Distinct(slots) => {
-                let mut seen = HashSet::new();
+                let mut seen = Dedup::new(self.guard.get());
                 let mut out = Vec::new();
                 for row in rows {
                     self.tick(1)?;
-                    if seen.insert(group_key(slots.iter().map(|s| &row[*s]))) {
+                    if seen.first(slots.iter().map(|s| &row[*s]), &self.mixed) {
                         out.push(row);
                     }
                 }
@@ -1844,7 +1883,12 @@ impl Run<'_> {
             }
             let id = group_key(key_values.iter());
             let at = match index.get(&id) {
-                Some(&at) => at,
+                Some(&at) => {
+                    if self.guard.get() && groups[at].keys != key_values {
+                        self.mixed.set(true);
+                    }
+                    at
+                }
                 None => {
                     groups.push(Group {
                         keys: key_values,
@@ -2532,6 +2576,47 @@ fn null_last(a: &Value, b: &Value) -> Ordering {
 }
 
 /// A string that is equal for values that group together: null with null, 1 with 1.0, and so on.
+/// The distinct rows seen so far, by group key. With `guard`, it keeps the values of the first row of each key and notes
+/// when a later row with the same key has other values (`1` against `1.0`: equal, but not the same value).
+struct Dedup {
+    seen: HashMap<String, Vec<Value>>, // only to find a key; never iterated
+    guard: bool,
+}
+
+impl Dedup {
+    fn new(guard: bool) -> Dedup {
+        Dedup {
+            seen: HashMap::new(),
+            guard,
+        }
+    }
+
+    /// Whether the values are new (their group key was not seen).
+    fn first<'a>(&mut self, values: impl Iterator<Item = &'a Value>, mixed: &Cell<bool>) -> bool {
+        let values: Vec<&Value> = values.collect();
+        let key = group_key(values.iter().copied());
+        match self.seen.get(&key) {
+            Some(kept) => {
+                let same =
+                    kept.len() == values.len() && kept.iter().zip(&values).all(|(a, b)| a == *b);
+                if self.guard && !same {
+                    mixed.set(true);
+                }
+                false
+            }
+            None => {
+                let kept = if self.guard {
+                    values.into_iter().cloned().collect()
+                } else {
+                    Vec::new()
+                };
+                self.seen.insert(key, kept);
+                true
+            }
+        }
+    }
+}
+
 fn group_key<'a>(values: impl Iterator<Item = &'a Value>) -> String {
     fn push(v: &Value, out: &mut String) {
         match v {
@@ -2877,6 +2962,7 @@ pub(crate) fn edge_count_shape(plan: &Plan) -> bool {
 ///   mean group-equal values; the comparison of an integer with a float beyond 2^53 is provisional, see the module doc.)
 ///
 /// Anything else keeps the path-by-path walk, whose rows, their number and their order are the specified ones.
+#[cfg(test)]
 fn reach_only(plan: &Plan, i: usize) -> bool {
     reach_decision(plan, i).is_ok()
 }
@@ -2884,6 +2970,15 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
 /// [`reach_only`] with its reason (provisional, #411): `Ok(())` when the step goes breadth first, else why it stays on the
 /// path-by-path walk. The reasons are fixed strings (the plan text shows them, so they are part of the output).
 pub(crate) fn reach_decision(plan: &Plan, i: usize) -> Result<(), &'static str> {
+    reach_decision_with(plan, i, true)
+}
+
+/// [`reach_decision`] with the rule for end-node properties (#414) on or off. On, a `DISTINCT` projection may be of any
+/// expression that does not read the list of edges (so of properties of the end node), and an aggregation may group by
+/// such expressions: the rows are then a function of the set of end nodes per input row. Equal values of different kinds
+/// (`1` and `1.0`) in one group would make the value kept depend on the order, so the run notes such a merge and runs the
+/// query again on the walk (see `run_plan_counted`).
+pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<(), &'static str> {
     let Op::Expand(x) = &plan.ops[i] else {
         return Err("not a variable-length step");
     };
@@ -2934,7 +3029,8 @@ pub(crate) fn reach_decision(plan: &Plan, i: usize) -> Result<(), &'static str> 
                 // Plain slots only: the end node, or a slot the step did not touch.
                 let plain = items.iter().all(|(e, slot)| {
                     *slot != x.rel
-                        && (is_end_id(e, x.to)
+                        && ((props && !mentions(e, &[x.rel]))
+                            || is_end_id(e, x.to)
                             || matches!(id_of(e), Some(s) if s != x.to && !tainted.contains(&s) && s != x.rel)
                             || matches!(e, Expr::Slot(s) if *s == x.to || (!tainted.contains(s) && *s != x.rel)))
                 });
@@ -3032,7 +3128,7 @@ pub(crate) fn reach_decision(plan: &Plan, i: usize) -> Result<(), &'static str> 
             }
             Op::Aggregate { keys, aggregates } => {
                 let ok = keys.iter().all(|(e, slot)| {
-                    *slot != x.rel && !mentions(e, &tainted) && !mentions(e, &[x.rel])
+                    *slot != x.rel && (props || !mentions(e, &tainted)) && !mentions(e, &[x.rel])
                 }) && aggregates.iter().all(|a| {
                     a.func == AggFunc::Count
                         && a.distinct
@@ -3856,6 +3952,14 @@ mod tests {
         fn node_property(&self, node: NodeId, key: &str) -> Value {
             match key {
                 "n" => Value::Int(i64::from(node.0 % 3)),
+                // Equal but not the same value: `1` on even nodes, `1.0` on odd ones.
+                "m" => {
+                    if node.0 % 2 == 0 {
+                        Value::Int(1)
+                    } else {
+                        Value::Float(1.0)
+                    }
+                }
                 // Five ids over the nodes: from the sixth node on they repeat, as ids of a loose export may.
                 "id" => Value::String(format!("i{}", node.0 % 5)),
                 _ => Value::Null,
@@ -3987,6 +4091,129 @@ mod tests {
             }
         }
         assert_eq!(compared, 12 * 3 * 2 * 5 * 6);
+    }
+
+    /// `MATCH (a)-[r*min..max]->(b) RETURN b.<key> AS k, count(DISTINCT b) AS c` (grouped) or `RETURN DISTINCT b.<key> AS k`
+    /// (`grouped` false). With `observed` the list of edges is read in a filter that is always true: the walk.
+    fn by_property(
+        key: &str,
+        grouped: bool,
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        observed: bool,
+    ) -> Plan {
+        let mut x = expand(0, 1, 2, direction, &[]);
+        x.hops = Some((min, max));
+        let mut ops = vec![scan(0), Op::Expand(x)];
+        if observed {
+            ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+        }
+        let prop = Expr::Property(Box::new(Expr::Slot(2)), key.into());
+        let mut columns = vec![Column {
+            name: "k".into(),
+            slot: 3,
+        }];
+        if grouped {
+            ops.push(Op::Aggregate {
+                keys: vec![(prop, 3)],
+                aggregates: vec![Aggregate {
+                    func: AggFunc::Count,
+                    arg: Some(Expr::Slot(2)),
+                    distinct: true,
+                    slot: 4,
+                }],
+            });
+            columns.push(Column {
+                name: "c".into(),
+                slot: 4,
+            });
+        } else {
+            ops.push(Op::Project {
+                items: vec![(prop, 3)],
+                distinct: true,
+            });
+        }
+        Plan {
+            slots: 5,
+            ops,
+            columns,
+        }
+    }
+
+    #[test]
+    fn grouping_and_distinct_over_end_node_properties_go_breadth_first_and_equal_the_walk() {
+        let sorted = |mut rows: Vec<Vec<Value>>| {
+            rows.sort_by_key(|r| format!("{r:?}"));
+            rows
+        };
+        let mut compared = 0;
+        for seed in 0..6u64 {
+            let graph = Gen::new(seed + 140, 7, 4 + seed as u32 % 6);
+            for grouped in [true, false] {
+                for direction in [Direction::Out, Direction::In, Direction::Both] {
+                    for (min, max) in [
+                        (0, Some(2)),
+                        (1, Some(3)),
+                        (1, None),
+                        (2, Some(3)),
+                        (3, None),
+                    ] {
+                        let fast = by_property("n", grouped, min, max, direction, false);
+                        let slow = by_property("n", grouped, min, max, direction, true);
+                        assert!(reach_only(&fast, 1));
+                        assert!(!reach_only(&slow, 1));
+                        let go = |p: &Plan| {
+                            sorted(
+                                execute(p, &graph, &BTreeMap::new(), Limits::default())
+                                    .unwrap()
+                                    .rows,
+                            )
+                        };
+                        assert_eq!(
+                            go(&fast),
+                            go(&slow),
+                            "seed {seed} {direction:?} *{min}..{max:?}"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 6 * 2 * 3 * 5);
+    }
+
+    #[test]
+    fn equal_values_of_different_kinds_in_one_group_run_again_on_the_walk() {
+        // `1` on the even nodes, `1.0` on the odd ones: they group together, and which one a group keeps depends on the
+        // order of the rows. The breadth-first run notices the merge and the query runs again on the walk, whose answer
+        // (first arrival, depth first) is the specified one, so both spellings answer alike.
+        let graph = Gen::complete(5);
+        for grouped in [true, false] {
+            let fast = by_property("m", grouped, 1, Some(2), Direction::Out, false);
+            let slow = by_property("m", grouped, 1, Some(2), Direction::Out, true);
+            let go = |p: &Plan| {
+                execute(p, &graph, &BTreeMap::new(), Limits::default())
+                    .unwrap()
+                    .rows
+            };
+            assert_eq!(go(&fast), go(&slow), "grouped {grouped}");
+            let (_, steps) =
+                execute_counted(&fast, &graph, &BTreeMap::new(), Limits::default(), false);
+            let (_, once) = {
+                // The steps of the breadth-first run alone are fewer than the total, which includes the second run.
+                let r = run_once(
+                    &fast,
+                    &graph,
+                    &BTreeMap::new(),
+                    Limits::default(),
+                    false,
+                    true,
+                );
+                (r.0.is_ok(), r.1)
+            };
+            assert!(steps > once, "the retry is counted: {steps} > {once}");
+        }
     }
 
     #[test]
@@ -4222,7 +4449,7 @@ mod tests {
     /// `MATCH (a)-[r*min..max]->(b) RETURN DISTINCT ... ORDER BY ...` as the front end lowers it: the distinct projection,
     /// the sort, then `Skip`, `Limit` and the final `Distinct`. Kinds: 0 `b` ordered by `b`; 1 `a, b` ordered by `b DESC,
     /// a`; 2 as 0 with `LIMIT 3`; 3 as 1 with `SKIP 1 LIMIT 2`; 4 (not eligible) `a, b` ordered by `b` only; 5 (not
-    /// eligible) a `LIMIT` between the projection and the sort; 6 (not eligible) `b.n` ordered by itself.
+    /// eligible) a `LIMIT` between the projection and the sort; 6 `b.n` ordered by itself (eligible since #414, with the retry on the walk when `1` and `1.0` meet).
     fn distinct_sorted(
         kind: u32,
         min: u32,
@@ -4292,7 +4519,7 @@ mod tests {
                     for min in 0..=1 {
                         for max in [Some(1), Some(2), Some(4), None] {
                             let (plan, at) = distinct_sorted(kind, min, max, direction, false);
-                            assert_eq!(reach_only(&plan, at), kind < 4, "kind {kind}");
+                            assert_eq!(reach_only(&plan, at), kind < 4 || kind == 6, "kind {kind}");
                             let (slow, at) = distinct_sorted(kind, min, max, direction, true);
                             assert!(!reach_only(&slow, at));
                             let go = |p: &Plan| {

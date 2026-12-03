@@ -15,7 +15,9 @@
 //! only when it is a cut of the rows) is written as a condition. The text depends on the plan, the constants and what the store
 //! can seek, never on the machine: it is the same natively and in WASM. Variables are slots (`s0`, `s1`, …).
 
-use crate::exec::{exists_decision, id_conjunct, later_filter, reach_decision};
+use crate::exec::{
+    exists_decision, id_conjunct, later_filter, reach_decision, reach_decision_with,
+};
 use crate::plan::{AggFunc, BinOp, CmpOp, Exists, Expand, Expr, Function, Op, Plan, Slot, SortKey};
 use crate::store::{Direction, GraphStore, PropertyRange, SeekProbe};
 use crate::value::Value;
@@ -281,16 +283,20 @@ impl Cx<'_> {
         };
         let how = match decision {
             Ok(()) => {
+                let by_values = mode == Mode::Rows && reach_decision_with(plan, i, false).is_err();
                 let tail = if mode == Mode::Rows {
                     "breadth-first reach (visited set; one row per end node, nearest first)"
                 } else {
                     "breadth-first reach (visited set; the last step stops at its first end node)"
                 };
+                let mut how = tail.to_string();
                 if min >= 2 {
-                    format!("{tail}; min >= 2: per start node when the layered walk check proves the end nodes exact, else the path walk")
-                } else {
-                    tail.to_string()
+                    how.push_str("; min >= 2: per start node when the layered walk check proves the end nodes exact, else the path walk");
                 }
+                if by_values {
+                    how.push_str("; values of the end node: the query runs again on the path walk if two equal values of different kinds (1 and 1.0) meet in a group");
+                }
+                how
             }
             Err(why) => format!("path walk (edge-unique DFS): {why}"),
         };

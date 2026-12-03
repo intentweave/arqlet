@@ -147,10 +147,14 @@ fn a_step_on_the_path_walk_says_why() {
     );
     has(
         "MATCH (a {id: $x})-[*1..3]->(b) RETURN DISTINCT b.score",
-        &[walk, "non-id projection"],
+        &["breadth-first reach", "values of the end node"],
     );
     has(
         "MATCH (a {id: $x})-[*1..3]->(b) RETURN DISTINCT id(b) AS i, b.score AS s ORDER BY i",
+        &[walk, "ORDER BY does not cover every projected column"],
+    );
+    has(
+        "MATCH (a {id: $x})-[r*1..3]->(b) RETURN DISTINCT b.score, size(r)",
         &[walk, "non-id projection"],
     );
     has(
