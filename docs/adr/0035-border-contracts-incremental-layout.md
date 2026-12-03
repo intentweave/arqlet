@@ -1,7 +1,8 @@
 # ADR 0035: Border contracts for an incremental layered patch
 
 Date: 2026-12-03.
-Status: proposed (draft after a measurement spike; nothing is built, no default changes).
+Status: proposed (draft after a measurement spike). Built behind `stableOrder` (2026-12-03, provisional, off): fix 2 of the cascade, see
+[Fix 2 built: `stableOrder`](#fix-2-built-stableorder). Steps 3 to 5 are not built; no default changes.
 
 Related: [ADR 0029](0029-patch-into-bus-views.md) (patch; option B and its rule 4), [ADR 0017](0017-area-border-legs.md)
 (sides, legs), [ADR 0016](0016-single-pass-default-gate.md) (gates), [ADR 0019](0019-engine-interface.md) (sessions), #257
@@ -86,6 +87,47 @@ not by fingerprints. The cost is a possible quality loss against a full recomput
 earlier decision). The memory "optimization over stability" applies in one direction: no displacement gate for its own sake,
 but stability that makes a block reusable is a deliberate move that pays only if measured crossings and bends hold.
 
+## Fix 2 built: `stableOrder`
+
+Approved 2026-12-03 and built behind its own option, `LayoutOptions::stableOrder` (default off, omitted when off; provisional).
+Why its own option and not `incrementalPatch`: the code that matters is the full layout from the earlier drawing, which
+`incrementalPatch` falls back to for every layered area (rule 4) and which a patch takes without it; the order fix helps both
+and does not depend on the local path, so it must not change what `incrementalPatch` means.
+
+What it does (`crates/layout/src/lib.rs`, `warm_order`; `hierarchy_order::hierarchical_sweep_margin`): when a layout continues an
+earlier drawing with every node placed again (the `patch` operation's fallback, `compute(patched, Some(earlier), all)`) and all
+layered areas of that drawing flow along one axis, (1) every area starts from the earlier plan's order as it is (plans marked
+`fixed`; new elements go after their predecessors; no per-area improvement first), (2) the hierarchical order of all areas runs
+from that order (today's patch does not run it at all; it is an import step), and (3) a run takes over only when it draws 2 %
+fewer crossings than the best so far (`STABLE_MARGIN_PERCENT`, integer arithmetic in `u64`): the shuffled restarts, and also a
+sweep from the given order that gains a crossing or two, do not move areas for a near tie. The import uses margin 0, which is the
+old rule bit for bit: the 15 default fingerprints (`fingerprints-20261202-default-0.13.0.jsonl`, release, threads 1 and 4) are
+identical. A first version without the margin on the first run kept only 47 % of the containers at 11 781 nodes (a sweep that
+gains a few crossings moves half the areas); one without the one-axis guard destroyed the order on mixed-axes views.
+
+Measured ([stable-order-20261203.md](../../benchmarks/results/stable-order-20261203.md), single runs, loaded machine):
+
+| view, patch kinds | containers stable: import / today's patch / `stableOrder` | crossings vs an import | line-node hits |
+|---|---|---|---|
+| synthetic 2772 nodes | 0 to 8 % (65 % for an edge removed in a container) / 58 to 60 % / 93 to 99.5 % | 0.4 % fewer to 0.26 % more | 0 everywhere |
+| synthetic 11 781 nodes | 29 to 99.8 % / 61 % / 98.2 to 99.8 % | at most 0.02 % more | 0 (the import has 0.5 on one row) |
+| workflow-dag | 42 % / 39 % / 77 % | 1.02 | 0 |
+| layerweave-code | 34 % / 63 % / 47 % | 0.94 | 0 |
+| bpmn-pools, network-vlan | 47, 25 % / 53, 52 % / 53, 52 % | 1.74, 1.53 | 0 |
+| uml-class, org-chart | 51, 80 % / 80, 84 % / 80, 84 % | 1.21, 1.14 | 0 |
+
+So the cascade is fixed where the view is large and flows along one axis, which is the case that matters here: after a patch
+98 to 99.8 % of the containers keep content and border contract, with an import's crossings and bends within 0.5 %. It does not
+help the small benchmark inputs in general (more crossings than an import on bpmn-pools and network-vlan; a patch of 10 nodes is
+a quarter of a 37 node view), and it is no speed gain: the layout still places and routes the whole view, so the time is that
+of an import or more (1.2 times in the mean over the synthetic rows; not measured on an idle machine). It makes the plan stable,
+which is the precondition of step 3; step 3 (fixed blocks in placement and routing) is where the time would come from.
+
+Tests: `crates/runtime/tests/stable_order.rs` (off by default and off written out is off omitted, an import is not affected,
+identical answers for `threads` 1 and 4 and for repeated runs, every edge keeps its source and target, revision and
+layout-version rules and stale refusal, the order of untouched files stays), `border_contract::tests` in the layout crate; all
+pass in the debug profile.
+
 ## Build steps, each behind an option, off by default
 
 Option name provisional: `LayoutOptions::borderContracts` (omitted when false, so default outputs stay byte-identical).
@@ -98,8 +140,8 @@ Option name provisional: `LayoutOptions::borderContracts` (omitted when false, s
 3. Block reuse in placement and routing: stable blocks are rigid boxes with fixed ports; placement and routing run for the rest. The
    result must equal the full layout of the same plan up to translation of blocks (property test on small graphs). Physical
    size of a changed descendant makes its ancestors changed, as in the spike.
-4. Plan with kept contracts (the warm start above), only if step 2 shows unstable order on the views that matter (the spike
-   does at 2772 nodes). Own option so it can be switched separately.
+4. Plan with kept contracts (the warm start above): built as `stableOrder` (see above) for uniform-axis views; open for mixed axes,
+   where the earlier orders did not carry over, and for small views where it draws more crossings.
 5. Remove rule 4 for layered surfaces when the options are on and the blocks are stable; otherwise fall back to the full layout as
    today (never a silent partial result).
 

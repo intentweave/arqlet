@@ -911,6 +911,28 @@ pub fn hierarchical_sweep(
     seed: u32,
     fixed: &BTreeMap<String, BTreeMap<String, f64>>,
 ) -> (usize, usize) {
+    hierarchical_sweep_margin(plans, parent_of, edges, runs, idle_limit, seed, fixed, 0)
+}
+
+/// Provisional (`stableOrder`, ADR 0035): the share, in percent, by which a run must beat the best crossings so far (the
+/// given order's, at first) to take over. The first run starts from the given order (the earlier drawing's, in a patch), the
+/// others from reversed or shuffled ones; at a margin of 0 any gain wins, as in an import, and a near tie between a shuffled
+/// run and the given order then decides the order of every area (measured: 0.24 % and 0.33 % between the runs of two
+/// views), and a sweep that gains a crossing or two moves half the areas.
+pub const STABLE_MARGIN_PERCENT: u64 = 2;
+
+/// `hierarchical_sweep` with a margin (percent) that a run must win by; 0 is `hierarchical_sweep`.
+#[allow(clippy::too_many_arguments)]
+pub fn hierarchical_sweep_margin(
+    plans: &mut LayeredPlans,
+    parent_of: &BTreeMap<String, String>,
+    edges: &BTreeMap<String, (String, String)>,
+    runs: usize,
+    idle_limit: usize,
+    seed: u32,
+    fixed: &BTreeMap<String, BTreeMap<String, f64>>,
+    margin_percent: u64,
+) -> (usize, usize) {
     let ports = ports_of(plans, parent_of, edges);
     let weights = weights_of(plans, parent_of, edges);
     let mut model = model_of(plans, &ports, &weights, edges);
@@ -1041,7 +1063,10 @@ pub fn hierarchical_sweep(
                 idle += 1;
             }
         }
-        if run_crossings < best_crossings {
+        // Integer arithmetic in `u64` (32-bit `usize` in WASM): the same answer everywhere.
+        let wins = run_crossings < best_crossings
+            && (run_crossings as u64) * 100 < (best_crossings as u64) * (100 - margin_percent);
+        if wins {
             best_crossings = run_crossings;
             best = run_best;
         }

@@ -315,8 +315,116 @@ fn compare(doc: &Value, before: &Layout, after: &Layout) -> Row {
     }
 }
 
+/// The patch path (`stableOrder`, ADR 0035): the patched graph laid out as an import, as today's patch (the earlier drawing,
+/// every node placed again) and as that patch with `stableOrder`; stability of the plans against the drawing before the patch,
+/// and the quality of each result.
+fn patch_path(name: &str, doc: &Value, samples: usize) {
+    use arqlet_layout::layered_plan::AreaPlan;
+    let contracts_of =
+        |s: &arqlet_model::Snapshot| -> BTreeMap<String, border_contract::AreaContract> {
+            s.layered_plans
+                .iter()
+                .filter_map(|(a, p)| {
+                    AreaPlan::from_stored(p).map(|p| (a.clone(), border_contract::contract_of(&p)))
+                })
+                .collect()
+        };
+    let run = |g: &Graph, previous: Option<&arqlet_model::Snapshot>, stable: bool| {
+        let options = LayoutOptions {
+            stable_order: stable,
+            ..LayoutOptions::default()
+        };
+        let dirty: BTreeSet<String> = g.nodes.iter().map(|n| n.id.clone()).collect();
+        let t = Instant::now();
+        let s = arqlet_layout::compute(g, previous, &dirty, &options).expect("layout");
+        (s, t.elapsed().as_millis() as f64)
+    };
+    let base = graph(doc);
+    let (before, before_ms) = run(&base, None, false);
+    let before_contracts = contracts_of(&before);
+    println!(
+        "{}",
+        json!({"graph": name, "nodes": base.nodes.len(), "edges": base.edges.len(),
+               "storedAreas": before.layered_plans.len(), "importMs": before_ms})
+    );
+    for patch in PATCHES {
+        let mut rng = Rng(7);
+        let mut acc: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+        for s in 0..samples {
+            let patched = apply(doc, patch, &mut rng, s);
+            let g = graph(&patched);
+            let area_of: BTreeMap<String, String> = parent_of(&patched)
+                .into_iter()
+                .map(|(id, p)| (id, p.unwrap_or_else(|| "<root>".into())))
+                .collect();
+            let variants = [
+                ("import", run(&g, None, false)),
+                ("patch", run(&g, Some(&before), false)),
+                ("stable", run(&g, Some(&before), true)),
+            ];
+            for (label, (snap, ms)) in &variants {
+                let m = arqlet_layout::published_metrics(snap).expect("metrics");
+                let st = border_contract::compare(&before_contracts, &contracts_of(snap), &area_of);
+                if std::env::var_os("BC_DEBUG").is_some() {
+                    eprintln!(
+                        "{label}: compared {} content {} membership {} contract {} subtree {}",
+                        st.compared,
+                        st.content.len(),
+                        st.membership.len(),
+                        st.contract.len(),
+                        st.subtree.len()
+                    );
+                }
+                if std::env::var_os("BC_DEBUG2").is_some() && *label == "stable" {
+                    let after = contracts_of(snap);
+                    for (a, b) in &before_contracts {
+                        if let Some(x) = after.get(a).filter(|_| !st.membership.contains(a)) {
+                            eprintln!(
+                                "area {a}: before {:?} after {:?} vertical {} {} reversed {} {}",
+                                b.ranks.iter().map(Vec::len).collect::<Vec<_>>(),
+                                x.ranks.iter().map(Vec::len).collect::<Vec<_>>(),
+                                b.vertical,
+                                x.vertical,
+                                b.reversed,
+                                x.reversed
+                            );
+                        }
+                    }
+                }
+                let n = (st.compared as f64 - 1.).max(1.);
+                let count = |set: &BTreeSet<String>| {
+                    set.iter().filter(|a| a.as_str() != "<root>").count() as f64
+                };
+                let mut put = |key: &'static str, v: f64| acc.entry(key).or_default().push(v);
+                let k = |suffix: &str| -> &'static str {
+                    Box::leak(format!("{label}.{suffix}").into_boxed_str())
+                };
+                put(k("subtreePct"), 100. * count(&st.subtree) / n);
+                put(k("bothPct"), 100. * count(&st.both) / n);
+                put(k("contractPct"), 100. * count(&st.contract) / n);
+                put(k("membershipPct"), 100. * count(&st.membership) / n);
+                put(k("crossings"), m.crossings as f64);
+                put(k("bends"), m.bends as f64);
+                put(k("lineNodeHits"), m.line_node_hits as f64);
+                put(k("ms"), *ms);
+            }
+        }
+        let mean = |v: &Vec<f64>| (v.iter().sum::<f64>() / v.len() as f64 * 10.).round() / 10.;
+        let out: BTreeMap<String, f64> =
+            acc.iter().map(|(k, v)| (k.to_string(), mean(v))).collect();
+        println!(
+            "{}",
+            json!({"graph": name, "patch": format!("{patch:?}"), "samples": samples, "mean": out})
+        );
+    }
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let patch_mode = args.first().map(String::as_str) == Some("patchpath");
+    if patch_mode {
+        args.remove(0);
+    }
     let (name, doc, samples) = match args.first().map(String::as_str) {
         Some("synthetic") => {
             let n: usize = args[1].parse().unwrap();
@@ -338,6 +446,10 @@ fn main() {
         }
         _ => panic!("usage: synthetic N SAMPLES | file PATH SAMPLES"),
     };
+    if patch_mode {
+        patch_path(&name, &doc, samples);
+        return;
+    }
     let before = lay_out(&doc);
     let control = compare(&doc, &before, &lay_out(&doc));
     println!(
