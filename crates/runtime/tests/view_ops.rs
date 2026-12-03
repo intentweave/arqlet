@@ -113,3 +113,34 @@ fn the_session_process_routes_them_and_keeps_sessions_apart() {
     ));
     assert_eq!(gone["unknown"], json!("view"));
 }
+
+#[test]
+fn sessions_and_views_share_one_byte_budget() {
+    let import = json!({"session": 1, "request": {"op": "import", "graph": graph(), "limit": 12}});
+    let open = json!({"request": {"op": "openSource", "graph": graph()}});
+    // Unlimited: what the session and one source weigh.
+    let mut free = SessionStore::default();
+    free.handle_line(&json!({"session": "open"}).to_string());
+    free.handle_line(&import.to_string());
+    free.handle_line(&open.to_string());
+    let (sessions, one) = (free.bytes(), free.views().bytes());
+    assert!(sessions > 0 && one > 0);
+    // Room beside the session for one source and a half: the second source does not stay beside the first.
+    let limit = sessions + one * 3 / 2;
+    let mut process = SessionStore::with_limit(Some(limit));
+    process.handle_line(&json!({"session": "open"}).to_string());
+    process.handle_line(&import.to_string());
+    for _ in 0..2 {
+        let opened = process.handle_line(&open.to_string());
+        assert_eq!(parse(&opened)["ok"], json!(true));
+    }
+    assert!(
+        process.views().bytes() < 2 * one,
+        "{} for two sources",
+        process.views().bytes()
+    );
+    assert_eq!(process.bytes(), sessions, "the session stays");
+    // Without the budget, both stay.
+    free.handle_line(&open.to_string());
+    assert!(free.views().bytes() >= 2 * one - 8);
+}

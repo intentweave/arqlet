@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import time
 from pathlib import Path
 import threading
 import unittest
@@ -154,6 +155,42 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.views({"op":"cacheStats"})[1]["misses"],1)
         self.assertEqual(self.views({"op":"closeSource","source":source}),(200,{"ok":True,"closed":True}))
         self.assertEqual(self.views({"op":"viewRun","view":view["view"],"request":{"op":"scene"}})[0],404)
+    def test_views_requests_are_checked_before_they_reach_the_engine(self):
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        source=self.views({"op":"openSource","graph":graph})[1]["source"]
+        status,answer=self.views({"op":"viewCache","source":source,"cache":{"limit":10,"lease":{"ttlMs":module.MAX_LEASE_MS+1}}})
+        self.assertEqual(status,400,answer)
+        self.assertEqual(self.views({"op":"viewCache","source":source,"cache":{"limit":10,"lease":{"ttlMs":0}}})[0],400)
+        self.assertEqual(self.views({"op":"viewCache","source":source,"cache":{"limit":10,"request":{"op":"rm -rf"}}})[0],400)
+        self.assertEqual(self.views({"op":"viewRun","view":"x","request":{"op":"rm -rf"}})[0],400)
+        self.assertEqual(self.views({"op":"sourceRun","source":source,"request":{"op":"scene"}})[0],400,"a source takes writes only")
+        self.assertEqual(self.views({"op":"closeSource","source":source})[0],200)
+    def test_backend_sweeps_ended_leases_without_a_request_and_forgets_dropped_keys(self):
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        host=module.SessionHost()
+        try:
+            status,opened=host.handle_views({"op":"openSource","graph":graph});self.assertEqual(status,200)
+            status,leased=host.handle_views({"op":"viewCache","source":opened["source"],"cache":{"limit":10,"lease":{"ttlMs":400},"request":{"op":"scene"}}})
+            self.assertEqual(status,200,leased)
+            self.assertEqual(host.handle_views({"op":"cacheStats"})[1]["leases"],1)
+            time.sleep(0.8);host.sweep()
+            stats=host.handle_views({"op":"cacheStats"})[1]
+            self.assertEqual((stats["leases"],stats["expiredLeases"]),(0,1))
+        finally:
+            host._stop()
+        # A process limit so low that opening a second source drops the first: its key goes too, and does not count.
+        saved=(module.SESSION_BYTES,module.MAX_SOURCES);module.SESSION_BYTES=1;module.MAX_SOURCES=2
+        host=module.SessionHost()
+        try:
+            first=host.handle_views({"op":"openSource","graph":graph})[1]["source"]
+            self.assertEqual(host.handle_views({"op":"openSource","graph":graph})[0],200)
+            self.assertEqual(host.handle_views({"op":"views"})[1]["sources"],1,"the first was dropped by the process")
+            self.assertNotIn(first,host.source_keys)
+            self.assertEqual(host.handle_views({"op":"openSource","graph":graph})[0],200,"dropped keys do not hold the limit")
+            self.assertEqual(host.handle_views({"op":"openSource","graph":graph})[0],200)
+        finally:
+            module.SESSION_BYTES,module.MAX_SOURCES=saved
+            host._stop()
     def test_backend_sessions_over_the_byte_limit_are_dropped_least_recently_used_first(self):
         # A host of its own with a limit below two sessions: importing into the second drops the first.
         graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())

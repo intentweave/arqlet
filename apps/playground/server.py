@@ -55,6 +55,9 @@ MAX_SESSIONS = 32
 VIEW_OPERATIONS = {"openSource", "sourceRun", "closeSource", "openView", "viewRun", "closeView", "viewCache", "cacheStats", "views"}
 MAX_SOURCES = 16
 MAX_VIEWS = 256
+# The longest lease a client may ask for (ms), and how often the backend sweeps ended leases without a request (s).
+MAX_LEASE_MS = 3_600_000
+SWEEP_INTERVAL = 30
 # Provisional (ADR 0023, R7): the most bytes the sessions may weigh together (estimated by the engine); beyond it the
 # process drops the least recently used ones, which are then answered as unknown. ARQLET_SESSION_BYTES overrides it.
 SESSION_BYTES = int(os.environ.get("ARQLET_SESSION_BYTES", str(2 << 30)))
@@ -113,14 +116,21 @@ class SessionHost:
         if op not in VIEW_OPERATIONS:
             return 400, {"ok": False, "error": "Unsupported operation"}
         message = {k: v for k, v in body.items() if k not in ("source", "view", "now")}
+        refused = self._refuse(op, body)
+        if refused:
+            return 400, {"ok": False, "error": refused}
         with self.lock:
             try:
+                self._sweep()
                 for field, keys in (("source", self.source_keys), ("view", self.view_keys)):
                     if field in body:
                         native = keys.get(body[field]) if isinstance(body[field], str) else None
                         if native is None:
                             return 404, {"ok": False, "error": "Unknown " + field, "unknown": field}
                         message[field] = native
+                if op in ("openSource", "openView"):
+                    # Keys of what the process dropped for its byte limit do not count.
+                    self._reconcile()
                 if op == "openSource" and len(self.source_keys) >= MAX_SOURCES:
                     return 503, {"ok": False, "error": "Too many sources; close one"}
                 if op == "openView" and len(self.view_keys) >= MAX_VIEWS:
@@ -139,11 +149,11 @@ class SessionHost:
                     answer["source"] = body["source"]
                 elif op == "closeSource" and "source" in body:
                     self.source_keys.pop(body["source"], None)
-                    live = self._live_views()
-                    self.view_keys = {k: v for k, v in self.view_keys.items() if v in live}
+                    self._reconcile()
                 elif op == "closeView":
                     self.view_keys.pop(body["view"], None)
                 elif op == "views":
+                    self._reconcile()
                     return 200, {"ok": True, "sources": len(self.source_keys), "views": len(self.view_keys), "bytes": answer.get("bytes")}
                 if answer.get("unknown") in ("source", "view"):
                     # Dropped by the process (limit): forget the key.
@@ -157,8 +167,61 @@ class SessionHost:
                 self._stop()
                 return 500, {"ok": False, "error": "Native binary missing or invalid result; rebuild demo"}
 
-    def _live_views(self):
-        return {v["view"] for v in self._ask({"request": {"op": "views"}}).get("views", [])}
+    @staticmethod
+    def _refuse(op, body):
+        """Why a request on sources, views or the cache is not passed on (None: it is). The engine refuses what a source or
+        a view does not take; this is the backend's own allowlist, the one of /api/session."""
+        def inner(request, allowed):
+            if not isinstance(request, dict) or request.get("op") not in allowed:
+                return "Unsupported operation"
+        if op == "sourceRun":
+            return inner(body.get("request"), {"patch", "payload", "change", "diff"})
+        if op == "viewRun":
+            return inner(body.get("request"), OPERATIONS | SESSION_OPERATIONS)
+        if op == "openView" and not isinstance(body.get("request"), dict):
+            return "`request` is required"
+        if op == "viewCache":
+            cache = body.get("cache")
+            if not isinstance(cache, dict):
+                return "`cache` is required"
+            if cache.get("request") is not None:
+                refused = inner(cache["request"], OPERATIONS | SESSION_OPERATIONS)
+                if refused:
+                    return refused
+            lease = cache.get("lease")
+            if lease is not None:
+                ttl = lease.get("ttlMs") if isinstance(lease, dict) else None
+                if not isinstance(ttl, int) or isinstance(ttl, bool) or not 0 < ttl <= MAX_LEASE_MS:
+                    return f"lease.ttlMs must be a number from 1 to {MAX_LEASE_MS}"
+            token = cache.get("leaseToken")
+            if token is not None and not isinstance(token, str):
+                return "leaseToken must be text"
+        return None
+
+    def _reconcile(self):
+        """Forgets the keys of sources and views the process no longer holds (dropped for its byte limit, or leases that ended)."""
+        if self.process is None or self.process.poll() is not None:
+            self.source_keys, self.view_keys = {}, {}
+            return
+        listing = self._ask({"request": {"op": "views"}})
+        sources = set(listing.get("sources", []))
+        views = {v["view"] for v in listing.get("views", [])}
+        self.source_keys = {k: n for k, n in self.source_keys.items() if n in sources}
+        self.view_keys = {k: n for k, n in self.view_keys.items() if n in views}
+
+    def _sweep(self):
+        """Ends the leases that ran out by the backend's clock (no request needed), then reconciles. Holds the lock."""
+        if self.process is None or self.process.poll() is not None:
+            return
+        self._ask({"request": {"op": "cacheSweep", "now": int(time.monotonic() * 1000)}})
+        self._reconcile()
+
+    def sweep(self):
+        with self.lock:
+            try:
+                self._sweep()
+            except (TimeoutError, OSError, ValueError):
+                self._stop()
 
     def handle(self, body):
         """Answers one session message: (status, body)."""
@@ -298,4 +361,9 @@ if __name__ == "__main__":
         LOCAL["index"] = local_index(LOCAL["root"])
         print(f"Local examples: {len(LOCAL['index'])} from {LOCAL['root']}", flush=True)
     print(f"Arqlet: http://127.0.0.1:{args.port}", flush=True)
+    def sweeper():
+        while True:
+            time.sleep(SWEEP_INTERVAL)
+            SESSIONS.sweep()
+    threading.Thread(target=sweeper, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

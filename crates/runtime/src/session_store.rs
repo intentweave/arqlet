@@ -86,6 +86,14 @@ impl SessionStore {
         self.open.values().map(|k| k.bytes).sum()
     }
 
+    /// One budget for the process (#396): `limit` covers the sessions and the view store together. A request on the view store
+    /// runs with what the sessions leave of it (`limit` minus their weight, never below 0), and a session request that finds
+    /// sessions and views over the limit drops sessions (least recently used first), as before. The view store evicts its own
+    /// views by the same rule when it next grows. Sessions' bytes are measured after their request, views' on their own.
+    pub fn budget_bytes(&self) -> usize {
+        self.bytes() + self.views.bytes()
+    }
+
     /// The process's sources, views and view cache (provisional, #396).
     pub fn views(&self) -> &crate::shared_views::SharedViewStore {
         &self.views
@@ -207,6 +215,8 @@ impl SessionStore {
                     Body::Text(text) => text_of(text),
                 };
                 self.views
+                    .set_limit(self.limit.map(|l| l.saturating_sub(self.bytes())));
+                self.views
                     .dispatch(&text)
                     .unwrap_or_else(|| crate::dispatch(&text))
             }
@@ -219,7 +229,7 @@ impl SessionStore {
     fn keep_within_limit(&mut self, current: u64) -> usize {
         let Some(limit) = self.limit else { return 0 };
         let mut dropped = 0;
-        while self.bytes() > limit {
+        while self.budget_bytes() > limit {
             let oldest = self
                 .open
                 .iter()

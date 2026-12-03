@@ -21,7 +21,21 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
    * engine, with any number of views over it. Throws the engine's error.
    */
   openSource?: (graph: unknown, options?: OpenSourceOptions) => EngineSource<'sync'>;
-  /**
+  /** Provisional (#368): what the view cache did. */
+  cacheStats?: () => CacheStats;
+  openSession?: () => {
+    /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
+    run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;
+    close(): void;
+    /** Provisional (step 4): the scene as columns; the numbers are views into the module's memory, valid until the next request. */
+    columns?(): import('./columns.js').SceneColumns;
+    /** Provisional (step 4): an `overview` request answered with typed arrays (those of `containerStats` inside it);
+     * `copy` copies them out of the memory. */
+    overview?(request: EngineRequest, init?: {copy?: boolean}): EngineResponse;
+  };
+};
+
+/**
  * Provisional (#396): the operations on sources, views and the view cache as protocol requests (`engine.run`, the session
  * process's line protocol `{"request": ...}`, `POST /api/views` of the playground backend). Hand-written: the answers are
  * untyped JSON of the store, not model types the contract generator reads. Time is the host's (`cache.now`; the backend sets it).
@@ -37,20 +51,6 @@ export type ViewOpRequest =
   | {op: 'cacheStats'}
   | {op: 'cacheSweep'; now: number}
   | {op: 'views'};
-
-/** Provisional (#368): what the view cache did. */
-  cacheStats?: () => CacheStats;
-  openSession?: () => {
-    /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
-    run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;
-    close(): void;
-    /** Provisional (step 4): the scene as columns; the numbers are views into the module's memory, valid until the next request. */
-    columns?(): import('./columns.js').SceneColumns;
-    /** Provisional (step 4): an `overview` request answered with typed arrays (those of `containerStats` inside it);
-     * `copy` copies them out of the memory. */
-    overview?(request: EngineRequest, init?: {copy?: boolean}): EngineResponse;
-  };
-};
 
 export interface CreateEngineOptions {
   /** Receives each progressive publication (JSON text) while the call that produced it is still running. */
