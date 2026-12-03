@@ -1,0 +1,125 @@
+# ADR 0035: Border contracts for an incremental layered patch
+
+Date: 2026-12-03.
+Status: proposed (draft after a measurement spike; nothing is built, no default changes).
+
+Related: [ADR 0029](0029-patch-into-bus-views.md) (patch; option B and its rule 4), [ADR 0017](0017-area-border-legs.md)
+(sides, legs), [ADR 0016](0016-single-pass-default-gate.md) (gates), [ADR 0019](0019-engine-interface.md) (sessions), #257
+(incremental patch), #272 (parallel containers), drill-down (abstraction layers, roadmap). Measurements:
+[patch-layered-baseline-20261203.md](../../benchmarks/results/patch-layered-baseline-20261203.md),
+[border-contract-stability-20261203.md](../../benchmarks/results/border-contract-stability-20261203.md).
+
+## Context
+
+`incrementalPatch` (ADR 0029 B) falls back to the full layout for every layered surface (rule 4, `incremental_patch` in
+`crates/runtime/src/patch.rs`). A patch of one node costs an import: 13.3 s at N = 12 000 (routing 41 %, placement 3.7 s,
+construction 2.8 s, plan 0.6 s). Removing rule 4 makes routing explode (155 s at N = 3000), because continuing a layered
+area needs routes that fit the layered placement.
+
+The default single pass plans abstractly first (`abstract_routing`): per edge the sections (area, channel, rank), ordinal
+port lanes at container borders, and the channel order. Placement and routing then realize that plan physically.
+
+## The idea
+
+Keep the abstract plan global and recompute it on every patch, so the quality of the plan (crossings, bends, order) stays what
+a full layout gives. Make the border of a container a contract: its ports, ranks and order at the border (the border and side
+nodes of its `AreaPlan`, with the lane of each edge that crosses it). If a container keeps its content (children, ranks,
+chains, order) and its border contract, and so does everything below it, its inside stays physically fixed as a block: its
+boxes, its inner routes. Only the changed containers, their ancestors up to the root, and the channels between them are
+placed and routed again. A fixed block is a rigid box with ports at known places; the ancestors treat it like a leaf with
+fixed ports.
+
+## The measurement
+
+(Spike, `crates/runtime/examples/border_contract.rs`; the results file has machine, profile, load and the driver command.
+Means over 3 to 5 patch positions, plan compared before and after, whole graph, the root left out.)
+
+- Rank membership is stable, order is not. Synthetic nested graphs (2772 and 11 781 nodes): 97 to 100 % of the containers keep
+  their ranks as sets, 99.4 to 100 % of the edges keep their section sequence. The order inside the ranks is the weak point.
+- One node and one edge in a container: at 11 781 nodes 99.9 % of the containers keep content and contract, and 99.9 % of the
+  edges keep path and lane. At 2772 nodes 0.0 %: the order of nearly every container moves although the membership does not
+  (a cascade; cause not investigated, hypothesis: the hierarchical order is one global sweep).
+- Patches with edges across containers change the contract on the path between the ends: 37 to 69 % stable containers at 11 781
+  nodes (RemoveAcross 37 %, OneAcross 50 %, TenSpread 69 %), 0 to 9 % at 2772.
+- Over the 8 measured graphs (6 small benchmark inputs and the 2 synthetic ones), containers keeping content and contract: 70 %
+  (one node in a container), 37 % (one node, edge elsewhere), 46 % (ten nodes in one container), 28 % (ten nodes in ten
+  containers).
+- Estimate of the share of work in unchanged blocks (units, not time), synthetic 11 781, one node in a container: placement 81 %,
+  routing 66 %; the rest is the root and the chain above the change. Applied to the baseline's phases this would be about 3 to 5
+  s instead of 13 s. It is an estimate only; nothing was built or timed.
+
+So the idea works where the plan's order is stable under the patch, and only there. Whether it is in a given view is not
+a property of the approach but of the ordering, and the spike shows both regimes.
+
+## Alternative: reuse routes inside the global layout
+
+Keep the full layout pipeline (placement of the whole view) but reuse the routes of edges whose plan (path and lane) is
+unchanged. The measurement above gives the pool: 99.4 to 100 % of the edges keep their path on the synthetic graphs, but only
+6 to 100 % also keep lane (it follows the order). The baseline's experiment (rule 4 removed: 155 s of routing) shows that a
+route reused against a moved placement is the expensive case: the routes no longer fit the boxes. Placement of the whole view
+costs 3.7 s at 12 000 and moves boxes everywhere. This alternative saves routing only (41 %), keeps the global placement, and
+needs a validity check per reused route. The border contract saves both and has a cleaner invariant (a block is fixed or
+recomputed). It needs a rigid-block placement that does not exist yet.
+
+## If the plan is unstable: the plan keeps contracts
+
+The order cascade (2772 nodes: 0 % stable) means the global plan, recomputed from scratch, would invalidate every block even
+for a one-node patch. Then the plan must keep the border contracts of untouched containers where it can: the hierarchical order
+runs with the previous order as a constraint (a warm start; untouched containers keep the order of their border ranks and the
+order inside), and only the containers a patch touches (and the ones on the paths of new or removed edges) may reorder their
+borders. This changes the plan's output, so it is an algorithm change: behind an option (below) and accepted by quality gates,
+not by fingerprints. The cost is a possible quality loss against a full recompute (ordering that cannot revisit a bad
+earlier decision). The memory "optimization over stability" applies in one direction: no displacement gate for its own sake,
+but stability that makes a block reusable is a deliberate move that pays only if measured crossings and bends hold.
+
+## Build steps, each behind an option, off by default
+
+Option name provisional: `LayoutOptions::borderContracts` (omitted when false, so default outputs stay byte-identical).
+
+1. Contract extraction (pure, no change of output): a `BorderContract` per container from the `AreaPlan` (border and side
+   nodes by rank and order, lane per crossing edge) and a content key; the session keeps them with the snapshot (a hash per
+   container, not the plans). Test: unchanged graph, all stable.
+2. Plan comparison on a patch: the set of stable blocks (subtree rule above). Diagnostic output in the layout diagnostics.
+   Test: matches the spike's numbers on the synthetic graphs.
+3. Block reuse in placement and routing: stable blocks are rigid boxes with fixed ports; placement and routing run for the rest. The
+   result must equal the full layout of the same plan up to translation of blocks (property test on small graphs). Physical
+   size of a changed descendant makes its ancestors changed, as in the spike.
+4. Plan with kept contracts (the warm start above), only if step 2 shows unstable order on the views that matter (the spike
+   does at 2772 nodes). Own option so it can be switched separately.
+5. Remove rule 4 for layered surfaces when the options are on and the blocks are stable; otherwise fall back to the full layout as
+   today (never a silent partial result).
+
+## Quality gates (CLAUDE.md)
+
+Valid geometry, complete edges in logical direction, 0 line-node hits; crossings and bends measured against the default full
+layout and elk-rs on the same views (order of `DEFAULT_OBJECTIVES`: bends before length, never traded for area); timing recorded
+with machine, build, seed and options. Steps 1 and 2 must leave the default fingerprints
+(`fingerprints-20261202-default-0.13.0.jsonl`) identical. Steps 3 to 5 change output only behind the option; the claim "faster" needs a
+before and after on the same machine from `benchmarks/scaling` (patch of one node at N = 3000 and 12 000), not the unit shares above.
+
+## Determinism
+
+Core crates stay synchronous and pure. The contract comparison is on ids and ordinals (no floats), the warm-start order uses
+the same tie-breaking as today, and no step depends on scheduling: output is identical for any `threads` value (the
+`refinement_is_identical_for_any_thread_count` test extended to a patch with the option on). Native and WASM give identical
+responses (`tools/platform-parity.mjs`): no new `sin`/`cos`, hashes of contracts in `u64`, never `usize` arithmetic
+that overflows on 32-bit. Fixed blocks are translated by exact differences of the same `f64` values, not recomputed.
+
+## Link to #272 and drill-down
+
+- #272 (independent containers laid out in parallel): a stable block and an independent container are the same unit of work
+  once the border is a contract. The same interface (fixed ports and ranks in, a box with ports out) serves both, so the
+  scheduler of `parallel_map` can place the changed blocks of a patch concurrently, and `refinement` can treat containers as jobs.
+  Selection and acceptance stay sequential in fixed order.
+- Drill-down (abstraction layers): opening a container is a patch whose changed block is that container; its border
+  is the contract the closed container already exposes (ports and ranks hidden first, per the vision). A border contract
+  that is explicit makes drill-down an instance of this ADR: the plan outside stays, the inside is laid out against the contract.
+
+## Open questions
+
+- Why the order cascades at 2772 nodes and not at 11 781 (not investigated); whether a stable order is a property of
+  the graph shape or of the sweep.
+- How much the root and its ancestors cost physically (the estimate leaves 19 to 34 % of the work there); whether the
+  channels at the root need their own incremental repair.
+- Real views are bounded (`limit`): the spike laid out whole graphs.
+- Sample size: 3 to 5 patch positions, one synthetic shape. A larger sweep is needed before a decision.
