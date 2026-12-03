@@ -973,6 +973,15 @@ await source.cache({leaseToken: leased.lease.token, request});                  
 - A view held on an older source revision is never answered as current: it is copied and caught up (or rebuilt), held under
   its new key, and the answer names the new `sourceRevision`, `viewKey` and `caughtUp`. A descriptor of an older revision
   answers `stale` with the current one.
+- As protocol requests (provisional, #396; typed as `ViewOpRequest`): `openSource`, `sourceRun`, `closeSource`, `openView`, `viewRun`,
+  `closeView`, `viewCache`, `cacheStats`, `cacheSweep` and `views`, with the answers of the store's methods byte for byte.
+  The session process (`layout-command --sessions`; with `--session-bytes N`, sessions and the view store share one budget of N) takes them as `{"request": {"op": "viewCache", "source": 1, "cache": {...}}}`
+  (without a `session`: sources and views are the process's, beside the sessions), the WASM engine's `lw_run` and `@arqlet/node`'s
+  `run` take them as plain requests, and `dispatch` alone, which holds no store, does not. `now` is always passed by the host
+  (`cache.now`, `cacheSweep.now`). The playground backend offers them as `POST /api/views`: it hands out random keys for sources
+  and views, sets the lease time from its own clock (the browser's `now` is ignored), limits sources (16) and views (256; keys of what the process dropped do not count), caps `lease.ttlMs` at one hour,
+  sweeps ended leases on every request and every 30 s, checks inner operations against its allowlist, and
+  answers 404 for an unknown or dropped key. The browser worker keeps its WASM path.
 - Routing is optional and correctness never depends on it: any process can answer any request from the source revision and the
   descriptor; routing by data set id only raises the hit rate. `examples/view-cache/` is a stateless HTTP host (`QUERY` with the
   request as its body, `POST` accepted for proxies that do not pass `QUERY`; 404 unknown, 409 stale).

@@ -78,10 +78,14 @@ impl NativeEngine {
     /// Runs one request (JSON text) through `dispatch` on the thread pool; resolves with the answer (JSON text).
     #[napi(ts_return_type = "Promise<string>")]
     pub fn run(&self, request: String) -> AsyncTask<RunTask> {
+        // Provisional (#396): `openSource`, `viewCache` and the other operations on sources and views run on the engine's store.
+        let views = arqlet_runtime::shared_views::ops::is_view_op(&request)
+            .then(|| Arc::clone(&self.views));
         AsyncTask::new(RunTask {
             request,
             session: None,
             cancel: None,
+            views,
         })
     }
 
@@ -115,6 +119,7 @@ impl NativeEngine {
             request,
             session: Some((Arc::clone(&self.store), u64::from(id))),
             cancel: cancel.map(|t| Arc::clone(&t.flag)),
+            views: None,
         })
     }
 
@@ -304,6 +309,8 @@ pub struct RunTask {
     request: String,
     session: Option<(Arc<SharedSessionStore>, u64)>,
     cancel: Option<arqlet_runtime::guard::CancelFlag>,
+    /// Set for a request of `shared_views::ops` (#396).
+    views: Option<Arc<SharedViewStore>>,
 }
 
 impl Task for RunTask {
@@ -315,7 +322,10 @@ impl Task for RunTask {
         Ok(guarded(|| match &self.session {
             // As the WASM engine without a publication callback: a progressive refinement's intermediate results are
             // dropped, its final answer is the same.
-            None => arqlet_runtime::dispatch_streaming(&request, &mut |_| {}),
+            None => match &self.views {
+                Some(views) => views.dispatch(&request).unwrap_or_default(),
+                None => arqlet_runtime::dispatch_streaming(&request, &mut |_| {}),
+            },
             Some((store, id)) => {
                 let answer = arqlet_runtime::guard::run_cancellable(self.cancel.take(), || {
                     store.run(*id, &request)

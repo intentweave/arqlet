@@ -361,7 +361,7 @@ impl SharedViewStore {
         }
         let beside = book.sources.get(&source).map_or(0, |s| s.bytes);
         if self
-            .limit
+            .limit()
             .is_some_and(|limit| beside.saturating_add(bytes) > limit)
         {
             book.views.remove(&id);

@@ -35,6 +35,23 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
   };
 };
 
+/**
+ * Provisional (#396): the operations on sources, views and the view cache as protocol requests (`engine.run`, the session
+ * process's line protocol `{"request": ...}`, `POST /api/views` of the playground backend). Hand-written: the answers are
+ * untyped JSON of the store, not model types the contract generator reads. Time is the host's (`cache.now`; the backend sets it).
+ */
+export type ViewOpRequest =
+  | {op: 'openSource'; graph: unknown; id?: string}
+  | {op: 'sourceRun'; source: number | string; request: EngineRequest}
+  | {op: 'closeSource'; source: number | string}
+  | {op: 'openView'; source: number | string; request: {limit?: number; options?: Record<string, unknown>; viewKey?: string; descriptor?: ViewDescriptor}}
+  | {op: 'viewRun'; view: number | string; request: EngineRequest}
+  | {op: 'closeView'; view: number | string}
+  | {op: 'viewCache'; source: number | string; cache: CacheRequest & {now: number}}
+  | {op: 'cacheStats'}
+  | {op: 'cacheSweep'; now: number}
+  | {op: 'views'};
+
 export interface CreateEngineOptions {
   /** Receives each progressive publication (JSON text) while the call that produced it is still running. */
   onPublish?: (message: string) => void;

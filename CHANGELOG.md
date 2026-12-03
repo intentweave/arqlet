@@ -5,6 +5,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- Sources, views and the view cache as protocol requests (#396; provisional): `openSource`, `sourceRun`, `closeSource`, `openView`,
+  `viewRun`, `closeView`, `viewCache`, `cacheStats`, `cacheSweep`, `views` (`SharedViewStore::dispatch`, `shared_views::ops`), run by
+  the session process (`layout-command --sessions`), the WASM engine's `lw_run`, `@arqlet/node`'s `run` and the playground backend
+  (`POST /api/views`, keys instead of handles, lease time from the backend's clock). Answers equal the store's methods; `ViewOpRequest`
+  typed by hand in `@arqlet/engine-client`. Defaults and existing requests unchanged.
 - View cache with leases and catch-up on a new source revision (#368, ADR 0033 step 4; provisional): `SharedViewStore::cache_request`
   (`lw_cache_run` in the WASM engine) keeps views by (source revision, `viewKey`), hands out a held view read-only, runs an edit on a
   copy made from the held drawing, normalizes edits in the descriptor (the same state has one key), leases a private view for a
