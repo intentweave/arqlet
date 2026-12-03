@@ -114,7 +114,7 @@ engine choice rerouting everything with the channel router, open). The SVG viewe
 
 [ADR 0033](adr/0033-shared-source-many-views.md) (proposed): one immutable, shared source per data set and revision with
 parallel reads (#353), many light views over it (#366), a canonical view descriptor with a content address `viewKey`
-(#367), and server-side views as a cache with leases and catch-up on a new revision (#368). Routing is the operator's
+(#367), and server-side views as a cache with leases and catch-up on a new revision (#368, first slice built: store level, WASM exports, example host). Routing is the operator's
 choice; answers depend only on the source revision and the descriptor.
 
 ### 0.14+ candidate: partial-graph sessions

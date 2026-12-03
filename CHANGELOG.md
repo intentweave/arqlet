@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- View cache with leases and catch-up on a new source revision (#368, ADR 0033 step 4; provisional): `SharedViewStore::cache_request`
+  (`lw_cache_run` in the WASM engine) keeps views by (source revision, `viewKey`), hands out a held view read-only, runs an edit on a
+  copy made from the held drawing, normalizes edits in the descriptor (the same state has one key), leases a private view for a
+  time to live the host's clock extends, and catches a view on an older revision up (never answered as current). Example host
+  `examples/view-cache/` (stateless HTTP, `QUERY` and `POST`). Defaults unchanged. Measurement:
+  `benchmarks/results/view-cache-368-20261203.md`.
+
 ## 0.13.0 — 2026-12-02
 
 A release that makes a session a graph cache next to a database. The content of a graph sits in columns with property

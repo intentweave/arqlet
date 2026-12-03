@@ -11,3 +11,6 @@ peak memory (ADR 0024, C3), see its README.
 
 `graph-store/` is a runnable example of the session as an in-memory graph for views next to a database (#276, ADR 0031): a
 file-backed `GraphSource`, a source cache under a byte budget, a new revision applied, eviction and reload. See its README.
+
+`view-cache/` is a stateless HTTP host over the view cache with leases (#368, ADR 0033 step 4): `QUERY` (or `POST`) with a
+descriptor or a `viewKey` in the body, copy on write, leases on the host's clock, catch-up on a new source revision. See its README.
