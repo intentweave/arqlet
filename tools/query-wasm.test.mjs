@@ -52,7 +52,15 @@ test('every supported case gives the oracle\'s rows through the WASM module', {s
     assert.equal(run(request).ok, true, `${c.id}: load`);
     const answer = run({op: 'query', query: c.query});
     assert.equal(answer.ok, true, `${c.id}: ${c.query}: ${answer.error}`);
-    assert.deepEqual(canonical(answer.rows, c.ordered), canonical(c.rows, c.ordered), `${c.id}: ${c.query}`);
+    // A path is compared by the index of its nodes (file order) and of its resolved edges, as the oracle names them (#427).
+    const nodeIndex = new Map(request.graph.nodes.map((n, i) => [n.id, i]));
+    const edgeIndex = new Map(request.graph.edges.filter(e => nodeIndex.has(e.target)).map((e, i) => [e.id, i]));
+    const byIndex = value => Array.isArray(value) ? value.map(byIndex)
+      : value && typeof value === 'object' && value.path ? {path: {
+        nodes: value.path.nodes.map(n => `node ${nodeIndex.get(n.node)}`),
+        relationships: value.path.relationships.map(e => `edge ${edgeIndex.get(e.edge)}`),
+      }} : value;
+    assert.deepEqual(canonical(answer.rows.map(byIndex), c.ordered), canonical(c.rows, c.ordered), `${c.id}: ${c.query}`);
   }
 });
 

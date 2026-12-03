@@ -12,8 +12,8 @@
 use crate::adjacency::Adjacency;
 use crate::functions::{self, weight};
 use crate::plan::{
-    AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Slot,
-    SortKey,
+    AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Shortest,
+    Slot, SortKey,
 };
 use crate::store::{Direction, EdgeRef, GraphStore, PropertyRange};
 use crate::value::{EdgeId, NodeId, Value};
@@ -648,7 +648,12 @@ impl Run<'_> {
     /// The nodes whose payload property `key` equals the constant `expr` (provisional, #304), when the store seeks it.
     fn property_seek(&self, key: &str, expr: &Expr) -> Option<crate::store::PropertySeek> {
         match self.anchor_value(expr)? {
-            Value::List(_) | Value::Null | Value::Map(_) | Value::Node(_) | Value::Edge(_) => None,
+            Value::List(_)
+            | Value::Null
+            | Value::Map(_)
+            | Value::Node(_)
+            | Value::Edge(_)
+            | Value::Path { .. } => None,
             value => self.store.nodes_with_property(key, &value),
         }
     }
@@ -1341,6 +1346,13 @@ impl Run<'_> {
                 }
                 Ok(out)
             }
+            Op::Shortest(s) => {
+                let mut out = Vec::new();
+                for row in &rows {
+                    self.shortest(s, row, &mut out)?;
+                }
+                Ok(out)
+            }
             Op::Optional(inner) => {
                 let mut out = Vec::new();
                 for row in rows {
@@ -1471,6 +1483,113 @@ impl Run<'_> {
                     self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// `shortestPath` and `allShortestPaths` for one row (provisional, #427): a breadth-first search from the start node, level
+    /// by level, over the edges that fit, in the store's order; a node keeps the edge and the node it was first reached from
+    /// (all the edges that reach it at its own level, for `all`). It stops at the level that reaches the end node (for one
+    /// path: at the moment it does), so the work follows the search and not the graph: one step per edge looked at, and
+    /// one per step back along a parent when the paths are read off.
+    ///
+    /// A path is a list of edges from the start to the end. Among equal paths, `shortestPath` takes the one that follows
+    /// the first parent (the first edge in the order of the search) at every node, read from the end back to the start; so
+    /// the choice depends on the store's edge order only. `allShortestPaths` gives every path of the minimal length, in
+    /// the order of the parents of the end node, then of the parents of those, and so on back to the start (the first
+    /// parent first), which is the lexicographic order of the choices made from the end.
+    fn shortest(&self, s: &Shortest, row: &Row, out: &mut Vec<Row>) -> Result<(), QueryError> {
+        let x = &s.expand;
+        let (min, max) = x.hops.unwrap_or((1, None));
+        let (&Value::Node(from), &Value::Node(to)) = (&row[x.from], &row[x.to]) else {
+            return Ok(());
+        };
+        self.tick(1)?;
+        let push = |out: &mut Vec<Row>, edges: Vec<EdgeId>| -> Result<(), QueryError> {
+            let mut next = row.clone();
+            next[x.rel] = Value::List(edges.into_iter().map(Value::Edge).collect());
+            out.push(next);
+            self.within_row_limit(out.len())
+        };
+        if from == to {
+            // Neo4j gives no path for a start equal to the end; a minimum of 0 asks for the path of no edges.
+            return if min == 0 {
+                push(out, Vec::new())
+            } else {
+                Ok(())
+            };
+        }
+        let mut parents: HashMap<NodeId, Vec<(EdgeId, NodeId)>> = HashMap::new();
+        let mut dist: HashMap<NodeId, u64> = HashMap::new();
+        dist.insert(from, 0);
+        let mut frontier = vec![from];
+        let mut depth = 0u64;
+        let mut reached = false;
+        while !frontier.is_empty() && !reached && max.is_none_or(|m| depth < u64::from(m)) {
+            depth += 1;
+            let mut next = Vec::new();
+            'level: for &node in &frontier {
+                let (start, len) = self.adj_range(node, x.direction);
+                for position in start..start + len {
+                    let found = self.adj_edge(x.direction, position);
+                    self.tick(1)?;
+                    match dist.get(&found.other) {
+                        Some(&d) if d < depth => continue,
+                        Some(_) if !s.all => continue,
+                        _ => {}
+                    }
+                    if !self.edge_fits(x, found.edge, row, &[])? {
+                        continue;
+                    }
+                    match dist.get(&found.other) {
+                        None => {
+                            dist.insert(found.other, depth);
+                            parents.insert(found.other, vec![(found.edge, node)]);
+                            next.push(found.other);
+                            if found.other == to {
+                                reached = true;
+                                if !s.all {
+                                    break 'level;
+                                }
+                            }
+                        }
+                        Some(_) => parents
+                            .get_mut(&found.other)
+                            .expect("a node with a distance has parents")
+                            .push((found.edge, node)),
+                    }
+                }
+            }
+            frontier = next;
+        }
+        if !reached {
+            return Ok(());
+        }
+        // Read the paths off, from the end back along the parents.
+        let mut path: Vec<EdgeId> = Vec::new();
+        let mut stack: Vec<(NodeId, usize)> = vec![(to, 0)];
+        while let Some(top) = stack.last_mut() {
+            let node = top.0;
+            if node == from {
+                let mut edges = path.clone();
+                edges.reverse();
+                self.tick(1)?;
+                push(out, edges)?;
+                stack.pop();
+                path.pop();
+                continue;
+            }
+            let options = &parents[&node];
+            if top.1 >= options.len() || (!s.all && top.1 >= 1) {
+                stack.pop();
+                path.pop();
+                continue;
+            }
+            let (edge, before) = options[top.1];
+            top.1 += 1;
+            self.tick(1)?;
+            path.push(edge);
+            stack.push((before, 0));
         }
         Ok(())
     }
@@ -2359,8 +2478,63 @@ impl Run<'_> {
                 self.store.node_label(*n).to_string(),
             )])),
             (Function::Labels, [other]) => Err(wrong("a node", other)),
+            (Function::Nodes | Function::Relationships | Function::Length, [Value::Null]) => {
+                Ok(Value::Null)
+            }
+            (Function::Nodes, [Value::Path { nodes, .. }]) => {
+                Ok(Value::List(nodes.iter().map(|n| Value::Node(*n)).collect()))
+            }
+            (Function::Relationships, [Value::Path { edges, .. }]) => {
+                Ok(Value::List(edges.iter().map(|e| Value::Edge(*e)).collect()))
+            }
+            (Function::Length, [Value::Path { edges, .. }]) => Ok(Value::Int(edges.len() as i64)),
+            (Function::Nodes | Function::Relationships | Function::Length, [other]) => {
+                Err(wrong("a path", other))
+            }
+            (Function::PathOf, [Value::Node(start), taken, Value::Bool(reversed)]) => {
+                self.path_of(*start, taken, *reversed)
+            }
+            (Function::PathOf, _) => Ok(Value::Null),
             _ => functions::call(function, values),
         }
+    }
+
+    /// The path that starts at `start` and takes `taken` (an edge or a list of edges), each edge from the node the one
+    /// before ended at; reversed (so that it reads from the other end) when `reversed`. One step per edge.
+    fn path_of(&self, start: NodeId, taken: &Value, reversed: bool) -> Result<Value, QueryError> {
+        let mut edges: Vec<EdgeId> = match taken {
+            Value::Edge(e) => vec![*e],
+            Value::List(items) => items
+                .iter()
+                .map(|i| match i {
+                    Value::Edge(e) => Ok(*e),
+                    other => Err(QueryError::runtime(format!(
+                        "a path takes relationships, not a {}",
+                        other.kind()
+                    ))),
+                })
+                .collect::<Result<_, _>>()?,
+            _ => return Ok(Value::Null),
+        };
+        let mut nodes = vec![start];
+        let mut here = start;
+        for &edge in &edges {
+            self.tick(1)?;
+            let (first, len) = self.adj_range(here, Direction::Both);
+            let found = (first..first + len)
+                .map(|p| self.adj_edge(Direction::Both, p))
+                .find(|f| f.edge == edge)
+                .ok_or_else(|| {
+                    QueryError::runtime("a path takes a relationship that does not leave its node")
+                })?;
+            here = found.other;
+            nodes.push(here);
+        }
+        if reversed {
+            nodes.reverse();
+            edges.reverse();
+        }
+        Ok(Value::Path { nodes, edges })
     }
 
     fn binary(&self, op: BinOp, a: &Expr, b: &Expr, row: &Row) -> Result<Value, QueryError> {
@@ -2468,6 +2642,9 @@ fn equals(a: &Value, b: &Value) -> Option<bool> {
         (Value::String(x), Value::String(y)) => Some(x == y),
         (Value::Node(x), Value::Node(y)) => Some(x == y),
         (Value::Edge(x), Value::Edge(y)) => Some(x == y),
+        (Value::Path { nodes: n, edges: e }, Value::Path { nodes: m, edges: f }) => {
+            Some(n == m && e == f)
+        }
         (Value::List(x), Value::List(y)) => {
             if x.len() != y.len() {
                 return Some(false);
@@ -2538,7 +2715,8 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
             Value::Int(_) | Value::Float(_) => 4,
             Value::Node(_) => 5,
             Value::Edge(_) => 6,
-            Value::Null => 7,
+            Value::Path { .. } => 7,
+            Value::Null => 8,
         }
     }
     match rank(a).cmp(&rank(b)) {
@@ -2565,6 +2743,9 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         }),
         (Value::Node(x), Value::Node(y)) => x.cmp(y),
         (Value::Edge(x), Value::Edge(y)) => x.cmp(y),
+        (Value::Path { nodes: n, edges: e }, Value::Path { nodes: m, edges: f }) => {
+            n.cmp(m).then_with(|| e.cmp(f))
+        }
         _ => order(a, b).unwrap_or(Ordering::Equal),
     }
 }
@@ -2745,6 +2926,16 @@ fn group_key<'a>(values: impl Iterator<Item = &'a Value>) -> String {
             }
             Value::Node(n) => out.push_str(&format!("N{};", n.0)),
             Value::Edge(e) => out.push_str(&format!("E{};", e.0)),
+            Value::Path { nodes, edges } => {
+                out.push('P');
+                for n in nodes {
+                    out.push_str(&format!("N{},", n.0));
+                }
+                for e in edges {
+                    out.push_str(&format!("E{},", e.0));
+                }
+                out.push(';');
+            }
         }
     }
     let mut out = String::new();

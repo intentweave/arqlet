@@ -24,6 +24,11 @@ pub enum Value {
     Map(std::collections::BTreeMap<String, Value>),
     Node(NodeId),
     Edge(EdgeId),
+    /// A path (provisional, #427): the nodes it visits and the edges it takes, `nodes.len() == edges.len() + 1`.
+    Path {
+        nodes: Vec<NodeId>,
+        edges: Vec<EdgeId>,
+    },
 }
 
 impl Value {
@@ -43,6 +48,7 @@ impl Value {
             Value::Map(_) => "map",
             Value::Node(_) => "node",
             Value::Edge(_) => "relationship",
+            Value::Path { .. } => "path",
         }
     }
 }

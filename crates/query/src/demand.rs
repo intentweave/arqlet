@@ -9,7 +9,7 @@
 //! item of a list, a comprehension variable) is not listed here. [`crate::exec`] runs on a store that reports what was
 //! read and not known (see [`Watching`]), and that closes the gap.
 
-use crate::plan::{Expand, Expr, Op, Plan};
+use crate::plan::{Expand, Expr, Op, Plan, Shortest};
 use crate::store::{Direction, EdgeRef, GraphStore};
 use crate::value::{EdgeId, NodeId, Value};
 use std::cell::RefCell;
@@ -125,6 +125,7 @@ fn bindings(ops: &[Op], bind: &mut dyn FnMut(usize, Slot)) {
                     bind(*to, Slot::Node(to_label.clone()));
                 }
             }
+            Op::Shortest(s) => bind(s.expand.rel, Slot::Other),
             Op::Optional(inner) => bindings(inner, bind),
             Op::Unwind { slot, .. } => bind(*slot, Slot::Other),
             Op::Project { items, .. } => items.iter().for_each(|(_, s)| bind(*s, Slot::Other)),
@@ -159,7 +160,7 @@ impl Walker<'_> {
                         self.expr(expr);
                     }
                 }
-                Op::Expand(e) => {
+                Op::Expand(e) | Op::Shortest(Shortest { expand: e, .. }) => {
                     for (key, expr) in &e.props {
                         self.slot_key(e.rel, key);
                         self.expr(expr);

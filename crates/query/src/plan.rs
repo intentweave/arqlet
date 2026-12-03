@@ -43,6 +43,8 @@ pub enum Op {
     },
     /// A relationship of a pattern: from the node in `from`, one row per edge that fits.
     Expand(Expand),
+    /// `shortestPath((a)-[:T*..n]->(b))` and `allShortestPaths(...)` (provisional, #427). See [`Shortest`].
+    Shortest(Shortest),
     /// `OPTIONAL MATCH`: runs the operations on every row; a row for which they give nothing stays once, with what they
     /// would have bound left null.
     Optional(Vec<Op>),
@@ -99,6 +101,21 @@ pub struct Expand {
     /// `None` for one hop. `Some((min, max))` for `*min..max` (`max` `None` is unbounded, capped by the limits): `rel`
     /// then holds the list of the edges of the path, and no edge is used twice within a path.
     pub hops: Option<(u32, Option<u32>)>,
+}
+
+/// `shortestPath((from)-[rel:T {k: v}*min..max]->(to))` (`all: false`) and `allShortestPaths(...)` (`all: true`), provisional
+/// (#427). `expand` describes the relationship as for a variable-length [`Expand`] (`hops` is `Some((min, max))` with `min`
+/// 0 or 1; `to_bound` is true: the lowering binds the end node first; `rel_bound` is false and `distinct_from` empty).
+///
+/// For every row it runs a breadth-first search from the node in `from` over the edges that fit (types, direction,
+/// properties), with a parent pointer per node (all parents of the same level for `all`), and stops at the level that
+/// reaches the node in `to`. The row is kept once per path found, with the list of its edges, from `from` to `to`, in
+/// `rel`: one path (the first by edge order) or all of the minimal length (see the order in the ADR 0021 addendum). No
+/// path, no row. `from` equal to `to` gives the path of no edges when `min` is 0, and no row otherwise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shortest {
+    pub expand: Expand,
+    pub all: bool,
 }
 
 /// One key of an `ORDER BY`.
@@ -212,6 +229,16 @@ pub enum Function {
     Split,
     /// `reverse(x)`: of a string or a list.
     Reverse,
+    /// `nodes(p)`: the nodes of a path, as a list (provisional, #427).
+    Nodes,
+    /// `relationships(p)` and `rels(p)`: the edges of a path, as a list (provisional, #427).
+    Relationships,
+    /// `length(p)`: the number of edges of a path (provisional, #427).
+    Length,
+    /// Internal, the value of a path variable: `(start node, edge or list of edges, reversed)` builds the path that starts
+    /// at the node and takes the edges, reversed when the pattern was walked from its right end. Null when the node or the
+    /// edges are null. Not a function of the language (no name resolves to it).
+    PathOf,
 }
 
 impl Function {
@@ -235,6 +262,10 @@ impl Function {
             Function::Right => "right",
             Function::Split => "split",
             Function::Reverse => "reverse",
+            Function::Nodes => "nodes",
+            Function::Relationships => "relationships",
+            Function::Length => "length",
+            Function::PathOf => "pathOf",
         }
     }
 
@@ -246,6 +277,7 @@ impl Function {
             Function::Substring => (2, 3),
             Function::Trim | Function::LTrim | Function::RTrim => (1, 2),
             Function::Left | Function::Right | Function::Split => (2, 2),
+            Function::PathOf => (3, 3),
             _ => (1, 1),
         }
     }

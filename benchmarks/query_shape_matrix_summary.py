@@ -4,7 +4,7 @@
     python3 benchmarks/query_shape_matrix_summary.py benchmarks/results/query-shape-matrix-20261203.jsonl > tables.md
 
 Each cell of a table is `code steps` (steps are deterministic; time is only in the jsonl and in the list of the slowest cells).
-Codes: bfs = breadth-first reach, walk = path walk (edge-unique DFS), id/pidx/range/sw/lbl/scan = the seek of the scan, oidx =
+Codes: sp = shortestPath, asp = allShortestPaths (breadth-first with parents), bfs = breadth-first reach, walk = path walk (edge-unique DFS), id/pidx/range/sw/lbl/scan = the seek of the scan, oidx =
 ordered index page, cnt = label counts, topk = top-k heap, one = one hop only. `ERR-hop`, `ERR-steps`, `ERR-rows` = the hop limit,
 the work budget or the row limit stopped the query (steps are those counted until then).
 """
@@ -31,6 +31,11 @@ def code(cell):
     plan = cell.get("plan") or ""
     expand = [l for l in plan.splitlines() if l.strip().startswith("Expand")]
     kinds = []
+    for l in plan.splitlines():
+        if l.strip().startswith("AllShortestPaths"):
+            kinds.append("asp")
+        elif l.strip().startswith("ShortestPath"):
+            kinds.append("sp")
     for l in expand:
         if "breadth-first reach" in l:
             kinds.append("bfs")
@@ -118,6 +123,15 @@ def main(path):
         if block == "B":
             row = [outcome(by[(block, shape)][g]) if g in by[(block, shape)] else "" for g in graphs]
             print(f"| {shape} | " + " | ".join(row) + " |")
+
+    if any(c["block"] == "C" for c in cells):
+        print("\n### Block C: shortest paths and path variables (#427)\n")
+        print(head)
+        print(sep)
+        for (block, shape) in order:
+            if block == "C":
+                row = [outcome(by[(block, shape)][g]) if g in by[(block, shape)] else "" for g in graphs]
+                print(f"| {shape} | " + " | ".join(row) + " |")
 
     print("\n### Slowest cells (time is indicative: shared machine, includes the JSON of the answer)\n")
     print("| ms | graph | shape | steps | rows | outcome |")

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// How many of the supported cases pass today. Raised by every stage that makes more of them pass.
-const MIN_PASSING: usize = 284;
+const MIN_PASSING: usize = 317;
 
 fn fixture(path: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -168,6 +168,10 @@ fn to_json(v: &Value) -> serde_json::Value {
             .collect::<serde_json::Map<_, _>>() }),
         Value::Node(n) => serde_json::json!(format!("node {}", n.0)),
         Value::Edge(e) => serde_json::json!(format!("edge {}", e.0)),
+        Value::Path { nodes, edges } => serde_json::json!({ "path": {
+            "nodes": nodes.iter().map(|n| format!("node {}", n.0)).collect::<Vec<_>>(),
+            "relationships": edges.iter().map(|e| format!("edge {}", e.0)).collect::<Vec<_>>(),
+        } }),
     }
 }
 
@@ -274,7 +278,6 @@ fn functions_and_union_refuse_what_they_must() {
         assert_eq!(refused(query), ErrorClass::Syntax, "{query}");
     }
     for query in [
-        "MATCH (n) RETURN length(n.name) AS x",
         "RETURN apoc.text.join([1]) AS x",
         // The same names in another order: rows are matched by position, so this is refused, not misaligned.
         "RETURN 1 AS x, 2 AS y UNION RETURN 2 AS y, 3 AS x",
@@ -287,6 +290,8 @@ fn functions_and_union_refuse_what_they_must() {
         "MATCH (n) RETURN toUpper(n.age) AS x",
         "MATCH (n) RETURN substring(n.name, -1) AS x",
         "RETURN toString(10000000.0) AS x",
+        // `length` is for paths only (#427), as in Neo4j 5.
+        "MATCH (n) RETURN length(n.name) AS x",
     ] {
         assert_eq!(refused(query), ErrorClass::Runtime, "{query}");
     }

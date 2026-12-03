@@ -87,6 +87,10 @@ fn show(store: &ModelStore, v: &Value) -> serde_json::Value {
             .collect::<serde_json::Map<_, _>>() }),
         Value::Node(n) => serde_json::json!({ "node": store.node_id(*n) }),
         Value::Edge(e) => serde_json::json!({ "edge": store.edge_id(*e) }),
+        Value::Path { nodes, edges } => serde_json::json!({ "path": {
+            "nodes": nodes.iter().map(|n| serde_json::json!({ "node": store.node_id(*n) })).collect::<Vec<_>>(),
+            "relationships": edges.iter().map(|e| serde_json::json!({ "edge": store.edge_id(*e) })).collect::<Vec<_>>(),
+        } }),
     }
 }
 

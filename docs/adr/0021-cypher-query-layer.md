@@ -652,7 +652,52 @@ functions shared by the executor and `explain` (`reach_decision_with`, `edge_rea
   taking the same edge back, makes it not a lookup).
 
 Hop-limit semantics stay as decided for `*1..` (the breadth-first plan answers where the walk raises the limit). `shortestPath` and
-`allShortestPaths` (front end, lowering, oracle) remain open under #313.
+`allShortestPaths` (front end, lowering, oracle) were open under #313 and are decided below (#427).
+
+## shortestPath, allShortestPaths and path variables (#427, 2026-12-04; provisional)
+
+**What decypher gives.** The HIR carries the selector on `PathPattern::selector` (`shortestPath` and `ANY SHORTEST` are
+`Shortest(1)`, `allShortestPaths`, `ALL SHORTEST` and `SHORTEST 1 GROUPS` are `ShortestGroups(1)`), the path variable in
+`PathPattern::binding`, and the relationship with its types, direction, `length` and `properties`; a path function and a GQL selector
+reach the same HIR. The guard now lets exactly this through: a selector of `Shortest(1)` or `ShortestGroups(1)` on a pattern of two nodes
+and one variable-length relationship with a minimum of 0 or 1, alone in its `MATCH` pattern and outside `EXISTS` and pattern predicates;
+a path variable on a path of one relationship (outside `EXISTS`). Everything else stays refused with a message that names it.
+
+**Operator.** `Op::Shortest` carries an `Expand` (the relationship: types, properties, direction, `hops`, the slot of the edge list; both ends
+bound, because the lowering scans or checks the end nodes first) and `all`. Per input row: a level-by-level breadth-first search from the
+start node over the edges that fit (`edge_fits`, so the properties are evaluated as for `Expand`), a parent list per node (the first edge that
+reached it; for `all` every edge of the node's own level), stopping at the level of the end node (for one path at the moment it is reached).
+Steps: one per edge looked at, one per parent edge followed back and one per path found. A path is the list of edges from the start to
+the end, in `rel`; no path gives no row. Semantics against openCypher / Neo4j: the same for a minimum of 1 and a fixed end; **a start equal to the
+end gives no row unless the minimum is 0** (Neo4j: none); **a minimum above 1 is refused** (the shortest path of at least k edges
+needs a trail search); **the `WHERE` filters the paths found** (Neo4j moves some predicates into the search; a path longer than
+the shortest that passes the `WHERE` is not found); one relationship only. A minimum of 0 and a maximum are honoured.
+
+**Choice among equal paths (documented, deterministic).** The store gives the edges of a node in a fixed order. `shortestPath` follows, from the
+end node back to the start, the first parent of each node: the edge that reached it first in the search, which is the first edge, in the
+order of the store, of the first node of the previous level that reached it. `allShortestPaths` lists every path of the minimal length by
+descending the parents from the end node, first parent first: the order is lexicographic in the choices made from the end, and the
+first of them is the path of `shortestPath`. Parallel edges are different paths; self-loops never lie on a shortest path.
+
+**Path variables.** A path variable is not a new slot kind in the executor: the lowering projects `pathOf(start, edges, reversed)` after the step
+that binds the relationship (an edge, or the list of edges of a variable-length step; `reversed` when the pattern was walked from its right end,
+so the path always reads in the order the pattern is written). `Value::Path { nodes, edges }` has an equality, a total order (nodes, then
+edges, by id) and a grouping key, so `count(DISTINCT p)`, `ORDER BY p` and `p = q` work. `nodes(p)`, `relationships(p)` / `rels(p)` and
+`length(p)` take a path (null gives null; anything else is a runtime error). The variable-length walk with a path variable runs on the path
+walk, because the projection reads the edge list; the shape matrix shows the cost (block C).
+
+**Answer form.** In `query-json` a path is `{"path": {"nodes": [{"node": id}, …], "relationships": [{"edge": id}, …]}}`, tagged like `node`,
+`edge` and `map`, with one node more than relationships; its ids are added to `nodes` and `edges` of the answer in order. The hand-written
+types of `@arqlet/query` have the form. The oracle compares paths through the functions (`nodes(p)`, `relationships(p)` mapped to ids) and
+`RETURN p` through the store's indices.
+
+**Budget, cancel, EXPLAIN.** The same tick as the other operators (`Limits::max_steps`, `stop`, the rows limit); the operator is not part of
+the partial answer (a search that runs out of budget is a limit error, never a cut list). `EXPLAIN` prints `ShortestPath` or
+`AllShortestPaths` with "shortest path (breadth-first, parents; stops at the level of the end node; …)".
+
+**Not built.** A bidirectional search; one search for all end nodes when the end is not fixed (the lowering scans the end nodes, so the cost
+is a search per candidate end; the shape matrix shows it, and a `DISTINCT` of the end nodes of a variable-length pattern is the fast spelling for
+reachability); a minimum above 1; several relationships in one selected path; selectors inside `EXISTS`; the partial answer for a cut search.
 
 ## Not decided here
 
