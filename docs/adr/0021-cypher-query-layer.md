@@ -632,6 +632,32 @@ The shape matrix (`crates/runtime/tests/query_shape_matrix.rs`, ignored; results
 runs every traversal shape (direction, depth, `min`, what is returned) and 39 other shapes over four graph shapes at two sizes through
 the operation, recording plan, steps, rows, time and the error per cell; the gaps it shows are mapped to issues in the results file.
 
+## Batch 2 of the shape-matrix findings (#411 step 4: #313, #414, #404, #415; 2026-12-03)
+
+Provisional. Four more shapes leave the path walk; each states what makes it exact and what stays on the walk. The decisions are
+functions shared by the executor and `explain` (`reach_decision_with`, `edge_reach_decision`, `exists_multi_decision`).
+
+- **`min >= 2` (#313).** Edge uniqueness can forbid a node at an exact depth, so (node, depth) states are not sound alone. Per start
+  node: the nodes at distance `d` with `min <= d <= max` are end nodes (a shortest path is simple), and every end node is reached by a
+  walk of `min..max` edges, so it is in a layer `F_k` of the walk reach (`F_min`'s closure when unbounded). If no node of the upper set has
+  `d < min` the bounds coincide and the set is the answer; otherwise the walk answers that start node. Trees and acyclic regions pass; a
+  start in a cycle fails after `min` layers; `both` fails wherever an edge can be taken back (the walk cannot, the check does not know).
+- **End-node properties (#414).** A `DISTINCT` projection of an expression that does not read the list of edges, and an aggregation
+  grouped by one, depend only on the set of end nodes per input row. The one order dependence is which of two equal values of different
+  kinds (`1`, `1.0`) a group keeps; the breadth-first run keeps the first row's values per group, notes a merge of values that are equal
+  but not the same, and the query then runs again on the walk (both runs' steps counted). Sorts must still cover the projected columns.
+- **Edge ids (#404).** `UNWIND r AS e` fused with the step (`min` 0 or 1, free end node): the edges looked at while expanding to depth
+  `max - 1`. Exact: an edge at position `k` of an edge-unique path leaves a node at distance `<= k - 1`; conversely a shortest path to
+  the node an edge leaves, plus the edge (or itself when the edge is its last), is such a path, and every prefix of a path with a free end
+  is a path. `min >= 2` (the length constraint would need trail lengths) and a constrained end node stay on the walk.
+- **`EXISTS` over many starts (#415).** One step of `min` 0 or 1 with constant conditions: when the per-start searches have cost more than
+  the store's nodes plus edges in steps, one reverse breadth-first search from all targets answers each later start that is not a target
+  itself (a shortest nonempty walk from a non-target is a simple path); a target decides by its own search (a closed trail, or `both`
+  taking the same edge back, makes it not a lookup).
+
+Hop-limit semantics stay as decided for `*1..` (the breadth-first plan answers where the walk raises the limit). `shortestPath` and
+`allShortestPaths` (front end, lowering, oracle) remain open under #313.
+
 ## Not decided here
 
 - Syntax and scoring of search operators; hybrid ranking; embedding source.
