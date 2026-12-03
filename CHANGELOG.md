@@ -5,6 +5,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: end-node properties, the edges of a reach set and `EXISTS` over many starts leave the path walk (#411 step 4 batch 2, #414, #404, #415; provisional).**
+  (1) A `DISTINCT` projection of any expression that does not read the list of edges (properties of the end node) and an aggregation
+  grouped by one go breadth first (`RETURN b.kind, count(DISTINCT b)`, `RETURN DISTINCT b.score`). Equal values of different kinds
+  (`1` and `1.0`) in one group would make the value kept depend on the order of the rows: the run notes such a merge and the query runs
+  again on the walk (the `steps` of both runs are counted; only data that mixes the two kinds pays). (2) `UNWIND r AS e` over a
+  variable-length step of `min` 0 or 1 with a free end node, followed by `DISTINCT` or `count(DISTINCT)` of `e`, gives one row per edge
+  seen within the depth (exactly the edges of the edge-unique paths); `min >= 2` and an end node with a label, property or binding stay on
+  the walk. (3) An `EXISTS` with one variable-length step of `min` 0 or 1 and constant conditions switches, once its per-start searches
+  have cost more than one search from the targets (the store's nodes and edges, in steps, so deterministic), to one reverse multi-source
+  search that answers every later start node that is not a target itself. `min >= 2` stays on the walk everywhere (#313 is not part of this
+  change). `EXPLAIN` names each new path and its fallback. Rows are identical to the walk in every cell of the shape matrix that answers
+  both before and after; the unbounded `*` now answers (as for the nodes) where the walk raised the hop limit. Shape matrix before and
+  after: `benchmarks/results/query-shape-matrix-20261203.md` (batch 2). Oracle: 26 new supported cases (`min2-*` check the walk,
+  `prop-*`, `edges-*`, `reachx-*`), `MIN_PASSING` 284.
+
 - **Quadratic lookups in the layout pipeline removed, output byte-identical.** The linear searches of `Graph::nearest` and
   `routing_constraint` with nothing declared, the all-pairs track conflict check (now a sweep over segment ranges), the per-area
   walks over all edges and nodes in `place`, `area_ranks` and `plan_port_offsets` (`GraphIndex` has a depth-first order, incident

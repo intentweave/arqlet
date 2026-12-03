@@ -575,11 +575,104 @@ def cases():
 
     add("reach-01", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b)", "supported", all_ends(1, 3), ["id(b)"], payload=P, note="#405: no ORDER BY, no anchor: each end node once")
     add("reach-02", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b) ORDER BY id(b)", "supported", all_ends(1, 3), ["id(b)"], ordered=True, payload=P, note="#405: the same with a total order")
-    add("reach-03", "spike", "MATCH (a)-[:KNOWS*2..3]->(b) RETURN DISTINCT id(b)", "supported", all_ends(2, 3), ["id(b)"], payload=P, note="#405: a minimum of two keeps the path walk")
+    add("reach-03", "spike", "MATCH (a)-[:KNOWS*2..3]->(b) RETURN DISTINCT id(b)", "supported", all_ends(2, 3), ["id(b)"], payload=P, note="#405, #313: a minimum of two goes breadth first where the layered check proves it, else the walk")
     add("reach-04", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) WITH DISTINCT id(b) AS i RETURN count(i)", "supported", lambda g: count(len(all_ends(1, 3)(g))), ["count(i)"], payload=P, note="#405: counted after the distinct projection")
     add("reach-05", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.name", "supported", lambda g: [[n] for n in sorted({g.nodes[p[-1]["target"]]["name"] for p in knows_paths(g, 1, 3)})], ["b.name"], payload=P, note="#405: a property other than the id keeps the walk")
     add("reach-06", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN id(b) ORDER BY id(b)", "supported", lambda g: [[p[-1]["target"]] for p in sorted(knows_paths(g, 1, 3), key=lambda p: p[-1]["target"])], ["id(b)"], ordered=True, payload=P, note="#406: a sort after the expansion, every path counts")
     add("reach-07", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b) AS i LIMIT 100", "supported", all_ends(1, 3), ["i"], payload=P, note="#405: a limit that cuts nothing")
+
+    # #313 (batch 2): `min >= 2` on the breadth-first plan. Edge-unique trails of lo..hi edges, from every start node
+    # (`direction` out, in or both; no loops in the graphs used with both).
+    def trail_ends(g, kinds, lo, hi, direction="out", starts=None):
+        edges = g.of_kind(*kinds)
+        def steps(at):
+            for e in edges:
+                if direction in ("out", "both") and e["source"] == at:
+                    yield e, e["target"]
+                if direction in ("in", "both") and e["target"] == at:
+                    yield e, e["source"]
+        found = []
+        def walk(start, at, used):
+            if len(used) >= lo:
+                found.append((start, at, list(used)))
+            if len(used) == hi:
+                return
+            for e, other in steps(at):
+                if e["id"] not in used:
+                    used.append(e["id"])
+                    walk(start, other, used)
+                    used.pop()
+        for n in sorted(g.nodes):
+            if starts is None or n in starts:
+                walk(n, n, [])
+        return found
+
+    def ends_of(kinds, lo, hi, direction="out"):
+        return lambda g: [[i] for i in sorted({e for _, e, _ in trail_ends(g, kinds, lo, hi, direction)})]
+
+    def counts_of(kinds, lo, hi, direction="out"):
+        def f(g):
+            per = collections.defaultdict(set)
+            for s_, e, _ in trail_ends(g, kinds, lo, hi, direction):
+                per[s_].add(e)
+            return [[s_, len(v)] for s_, v in sorted(per.items())]
+        return f
+
+    add("min2-01", "org-chart", "MATCH (a)-[:`reports to`*2..3]->(b) RETURN DISTINCT id(b) ORDER BY id(b)", "supported", ends_of(["reports to"], 2, 3), ["id(b)"], ordered=True, note="#313: min 2 over a tree (acyclic): the layered check proves the end nodes")
+    add("min2-02", "org-chart", "MATCH (a)-[:`reports to`*2..]->(b) RETURN count(DISTINCT b)", "supported", lambda g: count(len({e for _, e, _ in trail_ends(g, ["reports to"], 2, 99)})), ["count(DISTINCT b)"], note="#313: unbounded, min 2")
+    add("min2-03", "org-chart", "MATCH (a)<-[:`reports to`*2..4]-(b) RETURN a.id, count(DISTINCT b) ORDER BY a.id", "supported", lambda g: sorted(counts_of(["reports to"], 2, 4, "in")(g)), ["a.id", "count(DISTINCT b)"], ordered=True, note="#313: incoming, grouped by the start")
+    add("min2-04", "org-chart", "MATCH (a)-[:`reports to`|`dotted line`*2..3]-(b) RETURN DISTINCT id(b) ORDER BY id(b)", "supported", ends_of(["reports to", "dotted line"], 2, 3, "both"), ["id(b)"], ordered=True, note="#313: undirected (a walk can take an edge back, so the check fails and the walk answers)")
+    add("min2-05", "layerweave-code", "MATCH (a)-[:calls*2..3]->(b) RETURN a.id, count(DISTINCT b) ORDER BY a.id", "supported", lambda g: sorted(counts_of(["calls"], 2, 3)(g)), ["a.id", "count(DISTINCT b)"], ordered=True, note="#313: a graph with self-loops, a parallel edge and cycles: a start walked back to stays on the walk")
+    add("min2-06", "spike", "MATCH (a)-[:KNOWS*3..4]->(b) RETURN DISTINCT id(b) ORDER BY id(b)", "supported", ends_of(["KNOWS"], 3, 4), ["id(b)"], ordered=True, payload=P, note="#313: min 3 on the cyclic spike graph")
+
+    # #414: grouping and DISTINCT over properties of the end node on the breadth-first plan.
+    def end_nodes(g, kinds, lo, hi, direction="out"):
+        return {e for _, e, _ in trail_ends(g, kinds, lo, hi, direction)}
+
+    add("prop-01", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN b.name AS k, count(DISTINCT b) AS c ORDER BY k", "supported", lambda g: sorted([[k, n] for k, n in collections.Counter(g.nodes[e]["name"] for e in end_nodes(g, ["KNOWS"], 1, 3)).items()]), ["k", "c"], ordered=True, payload=P, note="#414: group by a property of the end node")
+    add("prop-02", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.age AS k ORDER BY k", "supported", lambda g: [[k] for k in sorted({g.nodes[e]["age"] for e in end_nodes(g, ["KNOWS"], 1, 3)})], ["k"], ordered=True, payload=P, note="#414: DISTINCT over a property, with a total order")
+    add("prop-03", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.age AS k", "supported", lambda g: [[k] for k in sorted({g.nodes[e]["age"] for e in end_nodes(g, ["KNOWS"], 1, 3)})], ["k"], payload=P, note="#414: DISTINCT over a property, no ORDER BY (rows compared as a set)")
+    add("prop-04", "spike", "MATCH (a)-[:KNOWS*2..3]->(b) RETURN b.name AS k, count(DISTINCT a) AS c ORDER BY k", "supported", lambda g: sorted([[k, len(v)] for k, v in {k: {s_ for s_, e, _ in trail_ends(g, ["KNOWS"], 2, 3) if g.nodes[e]["name"] == k} for k in {g.nodes[e]["name"] for e in end_nodes(g, ["KNOWS"], 2, 3)}}.items()]), ["k", "c"], ordered=True, payload=P, note="#414: group by an end-node property, counting the starts; min 2")
+    add("prop-05", "layerweave-code", "MATCH (a)-[:calls*1..2]->(b) RETURN b.label AS l, count(DISTINCT b) AS c ORDER BY c DESC, l LIMIT 5", "supported", lambda g: top_by(collections.Counter(g.nodes[e]["label"] for e in end_nodes(g, ["calls"], 1, 2)), 5), ["l", "c"], ordered=True, note="#414: two nodes called `run` form one group")
+    add("prop-06", "layerweave-code", "MATCH (a)-[:calls*1..3]->(b) RETURN count(DISTINCT b.label) AS c", "supported", lambda g: count(len({g.nodes[e]["label"] for e in end_nodes(g, ["calls"], 1, 3)})), ["c"], note="#414: count(DISTINCT property) over the reach set")
+
+    # #404: the edges of a reach set, `UNWIND r AS e RETURN DISTINCT id(e)`, without the path walk where the end node is free.
+    def edge_ids_of(kinds, lo, hi, direction="out", starts=None, end=None):
+        def f(g):
+            ids = set()
+            for _, e, used in trail_ends(g, kinds, lo, hi, direction, starts):
+                if end is None or end(g, e):
+                    ids.update(used)
+            return ids
+        return f
+
+    add("edges-01", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3)(g))], ["i"], ordered=True, payload=P, note="#404: the edges seen within three hops; parallel edges and a self-loop each once")
+    add("edges-02", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3)(g))], ["i"], payload=P, note="#404: no ORDER BY (rows compared as a set)")
+    add("edges-03", "spike", "MATCH (a)-[r:KNOWS*0..2]->(b) UNWIND r AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len(edge_ids_of(["KNOWS"], 0, 2)(g))), ["c"], payload=P, note="#404: min 0, counted")
+    add("edges-04", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) WHERE id(a) = 'cid' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3, starts={"cid"})(g))], ["i"], ordered=True, payload=P, note="#404: from one start node")
+    add("edges-05", "spike", "MATCH (a)-[r:KNOWS*2..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 2, 3)(g))], ["i"], ordered=True, payload=P, note="#404: min 2 stays on the path walk")
+    add("edges-06", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) WHERE b.name = 'Bob' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3, end=lambda g, e: g.nodes[e]["name"] == "Bob")(g))], ["i"], ordered=True, payload=P, note="#404: a condition on the end node: only the edges of paths that end at Bob (the walk)")
+    add("edges-07", "org-chart", "MATCH (a)-[r:`reports to`*1..2]-(b) UNWIND r AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len(edge_ids_of(["reports to"], 1, 2, "both")(g))), ["c"], note="#404: undirected over a tree")
+    add("edges-08", "layerweave-code", "MATCH (a)-[r:calls*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["calls"], 1, 3)(g))], ["i"], ordered=True, note="#404: a graph with cycles, self-loops and a parallel edge")
+
+    # #415: EXISTS with a variable-length step, answered for all start nodes by one search from the targets once the
+    # per-start searches cost more than that (the spike graph is small enough that the switch happens within the query).
+    def who_reaches(g, start_kind, kinds, lo, hi, direction, pred, negate=False):
+        out = []
+        for p in g.nodes.values():
+            if p["kind"] != start_kind:
+                continue
+            hit = any(pred(g.nodes[e]) for _, e, _ in trail_ends(g, kinds, lo, hi, direction, {p["id"]}))
+            if hit != negate:
+                out.append(p)
+        return out
+
+    add("reachx-01", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 1, 3, "out", lambda m: m["name"] == "Bob")], ["n.name"], payload=P, note="#415: Ann and Cid reach Bob; Bob only through the cycle (a target decides by its own search)")
+    add("reachx-02", "spike", "MATCH (n:Person) WHERE EXISTS { (n)<-[:KNOWS*1..2]-(:Person {name: 'Ann'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 1, 2, "in", lambda m: m["name"] == "Ann")], ["n.name"], payload=P, note="#415: the other direction")
+    add("reachx-03", "spike", "MATCH (n:Person) WHERE NOT EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Dee'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 1, 3, "out", lambda m: m["name"] == "Dee", negate=True)], ["n.name"], payload=P, note="#415: NOT EXISTS; nobody reaches Dee over KNOWS")
+    add("reachx-04", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*0..2]-(:Person {name: 'Cid'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 0, 2, "both", lambda m: m["name"] == "Cid")], ["n.name"], payload=P, note="#415: undirected, min 0 (a start that is a target is a path of no edges)")
+    add("reachx-05", "layerweave-code", "MATCH (n:function) WHERE EXISTS { (n)-[:calls*1..3]->(:function {label: 'run'}) } RETURN count(n)", "supported", lambda g: count(len(who_reaches(g, "function", ["calls"], 1, 3, "out", lambda m: m["label"] == "run"))), ["count(n)"], note="#415: a graph of 148 nodes, two nodes called `run`")
+    add("reachx-06", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*2..3]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: [[p["name"]] for p in who_reaches(g, "Person", ["KNOWS"], 2, 3, "out", lambda m: m["name"] == "Bob")], ["n.name"], payload=P, note="#415: min 2 keeps the search per start node")
 
     add("exists-18", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(g.nodes[e["target"]]["name"] == "Bob" for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="the pattern form of EXISTS, with a property of the far node")
     add("exists-19", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name", "supported", lambda g: who(g, nested), ["n.name"], payload=P, note="EXISTS inside the WHERE of an EXISTS")

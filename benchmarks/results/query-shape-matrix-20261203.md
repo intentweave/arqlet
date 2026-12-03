@@ -104,6 +104,43 @@ variable-length step) is unchanged. The first-k run grows its cap by four (first
 over a filter that rejects almost everything runs the pipeline again with the larger cap: at most about a third more steps than
 the full run in the worst case, none of the work of the full run when the first rows come early.
 
+## Batch 2 of #411 step 4: before and after (#414, #404, #415)
+
+The same matrix (same command, graphs, seed and cells, `query-shape-matrix-20261203-batch2.jsonl`) rerun after the three changes
+(G2 and G3 end-node properties, G4 edge ids, G6 `EXISTS` over many starts). The "before" is the jsonl of batch 1
+(`query-shape-matrix-20261203-batch1.jsonl`). G1, `min >= 2` (#313), is not part of this batch: a layered check was built, gained
+nothing on these graphs (every start of the dense hub is in a cycle, so the walk answered) and cost up to 1.27 times the steps where the
+walk was linear, so it was parked on a local branch; every `min >= 2` cell is on the path walk as in batch 1. Same machine (Apple M3,
+8 cores, shared: load average 5 at the start of the run, so the times in the jsonl are indicative only); build
+`cargo test --profile fast -j 4`, `QM_SIZES=10000,200000`. The steps are exact and deterministic; they are the measure.
+
+- **Rows:** identical in all 1 944 cells that answer both before and after (0 differ).
+- **Errors:** 217 cells ended in a limit before, 114 after: 103 cells that ran into the step, row or hop limit now answer, none the
+  other way. What still ends in a limit: `count(b)` over a walk (the paths are the answer, or the hop limit of `*`: 42), and `min >= 2`
+  on the dense hub for every `DISTINCT` shape (60) and for edge ids (12), all on the walk.
+- **Plans changed in 312 cells** (192 property shapes, 96 edge ids, 16 other, 8 `EXISTS`); the `EXPLAIN` text says which.
+- **More steps in 24 cells, none more than 1.44 times:** the property shapes over `both` (`DISTINCT b.score`, count by kind) on tree,
+  chain and sparse, 1.19 to 1.44 times: the breadth-first step over `both` also pays its closed-trail check, where the walk of a tree is
+  one path per node. No cell of a graph where the walk was exponential costs more than before.
+
+Steps at hub 200 000 and tree 200 000 (the largest graphs), before then after:
+
+| shape | before | after | what changed |
+|---|---|---|---|
+| hub `out *1..3 count by kind` (`b.kind, count(DISTINCT b)`) | step limit | 553 450 (4 rows) | #414 |
+| hub `out *1..3 DISTINCT b.score` | step limit | 553 460 (10 rows) | #414 |
+| hub `out *1..3 edge ids of the reach set` | step limit | 1 041 266 (260 316 rows) | #404 |
+| hub `out *1..6 edge ids of the reach set` | step limit | 2 399 938 | #404 |
+| tree `out * edge ids of the reach set` | row limit | 799 998 (199 999 rows) | #404 |
+| tree `out *1..3 edge ids of the reach set` | 323 | 158 | #404 (39 rows both) |
+| hub 10 000 `out *1..3 edge ids of the reach set` | row limit | 47 106 (11 776 rows) | #404 |
+| hub `EXISTS variable length` | step limit | 1 639 794 (1 row) | #415 |
+| hub 10 000 `EXISTS variable length` | 8 701 257 | 81 958 | #415 (a switch after the first starts, one search) |
+
+What is left of G1 to G4 and G6: `min >= 2` (G1, #313) is unchanged; edge ids with `min >= 2` or a constrained end node; `count(b)` and
+`RETURN r` over a walk are the specified plan. `EXISTS` over many starts: a target start node and `min >= 2` keep their own search per
+start node.
+
 ## Tables
 
 ### Outcomes per graph

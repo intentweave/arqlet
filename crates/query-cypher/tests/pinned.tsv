@@ -199,6 +199,32 @@ ok:8039c0fe280543c3	MATCH (a)-[:KNOWS*1..3]->(b) WITH DISTINCT id(b) AS i RETURN
 ok:06375817c7387a73	MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.name
 ok:4cd6350e64483a2f	MATCH (a)-[:KNOWS*1..3]->(b) RETURN id(b) ORDER BY id(b)
 ok:08304262efd2bc7f	MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b) AS i LIMIT 100
+ok:ba83f145160ba599	MATCH (a)-[:`reports to`*2..3]->(b) RETURN DISTINCT id(b) ORDER BY id(b)
+ok:d0618f5a036d2f5d	MATCH (a)-[:`reports to`*2..]->(b) RETURN count(DISTINCT b)
+ok:28ab901cf02c4792	MATCH (a)<-[:`reports to`*2..4]-(b) RETURN a.id, count(DISTINCT b) ORDER BY a.id
+ok:b6dec6938268b8ea	MATCH (a)-[:`reports to`|`dotted line`*2..3]-(b) RETURN DISTINCT id(b) ORDER BY id(b)
+ok:e520c7f4e99fd219	MATCH (a)-[:calls*2..3]->(b) RETURN a.id, count(DISTINCT b) ORDER BY a.id
+ok:2b737598853fd7bd	MATCH (a)-[:KNOWS*3..4]->(b) RETURN DISTINCT id(b) ORDER BY id(b)
+ok:b98e389845e954d4	MATCH (a)-[:KNOWS*1..3]->(b) RETURN b.name AS k, count(DISTINCT b) AS c ORDER BY k
+ok:253c33198a909674	MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.age AS k ORDER BY k
+ok:52332cbe20603963	MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.age AS k
+ok:0992a9a26389c4ee	MATCH (a)-[:KNOWS*2..3]->(b) RETURN b.name AS k, count(DISTINCT a) AS c ORDER BY k
+ok:e7aa0579c462666f	MATCH (a)-[:calls*1..2]->(b) RETURN b.label AS l, count(DISTINCT b) AS c ORDER BY c DESC, l LIMIT 5
+ok:b6458d1530bb0ef4	MATCH (a)-[:calls*1..3]->(b) RETURN count(DISTINCT b.label) AS c
+ok:e9d10b339fd11a2f	MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:5b2c359e82f3b2b6	MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i
+ok:2a87ba78965430b5	MATCH (a)-[r:KNOWS*0..2]->(b) UNWIND r AS e RETURN count(DISTINCT e) AS c
+ok:0e80e56efb1324fe	MATCH (a)-[r:KNOWS*1..3]->(b) WHERE id(a) = 'cid' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:029e1affd27fa126	MATCH (a)-[r:KNOWS*2..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:d5e6501f70da1f7d	MATCH (a)-[r:KNOWS*1..3]->(b) WHERE b.name = 'Bob' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:c996d537c76be3a7	MATCH (a)-[r:`reports to`*1..2]-(b) UNWIND r AS e RETURN count(DISTINCT e) AS c
+ok:07dd3888da592416	MATCH (a)-[r:calls*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:09a55170bd264544	MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Bob'}) } RETURN n.name
+ok:0250f050de4e1656	MATCH (n:Person) WHERE EXISTS { (n)<-[:KNOWS*1..2]-(:Person {name: 'Ann'}) } RETURN n.name
+ok:0371cd606e032919	MATCH (n:Person) WHERE NOT EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Dee'}) } RETURN n.name
+ok:5abc37fac3638c08	MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*0..2]-(:Person {name: 'Cid'}) } RETURN n.name
+ok:6797a4dfebe33f1c	MATCH (n:function) WHERE EXISTS { (n)-[:calls*1..3]->(:function {label: 'run'}) } RETURN count(n)
+ok:f6b9915739f16c2f	MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*2..3]->(:Person {name: 'Bob'}) } RETURN n.name
 ok:1041c8f85da3fd55	MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name
 ok:e73c3d9e9eb00388	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name
 ok:3592b2f76a220184	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name

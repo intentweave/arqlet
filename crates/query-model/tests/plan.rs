@@ -143,10 +143,14 @@ fn a_step_on_the_path_walk_says_why() {
     );
     has(
         "MATCH (a {id: $x})-[*1..3]->(b) RETURN DISTINCT b.score",
-        &[walk, "non-id projection"],
+        &["breadth-first reach", "values of the end node"],
     );
     has(
         "MATCH (a {id: $x})-[*1..3]->(b) RETURN DISTINCT id(b) AS i, b.score AS s ORDER BY i",
+        &[walk, "ORDER BY does not cover every projected column"],
+    );
+    has(
+        "MATCH (a {id: $x})-[r*1..3]->(b) RETURN DISTINCT b.score, size(r)",
         &[walk, "non-id projection"],
     );
     has(
@@ -207,6 +211,36 @@ fn a_bounded_walk_and_the_hop_limit_are_named() {
         "MATCH (a {id: $x})-[:r]->(b) RETURN b.id",
         &["one hop (adjacency)"],
     );
+}
+
+#[test]
+fn the_edges_of_a_reach_set_go_breadth_first_and_say_so() {
+    has(
+        "MATCH (a {id: $x})-[r*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i",
+        &[
+            "breadth-first reach of the edges",
+            "fused into the step above",
+        ],
+    );
+    let walk = "path walk (edge-unique DFS): ";
+    has(
+        "MATCH (a {id: $x})-[r*2..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i",
+        &[walk],
+    );
+    has(
+        "MATCH (a {id: $x})-[r*1..3]->(b:t) UNWIND r AS e RETURN DISTINCT id(e) AS i",
+        &[walk],
+    );
+}
+
+#[test]
+fn an_exists_with_a_variable_length_step_names_the_multi_source_search() {
+    has(
+        "MATCH (a:a) WHERE EXISTS { (a)-[*1..3]->(:b {score: 1}) } RETURN a.id",
+        &["multi-source: once the searches of the start nodes"],
+    );
+    let text = plan("MATCH (a:a) WHERE EXISTS { (a)-[*2..3]->(:b {score: 1}) } RETURN a.id");
+    assert!(!text.contains("multi-source"), "{text}");
 }
 
 #[test]
