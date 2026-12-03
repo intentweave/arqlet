@@ -5,6 +5,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: the breadth-first plan without `ORDER BY`, partial answers after the expansion (#405, #406; provisional).** `RETURN DISTINCT
+  id(b)` (also `b.id`, `elementId(b)`, the end node itself, other plain slots; `Skip`, `Limit`, `count`/`collect` of them may follow) over a
+  variable-length step of `min` 0 or 1 now goes breadth first without a sort, as with `ORDER BY`: the spelling no longer decides between an
+  answer and the step or row limit. The row order without `ORDER BY` is the search's (input row, distance from the start, order of the
+  edges): deterministic, identical on native, WASM and for any thread count, but no longer the walk's order (the language leaves it open).
+  `min` 2 and more, properties other than the id, and a bound list of edges keep the walk. With `overBudget: "answer"`, a budget that runs
+  out after the first expansion (sort, `DISTINCT`, aggregation) answers with the longest prefix of the expansion's rows (in the order it
+  produced them) whose rest of the query fits `3 * maxSteps` in all (`2 * maxSteps` more after a complete expansion), with `truncated: true`,
+  instead of the step-limit error; a larger budget never gives fewer rows (test over many budgets). The default without `overBudget`
+  is unchanged. Oracle: seven cases (`reach-01` to `reach-07`), `MIN_PASSING` 239 to 246. Measurement:
+  `benchmarks/results/query-reach-unsorted-late-budget-20261203.md`.
 - A source answers a `query` without a view (#366; provisional): `SharedViewStore::source_read` / `Source::read`, the protocol request
   `sourceRead` (`{source, request: {op: 'query', ...}}`), `source.read(request)` in `@arqlet/node` (native `sourceRead`, ordered after the
   writes before it, reads run together), in the WASM engine (`lw_source_read`) and typed in `@arqlet/engine-client`; the playground backend

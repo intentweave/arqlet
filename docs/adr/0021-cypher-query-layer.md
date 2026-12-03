@@ -616,7 +616,7 @@ and deterministic budget, null variables; the demand test above. Measurement: `b
   between them (ADR 0023); the payload representation beyond the first table.
 
 **Addendum (#351, provisional): ids of the end nodes, partial answers.** The breadth-first step (`reach_only`) also serves
-projections of the end node's id (`id(b)`, `elementId(b)`, `b.id`, and only with the sort on it: unsorted `RETURN DISTINCT b.id` walks; the store's `id` is a string, so equal ids are the same
+projections of the end node's id (`id(b)`, `elementId(b)`, `b.id`, with the sort on it, and without one since #405 (see the addendum below); the store's `id` is a string, so equal ids are the same
 value and the `1`/`1.0` caveat does not apply) where the order and the multiplicity of the paths cannot be seen: a distinct
 projection followed at once by a sort that covers it (an aggregation of those sorted rows may follow), or a projection of the
 id, a sort whose primary key is that id, and an aggregation without grouping keys of `collect(DISTINCT i)` or `count(DISTINCT
@@ -625,3 +625,11 @@ rows limit) of an expansion (any `Expand`) of the main pipeline into the rows th
 sharing one further allowance (the query is bounded by three times `max_steps`; only the first cut; exhaustion inside an
 `EXISTS`, in another operation or after the cut stays the error), and `truncated: true`; deterministic for a budget; the default is the error, byte for byte. Tests: the twin tests in
 `crates/query/src/exec.rs`, `crates/query-cypher/tests/reach_ids.rs`; measurement: `benchmarks/results/query-reach-ids-20261201.md`.
+
+**Addendum (#405, #406, provisional).** The distinct projection of plain slots goes breadth first without a sort too, followed
+only by `Skip`, `Limit`, `Distinct` or an aggregation that reads nothing the step bound; its row order is then that of the search
+(input row, distance, order of the edges): deterministic, not the walk's, unspecified by the language. Refused as before, so they
+walk: `min` 2 and more, properties other than the id (`1` and `1.0` group together), a bound list of edges. The operations after the
+first expansion of a partial run that exhaust the budget answer with the longest prefix of the expansion's rows (found by bisection;
+allowance `3 * max_steps` in all after a cut, else the steps used plus `2 * max_steps`) for which they fit, `truncated: true`. A larger
+budget never gives fewer rows (tests `a_larger_budget_never_answers_less_*`); measurement `benchmarks/results/query-reach-unsorted-late-budget-20261203.md`.
