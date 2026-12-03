@@ -346,6 +346,12 @@ fn ports_stay_on_the_border_seed_128() {
     let mut s = r["snapshot"].clone();
     for id in ["p0", "p0f2", "p1", "p0f2", "p0f3", "p0f1"] {
         s = toggled(&s, id);
+        // Continued locally, not declined into a full layout (which would hide a wrong port).
+        assert!(
+            diagnostic(&s, "Local toggle:").is_some(),
+            "{id}: {:?}",
+            diagnostic(&s, "Local toggle declined")
+        );
         assert_geometry(&s, id);
         assert_no_overlap(&s);
     }
@@ -394,7 +400,7 @@ fn fuzz_graph(seed: u64) -> (Value, Vec<String>, u64) {
 fn deterministic_fuzz_keeps_ports_on_borders_and_overlaps_out() {
     let mut local = 0;
     let mut total = 0;
-    for seed in 0..8u64 {
+    for seed in 0..150u64 {
         let (graph, containers, walk) = fuzz_graph(seed);
         let r = call(json!({"op": "import", "graph": graph, "limit": 100,
             "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
@@ -425,5 +431,6 @@ fn deterministic_fuzz_keeps_ports_on_borders_and_overlaps_out() {
         }
     }
     assert!(total >= 60, "{total} toggles");
-    assert!(local * 10 >= total * 8, "{local} of {total} local");
+    // Measured: 1250 of 1250 local; with the lane filter off, 1240 of 1250 (99.2 %).
+    assert!(local * 1000 >= total * 995, "{local} of {total} local");
 }

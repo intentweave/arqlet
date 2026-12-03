@@ -567,6 +567,48 @@ pub(crate) fn complete(
             );
         }
     }
+    // A route that does not leave its box where its port is (a channel of the plan that now lies inside a box that grew) is
+    // drawn again by the repair; it is declined only when that does not help either.
+    let ends_now = ports::PortEnds::new(&ports_now);
+    let failing: BTreeSet<String> = routes
+        .iter()
+        .filter(
+            |r| match (ends_now.get(&r.id, "source"), ends_now.get(&r.id, "target")) {
+                (Some(s), Some(t)) => check_ends(r, s, t, &new).is_err(),
+                _ => false,
+            },
+        )
+        .map(|r| r.id.clone())
+        .collect();
+    if !failing.is_empty() {
+        let seeds: Vec<Route> =
+            crate::route_from_ports(graph, &ports_now, options.self_loop_clearance)
+                .into_iter()
+                .filter(|r| failing.contains(&r.id))
+                .collect();
+        let others: Vec<Route> = routes
+            .iter()
+            .filter(|r| !failing.contains(&r.id))
+            .cloned()
+            .collect();
+        let drawn = arqlet_routing::repair_subset_counted(
+            graph,
+            &new,
+            &seeds,
+            &others,
+            &failing,
+            routing_params(options),
+            search,
+        );
+        let mut by_id: BTreeMap<String, Route> =
+            drawn.into_iter().map(|r| (r.id.clone(), r)).collect();
+        for route in routes.iter_mut() {
+            if let Some(better) = by_id.remove(&route.id) {
+                *route = better;
+            }
+        }
+        repaired += failing.len();
+    }
     let ends_now = ports::PortEnds::new(&ports_now);
     for route in &routes {
         let (Some(s), Some(t)) = (
@@ -587,43 +629,7 @@ pub(crate) fn complete(
         {
             return Err(format!("route of {} is not orthogonal", route.id));
         }
-        // Each end lies on the border of its box, on the side of its port, and the route leaves the box there.
-        let n = route.points.len();
-        if n < 2 {
-            return Err(format!("route of {} has one point", route.id));
-        }
-        for (port, at, next) in [
-            (s, &route.points[0], &route.points[1]),
-            (t, &route.points[n - 1], &route.points[n - 2]),
-        ] {
-            let Some(r) = new.get(&port.node_id) else {
-                return Err(format!("no box for the end of {}", route.id));
-            };
-            let (within_x, within_y) = (
-                at.x >= r.x - EPS && at.x <= r.x + r.width + EPS,
-                at.y >= r.y - EPS && at.y <= r.y + r.height + EPS,
-            );
-            let leaves = match port.side {
-                arqlet_model::PortSide::Left => {
-                    (at.x - r.x).abs() < EPS && within_y && next.x < at.x - EPS
-                }
-                arqlet_model::PortSide::Right => {
-                    (at.x - (r.x + r.width)).abs() < EPS && within_y && next.x > at.x + EPS
-                }
-                arqlet_model::PortSide::Top => {
-                    (at.y - r.y).abs() < EPS && within_x && next.y < at.y - EPS
-                }
-                arqlet_model::PortSide::Bottom => {
-                    (at.y - (r.y + r.height)).abs() < EPS && within_x && next.y > at.y + EPS
-                }
-            };
-            if !leaves {
-                return Err(format!(
-                    "an end of {} is not on its box's border where the route leaves it",
-                    route.id
-                ));
-            }
-        }
+        check_ends(route, s, t, &new)?;
     }
     let mut drawing = input.clone();
     drawing.routes = routes;
@@ -654,4 +660,73 @@ pub(crate) fn complete(
             repaired,
         },
     ))
+}
+
+/// Each end of the route lies on the border of its box, on the side of its port, and the route leaves the box there (or runs
+/// along the border), never into the box.
+fn check_ends(
+    route: &Route,
+    s: &ResolvedPort,
+    t: &ResolvedPort,
+    new: &BTreeMap<String, Rect>,
+) -> Result<(), String> {
+    // Each end lies on the border of its box, on the side of its port, and the route leaves the box there.
+    let n = route.points.len();
+    if n < 2 {
+        return Err(format!("route of {} has one point", route.id));
+    }
+    for (port, at, others) in [
+        (s, &route.points[0], route.points.iter().collect::<Vec<_>>()),
+        (
+            t,
+            &route.points[n - 1],
+            route.points.iter().rev().collect::<Vec<_>>(),
+        ),
+    ] {
+        let Some(r) = new.get(&port.node_id) else {
+            return Err(format!("no box for the end of {}", route.id));
+        };
+        // The first point that is not the end itself (a segment of length 0 is skipped).
+        let Some(next) = others.iter().find(|p| !near(p, at)) else {
+            return Err(format!("route of {} is a single point", route.id));
+        };
+        let (within_x, within_y) = (
+            at.x >= r.x - EPS && at.x <= r.x + r.width + EPS,
+            at.y >= r.y - EPS && at.y <= r.y + r.height + EPS,
+        );
+        // On the border of the port's side; the route goes outwards or along the border, never into the box.
+        let leaves = match port.side {
+            arqlet_model::PortSide::Left => {
+                (at.x - r.x).abs() < EPS && within_y && next.x <= at.x + EPS
+            }
+            arqlet_model::PortSide::Right => {
+                (at.x - (r.x + r.width)).abs() < EPS && within_y && next.x >= at.x - EPS
+            }
+            arqlet_model::PortSide::Top => {
+                (at.y - r.y).abs() < EPS && within_x && next.y <= at.y + EPS
+            }
+            arqlet_model::PortSide::Bottom => {
+                (at.y - (r.y + r.height)).abs() < EPS && within_x && next.y >= at.y - EPS
+            }
+        };
+        if !leaves {
+            return Err(format!(
+                "an end of {} is not on its box's border where the route leaves it (side {:?}, port ({}, {}), first route point ({}, {}), next point ({}, {}), box {} at ({}, {}) {} x {})",
+                route.id,
+                port.side,
+                port.position.x,
+                port.position.y,
+                at.x,
+                at.y,
+                next.x,
+                next.y,
+                port.node_id,
+                r.x,
+                r.y,
+                r.width,
+                r.height
+            ) + &format!(" route {:?}", route.points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()));
+        }
+    }
+    Ok(())
 }

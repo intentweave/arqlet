@@ -263,3 +263,20 @@ layout of a toggle) uses that:
 - Not built: re-expanding with the inner drawing of the earlier revision (the inside is laid out again, 9 to 10 routes at 11 781
   nodes), the post-pass that straightens lines through a border, ports without a resolution step. Checked: all 15 default
   fingerprints identical, native against WASM for a toggle chain (`tools/platform-parity.mjs`).
+
+### Review fixes (PR 421)
+
+- Ports of containers take no lane from the plan during a toggle: the lane of a border node is plan geometry that a push moves
+  with the boxes but not with the container's size, and it could put a port far outside its box. The order stays the plan's, the
+  ports are spread along the side.
+- `complete` checks every route end: on the border of its box, on the side of its port, the route going outwards or along the
+  border, never into the box (a segment of length 0 is skipped). A route that fails is drawn again by the repair; the toggle is
+  declined (full layout) only if a port itself is off its border or the repair does not help. The decline text names the side, the
+  port, the first route points and the box.
+- The 11 declines of the end check in 3 090 fuzz toggles (0.36 %) were routes built from the plan's sections whose channel lay
+  inside a box that had just grown (first segment from a Right port running left into the box; for example seed 499, step 8: the
+  channel x of the earlier drawing). The port side was right, the resolver is not at fault: such a route was repaired later in the
+  pipeline when not declined. With the repair of failing routes in `complete`, the fuzz has 3 089 of 3 090 local (the last
+  declined because 3 of 5 routes of a small view had to be repaired) and 3 570 of 3 570, 0 findings. Not understood to the end:
+  why the construction takes the earlier channel for an edge at a container that grew (the plan's dummies are pushed with the
+  boxes of the area; the construction may read the channels from the boxes it was given).
