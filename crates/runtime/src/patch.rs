@@ -673,14 +673,22 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             // Provisional (`fixedBlocks`, #257, ADR 0035 step 3): the result that kept the untouched containers as blocks is
             // accepted only when it is not worse than the drawing before; otherwise the patch is laid out as without the
             // option (every node placed again).
-            if plain.fixed_blocks {
+            // Only a result that kept blocks is checked: one that says "Fixed blocks: off" was laid out whole already.
+            let kept_blocks = full
+                .layout_diagnostics
+                .iter()
+                .any(|n| n.starts_with("Fixed blocks:") && !n.starts_with("Fixed blocks: off"));
+            if plain.fixed_blocks && kept_blocks {
                 if let Err(reason) = fixed_blocks_acceptable(snapshot, &full) {
-                    let again = LayoutOptions {
-                        fixed_blocks: false,
-                        ..plain.clone()
-                    };
-                    full = arqlet_layout::compute(&projected, Some(snapshot), &dirty, &again)?;
-                    full.options.fixed_blocks = plain.fixed_blocks;
+                    // Laid out whole again, with the option on so that the snapshot still carries the placement state for
+                    // the next patch: the earlier drawing's state is left out of the input, which makes the blocks fall
+                    // back (its note is replaced by the reason here).
+                    let mut stripped = snapshot.clone();
+                    stripped.placement_boxes.clear();
+                    stripped.placement_plans.clear();
+                    full = arqlet_layout::compute(&projected, Some(&stripped), &dirty, &plain)?;
+                    full.layout_diagnostics
+                        .retain(|n| !n.starts_with("Fixed blocks:"));
                     full.layout_diagnostics
                         .push(format!("Fixed blocks: off ({reason})"));
                 }

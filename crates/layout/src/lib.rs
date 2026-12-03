@@ -5138,6 +5138,21 @@ fn compute_once(
     // `fixedBlocks` (ADR 0035 step 3): the containers a patch does not touch keep their boxes as blocks; only the touched ones
     // (and the root) are placed again. The dirty set is the touched set from here on.
     let mut fixed_note: Option<String> = None;
+    // Whether every node is placed in this layout (an import, or a patch that places all): only then the placement state
+    // for the next patch is written.
+    let all_placed = previous.is_none() || graph.nodes.iter().all(|n| dirty.contains(&n.id));
+    if previous.is_some() && options.fixed_blocks && !warm_order {
+        fixed_note = Some(format!(
+            "Fixed blocks: off ({})",
+            if !options.stable_order {
+                "stableOrder is off"
+            } else if !all_placed {
+                "the layout places only part of the drawing"
+            } else {
+                "the earlier drawing flows along more than one axis"
+            }
+        ));
+    }
     let fixed_dirty = match previous.filter(|_| warm_order && options.fixed_blocks) {
         Some(p) => match fixed_block_dirty(graph, p, options, &index, &ordering.pins) {
             Ok(set) => Some(set),
@@ -5148,7 +5163,8 @@ fn compute_once(
         },
         None => None,
     };
-    let dirty = fixed_dirty.as_ref().unwrap_or(dirty);
+    let mut dirty = fixed_dirty.as_ref().unwrap_or(dirty);
+    let extended: BTreeSet<String>;
     // The blocks keep the boxes of the placement before the growth (`Snapshot::placement_boxes`), not the grown ones.
     if let (Some(_), Some(p)) = (&fixed_dirty, previous) {
         boxes = p
@@ -5248,6 +5264,75 @@ fn compute_once(
     );
     run.plans
         .retain(|area, _| reused.contains(area) || changed.iter().any(|c| c == area));
+    // `fixedBlocks`: an edge the cycle break now reverses (or no longer reverses) between two containers changes the side of
+    // the border nodes of the containers at its ends, whatever the patch touched: those containers are no blocks. They are
+    // placed again with the areas above them.
+    if let (Some(p), true) = (&fixed_dirty, previous.is_some()) {
+        let earlier: layered_plan::LayeredPlans = previous
+            .map(|p| &p.placement_plans)
+            .into_iter()
+            .flatten()
+            .filter_map(|(a, plan)| Some((a.clone(), layered_plan::AreaPlan::from_stored(plan)?)))
+            .collect();
+        let mut more: BTreeSet<String> = BTreeSet::new();
+        for edge in &graph.edges {
+            let Some(target) = edge.target.as_deref() else {
+                continue;
+            };
+            let now = reversed_above(
+                &index,
+                &run.plans,
+                &ordering.reversals,
+                &edge.source,
+                target,
+            );
+            let was = reversed_above(&index, &earlier, &ordering.reversals, &edge.source, target);
+            if now == was {
+                continue;
+            }
+            for end in [edge.source.as_str(), target] {
+                let mut at = Some(end);
+                while let Some(id) = at {
+                    if !p.contains(id) {
+                        more.insert(id.to_string());
+                    }
+                    at = index
+                        .node(id)
+                        .and_then(|n| n.parent_id.as_deref())
+                        .filter(|q| index.node(q).is_some());
+                }
+            }
+        }
+        if !more.is_empty() {
+            extended = dirty.iter().cloned().chain(more).collect();
+            dirty = &extended;
+            changed.clear();
+            run.search.next_placement_pass_reason = Some("fixed_blocks_reversal".into());
+            place(
+                None,
+                graph,
+                &index,
+                &mut boxes,
+                false,
+                dirty,
+                &mut changed,
+                &mut orientations,
+                optimize,
+                options,
+                minimum,
+                &gaps,
+                &mut run.search,
+                &mut run.plans,
+                &mut ordering,
+                &mut run.capacity_seeds,
+            );
+            fixed_note = Some(format!(
+                "Fixed blocks: {} elements placed again, {} of them for a reversed edge",
+                dirty.len(),
+                dirty.len() - p.len()
+            ));
+        }
+    }
     ordering.order_only = false;
     // Experimental (consistent layered pipeline, step 1): the plans of all areas are ordered together, a container's border
     // order agreeing with the order outside in every sweep; when that lowers the crossings of all plans, the drawing is
@@ -5785,7 +5870,7 @@ fn compute_once(
             return Err(Abort::Stopped);
         }
         let mut snapshot = completed.snapshot;
-        if options.fixed_blocks && options.stable_order {
+        if options.fixed_blocks && options.stable_order && (all_placed || fixed_dirty.is_some()) {
             snapshot.placement_boxes = input.boxes.clone();
             snapshot.placement_plans = run
                 .plans
@@ -6553,6 +6638,8 @@ fn fixed_block_dirty(
     earlier_options.continue_patch = options.continue_patch;
     earlier_options.stable_order = options.stable_order;
     earlier_options.fixed_blocks = options.fixed_blocks;
+    // The runtime turns it off for the layout of a patch and writes it back into the snapshot.
+    earlier_options.incremental_patch = options.incremental_patch;
     if earlier_options != *options {
         return Err("the options differ from those of the earlier drawing".into());
     }

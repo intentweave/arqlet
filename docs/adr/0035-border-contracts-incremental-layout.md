@@ -154,6 +154,12 @@ What it does (`compute_once` in `crates/layout/src/lib.rs`, `fixed_block_dirty`)
   written only with `stableOrder` and `fixedBlocks`, omitted otherwise. The first version without the port and lane offsets drew
   18 % more bends, with them it draws fewer than an import. The payload of a snapshot grows by about the size of `boxes` plus
   the plans.
+- The placement state is written only by a layout that placed every node or kept blocks (never by a partial layout such as the
+  local `incrementalPatch` path, whose boxes would be grown ones); a whole-layout fallback, also the runtime's quality gate,
+  still writes it. A patch with the option on that cannot keep blocks says why in `layoutDiagnostics` (`Fixed blocks: off (...)`).
+- An edge that the cycle break newly reverses or no longer reverses between two containers changes the side of their border
+  nodes whatever the patch touched: after the first placement pass the reversal of every edge is compared with that of the
+  earlier plans, and the containers above both ends are placed again.
 - The completion (plan, growth, construction, finalization) is unchanged: it still routes the whole view. Routing reuse of the
   blocks (step 3's second half) is not built; routing is now the largest part of a patch.
 - Quality gate in the runtime (`fixed_blocks_acceptable`, `patch.rs`): the result is taken only if it has no more geometry issues

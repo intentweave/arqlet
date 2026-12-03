@@ -232,3 +232,104 @@ fn a_patch_that_touches_most_containers_is_laid_out_without_blocks() {
         edge_ends(&after).len()
     );
 }
+
+fn notes(s: &Value) -> Vec<String> {
+    diagnostics(s)
+        .into_iter()
+        .filter(|n| n.starts_with("Fixed blocks:"))
+        .collect()
+}
+
+#[test]
+fn a_patch_without_stable_order_says_why_the_blocks_are_off() {
+    let before = ok(call(json!({"op": "import", "graph": view(), "limit": 1000,
+        "options": {"fixedBlocks": true}})));
+    let after = ok(patch(&before, small(), json!({})));
+    assert!(
+        notes(&after)
+            .iter()
+            .any(|n| n.starts_with("Fixed blocks: off")),
+        "{:?}",
+        notes(&after)
+    );
+}
+
+#[test]
+fn the_placement_state_survives_a_whole_layout_and_a_local_patch_option() {
+    let before = import(json!({"incrementalPatch": true}));
+    // A wide patch lays out whole (most containers touched), as a view with a layered area does under `incrementalPatch`.
+    let edges: Vec<Value> = (0..5)
+        .map(|p| {
+            json!({"id": format!("w{p}"), "kind": "calls",
+            "source": format!("p{p}f1s1"), "target": format!("p{}f1s2", (p + 2) % 5)})
+        })
+        .collect();
+    let wide = ok(patch(
+        &before,
+        json!({"nodes": [], "edges": edges}),
+        json!({}),
+    ));
+    assert!(wide["placementBoxes"]
+        .as_object()
+        .is_some_and(|m| !m.is_empty()));
+    // The next patch keeps blocks from that state.
+    let next = ok(patch(&wide, small(), json!({})));
+    assert!(
+        notes(&next).iter().any(|n| n.contains("touched")),
+        "{:?}",
+        notes(&next)
+    );
+    // The state covers every node of the drawing.
+    assert_eq!(
+        next["placementBoxes"].as_object().unwrap().len(),
+        next["boxes"].as_object().unwrap().len()
+    );
+}
+
+#[test]
+fn a_new_edge_that_closes_a_cycle_follows_the_layout_that_places_everything() {
+    let node = |id: &str, parent: Option<&str>| {
+        let mut n = json!({"id": id, "kind": "fn", "label": id});
+        if let Some(p) = parent {
+            n["parentId"] = json!(p);
+        }
+        n
+    };
+    let mut nodes = Vec::new();
+    for c in ["A", "B", "C", "D"] {
+        nodes.push(node(c, None));
+        for i in 1..=2 {
+            nodes.push(node(&format!("{}{i}", c.to_lowercase()), Some(c)));
+        }
+    }
+    let edge =
+        |id: &str, s: &str, t: &str| json!({"id": id, "kind": "calls", "source": s, "target": t});
+    let ring = json!({"nodes": nodes, "edges": [
+        edge("i1", "a1", "a2"), edge("i2", "b1", "b2"), edge("i3", "c1", "c2"), edge("i4", "d1", "d2"),
+        edge("x1", "a2", "b1"), edge("x2", "b2", "c1"), edge("x3", "c2", "d1")]});
+    let run = |fixed: bool| {
+        let before = ok(call(json!({"op": "import", "graph": ring, "limit": 1000,
+            "options": {"fixedBlocks": fixed, "stableOrder": true}})));
+        // d2 calls a1: the chain A, B, C, D becomes a cycle through the untouched containers B and C.
+        let close = json!({"nodes": [], "edges": [edge("back", "d2", "a1")]});
+        ok(patch(&before, close, json!({})))
+    };
+    let (with, without) = (run(true), run(false));
+    assert_eq!(
+        with["routes"].as_array().unwrap().len(),
+        without["routes"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        edge_ends(&with)["back"],
+        ("d2".to_string(), Some("a1".to_string()))
+    );
+    // Border nodes of the containers B and C: the same sides as in the layout that places everything.
+    for area in ["B", "C"] {
+        assert_eq!(
+            with["layeredPlans"][area]["borders"],
+            without["layeredPlans"][area]["borders"],
+            "{area}: {:?}",
+            notes(&with)
+        );
+    }
+}
