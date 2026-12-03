@@ -17,6 +17,7 @@ mod id;
 mod labels;
 mod lanes;
 pub mod layered_plan;
+mod local_toggle;
 mod ports;
 mod range_tree;
 pub mod ranking;
@@ -77,6 +78,9 @@ enum Abort {
     /// again without them in `compute_counted`; nothing on the way catches this, so nothing is completed twice.
     SharedTracksCyclic,
 }
+
+/// The start of the error a `localToggle` layout declines with (ADR 0037); the runtime lays the view out as before.
+pub const LOCAL_TOGGLE_DECLINED: &str = "Local toggle declined: ";
 
 /// The error text `SharedTracksCyclic` travels as where errors are strings, recognised by `compute_counted`.
 const SHARED_TRACKS_CYCLIC: &str = "internal: shared tracks made lane orders cyclic";
@@ -1128,6 +1132,12 @@ fn compute_counted_inner(
                     ));
                 }
                 snapshot = complete;
+                if options.continue_toggle {
+                    // A local toggle that ran more routes through nodes than the drawing before: the complete layout was taken.
+                    snapshot.layout_diagnostics.push(format!(
+                        "{LOCAL_TOGGLE_DECLINED}the local result ran {now} routes through nodes (before: {then}); the complete layout ({fewer}) was taken"
+                    ));
+                }
                 report.complete_fallback = true;
                 report.routes_through_nodes = fewer;
             }
@@ -1482,6 +1492,11 @@ fn compute_mode_plain(
     } else {
         let earlier = run.earlier.clone();
         match compute_requested(graph, previous, dirty, optimize, options, run) {
+            // A declined local toggle is the runtime's to answer (it lays the view out as before), not a reason to leave
+            // single pass.
+            Err(Abort::Failed(reason)) if reason.starts_with(LOCAL_TOGGLE_DECLINED) => {
+                return Err(Abort::Failed(reason))
+            }
             Err(Abort::Failed(reason)) => {
                 *run = Run {
                     earlier,
@@ -1849,9 +1864,15 @@ fn push_grown(
     for child in children {
         let r = rects[&child.id].clone();
         let (width, height) = sizes[&child.id];
-        let (dw, dh) = (width - r.width, height - r.height);
+        let (mut dw, mut dh) = (width - r.width, height - r.height);
         if dw.abs() < 1e-9 && dh.abs() < 1e-9 {
             continue;
+        }
+        // `localToggle`: only a child that got no larger lets the others close up. One that grew in one direction and
+        // shrank in the other (a wide container opened over a small box) pushes by its growth and leaves the room it freed.
+        if fresh.close_up && (dw > 1e-9 || dh > 1e-9) {
+            dw = dw.max(0.);
+            dh = dh.max(0.);
         }
         let push = |other: &mut Rect| {
             if other.x >= r.x + r.width - 1e-9 {
@@ -1861,6 +1882,32 @@ fn push_grown(
                 other.y += dh;
             }
         };
+        // `localToggle`: a child that got smaller (a container closed) lets the others close up, the inverse of the push, when
+        // that overlaps nothing; else it leaves its room and the others stay.
+        if fresh.close_up && (dw < -1e-9 || dh < -1e-9) {
+            let mut closed = rects.clone();
+            for (id, other) in closed.iter_mut() {
+                if id != &child.id {
+                    push(other);
+                }
+            }
+            let own = closed.get_mut(&child.id).expect("a child of the area");
+            own.width = width;
+            own.height = height;
+            if !any_overlap(&closed) {
+                rects = closed;
+                if let Some(plan) = plans.get_mut(&area) {
+                    for d in plan.dummies.values_mut() {
+                        push(d);
+                    }
+                }
+            } else {
+                let own = rects.get_mut(&child.id).expect("a child of the area");
+                own.width = width;
+                own.height = height;
+            }
+            continue;
+        }
         for (id, other) in rects.iter_mut() {
             if id != &child.id {
                 push(other);
@@ -1899,10 +1946,34 @@ fn push_grown(
         .map(|b| (b.width, b.height))
         .unwrap_or(before);
     boxes.extend(rects);
+    if fresh.close_up {
+        // The area follows its content in both directions.
+        return (
+            (earlier.0 + (after.0 - before.0)).max(0.),
+            (earlier.1 + (after.1 - before.1)).max(0.),
+        );
+    }
     (
         earlier.0 + (after.0 - before.0).max(0.),
         earlier.1 + (after.1 - before.1).max(0.),
     )
+}
+
+/// Whether two of the boxes overlap (a shared edge does not count). Sorted along x; deterministic.
+fn any_overlap(rects: &BTreeMap<String, Rect>) -> bool {
+    let mut by_x: Vec<&Rect> = rects.values().collect();
+    by_x.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    for (i, a) in by_x.iter().enumerate() {
+        for b in &by_x[i + 1..] {
+            if b.x >= a.x + a.width - 1e-9 {
+                break;
+            }
+            if b.y < a.y + a.height - 1e-9 && a.y < b.y + b.height - 1e-9 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Provisional (`incrementalPatch`): what `push_grown` needs to place children that have no earlier box: for each, the
@@ -1911,6 +1982,9 @@ fn push_grown(
 struct NewChildren {
     anchors: BTreeMap<String, Vec<String>>,
     gap: f64,
+    /// `localToggle`: a child that got smaller (a container closed) lets the others close up (and the area shrink) when that
+    /// overlaps nothing.
+    close_up: bool,
 }
 
 /// Provisional (`incrementalPatch`): the place of a new child of size `size` among the boxes `rects` of its area: the free
@@ -4958,8 +5032,10 @@ fn local_routes(
         .collect();
     // Provisional (`incrementalPatch`): likewise in a view with bus lines, where the layout draws a bus bar as lines and the
     // earlier drawing names another end for the bus edges.
-    let same_edges =
-        changed.is_empty() || options.visible_node_budget > 0 || options.continue_patch;
+    let same_edges = changed.is_empty()
+        || options.visible_node_budget > 0
+        || options.continue_toggle
+        || options.continue_patch;
     if !same_nodes || !same_edges {
         return None;
     }
@@ -5829,19 +5905,55 @@ fn compute_once(
             return Err(Abort::Stopped);
         }
         let started = stage_timer_start();
-        let resolved = port_context
+        // `localToggle`: only the nodes whose ports changed are resolved (the rest keep their earlier ports).
+        let toggled = previous
+            .filter(|_| options.continue_toggle && !all_placed)
+            .map(|p| {
+                let changed = local_toggle::changed_nodes(graph, p, &boxes);
+                let sub = local_toggle::reduced_graph(graph, &changed);
+                (changed, sub)
+            });
+        let resolving = toggled.as_ref().map_or(graph, |(_, sub)| sub);
+        let resolving_context = toggled.as_ref().map(|(_, sub)| {
+            ports::PortContext::new(sub)
+                .with_flow_sides(options.layered_construction)
+                .with_loop_space(options.loop_space)
+        });
+        // The lanes of a container's border nodes are plan geometry (the border node's place in the container's frame). A push
+        // moves the plan's dummies with the boxes but not with the container's own size, so such a lane can lie beyond the
+        // container's side: a toggle takes the order of the plan's keys and spreads the ports of a container along its side
+        // (the edges at a container's border are lifted ones, which do not continue inside).
+        let mut lanes =
+            layered_plan::port_lanes(&run.plans, resolving, &absolute_all(resolving, &boxes));
+        if toggled.is_some() {
+            let containers: BTreeSet<&str> = resolving
+                .nodes
+                .iter()
+                .filter_map(|n| n.parent_id.as_deref())
+                .collect();
+            let ends: BTreeMap<&str, (&str, Option<&str>)> = resolving
+                .edges
+                .iter()
+                .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+                .collect();
+            lanes.retain(|(edge, source), _| {
+                ends.get(edge.as_str()).is_none_or(|(s, t)| {
+                    let end = if *source { Some(*s) } else { *t };
+                    !end.is_some_and(|n| containers.contains(n))
+                })
+            });
+        }
+        let resolved = resolving_context
+            .as_ref()
+            .unwrap_or(&port_context)
             .clone()
-            .with_order_keys(layered_plan::port_keys(&run.plans, graph))
+            .with_order_keys(layered_plan::port_keys(&run.plans, resolving))
             .with_end_sides(layered_plan::end_sides(
                 &run.plans,
-                graph,
+                resolving,
                 options.single_pass,
             ))
-            .with_lanes(layered_plan::port_lanes(
-                &run.plans,
-                graph,
-                &absolute_all(graph, &boxes),
-            ))
+            .with_lanes(lanes)
             .resolve_with(
                 &boxes,
                 options.port_placement,
@@ -5866,6 +5978,43 @@ fn compute_once(
             &run.plans,
         );
         input.resolved_ports = resolved;
+        // Provisional (`localToggle`, ADR 0037): a toggle continues the drawing; only the routes at the container and those
+        // the push cut are built, the others are carried along. A drawing that cannot be continued this way is declined and
+        // the runtime lays the view out as before.
+        if options.continue_toggle && !all_placed {
+            if let Some(p) = previous {
+                let started = stage_timer_start();
+                let local = local_toggle::complete(
+                    graph,
+                    p,
+                    &input,
+                    toggled.as_ref().map_or(&BTreeSet::new(), |(c, _)| c),
+                    &run.plans,
+                    options,
+                    &mut run.search,
+                );
+                run.search.routing_nanos = run
+                    .search
+                    .routing_nanos
+                    .saturating_add(elapsed_nanos(started));
+                return match local {
+                    Ok((mut snapshot, counts)) => {
+                        if counts.repaired * 4 > counts.routes.max(8) {
+                            return Err(Abort::Failed(format!(
+                                "{LOCAL_TOGGLE_DECLINED}{} of {} routes had to be repaired",
+                                counts.repaired, counts.routes
+                            )));
+                        }
+                        snapshot.layout_diagnostics.push(format!(
+                            "Local toggle: {} of {} routes carried along, {} constructed, {} repaired",
+                            counts.carried, counts.routes, counts.constructed, counts.repaired
+                        ));
+                        Ok(snapshot)
+                    }
+                    Err(reason) => Err(Abort::Failed(format!("{LOCAL_TOGGLE_DECLINED}{reason}"))),
+                };
+            }
+        }
         let capacity_seeds = run.capacity_seeds.clone();
         // The completion is where a large view peaks: the placement's memos (pure caches) are not needed during it and
         // would only keep their copies alive; a placement after it computes what it needs again.
@@ -7500,7 +7649,7 @@ fn place(
     // A view within a node budget continues its earlier drawing (an expanded container, global layering plan step 2): an
     // area whose children all have their earlier boxes keeps their places, and a child that grew pushes the children right
     // of it and below it on by its growth, instead of arranging the area again.
-    if options.visible_node_budget > 0
+    if (options.visible_node_budget > 0 || options.continue_toggle)
         && !full
         && flattening.is_empty()
         && children.iter().all(|c| boxes.contains_key(&c.id))
@@ -7511,7 +7660,10 @@ fn place(
             &sizes,
             boxes,
             plans,
-            &NewChildren::default(),
+            &NewChildren {
+                close_up: options.continue_toggle,
+                ..NewChildren::default()
+            },
         );
     }
     // Provisional (`incrementalPatch`, #257): an area that keeps some children (and may get new ones) keeps the places of the
@@ -7567,6 +7719,7 @@ fn place(
                 .organic_gap
                 .unwrap_or(24.)
                 .max(routing_margin(options)),
+            close_up: false,
         };
         return push_grown(parent, &children, &sizes, boxes, plans, &fresh);
     }

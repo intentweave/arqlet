@@ -184,6 +184,37 @@ const marked = {op: 'compactBookmark', snapshot: abstract, selection: {nodeId: a
 const bookmarked = JSON.parse(execFileSync(native, {input: JSON.stringify(marked), maxBuffer: 1 << 30}).toString());
 if (!bookmarked.ok) { console.error(`compactBookmark: ${bookmarked.error}`); process.exit(1); }
 requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark', snapshot: abstract, text: bookmarked.text}]);
+// `localToggle` (ADR 0035 addendum): toggles in a fully collapsed view of nested containers continue the drawing; native and
+// WASM must answer the same (an expand, a deep expand, a collapse, each on the snapshot before it).
+{
+  const nodes = [], edges = [];
+  for (let p = 0; p < 5; p++) {
+    nodes.push({id: `p${p}`, kind: 'package', label: `p${p}`});
+    for (let f = 0; f < 3; f++) {
+      nodes.push({id: `p${p}f${f}`, kind: 'file', label: `f${f}`, parentId: `p${p}`});
+      for (let s = 0; s < 3; s++) {
+        nodes.push({id: `p${p}f${f}s${s}`, kind: 'fn', label: `s${s}`, parentId: `p${p}f${f}`});
+        if (s) edges.push({id: `e${p}${f}${s}`, kind: 'calls', source: `p${p}f${f}s${s - 1}`, target: `p${p}f${f}s${s}`});
+      }
+      if (f) edges.push({id: `g${p}${f}`, kind: 'calls', source: `p${p}f${f - 1}s2`, target: `p${p}f${f}s0`});
+    }
+    edges.push({id: `x${p}`, kind: 'calls', source: `p${p}f0s1`, target: `p${(p + 1) % 5}f2s2`});
+    edges.push({id: `y${p}`, kind: 'calls', source: `p${p}f1s0`, target: `p${(p + 2) % 5}f1s1`});
+  }
+  const toggleOf = (snapshot, nodeId) => ({op: 'toggle', snapshot, nodeId, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const first = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {levelOfDetail: {depth: 0}, localToggle: true}});
+  if (!first.ok) { console.error(`localToggle import: ${first.error}`); process.exit(1); }
+  const opened = nativeCall(toggleOf(first.snapshot, 'p0'));
+  const deeper = nativeCall(toggleOf(opened.snapshot, 'p0f0'));
+  const closed = nativeCall(toggleOf(deeper.snapshot, 'p0f0'));
+  for (const [name, answer] of [['opened', opened], ['deeper', deeper], ['closed', closed]]) {
+    if (!answer.ok || !answer.snapshot.layoutDiagnostics.some(d => d.startsWith('Local toggle:'))) { console.error(`localToggle ${name} was not local: ${JSON.stringify(answer.error ?? answer.snapshot.layoutDiagnostics)}`); process.exit(1); }
+  }
+  requests.push(['localToggle expand', toggleOf(first.snapshot, 'p0')],
+    ['localToggle expand deep', toggleOf(opened.snapshot, 'p0f0')],
+    ['localToggle collapse', toggleOf(deeper.snapshot, 'p0f0')]);
+}
 // The overview as a server result (#209): the edges' data, and a changed graph continued from places by id (removed,
 // added and rewired nodes, communities matched by their members), natively and in WASM.
 const large = graph('benchmarks/datasets/overview-10000.json');

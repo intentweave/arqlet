@@ -267,6 +267,22 @@ fn reads_of(
             n["edgeKinds"] = json!([pick(rng, &["calls", "uses", "data"])]);
         }
         out.push(n);
+        let mut t = json!({"op": "trace", "from": node(rng), "to": node(rng)});
+        if next(rng) % 3 == 0 {
+            t["mode"] = json!("all");
+        }
+        if next(rng) % 3 == 0 {
+            t["edgeKinds"] = json!([pick(rng, &["calls", "uses", "data"])]);
+        }
+        match next(rng) % 6 {
+            0 => t["maxSteps"] = json!(next(rng) % 40),
+            1 => {
+                t["maxSteps"] = json!(next(rng) % 40);
+                t["overBudget"] = json!("answer");
+            }
+            _ => {}
+        }
+        out.push(t);
         out.push(json!({"op": "details", "nodeId": node(rng)}));
         out.push(json!({"op": "details", "edgeId": edge(rng), "limit": pick(rng, &[1, 3, 50])}));
         let words = [
@@ -286,6 +302,8 @@ fn reads_of(
     }
     // Requests that are refused.
     out.push(json!({"op": "neighbourhood"}));
+    out.push(json!({"op": "trace", "from": "d0"}));
+    out.push(json!({"op": "trace", "from": "d0", "to": "d1", "mode": "some"}));
     out.push(json!({"op": "neighbourhood", "nodeId": "d0", "hops": 5000}));
     out.push(json!({"op": "details"}));
     out.push(json!({"op": "find", "query": "  "}));
@@ -584,4 +602,117 @@ fn reads_after_patches_equal_reads_on_fresh_structures() {
             }
         }
     }
+}
+
+/// #407: a trace lists its nodes and edges along the path, from `from` to `to`, also when only the way back has a path
+/// (`reversed` says so), and a kept session answers as the whole-graph path does, with a budget too.
+#[test]
+fn a_trace_lists_the_path_from_start_to_end() {
+    // The chain c0 -> c1 -> ... -> c5 is listed in the reverse of the order of the graph's nodes, and a shortcut c0 -> c3 makes
+    // the shortest path c0, c3, c4, c5; a parallel edge and a self-loop on c3 do not change the nodes.
+    let mut nodes: Vec<Value> = (0..6)
+        .rev()
+        .map(|i| json!({"id": format!("c{i}"), "kind": "n", "label": "x"}))
+        .collect();
+    nodes.push(json!({"id": "far", "kind": "n", "label": "x"}));
+    let mut edges: Vec<Value> = (0..5)
+        .map(|i| json!({"id": format!("e{i}"), "kind": "calls", "source": format!("c{i}"), "target": format!("c{}", i + 1)}))
+        .collect();
+    edges.push(json!({"id": "short", "kind": "calls", "source": "c0", "target": "c3"}));
+    edges.push(json!({"id": "again", "kind": "calls", "source": "c3", "target": "c4"}));
+    edges.push(json!({"id": "loop", "kind": "calls", "source": "c3", "target": "c3"}));
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": 50, "scene": false}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect()
+    };
+    let forward = s.run_value(&json!({"op": "trace", "from": "c0", "to": "c5"}));
+    assert_eq!(
+        ids(&forward["nodes"]),
+        ["c0", "c3", "c4", "c5"],
+        "{forward}"
+    );
+    assert_eq!(
+        ids(&forward["edges"]),
+        ["short", "e3", "again", "e4"],
+        "{forward}"
+    );
+    assert_eq!(forward["reversed"], false);
+    // The other way: no path from c5 to c0, the path runs from c0 to c5 (`reversed`), and is listed from c5 to c0.
+    let back = s.run_value(&json!({"op": "trace", "from": "c5", "to": "c0"}));
+    assert_eq!(back["reversed"], true, "{back}");
+    assert_eq!(ids(&back["nodes"]), ["c5", "c4", "c3", "c0"], "{back}");
+    assert_eq!(
+        ids(&back["edges"]),
+        ["e4", "again", "e3", "short"],
+        "{back}"
+    );
+    assert_eq!(back["length"], 3);
+    // All walks, a budget, no path, an unknown node, and the whole-graph path: the same text.
+    let requests = [
+        json!({"op": "trace", "from": "c0", "to": "c5", "mode": "all"}),
+        json!({"op": "trace", "from": "c5", "to": "c0", "mode": "all"}),
+        json!({"op": "trace", "from": "c0", "to": "far"}),
+        json!({"op": "trace", "from": "c0", "to": "c5", "maxSteps": 3}),
+        json!({"op": "trace", "from": "c0", "to": "c5", "maxSteps": 3, "overBudget": "answer"}),
+        json!({"op": "trace", "from": "c5", "to": "c0", "maxSteps": 6, "overBudget": "answer"}),
+        json!({"op": "trace", "from": "c0", "to": "ghost"}),
+    ];
+    let before = s.query_index_stats().reads_kept;
+    for request in requests {
+        let fast = s.run_value(&request);
+        assert_eq!(
+            fast.to_string(),
+            s.read_whole_graph(&request).to_string(),
+            "{request}"
+        );
+    }
+    assert!(s.query_index_stats().reads_kept >= before + 6);
+    let all = s.run_value(&json!({"op": "trace", "from": "c0", "to": "c5", "mode": "all"}));
+    assert_eq!(
+        ids(&all["nodes"]),
+        ["c0", "c3", "c1", "c4", "c2", "c5"],
+        "{all}"
+    );
+}
+
+/// #407: a node of shape `busLine` is a shared medium: a trace runs node, bus, node over edges that all point at the bus, and
+/// the kept path follows it as the whole-graph path does.
+#[test]
+fn a_trace_crosses_a_bus_line_node_as_the_whole_graph_path_does() {
+    let node = |id: &str, shape: &str| json!({"id": id, "kind": "n", "label": id, "shape": shape});
+    let edge =
+        |id: &str, s: &str, t: &str| json!({"id": id, "kind": "calls", "source": s, "target": t});
+    let graph = json!({
+        "nodes": [node("a", "rect"), node("bus", "busLine"), node("b", "rect"), node("c", "rect")],
+        "edges": [edge("ea", "a", "bus"), edge("eb", "b", "bus"), edge("ec", "bus", "c")],
+    });
+    let mut s = EngineSession::new();
+    let a = s.run_value(&json!({"op": "import", "graph": graph, "limit": 50, "scene": false}));
+    assert_eq!(a["ok"], true, "{a}");
+    for (from, to, mode) in [
+        ("a", "b", "shortest"),
+        ("b", "a", "all"),
+        ("c", "a", "shortest"),
+        ("a", "c", "all"),
+    ] {
+        let request = json!({"op": "trace", "from": from, "to": to, "mode": mode});
+        let fast = s.run_value(&request);
+        assert_eq!(fast["found"], true, "{fast}");
+        assert_eq!(
+            fast.to_string(),
+            s.read_whole_graph(&request).to_string(),
+            "{request}"
+        );
+    }
+    let ab = s.run_value(&json!({"op": "trace", "from": "a", "to": "b"}));
+    assert_eq!(ab["nodes"], json!(["a", "bus", "b"]), "{ab}");
+    assert_eq!(ab["edges"], json!(["ea", "eb"]), "{ab}");
 }

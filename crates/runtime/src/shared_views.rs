@@ -397,6 +397,14 @@ impl SharedViewStore {
             if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
                 return (answer, None);
             }
+            // #408: the builds under the write lock, the read (and its answer's text) under the read lock.
+            let weight = src.write().ok().map(|mut s| {
+                s.prepare_read(request);
+                s.heap_estimate()
+            });
+            if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
+                return (answer, weight);
+            }
             match src.write() {
                 Ok(mut s) => {
                     let answer = s.read(request);

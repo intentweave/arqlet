@@ -25,6 +25,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (`crates/query-cypher/tests/shortest.rs`); shape matrix block C (624 cells, `benchmarks/results/query-shape-matrix-20261203.md`).
   Not built: a bidirectional search, one search for all ends when the end is not fixed (it costs a search per end node; fix the end by id), the
   partial answer for a cut search.
+- **`trace` answers from the kept structures, lists its path from start to end (#407); a cold read no longer holds the session's write lock for its query (#408; provisional).**
+  `trace` searched over the whole graph on every call (an id map, edge lists and distance arrays of the graph's size, and the
+  view map built again): 140 to 415 ms for one hop or many on 200k nodes. It now runs over the edge rows of the session's query
+  index and maps onto the kept view data, as `neighbourhood` and `details` do (#352): 0.3 ms for one hop and 3.7 ms for 1999 hops;
+  the cost follows the search. Budget (`maxSteps`, `overBudget`), cancel and the bus-line rule are those of the whole-graph path
+  (same steps, same cut; twin tests over random sessions). `trace` is also a shared read (parallel on a native session, in views).
+  **Answer change (a fix):** `nodes` and `edges` of a trace were in the graph's order; they now come along the path, from `from`
+  (by hops, ties in the graph's order), also when `reversed` (no path from `from` to `to`: the way back, listed from `from` to `to`
+  as well, its edges against their direction). `reversed` keeps its meaning. #408: the first read of a kind after a change found a
+  structure of the query store missing and ran completely (builds, query, serialization of the answer) under the write lock, so
+  every small read waited for it (115 ms for an id list of 202k rows against 54 ms for a count). The builds now run under the write
+  lock alone (`EngineSession::prepare_read`) and the read, with its answer text, under the read lock; the first small call still waits
+  for the builds, the others go on (1150 small calls during the slow read, p50 0.1 ms). A property index a query builds for itself
+  stays exclusive once; views (`view_run`) are unchanged. Steady state unchanged (it never waited). Measurements and machine:
+  `benchmarks/results/reads-407-408-20261203.md`.
 
 - **Query: end-node properties, the edges of a reach set and `EXISTS` over many starts leave the path walk (#411 step 4 batch 2, #414, #404, #415; provisional).**
   (1) A `DISTINCT` projection of any expression that does not read the list of edges (properties of the end node) and an aggregation

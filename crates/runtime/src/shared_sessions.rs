@@ -76,6 +76,9 @@ pub struct SharedSessionStore {
     book: Mutex<Book>,
     /// The most bytes the sessions may weigh together; `None` for no limit.
     limit: Option<usize>,
+    /// Reads (`EngineSession::is_shared_read`) that could not be answered with the session held shared and took the exclusive way
+    /// (#408; counted for tests and measurements).
+    exclusive_reads: std::sync::atomic::AtomicU64,
 }
 
 impl SharedSessionStore {
@@ -84,6 +87,7 @@ impl SharedSessionStore {
         SharedSessionStore {
             book: Mutex::default(),
             limit,
+            exclusive_reads: Default::default(),
         }
     }
 
@@ -126,6 +130,12 @@ impl SharedSessionStore {
     /// The sessions' weight together, as last measured.
     pub fn bytes(&self) -> usize {
         self.book().bytes()
+    }
+
+    /// How many reads took the exclusive way so far (#408).
+    pub fn exclusive_reads(&self) -> u64 {
+        self.exclusive_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many sessions were dropped for the limit so far.
@@ -274,7 +284,24 @@ impl SharedSessionStore {
         if EngineSession::is_shared_read(request) {
             match self.with_session_shared(id, |session| session.run_shared(request)) {
                 Ok(Some(answer)) => return answer,
-                Ok(None) => {}
+                Ok(None) => {
+                    // #408: what the read finds missing is built under the write lock, which is held for those builds only;
+                    // the read itself (and the serialization of its answer) then runs with the session held shared, so that
+                    // other reads go on beside it.
+                    if let Err(missing) =
+                        self.with_session(id, |session| session.prepare_read(request))
+                    {
+                        return missing.answer();
+                    }
+                    match self.with_session_shared(id, |session| session.run_shared(request)) {
+                        Ok(Some(answer)) => return answer,
+                        Ok(None) => {
+                            self.exclusive_reads
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Err(missing) => return missing.answer(),
+                    }
+                }
                 Err(missing) => return missing.answer(),
             }
         }
@@ -478,6 +505,8 @@ mod tests {
             ),
             format!(r#"{{"op":"details","nodeId":"n{b}"}}"#),
             format!(r#"{{"op":"details","nodeId":"n{a}"}}"#),
+            format!(r#"{{"op":"trace","from":"n{a}","to":"n{b}"}}"#),
+            format!(r#"{{"op":"trace","from":"n{b}","to":"n{a}","mode":"all"}}"#),
             format!(r#"{{"op":"find","query":"node {a}"}}"#),
             r#"{"op":"neighbourhood","nodeId":"missing"}"#.into(),
         ];
@@ -487,6 +516,44 @@ mod tests {
             ));
         }
         v
+    }
+
+    /// #408: the first read after a change finds the query store without a structure it needs. `prepare_read` builds it (and
+    /// answers nothing), and the read is then answered with the session held shared, by the very text `run` gives: the exclusive
+    /// way is not taken.
+    #[test]
+    fn a_cold_read_builds_under_the_write_lock_and_answers_shared() {
+        let n = 60;
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(n)[0]);
+        let mut alone = EngineSession::new();
+        alone.run(&script(n)[0]);
+        let patch = r#"{"op":"patch","scene":false,"patch":{"nodes":[{"id":"extra","kind":"service","label":"Extra"}],"edges":[{"id":"ex","kind":"calls","source":"n1","target":"extra"}]}}"#;
+        for ask in reads(n, 3) {
+            // A change drops what the store built: the next read finds it cold.
+            store.run(id, patch);
+            alone.run(patch);
+            let cold = store
+                .with_session_shared(id, |s| s.run_shared(&ask))
+                .unwrap();
+            let expected = alone.run(&ask);
+            if cold.is_some() {
+                // A read that needs no structure of the store (it takes the whole-graph path) was never cold.
+                assert_eq!(cold.as_deref(), Some(expected.as_str()), "{ask}");
+            }
+            store.with_session(id, |s| s.prepare_read(&ask)).unwrap();
+            let warm = store
+                .with_session_shared(id, |s| s.run_shared(&ask))
+                .unwrap();
+            assert_eq!(warm.as_deref(), Some(expected.as_str()), "{ask}");
+            // And through `run`: same text, no exclusive read.
+            store.run(id, patch.replace("extra", "extra2").as_str());
+            alone.run(&patch.replace("extra", "extra2"));
+            let before = store.exclusive_reads();
+            assert_eq!(store.run(id, &ask), alone.run(&ask), "{ask}");
+            assert_eq!(store.exclusive_reads(), before, "{ask}");
+        }
     }
 
     #[test]
