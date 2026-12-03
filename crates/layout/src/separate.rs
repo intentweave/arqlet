@@ -113,10 +113,10 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
     if graph.memberships != Default::default() {
         return no("memberships");
     }
-    if !graph.container_routing.is_empty() || !graph.container_strategies.is_empty() {
-        return no("container routing or strategies");
-    }
-    if graph.default_strategy != StrategyConstraint::Fixed(LayoutStrategy::None) {
+    let layered = StrategyConstraint::Fixed(LayoutStrategy::None);
+    if graph.default_strategy != layered
+        || graph.container_strategies.values().any(|s| *s != layered)
+    {
         return no("a strategy other than layered");
     }
     let orientation = match &graph.default_direction {
@@ -129,6 +129,9 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
         .any(|d| *d != DirectionConstraint::Fixed(orientation))
     {
         return no("mixed axes");
+    }
+    if !graph.container_routing.is_empty() {
+        return no("container routing");
     }
     // Hierarchy.
     let mut parent: BTreeMap<String, String> = BTreeMap::new();
@@ -474,6 +477,9 @@ pub fn layout_container(
     // places the border ports itself (border nodes in the extra ranks of its sides), and the far ends stand in the order of the
     // plan (the first of the entering and of the leaving ones first, each after its predecessor).
     let mut sub = graph.shell();
+    // The axis is the same everywhere (`prepare`), and the entries of the container map name nodes this graph does not have.
+    sub.container_directions.clear();
+    sub.container_strategies.clear();
     let mut sub_options = prep.base.clone();
     let mut hints: BTreeMap<String, OrderHint> = BTreeMap::new();
     if wrapped {
@@ -524,9 +530,7 @@ pub fn layout_container(
             previous = Some(id);
         }
     }
-    if std::env::var("SEPARATE_NO_HINTS").is_err() {
-        sub_options.order_hints = hints;
-    }
+    sub_options.order_hints = hints;
     let mut sub_edges: Vec<Edge> = Vec::new();
     let mut ports: Vec<Port> = Vec::new();
     let mut edge_ports: Vec<EdgePorts> = Vec::new();
@@ -604,24 +608,12 @@ pub fn layout_container(
     let all: BTreeSet<String> = sub.nodes.iter().map(|n| n.id.clone()).collect();
     let laid = crate::compute(&sub, None, &all, &sub_options)
         .map_err(|m| format!("container {container}: {m}"))?;
-    if std::env::var("SEPARATE_DEBUG").is_ok() {
-        if let Ok(m) = crate::published_metrics(&laid) {
-            eprintln!(
-                "DEBUG {container}: kids {} edges {} hits {} cross {} bends {} area {}",
-                kids.len(),
-                laid.routes.len(),
-                m.line_node_hits,
-                m.crossings,
-                m.bends,
-                m.area
-            );
-        }
-    }
     let mut result = ContainerResult::default();
+    // What a container reports as a problem (a route through a node, an unrouted edge); the notes about its channels are left out.
     result.notes = laid
         .routing_issues
         .iter()
-        .chain(&laid.layout_diagnostics)
+        .filter(|m| !m.contains("Abstract capacity") && !m.contains("Single pass:"))
         .map(|m| format!("{container}: {m}"))
         .collect();
     let frame = if wrapped {

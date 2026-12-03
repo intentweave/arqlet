@@ -210,6 +210,9 @@ fn main() {
         Some("synthetic") => {
             let n: usize = args[1].parse().unwrap();
             let doc = synthetic(n);
+            if let Ok(path) = std::env::var("SEPARATE_DUMP") {
+                std::fs::write(path, doc.to_string()).unwrap();
+            }
             let count = doc["nodes"].as_array().unwrap().len();
             (
                 doc,
