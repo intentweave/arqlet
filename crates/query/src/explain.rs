@@ -286,7 +286,11 @@ impl Cx<'_> {
                 } else {
                     "breadth-first reach (visited set; the last step stops at its first end node)"
                 };
-                tail.to_string()
+                if min >= 2 {
+                    format!("{tail}; min >= 2: per start node when the layered walk check proves the end nodes exact, else the path walk")
+                } else {
+                    tail.to_string()
+                }
             }
             Err(why) => format!("path walk (edge-unique DFS): {why}"),
         };
