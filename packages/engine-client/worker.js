@@ -46,6 +46,7 @@ self.onmessage=async({data})=>{
     const id=++nextView;views.set(id,view);
     self.postMessage({requestId:data.requestId,...view.opened,ok:true,view:id});return;
    }
+   if(data.cache){const result=source.cache(data.cache);self.postMessage({requestId:data.requestId,...result});return;}
    running=data.requestId;const result=source.write(data.request);running=null;
    self.postMessage({requestId:data.requestId,...result});return;
   }

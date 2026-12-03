@@ -5,13 +5,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {createViewServer} from './server.mjs';
+import {nativeAvailable} from '../../packages/node/index.js';
 
 const wasm = new URL('../../packages/engine-client/arqlet.wasm', import.meta.url);
 const graph = JSON.parse(readFileSync(new URL('../fixtures/small.json', import.meta.url), 'utf8'));
 
-test('stateless HTTP over the view cache', {skip: !existsSync(wasm)}, async () => {
+for (const kind of ['native', 'wasm']) test(`stateless HTTP over the view cache (${kind})`, {skip: kind === 'native' ? !nativeAvailable() : !existsSync(wasm)}, async () => {
   let time = 1000;
-  const {server, engine} = await createViewServer({graphs: {g: graph}, now: () => time});
+  const {server, engine} = await createViewServer({graphs: {g: graph}, now: () => time, engineKind: kind});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}/sources/g`;
   const ask = async (body, method = 'QUERY') => {
@@ -55,7 +56,7 @@ test('stateless HTTP over the view cache', {skip: !existsSync(wasm)}, async () =
 
     // The same keys as the native flow: descriptors and their hashes are the same on every platform.
     assert.deepEqual([first.viewKey, edited.viewKey, caught.viewKey], ['5e0b7d6d2e80f3f7', 'a88272b35a571bba', '5e0d107588eb2bb5']);
-    assert.ok(engine.stats().hits >= 2);
+    assert.ok((await engine.stats()).hits >= 2);
   } finally {
     server.close();
   }

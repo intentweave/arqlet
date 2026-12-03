@@ -1,35 +1,20 @@
-// The view ABI of the WASM engine (sources, views, view cache), called directly: engine-client has no wrapper for it yet.
-// Provisional (ADR 0033). Every call takes and answers JSON text; one module is one store, on one thread.
-import {readFileSync} from 'node:fs';
+// The engine of the example, through `@arqlet/node`: the native module (async, on libuv's pool) or its WASM fallback, which
+// answer the same (`ARQLET_ENGINE=native|wasm`, default auto). Provisional (ADR 0033). One store per engine.
+import {loadEngine} from '../../packages/node/index.js';
 
-const wasmFile = new URL('../../packages/engine-client/arqlet.wasm', import.meta.url);
-
-export async function openViewEngine(bytes = readFileSync(wasmFile)) {
-  const {instance} = await WebAssembly.instantiate(bytes, {env: {lw_now: () => performance.now(), lw_publish: () => {}}});
-  const api = instance.exports;
-  const decoder = new TextDecoder();
-  const read = packed => {
-    const out = Number(packed & 0xffffffffn), len = Number(packed >> 32n);
-    try {
-      return JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer, out, len)));
-    } finally {
-      if (out) api.lw_free(out, len);
-    }
-  };
-  const call = (value, invoke) => {
-    const encoded = new TextEncoder().encode(JSON.stringify(value));
-    const ptr = api.lw_alloc(encoded.length);
-    try {
-      new Uint8Array(api.memory.buffer, ptr, encoded.length).set(encoded);
-      return read(invoke(ptr, encoded.length));
-    } finally {
-      api.lw_free(ptr, encoded.length);
-    }
-  };
+export async function openViewEngine({engine = process.env.ARQLET_ENGINE || 'auto'} = {}) {
+  const run = await loadEngine({engine});
+  const sources = new Map();
+  let next = 0;
   return {
-    openSource: graph => call({graph}, (p, n) => api.lw_source_open(p, n)),
-    write: (source, request) => call(request, (p, n) => api.lw_source_run(source, p, n)),
-    cache: (source, request) => call(request, (p, n) => api.lw_cache_run(source, p, n)),
-    stats: () => read(api.lw_cache_stats()),
+    kind: run.kind,
+    async openSource(graph) {
+      const source = await run.openSource(graph);
+      sources.set(++next, source);
+      return {ok: true, source: next, ...source.info};
+    },
+    write: async (id, request) => sources.get(id).write(request),
+    cache: async (id, request) => sources.get(id).cache(request),
+    stats: async () => run.cacheStats(),
   };
 }

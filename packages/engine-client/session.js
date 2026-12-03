@@ -104,6 +104,7 @@ export function workerRun(worker, {onPublication} = {}) {
           close: () => post({view: viewId, close: true}),
         };
       },
+      cache: request => post({source: id, cache: request}),
       close: () => post({source: id, close: true}),
     };
   };

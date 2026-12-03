@@ -12,11 +12,11 @@ import http from 'node:http';
 import {readFileSync} from 'node:fs';
 import {openViewEngine} from './engine.mjs';
 
-export async function createViewServer({graphs, now = () => Date.now(), engine} = {}) {
-  engine ??= await openViewEngine();
+export async function createViewServer({graphs, now = () => Date.now(), engine, engineKind} = {}) {
+  engine ??= await openViewEngine(engineKind ? {engine: engineKind} : {});
   const handles = new Map();
   for (const [name, graph] of Object.entries(graphs)) {
-    const opened = engine.openSource(graph);
+    const opened = await engine.openSource(graph);
     if (!opened.ok) throw Error(`source ${name}: ${opened.error}`);
     handles.set(name, opened.source);
   }
@@ -33,13 +33,13 @@ export async function createViewServer({graphs, now = () => Date.now(), engine} 
     try {
       const url = new URL(req.url, 'http://x');
       const parts = url.pathname.split('/').filter(Boolean);
-      if (req.method === 'GET' && url.pathname === '/stats') return send(res, 200, engine.stats());
+      if (req.method === 'GET' && url.pathname === '/stats') return send(res, 200, await engine.stats());
       const source = handles.get(parts[1]);
       if (parts[0] !== 'sources' || source === undefined) return send(res, 404, {ok: false, error: 'unknown source'});
-      if (req.method === 'POST' && parts[2] === 'write') return send(res, 200, engine.write(source, JSON.parse(await body(req))));
+      if (req.method === 'POST' && parts[2] === 'write') return send(res, 200, await engine.write(source, JSON.parse(await body(req))));
       if ((req.method === 'QUERY' || req.method === 'POST') && parts[2] === 'view') {
         // The host's clock: the engine reads none.
-        const answer = engine.cache(source, {...JSON.parse(await body(req)), now: now()});
+        const answer = await engine.cache(source, {...JSON.parse(await body(req)), now: now()});
         return send(res, answer.ok ? 200 : answer.unknown ? 404 : answer.stale ? 409 : 400, answer);
       }
       return send(res, 404, {ok: false, error: 'unknown route'});

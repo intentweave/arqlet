@@ -121,7 +121,7 @@ therefore needs no per-client state to be correct.
 4. **View cache with leases and revision catch-up** (#368): keyed by (revision, `viewKey`), time to live, eviction by bytes,
    stale handling and catch-up on a new revision; an example host (stateless HTTP with `QUERY`/`POST`). First slice built
    (provisional): `SharedViewStore::cache_request`, copy on write by `View::fork`, edits normalized in the descriptor, host-passed
-   time for leases, `examples/view-cache/`; not yet in `dispatch`, `@arqlet/node` or the session process.
+   time for leases, `examples/view-cache/`; `source.cache` in `@arqlet/node`, WASM and `engine-client`; not in `dispatch` or the session process.
 
 ## Open questions
 

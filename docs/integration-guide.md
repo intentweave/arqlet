@@ -949,15 +949,15 @@ history, not normalized into sets, so another order of the same edits is another
 ### A cache of views with leases (provisional, #368)
 
 A host that serves many clients keeps no per-client state and lets the engine's store be a cache of views. One request names the
-view by what the client holds (the engine has no wrapper in `engine-client` yet; `examples/view-cache/engine.mjs` calls the
-WASM exports, `SharedViewStore::cache_request_text` is the Rust entry):
+view by what the client holds (`source.cache(request)` in `@arqlet/node`, the WASM engine and its worker; typed as
+`CacheRequest` and `CacheAnswer`; `now` defaults to `Date.now()`; `SharedViewStore::cache_request_text` is the Rust entry):
 
 ```js
-const answer = await cache(source, {now: Date.now(), viewKey, request: {op: 'toggle', nodeId}});   // or {descriptor} or {limit, options}
+const answer = await source.cache({viewKey, request: {op: 'toggle', nodeId}});   // or {descriptor} or {limit, options}
 // answer.viewKey is the new state's key; answer.cache = {hit, shared, forked, admitted}; answer.sourceRevision is the revision
 if (answer.unknown === 'view') /* send the descriptor once */;
-const leased = await cache(source, {now, viewKey, lease: {ttlMs: 60000}});                         // a private view with a token
-await cache(source, {now, leaseToken: leased.lease.token, request});                               // extends the lease; 'unknown' = lease ended
+const leased = await source.cache({viewKey, lease: {ttlMs: 60000}});                        // a private view with a token
+await source.cache({leaseToken: leased.lease.token, request});                              // extends the lease; 'unknown' = lease ended
 ```
 
 - A key hit shares the held view read-only and costs no layout. An edit runs on a copy made from the held drawing, so a key hit

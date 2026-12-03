@@ -1,6 +1,6 @@
 # view-cache: a stateless HTTP host over the view cache (example, provisional)
 
-[ADR 0033](../../docs/adr/0033-shared-source-many-views.md) step 4 (#368). No dependencies beyond Node 24 and the WASM engine.
+[ADR 0033](../../docs/adr/0033-shared-source-many-views.md) step 4 (#368). No dependencies beyond Node 24 and the engine (`@arqlet/node`).
 
 ```sh
 sh apps/playground/build.sh examples/fixtures/small.json        # builds packages/engine-client/arqlet.wasm
@@ -16,6 +16,6 @@ node --test examples/view-cache/view-cache.test.mjs              # the same flow
   404 is `unknown` (view or lease: send the descriptor); 409 is `stale` (the descriptor names a revision the source has left).
 - `POST /sources/<id>/write` applies a source `patch`, to show a new revision and a view catching up.
 - Routing is optional: every process loads the source and answers any request. Routing by source id raises the hit rate only.
-- `engine.mjs` calls the WASM exports (`lw_source_open`, `lw_source_run`, `lw_cache_run`, `lw_cache_stats`) directly; there is no
-  `engine-client` wrapper yet. The test also asserts the `viewKey`s that the native flow of `crates/runtime/tests/view_cache.rs`
-  produces.
+- `engine.mjs` uses `@arqlet/node` (`source.cache`): the native module, or its WASM fallback (`ARQLET_ENGINE=native|wasm`). The
+  test runs the flow on both and asserts the `viewKey`s that the native Rust flow of `crates/runtime/tests/view_cache.rs`
+  produces. Build the native module with `node packages/node/build.mjs --profile fast`.
