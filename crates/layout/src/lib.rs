@@ -148,6 +148,14 @@ struct GraphIndex<'a> {
     excluded: Vec<Vec<usize>>,
     /// The indices of every edge's source and target, in the graph's edge order (`None` for an unknown or missing end).
     edge_ends: Vec<(Option<usize>, Option<usize>)>,
+    /// The number of self-loops (edges from a node to itself) by node id; ids without one are absent.
+    self_loops: BTreeMap<&'a str, usize>,
+    /// The nodes in depth-first order (children in index order): the subtree of a node is the range `order_pos[n]..order_end[n]`.
+    order: Vec<usize>,
+    order_pos: Vec<usize>,
+    order_end: Vec<usize>,
+    /// The indices of the edges that have the node as an end, ascending (a self-loop once).
+    incident: Vec<Vec<usize>>,
 }
 
 impl<'a> GraphIndex<'a> {
@@ -178,8 +186,9 @@ impl<'a> GraphIndex<'a> {
         }
         let mut adjacency = vec![Vec::new(); nodes.len()];
         let mut edge_by_id = BTreeMap::new();
+        let mut self_loops: BTreeMap<&str, usize> = BTreeMap::new();
         let mut excluded = Vec::with_capacity(graph.edges.len());
-        let edge_ends = graph
+        let edge_ends: Vec<(Option<usize>, Option<usize>)> = graph
             .edges
             .iter()
             .map(|edge| {
@@ -191,6 +200,9 @@ impl<'a> GraphIndex<'a> {
             .collect();
         for (edge_index, edge) in graph.edges.iter().enumerate() {
             edge_by_id.insert(edge.id.as_str(), edge_index);
+            if edge.target.as_deref() == Some(edge.source.as_str()) {
+                *self_loops.entry(edge.source.as_str()).or_default() += 1;
+            }
             if let Some(target) = edge.target.as_deref() {
                 adjacency[by_id[edge.source.as_str()]].push(by_id[target]);
             }
@@ -208,6 +220,37 @@ impl<'a> GraphIndex<'a> {
             targets.sort_unstable();
             targets.dedup();
         }
+        let mut incident: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+        for (edge_index, (a, b)) in edge_ends.iter().enumerate() {
+            if let Some(a) = a {
+                incident[*a].push(edge_index);
+            }
+            if let Some(b) = b {
+                if *a != Some(*b) {
+                    incident[*b].push(edge_index);
+                }
+            }
+        }
+        // Depth-first order over the parent forest; the end of a node's range is set when its last descendant is left.
+        let mut order = Vec::with_capacity(nodes.len());
+        let mut order_pos = vec![0usize; nodes.len()];
+        let mut order_end = vec![0usize; nodes.len()];
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for &root in &roots {
+            stack.push((root, 0));
+            order_pos[root] = order.len();
+            order.push(root);
+            while let Some((node, next)) = stack.pop() {
+                if let Some(&child) = children[node].get(next) {
+                    stack.push((node, next + 1));
+                    order_pos[child] = order.len();
+                    order.push(child);
+                    stack.push((child, 0));
+                } else {
+                    order_end[node] = order.len();
+                }
+            }
+        }
         Self {
             nodes,
             by_id,
@@ -218,7 +261,28 @@ impl<'a> GraphIndex<'a> {
             edge_by_id,
             excluded,
             edge_ends,
+            self_loops,
+            order,
+            order_pos,
+            order_end,
+            incident,
         }
+    }
+
+    /// The indices of the edges with an end in the subtree of `area` (the area itself included), ascending; every edge for
+    /// the root. Any edge left out has no end inside the area, so its ends have no owner among the area's children.
+    fn edges_touching(&self, area: Option<&str>) -> Vec<usize> {
+        let node = area.and_then(|id| self.index_of(id));
+        let Some(node) = node else {
+            return (0..self.edge_ends.len()).collect();
+        };
+        let mut edges: Vec<usize> = self.order[self.order_pos[node]..self.order_end[node]]
+            .iter()
+            .flat_map(|&n| self.incident[n].iter().copied())
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        edges
     }
 
     fn index_of(&self, id: &str) -> Option<usize> {
@@ -6990,7 +7054,15 @@ fn area_ranks(
     }
     let owner = |id: usize| owner_among(&child_position, index, id);
     let mut links = BTreeSet::new();
-    for (source, targets) in index.adjacency.iter().enumerate() {
+    // Only a node inside a child has an owner, so the walk covers the children's subtrees (the links form a set).
+    let sources = children.iter().flat_map(|child| {
+        let node = index.index_of(&child.id).expect("indexed graph child");
+        index.order[index.order_pos[node]..index.order_end[node]]
+            .iter()
+            .copied()
+    });
+    for source in sources {
+        let targets = &index.adjacency[source];
         let Some(a) = owner(source) else {
             continue;
         };
@@ -7564,8 +7636,9 @@ fn place(
         let mut link_edges: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         if options.layered_construction && layered {
             let mut multiplicity: BTreeMap<(String, String), usize> = BTreeMap::new();
-            for (edge, &ends) in graph.edges.iter().zip(&index.edge_ends) {
-                let (Some(s), Some(t)) = ends else {
+            for edge_index in index.edges_touching(parent) {
+                let edge = &graph.edges[edge_index];
+                let (Some(s), Some(t)) = index.edge_ends[edge_index] else {
                     continue;
                 };
                 if let (Some(a), Some(b)) = (owner(s), owner(t)) {
@@ -7644,7 +7717,9 @@ fn place(
             if same_axis_container || cross_axis_container || region_child_container {
                 let mut leaving: Vec<(String, Option<String>)> = Vec::new();
                 let mut entering: Vec<(String, Option<String>)> = Vec::new();
-                for (edge, &ends) in graph.edges.iter().zip(&index.edge_ends) {
+                for edge_index in index.edges_touching(parent) {
+                    let edge = &graph.edges[edge_index];
+                    let ends = index.edge_ends[edge_index];
                     let (Some(target), (Some(s), Some(t))) = (edge.target.as_deref(), ends) else {
                         continue;
                     };
@@ -9029,14 +9104,7 @@ fn place(
                             .map(|ids| {
                                 ids.iter()
                                     .map(|id| {
-                                        graph
-                                            .edges
-                                            .iter()
-                                            .filter(|e| {
-                                                e.source == *id
-                                                    && e.target.as_deref() == Some(id.as_str())
-                                            })
-                                            .count()
+                                        index.self_loops.get(id.as_str()).copied().unwrap_or(0)
                                     })
                                     .max()
                                     .unwrap_or(0)

@@ -515,14 +515,19 @@ fn main() {
         let ms = t.elapsed().as_secs_f64() * 1000.;
         let m = arqlet_layout::published_metrics(&snap).expect("metrics");
         let t = Instant::now();
-        let bytes = serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0);
+        let serialized = serde_json::to_vec(&snap).unwrap_or_default();
+        let bytes = serialized.len();
+        // FNV-1a of the snapshot JSON: equal for equal output (the quadratic hunt compares builds by it).
+        let hash = serialized.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
         let ser_ms = t.elapsed().as_secs_f64() * 1000.;
         let q = |x: u64| (x as f64 / 1e6 * 10.).round() / 10.;
         let a = &c.abstract_completion;
         println!(
             "{}",
             json!({"nodes": g.nodes.len(), "edges": g.edges.len(), "layoutMs": ms.round(), "serializeMs": ser_ms.round(),
-                   "snapshotBytes": bytes, "placementMs": q(c.placement_nanos), "routingMs": q(c.routing_nanos),
+                   "snapshotBytes": bytes, "snapshotHash": format!("{hash:016x}"), "placementMs": q(c.placement_nanos), "routingMs": q(c.routing_nanos),
                    "portResolutionMs": q(c.port_resolution_nanos), "repairMs": q(c.repair_nanos),
                    "separationMs": q(c.separation_nanos), "corridorGapMs": q(c.corridor_gap_nanos),
                    "planMs": q(a.abstract_plan_nanos), "growthMs": q(a.growth_nanos), "constructionMs": q(a.construction_nanos),
