@@ -80,14 +80,76 @@ pub fn conflicts(routes: &[Route], track: f64) -> Vec<(String, String)> {
 
 fn conflict_pairs(routes: &[Route], segments: &[Tracks], track: f64) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
-    for (i, a) in segments.iter().enumerate() {
-        for (j, b) in segments.iter().enumerate().skip(i + 1) {
-            if conflict(a, b, track) {
-                pairs.push((routes[i].id.clone(), routes[j].id.clone()));
-            }
+    for (i, j) in candidate_pairs(segments, track) {
+        // The decision is always the pairwise test itself; the sweep only prunes pairs that cannot pass it.
+        if conflict(&segments[i], &segments[j], track) {
+            pairs.push((routes[i].id.clone(), routes[j].id.clone()));
         }
     }
     pairs
+}
+
+/// The pairs `(i, j)`, `i < j`, in input order, that can conflict: some segment of `i` and one of `j` run the same way
+/// within `track` of each other and overlap in range. A superset of the conflicting pairs, found by a sweep over the
+/// segments' ranges with the coordinates in bands of one `track` (a pair is in neighbouring bands, two to be safe against
+/// rounding). Without finite coordinates and a positive finite `track` every pair is a candidate (the pairwise test decides).
+fn candidate_pairs(segments: &[Tracks], track: f64) -> Vec<(usize, usize)> {
+    let all = || {
+        let mut pairs = Vec::new();
+        for i in 0..segments.len() {
+            for j in i + 1..segments.len() {
+                pairs.push((i, j));
+            }
+        }
+        pairs
+    };
+    let usable = track.is_finite()
+        && track > 0.0
+        && segments.iter().all(|t| {
+            t.bounds.iter().all(|v| v.is_finite())
+                && t.segments
+                    .iter()
+                    .all(|s| s.coordinate.is_finite() && s.low.is_finite() && s.high.is_finite())
+        });
+    if !usable {
+        return all();
+    }
+    let band = |c: f64| -> i64 { (c / track).floor().clamp(-1e15, 1e15) as i64 };
+    // (orientation, low, high, band, route)
+    let mut items: Vec<(bool, f64, f64, i64, usize)> = Vec::new();
+    for (r, t) in segments.iter().enumerate() {
+        for s in &t.segments {
+            items.push((s.horizontal, s.low, s.high, band(s.coordinate), r));
+        }
+    }
+    items.sort_by(|a, b| {
+        (a.0, a.1)
+            .partial_cmp(&(b.0, b.1))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.4.cmp(&b.4))
+    });
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    // Active segments of the current orientation by band: (high, route).
+    let mut active: BTreeMap<i64, Vec<(f64, usize)>> = BTreeMap::new();
+    let mut orientation = None;
+    for &(horizontal, low, high, b, r) in &items {
+        if orientation != Some(horizontal) {
+            active.clear();
+            orientation = Some(horizontal);
+        }
+        for (_, list) in active.range_mut(b - 2..=b + 2) {
+            list.retain(|&(h, _)| h > low);
+            for &(_, other) in list.iter() {
+                if other != r {
+                    found.push((other.min(r), other.max(r)));
+                }
+            }
+        }
+        active.entry(b).or_default().push((high, r));
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 #[derive(Debug, Default)]
@@ -615,6 +677,47 @@ fn repair_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicts_match_the_all_pairs_scan() {
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |m: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % m
+        };
+        for round in 0..30 {
+            let track = [8.0, 10.0, 0.5][round % 3];
+            let count = 5 + next(60) as usize;
+            let routes: Vec<Route> = (0..count)
+                .map(|i| {
+                    let mut x = next(40) as f64 * track * 0.5;
+                    let mut y = next(40) as f64 * track * 0.5;
+                    let mut pts = vec![(x, y)];
+                    for _ in 0..1 + next(5) {
+                        if next(2) == 0 {
+                            x += (next(30) as f64 - 10.0) * track * 0.5;
+                        } else {
+                            y += (next(30) as f64 - 10.0) * track * 0.5;
+                        }
+                        pts.push((x, y));
+                    }
+                    route(&format!("r{i}"), &pts)
+                })
+                .collect();
+            let segs: Vec<_> = routes.iter().map(segments).collect();
+            let mut brute = Vec::new();
+            for i in 0..segs.len() {
+                for j in i + 1..segs.len() {
+                    if conflict(&segs[i], &segs[j], track) {
+                        brute.push((routes[i].id.clone(), routes[j].id.clone()));
+                    }
+                }
+            }
+            assert_eq!(conflicts(&routes, track), brute, "round {round}");
+        }
+    }
 
     pub(super) fn route(id: &str, points: &[(f64, f64)]) -> Route {
         Route::new(
