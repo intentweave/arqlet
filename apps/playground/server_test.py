@@ -129,6 +129,31 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":key,"request":{"op":"export"}}),(404,{"ok":False,"error":"Unknown session"}))
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
+    def views(self,payload):
+        request=urllib.request.Request(self.url.replace("/api/op","/api/views"),json.dumps(payload).encode(),{"Content-Type":"application/json"})
+        try:
+            with urllib.request.urlopen(request,timeout=30) as response:return response.status,json.load(response)
+        except urllib.error.HTTPError as error:return error.code,json.load(error)
+    def test_backend_sources_views_and_the_view_cache(self):
+        # Provisional (#396): keys instead of handles, the backend's clock for leases, the engine's answers otherwise.
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        status,opened=self.views({"op":"openSource","graph":graph})
+        if status==400 and "Unsupported" in str(opened):self.skipTest("old backend")
+        self.assertEqual(status,200,opened);source=opened["source"]
+        self.assertIsInstance(source,str)
+        cache={"limit":10,"lease":{"ttlMs":60000},"request":{"op":"scene"},"now":-1}
+        status,first=self.views({"op":"viewCache","source":source,"cache":cache})
+        self.assertEqual(status,200,first);self.assertEqual(first["sourceRevision"],1);self.assertIn("token",first["lease"])
+        self.assertGreater(first["lease"]["expiresAt"],60000-1,"the time is the backend's, not the browser's")
+        status,view=self.views({"op":"openView","source":source,"request":{"limit":10}})
+        self.assertEqual(status,200,view);self.assertIsInstance(view["view"],str)
+        status,scene=self.views({"op":"viewRun","view":view["view"],"request":{"op":"scene"}})
+        self.assertEqual((status,scene["ok"]),(200,True))
+        self.assertEqual(self.views({"op":"viewRun","view":"guessed","request":{"op":"scene"}})[0],404)
+        self.assertEqual(self.views({"op":"rm -rf"})[0],400)
+        self.assertEqual(self.views({"op":"cacheStats"})[1]["misses"],1)
+        self.assertEqual(self.views({"op":"closeSource","source":source}),(200,{"ok":True,"closed":True}))
+        self.assertEqual(self.views({"op":"viewRun","view":view["view"],"request":{"op":"scene"}})[0],404)
     def test_backend_sessions_over_the_byte_limit_are_dropped_least_recently_used_first(self):
         # A host of its own with a limit below two sessions: importing into the second drops the first.
         graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())

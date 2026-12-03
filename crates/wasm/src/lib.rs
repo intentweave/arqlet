@@ -52,7 +52,11 @@ fn publish_to_host(message: &str) {
 pub unsafe extern "C" fn lw_run(ptr: *const u8, len: usize) -> u64 {
     let bytes = std::slice::from_raw_parts(ptr, len);
     let result = match std::str::from_utf8(bytes) {
-        Ok(s) => arqlet_runtime::dispatch_streaming(s, &mut publish_to_host),
+        // Provisional (#396): the operations on sources, views and the view cache (`openSource`, `viewCache`, ...) run on this
+        // module's store, the one the `lw_source_*`, `lw_view_*` and `lw_cache_*` exports use.
+        Ok(s) => VIEWS
+            .with(|v| v.dispatch(s))
+            .unwrap_or_else(|| arqlet_runtime::dispatch_streaming(s, &mut publish_to_host)),
         Err(_) => "{\"ok\":false,\"error\":\"Invalid UTF-8\"}".into(),
     };
     let out = result.into_bytes().into_boxed_slice();

@@ -21,6 +21,7 @@
 //!
 //! The store holds no thread, clock or I/O: the host decides which thread runs a request.
 mod cache;
+pub mod ops;
 
 use crate::views::{Source, View};
 use serde_json::{json, Value};

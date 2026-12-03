@@ -67,6 +67,8 @@ pub struct SessionStore {
     limit: Option<usize>,
     /// How many sessions were dropped for the limit so far.
     evicted: u64,
+    /// Provisional (#396): the sources, views and view cache of the process (`shared_views::ops`), beside the sessions.
+    views: crate::shared_views::SharedViewStore,
 }
 
 impl SessionStore {
@@ -74,6 +76,7 @@ impl SessionStore {
     pub fn with_limit(limit: Option<usize>) -> Self {
         SessionStore {
             limit,
+            views: crate::shared_views::SharedViewStore::with_limit(limit),
             ..Default::default()
         }
     }
@@ -81,6 +84,11 @@ impl SessionStore {
     /// The sessions' weight together, as last measured.
     pub fn bytes(&self) -> usize {
         self.open.values().map(|k| k.bytes).sum()
+    }
+
+    /// The process's sources, views and view cache (provisional, #396).
+    pub fn views(&self) -> &crate::shared_views::SharedViewStore {
+        &self.views
     }
 
     pub fn len(&self) -> usize {
@@ -192,10 +200,16 @@ impl SessionStore {
                 }
                 _ => json!({"ok": false, "error": "Invalid session"}).to_string(),
             },
-            Value::Null => match request {
-                Body::Value(v) => crate::dispatch(&v.to_string()),
-                Body::Text(text) => crate::dispatch(&text_of(text)),
-            },
+            Value::Null => {
+                // Provisional (#396): a request on sources, views or the view cache goes to the process's view store.
+                let text = match request {
+                    Body::Value(v) => v.to_string().into(),
+                    Body::Text(text) => text_of(text),
+                };
+                self.views
+                    .dispatch(&text)
+                    .unwrap_or_else(|| crate::dispatch(&text))
+            }
             _ => json!({"ok": false, "error": "Invalid session"}).to_string(),
         }
     }
