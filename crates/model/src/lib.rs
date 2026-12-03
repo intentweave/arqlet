@@ -1990,6 +1990,10 @@ impl Graph {
         entries: &'a BTreeMap<String, T>,
         root: &T,
     ) -> T {
+        // Nothing declared: the walk cannot find anything, so skip the parent lookups.
+        if entries.is_empty() {
+            return root.clone();
+        }
         let mut current = parent;
         while let Some(id) = current {
             if let Some(value) = entries.get(id) {
@@ -2017,6 +2021,9 @@ impl Graph {
     /// The routing constraint authored for the area `parent` (`None` for the root): the nearest declaration on the way up,
     /// the root included. `None` when nothing is declared, so the layout's fallback applies.
     pub fn routing_constraint(&self, parent: Option<&str>) -> Option<RoutingConstraint> {
+        if self.container_routing.is_empty() {
+            return self.default_routing.clone();
+        }
         let mut current = parent;
         while let Some(id) = current {
             if let Some(value) = self.container_routing.get(id) {

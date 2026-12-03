@@ -534,6 +534,7 @@ pub(super) fn build_with(
             )
         })
         .collect();
+    let members = layered_plan::PlanMembers::new(plans);
     let mut edges = Vec::new();
     for edge in &graph.edges {
         let outcome = if !explicit_ports && explicit.contains(edge.id.as_str()) {
@@ -543,17 +544,19 @@ pub(super) fn build_with(
                 None => Err(Unsupported::Unresolved),
                 Some(target) if target == edge.source => Err(Unsupported::SelfLoop),
                 Some(target) if !parents.contains_key(target) => Err(Unsupported::Unresolved),
-                Some(target) => layered_plan::plan_ends(plans, &parents, &edge.source, target)
-                    .ok_or(Unsupported::MissingArea)
-                    .and_then(|(area, source, destination)| {
-                        edge_legs(
-                            plans,
-                            &parents,
-                            &ranks,
-                            edge,
-                            (&area, &source, &destination),
-                        )
-                    }),
+                Some(target) => {
+                    layered_plan::plan_ends(plans, &members, &parents, &edge.source, target)
+                        .ok_or(Unsupported::MissingArea)
+                        .and_then(|(area, source, destination)| {
+                            edge_legs(
+                                plans,
+                                &parents,
+                                &ranks,
+                                edge,
+                                (&area, &source, &destination),
+                            )
+                        })
+                }
             }
         };
         let (reversed, mut legs, unsupported) = match outcome {
