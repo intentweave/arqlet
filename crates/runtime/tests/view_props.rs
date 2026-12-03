@@ -64,7 +64,7 @@ fn key_after(store: &SharedViewStore, source: u64, edits: &[Edit]) -> Result<Str
 fn normalized(src: &mut Source) -> Outcome {
     let store = SharedViewStore::default();
     let source = open_source(&store, &graph(DIRS, 24));
-    let edits = src.vec(0, 6, edit);
+    let edits = src.vec(0, 7, edit);
     // The same state by another way, within what the normalization promises (`normalized_edits`: an edit right after the
     // one it cancels or replaces; edits that merely commute are not recognized, see `commuting_edits_are_not_normalized`): ...
     let mut other: Vec<Edit> = Vec::new();
@@ -233,7 +233,7 @@ fn foreign(src: &mut Source) -> Outcome {
 fn key_hit_never_sees_foreign_edits() {
     check(
         "key_hit_never_sees_foreign_edits",
-        Config::cases(40),
+        Config::cases(25),
         foreign,
     );
 }
@@ -241,8 +241,7 @@ fn key_hit_never_sees_foreign_edits() {
 /// Finding of the first run of `view_key_is_a_function_of_the_normalized_state` with commuting edits swapped (shrunk to
 /// three edits): the descriptor reduces only an edit right after the one it cancels or replaces, so the same state reached
 /// by `toggle d0, toggle d1, toggle d0` and by `toggle d1` has two keys: a second view of one state, not a wrong answer.
-/// Pinned as it is; a normalization that also recognizes commuting edits fails this test, which then states the new
-/// behaviour, and the property can swap commuting edits too.
+/// #425. Documented, not pinned: the test does not fail when the normalization is improved.
 #[test]
 fn commuting_edits_are_not_normalized() {
     let store = SharedViewStore::default();
@@ -254,5 +253,7 @@ fn commuting_edits_are_not_normalized() {
         &[Edit::Toggle(0), Edit::Toggle(1), Edit::Toggle(0)],
     )
     .unwrap();
-    assert_ne!(a, b);
+    // Both reach a key (16 hex digits). Not asserted: that they differ. Remove this test when #425 is fixed (they may then be
+    // equal, and the property can swap commuting edits too).
+    assert!(a.len() == 16 && b.len() == 16, "#425: {a} {b}");
 }

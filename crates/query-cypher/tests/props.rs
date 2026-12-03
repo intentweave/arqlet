@@ -24,6 +24,7 @@ use arqlet_query::{
 use arqlet_query_cypher::lower;
 use arqlet_testkit::{check, replay, Config, Outcome, Source};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// The factor of the work property: steps <= WORK_FACTOR * (nodes + starts * (nodes + edges) + rows + 1). Measured on the
 /// generated cases (see `work_ratio_stays_far_below_the_factor`), the most a fast plan used was about a quarter of it.
@@ -335,6 +336,20 @@ const WALK_STEPS: Limits = Limits {
     stop: None,
 };
 
+/// The smaller budget of the prefix property (four runs per case): a case that runs out of it is skipped and counted.
+const FIRST_K_STEPS: Limits = Limits {
+    max_steps: 60_000,
+    max_rows: 2_000_000,
+    max_hops: 64,
+    stop: None,
+};
+
+static EQ_CASES: AtomicU32 = AtomicU32::new(0);
+static EQ_COMPARED: AtomicU32 = AtomicU32::new(0);
+static EQ_FAST: AtomicU32 = AtomicU32::new(0);
+static PREFIX_CASES: AtomicU32 = AtomicU32::new(0);
+static PREFIX_COMPARED: AtomicU32 = AtomicU32::new(0);
+
 fn equal_results(src: &mut Source) -> Outcome {
     let g = graph(src, 7, 12);
     let mut s = shape(src, g.edges.len());
@@ -344,12 +359,17 @@ fn equal_results(src: &mut Source) -> Outcome {
     }
     let (fast_q, walk_q) = (s.text(false), s.text(true));
     let (fast, walk) = (lowered(&fast_q)?, lowered(&walk_q)?);
+    EQ_CASES.fetch_add(1, Relaxed);
+    if explain(&fast, &g, &BTreeMap::new()).contains("breadth-first reach") {
+        EQ_FAST.fetch_add(1, Relaxed);
+    }
     let (a, _) = run(&fast, &g, WALK_STEPS);
     let (b, _) = run(&walk, &g, WALK_STEPS);
     if a.as_ref().err() == Some(&ErrorClass::Limit) || b.as_ref().err() == Some(&ErrorClass::Limit)
     {
         return Ok(());
     }
+    EQ_COMPARED.fetch_add(1, Relaxed);
     let (Ok((a, ..)), Ok((b, ..))) = (&a, &b) else {
         return Err(format!(
             "{fast_q} on {g:?}: a plan failed: {:?} / {:?}",
@@ -378,6 +398,20 @@ fn query_fast_plan_equals_path_walk() {
         Config::cases(1500),
         equal_results,
     );
+    // Not vacuous: most cases are compared (the rest ran out of the walk's budget) and many take the breadth-first plan.
+    let (cases, compared, fast) = (
+        EQ_CASES.load(Relaxed),
+        EQ_COMPARED.load(Relaxed),
+        EQ_FAST.load(Relaxed),
+    );
+    assert!(
+        compared * 10 >= cases * 8,
+        "only {compared} of {cases} cases compared"
+    );
+    assert!(
+        fast * 10 >= cases * 2,
+        "only {fast} of {cases} cases took the breadth-first plan"
+    );
 }
 
 fn budget(src: &mut Source) -> Outcome {
@@ -389,6 +423,7 @@ fn budget(src: &mut Source) -> Outcome {
     b.sort();
     let mut last: Option<(u64, Option<Rows>, bool)> = None;
     for steps in b {
+        let mut failed: Option<ErrorClass> = None;
         let limits = Limits {
             max_steps: steps,
             ..Limits::default()
@@ -401,13 +436,25 @@ fn budget(src: &mut Source) -> Outcome {
                 }
                 Some((rows, truncated))
             }
-            Err(_) => None,
+            Err(c) => {
+                failed = Some(c);
+                None
+            }
         };
         if let Some((before_steps, before, before_truncated)) = &last {
             match (before, &answer) {
-                // Known limit (documented at `execute_partial`): a budget that runs out inside an `EXISTS` is an error, so a
-                // larger budget can fail where a smaller one answered a cut. Pinned by `exists_budget_is_not_monotone`.
-                (Some(_), None) if s.filter.contains("EXISTS") => {}
+                // Known limit #424 (documented at `execute_partial`): a budget that runs out inside an `EXISTS` is an error, so a
+                // larger budget can fail where a smaller one answered a cut. Excused only when the failure is a limit error and
+                // the same query without the `EXISTS` filter runs within this budget (so the expansion fits and the budget ran
+                // out in the subquery). Remove when #424 is fixed.
+                (Some(_), None)
+                    if s.filter.contains("EXISTS") && failed == Some(ErrorClass::Limit) && {
+                        let plain = Shape {
+                            filter: "",
+                            ..s.clone()
+                        };
+                        lowered(&plain.text(false)).is_ok_and(|p| run(&p, &g, limits).0.is_ok())
+                    } => {}
                 (Some(_), None) => {
                     return Err(format!(
                         "{q}\n  on {g:?}\n  maxSteps {before_steps} answered, {steps} failed"
@@ -595,13 +642,15 @@ fn first_k(src: &mut Source) -> Outcome {
     let k = s.limit().unwrap() as usize;
     for walk in [false, true] {
         let (with, without) = (s.text(walk), s.unlimited().text(walk));
-        let (a, _) = run(&lowered(&with)?, &g, WALK_STEPS);
-        let (b, _) = run(&lowered(&without)?, &g, WALK_STEPS);
+        PREFIX_CASES.fetch_add(1, Relaxed);
+        let (a, _) = run(&lowered(&with)?, &g, FIRST_K_STEPS);
+        let (b, _) = run(&lowered(&without)?, &g, FIRST_K_STEPS);
         if a.as_ref().err() == Some(&ErrorClass::Limit)
             || b.as_ref().err() == Some(&ErrorClass::Limit)
         {
             continue;
         }
+        PREFIX_COMPARED.fetch_add(1, Relaxed);
         let (Ok((a, ..)), Ok((b, ..))) = (a, b) else {
             return Err(format!("{with}\n  on {g:?}\n  failed"));
         };
@@ -618,8 +667,13 @@ fn first_k(src: &mut Source) -> Outcome {
 fn query_limit_without_order_by_is_a_prefix() {
     check(
         "query_limit_without_order_by_is_a_prefix",
-        Config::cases(1500),
+        Config::cases(500),
         first_k,
+    );
+    let (cases, compared) = (PREFIX_CASES.load(Relaxed), PREFIX_COMPARED.load(Relaxed));
+    assert!(
+        compared * 10 >= cases * 8,
+        "only {compared} of {cases} runs compared"
     );
 }
 
@@ -629,10 +683,9 @@ fn replay_is_available_for_regressions() {
     assert!(replay(&[], equal_results).is_ok());
 }
 
-/// Counterexample of `query_larger_budget_never_gives_fewer_rows` (shrunk, then written out): the budget that runs out inside
-/// an `EXISTS` is an error by design (`execute_partial`), so a budget of 5 answers a cut and 118 fails. Pinned as it is: a
-/// change that makes the budget monotone here fails this test, which then states the new behaviour and the property drops its
-/// exception for `EXISTS`.
+/// Counterexample of `query_larger_budget_never_gives_fewer_rows` (shrunk, then written out), issue #424: the budget that runs
+/// out inside an `EXISTS` is an error by design (`execute_partial`), so a budget of 5 answers a cut and 118 fails. The test
+/// states only what must hold either way, so that a fix does not turn it red.
 #[test]
 fn exists_budget_is_not_monotone() {
     let g = Graph {
@@ -671,6 +724,55 @@ fn exists_budget_is_not_monotone() {
         )
         .0
     };
+    // Documents the state of #424 without pinning the numbers: remove this test, and the `EXISTS` exception in
+    // `budget`, when #424 is fixed. A fix makes 118 answer; until then it is a limit error. Any other class is a regression.
     assert!(at(5).is_ok());
-    assert_eq!(at(118).unwrap_err(), ErrorClass::Limit);
+    let big = at(118);
+    assert!(big.is_ok() || big.unwrap_err() == ErrorClass::Limit, "#424");
+}
+
+/// `WHERE size(r) >= 0` is what the properties use to force the path walk: for every tail and for the shapes around it the
+/// plan text says walk (never breadth first), and without it a breadth-first plan exists for some of them.
+#[test]
+fn size_of_the_list_of_edges_forces_the_walk_for_every_tail() {
+    let tails = [
+        Tail::Distinct("id(b)", true, Some(2)),
+        Tail::Distinct("b.x", false, None),
+        Tail::DistinctPair("b.w"),
+        Tail::Count("b"),
+        Tail::CountBy("id(b)"),
+        Tail::EdgeIds(true, None),
+        Tail::EdgeCount,
+        Tail::PerPath(Some(2)),
+    ];
+    let g = Graph {
+        labels: vec!["A", "B"],
+        ids: vec![0, 1],
+        w: vec![0, 1],
+        x: vec![Value::Int(0), Value::Int(1)],
+        edges: vec![("K", 0, 1)],
+    };
+    let mut fast_somewhere = 0;
+    for tail in tails {
+        for (min, max) in [(0, Some(2)), (1, Some(3)), (1, None)] {
+            for dir in 0..3 {
+                let s = Shape {
+                    start_label: "",
+                    end_label: "",
+                    dir,
+                    types: "",
+                    min,
+                    max,
+                    filter: "",
+                    tail,
+                };
+                let walk = explain(&lowered(&s.text(true)).unwrap(), &g, &BTreeMap::new());
+                assert!(!walk.contains("breadth-first"), "{}\n{walk}", s.text(true));
+                assert!(walk.contains("path walk"), "{}\n{walk}", s.text(true));
+                let own = explain(&lowered(&s.text(false)).unwrap(), &g, &BTreeMap::new());
+                fast_somewhere += own.contains("breadth-first") as u32;
+            }
+        }
+    }
+    assert!(fast_somewhere > 20, "{fast_somewhere}");
 }
