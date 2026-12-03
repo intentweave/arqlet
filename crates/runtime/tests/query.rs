@@ -799,7 +799,14 @@ fn the_plan_is_asked_for_by_explain_or_plan_and_changes_nothing_else() {
             "MATCH (n) RETURN n.id ORDER BY n.loc DESC LIMIT 2",
             "OrderedIndexPage (loc DESC, skip 0, limit 2)",
         ),
-        ("MATCH (n) RETURN n.id ORDER BY n.loc LIMIT 9", "top-k heap"),
+        (
+            "MATCH (n) RETURN n.id ORDER BY n.loc LIMIT 9",
+            "when skip + limit is below the rows",
+        ),
+        (
+            "MATCH (n) RETURN n.id ORDER BY n.loc, n.tag LIMIT 2",
+            "top-k heap",
+        ),
         ("MATCH (n:fn) RETURN count(*)", "LabelCounts (total)"),
         (
             "MATCH (n {id: 'a'})-[*1..4]->(m) RETURN count(DISTINCT m)",
