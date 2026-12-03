@@ -1851,19 +1851,20 @@ impl Run<'_> {
     /// proven, and the caller walks this start node.
     ///
     /// Edge uniqueness can forbid a node at a length: a node at distance `d < min` may be reachable only by walks that
-    /// use an edge twice, so (node, depth) states are inexact in general. Two bounds meet here:
+    /// use an edge twice, so (node, depth) states are inexact in general. Two bounds meet here, from the layers `F_k` (the
+    /// nodes some walk of exactly `k` edges ends at; a node first appears in `F_d`, `d` its distance):
     ///
     /// - *under*: a node at distance `d` with `min <= d <= max` is an end node (a shortest path is simple, so it uses no
     ///   edge twice);
     /// - *over*: a node an edge-unique path of `min..=max` edges reaches is reached by a walk of that many edges, so it is in
-    ///   the layers `F_k` (the nodes some walk of exactly `k` edges ends at) for a `k` in `min..=max`; without a `max` it is
-    ///   in the closure of `F_min`.
+    ///   `F_k` for a `k` in `min..=max`; without a `max` it is in the closure of `F_min`.
     ///
-    /// When every node of the over set has `d >= min`, over and under coincide, and that set is the answer. Otherwise
-    /// (some node at distance below `min` can be walked back to) the exact answer needs the edge-unique search, and the
-    /// walk does it. Trees and directed acyclic regions pass, a region with cycles near the start (or `both` over any
-    /// edge, which a walk can take back) mostly does not. The rows come in the order of the breadth-first search, as for
-    /// `min` 0 and 1. The steps are the edges looked at: `<= (max + 1)` times those of the reach.
+    /// When no node of the over set has `d < min`, over and under coincide, and that set is the answer. Otherwise (some node
+    /// at distance below `min` can be walked back to) the exact answer needs the edge-unique search, and the walk does it;
+    /// the check stops at the first such node, so a start in a cycle (the common case on a dense graph) costs `min` layers.
+    /// Trees and directed acyclic regions pass; `both` never does when an edge can be taken back (the walk cannot, but this
+    /// check does not know it). The rows come in the order of the search, as for `min` 0 and 1. The steps are the edges
+    /// looked at, once per layer a node is in.
     fn reach_min(
         &self,
         x: &Expand,
@@ -1873,33 +1874,8 @@ impl Run<'_> {
         max: Option<u64>,
         out: &mut Vec<Row>,
     ) -> Result<bool, QueryError> {
-        let mut dist: HashMap<u32, u64> = HashMap::new(); // lookups only; never iterated
-        dist.insert(from.0, 0);
-        let mut queue = vec![(from, 0u64)];
-        let mut next = 0;
-        while next < queue.len() {
-            let (node, depth) = queue[next];
-            next += 1;
-            if max == Some(depth) {
-                continue;
-            }
-            let (start, len) = self.adj_range(node, x.direction);
-            for position in start..start + len {
-                let found = self.adj_edge(x.direction, position);
-                self.tick(1)?;
-                if !self.edge_fits(x, found.edge, row, &[])? {
-                    continue;
-                }
-                if let std::collections::hash_map::Entry::Vacant(v) = dist.entry(found.other.0) {
-                    v.insert(depth + 1);
-                    self.tick(1)?;
-                    queue.push((found.other, depth + 1));
-                }
-            }
-        }
-        // The layers of walks: `layer` holds the nodes some walk of exactly `k` edges ends at.
         let step = |layer: &[NodeId]| -> Result<Vec<NodeId>, QueryError> {
-            let mut seen: HashSet<u32> = HashSet::new();
+            let mut seen: HashSet<u32> = HashSet::new(); // only to find a node seen before
             let mut nodes = Vec::new();
             for node in layer {
                 let (start, len) = self.adj_range(*node, x.direction);
@@ -1913,38 +1889,58 @@ impl Run<'_> {
             }
             Ok(nodes)
         };
-        let near = |n: &NodeId| dist.get(&n.0).is_none_or(|d| *d < min);
+        // The distance of every node seen, and the nodes in the order they first appear.
+        let mut first: HashMap<u32, u64> = HashMap::new(); // lookups only; never iterated
+        first.insert(from.0, 0);
+        let mut order: Vec<(NodeId, u64)> = vec![(from, 0)];
         let mut layer = vec![from];
-        for _ in 0..min {
-            layer = step(&layer)?;
-            if layer.is_empty() {
-                break;
-            }
-        }
         match max {
             Some(max) => {
-                let mut k = min;
-                while !layer.is_empty() && k <= max {
-                    if layer.iter().any(near) {
-                        return Ok(false);
+                for k in 1..=max {
+                    layer = step(&layer)?;
+                    if layer.is_empty() {
+                        break;
                     }
-                    k += 1;
-                    if k <= max {
-                        layer = step(&layer)?;
+                    for node in &layer {
+                        match first.get(&node.0) {
+                            Some(d) => {
+                                if k >= min && *d < min {
+                                    return Ok(false);
+                                }
+                            }
+                            None => {
+                                first.insert(node.0, k);
+                                order.push((*node, k));
+                            }
+                        }
+                    }
+                }
+                for (node, depth) in &order {
+                    if *depth >= min {
+                        self.tick(1)?;
+                        self.arrive(x, row, *node, &[], true, out)?;
                     }
                 }
             }
             None => {
-                // The closure of `F_min`: everything a walk of `min` edges and then any number reaches.
-                let mut seen: HashSet<u32> = layer.iter().map(|n| n.0).collect();
-                let mut frontier = layer;
-                while !frontier.is_empty() {
-                    if frontier.iter().any(near) {
-                        return Ok(false);
+                // `F_0..F_(min-1)` give the nodes at a distance below `min`; then the closure of `F_min` is the over set.
+                for k in 1..min {
+                    layer = step(&layer)?;
+                    for node in &layer {
+                        first.entry(node.0).or_insert(k);
                     }
+                }
+                let mut frontier = step(&layer)?;
+                let mut seen: HashSet<u32> = frontier.iter().map(|n| n.0).collect();
+                let mut ends: Vec<NodeId> = Vec::new();
+                while !frontier.is_empty() {
                     let mut fresh = Vec::new();
-                    for node in frontier {
-                        let (start, len) = self.adj_range(node, x.direction);
+                    for node in &frontier {
+                        if first.contains_key(&node.0) {
+                            return Ok(false);
+                        }
+                        ends.push(*node);
+                        let (start, len) = self.adj_range(*node, x.direction);
                         for position in start..start + len {
                             let found = self.adj_edge(x.direction, position);
                             self.tick(1)?;
@@ -1957,12 +1953,10 @@ impl Run<'_> {
                     }
                     frontier = fresh;
                 }
-            }
-        }
-        for (node, depth) in &queue {
-            if *depth >= min {
-                self.tick(1)?;
-                self.arrive(x, row, *node, &[], true, out)?;
+                for node in &ends {
+                    self.tick(1)?;
+                    self.arrive(x, row, *node, &[], true, out)?;
+                }
             }
         }
         Ok(true)
