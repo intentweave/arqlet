@@ -63,7 +63,8 @@ nodes, and calls per second with K views against K sessions. See there for machi
 - The session as a source plus one view (one implementation of the two parts; today the writer is a session and a view's drawing
   is a session without content).
 - Catch-up by applying the patch to the view's projection and drawing instead of drawing again.
-- Reads that need no view (`query`, traversals, `find` without `shownAs`) answered by the source directly.
+- Reads that need no view: `query` is answered by the source directly (built: `Source::read`, `sourceRead`, `source.read`; the whole graph and the content, `sourceRevision` in the answer). Traversals and `find` without `shownAs` still need a view.
+- The client side (#381, built): `cache.view(sourceId)` in `@arqlet/engine-client` drives a view controller from a source-cache entry (pinned, per-call lock, `refresh()`).
 - Several revisions kept for views that still name an old one (a view now always catches up to the current revision).
 - `ViewState` is the struct #367 serializes (limit, options, edits, lens, selection, dropped); pinned positions and measured sizes are part of the
   edits it keeps today, not a separate state.

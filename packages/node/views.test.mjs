@@ -142,3 +142,19 @@ test('a view descriptor rebuilds the view; a viewKey alone hits or misses; an ol
   assert.equal((await source.openView({descriptor: now.descriptor})).opened.sourceRevision, 2);
   await source.close();
 });
+
+test('a source answers a query without a view (#366)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(30));
+  assert.equal((await source.read({op: 'scene'})).ok, false, 'only a query is a read of the source');
+  const q = {op: 'query', query: 'MATCH (n:file) RETURN count(n) AS c'};
+  const answer = await source.read(q);
+  if (!answer.ok && /nsupported|not built|feature/i.test(answer.error ?? '')) return; // module without the query feature
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.sourceRevision, 1);
+  assert.deepEqual(answer.rows, [[30]]);
+  const [a, b] = await Promise.all([source.read(q), source.read(q)]);
+  assert.deepEqual(a, answer);
+  assert.deepEqual(b, answer);
+  await source.close();
+});

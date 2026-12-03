@@ -380,6 +380,53 @@ impl SharedViewStore {
         }
     }
 
+    /// Provisional (#366): a `query` on source `id` itself, without a view (`Source::read`). Any number run at once while the
+    /// source's query store has what they need; the first one after a write builds it exclusively.
+    pub fn source_read(&self, id: u64, request: &str) -> String {
+        let src = {
+            let mut book = self.book();
+            let used = book.tick();
+            let Some(entry) = book.sources.get_mut(&id) else {
+                return unknown("source");
+            };
+            entry.active += 1;
+            entry.used = used;
+            Arc::clone(&entry.source)
+        };
+        let outcome = guarded(|| {
+            if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
+                return (answer, None);
+            }
+            match src.write() {
+                Ok(mut s) => {
+                    let answer = s.read(request);
+                    (answer, Some(s.heap_estimate()))
+                }
+                Err(_) => (failed("source"), None),
+            }
+        });
+        let mut book = self.book();
+        match outcome {
+            None => {
+                book.sources.remove(&id);
+                book.views.retain(|_, v| v.source != id);
+                failed("source")
+            }
+            Some((answer, bytes)) => {
+                if let Some(entry) = book.sources.get_mut(&id) {
+                    entry.active = entry.active.saturating_sub(1);
+                    if let Some(bytes) = bytes {
+                        entry.bytes = bytes;
+                    }
+                }
+                if bytes.is_some() {
+                    self.keep_within_limit(&mut book, None, Some(id));
+                }
+                answer
+            }
+        }
+    }
+
     /// One request on view `id` (`View::run`, reads first through `View::run_shared`). A view on an older source revision catches
     /// up first. Answers as JSON text, with `sourceRevision`.
     pub fn view_run(&self, id: u64, request: &str) -> String {
