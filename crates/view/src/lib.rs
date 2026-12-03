@@ -943,7 +943,8 @@ mod trace_tests {
     #[test]
     fn all_paths_add_the_long_way_and_the_cycle() {
         let t = trace(&graph(), "a", "e", TraceMode::All).unwrap();
-        assert_eq!(t.nodes, ["a", "b", "c", "d", "e", "x", "y", "z"]);
+        // Along the paths from `a`: by hops, ties in graph order.
+        assert_eq!(t.nodes, ["a", "b", "c", "x", "d", "y", "e", "z"]);
         assert!(
             t.edges.contains(&"db".to_string()),
             "the cycle d → b lies between a and e"
@@ -956,7 +957,8 @@ mod trace_tests {
     fn against_the_edges_the_reverse_trace_is_marked_and_without_a_path_it_is_empty() {
         let t = trace(&graph(), "e", "a", TraceMode::Shortest).unwrap();
         assert!(t.reversed);
-        assert_eq!(t.nodes, ["a", "b", "c", "d", "e"]);
+        // From `from` to `to`, also against the edges.
+        assert_eq!(t.nodes, ["e", "d", "c", "b", "a"]);
         assert_eq!(
             trace(&graph(), "a", "f", TraceMode::Shortest).unwrap(),
             Trace::default()
