@@ -280,3 +280,18 @@ layout of a toggle) uses that:
   declined because 3 of 5 routes of a small view had to be repaired) and 3 570 of 3 570, 0 findings. Not understood to the end:
   why the construction takes the earlier channel for an edge at a container that grew (the plan's dummies are pushed with the
   boxes of the area; the construction may read the channels from the boxes it was given).
+
+### Gate for new routes, and the toggles without a diagnostic
+
+- Decline statistics ([toggle-declines-20261203.md](../../benchmarks/results/toggle-declines-20261203.md), branch `toggle-declines`)
+  found 10 local toggles with more line-node hits than the full toggle and 3 with a geometry issue. `complete` now checks every
+  new or changed route (built, repaired, or drawn again after the end check) against the boxes of its area (siblings, containers
+  with everything in them, and its own ends, which it may only leave along the border), and declines when the drawing has more
+  geometry issues than the one before. Only those routes are tested, against the boxes of their area. Repeating the sweep:
+  0 of 1 092 local toggles in lifted views have more hits or issues (10 before), 1 092 of 1 138 are local (96.0 %; 97.0 % before,
+  the difference is the gate declining toggles that were wrong), fuzz unchanged (3 089 of 3 090 and 3 570 of 3 570, 0 findings),
+  12 000 nodes 15 to 29 ms.
+- The 4 toggles without any local diagnostic were not declined early. The generic edit check in `compute_counted` ran after the local
+  layout: when a local result has more routes through nodes than the drawing before, it lays the whole view out again and takes
+  that if it has fewer, silently. A toggle now says so (`Local toggle declined: the local result ran N routes through nodes ...`).
+  That check only runs when the repair was used, so it did not cover the cases above; the gate does.

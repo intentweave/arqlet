@@ -479,6 +479,8 @@ pub(crate) fn complete(
         }
     }
     let carried = kept.len();
+    // The routes that are new or changed: built, repaired, or drawn again below.
+    let mut fresh_ids: BTreeSet<String> = affected.clone();
     // The rest: built from the plans' sections around the kept routes, then repaired.
     let mut ports_now: Vec<ResolvedPort> = ports_in;
     let mut built_routes: Vec<Route> = Vec::new();
@@ -608,6 +610,23 @@ pub(crate) fn complete(
             }
         }
         repaired += failing.len();
+        fresh_ids.extend(failing.iter().cloned());
+    }
+    // Gate: a new or changed route runs through no box of its area (the boxes of its siblings, containers with everything in
+    // them, and the boxes of its own ends but along the border): only these routes, against the boxes of their area.
+    let edge_of: BTreeMap<&str, &arqlet_model::Edge> =
+        graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    for route in routes.iter().filter(|r| fresh_ids.contains(&r.id)) {
+        let Some(edge) = edge_of.get(route.id.as_str()) else {
+            continue;
+        };
+        let area = parent_of.get(edge.source.as_str()).copied().flatten();
+        if let Some(id) = runs_through(route, siblings.get(&area).map(|v| &v[..]).unwrap_or(&[])) {
+            return Err(format!(
+                "the new route of {} runs through the box of {id}",
+                route.id
+            ));
+        }
     }
     let ends_now = ports::PortEnds::new(&ports_now);
     for route in &routes {
@@ -650,6 +669,14 @@ pub(crate) fn complete(
         &drawing.boxes,
         arqlet_scene::GeometryRules::default(),
     );
+    // Not more geometry issues than the drawing before.
+    if drawing.geometry_issues.len() > previous.geometry_issues.len() {
+        return Err(format!(
+            "{} geometry issues against {} before",
+            drawing.geometry_issues.len(),
+            previous.geometry_issues.len()
+        ));
+    }
     crate::labels::decorate(&mut drawing);
     Ok((
         drawing,
@@ -729,4 +756,24 @@ fn check_ends(
         }
     }
     Ok(())
+}
+
+/// The box a route runs through (its inside, a touch of the border does not count), among `boxes`; `None` when it runs through
+/// none. The boxes of the route's ends are included: a route may leave its end along the border, not through it.
+fn runs_through<'a>(route: &Route, boxes: &[(&'a str, &Rect)]) -> Option<&'a str> {
+    const INSIDE: f64 = 1e-3;
+    for w in route.points.windows(2) {
+        let (x0, x1) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
+        let (y0, y1) = (w[0].y.min(w[1].y), w[0].y.max(w[1].y));
+        for (id, r) in boxes {
+            if x1 > r.x + INSIDE
+                && x0 < r.x + r.width - INSIDE
+                && y1 > r.y + INSIDE
+                && y0 < r.y + r.height - INSIDE
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
 }

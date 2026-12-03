@@ -1132,6 +1132,12 @@ fn compute_counted_inner(
                     ));
                 }
                 snapshot = complete;
+                if options.continue_toggle {
+                    // A local toggle that ran more routes through nodes than the drawing before: the complete layout was taken.
+                    snapshot.layout_diagnostics.push(format!(
+                        "{LOCAL_TOGGLE_DECLINED}the local result ran {now} routes through nodes (before: {then}); the complete layout ({fewer}) was taken"
+                    ));
+                }
                 report.complete_fallback = true;
                 report.routes_through_nodes = fewer;
             }
