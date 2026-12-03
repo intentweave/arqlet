@@ -5558,6 +5558,8 @@ mod tests {
             routing_issues: Vec::new(),
             layout_diagnostics: Vec::new(),
             corridor_gaps: Vec::new(),
+            placement_boxes: BTreeMap::new(),
+            placement_plans: BTreeMap::new(),
             edit_report: None,
             area_orientations: BTreeMap::new(),
             area_strategies: BTreeMap::new(),

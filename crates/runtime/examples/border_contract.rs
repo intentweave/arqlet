@@ -419,10 +419,75 @@ fn patch_path(name: &str, doc: &Value, samples: usize) {
     }
 }
 
+/// `patchtime`: the time of one patch (kind from `BC_PATCH`, default a node and an edge in a file) laid out three ways: an
+/// import, `stableOrder` with every node placed again (today's fallback), and `stableOrder` with `fixedBlocks`. Phase times
+/// need `--features benchmark-timings`. Quality is that of `published_metrics`; `BC_VARIANTS` (comma list of
+/// import,stable,fixed) selects the variants.
+fn patch_time(name: &str, doc: &Value, samples: usize, kind: Patch) {
+    let base = graph(doc);
+    let all = |g: &Graph| -> BTreeSet<String> { g.nodes.iter().map(|n| n.id.clone()).collect() };
+    let (before, _) = arqlet_layout::compute_counted(
+        &base,
+        None,
+        &all(&base),
+        &LayoutOptions {
+            stable_order: true,
+            fixed_blocks: true,
+            ..LayoutOptions::default()
+        },
+    )
+    .expect("import");
+    let variants = std::env::var("BC_VARIANTS").unwrap_or_else(|_| "import,stable,fixed".into());
+    let mut rng = Rng(7);
+    for s in 0..samples {
+        let patched = apply(doc, kind, &mut rng, s);
+        let g = graph(&patched);
+        for label in variants.split(',') {
+            let (previous, options) = match label {
+                "import" => (None, LayoutOptions::default()),
+                "stable" => (
+                    Some(&before),
+                    LayoutOptions {
+                        stable_order: true,
+                        ..LayoutOptions::default()
+                    },
+                ),
+                _ => (
+                    Some(&before),
+                    LayoutOptions {
+                        stable_order: true,
+                        fixed_blocks: true,
+                        ..LayoutOptions::default()
+                    },
+                ),
+            };
+            let t = Instant::now();
+            let (snap, c) =
+                arqlet_layout::compute_counted(&g, previous, &all(&g), &options).expect("layout");
+            let ms = t.elapsed().as_secs_f64() * 1000.;
+            let m = arqlet_layout::published_metrics(&snap).expect("metrics");
+            let n = |x: u64| (x as f64 / 1e6).round();
+            println!(
+                "{}",
+                json!({"graph": name, "patch": format!("{kind:?}"), "sample": s, "variant": label,
+                       "nodes": g.nodes.len(), "ms": ms.round(), "placementMs": n(c.placement_nanos),
+                       "routingMs": n(c.routing_nanos), "constructionMs": n(c.abstract_completion.construction_nanos),
+                       "growthMs": n(c.abstract_completion.growth_nanos), "planMs": n(c.abstract_completion.abstract_plan_nanos),
+                       "crossings": m.crossings, "bends": m.bends, "lineNodeHits": m.line_node_hits,
+                       "diagnostics": snap.layout_diagnostics.iter().filter(|d| d.contains("ixed block")).collect::<Vec<_>>()})
+            );
+        }
+    }
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let patch_mode = args.first().map(String::as_str) == Some("patchpath");
     if patch_mode {
+        args.remove(0);
+    }
+    let time_mode = args.first().map(String::as_str) == Some("patchtime");
+    if time_mode {
         args.remove(0);
     }
     let (name, doc, samples) = match args.first().map(String::as_str) {
@@ -448,6 +513,18 @@ fn main() {
     };
     if patch_mode {
         patch_path(&name, &doc, samples);
+        return;
+    }
+    if time_mode {
+        let kind = match std::env::var("BC_PATCH").as_deref() {
+            Ok("OneAcross") => Patch::OneAcross,
+            Ok("TenInOne") => Patch::TenInOne,
+            Ok("TenSpread") => Patch::TenSpread,
+            Ok("RemoveNear") => Patch::RemoveNear,
+            Ok("RemoveAcross") => Patch::RemoveAcross,
+            _ => Patch::OneInFile,
+        };
+        patch_time(&name, &doc, samples, kind);
         return;
     }
     let before = lay_out(&doc);
