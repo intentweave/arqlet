@@ -288,6 +288,43 @@ impl Source {
         self.owner.adopt_reads(cache);
     }
 
+    /// Provisional (#366): whether `input` is a read the source answers itself, without a view: a `query` over the whole graph
+    /// and its content (no view limit, no `shownAs`).
+    pub fn is_read(input: &str) -> bool {
+        crate::protocol::peek_field(input, "op")
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("query")
+    }
+
+    /// Provisional (#366): a read of the source with it held shared, any number at once; the text `read` gives. `None` when the
+    /// query store lacks a structure the read needs (the caller then calls `read`).
+    pub fn read_shared(&self, input: &str) -> Option<String> {
+        if !Self::is_read(input) {
+            return None;
+        }
+        let answer = self.owner.run_shared(input)?;
+        Some(with_field(
+            answer,
+            "sourceRevision",
+            &self.revision.to_string(),
+        ))
+    }
+
+    /// Provisional (#366): `query` on the whole graph, answered by the source (no view is opened or drawn). Answers as JSON text
+    /// with `sourceRevision`; the structures it builds stay for the next read.
+    pub fn read(&mut self, input: &str) -> String {
+        if !Self::is_read(input) {
+            return json!({"ok": false, "error": "A source answers query without a view; the other reads belong to a view"})
+                .to_string();
+        }
+        if let Some(answer) = self.read_shared(input) {
+            return answer;
+        }
+        let answer = self.owner.run(input);
+        with_field(answer, "sourceRevision", &self.revision.to_string())
+    }
+
     /// The content (shared by every view's reads).
     fn content(&self) -> &crate::content::Content {
         self.owner.content_ref()

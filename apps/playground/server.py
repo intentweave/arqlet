@@ -52,7 +52,7 @@ SESSION_OPERATIONS = {"load", "export"}
 MAX_SESSIONS = 32
 # Provisional (#396): the operations on sources, views and the view cache (`POST /api/views`). The browser sees random keys for
 # sources and views; the backend passes the time of leases (`now`, ms), the browser never does.
-VIEW_OPERATIONS = {"openSource", "sourceRun", "closeSource", "openView", "viewRun", "closeView", "viewCache", "cacheStats", "views"}
+VIEW_OPERATIONS = {"openSource", "sourceRun", "sourceRead", "closeSource", "openView", "viewRun", "closeView", "viewCache", "cacheStats", "views"}
 MAX_SOURCES = 16
 MAX_VIEWS = 256
 # The longest lease a client may ask for (ms), and how often the backend sweeps ended leases without a request (s).
@@ -176,6 +176,8 @@ class SessionHost:
                 return "Unsupported operation"
         if op == "sourceRun":
             return inner(body.get("request"), {"patch", "payload", "change", "diff"})
+        if op == "sourceRead":
+            return inner(body.get("request"), {"query"})
         if op == "viewRun":
             return inner(body.get("request"), OPERATIONS | SESSION_OPERATIONS)
         if op == "openView" and not isinstance(body.get("request"), dict):

@@ -43,6 +43,7 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
 export type ViewOpRequest =
   | {op: 'openSource'; graph: unknown; id?: string}
   | {op: 'sourceRun'; source: number | string; request: EngineRequest}
+  | {op: 'sourceRead'; source: number | string; request: EngineRequest}
   | {op: 'closeSource'; source: number | string}
   | {op: 'openView'; source: number | string; request: {limit?: number; options?: Record<string, unknown>; viewKey?: string; descriptor?: ViewDescriptor}}
   | {op: 'viewRun'; view: number | string; request: EngineRequest}
@@ -238,6 +239,11 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    * `expectedLayoutVersion` are refused (they are counters of a drawing, which the source has none of).
    */
   write(request: EngineRequest, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
+  /**
+   * Provisional (#366): a `query` answered by the source itself over the whole graph and its content, without a view (nothing is
+   * opened or drawn; the answer carries `sourceRevision`). Other reads belong to a view and are refused.
+   */
+  read(request: EngineRequest & {op: 'query'}, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   openView(options: OpenViewOptions): Answer<M, EngineView<M>>;
   /** Provisional (#367): a view from its descriptor, or from a `viewKey` the engine may hold; a miss or a stale descriptor is answered, not thrown. */
   openView(options: OpenViewByDescriptor): Answer<M, EngineView<M> | OpenViewRefused>;

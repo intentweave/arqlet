@@ -986,6 +986,21 @@ await source.cache({leaseToken: leased.lease.token, request});                  
   descriptor; routing by data set id only raises the hit rate. `examples/view-cache/` is a stateless HTTP host (`QUERY` with the
   request as its body, `POST` accepted for proxies that do not pass `QUERY`; 404 unknown, 409 stale).
 
+### Reads without a view, and a controller on a cache entry (provisional, #366, #381)
+
+- `source.read({op: 'query', query})` (`sourceRead` as a request; `SharedViewStore::source_read`) answers a Cypher `query` over the
+  source's whole graph and content without opening or drawing a view; the answer names `sourceRevision`. Reads run together, a
+  write publishes the next revision before the next read. Only `query` is a source read; `neighbourhood`, `details` and `find` use a
+  view's selection and stay with views. The operation exists where the engine was built with the `query` feature.
+- `cache.view(sourceId, {controller})` in `@arqlet/engine-client` (the source cache that keeps one session per source next to
+  your database) gives a `{controller, session, refresh(), release()}`: a view controller on the source's cache entry. The entry is
+  pinned until `release()`; the controller's calls on the session take the source's lock one by one and never refresh by
+  themselves; its `resolveDemand` is `cache.resolve` (outside the lock, so nothing nests). `refresh()` brings the source to the
+  latest revision and the controller adopts the new snapshot; a step that started on the old revision answers stale. The entry's
+  session is shared: the controller's edits are the source's session's edits. `loadProperties` is asked for the revision held,
+  and a database without history throws for an older one: the details then say `properties: 'error'` until `refresh()`. For
+  one source and many views in one process use `openSource`/`openView`; `cache.view` is the controller for a cache entry.
+
 ## 8. Concurrency
 
 - The core is synchronous, pure and deterministic; asynchrony lives in the host.

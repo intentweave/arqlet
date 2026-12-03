@@ -132,3 +132,16 @@ test('sources and views work through the worker protocol', {skip}, async () => {
   assert.equal((await view.run({op: 'scene'})).ok, false);
   assert.equal((await source.close()).ok, true);
 });
+
+test('a WASM source answers a query without a view (#366)', {skip}, () => {
+  const source = engine.openSource(graph(30));
+  assert.equal(source.read({op: 'scene'}).ok, false, 'only a query is a read of the source');
+  const q = {op: 'query', query: 'MATCH (n:file) RETURN count(n) AS c'};
+  const answer = source.read(q);
+  if (!answer.ok && /nsupported|not built|feature/i.test(answer.error ?? '')) return; // engine without the query feature
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.sourceRevision, 1);
+  assert.deepEqual(answer.rows, [[30]]);
+  assert.deepEqual(source.openView({limit: 100}).run(q).rows, answer.rows);
+  source.close();
+});

@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- A source answers a `query` without a view (#366; provisional): `SharedViewStore::source_read` / `Source::read`, the protocol request
+  `sourceRead` (`{source, request: {op: 'query', ...}}`), `source.read(request)` in `@arqlet/node` (native `sourceRead`, ordered after the
+  writes before it, reads run together), in the WASM engine (`lw_source_read`) and typed in `@arqlet/engine-client`; the playground backend
+  passes it (`query` only). Answers carry `sourceRevision`; no view is opened or drawn. Other reads and every edit stay with views.
+- A view controller on a source-cache entry (#381; provisional): `cache.view(sourceId, {controller})` in `@arqlet/engine-client` pins the entry
+  until `release()`, gives the controller a session facade that takes the source's lock per call (no refresh by itself) and
+  `resolveDemand` by default, and `refresh()` brings the source to the latest revision and hands the snapshot to the controller. No more
+  holding a session outside `use` or nesting `resolve` in it. `loadProperties` has no history: documented (an older revision shows as a
+  properties error until `refresh()`). Defaults and layout unchanged.
 - Sources, views and the view cache as protocol requests (#396; provisional): `openSource`, `sourceRun`, `closeSource`, `openView`,
   `viewRun`, `closeView`, `viewCache`, `cacheStats`, `cacheSweep`, `views` (`SharedViewStore::dispatch`, `shared_views::ops`), run by
   the session process (`layout-command --sessions`), the WASM engine's `lw_run`, `@arqlet/node`'s `run` and the playground backend

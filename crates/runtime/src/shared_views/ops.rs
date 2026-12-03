@@ -6,6 +6,7 @@
 //! |---|---|---|
 //! | `openSource` | the request of `open_source` (`graph`, `id`?) | `open_source` |
 //! | `sourceRun` | `source`, `request` | `source_run` |
+//! | `sourceRead` | `source`, `request` (a `query`, answered without a view) | `source_read` |
 //! | `closeSource` | `source` | `close_source` → `{ok, closed}` |
 //! | `openView` | `source`, `request` (`limit`, `options`, `viewKey`, ...) | `open_view` |
 //! | `viewRun` | `view`, `request` | `view_run` |
@@ -22,9 +23,10 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
 /// The operations of this table.
-pub const VIEW_OPS: [&str; 10] = [
+pub const VIEW_OPS: [&str; 11] = [
     "openSource",
     "sourceRun",
+    "sourceRead",
     "closeSource",
     "openView",
     "viewRun",
@@ -80,6 +82,9 @@ impl SharedViewStore {
                 "openSource" => self.open_source(input),
                 "sourceRun" => {
                     self.source_run(need("source", m.source)?, &body(m.request, "request")?)
+                }
+                "sourceRead" => {
+                    self.source_read(need("source", m.source)?, &body(m.request, "request")?)
                 }
                 "closeSource" => {
                     json!({"ok": true, "closed": self.close_source(need("source", m.source)?)})

@@ -115,7 +115,7 @@ therefore needs no per-client state to be correct.
    lock; writes serialized; byte-identical to sequential execution.
 2. **Views over a shared source** (#366): a view object that holds only its state and derived caches; several views on one
    source; the session as source plus one view. First slice built (provisional): sources and views for reads, edits and writes
-   through the source; see [the addendum](0033-addendum-views-over-a-source.md) for what remains.
+   through the source; `query` without a view (`sourceRead`) and the controller on a cache entry (`cache.view`, #381) added since; see [the addendum](0033-addendum-views-over-a-source.md) for what remains (the session as source plus one view, patch catch-up, several kept revisions).
 3. **Canonical view descriptor and `viewKey`** (#367): complete, canonical JSON of a view (extending bookmarks), its portable
    hash, "unknown view" answers, descriptor in requests; typed in `engine-client`.
 4. **View cache with leases and revision catch-up** (#368): keyed by (revision, `viewKey`), time to live, eviction by bytes,
