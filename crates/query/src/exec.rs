@@ -1105,8 +1105,11 @@ impl Run<'_> {
             row[*to] = outer[*from].clone();
         }
         let before = self.slots.replace(e.plan.slots);
+        // The edge reach of an outer step (`edge_slot`) is not the sub-plan's: it must not turn its steps into one.
+        let edge_slot = self.edge_slot.take();
         self.nested.set(self.nested.get() + 1);
         let found = self.exists_from(&e.plan, 0, row);
+        self.edge_slot.set(edge_slot);
         self.nested.set(self.nested.get() - 1);
         self.slots.set(before);
         let found = found?;
@@ -1138,7 +1141,8 @@ impl Run<'_> {
             let mut sets = self.exists_sets.borrow_mut();
             let state = sets.entry(key).or_default();
             state.spent = state.spent.saturating_add(used);
-            let one_search = (self.store.node_count() + self.store.edge_count()) as u64;
+            let one_search =
+                (self.store.node_count() as u64).saturating_add(self.store.edge_count() as u64);
             if state.built.is_some() || state.spent <= one_search {
                 return Ok(());
             }
@@ -1960,7 +1964,7 @@ impl Run<'_> {
             let id = group_key(key_values.iter());
             let at = match index.get(&id) {
                 Some(&at) => {
-                    if self.guard.get() && groups[at].keys != key_values {
+                    if self.guard.get() && !same_values(&groups[at].keys, &key_values) {
                         self.mixed.set(true);
                     }
                     at
@@ -2652,6 +2656,26 @@ fn null_last(a: &Value, b: &Value) -> Ordering {
 }
 
 /// A string that is equal for values that group together: null with null, 1 with 1.0, and so on.
+/// Whether two values are the same value, not only equal: floats by their bits (`-0.0` and `0.0`, which `group_key` puts in
+/// one group, differ), also inside lists and maps.
+fn identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        (Value::List(x), Value::List(y)) => same_values(x, y),
+        (Value::Map(x), Value::Map(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((kx, vx), (ky, vy))| kx == ky && identical(vx, vy))
+        }
+        _ => a == b,
+    }
+}
+
+fn same_values(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| identical(x, y))
+}
+
 /// The distinct rows seen so far, by group key. With `guard`, it keeps the values of the first row of each key and notes
 /// when a later row with the same key has other values (`1` against `1.0`: equal, but not the same value).
 struct Dedup {
@@ -2673,8 +2697,8 @@ impl Dedup {
         let key = group_key(values.iter().copied());
         match self.seen.get(&key) {
             Some(kept) => {
-                let same =
-                    kept.len() == values.len() && kept.iter().zip(&values).all(|(a, b)| a == *b);
+                let same = kept.len() == values.len()
+                    && kept.iter().zip(&values).all(|(a, b)| identical(a, b));
                 if self.guard && !same {
                     mixed.set(true);
                 }
@@ -4111,6 +4135,7 @@ mod tests {
             match key {
                 "n" => Value::Int(i64::from(node.0 % 3)),
                 // Equal but not the same value: `1` on even nodes, `1.0` on odd ones.
+                "z" => Value::Float(if node.0 % 2 == 0 { 0.0 } else { -0.0 }),
                 "m" => {
                     if node.0 % 2 == 0 {
                         Value::Int(1)
@@ -4338,6 +4363,48 @@ mod tests {
             }
         }
         assert_eq!(compared, 6 * 2 * 3 * 5);
+    }
+
+    #[test]
+    fn identical_is_bit_exact_for_floats_also_inside_lists_and_maps() {
+        assert!(!identical(&Value::Float(0.0), &Value::Float(-0.0)));
+        assert!(identical(&Value::Float(1.5), &Value::Float(1.5)));
+        assert!(!identical(&Value::Int(1), &Value::Float(1.0)));
+        let list = |f| Value::List(vec![Value::Float(f)]);
+        assert!(!identical(&list(0.0), &list(-0.0)));
+        let map = |f| Value::Map([("k".to_string(), Value::Float(f))].into_iter().collect());
+        assert!(!identical(&map(0.0), &map(-0.0)));
+        assert!(identical(&map(2.0), &map(2.0)));
+    }
+
+    #[test]
+    fn a_zero_and_a_negative_zero_in_one_group_run_again_on_the_walk() {
+        // `0.0` on the even nodes, `-0.0` on the odd ones: one group by `group_key`, so the kept value depends on the order.
+        let graph = Gen::complete(5);
+        let plan = |observed| by_property("z", false, 1, Some(2), Direction::Out, observed);
+        let go = |p: &Plan| {
+            execute(p, &graph, &BTreeMap::new(), Limits::default())
+                .unwrap()
+                .rows
+        };
+        assert_eq!(go(&plan(false)), go(&plan(true)));
+        let (_, steps) = execute_counted(
+            &plan(false),
+            &graph,
+            &BTreeMap::new(),
+            Limits::default(),
+            false,
+        );
+        let once = run_once(
+            &plan(false),
+            &graph,
+            &BTreeMap::new(),
+            Limits::default(),
+            false,
+            true,
+        )
+        .1;
+        assert!(steps > once, "the retry is counted: {steps} > {once}");
     }
 
     #[test]
