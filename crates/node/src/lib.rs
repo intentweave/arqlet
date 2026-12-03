@@ -170,6 +170,17 @@ impl NativeEngine {
         })
     }
 
+    /// Provisional (#366): a `query` answered by source `id` itself, without a view.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn source_read(&self, id: u32, request: String) -> AsyncTask<ViewTask> {
+        AsyncTask::new(ViewTask {
+            views: Arc::clone(&self.views),
+            call: ViewCall::SourceRead(u64::from(id)),
+            request,
+            cancel: None,
+        })
+    }
+
     /// Provisional (#366): opens a view on source `source` (`{"limit": n, "options"?: {...}}`).
     #[napi(ts_return_type = "Promise<string>")]
     pub fn open_view(&self, source: u32, request: String) -> AsyncTask<ViewTask> {
@@ -240,6 +251,7 @@ impl NativeEngine {
 pub enum ViewCall {
     OpenSource,
     SourceRun(u64),
+    SourceRead(u64),
     OpenView(u64),
     ViewRun(u64),
     CacheRun(u64),
@@ -263,6 +275,7 @@ impl Task for ViewTask {
             arqlet_runtime::guard::run_cancellable(self.cancel.take(), || match self.call {
                 ViewCall::OpenSource => self.views.open_source(&request),
                 ViewCall::SourceRun(id) => self.views.source_run(id, &request),
+                ViewCall::SourceRead(id) => self.views.source_read(id, &request),
                 ViewCall::OpenView(source) => self.views.open_view(source, &request),
                 ViewCall::ViewRun(id) => self.views.view_run(id, &request),
                 ViewCall::CacheRun(source) => self.views.cache_request_text(source, &request),

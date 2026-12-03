@@ -1,6 +1,18 @@
 import type {Graph} from '@arqlet/contracts';
 import type {Session, SessionRecoveryOptions, createSession, Demand, DemandInit, DetailTarget, QueryInit} from './session.js';
 import type {StoredSnapshot} from './snapshot-record.js';
+import type {createViewController, ViewController} from './view-controller.js';
+
+/** Provisional (#381): what `cache.view` gives: a controller on the source's entry, which stays pinned until `release()`. */
+export interface CacheView {
+  controller: ViewController;
+  /** The facade the controller uses: locked per call, no refresh. */
+  session: Session;
+  /** Brings the source to the latest revision; the controller adopts the session's snapshot whenever the source revision the cache holds differs from the one the controller last took (also when another `use` moved it). Resolves with what `use` reports. */
+  refresh(options?: UseOptions): Promise<{revision: number | string; how: RefreshKind; behind?: true; recovered?: true}>;
+  /** Cancels the controller's queued steps and unpins the entry. Safe to call twice. */
+  release(): Promise<void>;
+}
 
 /** Provisional (#276): a revision of a source as the host's database holds it. */
 export interface SourceRevision {
@@ -163,6 +175,19 @@ export interface SourceCache {
    * run in parallel). Loads the source on first use and brings it to the host's latest revision first.
    */
   use<T>(sourceId: string, fn: (session: Session, info: {revision: number | string; how: RefreshKind; behind?: true; recovered?: true}) => T | Promise<T>, options?: UseOptions): Promise<T>;
+  /**
+   * Provisional (#381): a view controller driven from the source's cache entry. The entry is pinned (never evicted for the
+   * budget) until `release()`. The controller's session is a facade: each call it makes on the entry's session runs under the
+   * source's lock as a `use` does, with `refresh: 'never'` (a view never moves to a new revision by itself), and its
+   * `resolveDemand` is `resolve` unless `controller.resolveDemand` is given (so the host never nests calls). `refresh()`
+   * brings the source to the host's latest revision and hands the session's snapshot to the controller when it changed (a
+   * step started on the old revision answers stale; the history starts over after an `import`, `load` or `recovered`). The
+   * entry's session is the source's one session: the controller's steps change it, as an editing `use` callback does.
+   * Properties are asked for the revision held: a source without history throws for an older one, which shows as
+   * `properties: 'error'` in the details until `refresh()`. Rejects with code `released` after `release()`, `evicted` when an explicit `evict`, a failed refresh or `dropAfter` ended the pinned entry (the controller's calls then reject until `refresh()` binds the handle to the reloaded entry and the controller starts over), `closed`, or what
+   * `use` rejects with.
+   */
+  view(sourceId: string, options?: UseOptions & {controller?: Parameters<typeof createViewController>[1]}): Promise<CacheView>;
   /** Provisional (#278): loads `keys` of `ids` from the source into the session's content and marks them loaded, only what is missing; resolves with the count of ids loaded. For loading ahead of a read: `query`, `details` and `find` load what they need by themselves. */
   properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
   /**

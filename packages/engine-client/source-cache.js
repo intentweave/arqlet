@@ -10,6 +10,7 @@
 // - optional warm start (#305): where the source can hand over a stored snapshot (`loadSnapshot`), a source is started
 //   from it and brought to the latest revision by `diff` instead of being imported (see `warmStart` below).
 import {createSession as defaultCreateSession, MAX_VIEW_LIMIT} from './session.js';
+import {createViewController} from './view-controller.js';
 import {createSnapshotRecord} from './snapshot-record.js';
 
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), {code, ...extra});
@@ -690,6 +691,76 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         if (gone) stats.evictions++;
         return gone;
       });
+    },
+
+    /**
+     * Provisional (#381): a view controller driven from the source's cache entry. The entry is pinned (never evicted for the
+     * budget) until `release()`. The controller's session is a facade: every call it makes on the entry's session runs under
+     * the source's lock as a `use` does, with `refresh: 'never'` (a view does not move to a new revision by itself), so the
+     * controller may run beside other calls for the source, and its `resolveDemand` is `resolve` (outside the lock, so it
+     * is never nested). `handle.refresh()` brings the source to the host's latest revision and, if it changed, hands the
+     * session's snapshot to the controller (`adopt`); a step the controller started on the old revision then answers stale.
+     * `controllerOptions` are those of `createViewController`. The entry's session is shared with every other user of the
+     * source: the controller's steps change it (as `use` callbacks that edit do). Properties are loaded for the revision held
+     * (`loadProperties` is asked for it; a source without history throws for an older one, and the cache does not retry).
+     */
+    async view(sourceId, options = {}) {
+      const {controller: controllerOptions = {}, ...use} = options;
+      if (closed) throw fail('closed', 'The source cache is closed');
+      let released = false;
+      enter(sourceId);
+      const unpin = async () => { if (released) return; released = true; leave(sourceId); await quiet(evictUntil(sourceId, () => heldTotal() <= budgetBytes)); };
+      try {
+        // The entry this view is bound to. An explicit `evict`, a failed refresh or `dropAfter` can end it while pinned: the
+        // handle then says `evicted` (never "not a function") until `refresh()` binds it to the reloaded entry.
+        let bound = await call(sourceId, use, entry => entry);
+        let seen = bound.revision;   // the source revision the controller last took
+        const gone = () => fail('evicted', `The session of ${sourceId} was dropped while the view held it; call refresh()`);
+        const session = new Proxy({}, {
+          get(_, name) {
+            if (name === 'then') return undefined;
+            const member = bound.session[name];
+            if (typeof member !== 'function') return member;
+            return (...args) => {
+              if (released) return Promise.reject(fail('released', `The view of ${sourceId} was released`));
+              if (entries.get(sourceId) !== bound) return Promise.reject(gone());
+              return call(sourceId, {refresh: 'never'}, entry => {
+                if (entry !== bound) throw gone();
+                return entry.session[name](...args);
+              });
+            };
+          },
+        });
+        const controller = createViewController(session, {
+          ...controllerOptions,
+          resolveDemand: controllerOptions.resolveDemand ?? (demand => api.resolve(sourceId, demand, {refresh: 'never'})),
+        });
+        return {
+          controller,
+          session,
+          /**
+           * Brings the source to the latest revision and compares the source revision the cache holds with the one the controller last took: the controller
+           * adopts the session's snapshot when they differ, whoever moved it (this call or another `use`). After an eviction the
+           * handle binds to the reloaded entry and the controller starts its history over.
+           */
+          async refresh(init = {}) {
+            if (released) throw fail('released', `The view of ${sourceId} was released`);
+            const {info, entry, revision} = await call(sourceId, {...use, ...init}, (entry, info) => ({info, entry, revision: entry.revision}));
+            const rebound = entry !== bound;
+            bound = entry;
+            if (rebound || revision !== seen || (info.how && !['unchanged', 'behind'].includes(info.how))) {
+              const snapshot = await call(sourceId, {refresh: 'never'}, e => e.session.exportSnapshot());
+              if (snapshot) await controller.adopt(snapshot, {forget: rebound || ['import', 'load', 'recovered'].includes(info.how)});
+              seen = revision;
+            }
+            return info;
+          },
+          release: async () => { if (released) return; try { controller.cancel(); } finally { await unpin(); } },
+        };
+      } catch (error) {
+        await unpin();
+        throw error;
+      }
     },
 
     /**

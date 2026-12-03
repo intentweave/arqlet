@@ -154,6 +154,15 @@ pub unsafe extern "C" fn lw_source_run(id: u32, ptr: *const u8, len: usize) -> u
     })
 }
 
+/// # Safety
+/// As for `lw_source_open`; the request is a `query`, answered by source `id` itself without a view (provisional, #366).
+#[no_mangle]
+pub unsafe extern "C" fn lw_source_read(id: u32, ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| {
+        VIEWS.with(|v| v.source_read(u64::from(id), text))
+    })
+}
+
 /// Closes a source and its views. Answers 1 if it was open, else 0.
 #[no_mangle]
 pub extern "C" fn lw_source_close(id: u32) -> u32 {

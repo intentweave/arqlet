@@ -144,3 +144,42 @@ fn sessions_and_views_share_one_byte_budget() {
     free.handle_line(&open.to_string());
     assert!(free.views().bytes() >= 2 * one - 8);
 }
+
+/// #366: a `query` needs no view. The source answers it from its own store, as a view of the whole graph does, and sees its
+/// own writes at once.
+#[cfg(feature = "query")]
+#[test]
+fn a_source_answers_a_query_without_a_view() {
+    let store = SharedViewStore::default();
+    store.open_source(&json!({"graph": graph()}).to_string());
+    let q = json!({"op": "query", "query": "MATCH (n:file) RETURN count(n) AS c"});
+    let ask = |op: &str| {
+        parse(
+            &store
+                .dispatch(&json!({"op": op, "source": 1, "request": q}).to_string())
+                .unwrap(),
+        )
+    };
+    let first = ask("sourceRead");
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["sourceRevision"], 1);
+    assert_eq!(first["rows"], json!([[12]]));
+    // Again (now from the shared path), and the same as a view of the whole graph gives.
+    assert_eq!(ask("sourceRead"), first);
+    store.open_view(1, &json!({"limit": 100}).to_string());
+    let via_view = parse(&store.view_run(1, &q.to_string()));
+    assert_eq!(via_view["rows"], first["rows"]);
+    // A write publishes revision 2; the next read of the source sees it.
+    let w = json!({"op": "patch", "patch": {"nodes": [{"id": "x", "kind": "file", "label": "x"}]}});
+    let wrote = parse(&store.source_run(1, &w.to_string()));
+    assert_eq!(wrote["ok"], true, "{wrote}");
+    let after = ask("sourceRead");
+    assert_eq!(after["sourceRevision"], 2);
+    assert_eq!(after["rows"], json!([[13]]));
+    // Other reads and unknown sources are refused, not answered wrongly.
+    assert_eq!(
+        parse(&store.source_read(1, r#"{"op":"scene"}"#))["ok"],
+        false
+    );
+    assert_eq!(parse(&store.source_read(99, &q.to_string()))["ok"], false);
+}
