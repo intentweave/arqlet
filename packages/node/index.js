@@ -194,6 +194,8 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
     };
   };
   run.sourcesAndViews = () => JSON.parse(engine.views());
+  // Provisional (#368): what the view cache did.
+  run.cacheStats = () => JSON.parse(engine.cacheStats());
   // Provisional (ADR 0033 step 2, #366): a source (the graph, its read structures and its content, once) and views over it
   // (each its own drawing). Calls of a view are ordered as a session's are (its reads run at the same time); writes to the source
   // are ordered among themselves. Reads of different views run at the same time, up to libuv's pool.
@@ -229,6 +231,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
           close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
         };
       },
+      // Provisional (ADR 0033 step 4, #368): one request on the view cache of this source (see `EngineSource.cache`). The host's
+      // time is `now` (milliseconds; `Date.now()` when the request has none). Cache requests run at the same time.
+      cache: async request => parse(engine.cacheRun(id, JSON.stringify({now: Date.now(), ...request}))),
       close: () => writes(false, () => ({ok: engine.closeSource(id)})),
     };
   };

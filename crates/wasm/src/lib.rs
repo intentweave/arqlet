@@ -52,7 +52,11 @@ fn publish_to_host(message: &str) {
 pub unsafe extern "C" fn lw_run(ptr: *const u8, len: usize) -> u64 {
     let bytes = std::slice::from_raw_parts(ptr, len);
     let result = match std::str::from_utf8(bytes) {
-        Ok(s) => arqlet_runtime::dispatch_streaming(s, &mut publish_to_host),
+        // Provisional (#396): the operations on sources, views and the view cache (`openSource`, `viewCache`, ...) run on this
+        // module's store, the one the `lw_source_*`, `lw_view_*` and `lw_cache_*` exports use.
+        Ok(s) => VIEWS
+            .with(|v| v.dispatch(s))
+            .unwrap_or_else(|| arqlet_runtime::dispatch_streaming(s, &mut publish_to_host)),
         Err(_) => "{\"ok\":false,\"error\":\"Invalid UTF-8\"}".into(),
     };
     let out = result.into_bytes().into_boxed_slice();
@@ -178,6 +182,30 @@ pub unsafe extern "C" fn lw_view_run(id: u32, ptr: *const u8, len: usize) -> u64
 #[no_mangle]
 pub extern "C" fn lw_view_close(id: u32) -> u32 {
     VIEWS.with(|v| u32::from(v.close_view(u64::from(id))))
+}
+
+/// Provisional (ADR 0033 step 4, #368): one request on the view cache of source `source` (`descriptor`, `viewKey` or
+/// `leaseToken`, optional `request` and `lease`; `now`, a number, is the host's time and is required).
+///
+/// # Safety
+/// As for `lw_source_open`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_cache_run(source: u32, ptr: *const u8, len: usize) -> u64 {
+    with_text(ptr, len, |text| {
+        VIEWS.with(|v| v.cache_request_text(u64::from(source), text))
+    })
+}
+
+/// Provisional (#368): what the view cache did (`hits`, `misses`, `forks`, `catchUps`, `expiredLeases`, ...), as `lw_run` answers.
+#[no_mangle]
+pub extern "C" fn lw_cache_stats() -> u64 {
+    let out = VIEWS
+        .with(|v| v.cache_stats())
+        .into_bytes()
+        .into_boxed_slice();
+    let size = out.len() as u64;
+    let address = Box::into_raw(out) as *mut u8 as u64;
+    (size << 32) | (address & 0xffffffff)
 }
 
 /// Provisional (ADR 0019, step 4): the memory of one column of the session's last `columns` request, as pointer (low 32

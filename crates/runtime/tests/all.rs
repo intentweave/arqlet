@@ -196,5 +196,9 @@ mod structure_cache;
 mod structured_communities;
 #[path = "text_requests.rs"]
 mod text_requests;
+#[path = "view_cache.rs"]
+mod view_cache;
+#[path = "view_ops.rs"]
+mod view_ops;
 #[path = "views.rs"]
 mod views;

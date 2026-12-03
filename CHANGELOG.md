@@ -5,6 +5,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- Sources, views and the view cache as protocol requests (#396; provisional): `openSource`, `sourceRun`, `closeSource`, `openView`,
+  `viewRun`, `closeView`, `viewCache`, `cacheStats`, `cacheSweep`, `views` (`SharedViewStore::dispatch`, `shared_views::ops`), run by
+  the session process (`layout-command --sessions`), the WASM engine's `lw_run`, `@arqlet/node`'s `run` and the playground backend
+  (`POST /api/views`, keys instead of handles, lease time from the backend's clock). Answers equal the store's methods; `ViewOpRequest`
+  typed by hand in `@arqlet/engine-client`. Defaults and existing requests unchanged.
+- View cache with leases and catch-up on a new source revision (#368, ADR 0033 step 4; provisional): `SharedViewStore::cache_request`
+  (`lw_cache_run` in the WASM engine) keeps views by (source revision, `viewKey`), hands out a held view read-only, runs an edit on a
+  copy made from the held drawing, normalizes edits in the descriptor (the same state has one key), leases a private view for a
+  time to live the host's clock extends, and catches a view on an older revision up (never answered as current). Example host
+  `examples/view-cache/` (stateless HTTP, `QUERY` and `POST`). Defaults unchanged. Measurement:
+  `benchmarks/results/view-cache-368-20261203.md`. `source.cache(request)` in `@arqlet/node` (native `cacheRun`, with the WASM
+  fallback), in the WASM engine and its worker, typed in `@arqlet/engine-client`; the example host runs on `@arqlet/node`.
+- The descriptor reduces edits that cancel (`toggle` of a node twice, `direction` of the same container twice), so the `viewKey` of a view with such an edit pair
+  changes; views without edits keep theirs (reference fingerprints unchanged: 15 views identical).
+
 ## 0.13.0 — 2026-12-02
 
 A release that makes a session a graph cache next to a database. The content of a graph sits in columns with property

@@ -20,6 +20,9 @@
 //! the limit (the limit is then soft), and closing a source closes its views.
 //!
 //! The store holds no thread, clock or I/O: the host decides which thread runs a request.
+mod cache;
+pub mod ops;
+
 use crate::views::{Source, View};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -42,6 +45,10 @@ struct ViewEntry {
     bytes: usize,
     used: u64,
     active: usize,
+    /// Provisional (#368): held by the view cache for any client with this key (read-only; an edit goes to a copy).
+    shared: bool,
+    /// Provisional (#368): the lease that keeps this private view: `(token, ttl, expires)`, in the host's time unit.
+    lease: Option<(String, u64, u64)>,
 }
 
 #[derive(Default)]
@@ -53,6 +60,7 @@ struct Book {
     clock: u64,
     evicted_views: u64,
     evicted_sources: u64,
+    counters: cache::Counters,
 }
 
 impl Book {
@@ -68,10 +76,10 @@ impl Book {
 }
 
 /// The sources and views of a process, shared between threads (`Sync`). Provisional.
-#[derive(Default)]
 pub struct SharedViewStore {
     book: Mutex<Book>,
-    limit: Option<usize>,
+    /// `usize::MAX`: no limit. Atomic so that a host sharing one budget with other stores can move it (`set_limit`).
+    limit: std::sync::atomic::AtomicUsize,
 }
 
 fn unknown(what: &str) -> String {
@@ -99,13 +107,31 @@ fn guarded<R>(work: impl FnOnce() -> R) -> Option<R> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
+impl Default for SharedViewStore {
+    fn default() -> Self {
+        Self::with_limit(None)
+    }
+}
+
 impl SharedViewStore {
     /// A store with a limit in bytes over all its sources and views (`None`: no limit).
     pub fn with_limit(limit: Option<usize>) -> Self {
         SharedViewStore {
             book: Mutex::default(),
-            limit,
+            limit: std::sync::atomic::AtomicUsize::new(limit.unwrap_or(usize::MAX)),
         }
+    }
+
+    fn limit(&self) -> Option<usize> {
+        Some(self.limit.load(std::sync::atomic::Ordering::Relaxed)).filter(|l| *l != usize::MAX)
+    }
+
+    /// Moves the limit in bytes (`None`: no limit). Takes effect at the next request that grows the store.
+    pub fn set_limit(&self, limit: Option<usize>) {
+        self.limit.store(
+            limit.unwrap_or(usize::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     fn book(&self) -> MutexGuard<'_, Book> {
@@ -212,6 +238,8 @@ impl SharedViewStore {
                         bytes,
                         used,
                         active: 0,
+                        shared: false,
+                        lease: None,
                     },
                 );
                 self.keep_within_limit(&mut book, Some(id), Some(source));
@@ -446,13 +474,17 @@ impl SharedViewStore {
         current_view: Option<u64>,
         current_source: Option<u64>,
     ) {
-        let Some(limit) = self.limit else { return };
+        let limit = self.limit.load(std::sync::atomic::Ordering::Relaxed);
+        if limit == usize::MAX {
+            return;
+        }
         while book.bytes() > limit {
             let view = book
                 .views
                 .iter()
                 .filter(|(id, v)| Some(**id) != current_view && v.active == 0 && v.bytes > 0)
-                .min_by_key(|(id, v)| (v.used, **id))
+                // Leased views go last (a client keeps changing them), then least recently used.
+                .min_by_key(|(id, v)| (v.lease.is_some(), v.used, **id))
                 .map(|(id, _)| *id);
             if let Some(id) = view {
                 book.views.remove(&id);
