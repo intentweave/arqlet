@@ -79,6 +79,11 @@ partial answer (`overBudget`, below).
   number of paths cannot show, which for ids needs a sort on the id: `MATCH (a {id: 'x'})-[*1..6]-(b) RETURN DISTINCT id(b) AS i
   ORDER BY i` is breadth first, while `... RETURN DISTINCT b.id` without the `ORDER BY` walks every path (its rows come in the
   order of the walk). Also breadth first: `WITH id(b) AS i ORDER BY i RETURN collect(DISTINCT i)` and `count(DISTINCT id(b))`.
+- Which way a query goes is visible (provisional, #411): start the query with `EXPLAIN` (or pass `explain: true`) and the answer is the
+  plan as text in `plan` (no rows, nothing runs); pass `plan: true` and the query runs and the answer has `plan` and `steps` (the
+  steps of work the run counted, the measure `maxSteps` limits). The plan names the seek of each scan, the `ORDER BY ... LIMIT` form and,
+  for every variable-length step, `breadth-first reach` or `path walk` with the reason it walks (for example `min >= 2`, or a projection
+  that is not an id). Without these fields the answer is as before.
 - A query text is at most 65 536 bytes, and the parser refuses deep nesting (brackets, `NOT`, long operator chains).
 - A computed value holds at most 16 MiB. The memory of a query as a whole (many rows of large values) is not limited,
   and the step budget counts the items a list comprehension visits, not the size of the values it copies.

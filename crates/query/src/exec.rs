@@ -115,6 +115,20 @@ pub fn execute_partial_report(
     run_plan(plan, store, params, limits, true)
 }
 
+/// [`execute_partial_report`] (with `partial`) or [`execute`] (without) that also gives the steps the run counted, whether it
+/// succeeded or not (provisional, #411): deterministic, the primary measure of the work a query did. A run that failed on the
+/// work budget counts one step more than the budget. Not part of the answer unless a host asks for it.
+pub fn execute_counted(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> (Result<(ResultSet, bool, bool), QueryError>, u64) {
+    let (result, steps) = run_plan_counted(plan, store, params, limits, partial);
+    (result, steps)
+}
+
 fn run_plan(
     plan: &Plan,
     store: &dyn GraphStore,
@@ -122,6 +136,16 @@ fn run_plan(
     limits: Limits,
     partial: bool,
 ) -> Result<(ResultSet, bool, bool), QueryError> {
+    run_plan_counted(plan, store, params, limits, partial).0
+}
+
+fn run_plan_counted(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> (Result<(ResultSet, bool, bool), QueryError>, u64) {
     let run = Run {
         budget: Cell::new(limits.max_steps),
         nested: Cell::new(0),
@@ -138,8 +162,10 @@ fn run_plan(
         adj: RefCell::new(Adjacency::new(store.node_count())),
         first_only: Cell::new(false),
     };
-    let result = run.run(plan)?;
-    Ok((result, run.truncated.get(), run.exceeded.get()))
+    let result = run
+        .run(plan)
+        .map(|result| (result, run.truncated.get(), run.exceeded.get()));
+    (result, run.steps.get())
 }
 
 struct Run<'a> {
@@ -2256,7 +2282,7 @@ impl Eq for Ranked<'_> {}
 
 /// The first operation `Filter` of the `WHERE` of the pattern a scan starts: after only relationships, node checks and
 /// other scans (nothing that could change or end the rows for a reason of its own, #379).
-fn later_filter(ops: &[Op]) -> Option<&Expr> {
+pub(crate) fn later_filter(ops: &[Op]) -> Option<&Expr> {
     for op in ops {
         match op {
             Op::Expand(_) | Op::CheckNode { .. } | Op::ScanNodes { .. } => {}
@@ -2270,7 +2296,7 @@ fn later_filter(ops: &[Op]) -> Option<&Expr> {
 /// The expression `X` of the leftmost conjunct `n.id = X` (or `X = n.id`, `id(n) = X`, `elementId(n) = X`), or with `true`
 /// `n.id IN X` (also `id(n) IN X`), of a `WHERE`, for the variable in `slot`. When that conjunct is not true the whole
 /// condition is not true, so a row it rejects needs no evaluation of the rest.
-fn id_conjunct(filter: &Expr, slot: Slot) -> Option<(&Expr, bool)> {
+pub(crate) fn id_conjunct(filter: &Expr, slot: Slot) -> Option<(&Expr, bool)> {
     let is_id = |e: &Expr| match e {
         Expr::Property(base, key) => key == "id" && **base == Expr::Slot(slot),
         Expr::Call(Function::Id, args) => matches!(args.as_slice(), [Expr::Slot(s)] if *s == slot),
@@ -2585,14 +2611,26 @@ impl Acc {
 ///
 /// Anything else keeps the path-by-path walk, whose rows, their number and their order are the specified ones.
 fn reach_only(plan: &Plan, i: usize) -> bool {
+    reach_decision(plan, i).is_ok()
+}
+
+/// [`reach_only`] with its reason (provisional, #411): `Ok(())` when the step goes breadth first, else why it stays on the
+/// path-by-path walk. The reasons are fixed strings (the plan text shows them, so they are part of the output).
+pub(crate) fn reach_decision(plan: &Plan, i: usize) -> Result<(), &'static str> {
     let Op::Expand(x) = &plan.ops[i] else {
-        return false;
+        return Err("not a variable-length step");
     };
     let Some((min, _)) = x.hops else {
-        return false;
+        return Err("not a variable-length step");
     };
-    if min > 1 || x.rel_bound || plan.columns.iter().any(|c| c.slot == x.rel) {
-        return false;
+    if min > 1 {
+        return Err("min >= 2 (edge uniqueness makes (node, depth) states inexact)");
+    }
+    if x.rel_bound {
+        return Err("the list of edges is bound already");
+    }
+    if plan.columns.iter().any(|c| c.slot == x.rel) {
+        return Err("the list of edges of the path is returned");
     }
     let mentions = |e: &Expr, slots: &[Slot]| {
         let mut found = false;
@@ -2606,7 +2644,7 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
         match op {
             Op::Filter(e) => {
                 if mentions(e, &[x.rel]) {
-                    return false;
+                    return Err("a filter reads the list of edges of the path");
                 }
             }
             Op::Project {
@@ -2615,7 +2653,7 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
             } => {
                 for (e, slot) in items {
                     if *slot == x.rel || mentions(e, &[x.rel]) {
-                        return false;
+                        return Err("a projection reads the list of edges of the path");
                     }
                     if mentions(e, &tainted) {
                         tainted.push(*slot);
@@ -2673,7 +2711,24 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         _ => rest = false,
                     }
                 }
-                return plain && covered && blind && columns && rest;
+                if !plain {
+                    return Err(
+                        "non-id projection (a property or expression of the end node, or the path)",
+                    );
+                }
+                if !covered {
+                    return Err("ORDER BY does not cover every projected column");
+                }
+                if !blind {
+                    return Err("ORDER BY reads the end node or the path");
+                }
+                if !columns {
+                    return Err("a returned column depends on the step");
+                }
+                if !rest {
+                    return Err("an operation after the projection is not SKIP, LIMIT, DISTINCT or a count over plain slots");
+                }
+                return Ok(());
             }
             Op::Sort(keys) => {
                 // `WITH id(b) AS i ORDER BY i RETURN collect(DISTINCT i)` (or `count`): the ids come out in the order of the
@@ -2684,14 +2739,16 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                     aggregates,
                 }) = plan.ops.get(j + 1)
                 else {
-                    return false;
+                    return Err(
+                        "ORDER BY without a DISTINCT aggregate after it (the rows would keep the walk's order)",
+                    );
                 };
                 let primary = match keys.first().map(|k| &k.expr) {
                     Some(Expr::Slot(s)) if ids.contains(s) => *s,
-                    _ => return false,
+                    _ => return Err("the primary ORDER BY key is not the id of the end node"),
                 };
                 let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &[x.rel]);
-                return keys[1..].iter().all(|k| !reads(&k.expr))
+                let ok = keys[1..].iter().all(|k| !reads(&k.expr))
                     && groups.is_empty()
                     && aggregates.iter().all(|a| {
                         matches!(a.func, AggFunc::Count | AggFunc::Collect)
@@ -2703,9 +2760,14 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         .columns
                         .iter()
                         .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
+                return if ok {
+                    Ok(())
+                } else {
+                    Err("the aggregate after ORDER BY is not count/collect(DISTINCT id of the end node)")
+                };
             }
             Op::Aggregate { keys, aggregates } => {
-                return keys.iter().all(|(e, slot)| {
+                let ok = keys.iter().all(|(e, slot)| {
                     *slot != x.rel && !mentions(e, &tainted) && !mentions(e, &[x.rel])
                 }) && aggregates.iter().all(|a| {
                     a.func == AggFunc::Count
@@ -2713,31 +2775,48 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                         && a.slot != x.rel
                         && a.arg.as_ref().is_some_and(|e| !mentions(e, &[x.rel]))
                 });
+                return if ok {
+                    Ok(())
+                } else {
+                    Err("the aggregation is not count(DISTINCT x) grouped by nothing the step binds")
+                };
             }
-            _ => return false,
+            _ => {
+                return Err(
+                    "an operation after the step is not a filter, projection or aggregation",
+                )
+            }
         }
     }
-    false
+    Err("no DISTINCT projection or count(DISTINCT) after the step: every path is returned")
 }
 
 /// Whether the variable-length step at `i` of an existence test may go breadth first: nothing after it reads the edges of
 /// its path (the rest are steps and filters that neither name its relationship slot nor must differ from it).
 fn exists_reach(plan: &Plan, i: usize) -> bool {
+    exists_decision(plan, i).is_ok()
+}
+
+/// [`exists_reach`] with its reason (provisional, #411).
+pub(crate) fn exists_decision(plan: &Plan, i: usize) -> Result<(), &'static str> {
     let Op::Expand(x) = &plan.ops[i] else {
-        return false;
+        return Err("not a variable-length step");
     };
     let Some((min, _)) = x.hops else {
-        return false;
+        return Err("not a variable-length step");
     };
-    if min > 1 || x.rel_bound {
-        return false;
+    if min > 1 {
+        return Err("min >= 2");
+    }
+    if x.rel_bound {
+        return Err("the list of edges is bound already");
     }
     let mentions = |e: &Expr| {
         let mut found = false;
         expr_slots(e, &mut |s| found |= s == x.rel);
         found
     };
-    plan.ops[i + 1..].iter().all(|op| match op {
+    let ok = plan.ops[i + 1..].iter().all(|op| match op {
         Op::Filter(e) => !mentions(e),
         Op::CheckNode { props, .. } => props.iter().all(|(_, e)| !mentions(e)),
         Op::Expand(y) => {
@@ -2746,7 +2825,12 @@ fn exists_reach(plan: &Plan, i: usize) -> bool {
                 && y.props.iter().chain(&y.to_props).all(|(_, e)| !mentions(e))
         }
         _ => false,
-    })
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err("something after the step reads the list of edges or is not a filter, node check or step")
+    }
 }
 
 /// The slot whose element's id `e` reads: `id(x)`, `elementId(x)` or `x.id`. The store's `id` is a string (see

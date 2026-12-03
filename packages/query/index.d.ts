@@ -42,6 +42,10 @@ export interface QueryInit {
    * budget gives the same answer.
    */
   overBudget?: 'error' | 'answer';
+  /** Provisional (#411): the query runs and the answer carries `plan` (see {@link QueryAnswer}). */
+  plan?: boolean;
+  /** Provisional (#411): the plan only, nothing runs; the same as starting the query with `EXPLAIN`. */
+  explain?: boolean;
 }
 
 /**
@@ -77,6 +81,16 @@ export interface QueryAnswer {
   graph: {nodes: number; edges: number};
   /** Payload entries for ids the graph does not have (or unresolved edges), ignored by the query. */
   ignoredContent?: number;
+  /**
+   * Provisional (#411): with `plan: true`, `explain: true` or a query that starts with `EXPLAIN`: the plan as text, one operator
+   * per line, indented by nesting, with the way each variable-length step and each seek goes and why a fast path was not
+   * taken. Deterministic (the same natively and in WASM). Without them the answer has no `plan`.
+   */
+  plan?: string;
+  /** Provisional (#411): with `plan: true`, the steps of work the run counted (deterministic; the measure `maxSteps` limits). */
+  steps?: number;
+  /** Provisional (#411): `true` when only the plan was asked for: nothing ran, `rows` is empty. */
+  explain?: boolean;
   /** Only with `overBudget: 'answer'`: whether the rows are partial because the work budget ran out. */
   truncated?: boolean;
   /** Only with `overBudget: 'answer'` and only when true (#406): the rows are complete, but the query needed more than `maxSteps` (the operations after the expansion ran into the extended allowance). Never together with `truncated: true`. */

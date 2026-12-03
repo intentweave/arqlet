@@ -124,3 +124,26 @@ test('the package does not bring the layout engine', () => {
   const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
   assert.deepEqual(Object.keys(manifest.dependencies), ['@arqlet/contracts'], 'types only: no engine package');
 });
+
+test('the plan is asked for with EXPLAIN, explain or plan, and left out otherwise (#411)', {skip}, async () => {
+  const engine = await loadQueryEngine(wasm);
+  engine.load(graph, {payload});
+  const q = "MATCH (a {id: 'main'})-[*1..3]->(b) RETURN count(DISTINCT b) AS c";
+  const plain = engine.query(q);
+  assert.equal(plain.plan, undefined);
+  assert.equal(plain.explain, undefined);
+  assert.equal(plain.steps, undefined);
+  const run = engine.query(q, {plan: true});
+  assert.match(run.plan, /id seek/);
+  assert.match(run.plan, /breadth-first reach/);
+  assert.equal(typeof run.steps, 'number');
+  assert.deepEqual(run.rows, plain.rows);
+  for (const asked of [engine.query(`EXPLAIN ${q}`), engine.query(q, {explain: true})]) {
+    assert.equal(asked.explain, true);
+    assert.equal(asked.plan, run.plan);
+    assert.deepEqual([asked.rowCount, asked.rows, asked.columns], [0, [], ['c']]);
+  }
+  const walk = engine.query("MATCH (a {id: 'main'})-[r*2..3]->(b) RETURN b", {explain: true});
+  assert.match(walk.plan, /path walk \(edge-unique DFS\): min >= 2/);
+  assert.equal(engine.query('PROFILE MATCH (n) RETURN n').ok, false);
+});

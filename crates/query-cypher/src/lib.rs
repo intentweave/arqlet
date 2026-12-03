@@ -32,6 +32,48 @@ pub fn run(
     execute(&lower(query)?, store, params, limits)
 }
 
+/// Splits a leading `EXPLAIN` from a query (provisional, #411): `(true, the query with the keyword blanked)` when the query
+/// starts with the keyword `EXPLAIN` (after white space and comments), else `(false, the query as it is)`. It reads the first
+/// word only, so it costs nothing in proportion to the query and no query is parsed for it. The text keeps its length, so that
+/// positions in messages stay those of the original. `PROFILE` and `CYPHER` options are left in place and stay unsupported; a
+/// query beyond [`MAX_QUERY_BYTES`] is returned as it is (the lowering refuses it before parsing); a text that does not parse
+/// after the keyword is refused by the lowering as ever.
+pub fn split_explain(query: &str) -> (bool, String) {
+    let keep = || (false, query.to_string());
+    if query.len() > MAX_QUERY_BYTES {
+        return keep();
+    }
+    let mut rest = query;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(after) = trimmed.strip_prefix("//") {
+            rest = after.find('\n').map_or("", |n| &after[n..]);
+        } else if let Some(after) = trimmed.strip_prefix("/*") {
+            match after.find("*/") {
+                Some(n) => rest = &after[n + 2..],
+                None => return keep(),
+            }
+        } else {
+            rest = trimmed;
+            break;
+        }
+    }
+    let at = query.len() - rest.len();
+    let word = rest.as_bytes().get(..7);
+    let ends = rest[7.min(rest.len())..]
+        .chars()
+        .next()
+        .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    if !word.is_some_and(|w| w.eq_ignore_ascii_case(b"explain")) || !ends {
+        return keep();
+    }
+    let mut text = String::with_capacity(query.len());
+    text.push_str(&query[..at]);
+    text.push_str("       ");
+    text.push_str(&query[at + 7..]);
+    (true, text)
+}
+
 /// The longest query accepted, in bytes (provisional). decypher itself refuses expressions nested deeper than 128 levels.
 pub const MAX_QUERY_BYTES: usize = 64 * 1024;
 
@@ -473,6 +515,30 @@ mod tests {
             None
         );
         assert_eq!(class("MATCH TRAIL (a)-->(b) RETURN b"), None);
+    }
+
+    #[test]
+    fn a_leading_explain_is_split_off_and_the_rest_lowers() {
+        let (explain, rest) = split_explain("explain  MATCH (n) RETURN n");
+        assert!(explain);
+        assert_eq!(rest.len(), "explain  MATCH (n) RETURN n".len());
+        assert!(lower(&rest).is_ok());
+        let (explain, rest) = split_explain("MATCH (n) RETURN n");
+        assert!(!explain);
+        assert_eq!(rest, "MATCH (n) RETURN n");
+        // PROFILE stays unsupported; a syntax error is left to the lowering.
+        assert!(!split_explain("PROFILE MATCH (n) RETURN n").0);
+        // After white space and comments, and only the whole word.
+        assert!(split_explain("  // c\n /* d */ EXPLAIN MATCH (n) RETURN n").0);
+        assert!(!split_explain("EXPLAINED MATCH (n) RETURN n").0);
+        assert!(!split_explain("MATCH (n) RETURN n // EXPLAIN").0);
+        // A query beyond the size limit is not looked at; the lowering refuses it before parsing.
+        let long = format!("EXPLAIN MATCH (n) RETURN n{}", " ".repeat(MAX_QUERY_BYTES));
+        assert!(!split_explain(&long).0);
+        assert!(lower(&long).is_err());
+        // The keyword alone or with a broken rest is a syntax error of the lowering, as ever.
+        let (explain, rest) = split_explain("EXPLAIN MATCH (");
+        assert!(explain && lower(&rest).is_err());
     }
 
     #[test]
