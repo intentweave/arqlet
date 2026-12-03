@@ -2349,7 +2349,9 @@ fn plan_port_offsets(
         Some((r as f64 + ((n - 1. - k as f64) + 0.5) / n) / plan.ranks.len() as f64)
     };
     let mut sides: BTreeMap<(String, bool), Vec<(f64, String, bool)>> = BTreeMap::new();
-    for (e, edge) in graph.edges.iter().enumerate() {
+    // Only an edge with an end among the area's children counts; the others have none inside the area.
+    for e in index.edges_touching(area) {
+        let edge = &graph.edges[e];
         let Some(target) = edge.target.as_deref() else {
             continue;
         };
