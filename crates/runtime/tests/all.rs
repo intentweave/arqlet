@@ -204,5 +204,7 @@ mod text_requests;
 mod view_cache;
 #[path = "view_ops.rs"]
 mod view_ops;
+#[path = "view_props.rs"]
+mod view_props;
 #[path = "views.rs"]
 mod views;

@@ -20,6 +20,7 @@ members = [
     "crates/query-cli",
     "crates/query-json",
     "crates/query-wasm",
+    "crates/testkit",
 ]
 
 [workspace.package]
@@ -49,6 +50,8 @@ arqlet-query = { path = "crates/query", version = "=0.13.0" }
 arqlet-query-cypher = { path = "crates/query-cypher", version = "=0.13.0" }
 arqlet-query-model = { path = "crates/query-model", version = "=0.13.0" }
 arqlet-query-json = { path = "crates/query-json", version = "=0.13.0" }
+# Test only (#385), `publish = false`: a path without a version, so that a published crate drops it as a dev-dependency.
+arqlet-testkit = { path = "crates/testkit" }
 
 [profile.release]
 lto = "thin"

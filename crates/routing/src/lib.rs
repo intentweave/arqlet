@@ -2996,6 +2996,8 @@ fn search_grid(
 }
 
 #[cfg(test)]
+mod properties;
+#[cfg(test)]
 mod tests {
     use super::*;
     fn r(points: &[(f64, f64)]) -> Route {

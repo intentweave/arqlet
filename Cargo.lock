@@ -45,6 +45,7 @@ dependencies = [
  "arqlet-model",
  "arqlet-routing",
  "arqlet-scene",
+ "arqlet-testkit",
  "arqlet-topology",
  "serde_json",
 ]
@@ -91,6 +92,7 @@ name = "arqlet-query-cypher"
 version = "0.13.0"
 dependencies = [
  "arqlet-query",
+ "arqlet-testkit",
  "decypher",
  "serde_json",
 ]
@@ -145,6 +147,7 @@ name = "arqlet-routing"
 version = "0.13.0"
 dependencies = [
  "arqlet-model",
+ "arqlet-testkit",
 ]
 
 [[package]]
@@ -160,6 +163,7 @@ dependencies = [
  "arqlet-reference",
  "arqlet-routing",
  "arqlet-scene",
+ "arqlet-testkit",
  "arqlet-view",
  "serde",
  "serde_json",
@@ -174,6 +178,10 @@ dependencies = [
  "serde_json",
  "ts-rs",
 ]
+
+[[package]]
+name = "arqlet-testkit"
+version = "0.13.0"
 
 [[package]]
 name = "arqlet-topology"
