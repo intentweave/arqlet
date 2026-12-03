@@ -88,3 +88,14 @@ Ten cycles (4 toggles each), all toggles local: the drawing after every cycle is
 75 478, bends 212 and 3 916, 0 line-node hits, 0 geometry issues; time per cycle 3.4 to 4.8 ms (2 772) and 59.5 to 61.6 ms (11 781).
 Before the close-up one collapse already left 2.0 (3k) and 1.15 (12k) times the area (rows above of the first run); cycles
 were not run on that version, so its drift over ten cycles is not measured.
+
+## Fix after the review of PR 421 (ports off the border)
+
+Fuzzing found toggles after which a port lay far outside its box (a lane of a container's border node, plan geometry that a
+push moved with the boxes but not with the container's size). Fix: a toggle no longer takes lanes for the ports of containers
+(the order is the plan's keys, the ports are spread along the side), and `complete` declines when a route end is not on the
+border of its box on its port's side or the route does not leave the box there. Fuzz (`review421/fuzz.py` over random
+three-level graphs, 10 toggles each, `levelOfDetail` depth 0): 3 090 and 3 570 toggles, 99.6 % and 99.8 % local, 0 hits
+(ports off the border, slanted routes, routes through boxes, overlaps, children outside their parent). Re-measurement at 11 781
+nodes (min of 5, load 8 with two other jobs running): expand-top 24.5 ms, collapse-top 17.4, expand-deep 29.7, collapse-deep
+28.8, expand-top-second 34.3, all local; crossings and bends as in the tables above (75 478 / 3 936 for expand-top).

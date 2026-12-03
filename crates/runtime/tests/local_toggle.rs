@@ -229,3 +229,201 @@ fn collapse_closes_up_and_cycles_do_not_drift() {
     assert_valid(&b);
     assert_eq!(b, toggled(&toggled(&toggled(&start, "p1"), "p2"), "p1"));
 }
+
+/// Absolute boxes (x, y, width, height) of the snapshot's nodes.
+fn absolute(s: &Value) -> std::collections::BTreeMap<String, (f64, f64, f64, f64)> {
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let boxes = s["boxes"].as_object().unwrap();
+    let parent = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["parentId"].as_str().map(String::from))
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (id, b) in boxes {
+        let (mut x, mut y) = (num(&b["x"]), num(&b["y"]));
+        let mut at = parent(id);
+        while let Some(p) = at {
+            x += num(&boxes[&p]["x"]);
+            y += num(&boxes[&p]["y"]);
+            at = parent(&p);
+        }
+        out.insert(id.clone(), (x, y, num(&b["width"]), num(&b["height"])));
+    }
+    out
+}
+
+/// Every route end lies on the border of its box and leaves it on the side of its port; no route runs through the inside of a
+/// box that is not an end of the edge or a container of one (the corners of the crossing are the router's business).
+fn assert_geometry(s: &Value, what: &str) {
+    let a = absolute(s);
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let parent = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["parentId"].as_str().map(String::from))
+    };
+    let ancestors = |id: &str| {
+        let mut set = vec![id.to_string()];
+        let mut at = parent(id);
+        while let Some(p) = at {
+            set.push(p.clone());
+            at = parent(&p);
+        }
+        set
+    };
+    let edges = s["graph"]["edges"].as_array().unwrap();
+    for e in edges.iter().filter(|e| !e["target"].is_null()) {
+        let route = s["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == e["id"])
+            .unwrap();
+        let pts: Vec<(f64, f64)> = route["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (num(&p["x"]), num(&p["y"])))
+            .collect();
+        for (end, at, next) in [
+            ("source", pts[0], pts[1]),
+            ("target", pts[pts.len() - 1], pts[pts.len() - 2]),
+        ] {
+            let node = e[end].as_str().unwrap();
+            let port = s["resolvedPorts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["edgeId"] == e["id"] && p["endpoint"] == end)
+                .unwrap();
+            let (x, y, w, h) = a[node];
+            let eps = 1e-3;
+            let (in_x, in_y) = (
+                at.0 >= x - eps && at.0 <= x + w + eps,
+                at.1 >= y - eps && at.1 <= y + h + eps,
+            );
+            let ok = match port["side"].as_str().unwrap() {
+                "left" => (at.0 - x).abs() < eps && in_y && next.0 < at.0 - eps,
+                "right" => (at.0 - x - w).abs() < eps && in_y && next.0 > at.0 + eps,
+                "top" => (at.1 - y).abs() < eps && in_x && next.1 < at.1 - eps,
+                _ => (at.1 - y - h).abs() < eps && in_x && next.1 > at.1 + eps,
+            };
+            assert!(
+                ok,
+                "{what}: {end} of {} is off the border of {node}: {at:?} box {:?}",
+                e["id"], a[node]
+            );
+        }
+        let own: Vec<String> = ancestors(e["source"].as_str().unwrap())
+            .into_iter()
+            .chain(ancestors(e["target"].as_str().unwrap()))
+            .collect();
+        for w in pts.windows(2) {
+            let (x0, x1) = (w[0].0.min(w[1].0), w[0].0.max(w[1].0));
+            let (y0, y1) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            for (id, (x, y, bw, bh)) in &a {
+                if own.contains(id) {
+                    continue;
+                }
+                let inside =
+                    x1 > x + 1e-3 && x0 < x + bw - 1e-3 && y1 > y + 1e-3 && y0 < y + bh - 1e-3;
+                assert!(!inside, "{what}: route of {} runs through {id}", e["id"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn ports_stay_on_the_border_seed_128() {
+    // Found by fuzzing PR 421: a lane of a container's border node, pushed beyond the container, put a port far outside its box.
+    let graph: Value = serde_json::from_str(include_str!("local_toggle_seed128.json")).unwrap();
+    let r = call(json!({"op": "import", "graph": graph, "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let mut s = r["snapshot"].clone();
+    for id in ["p0", "p0f2", "p1", "p0f2", "p0f3", "p0f1"] {
+        s = toggled(&s, id);
+        assert_geometry(&s, id);
+        assert_no_overlap(&s);
+    }
+}
+
+/// A small deterministic generator (an LCG) of graphs of three levels, and a fixed walk of toggles over each.
+fn fuzz_graph(seed: u64) -> (Value, Vec<String>, u64) {
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = move |bound: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % bound.max(1)
+    };
+    let (mut nodes, mut edges, mut leaves, mut containers) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for p in 0..3 + next(3) {
+        let pid = format!("p{p}");
+        nodes.push(json!({"id": pid, "kind": "package", "label": pid}));
+        containers.push(pid.clone());
+        for f in 0..1 + next(4) {
+            let fid = format!("{pid}f{f}");
+            nodes.push(json!({"id": fid, "kind": "file", "label": fid, "parentId": pid}));
+            containers.push(fid.clone());
+            for s in 0..1 + next(5) {
+                let sid = format!("{fid}s{s}");
+                nodes.push(json!({"id": sid, "kind": "fn", "label": sid, "parentId": fid}));
+                leaves.push(sid);
+            }
+        }
+    }
+    for i in 0..leaves.len() as u64 + next(leaves.len() as u64) {
+        let (a, b) = (
+            next(leaves.len() as u64) as usize,
+            next(leaves.len() as u64) as usize,
+        );
+        edges.push(json!({"id": format!("e{i}"), "kind": "calls", "source": leaves[a], "target": leaves[b]}));
+    }
+    let walk = next(1 << 40);
+    (json!({"nodes": nodes, "edges": edges}), containers, walk)
+}
+
+#[test]
+fn deterministic_fuzz_keeps_ports_on_borders_and_overlaps_out() {
+    let mut local = 0;
+    let mut total = 0;
+    for seed in 0..8u64 {
+        let (graph, containers, walk) = fuzz_graph(seed);
+        let r = call(json!({"op": "import", "graph": graph, "limit": 100,
+            "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
+        assert_eq!(r["ok"], true, "{r}");
+        let mut s = r["snapshot"].clone();
+        let mut w = walk;
+        for step in 0..16 {
+            w = w
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let id = &containers[((w >> 33) % containers.len() as u64) as usize];
+            let visible = s["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["id"] == id.as_str());
+            if !visible {
+                continue;
+            }
+            s = toggled(&s, id);
+            total += 1;
+            if diagnostic(&s, "Local toggle:").is_some() {
+                local += 1;
+            }
+            let what = format!("seed {seed} step {step} {id}");
+            assert_geometry(&s, &what);
+            assert_no_overlap(&s);
+        }
+    }
+    assert!(total >= 60, "{total} toggles");
+    assert!(local * 10 >= total * 8, "{local} of {total} local");
+}

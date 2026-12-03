@@ -5913,6 +5913,30 @@ fn compute_once(
                 .with_flow_sides(options.layered_construction)
                 .with_loop_space(options.loop_space)
         });
+        // The lanes of a container's border nodes are plan geometry (the border node's place in the container's frame). A push
+        // moves the plan's dummies with the boxes but not with the container's own size, so such a lane can lie beyond the
+        // container's side: a toggle takes the order of the plan's keys and spreads the ports of a container along its side
+        // (the edges at a container's border are lifted ones, which do not continue inside).
+        let mut lanes =
+            layered_plan::port_lanes(&run.plans, resolving, &absolute_all(resolving, &boxes));
+        if toggled.is_some() {
+            let containers: BTreeSet<&str> = resolving
+                .nodes
+                .iter()
+                .filter_map(|n| n.parent_id.as_deref())
+                .collect();
+            let ends: BTreeMap<&str, (&str, Option<&str>)> = resolving
+                .edges
+                .iter()
+                .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+                .collect();
+            lanes.retain(|(edge, source), _| {
+                ends.get(edge.as_str()).is_none_or(|(s, t)| {
+                    let end = if *source { Some(*s) } else { *t };
+                    !end.is_some_and(|n| containers.contains(n))
+                })
+            });
+        }
         let resolved = resolving_context
             .as_ref()
             .unwrap_or(&port_context)
@@ -5923,11 +5947,7 @@ fn compute_once(
                 resolving,
                 options.single_pass,
             ))
-            .with_lanes(layered_plan::port_lanes(
-                &run.plans,
-                resolving,
-                &absolute_all(resolving, &boxes),
-            ))
+            .with_lanes(lanes)
             .resolve_with(
                 &boxes,
                 options.port_placement,

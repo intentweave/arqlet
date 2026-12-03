@@ -587,6 +587,43 @@ pub(crate) fn complete(
         {
             return Err(format!("route of {} is not orthogonal", route.id));
         }
+        // Each end lies on the border of its box, on the side of its port, and the route leaves the box there.
+        let n = route.points.len();
+        if n < 2 {
+            return Err(format!("route of {} has one point", route.id));
+        }
+        for (port, at, next) in [
+            (s, &route.points[0], &route.points[1]),
+            (t, &route.points[n - 1], &route.points[n - 2]),
+        ] {
+            let Some(r) = new.get(&port.node_id) else {
+                return Err(format!("no box for the end of {}", route.id));
+            };
+            let (within_x, within_y) = (
+                at.x >= r.x - EPS && at.x <= r.x + r.width + EPS,
+                at.y >= r.y - EPS && at.y <= r.y + r.height + EPS,
+            );
+            let leaves = match port.side {
+                arqlet_model::PortSide::Left => {
+                    (at.x - r.x).abs() < EPS && within_y && next.x < at.x - EPS
+                }
+                arqlet_model::PortSide::Right => {
+                    (at.x - (r.x + r.width)).abs() < EPS && within_y && next.x > at.x + EPS
+                }
+                arqlet_model::PortSide::Top => {
+                    (at.y - r.y).abs() < EPS && within_x && next.y < at.y - EPS
+                }
+                arqlet_model::PortSide::Bottom => {
+                    (at.y - (r.y + r.height)).abs() < EPS && within_x && next.y > at.y + EPS
+                }
+            };
+            if !leaves {
+                return Err(format!(
+                    "an end of {} is not on its box's border where the route leaves it",
+                    route.id
+                ));
+            }
+        }
     }
     let mut drawing = input.clone();
     drawing.routes = routes;
