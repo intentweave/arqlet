@@ -604,6 +604,32 @@ named refusals); `crates/query-cypher/tests/exists.rs`: equality with `OPTIONAL 
 (and `k > 0`) on seeded random graphs with loops, parallel edges and cycles (ten pattern forms, all four spellings), early stop
 and deterministic budget, null variables; the demand test above. Measurement: `benchmarks/results/query-exists-20261130.md`.
 
+## Plans visible, and the shape matrix (#411, 2026-12-03)
+
+Provisional. Which way a query goes was only visible in the executor's code: the same question could be an answer or a step limit
+depending on its spelling. `arqlet_query::explain(plan, store, params)` writes the plan as text without running it:
+
+- one line per operator, indented by nesting; variables are slots (`s0`, ...), columns are named;
+- a node scan names its seek (`id seek`, `property-index seek`, `range seek`, `STARTS WITH seek`, `label index scan`, `full scan`),
+  probed on the store with the constants of the query, so it says what that store does (a store without indexes says `full scan`);
+- `ORDER BY ... LIMIT` is `OrderedIndexPage` (read from the store's order), `top-k heap` (when more rows than `skip + limit` arrive) or
+  the full stable sort; `count` shapes served from the label index are `LabelCounts`;
+- a variable-length step is `breadth-first reach (visited set)` or `path walk (edge-unique DFS): <reason>`. The reason comes from
+  `reach_decision` (and `exists_decision` inside `EXISTS`), the functions the executor itself calls, so text and execution cannot
+  drift apart; the reasons are fixed strings.
+
+What depends on the data at run time (the heap, an ordered page that is a cut of the rows, the work budget) is written as a condition,
+not as an outcome. The text is a function of plan, constants and store capabilities only: identical natively and in WASM.
+
+Surface: a query that starts with `EXPLAIN` (decypher parses it as a query option; `split_explain` blanks the keyword, the rest lowers as
+usual) or the request field `explain: true` answers `{ok, explain: true, plan, columns, rowCount: 0, rows: [], nodes: [], edges:
+[], graph}`; the request field `plan: true` runs the query and adds `plan` and `steps` (`execute_counted`: the deterministic steps of
+the run). Neither is present by default: answers are unchanged. `PROFILE` and `CYPHER` options stay unsupported.
+
+The shape matrix (`crates/runtime/tests/query_shape_matrix.rs`, ignored; results in `benchmarks/results/query-shape-matrix-20261203.md`)
+runs every traversal shape (direction, depth, `min`, what is returned) and 39 other shapes over four graph shapes at two sizes through
+the operation, recording plan, steps, rows, time and the error per cell; the gaps it shows are mapped to issues in the results file.
+
 ## Not decided here
 
 - Syntax and scoring of search operators; hybrid ranking; embedding source.

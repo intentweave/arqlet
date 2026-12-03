@@ -726,3 +726,108 @@ fn a_cancelled_query_stops_between_steps_and_changes_nothing() {
         before.to_string()
     );
 }
+
+/// #411: the plan as text, through the operation. `plan: true` adds it to a run, `EXPLAIN` (or `explain: true`) answers with
+/// it and nothing else, and without either the answer has no `plan` and is as before.
+#[test]
+fn the_plan_is_asked_for_by_explain_or_plan_and_changes_nothing_else() {
+    let mut s = session();
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {
+        "pkg": {"loc": 1, "tag": "t0"}, "a": {"loc": 2, "tag": "t1"},
+        "b": {"loc": 3, "tag": "t1"}, "x": {"loc": 4, "tag": "u"}}}})));
+    let ask = |s: &mut EngineSession, extra: Value| {
+        let mut v = json!({"op": "query"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        s.run_value(&v)
+    };
+    let q = "MATCH (n) WHERE n.loc >= 3 RETURN n.id";
+    let plain = ok(ask(&mut s, json!({"query": q})));
+    assert!(
+        plain.get("plan").is_none() && plain.get("explain").is_none(),
+        "{plain}"
+    );
+    // `plan: true` runs the query and adds the text; the rest of the answer is the plain one.
+    let with = ok(ask(&mut s, json!({"query": q, "plan": true})));
+    let mut rest = with.clone();
+    let text = rest.as_object_mut().unwrap().remove("plan").unwrap();
+    // With the plan comes the count of steps of the run (deterministic): the same for the same query.
+    let steps = rest.as_object_mut().unwrap().remove("steps").unwrap();
+    assert!(steps.as_u64().unwrap() > 0, "{with}");
+    assert_eq!(
+        ok(ask(&mut s, json!({"query": q, "plan": true})))["steps"],
+        steps
+    );
+    assert_eq!(rest, plain);
+    assert!(
+        text.as_str()
+            .unwrap()
+            .contains("range seek (loc >=, from WHERE)"),
+        "{text}"
+    );
+    // `EXPLAIN` and `explain: true`: no rows, the same text.
+    let explained = ok(ask(&mut s, json!({"query": format!("explain {q}")})));
+    assert_eq!(explained["explain"], true);
+    assert_eq!(explained["rowCount"], 0);
+    assert_eq!(explained["rows"], json!([]));
+    assert_eq!(explained["columns"], json!(["n.id"]));
+    assert_eq!(explained["plan"], text);
+    let flagged = ok(ask(&mut s, json!({"query": q, "explain": true})));
+    assert_eq!(flagged["plan"], text);
+    // The seeks and the ordered page that need the content's indexes.
+    let plan = |s: &mut EngineSession, q: &str| {
+        ok(ask(s, json!({"query": q, "explain": true})))["plan"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cases = [
+        (
+            "MATCH (n {loc: 2}) RETURN n.id",
+            "property-index seek (loc =)",
+        ),
+        (
+            "MATCH (n) WHERE n.tag STARTS WITH 't' RETURN n.id",
+            "STARTS WITH seek (tag, from WHERE)",
+        ),
+        (
+            "MATCH (n) WHERE n.loc IN [1, 2] RETURN n.id",
+            "property-index seek (loc IN, from WHERE)",
+        ),
+        (
+            "MATCH (n) RETURN n.id ORDER BY n.loc DESC LIMIT 2",
+            "OrderedIndexPage (loc DESC, skip 0, limit 2)",
+        ),
+        ("MATCH (n) RETURN n.id ORDER BY n.loc LIMIT 9", "top-k heap"),
+        ("MATCH (n:fn) RETURN count(*)", "LabelCounts (total)"),
+        (
+            "MATCH (n {id: 'a'})-[*1..4]->(m) RETURN count(DISTINCT m)",
+            "breadth-first reach",
+        ),
+        (
+            "MATCH (n {id: 'a'})-[r*1..4]->(m) RETURN r",
+            "path walk (edge-unique DFS)",
+        ),
+    ];
+    for (query, expected) in cases {
+        let text = plan(&mut s, query);
+        assert!(text.contains(expected), "{query}\n{text}");
+    }
+    // A wrong flag is a request error; a query that does not lower fails as ever; PROFILE is still not supported.
+    for bad in [
+        json!({"query": "MATCH (n) RETURN n", "plan": "yes"}),
+        json!({"query": "EXPLAIN MATCH (n) CREATE (m)"}),
+        json!({"query": "PROFILE MATCH (n) RETURN n"}),
+    ] {
+        let answer = ask(&mut s, bad.clone());
+        assert_eq!(answer["ok"], false, "{bad}: {answer}");
+    }
+    // The stateless dispatch gives the same text.
+    let snapshot = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    let stateless: Value = serde_json::from_str(&arqlet_runtime::dispatch(
+        &json!({"op": "query", "query": q, "explain": true, "snapshot": snapshot}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(ok(stateless)["explain"], true);
+}

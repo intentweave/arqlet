@@ -859,11 +859,12 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * `maxDemand` cells (default 100 000) answers `{ok: false, error, demandSize, maxDemand}`; a column demand lists ids up
      * to `maxDemandIds` (default 256) and names kinds beyond.
      */
-    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, signal, maxDemand, maxDemandIds, round} = {}) {
+    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, plan, explain, signal, maxDemand, maxDemandIds, round} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'query', snapshot, query: text, ...(params ? {params} : {}), ...(view ? {view: true} : {}),
         ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
-        ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});
+        ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}),
+        ...(plan ? {plan: true} : {}), ...(explain ? {explain: true} : {}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});
     },
 
     /**

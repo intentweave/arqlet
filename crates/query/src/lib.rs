@@ -11,14 +11,17 @@
 mod adjacency;
 pub mod demand;
 pub mod exec;
+pub mod explain;
 mod functions;
 pub mod plan;
 pub mod store;
 pub mod value;
 
 pub use exec::{
-    execute, execute_partial, execute_partial_report, Limits, ResultSet, CANCELLED, STOP_EVERY,
+    execute, execute_counted, execute_partial, execute_partial_report, Limits, ResultSet,
+    CANCELLED, STOP_EVERY,
 };
+pub use explain::explain;
 pub use functions::MAX_VALUE_BYTES;
 pub use plan::Plan;
 pub use store::{Direction, EdgeRef, GraphStore, OrderedPage, PropertyRange, PropertySeek};

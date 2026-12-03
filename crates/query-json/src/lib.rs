@@ -9,6 +9,12 @@
 //! #351: when the work budget `maxSteps` (or `maxRows`) runs out in an expansion of the main pipeline, answer with the rows found so far instead of
 //! the error, see [`arqlet_query::execute_partial`]; the answer then has `truncated`, `true` or `false`, and only then; `exceededBudget: true` is added when the answer is complete
 //! but the operations after the expansion needed more than the budget, #406).
+//!
+//! Plans (provisional, #411): the request may start the query with `EXPLAIN` or say `explain: true`: the answer is then
+//! `{ok: true, explain: true, plan, columns, rowCount: 0, rows: [], nodes: [], edges: [], graph}` and nothing runs. With
+//! `plan: true` the query runs and the answer carries `plan` as well and `steps`, the steps of work the run counted (deterministic; left out for a source that loads on demand). `plan` is the text of [`arqlet_query::explain`]: the
+//! operators, the way each variable-length step and each seek goes, and why a fast path was not taken. Without these fields
+//! the answer is as before.
 //! Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
 //! `{"edge": id}`, maps as `{"map": {key: value}}`; every object in a row is one of the three), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what
 //! the query could see). Errors read `query <class>: message`.
@@ -25,7 +31,8 @@
 use arqlet_model::Graph;
 use arqlet_query::demand::{self, Target, Watching};
 use arqlet_query::{
-    execute, execute_partial_report, EdgeId, GraphStore, Limits, NodeId, Value as Cell,
+    execute, execute_counted, execute_partial_report, EdgeId, GraphStore, Limits, NodeId,
+    Value as Cell,
 };
 use arqlet_query_model::{value_of, ModelIndex, ModelStore, PayloadSource, VIRTUAL_KEYS};
 use serde_json::{json, Value};
@@ -150,9 +157,39 @@ fn run_with(
         Some(Value::String(s)) if s == "answer" => true,
         Some(_) => return Err("query overBudget must be \"error\" or \"answer\"".into()),
     };
-    let plan = arqlet_query_cypher::lower(text)
+    let flag = |key: &str| -> Result<bool, String> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("query {key} must be true or false")),
+        }
+    };
+    let (prefixed, text) = arqlet_query_cypher::split_explain(text);
+    let explain_only = prefixed || flag("explain")?;
+    let want_plan = explain_only || flag("plan")?;
+    let plan = arqlet_query_cypher::lower(&text)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
+    let plan_text = want_plan.then(|| arqlet_query::explain(&plan, &store, &params));
+    if explain_only {
+        // `EXPLAIN` (or `explain: true`): the plan, no rows, nothing run (provisional, #411).
+        return Ok(Outcome {
+            answer: json!({
+                "ok": true,
+                "explain": true,
+                "plan": plan_text,
+                "columns": plan.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                "rowCount": 0,
+                "rows": [],
+                "nodes": [],
+                "edges": [],
+                "graph": {"nodes": graph.nodes.len(), "edges": store.edge_count()},
+            }),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        });
+    }
     let failed = |e: arqlet_query::QueryError| format!("query {}: {}", e.class.as_str(), e.message);
+    let mut steps: Option<u64> = None;
     let (result, truncated, exceeded) = if payload.on_demand() {
         match run_on_demand(&plan, &store, payload, &params, limits, partial, v)? {
             Ok(result) => result,
@@ -165,15 +202,13 @@ fn run_with(
             }
         }
     } else {
-        if partial {
-            execute_partial_report(&plan, &store, &params, limits).map_err(failed)?
+        let (result, counted) = if partial {
+            execute_counted(&plan, &store, &params, limits, true)
         } else {
-            (
-                execute(&plan, &store, &params, limits).map_err(failed)?,
-                false,
-                false,
-            )
-        }
+            execute_counted(&plan, &store, &params, limits, false)
+        };
+        steps = Some(counted);
+        result.map_err(failed)?
     };
 
     /// The ids an answer names, each once, in the order they first appear.
@@ -234,6 +269,13 @@ fn run_with(
         answer["truncated"] = json!(truncated);
         if exceeded {
             answer["exceededBudget"] = json!(true);
+        }
+    }
+    if let Some(text) = plan_text {
+        answer["plan"] = json!(text);
+        // With the plan, the steps the run counted (the deterministic measure of its work); not for a source that loads on demand.
+        if let Some(steps) = steps {
+            answer["steps"] = json!(steps);
         }
     }
     if store.ignored_payload() > 0 {

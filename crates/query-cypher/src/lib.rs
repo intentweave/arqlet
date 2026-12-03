@@ -32,6 +32,39 @@ pub fn run(
     execute(&lower(query)?, store, params, limits)
 }
 
+/// Splits a leading `EXPLAIN` from a query (provisional, #411): `(true, the query with the keyword blanked)` when the query
+/// starts with the query option `EXPLAIN`, else `(false, the query as it is)`. The text keeps its length, so that positions in
+/// messages stay those of the original. `PROFILE` and `CYPHER` options are left in place and stay unsupported; a text that does
+/// not parse is returned as it is (the lowering reports the error).
+pub fn split_explain(query: &str) -> (bool, String) {
+    let parsed = decypher::parse_cst(query);
+    if !parsed.errors.is_empty() {
+        return (false, query.to_string());
+    }
+    let option = parsed
+        .tree
+        .descendants()
+        .find(|n| n.kind() == K::QUERY_OPTION);
+    let Some(node) = option else {
+        return (false, query.to_string());
+    };
+    if !node
+        .text()
+        .to_string()
+        .trim()
+        .eq_ignore_ascii_case("EXPLAIN")
+    {
+        return (false, query.to_string());
+    }
+    let range = node.text_range();
+    let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+    let mut text = String::with_capacity(query.len());
+    text.push_str(&query[..start]);
+    text.extend(std::iter::repeat_n(' ', end - start));
+    text.push_str(&query[end..]);
+    (true, text)
+}
+
 /// The longest query accepted, in bytes (provisional). decypher itself refuses expressions nested deeper than 128 levels.
 pub const MAX_QUERY_BYTES: usize = 64 * 1024;
 
@@ -473,6 +506,20 @@ mod tests {
             None
         );
         assert_eq!(class("MATCH TRAIL (a)-->(b) RETURN b"), None);
+    }
+
+    #[test]
+    fn a_leading_explain_is_split_off_and_the_rest_lowers() {
+        let (explain, rest) = split_explain("explain  MATCH (n) RETURN n");
+        assert!(explain);
+        assert_eq!(rest.len(), "explain  MATCH (n) RETURN n".len());
+        assert!(lower(&rest).is_ok());
+        let (explain, rest) = split_explain("MATCH (n) RETURN n");
+        assert!(!explain);
+        assert_eq!(rest, "MATCH (n) RETURN n");
+        // PROFILE stays unsupported; a syntax error is left to the lowering.
+        assert!(!split_explain("PROFILE MATCH (n) RETURN n").0);
+        assert!(!split_explain("EXPLAIN MATCH (").0);
     }
 
     #[test]
