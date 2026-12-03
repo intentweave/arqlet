@@ -218,6 +218,26 @@ fn a_bounded_walk_and_the_hop_limit_are_named() {
 }
 
 #[test]
+fn the_edges_of_a_reach_set_go_breadth_first_and_say_so() {
+    has(
+        "MATCH (a {id: $x})-[r*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i",
+        &[
+            "breadth-first reach of the edges",
+            "fused into the step above",
+        ],
+    );
+    let walk = "path walk (edge-unique DFS): ";
+    has(
+        "MATCH (a {id: $x})-[r*2..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i",
+        &[walk],
+    );
+    has(
+        "MATCH (a {id: $x})-[r*1..3]->(b:t) UNWIND r AS e RETURN DISTINCT id(e) AS i",
+        &[walk],
+    );
+}
+
+#[test]
 fn exists_and_union_and_optional_are_nested() {
     has(
         "MATCH (a:a) WHERE EXISTS { (a)-[*1..3]->(:b {score: 1}) } RETURN a.id",

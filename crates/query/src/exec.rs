@@ -167,6 +167,7 @@ fn run_once(
 ) -> (Result<(ResultSet, bool, bool), QueryError>, u64, bool) {
     let run = Run {
         props_reach,
+        edge_slot: Cell::new(None),
         guard: Cell::new(false),
         mixed: Cell::new(false),
         budget: Cell::new(limits.max_steps),
@@ -196,6 +197,9 @@ fn run_once(
 struct Run<'a> {
     /// Whether a projection or grouping of an end node's properties may go breadth first (#414); off for the second run.
     props_reach: bool,
+    /// While the expansion of an edge reach runs (#404): the slot its `UNWIND` binds. The step then binds one row per edge
+    /// seen within the depth instead of one per path.
+    edge_slot: Cell<Option<Slot>>,
     /// Set when a step went breadth first by that rule: the dedups then keep what they merge, to notice `1` against `1.0`.
     guard: Cell<bool>,
     /// Set when a dedup or a group merged two values that are equal but not the same (`1` and `1.0`).
@@ -319,7 +323,11 @@ impl Run<'_> {
         let mut i = start;
         while i < end {
             let op = &plan.ops[i];
-            let reach = matches!(op, Op::Expand(_)) && self.reach_here(plan, i);
+            let edge = match op {
+                Op::Expand(_) => self.edge_reach_here(plan, i),
+                _ => None,
+            };
+            let reach = edge.is_none() && matches!(op, Op::Expand(_)) && self.reach_here(plan, i);
             // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
             let (next, used) = match op {
                 Op::ScanNodes { slot, label, props } => {
@@ -370,12 +378,23 @@ impl Run<'_> {
                 }
                 Op::Expand(x) if self.partial && main => {
                     let first = !self.truncated.get();
-                    let out = self.expand_partial(x, rows, reach)?;
+                    self.edge_slot.set(edge);
+                    let out = self.expand_partial(x, rows, reach);
+                    self.edge_slot.set(None);
+                    let out = out?;
+                    let used = if edge.is_some() { 2 } else { 1 };
                     if first {
                         // The first expansion: what follows it may run out of budget too (#406).
-                        return self.tail_partial(plan, i + 1, out, main);
+                        return self.tail_partial(plan, i + used, out, main);
                     }
-                    (out, 1)
+                    (out, used)
+                }
+                Op::Expand(_) if edge.is_some() => {
+                    // The edges of a reach set (#404): the expansion and the `UNWIND` of its list are one step.
+                    self.edge_slot.set(edge);
+                    let out = self.apply_op(op, rows, false);
+                    self.edge_slot.set(None);
+                    (out?, 2)
                 }
                 _ => (self.apply_op(op, rows, reach)?, 1),
             };
@@ -396,6 +415,22 @@ impl Run<'_> {
             return true;
         }
         false
+    }
+
+    /// The slot of the `UNWIND` when the variable-length step at `i` and that `UNWIND` go breadth first as the edges of a
+    /// reach set (#404); notes when it is by the rule for end-node properties.
+    fn edge_reach_here(&self, plan: &Plan, i: usize) -> Option<Slot> {
+        let Some(Op::Unwind { slot, .. }) = plan.ops.get(i + 1) else {
+            return None;
+        };
+        if edge_reach_decision(plan, i, false).is_ok() {
+            return Some(*slot);
+        }
+        if self.props_reach && edge_reach_decision(plan, i, true).is_ok() {
+            self.guard.set(true);
+            return Some(*slot);
+        }
+        None
     }
 
     /// Whether a producer that has `found` rows stops (first-k, #413); then the rows are a prefix, and it says so.
@@ -1308,6 +1343,10 @@ impl Run<'_> {
                 }
                 Some((min, max)) => {
                     let max = max.map(u64::from);
+                    if let Some(e) = self.edge_slot.get() {
+                        self.reach_edges(x, e, row, from, max, out)?;
+                        continue;
+                    }
                     if reach && min <= 1 && !x.rel_bound {
                         self.reach(x, row, from, min == 0, max, out)?;
                         continue;
@@ -1636,6 +1675,59 @@ impl Run<'_> {
             if len.is_some() {
                 self.tick(1)?;
                 self.arrive(x, row, from, &[], true, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The edges of a reach set (#404): `min` 0 or 1, the end node unconstrained, and `UNWIND r AS e` followed by nothing but
+    /// a `DISTINCT` or `count(DISTINCT)` of `e` (see [`edge_reach_decision`]). One row per edge, with `e` bound to it, instead
+    /// of one per path and edge.
+    ///
+    /// Exact: an edge of an edge-unique path of up to `max` edges leaves a node at distance `d <= max - 1` (its position `k`
+    /// in the path is at least the distance of the node it leaves plus one), so the search looks at it and it fits (what
+    /// fits depends on the row only). Conversely an edge `e` looked at leaves `u` at distance `d <= max - 1`: a shortest
+    /// path to `u` is simple, and either `e` is not on it, so it plus `e` is a path of `d + 1 <= max` edges holding `e`, or
+    /// (`both`, `e` the last edge into `u`) it is itself such a path. Every prefix of a path is a path of the same kind, and
+    /// the end node is not constrained, so every such path is one the walk would unwind. The rows come in the order of the
+    /// search (by distance, then by the order of the edges); the language leaves the order of a `DISTINCT` without `ORDER BY`
+    /// open. Unbounded `*` answers where the walk would stop at the hop limit, as for the nodes.
+    fn reach_edges(
+        &self,
+        x: &Expand,
+        e_slot: Slot,
+        row: &Row,
+        from: NodeId,
+        max: Option<u64>,
+        out: &mut Vec<Row>,
+    ) -> Result<(), QueryError> {
+        let mut seen: HashSet<u32> = HashSet::new(); // nodes; only to find one seen before
+        seen.insert(from.0);
+        let mut edges: HashSet<u32> = HashSet::new();
+        let mut queue = vec![(from, 0u64)];
+        let mut next = 0;
+        while next < queue.len() {
+            let (node, depth) = queue[next];
+            next += 1;
+            if max == Some(depth) {
+                continue;
+            }
+            let (start, len) = self.adj_range(node, x.direction);
+            for position in start..start + len {
+                let found = self.adj_edge(x.direction, position);
+                self.tick(1)?;
+                if !self.edge_fits(x, found.edge, row, &[])? {
+                    continue;
+                }
+                if edges.insert(found.edge.0) {
+                    self.tick(1)?;
+                    let mut bound = row.clone();
+                    bound[e_slot] = Value::Edge(found.edge);
+                    out.push(bound);
+                }
+                if seen.insert(found.other.0) {
+                    queue.push((found.other, depth + 1));
+                }
             }
         }
         Ok(())
@@ -2991,18 +3083,65 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
     if plan.columns.iter().any(|c| c.slot == x.rel) {
         return Err("the list of edges of the path is returned");
     }
+    decide_rest(plan, i + 1, x.to, &[x.rel], props)
+}
+
+/// Whether the variable-length step at `i` and the `UNWIND` of its list of edges that follows it may go breadth first as
+/// the edges of a reach set (#404), with the reason when not. `props` as for [`reach_decision_with`].
+pub(crate) fn edge_reach_decision(plan: &Plan, i: usize, props: bool) -> Result<(), &'static str> {
+    let Op::Expand(x) = &plan.ops[i] else {
+        return Err("not a variable-length step");
+    };
+    let Some((min, _)) = x.hops else {
+        return Err("not a variable-length step");
+    };
+    let Some(Op::Unwind { expr, slot }) = plan.ops.get(i + 1) else {
+        return Err("no UNWIND follows the step");
+    };
+    if *expr != Expr::Slot(x.rel) {
+        return Err("the UNWIND is not of the list of edges of the step");
+    }
+    if min > 1 {
+        return Err("min >= 2 (the edges of paths of at least two edges need the walk)");
+    }
+    if x.rel_bound {
+        return Err("the list of edges is bound already");
+    }
+    if x.to_bound || x.to_label.is_some() || !x.to_props.is_empty() {
+        return Err("the end node is constrained (only the edges of paths that end at a matching node count)");
+    }
+    if plan
+        .columns
+        .iter()
+        .any(|c| c.slot == x.rel || c.slot == x.to)
+    {
+        return Err("the list of edges or the end node of the path is returned");
+    }
+    decide_rest(plan, i + 2, *slot, &[x.rel, x.to], props)
+}
+
+/// The part of [`reach_decision_with`] after the step: whether the operations from `plan.ops[from]` on leave the rows of
+/// the step unobservable apart from the set of `end` values per input row. `rels` are the slots nothing may read (the list
+/// of edges; for the edges of a reach set also the end node).
+fn decide_rest(
+    plan: &Plan,
+    from: usize,
+    end: Slot,
+    rels: &[Slot],
+    props: bool,
+) -> Result<(), &'static str> {
     let mentions = |e: &Expr, slots: &[Slot]| {
         let mut found = false;
         expr_slots(e, &mut |s| found |= slots.contains(&s));
         found
     };
-    let mut tainted = vec![x.to];
+    let mut tainted = vec![end];
     // Slots that hold the id of the end node (a string): a function of the end node alone, equal exactly when the ids are.
     let mut ids: Vec<Slot> = Vec::new();
-    for (j, op) in plan.ops.iter().enumerate().skip(i + 1) {
+    for (j, op) in plan.ops.iter().enumerate().skip(from) {
         match op {
             Op::Filter(e) => {
-                if mentions(e, &[x.rel]) {
+                if mentions(e, rels) {
                     return Err("a filter reads the list of edges of the path");
                 }
             }
@@ -3011,12 +3150,12 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
                 distinct: false,
             } => {
                 for (e, slot) in items {
-                    if *slot == x.rel || mentions(e, &[x.rel]) {
+                    if rels.contains(slot) || mentions(e, rels) {
                         return Err("a projection reads the list of edges of the path");
                     }
                     if mentions(e, &tainted) {
                         tainted.push(*slot);
-                        if is_end_id(e, x.to) {
+                        if is_end_id(e, end) {
                             ids.push(*slot);
                         }
                     }
@@ -3028,11 +3167,11 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
             } => {
                 // Plain slots only: the end node, or a slot the step did not touch.
                 let plain = items.iter().all(|(e, slot)| {
-                    *slot != x.rel
-                        && ((props && !mentions(e, &[x.rel]))
-                            || is_end_id(e, x.to)
-                            || matches!(id_of(e), Some(s) if s != x.to && !tainted.contains(&s) && s != x.rel)
-                            || matches!(e, Expr::Slot(s) if *s == x.to || (!tainted.contains(s) && *s != x.rel)))
+                    !rels.contains(slot)
+                        && ((props && !mentions(e, rels))
+                            || is_end_id(e, end)
+                            || matches!(id_of(e), Some(s) if s != end && !tainted.contains(&s) && !rels.contains(&s))
+                            || matches!(e, Expr::Slot(s) if *s == end || (!tainted.contains(s) && !rels.contains(s))))
                 });
                 // Without a sort (#405) the rows keep the order the step finds them in: breadth first (by input row, then
                 // by distance from the start, then by the order of the edges), deterministic but not the walk's order. The
@@ -3045,23 +3184,23 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
                             .all(|(_, slot)| keys.iter().any(|k| k.expr == Expr::Slot(*slot))),
                         // What the kept row carries besides the projected slots is the first arrival's: nothing may read it.
                         keys.iter()
-                            .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, &[x.rel])),
+                            .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, rels)),
                     ),
                     _ => (true, true),
                 };
                 let columns = plan
                     .columns
                     .iter()
-                    .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
+                    .all(|c| !tainted.contains(&c.slot) && !rels.contains(&c.slot));
                 // The rows after the projection and the sort are the same rows in the same order for both plans, so an
                 // aggregation of them that reads nothing the step bound (`collect(i)` of the sorted distinct ids) is too.
                 let mut rest = true;
                 for op in &plan.ops[(j + 1 + usize::from(sorted))..] {
                     match op {
-                        Op::Skip(e) | Op::Limit(e) => rest &= !mentions(e, &[x.rel]),
-                        Op::Distinct(slots) => rest &= !slots.contains(&x.rel),
+                        Op::Skip(e) | Op::Limit(e) => rest &= !mentions(e, rels),
+                        Op::Distinct(slots) => rest &= !slots.iter().any(|s| rels.contains(s)),
                         Op::Aggregate { keys, aggregates } => {
-                            let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &[x.rel]);
+                            let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, rels);
                             rest &= keys.iter().all(|(e, _)| !reads(e))
                                 && aggregates
                                     .iter()
@@ -3107,19 +3246,19 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
                     Some(Expr::Slot(s)) if ids.contains(s) => *s,
                     _ => return Err("the primary ORDER BY key is not the id of the end node"),
                 };
-                let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &[x.rel]);
+                let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, rels);
                 let ok = keys[1..].iter().all(|k| !reads(&k.expr))
                     && groups.is_empty()
                     && aggregates.iter().all(|a| {
                         matches!(a.func, AggFunc::Count | AggFunc::Collect)
                             && a.distinct
-                            && a.slot != x.rel
+                            && !rels.contains(&a.slot)
                             && a.arg == Some(Expr::Slot(primary))
                     })
                     && plan
                         .columns
                         .iter()
-                        .all(|c| !tainted.contains(&c.slot) && c.slot != x.rel);
+                        .all(|c| !tainted.contains(&c.slot) && !rels.contains(&c.slot));
                 return if ok {
                     Ok(())
                 } else {
@@ -3128,12 +3267,12 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
             }
             Op::Aggregate { keys, aggregates } => {
                 let ok = keys.iter().all(|(e, slot)| {
-                    *slot != x.rel && (props || !mentions(e, &tainted)) && !mentions(e, &[x.rel])
+                    !rels.contains(slot) && (props || !mentions(e, &tainted)) && !mentions(e, rels)
                 }) && aggregates.iter().all(|a| {
                     a.func == AggFunc::Count
                         && a.distinct
-                        && a.slot != x.rel
-                        && a.arg.as_ref().is_some_and(|e| !mentions(e, &[x.rel]))
+                        && !rels.contains(&a.slot)
+                        && a.arg.as_ref().is_some_and(|e| !mentions(e, rels))
                 });
                 return if ok {
                     Ok(())
@@ -4214,6 +4353,123 @@ mod tests {
             };
             assert!(steps > once, "the retry is counted: {steps} > {once}");
         }
+    }
+
+    /// `MATCH (a)-[r*min..max]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i` (`count` false) or `RETURN count(DISTINCT e)`.
+    /// With `observed` the list of edges is read in a filter that is always true (the walk); with `label` the end node
+    /// has a label, so the plan stays on the walk.
+    fn edge_ids(
+        count: bool,
+        min: u32,
+        max: Option<u32>,
+        direction: Direction,
+        observed: bool,
+        label: bool,
+    ) -> Plan {
+        let mut x = expand(0, 1, 2, direction, &[]);
+        x.hops = Some((min, max));
+        if label {
+            x.to_label = Some("K".into());
+        }
+        let mut ops = vec![scan(0), Op::Expand(x)];
+        if observed {
+            ops.push(Op::Filter(Expr::IsNull(Box::new(Expr::Slot(1)), true)));
+        }
+        ops.push(Op::Unwind {
+            expr: Expr::Slot(1),
+            slot: 3,
+        });
+        if count {
+            ops.push(Op::Aggregate {
+                keys: vec![],
+                aggregates: vec![Aggregate {
+                    func: AggFunc::Count,
+                    arg: Some(Expr::Slot(3)),
+                    distinct: true,
+                    slot: 4,
+                }],
+            });
+        } else {
+            ops.push(Op::Project {
+                items: vec![(Expr::Call(Function::Id, vec![Expr::Slot(3)]), 4)],
+                distinct: true,
+            });
+        }
+        Plan {
+            slots: 5,
+            ops,
+            columns: vec![Column {
+                name: "c".into(),
+                slot: 4,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_edges_of_a_reach_set_go_breadth_first_and_equal_the_walk() {
+        let sorted = |mut rows: Vec<Vec<Value>>| {
+            rows.sort_by_key(|r| format!("{r:?}"));
+            rows
+        };
+        let mut compared = 0;
+        let mut fast_plans = 0;
+        for seed in 0..8u64 {
+            let graph = Gen::new(seed + 200, 6, 3 + seed as u32 % 7);
+            for count in [false, true] {
+                for direction in [Direction::Out, Direction::In, Direction::Both] {
+                    for min in 0..=3 {
+                        for max in [Some(1), Some(2), Some(3), Some(5), None] {
+                            if max.is_some_and(|m| m < min) {
+                                continue;
+                            }
+                            let fast = edge_ids(count, min, max, direction, false, false);
+                            let slow = edge_ids(count, min, max, direction, true, false);
+                            let ends = edge_ids(count, min, max, direction, false, true);
+                            assert_eq!(
+                                edge_reach_decision(&fast, 1, true).is_ok(),
+                                min <= 1,
+                                "*{min}..{max:?}"
+                            );
+                            assert!(edge_reach_decision(&slow, 1, true).is_err());
+                            assert!(edge_reach_decision(&ends, 1, true).is_err());
+                            fast_plans += usize::from(min <= 1);
+                            let go = |p: &Plan| {
+                                sorted(
+                                    execute(p, &graph, &BTreeMap::new(), Limits::default())
+                                        .unwrap()
+                                        .rows,
+                                )
+                            };
+                            assert_eq!(
+                                go(&fast),
+                                go(&slow),
+                                "seed {seed} {direction:?} *{min}..{max:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            compared > 500 && fast_plans > 150,
+            "{compared} {fast_plans}"
+        );
+    }
+
+    #[test]
+    fn the_edges_of_a_reach_set_cost_the_edges_looked_at_where_the_walk_runs_out_of_budget() {
+        let graph = Gen::complete(8);
+        let fast = edge_ids(true, 1, Some(12), Direction::Out, false, false);
+        let rows = execute(&fast, &graph, &BTreeMap::new(), Limits::default())
+            .unwrap()
+            .rows;
+        assert_eq!(rows, vec![vec![Value::Int(56)]]);
+        let walk = edge_ids(true, 1, Some(12), Direction::Out, true, false);
+        let e = execute(&walk, &graph, &BTreeMap::new(), Limits::default()).unwrap_err();
+        assert_eq!(e.class, crate::ErrorClass::Limit);
+        let (_, steps) = execute_counted(&fast, &graph, &BTreeMap::new(), Limits::default(), true);
+        assert!(steps < 2000, "{steps}");
     }
 
     #[test]

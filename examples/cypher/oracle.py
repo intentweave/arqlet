@@ -636,6 +636,25 @@ def cases():
     add("prop-05", "layerweave-code", "MATCH (a)-[:calls*1..2]->(b) RETURN b.label AS l, count(DISTINCT b) AS c ORDER BY c DESC, l LIMIT 5", "supported", lambda g: top_by(collections.Counter(g.nodes[e]["label"] for e in end_nodes(g, ["calls"], 1, 2)), 5), ["l", "c"], ordered=True, note="#414: two nodes called `run` form one group")
     add("prop-06", "layerweave-code", "MATCH (a)-[:calls*1..3]->(b) RETURN count(DISTINCT b.label) AS c", "supported", lambda g: count(len({g.nodes[e]["label"] for e in end_nodes(g, ["calls"], 1, 3)})), ["c"], note="#414: count(DISTINCT property) over the reach set")
 
+    # #404: the edges of a reach set, `UNWIND r AS e RETURN DISTINCT id(e)`, without the path walk where the end node is free.
+    def edge_ids_of(kinds, lo, hi, direction="out", starts=None, end=None):
+        def f(g):
+            ids = set()
+            for _, e, used in trail_ends(g, kinds, lo, hi, direction, starts):
+                if end is None or end(g, e):
+                    ids.update(used)
+            return ids
+        return f
+
+    add("edges-01", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3)(g))], ["i"], ordered=True, payload=P, note="#404: the edges seen within three hops; parallel edges and a self-loop each once")
+    add("edges-02", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3)(g))], ["i"], payload=P, note="#404: no ORDER BY (rows compared as a set)")
+    add("edges-03", "spike", "MATCH (a)-[r:KNOWS*0..2]->(b) UNWIND r AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len(edge_ids_of(["KNOWS"], 0, 2)(g))), ["c"], payload=P, note="#404: min 0, counted")
+    add("edges-04", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) WHERE id(a) = 'cid' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3, starts={"cid"})(g))], ["i"], ordered=True, payload=P, note="#404: from one start node")
+    add("edges-05", "spike", "MATCH (a)-[r:KNOWS*2..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 2, 3)(g))], ["i"], ordered=True, payload=P, note="#404: min 2 stays on the path walk")
+    add("edges-06", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) WHERE b.name = 'Bob' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["KNOWS"], 1, 3, end=lambda g, e: g.nodes[e]["name"] == "Bob")(g))], ["i"], ordered=True, payload=P, note="#404: a condition on the end node: only the edges of paths that end at Bob (the walk)")
+    add("edges-07", "org-chart", "MATCH (a)-[r:`reports to`*1..2]-(b) UNWIND r AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len(edge_ids_of(["reports to"], 1, 2, "both")(g))), ["c"], note="#404: undirected over a tree")
+    add("edges-08", "layerweave-code", "MATCH (a)-[r:calls*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["calls"], 1, 3)(g))], ["i"], ordered=True, note="#404: a graph with cycles, self-loops and a parallel edge")
+
     add("exists-18", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(g.nodes[e["target"]]["name"] == "Bob" for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="the pattern form of EXISTS, with a property of the far node")
     add("exists-19", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name", "supported", lambda g: who(g, nested), ["n.name"], payload=P, note="EXISTS inside the WHERE of an EXISTS")
     add("exists-20", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name", "supported", lambda g: [["Dee"]], ["n.name"], payload=P, note="a null variable matches nothing: the rows without m are dropped, Dee's m is Ann")

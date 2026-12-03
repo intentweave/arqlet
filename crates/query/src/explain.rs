@@ -16,7 +16,8 @@
 //! can seek, never on the machine: it is the same natively and in WASM. Variables are slots (`s0`, `s1`, …).
 
 use crate::exec::{
-    exists_decision, id_conjunct, later_filter, reach_decision, reach_decision_with,
+    edge_reach_decision, exists_decision, id_conjunct, later_filter, reach_decision,
+    reach_decision_with,
 };
 use crate::plan::{AggFunc, BinOp, CmpOp, Exists, Expand, Expr, Function, Op, Plan, Slot, SortKey};
 use crate::store::{Direction, GraphStore, PropertyRange, SeekProbe};
@@ -122,7 +123,16 @@ impl Cx<'_> {
                     self.exists_in(e, depth + 1, out);
                 }
                 Op::Unwind { expr: e, slot } => {
-                    let _ = writeln!(out, "{ind}Unwind {} AS s{slot}", expr(e));
+                    let fused = mode == Mode::Rows
+                        && i > 0
+                        && matches!(plan.ops[i - 1], Op::Expand(_))
+                        && edge_reach_decision(plan, i - 1, true).is_ok();
+                    let note = if fused {
+                        " (fused into the step above)"
+                    } else {
+                        ""
+                    };
+                    let _ = writeln!(out, "{ind}Unwind {} AS s{slot}{note}", expr(e));
                 }
                 Op::Project { items, distinct } => {
                     let list: Vec<String> = items
@@ -275,6 +285,17 @@ impl Cx<'_> {
             Some(m) => format!("*{min}..{m}"),
             None => format!("*{min}.."),
         };
+        if mode == Mode::Rows && edge_reach_decision(plan, i, true).is_ok() {
+            let by_values = edge_reach_decision(plan, i, false).is_err();
+            return format!(
+                "{head} {range} -> breadth-first reach of the edges (visited set; one row per edge seen within the depth, nearest first; the UNWIND below is fused into this step){}",
+                if by_values {
+                    "; values of the edge: the query runs again on the path walk if two equal values of different kinds (1 and 1.0) meet in a group"
+                } else {
+                    ""
+                }
+            );
+        }
         let decision = match mode {
             Mode::Rows => reach_decision(plan, i),
             Mode::Exists => exists_decision(plan, i),
