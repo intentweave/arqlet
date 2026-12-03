@@ -11,7 +11,8 @@
 
 use arqlet_query::plan::{AggFunc, Aggregate, Column, Expand, Expr, Function, Op, SortKey};
 use arqlet_query::{
-    execute, execute_partial, Direction, EdgeId, EdgeRef, GraphStore, Limits, NodeId, Plan, Value,
+    execute, execute_partial, execute_partial_report, Direction, EdgeId, EdgeRef, GraphStore,
+    Limits, NodeId, Plan, Value,
 };
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -202,6 +203,114 @@ fn plan(start: &str, hops: u32, direction: Direction, tail: &str, observed: bool
                 }],
             }
         }
+    }
+}
+
+/// #405 and #406: `RETURN DISTINCT id(b)` with and without `ORDER BY` (the spelling must not decide between an answer
+/// and the step limit), and `execute_partial` at several budgets over a walk whose sort runs after the expansion.
+///
+/// `cargo test --release -p arqlet-query --test reach_ids_bench -- --ignored --nocapture unsorted_and_late_budgets`
+#[test]
+#[ignore = "a timing, run by hand (see the module comment)"]
+fn unsorted_and_late_budgets() {
+    let nodes = 200_000u32;
+    let graph = Random::new(7, nodes, 4);
+    for (dir_name, direction) in [("in", Direction::In), ("both", Direction::Both)] {
+        let mut best: Vec<u32> = (0..nodes).collect();
+        let deg = |n: u32| match direction {
+            Direction::In => graph.inn[n as usize].len(),
+            _ => graph.degree(n),
+        };
+        best.sort_by_key(|n| std::cmp::Reverse(deg(*n)));
+        let start = format!("n{}", best[0]);
+        for name in ["sorted", "unsorted"] {
+            let mut p = plan(&start, 6, direction, "ids", false);
+            if name == "unsorted" {
+                p.ops.retain(|op| !matches!(op, Op::Sort(_)));
+            }
+            let t = Instant::now();
+            let answer = execute(&p, &graph, &BTreeMap::new(), Limits::default());
+            let what = match &answer {
+                Ok(r) => shape(r),
+                Err(e) => format!("error: {}", e.message),
+            };
+            println!(
+                "{nodes} {dir_name} start {start} *1..6 DISTINCT id(b) {name}: {what} in {:.0} ms",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        // The walk (path observed) with the sort after the step: the same plan at growing budgets.
+        let p = plan(&start, 6, direction, "ids", true);
+        for max_steps in [
+            1_000_000u64,
+            2_000_000,
+            4_000_000,
+            6_000_000,
+            10_000_000,
+            20_000_000,
+        ] {
+            let limits = Limits {
+                max_steps,
+                ..Limits::default()
+            };
+            let t = Instant::now();
+            let what = match execute_partial(&p, &graph, &BTreeMap::new(), limits) {
+                Ok((r, truncated)) => format!("{} truncated={truncated}", shape(&r)),
+                Err(e) => format!("error: {}", e.message),
+            };
+            println!(
+                "{nodes} {dir_name} start {start} walk ids sorted, execute_partial max_steps {max_steps}: {what} in {:.0} ms",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
+
+/// #406: a budget between the cost of the expansion and the cost of the whole query. `S` is the least budget (to 2 %) at
+/// which `execute` answers the walk with the sort after it; `execute_partial` is run at fractions of `S`.
+///
+/// `cargo test --release -p arqlet-query --test reach_ids_bench -- --ignored --nocapture budget_between`
+#[test]
+#[ignore = "a timing, run by hand (see the module comment)"]
+fn budget_between_expansion_and_sort() {
+    let nodes = 200_000u32;
+    let graph = Random::new(7, nodes, 4);
+    let mut best: Vec<u32> = (0..nodes).collect();
+    best.sort_by_key(|n| std::cmp::Reverse(graph.inn[*n as usize].len()));
+    let start = format!("n{}", best[40]);
+    let p = plan(&start, 5, Direction::In, "ids", true);
+    let (mut lo, mut hi) = (1_000u64, 40_000_000u64);
+    while hi - lo > hi / 50 {
+        let mid = (lo + hi) / 2;
+        let limits = Limits {
+            max_steps: mid,
+            ..Limits::default()
+        };
+        match execute(&p, &graph, &BTreeMap::new(), limits) {
+            Ok(_) => hi = mid,
+            Err(_) => lo = mid,
+        }
+    }
+    println!("start {start} *1..5 in, walk ids sorted: execute answers from about {hi} steps");
+    let mut last = 0usize;
+    for percent in (30..=100).step_by(5) {
+        let limits = Limits {
+            max_steps: hi / 100 * percent,
+            ..Limits::default()
+        };
+        let what = match execute_partial_report(&p, &graph, &BTreeMap::new(), limits) {
+            Ok((r, truncated, exceeded)) => {
+                let n = r.rows.len();
+                let note = if n < last { " LESS THAN BEFORE" } else { "" };
+                last = n;
+                format!("{n} rows truncated={truncated} exceeded={exceeded}{note}")
+            }
+            Err(e) => format!("error: {}", e.message),
+        };
+        println!(
+            "budget {percent}% of S ({} steps): {what}",
+            limits.max_steps
+        );
     }
 }
 

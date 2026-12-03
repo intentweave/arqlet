@@ -71,7 +71,7 @@ pub fn execute(
     params: &BTreeMap<String, Value>,
     limits: Limits,
 ) -> Result<ResultSet, QueryError> {
-    run_plan(plan, store, params, limits, false).map(|(result, _)| result)
+    run_plan(plan, store, params, limits, false).map(|(result, _, _)| result)
 }
 
 /// [`execute`] that answers with what it has when the work budget (`Limits::max_steps`) or the rows limit runs out in an
@@ -83,6 +83,10 @@ pub fn execute(
 ///   finds more than the rows limit allows (a walk over many paths);
 /// - the operations after it run on those rows within one further allowance: from the cut on the budget of the whole query
 ///   is three times `max_steps` (the cut used about one, so the rest share at least two). Only the first cut is made;
+/// - when the operations after the first expansion run out of budget (a sort, a `DISTINCT`, an aggregation; #406), the
+///   answer is that of the longest prefix of the expansion's rows, in the order it produced them, for which they fit
+///   (see `tail_partial`), marked truncated (or, when the prefix is the whole expansion, complete with `exceeded`, see [`execute_partial_report`]): the same rule whether or not the expansion itself was cut, so that a larger
+///   budget does not give fewer rows than a smaller one;
 ///
 /// so the answer has the query's own shape (projection, sort, aggregation) over what was found; a count or a list is of
 /// what was found, not complete. For a given budget the answer is the same every time. Everything else is the error as
@@ -95,6 +99,19 @@ pub fn execute_partial(
     params: &BTreeMap<String, Value>,
     limits: Limits,
 ) -> Result<(ResultSet, bool), QueryError> {
+    run_plan(plan, store, params, limits, true).map(|(result, truncated, _)| (result, truncated))
+}
+
+/// [`execute_partial`] that also says whether the answer is complete but needed more than `max_steps` (provisional, #406):
+/// `(rows, truncated, exceeded)`. `exceeded` is true when the expansion was whole but the operations after it ran past the
+/// budget and finished within the extended allowance; the rows are then the full answer (`truncated` false). It is false
+/// for a cut answer (`truncated` true) and for one within the budget.
+pub fn execute_partial_report(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+) -> Result<(ResultSet, bool, bool), QueryError> {
     run_plan(plan, store, params, limits, true)
 }
 
@@ -104,12 +121,13 @@ fn run_plan(
     params: &BTreeMap<String, Value>,
     limits: Limits,
     partial: bool,
-) -> Result<(ResultSet, bool), QueryError> {
+) -> Result<(ResultSet, bool, bool), QueryError> {
     let run = Run {
         budget: Cell::new(limits.max_steps),
         nested: Cell::new(0),
         partial,
         truncated: Cell::new(false),
+        exceeded: Cell::new(false),
         over_steps: Cell::new(false),
         store,
         params,
@@ -121,7 +139,7 @@ fn run_plan(
         first_only: Cell::new(false),
     };
     let result = run.run(plan)?;
-    Ok((result, run.truncated.get()))
+    Ok((result, run.truncated.get(), run.exceeded.get()))
 }
 
 struct Run<'a> {
@@ -133,6 +151,8 @@ struct Run<'a> {
     partial: bool,
     /// Set when it did.
     truncated: Cell<bool>,
+    /// Set when the answer is complete but the operations after the expansion needed the extended allowance (#406).
+    exceeded: Cell<bool>,
     /// Set by the tick that went over the work budget, so that this error is told from the other limit errors.
     over_steps: Cell<bool>,
     store: &'a dyn GraphStore,
@@ -168,8 +188,19 @@ impl Run<'_> {
 
     /// The rows after the last operation of `plan`.
     fn rows(&self, plan: &Plan, main: bool) -> Result<Vec<Row>, QueryError> {
-        let mut rows: Vec<Row> = vec![vec![Value::Null; self.slots.get()]];
-        let mut i = 0;
+        let rows: Vec<Row> = vec![vec![Value::Null; self.slots.get()]];
+        self.rows_from(plan, 0, rows, main)
+    }
+
+    /// The rows after the last operation of `plan`, starting with `rows` before `plan.ops[start]`.
+    fn rows_from(
+        &self,
+        plan: &Plan,
+        start: usize,
+        mut rows: Vec<Row>,
+        main: bool,
+    ) -> Result<Vec<Row>, QueryError> {
+        let mut i = start;
         while i < plan.ops.len() {
             let op = &plan.ops[i];
             let reach = matches!(op, Op::Expand(_)) && reach_only(plan, i);
@@ -213,7 +244,15 @@ impl Run<'_> {
                         None => (self.sort(keys, rows)?, 1),
                     }
                 }
-                Op::Expand(x) if self.partial && main => (self.expand_partial(x, rows, reach)?, 1),
+                Op::Expand(x) if self.partial && main => {
+                    let first = !self.truncated.get();
+                    let out = self.expand_partial(x, rows, reach)?;
+                    if first {
+                        // The first expansion: what follows it may run out of budget too (#406).
+                        return self.tail_partial(plan, i + 1, out, main);
+                    }
+                    (out, 1)
+                }
                 _ => (self.apply_op(op, rows, reach)?, 1),
             };
             rows = next;
@@ -1177,6 +1216,72 @@ impl Run<'_> {
             self.budget.set(self.limits.max_steps.saturating_mul(3));
         }
         Ok(out)
+    }
+
+    /// The operations `plan.ops[start..]` over the rows `found` of the first expansion of a partial run (provisional, #406).
+    /// When they run out of the work budget, the answer is that of the longest prefix of `found` (in the order the step
+    /// produced the rows) whose rest of the query fits an allowance of its own, marked truncated: `3 * max_steps` in all
+    /// when the expansion was cut, else the steps the expansion used plus `2 * max_steps`. The allowance does not depend
+    /// on how far the expansion got, and the rows of each prefix are those of the shorter one and more, so a larger
+    /// budget never gives fewer rows than a smaller one (as far as the cost of the rest grows with its input). The prefix
+    /// is found by bisection, each probe running the rest of the query once; this happens only when the budget ran out.
+    /// Any other error is returned as it is.
+    fn tail_partial(
+        &self,
+        plan: &Plan,
+        start: usize,
+        found: Vec<Row>,
+        main: bool,
+    ) -> Result<Vec<Row>, QueryError> {
+        let steps = self.steps.get();
+        let budget = self.budget.get();
+        let truncated = self.truncated.get();
+        self.over_steps.set(false);
+        let first = match self.rows_from(plan, start, found.clone(), main) {
+            Err(e) if self.over_steps.get() && self.nested.get() == 0 => e,
+            other => return other,
+        };
+        let allowance = if truncated {
+            budget
+        } else {
+            steps.saturating_add(self.limits.max_steps.saturating_mul(2))
+        };
+        let mut best: Option<(Vec<Row>, u64, usize)> = None;
+        // After a cut the whole of `found` failed above, within this very allowance; else it may fit the larger one.
+        let (mut lo, mut hi) = (0usize, found.len() + usize::from(!truncated));
+        // Invariant: the rest fails for `hi` rows (or `hi` is past the end), and may fit for fewer.
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            self.steps.set(steps);
+            self.budget.set(allowance);
+            self.truncated.set(truncated);
+            self.over_steps.set(false);
+            match self.rows_from(plan, start, found[..mid].to_vec(), main) {
+                Ok(rows) => {
+                    best = Some((rows, self.steps.get(), mid));
+                    lo = mid + 1;
+                }
+                Err(_) if self.over_steps.get() && self.nested.get() == 0 => hi = mid,
+                Err(e) => return Err(e),
+            }
+        }
+        // `lo` is one past the longest prefix that fit (0 when even the empty one failed).
+        let Some((rows, used, kept)) = best else {
+            self.steps.set(steps);
+            self.budget.set(budget);
+            self.truncated.set(truncated);
+            return Err(first);
+        };
+        self.steps.set(used);
+        self.budget.set(allowance);
+        if kept == found.len() && !truncated {
+            // Every row of a whole expansion went through the rest: the answer is complete, only the budget was exceeded.
+            self.exceeded.set(true);
+        } else {
+            self.truncated.set(true);
+        }
+        self.over_steps.set(false);
+        Ok(rows)
     }
 
     /// The non-negative integer of a `SKIP` or `LIMIT`.
@@ -2471,7 +2576,11 @@ impl Acc {
 ///   distinct rows and the first-arrival order of the walk (which `DISTINCT` keeps) is not visible; `Skip`, `Limit` and
 ///   `Distinct` may follow the sort. A projection of properties of the end node stays on the walk (`1` and `1.0` group
 ///   together, and which of them a `DISTINCT` keeps would depend on the order), and so does a sort over some of the
-///   columns, or a `Skip` or `Limit` between the projection and the sort. (`1` and `1.0` aside, sort keys that are equal
+///   columns, or a `Skip` or `Limit` between the projection and the sort;
+/// - the same projection of plain slots with no `Sort` after it (#405), followed only by `Skip`, `Limit`, `Distinct` or such
+///   an aggregation: the rows then come in the order of the breadth-first search (input row, distance from the start, order
+///   of the edges), deterministic but not the walk's order; the language leaves it open without `ORDER BY`. `min` 2 and more,
+///   a projection of a property of the end node and a bound list of edges stay on the walk. (`1` and `1.0` aside, sort keys that are equal
 ///   mean group-equal values; the comparison of an integer with a float beyond 2^53 is provisional, see the module doc.)
 ///
 /// Anything else keeps the path-by-path walk, whose rows, their number and their order are the specified ones.
@@ -2527,16 +2636,21 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                             || matches!(id_of(e), Some(s) if s != x.to && !tainted.contains(&s) && s != x.rel)
                             || matches!(e, Expr::Slot(s) if *s == x.to || (!tainted.contains(s) && *s != x.rel)))
                 });
-                let Some(Op::Sort(keys)) = plan.ops.get(j + 1) else {
-                    return false;
+                // Without a sort (#405) the rows keep the order the step finds them in: breadth first (by input row, then
+                // by distance from the start, then by the order of the edges), deterministic but not the walk's order. The
+                // language leaves it unspecified without `ORDER BY`.
+                let sorted = matches!(plan.ops.get(j + 1), Some(Op::Sort(_)));
+                let (covered, blind) = match plan.ops.get(j + 1) {
+                    Some(Op::Sort(keys)) => (
+                        items
+                            .iter()
+                            .all(|(_, slot)| keys.iter().any(|k| k.expr == Expr::Slot(*slot))),
+                        // What the kept row carries besides the projected slots is the first arrival's: nothing may read it.
+                        keys.iter()
+                            .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, &[x.rel])),
+                    ),
+                    _ => (true, true),
                 };
-                let covered = items
-                    .iter()
-                    .all(|(_, slot)| keys.iter().any(|k| k.expr == Expr::Slot(*slot)));
-                // What the kept row carries besides the projected slots is the first arrival's: nothing may read it.
-                let blind = keys
-                    .iter()
-                    .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, &[x.rel]));
                 let columns = plan
                     .columns
                     .iter()
@@ -2544,7 +2658,7 @@ fn reach_only(plan: &Plan, i: usize) -> bool {
                 // The rows after the projection and the sort are the same rows in the same order for both plans, so an
                 // aggregation of them that reads nothing the step bound (`collect(i)` of the sorted distinct ids) is too.
                 let mut rest = true;
-                for op in &plan.ops[j + 2..] {
+                for op in &plan.ops[(j + 1 + usize::from(sorted))..] {
                     match op {
                         Op::Skip(e) | Op::Limit(e) => rest &= !mentions(e, &[x.rel]),
                         Op::Distinct(slots) => rest &= !slots.contains(&x.rel),
@@ -3824,8 +3938,8 @@ mod tests {
     /// (eligible): 0 `RETURN DISTINCT id(b) ORDER BY id(b)`; 1 `RETURN DISTINCT b.id ORDER BY b.id DESC`; 2 `RETURN DISTINCT
     /// a, id(b) ORDER BY id(b), a`; 3 `WITH DISTINCT id(b) AS i ORDER BY i RETURN collect(i)`; 4 `WITH id(b) AS i ORDER BY i
     /// RETURN collect(DISTINCT i)`; 5 the same with `count(DISTINCT i)`; 6 `RETURN count(DISTINCT id(b))`; 7 `WITH id(b)
-    /// AS i ORDER BY i DESC, a RETURN collect(DISTINCT i)`. Not eligible, because the order or the multiplicity shows:
-    /// 8 `RETURN DISTINCT id(b)` (the order of arrival), 9 `RETURN collect(DISTINCT id(b))`, 10 the sort of kind 4 by `a`
+    /// AS i ORDER BY i DESC, a RETURN collect(DISTINCT i)`; 8 `RETURN DISTINCT id(b)` (eligible since #405: breadth-first order). Not eligible, because the order or the multiplicity shows:
+    /// 9 `RETURN collect(DISTINCT id(b))`, 10 the sort of kind 4 by `a`
     /// only, 11 `collect(i)` (not distinct) after the sort of kind 4, 12 kind 4 grouped by `a`.
     fn id_query(
         kind: u32,
@@ -3957,7 +4071,7 @@ mod tests {
 
     #[test]
     fn projections_of_the_end_nodes_id_take_the_breadth_first_path_and_equal_the_walk() {
-        let eligible = |kind| matches!(kind, 0..=7);
+        let eligible = |kind| matches!(kind, 0..=8);
         let mut compared = 0;
         for seed in 0..10u64 {
             // Six or seven nodes with five ids (so two nodes share one), loops, parallel edges, cycles.
@@ -3974,7 +4088,19 @@ mod tests {
                                 execute(p, &graph, &BTreeMap::new(), Limits::default()).unwrap()
                             };
                             let (fast_rows, slow_rows) = (go(&plan), go(&slow));
-                            if kind == 8 || kind == 9 {
+                            if kind == 8 {
+                                // No order is asked for (#405): the breadth-first plan finds the same rows in its own order.
+                                let sorted = |r: &ResultSet| {
+                                    let mut v: Vec<String> =
+                                        r.rows.iter().map(|row| format!("{row:?}")).collect();
+                                    v.sort();
+                                    v
+                                };
+                                assert_eq!(sorted(&fast_rows), sorted(&slow_rows));
+                                compared += 1;
+                                continue;
+                            }
+                            if kind == 9 {
                                 // The walk's order is the specified one here; both plans are the walk, so they agree.
                                 assert_eq!(fast_rows, slow_rows);
                             }
@@ -4071,6 +4197,64 @@ mod tests {
         assert!(execute(&many, &dense, &params, rows_only).is_err());
         let (some, truncated) = execute_partial(&many, &dense, &params, rows_only).unwrap();
         assert!(truncated && !some.rows.is_empty() && some.rows.len() <= 10);
+    }
+
+    #[test]
+    fn a_larger_budget_never_answers_less_also_when_it_runs_out_after_the_expansion() {
+        // #406: the sort, the `DISTINCT` and the aggregation after the step run out of budget as well, and answer
+        // partly, so that the answer grows with the budget (`observed`: the walk; else the breadth-first plan).
+        let graph = Gen::new(11, 12, 30);
+        let params = BTreeMap::new();
+        let size = |r: &ResultSet| match r.rows.as_slice() {
+            [row] => match &row[row.len() - 1] {
+                Value::List(items) => items.len() as i64,
+                Value::Int(n) => *n,
+                _ => 1,
+            },
+            rows => rows.len() as i64,
+        };
+        let mut cut_after = 0;
+        for kind in [0, 1, 2, 3, 4, 5, 6, 8] {
+            for observed in [false, true] {
+                let (plan, _) = id_query(kind, 1, Some(4), Direction::Both, observed);
+                let mut last: Option<i64> = None;
+                for max_steps in (20..6_000u64).step_by(61) {
+                    let limits = Limits {
+                        max_steps,
+                        ..Limits::default()
+                    };
+                    match execute_partial_report(&plan, &graph, &params, limits) {
+                        Ok((rows, truncated, exceeded)) => {
+                            if let Ok(full) = execute(&plan, &graph, &params, limits) {
+                                assert_eq!((&full, false, false), (&rows, truncated, exceeded));
+                            } else {
+                                // Cut, or whole but over the budget: never both, and never neither.
+                                assert!(truncated != exceeded, "kind {kind} at {max_steps}");
+                                cut_after += 1;
+                            }
+                            let n = size(&rows);
+                            if let Some(before) = last {
+                                assert!(
+                                    n >= before,
+                                    "kind {kind} observed {observed}: {n} rows at {max_steps} steps after {before}"
+                                );
+                            }
+                            last = Some(n);
+                        }
+                        // Only before the first expansion has produced anything; never after an answer.
+                        Err(e) => {
+                            assert_eq!(e.class, crate::ErrorClass::Limit);
+                            assert!(
+                                last.is_none(),
+                                "kind {kind} observed {observed}: error at {max_steps} steps after an answer"
+                            );
+                        }
+                    }
+                }
+                assert!(last.is_some(), "kind {kind} observed {observed}");
+            }
+        }
+        assert!(cut_after > 0);
     }
 
     #[test]

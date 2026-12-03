@@ -7,7 +7,8 @@
 //! Request: `query` (text), optional `params` (object of `$name` values), optional `maxSteps`, `maxRows`, `maxHops`
 //! (the execution limits of ADR 0021 item 11), optional `overBudget` (`"error"`, the default, or `"answer"`, provisional,
 //! #351: when the work budget `maxSteps` (or `maxRows`) runs out in an expansion of the main pipeline, answer with the rows found so far instead of
-//! the error, see [`arqlet_query::execute_partial`]; the answer then has `truncated`, `true` or `false`, and only then).
+//! the error, see [`arqlet_query::execute_partial`]; the answer then has `truncated`, `true` or `false`, and only then; `exceededBudget: true` is added when the answer is complete
+//! but the operations after the expansion needed more than the budget, #406).
 //! Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
 //! `{"edge": id}`, maps as `{"map": {key: value}}`; every object in a row is one of the three), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what
 //! the query could see). Errors read `query <class>: message`.
@@ -23,7 +24,9 @@
 
 use arqlet_model::Graph;
 use arqlet_query::demand::{self, Target, Watching};
-use arqlet_query::{execute, execute_partial, EdgeId, GraphStore, Limits, NodeId, Value as Cell};
+use arqlet_query::{
+    execute, execute_partial_report, EdgeId, GraphStore, Limits, NodeId, Value as Cell,
+};
 use arqlet_query_model::{value_of, ModelIndex, ModelStore, PayloadSource, VIRTUAL_KEYS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,7 +153,7 @@ fn run_with(
     let plan = arqlet_query_cypher::lower(text)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
     let failed = |e: arqlet_query::QueryError| format!("query {}: {}", e.class.as_str(), e.message);
-    let (result, truncated) = if payload.on_demand() {
+    let (result, truncated, exceeded) = if payload.on_demand() {
         match run_on_demand(&plan, &store, payload, &params, limits, partial, v)? {
             Ok(result) => result,
             Err(demanded) => {
@@ -163,10 +166,11 @@ fn run_with(
         }
     } else {
         if partial {
-            execute_partial(&plan, &store, &params, limits).map_err(failed)?
+            execute_partial_report(&plan, &store, &params, limits).map_err(failed)?
         } else {
             (
                 execute(&plan, &store, &params, limits).map_err(failed)?,
+                false,
                 false,
             )
         }
@@ -228,6 +232,9 @@ fn run_with(
     });
     if partial {
         answer["truncated"] = json!(truncated);
+        if exceeded {
+            answer["exceededBudget"] = json!(true);
+        }
     }
     if store.ignored_payload() > 0 {
         answer["ignoredContent"] = json!(store.ignored_payload());
@@ -361,7 +368,7 @@ fn run_on_demand(
     limits: Limits,
     partial: bool,
     v: &Value,
-) -> Result<Result<(arqlet_query::ResultSet, bool), Value>, String> {
+) -> Result<Result<(arqlet_query::ResultSet, bool, bool), Value>, String> {
     let request = demand_request(v)?;
     let node_known = |n: NodeId, key: &str| {
         VIRTUAL_KEYS.contains(&key)
@@ -372,9 +379,9 @@ fn run_on_demand(
     };
     let watching = Watching::new(store, &node_known, &edge_known).declare_known(&VIRTUAL_KEYS);
     let result = if partial {
-        execute_partial(plan, &watching, params, limits)
+        execute_partial_report(plan, &watching, params, limits)
     } else {
-        execute(plan, &watching, params, limits).map(|r| (r, false))
+        execute(plan, &watching, params, limits).map(|r| (r, false, false))
     };
     let missed = watching.missed();
     if missed.is_empty() {

@@ -553,6 +553,19 @@ def cases():
     add("seek-05", "spike", "MATCH (a) WHERE id(a) = 'cid' RETURN a.name", "supported", lambda g: [["Cid"]], ["a.name"], payload=P, note="the anchor of a single node")
     add("seek-06", "spike", "MATCH (a) WHERE id(a) = 'nobody' RETURN a.name", "supported", lambda g: [], ["a.name"], payload=P, note="no node has the id")
 
+    # #405, #406: the answer of a variable-length pattern does not depend on the spelling or on the order of the plan; the
+    # unordered ones are multisets, so the breadth-first order of the engine is not in the expectation.
+    def all_ends(lo, hi):
+        return lambda g: [[i] for i in sorted({p[-1]["target"] for p in knows_paths(g, lo, hi)})]
+
+    add("reach-01", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b)", "supported", all_ends(1, 3), ["id(b)"], payload=P, note="#405: no ORDER BY, no anchor: each end node once")
+    add("reach-02", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b) ORDER BY id(b)", "supported", all_ends(1, 3), ["id(b)"], ordered=True, payload=P, note="#405: the same with a total order")
+    add("reach-03", "spike", "MATCH (a)-[:KNOWS*2..3]->(b) RETURN DISTINCT id(b)", "supported", all_ends(2, 3), ["id(b)"], payload=P, note="#405: a minimum of two keeps the path walk")
+    add("reach-04", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) WITH DISTINCT id(b) AS i RETURN count(i)", "supported", lambda g: count(len(all_ends(1, 3)(g))), ["count(i)"], payload=P, note="#405: counted after the distinct projection")
+    add("reach-05", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b.name", "supported", lambda g: [[n] for n in sorted({g.nodes[p[-1]["target"]]["name"] for p in knows_paths(g, 1, 3)})], ["b.name"], payload=P, note="#405: a property other than the id keeps the walk")
+    add("reach-06", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN id(b) ORDER BY id(b)", "supported", lambda g: [[p[-1]["target"]] for p in sorted(knows_paths(g, 1, 3), key=lambda p: p[-1]["target"])], ["id(b)"], ordered=True, payload=P, note="#406: a sort after the expansion, every path counts")
+    add("reach-07", "spike", "MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT id(b) AS i LIMIT 100", "supported", all_ends(1, 3), ["i"], payload=P, note="#405: a limit that cuts nothing")
+
     add("exists-18", "spike", "MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS]->(:Person {name: 'Bob'}) } RETURN n.name", "supported", lambda g: who(g, lambda g, n: any(g.nodes[e["target"]]["name"] == "Bob" for e in out_of(g, n, ["KNOWS"]))), ["n.name"], payload=P, note="the pattern form of EXISTS, with a property of the far node")
     add("exists-19", "spike", "MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) WHERE EXISTS { MATCH (m)-[:KNOWS]->(k) WHERE k.name = 'Ann' } } RETURN n.name", "supported", lambda g: who(g, nested), ["n.name"], payload=P, note="EXISTS inside the WHERE of an EXISTS")
     add("exists-20", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) WITH n, m WHERE (m)-[:KNOWS]->() RETURN n.name", "supported", lambda g: [["Dee"]], ["n.name"], payload=P, note="a null variable matches nothing: the rows without m are dropped, Dee's m is Ann")

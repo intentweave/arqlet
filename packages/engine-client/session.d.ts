@@ -309,6 +309,8 @@ export interface QueryAnswer {
   ignoredContent?: number;
   /** Only with `overBudget: 'answer'`: whether the rows are partial because a limit ran out (see {@link QueryInit}). */
   truncated?: boolean;
+  /** Only with `overBudget: 'answer'` and only when true (#406): the rows are complete, but the query needed more than `maxSteps`. Never together with `truncated: true`. */
+  exceededBudget?: boolean;
   /** Content values the query layer has no type for (an integer beyond 64 bits), read as null. */
   skippedValues?: number;
   /** With `view: true`: the box that shows each node and the drawn line that carries each edge (null when none). */

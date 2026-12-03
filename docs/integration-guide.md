@@ -1389,9 +1389,11 @@ The pieces below are provisional and ship in 0.13 (see the [CHANGELOG](../CHANGE
 Together they let a Node server hold a large graph next to its database, answer reads from memory, and reload
 cheaply. The example assumes `session` is a resident session of `@arqlet/engine-client` on `loadEngine()` of `@arqlet/node`.
 
-1. **Ids of a traversal: sort them.** A variable-length step whose paths nobody reads goes breadth first (one row per end
-   node), but only when the order and the number of paths cannot show: the id needs an `ORDER BY`. Without it the query
-   walks paths and may hit the step or row limit
+1. **Ids of a traversal.** A variable-length step whose paths nobody reads goes breadth first (one row per end
+   node), but only when the number of paths cannot show: `RETURN DISTINCT id(b)` (with or without `ORDER BY`, since #405;
+   without it the rows come in the search's order, deterministic but unspecified) or an aggregation of the ids. Other
+   spellings walk paths and may hit the step or row limit (with `overBudget: 'answer'` a query that finishes only within the
+   extended allowance answers completely with `exceededBudget: true`; a cut one has `truncated: true`)
    ([#351](../CHANGELOG.md): *Query: breadth-first end nodes for returned ids*).
 
    ```js

@@ -5,7 +5,8 @@
 //! it fits a small budget only breadth first. Then the opt-in partial answer at the step limit.
 
 use arqlet_query::{
-    execute_partial, Direction, EdgeId, EdgeRef, ErrorClass, GraphStore, Limits, NodeId, Value,
+    execute_partial, execute_partial_report, Direction, EdgeId, EdgeRef, ErrorClass, GraphStore,
+    Limits, NodeId, Value,
 };
 use arqlet_query_cypher::{lower, run};
 use std::collections::BTreeMap;
@@ -187,7 +188,6 @@ fn only_the_breadth_first_path_fits_a_small_budget_on_a_dense_graph() {
     }
     // Shapes in which the order or the number of rows shows keep the walk.
     for tail in [
-        "RETURN DISTINCT id(b) AS i",
         "RETURN collect(DISTINCT id(b)) AS ids",
         "WITH id(b) AS i ORDER BY i RETURN collect(i) AS ids",
         "RETURN id(b) AS i",
@@ -198,6 +198,118 @@ fn only_the_breadth_first_path_fits_a_small_budget_on_a_dense_graph() {
             ErrorClass::Limit,
             "{q}"
         );
+    }
+}
+
+/// #405: the same shapes without `ORDER BY` go breadth first too. Their order is that of the search, not the walk's, so the
+/// rows are compared as sets, the order only with itself (run twice).
+const UNSORTED: &[&str] = &[
+    "RETURN DISTINCT id(b) AS i",
+    "RETURN DISTINCT id(b) AS i LIMIT 3",
+    "RETURN DISTINCT a.id AS s, id(b) AS i",
+    "RETURN DISTINCT b AS n",
+];
+
+fn sorted(rows: Vec<Vec<Value>>) -> Vec<String> {
+    let mut out: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn distinct_ids_without_order_by_equal_the_path_walk_as_a_set_and_fit_a_small_budget() {
+    for seed in 0..6u64 {
+        let store = Random::new(seed + 700, 9, 4 + 2 * seed as u32);
+        for dir in ["out", "in", "both"] {
+            for min in 0..=1 {
+                for max in [Some(1), Some(2), Some(3)] {
+                    for tail in UNSORTED.iter().filter(|t| !t.contains("LIMIT")) {
+                        let fast = query("", min, max, dir, tail, false);
+                        let slow = query("", min, max, dir, tail, true);
+                        let a = rows(&store, &fast, Limits::default()).unwrap();
+                        assert_eq!(a, rows(&store, &fast, Limits::default()).unwrap());
+                        assert_eq!(
+                            sorted(a),
+                            sorted(rows(&store, &slow, Limits::default()).unwrap()),
+                            "seed {seed}: {fast}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let store = Random::complete(10);
+    let small = Limits {
+        max_steps: 20_000,
+        ..Limits::default()
+    };
+    for tail in UNSORTED {
+        let fast = query("", 1, Some(8), "out", tail, false);
+        assert!(rows(&store, &fast, small).is_ok(), "{fast}");
+        let slow = query("", 1, Some(8), "out", tail, true);
+        assert_eq!(
+            rows(&store, &slow, small).unwrap_err().class,
+            ErrorClass::Limit
+        );
+    }
+    // min 2 and a property of the end node other than its id keep the walk.
+    for q in [
+        "MATCH (a)-[r*2..8]->(b) RETURN DISTINCT id(b) AS i",
+        "MATCH (a)-[r*1..8]->(b) RETURN DISTINCT b.name AS i",
+    ] {
+        assert_eq!(
+            rows(&store, q, small).unwrap_err().class,
+            ErrorClass::Limit,
+            "{q}"
+        );
+    }
+}
+
+#[test]
+fn a_larger_budget_never_answers_less_when_the_sort_or_distinct_runs_out_after_the_expansion() {
+    let store = Random::new(31, 14, 40);
+    let params = BTreeMap::new();
+    for q in [
+        "MATCH (a)-[r*1..4]-(b) WHERE size(r) >= 0 RETURN DISTINCT id(b) AS i ORDER BY i",
+        "MATCH (a)-[r*1..4]-(b) WHERE size(r) >= 0 RETURN id(b) AS i ORDER BY i",
+        "MATCH (a)-[r*1..4]-(b) WHERE size(r) >= 0 RETURN DISTINCT id(b) AS i",
+        "MATCH (a)-[r*1..4]-(b) WITH id(b) AS i ORDER BY i RETURN collect(i) AS ids",
+        "MATCH (a)-[r*1..4]-(b) RETURN DISTINCT id(b) AS i",
+        "MATCH (a)-[r*1..4]-(b) RETURN DISTINCT id(b) AS i ORDER BY i",
+    ] {
+        let plan = lower(q).unwrap();
+        let mut last: Option<usize> = None;
+        let mut partial_after_expansion = false;
+        for max_steps in (40..8_000u64).step_by(97) {
+            let limits = Limits {
+                max_steps,
+                ..Limits::default()
+            };
+            match execute_partial_report(&plan, &store, &params, limits) {
+                Ok((r, truncated, exceeded)) => {
+                    let n = match r.rows.as_slice() {
+                        [row] => match &row[0] {
+                            Value::List(l) => l.len(),
+                            _ => 1,
+                        },
+                        rows => rows.len(),
+                    };
+                    assert!(
+                        last.is_none_or(|b| n >= b),
+                        "{q}: {n} at {max_steps} after {last:?}"
+                    );
+                    last = Some(n);
+                    assert!(!(truncated && exceeded), "{q}");
+                    partial_after_expansion |=
+                        (truncated || exceeded) && run(q, &store, &params, limits).is_err();
+                }
+                Err(e) => {
+                    assert_eq!(e.class, ErrorClass::Limit);
+                    assert!(last.is_none(), "{q}: error at {max_steps} after an answer");
+                }
+            }
+        }
+        assert!(partial_after_expansion, "{q}");
     }
 }
 
