@@ -20,6 +20,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   after: `benchmarks/results/query-shape-matrix-20261203.md` (batch 2). Oracle: 26 new supported cases (`min2-*` check the walk,
   `prop-*`, `edges-*`, `reachx-*`), `MIN_PASSING` 284.
 
+
+- **Quadratic lookups in the layout pipeline removed, output byte-identical.** The linear searches of `Graph::nearest` and
+  `routing_constraint` with nothing declared, the all-pairs track conflict check (now a sweep over segment ranges), the per-area
+  walks over all edges and nodes in `place`, `area_ranks` and `plan_port_offsets` (`GraphIndex` has a depth-first order, incident
+  edges and self-loop counts), the scans of plan ranks per edge in `plan_ends` and `port_keys` (`PlanMembers`), and the per-node
+  scans of the organic and tree area checks. Synthetic import (package > dir > file > symbol), minimum of runs on a loaded M3:
+  layout 11.9 s to 6.3 s at 11 781 nodes, 54 s to 21 s at 23 793 (exponent over 1.4k to 24k 1.74 to 1.46; port resolution 1.89
+  to 1.23, track conflict check 1.98 to 1.08); patch with stableOrder and fixedBlocks at 12k 8.8 s to 6.2 s. Fingerprints: the
+  15 views identical to `fingerprints-20261202-default-0.13.0.jsonl` at threads 1 and 4, identical to the base build under
+  `loopSpace: false`, the stacked and the channels-by-demand options; snapshot hash of the synthetic imports identical; native
+  and WASM identical (`platform-parity.mjs`). Still superlinear (exponent 1.3 to 1.8, nothing dominant): constructive completion,
+  ordering sweeps, string-keyed maps. `Graph::nearest` with declared constraints still scans. Results:
+  `benchmarks/results/quadratic-hunt-20261203.md`.
 - **Query: index seeks count what they read, `LIMIT` without `ORDER BY` stops early, `count` of all edges from the store (#411 step 4, #416, #413, #417; provisional).**
   (1) Equality, range, `STARTS WITH` and `IN` seeks, label scans, the ordered index page and label counts charge one step for the lookup and
   one for each candidate or entry they read (as the id seek since #390), no longer the steps of the scan they replace. `maxSteps`, the

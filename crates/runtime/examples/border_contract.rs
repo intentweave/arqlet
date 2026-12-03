@@ -490,6 +490,55 @@ fn main() {
     if time_mode {
         args.remove(0);
     }
+    // `import synthetic N 1`: one default import (factor-ten spike, 2026-12-03); prints the counters as one JSON line.
+    if args.first().map(String::as_str) == Some("import") {
+        args.remove(0);
+        let n: usize = args[1].parse().unwrap();
+        let doc = synthetic(n);
+        if let Some(path) = std::env::var_os("BC_DUMP") {
+            std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap(); // the graph, for other engines
+            if std::env::var_os("BC_DUMP_ONLY").is_some() {
+                return;
+            }
+        }
+        let g = graph(&doc);
+        let dirty: BTreeSet<String> = g.nodes.iter().map(|x| x.id.clone()).collect();
+        if let Some(ms) = std::env::var("BC_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms)); // time to attach `sample`
+        }
+        let t = Instant::now();
+        let (snap, c) = arqlet_layout::compute_counted(&g, None, &dirty, &LayoutOptions::default())
+            .expect("layout");
+        let ms = t.elapsed().as_secs_f64() * 1000.;
+        let m = arqlet_layout::published_metrics(&snap).expect("metrics");
+        let t = Instant::now();
+        let serialized = serde_json::to_vec(&snap).unwrap_or_default();
+        let bytes = serialized.len();
+        // FNV-1a of the snapshot JSON: equal for equal output (the quadratic hunt compares builds by it).
+        let hash = serialized.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let ser_ms = t.elapsed().as_secs_f64() * 1000.;
+        let q = |x: u64| (x as f64 / 1e6 * 10.).round() / 10.;
+        let a = &c.abstract_completion;
+        println!(
+            "{}",
+            json!({"nodes": g.nodes.len(), "edges": g.edges.len(), "layoutMs": ms.round(), "serializeMs": ser_ms.round(),
+                   "snapshotBytes": bytes, "snapshotHash": format!("{hash:016x}"), "placementMs": q(c.placement_nanos), "routingMs": q(c.routing_nanos),
+                   "portResolutionMs": q(c.port_resolution_nanos), "repairMs": q(c.repair_nanos),
+                   "separationMs": q(c.separation_nanos), "corridorGapMs": q(c.corridor_gap_nanos),
+                   "planMs": q(a.abstract_plan_nanos), "growthMs": q(a.growth_nanos), "constructionMs": q(a.construction_nanos),
+                   "seedPrepMs": q(a.seed_preparation_nanos), "fallbackMs": q(a.fallback_nanos),
+                   "trackRepairMs": q(a.track_repair_nanos), "finalizationMs": q(a.finalization_nanos),
+                   "trackConflictMs": q(a.track_conflict_check_nanos),
+                   "layoutPasses": c.layout_passes, "placementPasses": c.placement_passes, "orderingPasses": c.ordering_passes,
+                   "crossings": m.crossings, "bends": m.bends, "lineNodeHits": m.line_node_hits})
+        );
+        return;
+    }
     let (name, doc, samples) = match args.first().map(String::as_str) {
         Some("synthetic") => {
             let n: usize = args[1].parse().unwrap();

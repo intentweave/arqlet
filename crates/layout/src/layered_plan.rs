@@ -173,6 +173,7 @@ impl AreaPlan {
 /// `parent` gives every node's area (`"<root>"` for the top level).
 pub fn plan_ends(
     plans: &LayeredPlans,
+    members: &PlanMembers<'_>,
     parent: &BTreeMap<&str, &str>,
     source: &str,
     target: &str,
@@ -191,14 +192,13 @@ pub fn plan_ends(
     };
     let (up_s, up_t) = (ancestors(source), ancestors(target));
     for area in up_s.iter().filter(|a| up_t.contains(a)) {
-        let Some(plan) = plans.get(area) else {
+        if plans.get(area).is_none() {
             continue;
-        };
-        // A scan, not a set: an edge looks up only the few ids on its way up.
+        }
         let member = |end: &str| -> Option<String> {
             let mut at = end;
             while at != area {
-                if plan.ranks.iter().flatten().any(|m| m == at) {
+                if members.place(area, at).is_some() {
                     return Some(at.to_string());
                 }
                 at = parent.get(at)?;
@@ -210,6 +210,35 @@ pub fn plan_ends(
         }
     }
     None
+}
+
+/// The place of every element of every plan, `(rank, index in rank)` of its first occurrence, found without a scan of the
+/// plan's ranks (built once for the edges of a pass).
+pub struct PlanMembers<'p> {
+    places: BTreeMap<&'p str, BTreeMap<&'p str, (usize, usize)>>,
+}
+
+impl<'p> PlanMembers<'p> {
+    pub fn new(plans: &'p LayeredPlans) -> Self {
+        let places = plans
+            .iter()
+            .map(|(area, plan)| {
+                let mut at: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+                for (r, rank) in plan.ranks.iter().enumerate() {
+                    for (i, id) in rank.iter().enumerate() {
+                        at.entry(id.as_str()).or_insert((r, i));
+                    }
+                }
+                (area.as_str(), at)
+            })
+            .collect();
+        PlanMembers { places }
+    }
+
+    /// The rank and the index in it of the first occurrence of `id` in the plan of `area`.
+    pub fn place(&self, area: &str, id: &str) -> Option<(usize, usize)> {
+        self.places.get(area)?.get(id).copied()
+    }
 }
 
 /// An id the order helpers work on: `String`, or the layout's shared `Id`; compared and ordered as its text.
@@ -935,6 +964,7 @@ pub fn port_keys(
         .iter()
         .map(|n| (n.id.as_str(), n.parent_id.as_deref().unwrap_or("<root>")))
         .collect();
+    let members = PlanMembers::new(plans);
     let mut keys = BTreeMap::new();
     for edge in &graph.edges {
         let Some(target) = edge.target.as_deref() else {
@@ -945,7 +975,9 @@ pub fn port_keys(
         }
         // The smallest area that holds both ends, and the children of it that hold them (step 6: an end may lie inside a
         // child container; its port then follows the chain between the containers).
-        let Some((area, source, target)) = plan_ends(plans, &parent, &edge.source, target) else {
+        let Some((area, source, target)) =
+            plan_ends(plans, &members, &parent, &edge.source, target)
+        else {
             continue;
         };
         if source == target {
@@ -967,12 +999,7 @@ pub fn port_keys(
         let mut chain: Vec<&str> = vec![chain_ends.0.as_str()];
         chain.extend(dummies.iter().map(String::as_str));
         chain.push(chain_ends.1.as_str());
-        let place = |id: &str| -> Option<f64> {
-            plan.ranks
-                .iter()
-                .find_map(|rank| rank.iter().position(|x| x == id))
-                .map(|i| i as f64)
-        };
+        let place = |id: &str| -> Option<f64> { members.place(&area, id).map(|(_, i)| i as f64) };
         // The flow-start end looks at the element after it, the flow-end end at the element before it.
         let (start_key, end_key) = (place(chain[1]), place(chain[chain.len() - 2]));
         let (source_key, target_key) = if forward {

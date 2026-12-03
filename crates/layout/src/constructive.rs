@@ -913,6 +913,7 @@ fn section_routes(
                 })
                 .collect()
         };
+    let members = crate::layered_plan::PlanMembers::new(plans);
     let mut planned: BTreeMap<usize, Planned> = BTreeMap::new();
     for (slot, (index, outcome)) in prepared.iter().enumerate() {
         let Ok(p) = outcome else { continue };
@@ -921,7 +922,7 @@ fn section_routes(
             continue;
         };
         let Some((area, source, target)) =
-            crate::layered_plan::plan_ends(plans, &parent, &edge.source, target_node)
+            crate::layered_plan::plan_ends(plans, &members, &parent, &edge.source, target_node)
         else {
             continue;
         };

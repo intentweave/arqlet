@@ -56,16 +56,17 @@ fn area_links(graph: &Graph, parent: Option<&str>) -> (Vec<String>, Vec<(String,
 /// checked here; an area that cannot take its constraint is refused by `Graph::area_mode`.
 pub fn check_tree_areas(graph: &Graph) -> Result<(), String> {
     let mut areas: Vec<Option<&str>> = vec![None];
+    // The containers, in node order: a node that some node names as its parent.
+    let parents: std::collections::BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
     areas.extend(
         graph
             .nodes
             .iter()
-            .filter(|n| {
-                graph
-                    .nodes
-                    .iter()
-                    .any(|c| c.parent_id.as_deref() == Some(n.id.as_str()))
-            })
+            .filter(|n| parents.contains(n.id.as_str()))
             .map(|n| Some(n.id.as_str())),
     );
     for parent in areas {
