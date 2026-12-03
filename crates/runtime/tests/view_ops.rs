@@ -92,6 +92,12 @@ fn the_session_process_routes_them_and_keeps_sessions_apart() {
     let again = ask(json!({"request": {"op": "viewCache", "source": 1, "cache": cache}}));
     assert_eq!(again, direct.cache_request_text(1, &cache.to_string()));
     assert_eq!(parse(&again)["sourceRevision"], json!(2), "{again}");
+    // A refused lease token comes through unchanged (`conflict: "lease"`).
+    let lease = |dir: &str| json!({"limit": 8, "now": 6, "lease": {"ttlMs": 50, "token": "t"}, "request": {"op": "direction", "direction": dir}});
+    let first = ask(json!({"request": {"op": "viewCache", "source": 1, "cache": lease("tb")}}));
+    assert_eq!(parse(&first)["ok"], json!(true), "{first}");
+    let second = ask(json!({"request": {"op": "viewCache", "source": 1, "cache": lease("lr")}}));
+    assert_eq!(parse(&second)["conflict"], json!("lease"), "{second}");
     // A session is another thing: its requests are unchanged.
     let s = parse(&ask(json!({"session": "open"})))["session"]
         .as_u64()
