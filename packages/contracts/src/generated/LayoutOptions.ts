@@ -290,6 +290,14 @@ stableOrder?: boolean,
  */
 fixedBlocks?: boolean,
 /**
+ * Provisional (ADR 0037, spike): lay out every container on its own. An edge that crosses a container border is split at
+ * the border (one port per edge); each container is laid out from its own children with its border ports as fixed
+ * boundary nodes, bottom-up, independent containers of one level in parallel; the level above places the container as a
+ * block with its ports. Falls back to the whole layout, with a diagnostic, for what it does not support (mixed axes, buses,
+ * pins, ports, strategies other than layered, edges at containers). Omitted when off.
+ */
+separateContainers?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

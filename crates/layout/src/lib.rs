@@ -20,6 +20,7 @@ pub mod layered_plan;
 mod ports;
 mod range_tree;
 pub mod ranking;
+pub mod separate;
 pub mod structure;
 mod styles;
 use arqlet_model::*;
@@ -529,6 +530,31 @@ fn compute_counted_unclocked(
     options: &LayoutOptions,
     compared: bool,
 ) -> Result<(Snapshot, SearchCounters), String> {
+    // Provisional (ADR 0037, `separateContainers`): an import lays out every container on its own (here one after the other;
+    // the runtime runs the containers of a level concurrently). What it does not support is laid out as a whole.
+    if options.separate_containers {
+        let reason = if previous.is_some() {
+            Err("continues an earlier drawing".to_string())
+        } else {
+            separate::compute_serial(graph, options).map(|(snapshot, _)| snapshot)
+        };
+        match reason {
+            Ok(snapshot) => return Ok((snapshot, SearchCounters::default())),
+            Err(reason) => {
+                let plain = LayoutOptions {
+                    separate_containers: false,
+                    ..options.clone()
+                };
+                let (mut snapshot, stages) =
+                    compute_counted_unclocked(graph, previous, dirty, &plain, compared)?;
+                snapshot.options.separate_containers = true;
+                snapshot
+                    .layout_diagnostics
+                    .push(separate::fallback_message(&reason));
+                return Ok((snapshot, stages));
+            }
+        }
+    }
     // Provisional (ADR 0022 M3b, `holdMemberships`): a complete layout tries to hold the soft groups; one that continues
     // an earlier drawing starts from the held places.
     if holding::applies(graph, options) {

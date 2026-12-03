@@ -2879,6 +2879,13 @@ pub struct LayoutOptions {
     /// the root and the root are placed again. Without `stableOrder` it does nothing. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed_blocks: bool,
+    /// Provisional (ADR 0037, spike): lay out every container on its own. An edge that crosses a container border is split at
+    /// the border (one port per edge); each container is laid out from its own children with its border ports as fixed
+    /// boundary nodes, bottom-up, independent containers of one level in parallel; the level above places the container as a
+    /// block with its ports. Falls back to the whole layout, with a diagnostic, for what it does not support (mixed axes, buses,
+    /// pins, ports, strategies other than layered, edges at containers). Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separate_containers: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3490,6 +3497,7 @@ impl Default for LayoutOptions {
             incremental_patch: false,
             stable_order: false,
             fixed_blocks: false,
+            separate_containers: false,
             continue_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
