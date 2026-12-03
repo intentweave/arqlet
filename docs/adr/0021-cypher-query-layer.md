@@ -618,6 +618,8 @@ depending on its spelling. `arqlet_query::explain(plan, store, params)` writes t
   `reach_decision` (and `exists_decision` inside `EXISTS`), the functions the executor itself calls, so text and execution cannot
   drift apart; the reasons are fixed strings.
 
+The context decides which fast paths exist, as in the executor: the main pipeline and every `UNION` branch run through `rows_from` (seeks, ordered page, label counts, breadth-first steps), `OPTIONAL MATCH` through `apply_op` (the pattern's own property seek and label index, no fused `WHERE`, never breadth first), `EXISTS` through `exists_from` (full scans, `exists_decision`). `explain` reads no candidates: the seek form is decided by `GraphStore::can_seek(SeekProbe)`, which a store with indexes answers without building or copying them (the default asks the seek method and drops the result). `crates/query-model/tests/plan_seeks.rs` runs a spy store and checks, per seek form, that `explain` reads nothing and that the executor's seek is the one the text names.
+
 What depends on the data at run time (the heap, an ordered page that is a cut of the rows, the work budget) is written as a condition,
 not as an outcome. The text is a function of plan, constants and store capabilities only: identical natively and in WASM.
 

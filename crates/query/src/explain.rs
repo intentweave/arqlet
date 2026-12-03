@@ -17,7 +17,7 @@
 
 use crate::exec::{exists_decision, id_conjunct, later_filter, reach_decision};
 use crate::plan::{AggFunc, BinOp, CmpOp, Exists, Expand, Expr, Function, Op, Plan, Slot, SortKey};
-use crate::store::{Direction, GraphStore, PropertyRange};
+use crate::store::{Direction, GraphStore, PropertyRange, SeekProbe};
 use crate::value::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -32,8 +32,20 @@ pub fn explain(plan: &Plan, store: &dyn GraphStore, params: &BTreeMap<String, Va
         .map(|c| format!("{} = s{}", c.name, c.slot))
         .collect();
     let _ = writeln!(out, "Plan ({})", columns.join(", "));
-    cx.ops(plan, 1, &mut out, true);
+    cx.ops(plan, 1, &mut out, Mode::Rows);
     out
+}
+
+/// The way the executor runs a list of operations, which decides which fast paths it may take there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The main pipeline and every `UNION` branch (`rows_from`): seeks, the ordered page, label counts, breadth-first steps.
+    Rows,
+    /// Inside `OPTIONAL MATCH` (`apply_op` without `reach`): the seek of the pattern's own properties and the label index, no
+    /// filter seek, never breadth first.
+    Optional,
+    /// Inside `EXISTS` (`exists_from`): a full scan, breadth first only by `exists_decision`.
+    Exists,
 }
 
 struct Cx<'a> {
@@ -46,11 +58,11 @@ fn pad(depth: usize) -> String {
 }
 
 impl Cx<'_> {
-    fn ops(&self, plan: &Plan, depth: usize, out: &mut String, main: bool) {
+    fn ops(&self, plan: &Plan, depth: usize, out: &mut String, mode: Mode) {
         let mut i = 0;
         while i < plan.ops.len() {
             let ind = pad(depth);
-            if main && i == 0 {
+            if mode == Mode::Rows && i == 0 {
                 if let Some((used, text)) = self.ordered(plan) {
                     let _ = writeln!(out, "{ind}OrderedIndexPage {text}");
                     i += used;
@@ -68,10 +80,11 @@ impl Cx<'_> {
                         Some(Op::Filter(e)) => Some(e),
                         _ => later_filter(&plan.ops[i + 1..]),
                     };
-                    let how = if main {
-                        self.scan_form(*slot, label, props, filter)
-                    } else {
-                        "full scan (no seek inside EXISTS)".to_string()
+                    let how = match mode {
+                        Mode::Rows => self.scan_form(*slot, label, props, filter),
+                        // `apply_op` scans with no `WHERE` fused in.
+                        Mode::Optional => self.scan_form(*slot, label, props, None),
+                        Mode::Exists => "full scan (no seek inside EXISTS)".to_string(),
                     };
                     let _ = writeln!(
                         out,
@@ -83,7 +96,7 @@ impl Cx<'_> {
                     let _ = writeln!(out, "{ind}CheckNode s{slot}{}", node_pattern(label, props));
                 }
                 Op::Expand(x) => {
-                    let _ = writeln!(out, "{ind}Expand {}", self.expand(plan, i, x, main));
+                    let _ = writeln!(out, "{ind}Expand {}", self.expand(plan, i, x, mode));
                 }
                 Op::Optional(inner) => {
                     let _ = writeln!(out, "{ind}Optional");
@@ -92,7 +105,7 @@ impl Cx<'_> {
                         ops: inner.clone(),
                         columns: Vec::new(),
                     };
-                    self.ops(&sub, depth + 1, out, false);
+                    self.ops(&sub, depth + 1, out, Mode::Optional);
                 }
                 Op::Filter(e) => {
                     let _ = writeln!(out, "{ind}Filter {}", expr(e));
@@ -178,7 +191,7 @@ impl Cx<'_> {
                     let _ = writeln!(out, "{ind}Union{}", if *distinct { "" } else { " ALL" });
                     for (b, branch) in branches.iter().enumerate() {
                         let _ = writeln!(out, "{ind}  Branch {}", b + 1);
-                        self.ops(branch, depth + 2, out, false);
+                        self.ops(branch, depth + 2, out, Mode::Rows);
                     }
                 }
             }
@@ -197,13 +210,13 @@ impl Cx<'_> {
                 pad(depth),
                 imp.join(", ")
             );
-            self.ops(plan, depth + 1, out, false);
+            self.ops(plan, depth + 1, out, Mode::Exists);
             return;
         }
         e.for_each_child(&mut |c| self.exists_in(c, depth, out));
     }
 
-    fn expand(&self, plan: &Plan, i: usize, x: &Expand, main: bool) -> String {
+    fn expand(&self, plan: &Plan, i: usize, x: &Expand, mode: Mode) -> String {
         let arrow = match x.direction {
             Direction::Out => "->",
             Direction::In => "<-",
@@ -240,14 +253,15 @@ impl Cx<'_> {
             Some(m) => format!("*{min}..{m}"),
             None => format!("*{min}.."),
         };
-        let decision = if main {
-            reach_decision(plan, i)
-        } else {
-            exists_decision(plan, i)
+        let decision = match mode {
+            Mode::Rows => reach_decision(plan, i),
+            Mode::Exists => exists_decision(plan, i),
+            // `OPTIONAL MATCH` runs its steps through `apply_op` with `reach` false: always the walk.
+            Mode::Optional => Err("inside OPTIONAL MATCH a step is never breadth first"),
         };
         let how = match decision {
             Ok(()) => {
-                let tail = if main {
+                let tail = if mode == Mode::Rows {
                     "breadth-first reach (visited set; one row per end node, nearest first)"
                 } else {
                     "breadth-first reach (visited set; the last step stops at its first end node)"
@@ -287,7 +301,7 @@ impl Cx<'_> {
         if let Some((key, e)) = props.first() {
             if key == "id" {
                 if let Some(Value::String(id)) = self.constant(e) {
-                    if self.store.nodes_by_id(&id).is_some() {
+                    if self.store.can_seek(SeekProbe::Id(&id)) {
                         return "id seek".into();
                     }
                 }
@@ -296,7 +310,7 @@ impl Cx<'_> {
                     v,
                     Value::List(_) | Value::Null | Value::Map(_) | Value::Node(_) | Value::Edge(_)
                 );
-                if plain && self.store.nodes_with_property(key, &v).is_some() {
+                if plain && self.store.can_seek(SeekProbe::Property(key, &v)) {
                     return format!("property-index seek ({key} =)");
                 }
             }
@@ -305,7 +319,7 @@ impl Cx<'_> {
                 if in_list {
                     if let Some(Value::List(items)) = self.constant(e) {
                         let all = items.iter().all(|v| match v {
-                            Value::String(id) => self.store.nodes_by_id(id).is_some(),
+                            Value::String(id) => self.store.can_seek(SeekProbe::Id(id)),
                             _ => false,
                         });
                         if all {
@@ -313,17 +327,23 @@ impl Cx<'_> {
                         }
                     }
                 } else if let Some(Value::String(id)) = self.constant(e) {
-                    if self.store.nodes_by_id(&id).is_some() {
+                    if self.store.can_seek(SeekProbe::Id(&id)) {
                         return "id seek (from WHERE)".into();
                     }
                 }
             }
             if let Some(how) = self.filter_seek(filter, slot) {
-                return how;
+                // A seek named by a condition that is not the whole `WHERE` holds only when every node has a value of the key.
+                let whole = !matches!(filter, Expr::Binary(BinOp::And, _, _));
+                return if whole || how.starts_with("id seek") {
+                    how
+                } else {
+                    format!("{how}; only if every node has a value of the key, else a scan")
+                };
             }
         }
         if let Some(l) = label {
-            if self.store.nodes_labelled(l).is_some() {
+            if self.store.can_seek(SeekProbe::Label(l)) {
                 return format!("label index scan ({l})");
             }
         }
@@ -371,7 +391,7 @@ impl Cx<'_> {
                             | Value::Node(_)
                             | Value::Edge(_)
                     );
-                    return (plain && self.store.nodes_with_property(&key, &value).is_some())
+                    return (plain && self.store.can_seek(SeekProbe::Property(&key, &value)))
                         .then(|| format!("property-index seek ({key} =, from WHERE)"));
                 }
                 if !matches!(
@@ -396,8 +416,8 @@ impl Cx<'_> {
                     _ => (PropertyRange::Ge(value), ">="),
                 };
                 self.store
-                    .nodes_in_range(&key, &range)
-                    .map(|_| format!("range seek ({key} {sign}, from WHERE)"))
+                    .can_seek(SeekProbe::Range(&key, &range))
+                    .then(|| format!("range seek ({key} {sign}, from WHERE)"))
             }
             Expr::Binary(BinOp::StartsWith, property, prefix) if on_slot(property) => {
                 let Value::String(p) = self.constant(prefix)? else {
@@ -405,8 +425,8 @@ impl Cx<'_> {
                 };
                 let key = key_of(property);
                 self.store
-                    .nodes_in_range(&key, &PropertyRange::StartsWith(p))
-                    .map(|_| format!("STARTS WITH seek ({key}, from WHERE)"))
+                    .can_seek(SeekProbe::Range(&key, &PropertyRange::StartsWith(p)))
+                    .then(|| format!("STARTS WITH seek ({key}, from WHERE)"))
             }
             Expr::In(property, list) if on_slot(property) => {
                 let key = key_of(property);
@@ -415,7 +435,7 @@ impl Cx<'_> {
                 };
                 let all = items.iter().all(|v| {
                     !matches!(v, Value::List(_) | Value::Null | Value::Map(_))
-                        && self.store.nodes_with_property(&key, v).is_some()
+                        && self.store.can_seek(SeekProbe::Property(&key, v))
                 });
                 all.then(|| format!("property-index seek ({key} IN, from WHERE)"))
             }
@@ -426,7 +446,7 @@ impl Cx<'_> {
     /// `MATCH (n[:L]) [WHERE n.k IS NOT NULL] RETURN … ORDER BY n.k [DESC] [SKIP s] LIMIT k` read from the store's order.
     fn ordered(&self, plan: &Plan) -> Option<(usize, String)> {
         let ops = &plan.ops;
-        let Some(Op::ScanNodes { slot, label, props }) = ops.first() else {
+        let Some(Op::ScanNodes { slot, props, .. }) = ops.first() else {
             return None;
         };
         if !props.is_empty() {
@@ -491,26 +511,13 @@ impl Cx<'_> {
         };
         let take = count(limit)?;
         let used = at + if skip.is_some() { 2 } else { 1 };
-        let page = self.store.nodes_ordered_by(
-            &key,
-            label.as_deref(),
-            sort.descending,
-            present.is_some(),
-            skipped,
-            take,
-        )?;
-        let candidates = if present.is_some() {
-            page.with_value
-        } else {
-            page.candidates
-        };
-        if skipped.saturating_add(take) >= candidates {
+        if !self.store.can_seek(SeekProbe::Order(&key)) {
             return None;
         }
         Some((
             used,
             format!(
-                "({key}{}, skip {skipped}, limit {take}) -> page read from the store's order, no scan of all rows (when within the budget)",
+                "({key}{}, skip {skipped}, limit {take}) -> page read from the store's order, no scan of all rows (when skip + limit is below the rows and the run is within the budget)",
                 if sort.descending { " DESC" } else { "" }
             ),
         ))
@@ -552,7 +559,9 @@ impl Cx<'_> {
         if !counts_only {
             return None;
         }
-        self.store.label_counts()?;
+        if !self.store.can_seek(SeekProbe::LabelCounts) {
+            return None;
+        }
         Some(format!(
             "({}) -> counts read from the store's label index, no node scan",
             if by_label { "by label" } else { "total" }

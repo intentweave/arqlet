@@ -118,6 +118,22 @@ pub trait PayloadSource {
     fn edge_property_at(&self, _position: usize, id: &str, key: &str) -> Value {
         self.edge_property(id, key)
     }
+    /// Provisional (#411): whether `node_equal`, `node_range` or `node_order` (by the probe: `Property`, `Range`, `Order`; any other
+    /// probe is false) would answer for `key`, decided without reading positions or building an index that does not exist. The
+    /// default asks the method and drops the answer.
+    fn node_seek_possible(
+        &self,
+        key: &str,
+        probe: arqlet_query::SeekProbe<'_>,
+        nodes: usize,
+    ) -> bool {
+        match probe {
+            arqlet_query::SeekProbe::Property(_, v) => self.node_equal(key, v, nodes).is_some(),
+            arqlet_query::SeekProbe::Range(_, r) => self.node_range(key, r, nodes).is_some(),
+            arqlet_query::SeekProbe::Order(_) => self.node_order(key, nodes).is_some(),
+            _ => false,
+        }
+    }
     /// Provisional (#304): the positions (in the graph's node list, ascending) of the nodes whose property `key` equals `value`,
     /// and whether every node has a value, when the source keeps an index for the key and says that reading any value is free of
     /// side effects (it is not on demand, and every value is one the query layer reads). The default has none.
@@ -1004,6 +1020,21 @@ fn payload_value(map: Option<&BTreeMap<String, Value>>, key: &str) -> Value {
 }
 
 impl GraphStore for ModelStore<'_> {
+    fn can_seek(&self, probe: arqlet_query::SeekProbe<'_>) -> bool {
+        use arqlet_query::SeekProbe as P;
+        match probe {
+            P::Id(_) => !self.index.repeated_node_id,
+            P::Label(_) | P::LabelCounts => true,
+            P::Property(k, _) | P::Range(k, _) | P::Order(k) => {
+                !VIRTUAL_KEYS.contains(&k)
+                    && !self.payload.on_demand()
+                    && self
+                        .payload
+                        .node_seek_possible(k, probe, self.graph.nodes.len())
+            }
+        }
+    }
+
     fn node_count(&self) -> usize {
         self.graph.nodes.len()
     }
