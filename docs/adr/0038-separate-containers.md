@@ -176,3 +176,26 @@ for any thread count, but **the quality gate fails on bends** (+39 % to +64 % ag
 `auto` default threshold `bundleFrom` 4 (measured at 2, 4, 8; a value of this graph form). Toggle: 744 of 744 toggles local in the three modes (0 % with edges across
 containers today), 3x to 7x faster than the full separate layout where many containers are open, slower than the lifted push where few are. Open: bends at
 junctions and ports, push of the ancestors and incremental assembly for the toggle, the global order with bundles, an idle machine.
+
+## Round 4 (2026-12-04): bends at ports, carry for the toggle
+
+Numbers and setup: the section "Round 4" of the [results file](../../benchmarks/results/separate-containers-20261203.md).
+
+1. **Bends.** Where they are: in the pieces inside the containers (the trunk at the root is the same in `individual` and `bundled`); the bundled excess is about one bend per piece per
+   level, and a piece with a junction costs what one without does plus a jog for every branch that does not run straight on from the stem. Built: `insideBorders` (internal option: in the layout of a container the far ends are
+   stand-ins, so a border node follows only its inside neighbour; -1 % bends) and `absorb_border_jog` (a unit that ends at one child takes its port along the border onto the line of its first leg when the step and its two bends
+   go and the new stretch is free; frame-local, cached with the container). `individual`: bends +31 % to +10.4 % against the default at 3k, 12k and 24k, `bundled` +61 %/+64 % to +53 %/+57 %, `auto` +50 % to +52 %; layerweave-code
+   `bundled` +80 % to +30 %. Tried and left out: the order of the ports blended with the inside children's places (0.5 % at most), the stem of a junction moved onto the lane of the branch with most edges (no gain, line-node hits with large
+   jogs), the stem's weight (the layering ignores weights). **The gate is not passed**: `individual` misses the tolerance by 0.4 points in bends and has +4 % to +28 % crossings; `bundled` has +50 % to +57 % bends. A single port per unit forces a jog (two bends) per member of every
+   branch that does not run straight on, at every level at which the bundle fans out; the jog could coincide with the one at the child's port only with a tap per child along the stem (the children's ranks are not known before the layout) or members
+   that share the stem's lane. The lane change at every border (the whole layout aligns it from the outside in, `border_alignment`) would need a top-down pass over the finished containers.
+2. **Carry (`carryToggle`, provisional option, off).** With `separateContainers`, `localToggle` and `bundled`/`auto`, a container whose edges and ports are those of the earlier layout (`CachedContainer::structure`: the sub-graph without
+   the children's sizes, the places of their ports, and the weights and kinds of the edges) and in which only one child changed its size is pushed instead of laid out: the boxes right of and below the child move on by its growth (a smaller child closes
+   them up when nothing overlaps and no route folds), the routes follow by the same separable monotone map as the lifted view's push, the ends at the child are attached to its new ports. It declines to a layout of the container when a route would
+   run through a box, an end misses its port, boxes would overlap or two children changed. The drawing is not the one a layout of the new view draws, so the guarantee of round 3 holds only without the option; the carried drawing is gated by the
+   criteria 1 to 3 and by bends and crossings against the full layout of the same view: bends equal, crossings 1.000 to 1.056, 0 hits and 0 geometry issues in 864 toggles. Toggle at 12k with dependencies, collapsed and open1: 29 ms against 93 ms without the carry and
+   441 ms for the full separate layout (the lifted push: 3.6 and 12 ms, on a view that draws aggregated edges); everything open: 337 against 408 and 4147 ms. A toggle of a top-level package lays the root out (its own edges change).
+3. **Geometry check per container.** The check of a layout is the union of the checks of every container with its children (nested by construction), cached with the container: 260 of the 390 ms of the assembly at 12k with everything open.
+4. **Not built:** incremental assembly (the push changes the absolute coordinates of every edge that passes a moved container, `finish_routes` is O(E)), a carry for `individual` (its edge ids change with the view), a root that survives the toggle of a top-level package,
+   taps or a bus for the junctions, a top-down lane pass, a measurement on an idle machine.
+

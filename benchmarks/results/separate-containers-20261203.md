@@ -476,3 +476,206 @@ synthetic 3k open-all: 95 against 983. With one level open (`collapsed`, `open1`
   few are; the push of `localToggle` for the ancestors is the open point.
 - Open: bends at junctions and ports (a port sweep, an orthogonal junction that takes the jog into the trunk); push-carry of the level above for the toggle path and an incremental assembly; the plan for `bundled` is the proxy
   plan, the global order with bundles was not measured; idle machine; a real export.
+
+# Round 4 (2026-12-04): bends at ports and junctions, carry for the toggle
+
+## Setup of round 4
+
+- Machine: Apple M3 (8 logical CPUs), macOS (Darwin 25.0.0); Rust 1.99.0; Node 24.21.0. Revision: `3219931` (branch `separate-containers`; commits `efcdb38`
+  ports, `ffea8bb` carry, `3219931` geometry check per container) on top of `02e7be8` (round 3). Build: release, thin LTO, native,
+  `cargo build -j 4 --release -p arqlet-runtime --features benchmark-timings --example separate_containers --example toggle_declines`.
+- Load: **the machine was shared** (1-minute load 12.8 (13:40) at the start of the sweeps, 1.2 (14:12) at the end; `load1` is in every row of the quality sweep, 3 to 15). Times are the
+  minimum of 4 runs (3k), 2 (12k, 24k), 5 (views); toggles are single measurements, medians over the toggles. The `default` row of each size is measured once per size at the
+  load printed in its row (24k: 14.7), the separate rows later at a lower load, so **the ratios against the default are optimistic where the default's load was higher**; the
+  `r3` against `r4` rows of one mode (same code path with the round 4 steps switched off, measured one after the other) are the figures to read for time, and they
+  are equal within the noise. The 8-thread times of 3k and 12k move by a factor of 1.5 to 2 between runs at these loads (r4-bundled 12k: 1950 ms here against 1225 ms for r3-bundled, the same
+  work). Not an idle-machine result.
+- Graphs and options as in round 3 (seed 1; `synthetic-dep`: packages depend on 4 others; `synthetic`: random cross edges; 15 views at limit 100 through the import);
+  `r3-MODE` = round 3's behaviour (`SEPARATE_PLAIN_BORDERS`, `SEPARATE_KEEP_JOGS`: both round 4 steps off), `r4-MODE` = round 4; `auto` with `bundleFrom` 4.
+- Diagnostics (environment variables of the spike, off by default): `SEPARATE_ASM=1` prints the split of the assembly (composition, geometry, `placed_snapshot`, `finish_routes`), `SEPARATE_CARRY_DEBUG=1` why a carry declined, `SEPARATE_ROUTES=path` (driver) dumps the routes,
+  `SEPARATE_BENDS=1` (driver) the bends of the crossing edges and the short jogs; the round 4 steps are switched off for a measurement with `SEPARATE_PLAIN_BORDERS` and `SEPARATE_KEEP_JOGS` (driver).
+- Rows: `separate-containers-20261204-round4.jsonl` (time and quality), `-round4-views.jsonl`, `-round4-toggles.jsonl` (one line per toggle; the blocks of a view and scenario are, in order:
+  the lifted view, `bundled` without `carryToggle`, `bundled` with it, `auto` with it). Default fingerprints: 15 views, release, threads 1 and 4, `benchmarks/fingerprint_compare.py`:
+  `summary: identical 15`.
+
+## Step 1: bends at ports and junctions
+
+Where the bends are (`synthetic-dep` 3k, pieces of the composed edges per container level, bends per piece of an edge that crosses the container; round 3 code with `insideBorders`, before `absorb_border_jog`):
+
+| level | `individual` | `bundled` | of which bundled pieces with a junction (share, bends each) |
+|---|---:|---:|---|
+| file (4260 pieces) | 0.73 | 1.42 | 1764 (41 %), 2.28 |
+| directory (4084) | 1.97 | 2.51 | 2544 (62 %), 2.57 |
+| package (3056) | 2.32 | 3.24 | 672 (22 %), 3.27 |
+| root (1102 trunks) | 3.43 | 3.28 | |
+
+The bundled excess over `individual` is in the pieces inside containers (the trunk at the root is the same), about 1 bend per piece per level, and with a junction at the file level
++1.95. A junction piece costs what a non-junction one does plus the jog at the junction for every branch that does not run straight on from the stem; the junction itself (stem to junction joined to the
+inner piece) adds only 0.12 bends per piece (2.56 against 2.44 of the inner piece alone).
+
+What was built, each measured on its own (`synthetic-dep`, bends of the composed edges; crossings in the tables below):
+
+| step | 3k individual | 3k bundled | 12k individual | 12k bundled |
+|---|---:|---:|---:|---:|
+| round 3 (default: 11 096 / 47 750 bends) | 14 564 (+31 %) | 18 198 (+64 %) | 62 444 (+31 %) | 76 952 (+61 %) |
+| + `insideBorders`: a border node follows only its inside neighbour (the outside is a stand-in) | 14 380 | 18 154 | 61 836 | 76 720 |
+| + `absorb_border_jog`: a unit that ends at one child takes its port onto the line of its first leg | 12 252 (+10.4 %) | 17 436 (+57 %) | 52 712 (+10.4 %) | 73 482 (+54 %) |
+
+- **`insideBorders`** (internal option, set for the layout of a container): in a container's own layout the far ends are stand-in nodes outside it, so the border alignment of the
+  whole layout (`border_alignment`), which moves a border node onto the lane of its outside or inside neighbour, followed a meaningless lane. Now it follows the inside one. Bends -1 %.
+- **`absorb_border_jog`** (frame-local, deterministic, so cached with the container): a route that ends at the border of its container with a leg along the flow, a short step and a last leg to the
+  border takes its port along the border onto the line of the first leg: the step and its two bends go. Only when the new stretch is free of the container's boxes (3 units of clearance) and of every
+  other route, and no other port of that side lies between the old and the new place or within 6 units of the new one; the container's port (`ports`) follows, the level above sees it. `individual`: -15 %
+  bends (14 380 to 12 252 at 3k, 61 836 to 52 712 at 12k, 124 768 to 105 452 at 24k: +10.4 % against the default at every size), `bundled`: -4 %, because most of its pieces end at a junction.
+  Unit tests: `separate::tests`, `border_alignment::tests`.
+- **Port order by the inside** (blend of the far end's key and the inside child's key in `ordered_ports`, weights 0.3, 0.6, 1): bends -0.5 % at most (18 154 to 18 066), crossings +2 % to +3 %, left out.
+  The order of the ports is not where the bends are.
+- **Stem of a junction on the lane of its largest branch** (the stem moved along the border onto the first leg's lane of the branch with most edges, the others joined with the jog at the junction's column): the
+  large jogs at the junction's column ran through boxes in the same rank (13 line-node hits at 3k) and shared lines between units; limited to a jog of 18 units it was clean (0 hits) and gave 17 500 to 17 770 bends
+  against 17 432 without it: no gain. Left out. The weight of the stem edge changes nothing (the layering ignores weights).
+- **Why `bundled` stays far above the gate.** A unit has one port, so the edges that leave it for different children need a jog each except the one that runs straight on (two bends per member of every
+  other branch, at every level at which the bundle fans out); `individual` gives every edge its own port that follows its own target. The jog can only coincide with the jog at the child's port if the junction
+  stands next to the child (a tap per child, ordered by the children's ranks in the container, not known before the layout) or if the members share the stem's lane up to the child (a bus; the layout routes every
+  edge on its own lane). Neither is built. A second source, for both modes, is the lane change at every border (two bends per container crossed, where the whole layout changes the lane once per area and aligns the
+  rest from the outside in, `border_alignment`): a top-down pass over the finished containers would need the container's routes again, which costs the time the separate layout saves.
+
+## Step 1: time and quality against the default, round 3 and round 4
+
+#### synthetic-dep-3000 nodes 2772 edges 3294
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | shared pairs | load |
+|---|---:|---:|---:|---|---|---|---|---|---:|
+| default | 864.8 | | | 38514 | 11096 | 1.98e+10 | 0/0 | 0 | 12.45 |
+| r3-individual | 1632.5 | 602.1 | 1.44x | 49024 (+27.3 %) | 14564 (+31.3 %) | 4.75e+09 | 0/0 | 2 | 12.45 |
+| r4-individual | 1725.9 | 699.8 | 1.24x | 49426 (+28.3 %) | 12252 (+10.4 %) | 3.98e+09 | 0/0 | 28 | 10.93 |
+| r3-bundled | 1009.3 | 275.3 | 3.14x | 41530 (+7.8 %) | 18198 (+64.0 %) | 4.28e+09 | 0/0 | 5594 | 11.29 |
+| r4-bundled | 989.7 | 260.8 | 3.32x | 40772 (+5.9 %) | 17436 (+57.1 %) | 4.52e+09 | 0/0 | 5592 | 10.79 |
+| r3-auto | 1037.6 | 270.0 | 3.20x | 43612 (+13.2 %) | 17926 (+61.6 %) | 4.76e+09 | 0/0 | 5461 | 10.41 |
+| r4-auto | 1032.2 | 276.4 | 3.13x | 41103 (+6.7 %) | 16878 (+52.1 %) | 4.35e+09 | 0/0 | 5461 | 10.21 |
+#### synthetic-dep-12000 nodes 11781 edges 14006
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | shared pairs | load |
+|---|---:|---:|---:|---|---|---|---|---|---:|
+| default | 5851.3 | | | 382313 | 47750 | 2.29e+11 | 1/0 | 1 | 9.88 |
+| r3-individual | 6795.4 | 2848.2 | 2.05x | 433631 (+13.4 %) | 62444 (+30.8 %) | 4.45e+10 | 0/0 | 17 | 9.88 |
+| r4-individual | 6938.8 | 4771.6 | 1.23x | 444223 (+16.2 %) | 52712 (+10.4 %) | 4.35e+10 | 0/0 | 15 | 7.95 |
+| r3-bundled | 7003.9 | 1225.3 | 4.78x | 352726 (-7.7 %) | 76952 (+61.2 %) | 7.5e+10 | 0/0 | 17954 | 10.8 |
+| r4-bundled | 4437.6 | 1950.3 | 3.00x | 350482 (-8.3 %) | 73482 (+53.9 %) | 7.52e+10 | 0/0 | 17951 | 11.87 |
+| r3-auto | 6515.4 | 1983.2 | 2.95x | 352415 (-7.8 %) | 76302 (+59.8 %) | 7.71e+10 | 0/0 | 17554 | 11.26 |
+| r4-auto | 7074.5 | 2049.2 | 2.86x | 355967 (-6.9 %) | 72022 (+50.8 %) | 8.51e+10 | 0/0 | 17551 | 13.84 |
+#### synthetic-dep-24000 nodes 23793 edges 28149
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | shared pairs | load |
+|---|---:|---:|---:|---|---|---|---|---|---:|
+| default | 14459.3 | | | 1385501 | 95478 | 6.17e+11 | 9/11 | 5 | 14.67 |
+| r3-individual | 25508.1 | 6846.7 | 2.11x | 1430971 (+3.3 %) | 124768 (+30.7 %) | 1.09e+11 | 0/0 | 23 | 14.67 |
+| r4-individual | 14447.0 | 6521.2 | 2.22x | 1436094 (+3.7 %) | 105452 (+10.4 %) | 1.07e+11 | 0/0 | 18 | 13.27 |
+| r3-bundled | 8550.0 | 2474.8 | 5.84x | 1352440 (-2.4 %) | 153258 (+60.5 %) | 3.41e+11 | 0/0 | 34717 | 8.08 |
+| r4-bundled | 8555.2 | 2438.7 | 5.93x | 1351258 (-2.5 %) | 146236 (+53.2 %) | 3.42e+11 | 0/0 | 34710 | 5.47 |
+| r3-auto | 8791.9 | 2486.6 | 5.81x | 1349194 (-2.6 %) | 151654 (+58.8 %) | 3.26e+11 | 0/0 | 33824 | 4.19 |
+| r4-auto | 8787.2 | 2481.5 | 5.83x | 1349353 (-2.6 %) | 142830 (+49.6 %) | 3.24e+11 | 0/0 | 33810 | 3.18 |
+#### synthetic-12000 nodes 11781 edges 13957
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | shared pairs | load |
+|---|---:|---:|---:|---|---|---|---|---|---:|
+| r3-bundled | 5459.4 | 1752.8 |  | 504033 | 69284 | 2.08e+11 | 0/0 | 5553 | 3.82 |
+| r4-bundled | 5488.3 | 1763.2 |  | 505161 | 63148 | 2.04e+11 | 0/0 | 5550 | 3.65 |
+
+
+(`area` is the bounding box; `shared pairs`: pairs of edges that share a segment; for the bundled modes these are nearly the pairs inside the bundles (17 951 and 34 710 at 12k and 24k; round 3 measured an excess of 2 to 17 over them). `individual` has 2 to 28 pairs
+in every row of round 3 and 4 (3k: 2 and 28, 12k: 17 and 15, 24k: 23 and 18; 27 at 12k without `absorb_border_jog` but with `insideBorders`: the router's tracks, the pairs change from run to run of a changed instance); the gate asks for 0.)
+
+### The 15 views
+
+petri-net and state-tcp have no edges across containers (their drawings equal round 3's); layerweave-code (124 view nodes, 173 edges, 114 across; 3 of the 15 views run with the option, 12 fall back as in round 2 and 3):
+
+#### layerweave-code nodes 124 edges 173
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | shared pairs | load |
+|---|---:|---:|---:|---|---|---|---|---|---:|
+| default | 41.0 | | | 20 | 744 | 2.91e+07 | 0/0 | 0 | 12.75 |
+| r3-individual | 116.6 | 77.4 | 0.53x | 22 (+10.0 %) | 1002 (+34.7 %) | 3.58e+07 | 0/0 | 0 | 12.75 |
+| r4-individual | 115.1 | 76.0 | 0.54x | 22 (+10.0 %) | 896 (+20.4 %) | 3.58e+07 | 0/0 | 0 | 12.75 |
+| r3-bundled | 44.0 | 25.0 | 1.64x | 64 (+220.0 %) | 1340 (+80.1 %) | 2.7e+07 | 0/0 | 4214 | 12.75 |
+| r4-bundled | 43.6 | 25.5 | 1.61x | 64 (+220.0 %) | 964 (+29.6 %) | 2.7e+07 | 0/0 | 4214 | 12.45 |
+| r3-auto | 43.2 | 25.6 | 1.60x | 19 (-5.0 %) | 1340 (+80.1 %) | 2.59e+07 | 0/0 | 4213 | 12.45 |
+| r4-auto | 42.8 | 24.7 | 1.66x | 19 (-5.0 %) | 962 (+29.3 %) | 2.59e+07 | 0/0 | 4213 | 12.45 |
+
+
+### Quality gate (defined in round 3), round 4
+
+| criterion | `individual` | `bundled`, `auto` |
+|---|---|---|
+| 1 valid geometry | passes in every row (0 geometry issues, 0 overlaps) | passes |
+| 2 complete, logical direction | passes (`endpointErrors` 0, `missingRoutes` 0) | passes |
+| 3 0 hits, 0 container traversals | passes in every separate row | passes |
+| 4 no unintended sharing | 2 to 28 pairs, as in round 3 (2 to 23): not 0 | close to the pairs of the bundles (as in round 3) |
+| 5 bends and crossings (strict: not above the default, tolerant: at most +10 %) | bends +10.4 % at 3k, 12k and 24k (round 3: +31 %), just outside the tolerance; crossings +28 % (3k), +16 % (12k), +3.7 % (24k): **fails** at 3k and 12k, tolerant at 24k for crossings only | bends +50 % to +57 % (round 3: +59 % to +64 %): **fails**; crossings -8 % to +7 % |
+
+## Step 2: toggle with `carryToggle`
+
+`carryToggle` (provisional option, off; `crates/layout/src/separate/carry.rs`): a container whose edges and ports are those of the earlier layout and in which only one child changed its size is not laid out again:
+the boxes right of and below the child move on by its growth (a smaller child lets them close up when nothing overlaps and no route folds, else it keeps its room), the routes follow by the same map of the plane as the lifted view's
+push (`localToggle`, ADR 0037), the ends at the child are attached to its new ports, the container's own ports follow the map along their side. It declines (the container is laid out) when a route would run through a box, an end does not meet its
+port, boxes would overlap, or more than one child changed. The structure hash `CachedContainer::structure` is the sub-graph without the children's sizes and the places of their ports, and without the edges' weights and kinds. The drawing is therefore **not** the
+one a layout of the new view draws (the guarantee of round 3, test `a_local_toggle_draws_what_a_whole_layout_of_the_view_draws`, holds without `carryToggle`); it is gated by the criteria 1 to 3 and by bends and crossings against the full layout of the same view
+(columns `bends on/off`, `crossings on/off`: carried over laid out, the same toggle). Test: `a_carried_toggle_is_valid_complete_and_carries`.
+
+Also: the geometry check is made per container (`container_geometry`: the container with its children) and cached with it, the union being the layout's check (the containers are nested by construction), instead of a sweep over all boxes of the view after every layout:
+260 ms of the 390 ms of the assembly at 12k with everything open (`geometry` 0.2 ms now; `finish_routes` 110 to 140 ms and the O(E) `prepare` and plan of 54 + 15 ms are what remains).
+
+| view | scenario | version | toggles | local | median ms continued | median ms full layout of the same view | laid out / carried / taken over (median) | bends on/off | crossings on/off | hits | geometry issues |
+|---|---|---|---:|---:|---:|---:|---|---|---|---:|---:|
+| synthetic-dep-12000 | collapsed | lifted (round 3 push) | 24 | 24 | 3.6 | 27.1 |  | 1.000 | 1.005 | 0 | 0 |
+| synthetic-dep-12000 | collapsed | bundled, no carry | 24 | 24 | 93.1 | 440.9 | 4 / 0 / 49.5 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-12000 | collapsed | bundled, carry | 24 | 24 | 29.4 | 441.1 | 1.5 / 2 / 49.5 | 1.000 | 1.001 | 0 | 0 |
+| synthetic-dep-12000 | collapsed | auto, carry | 24 | 24 | 36.2 | 442.2 | 2 / 2 / 49.5 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-12000 | open1 | lifted (round 3 push) | 24 | 24 | 12.0 | 67.8 |  | 1.002 | 1.002 | 0 | 0 |
+| synthetic-dep-12000 | open1 | bundled, no carry | 24 | 24 | 92.7 | 442.1 | 4 / 0 / 49.5 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-12000 | open1 | bundled, carry | 24 | 24 | 29.8 | 443.0 | 1.5 / 2 / 49.5 | 1.000 | 1.001 | 0 | 0 |
+| synthetic-dep-12000 | open1 | auto, carry | 24 | 24 | 36.6 | 442.9 | 2 / 2 / 49.5 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-12000 | open-all | lifted (round 3 push) | 12 | 9 | 986.6 | 1609.3 |  | 1.000 | 0.997 | 0 | 0 |
+| synthetic-dep-12000 | open-all | bundled, no carry | 12 | 12 | 408.5 | 4158.6 | 4.5 / 0 / 1575 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-12000 | open-all | bundled, carry | 12 | 12 | 337.4 | 4147.4 | 1.5 / 2 / 1575 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-12000 | open-all | auto, carry | 12 | 12 | 359.5 | 4337.8 | 2 / 1 / 1575 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-3000 | collapsed | lifted (round 3 push) | 32 | 32 | 0.9 | 4.2 |  | 1.032 | 1.004 | 0 | 0 |
+| synthetic-dep-3000 | collapsed | bundled, no carry | 32 | 32 | 21.5 | 82.3 | 4 / 0 / 11 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-3000 | collapsed | bundled, carry | 32 | 32 | 10.0 | 81.9 | 2 / 2 / 11 | 1.000 | 1.030 | 0 | 0 |
+| synthetic-dep-3000 | collapsed | auto, carry | 32 | 32 | 10.4 | 82.3 | 2 / 2 / 11 | 1.001 | 1.030 | 0 | 0 |
+| synthetic-dep-3000 | open1 | lifted (round 3 push) | 32 | 32 | 2.6 | 11.6 |  | 1.027 | 1.041 | 0 | 0 |
+| synthetic-dep-3000 | open1 | bundled, no carry | 32 | 32 | 21.5 | 81.9 | 4 / 0 / 11 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-3000 | open1 | bundled, carry | 32 | 32 | 9.9 | 81.9 | 2 / 2 / 11 | 1.000 | 1.030 | 0 | 0 |
+| synthetic-dep-3000 | open1 | auto, carry | 32 | 32 | 10.4 | 82.2 | 2 / 2 / 11 | 1.001 | 1.030 | 0 | 0 |
+| synthetic-dep-3000 | open-all | lifted (round 3 push) | 32 | 30 | 78.0 | 241.4 |  | 1.003 | 1.011 | 0 | 0 |
+| synthetic-dep-3000 | open-all | bundled, no carry | 32 | 32 | 78.2 | 889.6 | 4 / 0 / 369 | 1.000 | 1.000 | 0 | 0 |
+| synthetic-dep-3000 | open-all | bundled, carry | 32 | 32 | 68.8 | 889.2 | 2 / 2 / 369 | 1.000 | 1.001 | 0 | 0 |
+| synthetic-dep-3000 | open-all | auto, carry | 32 | 32 | 68.1 | 923.7 | 2 / 2 / 369 | 1.001 | 0.999 | 0 | 0 |
+| layerweave-code | collapsed | lifted (round 3 push) | 24 | 24 | 3.0 | 14.0 |  | 0.992 | 1.033 | 0 | 0 |
+| layerweave-code | collapsed | bundled, no carry | 24 | 24 | 238.9 | 298.0 | 5 / 0 / 15.5 | 1.000 | 1.000 | 0 | 0 |
+| layerweave-code | collapsed | bundled, carry | 24 | 24 | 57.8 | 295.8 | 1 / 3 / 15.5 | 1.000 | 1.018 | 0 | 0 |
+| layerweave-code | collapsed | auto, carry | 24 | 24 | 65.5 | 302.9 | 2 / 3 / 15.5 | 1.000 | 1.056 | 0 | 0 |
+| layerweave-code | open1 | lifted (round 3 push) | 24 | 24 | 9.1 | 56.8 |  | 0.998 | 1.011 | 0 | 0 |
+| layerweave-code | open1 | bundled, no carry | 24 | 24 | 237.0 | 296.4 | 5 / 0 / 15.5 | 1.000 | 1.000 | 0 | 0 |
+| layerweave-code | open1 | bundled, carry | 24 | 24 | 58.3 | 298.2 | 1 / 3 / 15.5 | 1.000 | 1.018 | 0 | 0 |
+| layerweave-code | open1 | auto, carry | 24 | 24 | 65.3 | 302.6 | 2 / 3 / 15.5 | 1.000 | 1.056 | 0 | 0 |
+| layerweave-code | open-all | lifted (round 3 push) | 12 | 12 | 221.4 | 440.9 |  | 1.001 | 0.971 | 0 | 0 |
+| layerweave-code | open-all | bundled, no carry | 12 | 12 | 432.4 | 1393.8 | 10.5 / 0 / 146 | 1.000 | 1.000 | 0 | 0 |
+| layerweave-code | open-all | bundled, carry | 12 | 12 | 140.9 | 1393.8 | 1.5 / 9 / 146 | 1.000 | 0.998 | 0 | 0 |
+| layerweave-code | open-all | auto, carry | 12 | 12 | 199.0 | 1486.5 | 3 / 7 / 146 | 1.000 | 1.010 | 0 | 0 |
+
+
+Reading (medians over the toggles; one measurement each, a shared machine; the lifted view draws aggregated edges, so its rows are not the same drawing):
+
+- `collapsed` and `open1`, 12k with dependencies: `bundled` with `carryToggle` 29.4 and 29.8 ms (`auto` 36 ms) against 93 ms without it (the same code, geometry check per container in both) and 441 ms for the full separate layout; round 3 measured 102 and 97 ms
+  without the carry. The lifted view's push: 3.6 and 12.0 ms. 3k: 10.0 ms against 21.5 and 82 (lifted 0.9 and 2.6). layerweave-code: 58 ms against 239 and 298 (lifted 3.0 and 9.1).
+- `open-all`: 12k 337 ms (`auto` 360) against 408 without carry and 4147 for the full layout (the lifted push: 987 ms, 9 of 12 toggles local); 3k 69 ms against 78 and 890; layerweave-code 141 ms (`auto` 199) against 432 and 1394 (lifted 221 ms). At 12k the
+  assembly bounds it: `finish_routes` 110 to 140 ms, composition 10 ms, `prepare` 54 ms and the plan 15 ms, all O(edges of the view); the geometry check, 260 ms of the 390 ms of the assembly before, is 0.2 ms now.
+- A toggle of a top-level package changes the root's own edges (its ports), so the root is laid out (about 55 ms at 12k) and only the packages are carried. The carried toggles lay out 1 to 3 containers (the toggled one and its parent, whose ports change) and
+  carry 1 to 9 (all those above, up to the root).
+- Quality of the carried drawing against the full layout of the same view (same toggle): bends equal (ratio 1.000 in every row), crossings 1.000 to 1.030 (3k, `bundled`), 1.018 and 1.056 (layerweave-code `bundled` and `auto`), 0 line-node hits and 0 geometry issues in all 864 toggles of the sweep (428 of them with a carried container); no toggle failed.
+
+The incremental assembly asked for (re-compose only the edges whose pieces changed) is **not built**: with a push the absolute coordinates of every edge that passes a moved container change, and `finish_routes` (ports, boundary crossings) is O(E) in any case; the part that was
+avoidable, the geometry check, is cached per container.
+
+## Verdict of round 4
+
+- Built and tested: `insideBorders` and `absorb_border_jog` (default of the layout of a container, cached with it), `carryToggle` (opt-in), the geometry check per container; default output fingerprint-identical (15 views, threads 1 and 4); `cargo test --workspace --profile fast` green, the new tests also in the debug profile.
+- Bends: `individual` +31 % to +10.4 % against the default (the tolerance of the gate is +10 %: missed by 0.4 points at every size; its crossings are +28 %, +16 % and +3.7 % at 3k, 12k and 24k); `bundled` +53 % to +57 % (+61 % to +64 %), `auto` +50 % to +52 %: **the gate is not passed**, and it is not reachable with the port
+  and junction steps tried: the bundle's fan-out costs two bends per member that does not run straight on, and the lane change at every border is the cost of laying the containers out one at a time. On the real-shaped view layerweave-code `bundled` improves more (+80 % to +30 % bends; 1340 to 964).
+- Toggle: with `carryToggle` 29 ms (`bundled`) and 36 ms (`auto`) at 12k with dependencies in `collapsed` and `open1` (93 ms without, 441 ms full separate layout, 3.6 and 12 ms the lifted push), 10 ms at 3k, 58 ms on layerweave-code (239 without); with everything open 337 ms against 4147 ms (12k) and 141 against 1394 (layerweave-code), where the carry is faster than the lifted push (987 and 221 ms) and the assembly bounds it.
+- Open: tap junctions per child (a bus) or a top-down lane pass; the incremental assembly (`finish_routes`, `prepare`, plan O(E)); the carry for `individual` (its edge ids change with the view); a root whose edges do not change with the toggle of a top-level package; an idle machine; a real export.
