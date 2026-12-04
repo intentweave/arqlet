@@ -1227,20 +1227,6 @@ impl View {
         if written.is_empty() {
             return Err("the source recorded no patch for the graph it changed".into());
         }
-        if written.len() > PATCH_MAX_WRITES {
-            return Err(format!(
-                "{} writes behind (more than {PATCH_MAX_WRITES})",
-                written.len()
-            ));
-        }
-        let staged = written.len().saturating_mul(graph.nodes.len());
-        if staged > PATCH_MAX_STAGED {
-            return Err(format!(
-                "{} writes behind on a source of {} nodes (the patches would stage {staged} nodes, more than {PATCH_MAX_STAGED})",
-                written.len(),
-                graph.nodes.len()
-            ));
-        }
         let snapshot = self
             .session
             .snapshot_ref()
@@ -1263,6 +1249,22 @@ impl View {
                 .adopt_whole_graph(graph.clone(), source.omitted());
             self.graph_id = source.graph_version;
             return Ok(("none", 0));
+        }
+        // The bounds on the writes and their staging cost count only for a patch: writes outside the view cost no layout
+        // however many there are and however large the source is (judged above, before any staging).
+        if written.len() > PATCH_MAX_WRITES {
+            return Err(format!(
+                "{} writes behind (more than {PATCH_MAX_WRITES})",
+                written.len()
+            ));
+        }
+        let staged = written.len().saturating_mul(graph.nodes.len());
+        if staged > PATCH_MAX_STAGED {
+            return Err(format!(
+                "{} writes behind on a source of {} nodes (the patches would stage {staged} nodes, more than {PATCH_MAX_STAGED})",
+                written.len(),
+                graph.nodes.len()
+            ));
         }
         let drift = u32::try_from(patches.len()).unwrap_or(u32::MAX);
         if self.patched.saturating_add(drift) > PATCH_MAX_PATCHED {

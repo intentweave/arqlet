@@ -77,7 +77,8 @@ A view opened with `catchUp: "patch"` does not draw again after a write that cha
 (the patch the write applied, taken from its change log, for the last 64 revisions and 8 MiB); the view applies the entries after its revision to its
 own drawing with the session's patch path (all but the last with `layout: "defer"`, so the layout is made once), then takes the source's graph object so that
 it goes on sharing the graph and the read structures. A write that changes nothing the view shows (judged on its selection and its edges, before any
-staging) costs no layout and leaves the drawing as it was. The answer says which path ran (`caughtUp.catchUp`: `none`, `patch`, `redraw`) and why not a patch.
+staging and before the bounds on the number of writes and the staging cost) costs no layout and leaves the drawing as it was, unless the view abstracts
+or has bus lines, its layout is pending, or the source no longer holds the writes. The answer says which path ran (`caughtUp.catchUp`: `none`, `patch`, `redraw`) and why not a patch.
 The rule that chooses (documented in `crates/runtime/src/views.rs`) is a fixed function of the view, the writes and the source's size, so it is the same
 on every platform and thread count; the guard after a patch (more hard violations, or half again the crossings or bends of the drawing before) is the engine's
 own metric and is deterministic too. The default stays a redraw, because on layered views the patched drawing is valid but has more crossings than a redraw

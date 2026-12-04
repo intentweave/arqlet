@@ -264,6 +264,33 @@ fn a_write_outside_the_view_costs_no_layout() {
 }
 
 #[test]
+fn many_writes_outside_the_view_cost_no_layout_either() {
+    // More writes behind than a patch may take: none of them touches the view, so it takes the new graph and draws nothing.
+    let g = graph(6, 40);
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &g);
+    let view = open_view(&store, source, 12, None, Some("patch"));
+    let before = scene_of(&store, view);
+    let nodes = drawn(&before);
+    let outside = (0..40)
+        .map(|f| format!("f{f}"))
+        .find(|id| !nodes.contains(id))
+        .expect("a file outside the view");
+    for n in 0..20 {
+        write(
+            &store,
+            source,
+            &json!({"changeNodes": [{"id": outside, "label": format!("w{n}")}]}),
+        );
+    }
+    let after = scene_of(&store, view);
+    let done = catch_up_of(&after);
+    assert_eq!(done["catchUp"], json!("none"), "{after}");
+    assert_eq!(done["rebuilt"], json!(false));
+    assert_eq!(bare(after), bare(before));
+}
+
+#[test]
 fn the_fallbacks_redraw_and_say_why() {
     let g = graph(6, 40);
     let store = SharedViewStore::default();

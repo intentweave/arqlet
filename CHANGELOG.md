@@ -10,7 +10,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   changed the graph, the view applies the patches of the writes to its own drawing with the session's patch path (the same code and options; several
   writes behind are laid out once) instead of drawing again from its state. The source keeps the patches of its last 64 writes (8 MiB) for this. A write
   that changes nothing the view shows (no removed or changed node or edge of its selection, no added edge between its nodes, no node added while the
-  view is at its limit) costs no layout. The answer names the path: `caughtUp.catchUp` is `"none"`, `"patch"` or `"redraw"`, with a `reason` for a redraw
+  view is at its limit) costs no layout, however many writes are behind (not in a view that abstracts or has bus lines, whose layout is pending,
+  or behind writes the source no longer holds). The answer names the path: `caughtUp.catchUp` is `"none"`, `"patch"` or `"redraw"`, with a `reason` for a redraw
   and for `"none"`, `patches` and `layout` for a patch. The patch-or-redraw rule (#234), deterministic and the same on every platform: a redraw when the view's
   layout is pending; the source no longer holds the writes; more than 16 writes behind, or writes times source nodes above 300 000 (each patch is staged on
   the whole graph); the view was patched 32 revisions since it was drawn; the view abstracts or has bus lines; the view has edits and a write removes or changes
