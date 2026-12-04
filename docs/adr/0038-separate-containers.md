@@ -168,3 +168,11 @@ the zoom or the viewport, only on the graph and the view state. Numbers: the sec
    drawing equals that of a layout of the new view without the cache (test). What stays: the containers above the toggled one, up
    to the root, are laid out again (their blocks change size), and the assembly of the whole snapshot is serial and O(edges); the
    push of `localToggle` (carry the routes of the level above through a shift map) is not built for this path.
+
+Result of round 3 (numbers and setup in the results file; a loaded machine, minimum of 2 runs): with dependencies between packages `bundled` is 4.0x
+(24k) and 3.9x (12k) faster than the whole layout on 8 threads (1.47x on one), with random cross edges 2.45x and 2.9x; round 2's pipeline was 1.7x to 1.85x. The
+root of the random form has 1.24 edges per pair, so bundling saves little there; with dependencies 11. Valid geometry, 0 hits, complete edges, identical
+for any thread count, but **the quality gate fails on bends** (+39 % to +64 % against the default, +23 % to +25 % against `individual`; crossings -8 % to +47 %).
+`auto` default threshold `bundleFrom` 4 (measured at 2, 4, 8; a value of this graph form). Toggle: 744 of 744 toggles local in the three modes (0 % with edges across
+containers today), 3x to 7x faster than the full separate layout where many containers are open, slower than the lifted push where few are. Open: bends at
+junctions and ports, push of the ancestors and incremental assembly for the toggle, the global order with bundles, an idle machine.

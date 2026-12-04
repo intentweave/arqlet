@@ -1465,6 +1465,8 @@ pub struct Stats {
     /// The bundles of crossing edges and the edges in them.
     pub bundles: usize,
     pub bundled_edges: usize,
+    /// The pairs of edges inside one bundle (the sharing of a trunk the drawing asks for).
+    pub bundle_pairs: usize,
     /// The containers taken from the cache of an earlier layout (`localToggle`) and the ones laid out.
     pub reused: usize,
     pub laid_out: usize,
@@ -1533,6 +1535,11 @@ pub fn compute_with_cache(
     bundle(&prep, &mut plan);
     stats.bundles = plan.groups.len();
     stats.bundled_edges = plan.groups.iter().map(Vec::len).sum();
+    stats.bundle_pairs = plan
+        .groups
+        .iter()
+        .map(|g| g.len() * g.len().saturating_sub(1) / 2)
+        .sum();
     stats.global_plan = global;
     stats.plan_nanos = crate::elapsed_nanos(started);
     let node_index: BTreeMap<&str, &Node> =

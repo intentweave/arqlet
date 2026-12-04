@@ -237,7 +237,7 @@ fn quality(snapshot: &Snapshot) -> Value {
     let (wrong, missing) = endpoint_errors(snapshot);
     match arqlet_layout::published_metrics(snapshot) {
         Ok(m) => json!({
-            "bends": m.bends, "crossings": m.crossings, "area": m.area.round(), "width": m.width.round(),
+            "bends": m.bends, "crossings": m.crossings, "sharedLinePairs": m.shared_line_pairs, "area": m.area.round(), "width": m.width.round(),
             "height": m.height.round(), "lineNodeHits": m.line_node_hits, "length": m.length.round(),
             "containerTraversals": m.container_traversals, "siblingOverlaps": m.sibling_overlaps,
             "crossBranchOverlaps": m.cross_branch_overlaps, "geometryIssues": snapshot.geometry_issues.len(),
@@ -499,7 +499,7 @@ fn main() {
                 "levelsMs": st.level_nanos.iter().map(|n| ns(*n)).collect::<Vec<_>>(),
                 "innerWallMs": ns(inner), "rootMs": ns(root), "assembleMs": ns(st.assemble_nanos),
                 "containerWorkMs": ns(st.container_work_nanos), "containers": st.containers, "globalPlan": st.global_plan,
-                "bundles": st.bundles, "bundledEdges": st.bundled_edges,
+                "bundles": st.bundles, "bundledEdges": st.bundled_edges, "bundlePairs": st.bundle_pairs,
                 "rootPhasesMs": st.root_phases.iter().map(|(k, v)| json!([k, ns(*v)])).collect::<Vec<_>>(),
             })
         });
@@ -514,7 +514,7 @@ fn main() {
                 "form": name, "mode": mode, "threads": t, "nodes": s.graph.nodes.len(),
                 "edges": s.graph.edges.len(), "layoutMs": (best * 10.).round() / 10., "runsMs": times,
                 "load1": load, "quality": quality(&s), "phases": phases, "diagnostics": diagnostics,
-                "crossingEdges": crossing, "bundleFrom": options.bundle_from, "plan": std::env::var("SEPARATE_PLAN").ok(),
+                "tag": std::env::var("SEPARATE_TAG").ok(), "hybrid": std::env::var("SEPARATE_HYBRID").ok(), "crossingEdges": crossing, "bundleFrom": options.bundle_from, "plan": std::env::var("SEPARATE_PLAN").ok(),
                 "identicalAcrossThreads": if mode.starts_with("separate-t") && t > 1 { json!(identical) } else { Value::Null },
             })
         );

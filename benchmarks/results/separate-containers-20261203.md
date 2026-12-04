@@ -218,3 +218,261 @@ and against the round 2 pipeline (`individual`):
    in this layout, see round 1).
 
 Where one criterion fails the mode does not pass the gate; the numbers are reported either way.
+
+## Setup of round 3
+
+- Machine: Apple M3 (8 logical CPUs), macOS (Darwin 25.0.0); Rust 1.99.0; Node 24.21.0. Revision: `848e0ad` (branch `separate-containers`, merged with
+  `origin/main` at `cc152e6`) plus the driver change that adds `sharedLinePairs` and `bundlePairs` to the rows. Build: release, thin LTO, native,
+  `--features benchmark-timings` (the driver), `cargo build -j 4 --release -p arqlet-runtime --example separate_containers --example toggle_declines`.
+- Load: **the machine was shared and heavily loaded** (1-minute load 14 to 34 during the sweep of the table, 17 to 90 during builds; `load1` is in
+  every row). All times are the minimum of 2 runs (views 2, toggles one measurement each, medians over the toggles). Times are pessimistic and
+  noisy; the ratios inside one run set are the figures to read. Not an idle-machine result.
+- Graphs (seed 1): the synthetic form of rounds 1 and 2 (`synthetic`: package > dir(5) > file(5) > symbol(8), 1.5 edges per leaf, 70 % inside a
+  file, 15 % in a package, 15 % to a random leaf anywhere) at 2772, 11 781 and 23 793 nodes, and a second form of this round (`synthetic-dep`): the
+  same, but the 15 % across go to one of 4 fixed other packages of the source's package (a package depends on a few others, with many edges along each
+  dependency, as in a code base). The 15 benchmark views at limit 100 (`import_graph_counted`).
+- Options: defaults except `separateContainers` and the row's `crossingEdges`/`bundleFrom`; `round2-individual` = `separateContainers` alone (global
+  order, every edge on its own), `hybrid-0-2` = round 2 hybrid, `bundled`, `auto-K` = `crossingEdges: auto, bundleFrom: K`. `bundled` and `auto` use the proxy plan
+  per level (the global order depends on the whole view). Threads 1 and 8; the drawing is identical for 1 and 8 threads in every row (`identicalAcrossThreads`).
+- Rows: `separate-containers-20261204-round3.jsonl` (time and quality), `-round3-views.jsonl`, `-round3-gate.jsonl` (shared pairs), `-round3-toggles.jsonl`
+  (one line per toggle), `separate-containers-pairs-20261204.jsonl` (container pairs). Default fingerprints: 15 views, release, threads 1 and 4, `identical 15`.
+
+## Step 2: container pairs against crossing edges
+
+Directed pairs of children of the level where the ends part (`SEPARATE_PAIRS=1`, rows in `separate-containers-pairs-20261204.jsonl`):
+
+| graph | edges | crossing edges | pairs (directed) | root level: edges / pairs | pairs with at least 2 / 4 / 8 edges |
+|---|---:|---:|---:|---|---|
+| synthetic 2772 | 3300 | 1044 | 422 | 514 / 127 | 247 / 99 / 3 |
+| synthetic 11 781 | 13 957 | 4505 | 2722 | 2239 / 1483 | 1134 / 144 / 3 |
+| synthetic 23 793 | 28 149 | 9110 | 6144 | 4634 / 3742 | 1914 / 253 / 0 |
+| synthetic-dep 2772 | 3294 | 1065 | 333 | 551 / 48 | 179 / 78 / 44 |
+| synthetic-dep 11 781 | 14 006 | 4541 | 1391 | 2361 / 204 | 760 / 313 / 181 |
+| synthetic-dep 23 793 | 28 149 | 9112 | 2809 | 4710 / 412 | 1541 / 632 / 373 |
+
+Finding: in the random form (rounds 1 and 2) the root has 1.24 edges per pair (4634 edges, 3742 pairs at 23 793 nodes: 103 packages, not 51), so bundling
+saves little there; with dependencies the root has 11 edges per pair (4710 edges, 412 pairs). Of the 15 views, 8 have crossing edges at all
+(workflow-dag 125 edges in 15 pairs, layerweave-code 114 in 13, org-chart 82 in 43, deployment-cluster 49 in 13, ...) and 7 have none; most of them fall back
+(mixed axes) anyway.
+
+## Step 6: time and quality (minimum of 2 runs; quality against the whole-layout default of the same run)
+
+### synthetic-3000 nodes 2772
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | bundles/edges |
+|---|---:|---:|---:|---|---|---|---|---|
+| default | 1028.9 | | | 29831 | 11078 | 2.56e+10 | 0/0 | |
+| round2-individual | 1721.0 | 686.8 | 1.50x | 41191 (+38.1%) | 14304 (+29.1%) | 0.23x | 0/0 | 0/0 |
+| hybrid-0-2 | 1237.2 | 706.1 | 1.46x | 31061 (+4.1%) | 13268 (+19.8%) | 0.9x | 0/1 | 0/0 |
+| bundled | 1057.5 | 315.9 | 3.26x | 43834 (+46.9%) | 17232 (+55.6%) | 0.29x | 0/0 | 270/1044 |
+| auto-2 | 1066.1 | 309.3 | 3.33x | 43166 (+44.7%) | 17210 (+55.4%) | 0.278x | 0/0 | 181/955 |
+| auto-4 | 1093.6 | 324.7 | 3.17x | 42743 (+43.3%) | 16956 (+53.1%) | 0.29x | 0/0 | 124/813 |
+| auto-8 | 1249.6 | 368.9 | 2.79x | 46283 (+55.2%) | 15756 (+42.2%) | 0.24x | 0/0 | 37/366 |
+### synthetic-dep-3000 nodes 2772
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | bundles/edges |
+|---|---:|---:|---:|---|---|---|---|---|
+| default | 808.3 | | | 38514 | 11096 | 1.98e+10 | 0/0 | |
+| round2-individual | 1551.4 | 619.6 | 1.30x | 49024 (+27.3%) | 14564 (+31.3%) | 0.24x | 0/0 | 0/0 |
+| hybrid-0-2 | 1153.2 | 713.1 | 1.13x | 41064 (+6.6%) | 13428 (+21.0%) | 0.886x | 0/0 | 0/0 |
+| bundled | 967.2 | 300.7 | 2.69x | 41530 (+7.8%) | 18198 (+64.0%) | 0.216x | 0/0 | 236/1065 |
+| auto-2 | 983.3 | 344.8 | 2.34x | 41944 (+8.9%) | 18212 (+64.1%) | 0.216x | 0/0 | 150/979 |
+| auto-4 | 1026.4 | 412.4 | 1.96x | 43612 (+13.2%) | 17926 (+61.6%) | 0.24x | 0/0 | 88/820 |
+| auto-8 | 1174.1 | 351.1 | 2.30x | 40127 (+4.2%) | 17024 (+53.4%) | 0.246x | 0/0 | 37/557 |
+### synthetic-12000 nodes 11781
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | bundles/edges |
+|---|---:|---:|---:|---|---|---|---|---|
+| default | 7345.7 | | | 463901 | 48750 | 1.57e+12 | 0/0 | |
+| round2-individual | 8702.2 | 4418.0 | 1.66x | 491452 (+5.9%) | 62260 (+27.7%) | 0.0822x | 0/0 | 0/0 |
+| hybrid-0-2 | 7223.1 | 5462.9 | 1.34x | 479040 (+3.3%) | 58318 (+19.6%) | 0.924x | 0/0 | 0/0 |
+| bundled | 6466.5 | 2497.6 | 2.94x | 504033 (+8.7%) | 69284 (+42.1%) | 0.133x | 0/0 | 1899/4505 |
+| auto-2 | 6410.0 | 2110.1 | 3.48x | 497674 (+7.3%) | 69248 (+42.0%) | 0.131x | 0/0 | 1153/3759 |
+| auto-4 | 6355.6 | 2498.2 | 2.94x | 498331 (+7.4%) | 66808 (+37.0%) | 0.118x | 0/0 | 387/1931 |
+| auto-8 | 6756.0 | 2881.2 | 2.55x | 485350 (+4.6%) | 62524 (+28.3%) | 0.0929x | 0/0 | 22/189 |
+### synthetic-dep-12000 nodes 11781
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | bundles/edges |
+|---|---:|---:|---:|---|---|---|---|---|
+| default | 5285.1 | | | 382313 | 47750 | 2.29e+11 | 1/0 | |
+| round2-individual | 7057.1 | 3067.0 | 1.72x | 433631 (+13.4%) | 62444 (+30.8%) | 0.194x | 0/0 | 0/0 |
+| hybrid-0-2 | 5718.2 | 3874.0 | 1.36x | 396960 (+3.8%) | 57658 (+20.7%) | 0.982x | 1/5 | 0/0 |
+| bundled | 4401.6 | 1366.2 | 3.87x | 352726 (-7.7%) | 76952 (+61.2%) | 0.327x | 0/0 | 1000/4541 |
+| auto-2 | 4411.3 | 1367.3 | 3.87x | 353540 (-7.5%) | 76960 (+61.2%) | 0.326x | 0/0 | 654/4195 |
+| auto-4 | 4499.3 | 1380.4 | 3.83x | 352415 (-7.8%) | 76302 (+59.8%) | 0.336x | 0/0 | 452/3692 |
+| auto-8 | 4901.2 | 1471.9 | 3.59x | 387749 (+1.4%) | 72756 (+52.4%) | 0.373x | 0/0 | 188/2320 |
+### synthetic-dep-24000 nodes 23793
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | bundles/edges |
+|---|---:|---:|---:|---|---|---|---|---|
+| default | 14241.7 | | | 1385501 | 95478 | 6.17e+11 | 9/11 | |
+| round2-individual | 15705.0 | 7714.0 | 1.85x | 1430971 (+3.3%) | 124768 (+30.7%) | 0.176x | 0/0 | 0/0 |
+| hybrid-0-2 | 12956.6 | 9318.7 | 1.53x | 1421015 (+2.6%) | 115414 (+20.9%) | 0.941x | 13/38 | 0/0 |
+| bundled | 9712.7 | 3573.5 | 3.99x | 1352440 (-2.4%) | 153258 (+60.5%) | 0.553x | 0/0 | 2056/9112 |
+| auto-2 | 9707.0 | 3524.3 | 4.04x | 1351315 (-2.5%) | 153308 (+60.6%) | 0.553x | 0/0 | 1345/8401 |
+| auto-4 | 9944.4 | 3593.4 | 3.96x | 1349194 (-2.6%) | 151654 (+58.8%) | 0.529x | 0/0 | 895/7273 |
+| auto-8 | 10623.1 | 3767.0 | 3.78x | 1476696 (+6.6%) | 144746 (+51.6%) | 0.568x | 0/0 | 394/4739 |
+### synthetic-24000 nodes 23793
+| version | 1 thread ms | 8 threads ms | vs default (8) | crossings | bends | area | hits/trav | bundles/edges |
+|---|---:|---:|---:|---|---|---|---|---|
+| default | 21161.5 | | | 1907057 | 98938 | 4.21e+12 | 5/9 | |
+| round2-individual | 20621.7 | 12703.1 | 1.67x | 1950220 (+2.3%) | 126292 (+27.6%) | 0.109x | 0/0 | 0/0 |
+| hybrid-0-2 | 19111.5 | 15202.8 | 1.39x | 1922869 (+0.8%) | 118604 (+19.9%) | 0.974x | 1/3 | 0/0 |
+| bundled | 16587.3 | 8620.7 | 2.45x | 1901478 (-0.3%) | 137722 (+39.2%) | 0.192x | 0/0 | 4743/9110 |
+| auto-2 | 16320.7 | 8342.2 | 2.54x | 1900908 (-0.3%) | 137844 (+39.3%) | 0.192x | 0/0 | 2102/6469 |
+| auto-4 | 19096.7 | 11069.2 | 1.91x | 1879055 (-1.5%) | 133340 (+34.8%) | 0.16x | 0/0 | 579/2948 |
+| auto-8 | 18416.8 | 10446.4 | 2.03x | 1877133 (-1.6%) | 126840 (+28.2%) | 0.15x | 0/0 | 36/301 |
+
+(`area` is the bounding box against the default's; `hits/trav` are line-node hits and container traversals; `bundles/edges` are the bundles and the edges in them,
+singletons included for `bundled`; the default's own hits at 24k are the 5 to 9 of round 1.)
+
+Where the time goes at 24k, 8 threads (ms): `synthetic-dep`, round 2 individual: plan 1566, root 2424, inner levels 2134, assembly 1463, total 7714; `bundled`: plan 32 (the proxy
+plan instead of the global order), root 266, inner 1661, assembly 1489, total 3574. `synthetic` (random): individual: plan 3199, root 5747, inner 2182, assembly 1446, total 12 703;
+`bundled`: plan 34, root 4926, inner 2074, assembly 1461, total 8621. The serial assembly (1.4 to 1.5 s) and the inner levels are what remains with dependencies; the root only drops with
+fewer pairs.
+
+### The 15 views (limit 100)
+
+3 views run with the option (petri-net, state-tcp, layerweave-code) and 12 fall back as in round 2 (11 mixed axes or a free direction, synthetic-2k not measured): the
+results of `individual`, `bundled` and `auto` there are the default's, whole. petri-net and state-tcp have no edges across containers: `bundled` there only changes the plan
+(petri-net 17 crossings and 82 bends against 32 and 84 of the default, 3.2 ms against 3.0; state-tcp equal). layerweave-code (124 view nodes, 173 edges, 114 across):
+default 20 crossings, 744 bends, 35 ms; `individual` 22 / 1002 (+35 % bends), 66 ms at 8 threads; `bundled` 64 / 1340 (+80 % bends), 22 ms; `auto` (4) 19 / 1340, 21 ms. Rows: `-round3-views.jsonl`.
+
+### Quality gate (defined above)
+
+| criterion | result |
+|---|---|
+| 1 valid geometry | passes in every row (0 geometry issues, 0 sibling and cross-branch overlaps) |
+| 2 complete, logical direction | passes (`endpointErrors` 0, `missingRoutes` 0, orthogonal; tests with cycles, self-loops, parallel edges, edges between a top-level leaf and a container) |
+| 3 0 hits, 0 traversals | passes in every separate row (the default has 1 to 9 hits and 3 to 11 traversals at 12k and 24k) |
+| 4 no unintended sharing | `shared_line_pairs` 2789 / 5594 / 17 954 against 2780 / 5592 / 17 940 pairs inside bundles (synthetic 3k, dep 3k, dep 12k): an excess of 9, 2 and 14, which is what `individual` has by itself (3, 2, 17); not checked pair by pair |
+| 5 bends and crossings of the composed edges | **fails**: bends +39 % to +64 % against the default (individual: +28 % to +31 %), crossings between -8 % and +47 % (below). Not strict, not tolerant |
+
+Crossings of `bundled` against the default: +47 % (synthetic 3k), +8.7 % (12k), -0.3 % (24k); with dependencies +7.8 %, -7.7 % and -2.4 %. Against `individual` the bundled drawing has
+fewer crossings with dependencies (-15 %, -19 %, -5.5 %) and more bends (+25 %, +23 %, +23 %). Bends are the loss: every junction and every pair of ports that do not meet
+adds a jog (synthetic-dep 3k: `bundled` has 3 634 bends more than `individual` for 1 065 edges in 236 bundles, 3.4 per edge). The mode does not pass the gate; by `DEFAULT_OBJECTIVES` (bends before length and area) it is worse than
+`individual` on bends and better on time and, with dependencies, on crossings.
+
+### Threshold of `auto`
+
+`bundleFrom` 2, 4, 8 (`auto-K`), 8 threads, against `bundled`: with dependencies at 12k 1367 / 1380 / 1472 ms against 1366 (bundled), crossings -7.5 % / -7.8 % / +1.4 %, bends +61 % / +60 % / +52 %
+(default = 100 %); at 24k 3524 / 3593 / 3767 against 3574, bends +60.6 % / +58.8 % / +51.6 %. Random form at 12k: 2110 / 2498 / 2881 against 2498, bends +42 % / +37 % / +28 %; at 24k 8342 / 11 069 / 10 446
+against 8621, bends +39 % / +35 % / +28 %. A higher threshold buys bends (the unbundled pairs keep their own routes) and costs time; with dependencies (pairs of 5 to 11 edges) 4 keeps 99 % of the time gain of
+`bundled` and recovers 2 points of bends, 8 recovers 9 points and gives back 8 % of the time at 24k and crossings at 12k and 24k (+9 points). **`bundleFrom` default: 4** (`DEFAULT_BUNDLE_FROM`), a
+value of this form of graph, chosen from three measured values, not a general one.
+
+### Summary against the default (8 threads; ratio = default time / time)
+
+| graph | version | time ratio 8 threads | 1 thread | crossings | bends |
+|---|---|---:|---:|---|---|
+| synthetic-dep 24k | round 2 individual | 1.85x | 0.91x | +3.3 % | +30.7 % |
+| | hybrid (0, 2) | 1.53x | 1.10x | +2.6 % | +20.9 % |
+| | bundled | 3.99x | 1.47x | -2.4 % | +60.5 % |
+| | auto-4 | 3.96x | 1.43x | -2.6 % | +58.8 % |
+| synthetic 24k | round 2 individual | 1.67x | 1.03x | +2.3 % | +27.6 % |
+| | hybrid (0, 2) | 1.39x | 1.11x | +0.8 % | +19.9 % |
+| | bundled | 2.45x | 1.28x | -0.3 % | +39.2 % |
+| | auto-4 | 1.91x | 1.11x | -1.5 % | +34.8 % |
+
+## Step 5: `localToggle` with `individual` and `bundled`
+
+`separateContainers` with `localToggle` keeps the named result of every container (`Snapshot::separate_cache`, not serialized); a `toggle` lays out again only containers whose signature changed.
+The drawing equals the layout of the new view without the cache (test `a_local_toggle_draws_what_a_whole_layout_of_the_view_draws`, equal boxes and routes, the three modes). Harness:
+`crates/runtime/examples/toggle_declines.rs` (from branch `toggle-declines`, with the variants `-individual`, `-bundled`, `-auto` and `synthetic-dep:N`): for sampled containers, open the closed ancestors, toggle,
+toggle back, with `localToggle` and with the full layout of the same view; a toggle is local when the diagnostic `Local toggle:` is there. Samples: 8 to 16 containers (4 at 12k open-all, 12 on layerweave-code),
+2 toggles each; one measurement each, medians; load 14 to 90.
+
+**Local rate:** `-cross` (edges not lifted, whole layout, today's `localToggle`) 0 of 248 toggles (all declined: an edge between containers); lifted views 244 of 248 (98 %); `-individual`, `-bundled`, `-auto`:
+**744 of 744 toggles (100 %)**, none declined, none with more line-node hits or geometry issues than the full layout (0 of the 1 240 toggles of all variants).
+
+**Toggle time.** The lifted views (`collapsed`, `open1`, `open-all`) are the fastest by far when nothing is open (1 to 21 ms at 12k): the push of `localToggle` carries the routes of the level above, and
+the separate path does not (it lays the containers above the toggled one out again, up to the root, and assembles the whole snapshot: O(edges)). The separate path pays where many containers are
+open and untouched: `open-all`, 12k, with dependencies: `bundled` 621 ms against 4390 ms for the full separate layout (7.1x), `individual` 1559 against 7016 (4.5x); layerweave-code open-all: 440 against 1402 (3.2x) and 4972 against 9506;
+synthetic 3k open-all: 95 against 983. With one level open (`collapsed`, `open1`) the cache has little to take over (4.4 laid out, 49 taken over at 12k): `bundled` 102 against 519 ms with dependencies, 721 against 1845 ms random
+(the random form has no gain at the root); `individual` 1295 against 2808. The cost left: the root (and every container above the toggled one) is laid out again, and the assembly.
+
+| view | variant | toggles | local | declined/other | median ms (continued) | median ms (full layout of the same view) | containers laid out / taken over (mean) |
+|---|---|---:|---:|---:|---:|---:|---|
+| synthetic:3000 | collapsed | 16 | 16 (100%) | 0 | 1.2 | 7.5 |  |
+| synthetic:3000 | collapsed-cross | 16 | 0 (0%) | 16 | 142.8 | 138.3 |  |
+| synthetic:3000 | collapsed-individual | 16 | 16 (100%) | 0 | 95.2 | 300.7 | 4.6 / 9.4 |
+| synthetic:3000 | collapsed-bundled | 16 | 16 (100%) | 0 | 29.2 | 122.6 | 4.6 / 9.4 |
+| synthetic:3000 | collapsed-auto | 16 | 16 (100%) | 0 | 28.8 | 127.2 | 4.6 / 9.4 |
+| synthetic:3000 | open1 | 16 | 16 (100%) | 0 | 3.4 | 16.2 |  |
+| synthetic:3000 | open1-cross | 16 | 0 (0%) | 16 | 143.3 | 138.2 |  |
+| synthetic:3000 | open1-individual | 16 | 16 (100%) | 0 | 94.3 | 302.2 | 4.6 / 9.4 |
+| synthetic:3000 | open1-bundled | 16 | 16 (100%) | 0 | 28.1 | 122.7 | 4.6 / 9.4 |
+| synthetic:3000 | open1-auto | 16 | 16 (100%) | 0 | 29.1 | 127.3 | 4.6 / 9.4 |
+| synthetic:3000 | open-all | 16 | 15 (94%) | 1 | 105.1 | 302.3 |  |
+| synthetic:3000 | open-all-cross | 16 | 0 (0%) | 16 | 877.3 | 827.9 |  |
+| synthetic:3000 | open-all-individual | 16 | 16 (100%) | 0 | 172.2 | 1414.0 | 6.6 / 363.4 |
+| synthetic:3000 | open-all-bundled | 16 | 16 (100%) | 0 | 95.4 | 982.7 | 6.6 / 363.4 |
+| synthetic:3000 | open-all-auto | 16 | 16 (100%) | 0 | 95.9 | 1010.5 | 6.8 / 363.2 |
+| synthetic-dep:3000 | collapsed | 16 | 16 (100%) | 0 | 1.0 | 4.2 |  |
+| synthetic-dep:3000 | collapsed-cross | 16 | 0 (0%) | 16 | 127.5 | 122.3 |  |
+| synthetic-dep:3000 | collapsed-individual | 16 | 16 (100%) | 0 | 98.9 | 285.3 | 4.0 / 10.0 |
+| synthetic-dep:3000 | collapsed-bundled | 16 | 16 (100%) | 0 | 20.7 | 81.7 | 4.0 / 10.0 |
+| synthetic-dep:3000 | collapsed-auto | 16 | 16 (100%) | 0 | 20.9 | 82.2 | 4.0 / 10.0 |
+| synthetic-dep:3000 | open1 | 16 | 16 (100%) | 0 | 2.8 | 11.6 |  |
+| synthetic-dep:3000 | open1-cross | 16 | 0 (0%) | 16 | 127.2 | 122.6 |  |
+| synthetic-dep:3000 | open1-individual | 16 | 16 (100%) | 0 | 97.6 | 285.0 | 4.0 / 10.0 |
+| synthetic-dep:3000 | open1-bundled | 16 | 16 (100%) | 0 | 20.6 | 81.7 | 4.0 / 10.0 |
+| synthetic-dep:3000 | open1-auto | 16 | 16 (100%) | 0 | 21.2 | 81.5 | 4.0 / 10.0 |
+| synthetic-dep:3000 | open-all | 16 | 15 (94%) | 1 | 78.2 | 239.2 |  |
+| synthetic-dep:3000 | open-all-cross | 16 | 0 (0%) | 16 | 799.3 | 750.4 |  |
+| synthetic-dep:3000 | open-all-individual | 16 | 16 (100%) | 0 | 202.0 | 1468.8 | 7.6 / 362.4 |
+| synthetic-dep:3000 | open-all-bundled | 16 | 16 (100%) | 0 | 90.3 | 907.2 | 7.6 / 362.4 |
+| synthetic-dep:3000 | open-all-auto | 16 | 16 (100%) | 0 | 89.8 | 943.0 | 7.6 / 362.4 |
+| synthetic:12000 | collapsed | 16 | 16 (100%) | 0 | 21.2 | 438.5 |  |
+| synthetic:12000 | collapsed-cross | 16 | 0 (0%) | 16 | 1376.7 | 1346.1 |  |
+| synthetic:12000 | collapsed-individual | 16 | 16 (100%) | 0 | 1990.4 | 4373.2 | 4.4 / 48.9 |
+| synthetic:12000 | collapsed-bundled | 16 | 16 (100%) | 0 | 720.9 | 1844.5 | 4.4 / 48.9 |
+| synthetic:12000 | collapsed-auto | 16 | 16 (100%) | 0 | 1132.2 | 2216.3 | 4.4 / 48.9 |
+| synthetic:12000 | open1 | 16 | 16 (100%) | 0 | 35.2 | 541.7 |  |
+| synthetic:12000 | open1-cross | 16 | 0 (0%) | 16 | 1368.3 | 1337.5 |  |
+| synthetic:12000 | open1-individual | 16 | 16 (100%) | 0 | 1361.9 | 2564.7 | 4.4 / 48.9 |
+| synthetic:12000 | open1-bundled | 16 | 16 (100%) | 0 | 637.6 | 1597.5 | 4.4 / 48.9 |
+| synthetic:12000 | open1-auto | 16 | 16 (100%) | 0 | 1141.1 | 2132.7 | 4.4 / 48.9 |
+| synthetic:12000 | open-all | 8 | 7 (88%) | 1 | 829.5 | 3310.9 |  |
+| synthetic:12000 | open-all-cross | 8 | 0 (0%) | 8 | 8910.4 | 7912.6 |  |
+| synthetic:12000 | open-all-individual | 8 | 8 (100%) | 0 | 1917.8 | 7826.5 | 7.5 / 1570.2 |
+| synthetic:12000 | open-all-bundled | 8 | 8 (100%) | 0 | 1170.7 | 5801.4 | 7.5 / 1570.2 |
+| synthetic:12000 | open-all-auto | 8 | 8 (100%) | 0 | 3145.6 | 13499.9 | 7.5 / 1570.2 |
+| synthetic-dep:12000 | collapsed | 16 | 16 (100%) | 0 | 9.1 | 54.9 |  |
+| synthetic-dep:12000 | collapsed-cross | 16 | 0 (0%) | 16 | 662.9 | 646.3 |  |
+| synthetic-dep:12000 | collapsed-individual | 16 | 16 (100%) | 0 | 1295.2 | 2808.0 | 4.5 / 48.8 |
+| synthetic-dep:12000 | collapsed-bundled | 16 | 16 (100%) | 0 | 102.1 | 519.3 | 4.5 / 48.8 |
+| synthetic-dep:12000 | collapsed-auto | 16 | 16 (100%) | 0 | 92.9 | 469.4 | 4.5 / 48.8 |
+| synthetic-dep:12000 | open1 | 16 | 16 (100%) | 0 | 12.9 | 72.9 |  |
+| synthetic-dep:12000 | open1-cross | 16 | 0 (0%) | 16 | 690.2 | 669.9 |  |
+| synthetic-dep:12000 | open1-individual | 16 | 16 (100%) | 0 | 758.1 | 1701.5 | 4.5 / 48.8 |
+| synthetic-dep:12000 | open1-bundled | 16 | 16 (100%) | 0 | 96.7 | 482.5 | 4.5 / 48.8 |
+| synthetic-dep:12000 | open1-auto | 16 | 16 (100%) | 0 | 96.2 | 482.4 | 4.5 / 48.8 |
+| synthetic-dep:12000 | open-all | 8 | 8 (100%) | 0 | 664.7 | 1754.3 |  |
+| synthetic-dep:12000 | open-all-cross | 8 | 0 (0%) | 8 | 6011.8 | 6289.0 |  |
+| synthetic-dep:12000 | open-all-individual | 8 | 8 (100%) | 0 | 1559.0 | 7016.4 | 6.8 / 1571.0 |
+| synthetic-dep:12000 | open-all-bundled | 8 | 8 (100%) | 0 | 621.1 | 4389.7 | 6.8 / 1571.0 |
+| synthetic-dep:12000 | open-all-auto | 8 | 8 (100%) | 0 | 617.1 | 4488.8 | 6.5 / 1571.2 |
+| layerweave-code | collapsed | 24 | 24 (100%) | 0 | 3.0 | 13.9 |  |
+| layerweave-code | collapsed-cross | 24 | 0 (0%) | 24 | 256.1 | 246.7 |  |
+| layerweave-code | collapsed-individual | 24 | 24 (100%) | 0 | 793.6 | 1028.9 | 4.8 / 15.6 |
+| layerweave-code | collapsed-bundled | 24 | 24 (100%) | 0 | 238.7 | 298.4 | 4.8 / 15.6 |
+| layerweave-code | collapsed-auto | 24 | 24 (100%) | 0 | 238.4 | 303.4 | 4.8 / 15.6 |
+| layerweave-code | open1 | 24 | 24 (100%) | 0 | 9.2 | 57.1 |  |
+| layerweave-code | open1-cross | 24 | 0 (0%) | 24 | 256.8 | 247.1 |  |
+| layerweave-code | open1-individual | 24 | 24 (100%) | 0 | 802.6 | 1037.8 | 4.8 / 15.6 |
+| layerweave-code | open1-bundled | 24 | 24 (100%) | 0 | 238.6 | 298.5 | 4.8 / 15.6 |
+| layerweave-code | open1-auto | 24 | 24 (100%) | 0 | 237.3 | 301.0 | 4.8 / 15.6 |
+| layerweave-code | open-all | 24 | 23 (96%) | 1 | 220.0 | 439.4 |  |
+| layerweave-code | open-all-cross | 24 | 0 (0%) | 24 | 2641.0 | 2567.6 |  |
+| layerweave-code | open-all-individual | 24 | 24 (100%) | 0 | 4971.6 | 9505.6 | 10.2 / 146.1 |
+| layerweave-code | open-all-bundled | 24 | 24 (100%) | 0 | 440.1 | 1402.1 | 10.2 / 146.1 |
+| layerweave-code | open-all-auto | 24 | 24 (100%) | 0 | 482.1 | 1481.5 | 10.3 / 146.0 |
+
+(In the `-individual` rows the full layout uses the global order, the continued one the proxy plan: they draw differently; `-bundled` and `-auto` are equal drawings. Lifted rows
+(no suffix): continued = the old push of `localToggle`, full = whole layout. petri-net and state-tcp have no containers.)
+
+## Verdict of round 3
+
+- Built and tested: `crossingEdges` (`lifted`, `individual`, `bundled`, `auto`, `bundleFrom`), bundles with trunk, shared border ports and junctions, the cache and the selective toggle. Default output unchanged (15 fingerprints identical).
+- Time: with dependencies `bundled` is 4.0x faster than the whole layout at 24k (8 threads; 1.47x on one thread, which is what WASM gets) and 3.9x at 12k; with random cross edges 2.45x and 2.9x. Round 2's best (individual pipeline) was 1.7x to 1.85x.
+- Quality: **the gate fails on bends** (+39 % to +64 % against the default, +23 % to +25 % against `individual`); crossings are at or below the default's from 12k. 0 hits, valid geometry, complete edges.
+- Toggle: 100 % local in `individual`, `bundled` and `auto` (0 % today with edges across containers), 3x to 7x faster than the full separate layout where many containers are open, but slower than the lifted view's push when
+  few are; the push of `localToggle` for the ancestors is the open point.
+- Open: bends at junctions and ports (a port sweep, an orthogonal junction that takes the jog into the trunk); push-carry of the level above for the toggle path and an incremental assembly; the plan for `bundled` is the proxy
+  plan, the global order with bundles was not measured; idle machine; a real export.
