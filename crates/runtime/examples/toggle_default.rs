@@ -8,7 +8,8 @@
 //!
 //!   cargo run --release -p arqlet-runtime --example toggle_default -- NAME GRAPH.json|synthetic:N VARIANT MAX CONFIG [ONLY_KIND]
 //!
-//! CONFIG: `today` (nothing set), `lift` (`localToggle`, `liftEdges: true`), `auto:T` (`localToggle`, `liftEdges: "auto"`,
+//! CONFIG: `today` (nothing set), `lift0` (`lift` with the local path in small views too), `strict-` before a configuration
+//! (the full shared-line check), `lift` (`localToggle`, `liftEdges: true`), `auto:T` (`localToggle`, `liftEdges: "auto"`,
 //! `liftEdgesFrom: T`), `nolift` (`localToggle`, `liftEdges: false`).
 //!
 //! VARIANT: `collapsed` (levelOfDetail depth 0), `open1` (depth 1: the top level open), `open-all` (depth 99: everything
@@ -189,14 +190,20 @@ fn main() {
     }
     let mut on_options = LayoutOptions {
         local_toggle: config != "today",
-        // Gate G4 is on in the measured configurations; `loose-` in front of a configuration is the run without it.
-        local_toggle_strict: config != "today" && !config.starts_with("loose-"),
+        // The full shared-line check of the result is off by default; `strict-` in front of a configuration turns it on (the
+        // local check against new shared lines is part of `localToggle` itself since ADR 0037's second measurement).
+        local_toggle_strict: config.starts_with("strict-"),
         ..options.clone()
     };
     let config_name = config.clone();
-    let config = config.trim_start_matches("loose-").to_string();
+    let config = config.trim_start_matches("strict-").to_string();
     match config.as_str() {
         "lift" => on_options.lift_edges = Some(arqlet_model::LiftEdges::On),
+        // Lifted, and the local path also in views below the lifting threshold.
+        "lift0" => {
+            on_options.lift_edges = Some(arqlet_model::LiftEdges::On);
+            on_options.lift_edges_from = Some(0);
+        }
         "nolift" => on_options.lift_edges = Some(arqlet_model::LiftEdges::Off),
         c if c.starts_with("auto:") => {
             on_options.lift_edges = Some(arqlet_model::LiftEdges::Auto);

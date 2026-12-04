@@ -478,6 +478,38 @@ pub(crate) fn complete(
             }
         }
     }
+    // The areas whose routes were moved by a push: carried routes there can run onto each other where the map is not one to one
+    // (it folds around boxes the push did not move), so the carried routes of such an area are looked at together, and of
+    // two that share a line the later edge is drawn again with the others fixed.
+    let edge_area: BTreeMap<&str, Option<&str>> = graph
+        .edges
+        .iter()
+        .map(|e| {
+            (
+                e.id.as_str(),
+                parent_of.get(e.source.as_str()).copied().flatten(),
+            )
+        })
+        .collect();
+    let moved: BTreeSet<Option<&str>> = shifts
+        .iter()
+        .filter(|(_, shift)| !shift.is_identity())
+        .map(|(area, _)| *area)
+        .collect();
+    {
+        let candidates: Vec<&Route> = kept
+            .iter()
+            .filter(|r| moved.contains(&edge_area[r.id.as_str()]))
+            .collect();
+        let mut demoted: BTreeSet<String> = BTreeSet::new();
+        for (_, j) in shared_pairs(&candidates) {
+            demoted.insert(candidates[j].id.clone());
+        }
+        if !demoted.is_empty() {
+            kept.retain(|r| !demoted.contains(&r.id));
+            affected.extend(demoted);
+        }
+    }
     let carried = kept.len();
     // The routes that are new or changed: built, repaired, or drawn again below.
     let mut fresh_ids: BTreeSet<String> = affected.clone();
@@ -497,42 +529,18 @@ pub(crate) fn complete(
             .filter(|id| few || !before.contains_key(id.as_str()))
             .cloned()
             .collect();
-        let built = constructive::construct_planned_subset(
+        built_routes = build_subset(
             graph,
             &new,
-            &ports_now,
-            crate::constructive_spacing(options),
-            &BTreeMap::new(),
+            &mut ports_now,
+            options,
             plans,
             &brand_new,
             &kept,
+            search,
         );
-        search.construction.add(&built.work);
-        for (id, source, target) in &built.moved_ends {
-            for port in ports_now.iter_mut().filter(|p| &p.edge_id == id) {
-                let at = if port.endpoint == "source" {
-                    source
-                } else {
-                    target
-                };
-                if let Some(at) = at {
-                    port.position = at.clone();
-                }
-            }
-        }
-        for route in built.routes {
-            for port in ports_now.iter_mut().filter(|p| p.edge_id == route.id) {
-                let at = if port.endpoint == "source" {
-                    route.points.first()
-                } else {
-                    route.points.last()
-                };
-                if let Some(at) = at {
-                    port.position = at.clone();
-                }
-            }
+        for route in &built_routes {
             affected.remove(&route.id);
-            built_routes.push(route);
         }
         constructed = built_routes.len();
         if !affected.is_empty() {
@@ -611,6 +619,113 @@ pub(crate) fn complete(
         }
         repaired += failing.len();
         fresh_ids.extend(failing.iter().cloned());
+    }
+    // No new shared line: the routes of every area that was moved or has a new route share no line segment that the drawing
+    // before did not have already. New routes that share one (a seed drawn by the repair takes the middle track whoever
+    // holds it) are built again with the others fixed, then the carried routes they share with too; what is left declines.
+    {
+        let touched: BTreeSet<Option<&str>> = moved
+            .iter()
+            .copied()
+            .chain(
+                fresh_ids
+                    .iter()
+                    .filter_map(|id| edge_area.get(id.as_str()).copied()),
+            )
+            .collect();
+        let in_touched: Vec<usize> = (0..routes.len())
+            .filter(|&i| {
+                edge_area
+                    .get(routes[i].id.as_str())
+                    .is_some_and(|a| touched.contains(a))
+            })
+            .collect();
+        let pairs_of = |routes: &[Route]| -> BTreeSet<(String, String)> {
+            let refs: Vec<&Route> = in_touched.iter().map(|&i| &routes[i]).collect();
+            shared_pairs(&refs)
+                .into_iter()
+                .map(|(a, b)| {
+                    let (a, b) = (&refs[a].id, &refs[b].id);
+                    (a.min(b).clone(), a.max(b).clone())
+                })
+                .collect()
+        };
+        let mut was: Option<BTreeSet<(String, String)>> = None;
+        for round in 0..3 {
+            let mut pairs = pairs_of(&routes);
+            if !pairs.is_empty() {
+                let was = was.get_or_insert_with(|| {
+                    let before_routes: Vec<&Route> = previous
+                        .routes
+                        .iter()
+                        .filter(|r| {
+                            edge_area
+                                .get(r.id.as_str())
+                                .is_some_and(|a| touched.contains(a))
+                        })
+                        .collect();
+                    shared_pairs(&before_routes)
+                        .into_iter()
+                        .map(|(a, b)| {
+                            let (a, b) = (&before_routes[a].id, &before_routes[b].id);
+                            (a.min(b).clone(), a.max(b).clone())
+                        })
+                        .collect()
+                });
+                pairs.retain(|p| !was.contains(p));
+            }
+            if pairs.is_empty() {
+                break;
+            }
+            if round == 2 {
+                return Err(format!(
+                    "{} route pairs share a line that the tracks of the changed channels could not separate",
+                    pairs.len()
+                ));
+            }
+            // First the new routes of the pairs, then every route of them.
+            let mut redo: BTreeSet<String> = BTreeSet::new();
+            for (a, b) in &pairs {
+                for id in [a, b] {
+                    if round == 1 || fresh_ids.contains(id) {
+                        redo.insert(id.clone());
+                    }
+                }
+                if round == 0 && !fresh_ids.contains(a) && !fresh_ids.contains(b) {
+                    redo.insert(b.clone());
+                }
+            }
+            let mut fixed: Vec<Route> = routes
+                .iter()
+                .filter(|r| !redo.contains(&r.id))
+                .cloned()
+                .collect();
+            let batches: Vec<BTreeSet<String>> = vec![redo.clone()];
+            let mut by_id: BTreeMap<String, Route> = BTreeMap::new();
+            for batch in &batches {
+                let built = build_subset(
+                    graph,
+                    &new,
+                    &mut ports_now,
+                    options,
+                    plans,
+                    batch,
+                    &fixed,
+                    search,
+                );
+                constructed += built.len();
+                for route in built {
+                    fixed.push(route.clone());
+                    by_id.insert(route.id.clone(), route);
+                }
+            }
+            for route in routes.iter_mut() {
+                if let Some(better) = by_id.remove(&route.id) {
+                    *route = better;
+                }
+            }
+            fresh_ids.extend(redo);
+        }
     }
     // Gate: a new or changed route runs through no box of its area (the boxes of its siblings, containers with everything in
     // them, and the boxes of its own ends but along the border): only these routes, against the boxes of their area.
@@ -701,6 +816,100 @@ pub(crate) fn complete(
             repaired,
         },
     ))
+}
+
+/// Builds the routes of `ids` from the plans' sections around the `fixed` routes (their tracks are taken), and moves the ports
+/// the construction moved. The edges it cannot build are left out.
+#[allow(clippy::too_many_arguments)]
+fn build_subset(
+    graph: &Graph,
+    boxes: &BTreeMap<String, Rect>,
+    ports_now: &mut [ResolvedPort],
+    options: &LayoutOptions,
+    plans: &LayeredPlans,
+    ids: &BTreeSet<String>,
+    fixed: &[Route],
+    search: &mut arqlet_routing::channel::SearchCounters,
+) -> Vec<Route> {
+    let built = constructive::construct_planned_subset(
+        graph,
+        boxes,
+        ports_now,
+        crate::constructive_spacing(options),
+        &BTreeMap::new(),
+        plans,
+        ids,
+        fixed,
+    );
+    search.construction.add(&built.work);
+    for (id, source, target) in &built.moved_ends {
+        for port in ports_now.iter_mut().filter(|p| &p.edge_id == id) {
+            let at = if port.endpoint == "source" {
+                source
+            } else {
+                target
+            };
+            if let Some(at) = at {
+                port.position = at.clone();
+            }
+        }
+    }
+    for route in &built.routes {
+        for port in ports_now.iter_mut().filter(|p| p.edge_id == route.id) {
+            let at = if port.endpoint == "source" {
+                route.points.first()
+            } else {
+                route.points.last()
+            };
+            if let Some(at) = at {
+                port.position = at.clone();
+            }
+        }
+    }
+    built.routes
+}
+
+/// Pairs of routes that share a line segment (collinear, overlapping by more than `EPS`), as indices into `routes` with
+/// `i < j`: the pairs the shared-line metric counts (nothing here has ports or bundles that would exempt a stub). One sweep per
+/// line, no pairwise test of all routes.
+fn shared_pairs(routes: &[&Route]) -> BTreeSet<(usize, usize)> {
+    // (horizontal, coordinate in 1e-4 units) -> (from, to, route)
+    let mut lines: BTreeMap<(bool, i64), Vec<(f64, f64, usize)>> = BTreeMap::new();
+    for (i, route) in routes.iter().enumerate() {
+        for w in route.points.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if (a.y - b.y).abs() <= EPS && (a.x - b.x).abs() > EPS {
+                lines
+                    .entry((true, (a.y * 1e4).round() as i64))
+                    .or_default()
+                    .push((a.x.min(b.x), a.x.max(b.x), i));
+            } else if (a.x - b.x).abs() <= EPS && (a.y - b.y).abs() > EPS {
+                lines
+                    .entry((false, (a.x * 1e4).round() as i64))
+                    .or_default()
+                    .push((a.y.min(b.y), a.y.max(b.y), i));
+            }
+        }
+    }
+    let mut pairs = BTreeSet::new();
+    for segments in lines.values_mut() {
+        if segments.len() < 2 {
+            continue;
+        }
+        segments.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
+        // The segments that reach past the start of the next one.
+        let mut active: Vec<(f64, usize)> = Vec::new();
+        for &(lo, hi, i) in segments.iter() {
+            active.retain(|(reach, _)| *reach - lo > EPS);
+            for &(_, j) in &active {
+                if i != j {
+                    pairs.insert((i.min(j), i.max(j)));
+                }
+            }
+            active.push((hi, i));
+        }
+    }
+    pairs
 }
 
 /// Each end of the route lies on the border of its box, on the side of its port, and the route leaves the box there (or runs

@@ -317,6 +317,11 @@ pub(crate) fn hubs_of(hubs: &arqlet_model::CommunityHubs) -> arqlet_layout::over
 /// The number of resolved edges of the source graph whose ends have different parents (not siblings): the edges `liftEdges`
 /// would lift in a view that shows everything.
 pub fn edges_between_non_siblings(graph: &Graph) -> usize {
+    edges_between_non_siblings_up_to(graph, usize::MAX)
+}
+
+/// `edges_between_non_siblings`, counted up to `limit` (it stops there): enough to compare with a threshold.
+fn edges_between_non_siblings_up_to(graph: &Graph, limit: usize) -> usize {
     let parent: std::collections::HashMap<&str, Option<&str>> = graph
         .nodes
         .iter()
@@ -333,6 +338,7 @@ pub fn edges_between_non_siblings(graph: &Graph) -> usize {
                 }
             })
         })
+        .take(limit)
         .count()
 }
 
@@ -1942,7 +1948,19 @@ fn relayout_collapsed(
     } else {
         opened.to_vec()
     };
-    let continued = options.local_toggle && !changed.is_empty() && abstracts(&options);
+    // Provisional (ADR 0037): not in a view below the lifting threshold (`liftEdgesFrom` edges between nodes that are not
+    // siblings): a full layout there takes a few milliseconds and keeps the bends, and a local one gains little.
+    let continued = options.local_toggle
+        && !changed.is_empty()
+        && abstracts(&options)
+        && edges_between_non_siblings_up_to(
+            canonical,
+            options
+                .lift_edges_from
+                .unwrap_or(arqlet_model::DEFAULT_LIFT_EDGES_FROM),
+        ) >= options
+            .lift_edges_from
+            .unwrap_or(arqlet_model::DEFAULT_LIFT_EDGES_FROM);
     let local = continued || (expanding && options.visible_node_budget > 0);
     let attempt = |opened: &[String], options: &LayoutOptions| {
         let mut dirty: BTreeSet<String> = opened.iter().cloned().collect();

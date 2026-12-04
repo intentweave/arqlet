@@ -458,3 +458,116 @@ G1 line-node hits above the fresh layout; G2 geometry issues above the fresh lay
 | auto:3000 | small (<=104 nodes) | 82 | 0 | 0 | 0 | 24 | inf | 1.143 |
 | auto:3000 | medium (2k-3k) | 180 | 0 | 0 | 0 | 103 | 1.021 | 1.003 |
 
+
+
+# Second measurement: carried and new routes given tracks together (branch `local-toggle-default`, 2026-12-04)
+
+Apple M3 (8 cores), Darwin 25.0.0, rustc 1.99.0, release build, base revision 51db6c2 (the measurement above) plus the changes described here
+(uncommitted at the time of the run; they are the commit after 51db6c2 that adds this section). Load: `18:57  up 9 days, 18:58, 4 users, load averages: 35,25 136,52 111,50; 19:27  up 9 days, 19:29, 4 users, load averages: 17,36 18,09 28,09` (shared machine: other agents,
+load averages between 17 and 300 during the work), so every time is a single measurement and only ratios taken back to back are meaningful.
+Rows: `local-toggle-default-20261204-tracks.jsonl` (configurations `lift` = `localToggle` + `liftEdges: true` with the threshold rule, `lift0` = the same with
+`liftEdgesFrom: 0`, i.e. the local path in small views too; the `today` rows are copied from the first run, the path did not change). Same driver, views, scenarios and samples as above
+(`toggle_default`; since this run `localToggleStrict` is off in every configuration, `strict-` before a configuration turns it on; `lift0` is new).
+The open-all scenario of the large class has 12 toggles in this run against 20 before (the run of `lift` for 24k open-all ended early; not repeated).
+
+## Why new routes shared lines with carried ones
+
+Diagnosed on synthetic-3k (top level open, 58 toggles, 87 route pairs on a shared line over the chain) by listing the pairs of every result and whether each
+route was carried, built or repaired, and whether the pair was on a line before the toggle:
+
+1. **Carried routes with carried routes (32 of 38 new pairs there): the map of the push is not one to one.** The carried routes are moved by a map of the plane that
+   is read from the push of the area's boxes (`Shift::map`: x and y shifted separately by the shift of the nearest box edge at or before the coordinate). The shift of
+   a box edge is the push of that box alone, so two coordinates that are near each other can lie in the shadow of different pushes: a vertical line was mapped
+   from x = 8362 to 8622 for one route and, by the same map, its neighbour's end 100 units below was mapped by a smaller shift, so two segments of different routes
+   that did not touch before overlap after the push (checked on pairs such as `(8362,1394)-(8362,1493)` and `(8362,1580)-(8362,1505)` that become `(8622,1700)-(8622,1493)` and
+   `(8622,1886)-(8622,1505)`). The check "ends meet the ports, clear of the boxes" never compared carried routes with each other.
+2. **Repaired seeds (6 of 38): the repair knows no other route.** `arqlet_routing::repair_subset_counted` takes the carried routes as `kept` only to hand them back; `repair_raw` repairs a route that
+   hits a node by a grid search around the *nodes* and returns every other seed unchanged. The seeds are `route_from_ports`' naive routes (a Z through the middle track `(depart.x + arrive.x) / 2`), so
+   several repaired edges of one channel take the same middle track, and none takes into account the carried routes on it. Only the construction (`construct_planned_subset`) registers the carried routes
+   as occupants (`assigned`) and keeps its tracks apart from them; with more than 24 changed edges only the edges without an earlier route were constructed, the others went to the repair.
+3. Pairs that were on a line before (49 of 87) came from earlier toggles of the chain (the first run's local results) and are not counted as new.
+
+## The fix (`crates/layout/src/local_toggle.rs`)
+
+- After the carried routes are chosen, the carried routes of every area that the push moved are looked at together (`shared_pairs`: one sweep per line, collinear segments overlapping by
+  more than 1e-6, which is the pair the shared-line metric counts; no ports or bundles are in these views, so no stub is exempt). Of two that share a line the later edge is drawn again, with the others as occupants.
+- After the construction and the repair, the routes of every area that was moved or has a new route are checked the same way, against the pairs the drawing before had (`was`). Round 1: the new routes of a pair are built again
+  by the plans' sections with all other routes fixed (`build_subset`, the construction that already existed). Round 2: every route of a pair, the carried ones too. What is left declines with the reason
+  "N route pairs share a line that the tracks of the changed channels could not separate". Deterministic (sorted sweeps, edge order), no threads, so identical for any `threads`.
+- The check is part of `localToggle`; it costs one sweep over the changed areas, not the whole metric. `localToggleStrict` (the whole published metric over the result) stays as a safety check and should now rarely fire.
+- Views below the lifting threshold do not take the local path (`edges_between_non_siblings` of the source graph below `liftEdgesFrom`, default 1000): the toggle is the full layout, as proposed.
+- Regression tests (`crates/runtime/tests/local_toggle.rs`): `a_local_toggle_adds_no_shared_line_the_full_layout_lacks` (150 fuzz graphs, 16 toggles each, the same toggles in full beside; fails on seed 2, step 13 without the fix: 1 shared pair against 0),
+  `below_the_lifting_threshold_a_toggle_is_a_full_layout`.
+- A third attempt, building the routes of a pair one at a time, was worse (1187 of 1250 local in the fuzz walk against 1214) and was dropped. What remains declined: two new routes whose port slots the construction moved end on one line (a
+  6-unit jog at the end of one route lies on the last run of the other). That is a defect of the construction's slot handling, not of the joint assignment; not fixed here.
+
+## Verdict (second measurement)
+
+**The gates still fail; the default is not switched.**
+
+- G1, G2, G3: 0 everywhere.
+- **G4: 0 of 57 local toggles in the large views (before: 55 of 78), 37 of 466 in the medium views (before: 261 of 498), 3 of 643 in the small views with the local path (before: 232 of 664).** Without the full metric as a gate. The remaining ones
+  in synthetic-2k/3k are one to ten route pairs that the fresh layout does not have; their cause was not investigated (candidates: pairs outside the areas the new check looks at; 16 of the 37 have equal five measured components, so the difference is in a component the driver does not print). Not zero, so G4 fails.
+- **Local share: large views 58 to 81 % (before with the strict gate 34 to 55 %), medium 88 to 96 %, small (with `lift0`) 86 to 96 %; the condition of the ADR (large views above 90 %) is not met.** The declines are the "could not separate" pairs
+  (synthetic-24k: 2 to 3 pairs) and a few "new route runs through a box" and "more than a quarter repaired".
+- Speed where it is local: median toggle faster than the full layout by 3.2 to 3.5 times (medium, collapsed and top level open), 1.8 times (everything open), 2.3 times (large, collapsed and top level open), 1.0 times (large, everything open; load 33 to 300, noisy).
+  The strict gate of the first run made the large views no faster than the full layout; this run they are 2.3 times faster in two of three scenarios.
+- G5: crossings 0.98 to 1.00 and bends 1.00 over the local toggles of medium and large views; small views with `lift0`: crossings 1.23 and bends 1.105 (up to 1.8 in single views), so they keep the full layout (threshold rule).
+
+#### Per scenario, configuration and view class
+
+Time columns are medians of single measurements per toggle (ms); `fresh` is the full layout of the same view state with the same lifting; `local` is the share of toggles that ran `Local toggle:`; `x` is the median of fresh/time per toggle. Quality columns compare the toggle result with the fresh layout of that state: ratio of crossings and of bends as median / 95th percentile / maximum over the toggles that ran locally (declined toggles are the full layout and equal it by construction).
+
+| scenario | class | config | toggles | local | median ms | median fresh ms | x | crossings on/fresh med / p95 / max | bends on/fresh med / p95 / max |
+|---|---|---|---|---|---|---|---|---|---|
+| collapsed | small (<=104 nodes) | today | 234 | 0.0 % | 0.49 | 0.47 | 0.9 | - / - / - | - / - / - |
+| collapsed | small (<=104 nodes) | lift | 234 | 0.0 % | 0.46 | 0.43 | 0.9 | - / - / - | - / - / - |
+| collapsed | small (<=104 nodes) | lift0 | 234 | 85.5 % | 0.30 | 0.46 | 1.8 | 1.000 / inf / inf | 1.143 / 2.375 / inf |
+| collapsed | medium (2k-3k) | today | 168 | 0.0 % | 8.72 | 8.76 | 1.0 | - / - / - | - / - / - |
+| collapsed | medium (2k-3k) | lift | 168 | 94.0 % | 2.09 | 7.21 | 3.2 | 1.018 / 1.177 / 1.286 | 1.007 / 1.056 / 1.115 |
+| collapsed | medium (2k-3k) | lift0 | 168 | 94.0 % | 2.01 | 7.19 | 3.3 | 1.018 / 1.177 / 1.286 | 1.007 / 1.056 / 1.115 |
+| collapsed | large (12k, 24k) | today | 32 | 0.0 % | 568.87 | 572.60 | 1.0 | - / - / - | - / - / - |
+| collapsed | large (12k, 24k) | lift | 32 | 81.2 % | 325.55 | 446.74 | 2.3 | 1.000 / 1.013 / 1.013 | 1.000 / 1.003 / 1.003 |
+| open1 | small (<=104 nodes) | today | 234 | 0.0 % | 1.02 | 0.96 | 0.9 | - / - / - | - / - / - |
+| open1 | small (<=104 nodes) | lift | 234 | 0.0 % | 0.92 | 0.86 | 0.9 | - / - / - | - / - / - |
+| open1 | small (<=104 nodes) | lift0 | 234 | 95.7 % | 0.46 | 0.93 | 2.1 | 1.000 / inf / inf | 1.049 / 2.375 / inf |
+| open1 | medium (2k-3k) | today | 168 | 0.0 % | 19.45 | 19.24 | 1.0 | - / - / - | - / - / - |
+| open1 | medium (2k-3k) | lift | 168 | 95.8 % | 4.78 | 15.24 | 3.4 | 1.000 / 1.067 / 1.112 | 1.004 / 1.022 / 1.046 |
+| open1 | medium (2k-3k) | lift0 | 168 | 95.8 % | 4.51 | 15.07 | 3.5 | 1.000 / 1.067 / 1.112 | 1.004 / 1.022 / 1.046 |
+| open1 | large (12k, 24k) | today | 32 | 0.0 % | 731.89 | 731.89 | 1.0 | - / - / - | - / - / - |
+| open1 | large (12k, 24k) | lift | 32 | 75.0 % | 751.90 | 556.06 | 2.3 | 1.000 / 1.004 / 1.004 | 1.000 / 1.004 / 1.010 |
+| open-all | small (<=104 nodes) | today | 234 | 0.0 % | 1.91 | 1.90 | 1.0 | - / - / - | - / - / - |
+| open-all | small (<=104 nodes) | lift | 234 | 0.0 % | 1.56 | 1.51 | 1.0 | - / - / - | - / - / - |
+| open-all | small (<=104 nodes) | lift0 | 234 | 93.6 % | 0.74 | 1.58 | 2.0 | 1.000 / 1.000 / inf | 1.031 / 1.500 / inf |
+| open-all | medium (2k-3k) | today | 168 | 0.0 % | 382.40 | 380.19 | 1.0 | - / - / - | - / - / - |
+| open-all | medium (2k-3k) | lift | 168 | 87.5 % | 171.22 | 305.40 | 1.8 | 0.988 / 1.017 / 1.094 | 1.001 / 1.011 / 1.032 |
+| open-all | medium (2k-3k) | lift0 | 168 | 87.5 % | 168.37 | 307.99 | 1.8 | 0.988 / 1.017 / 1.094 | 1.001 / 1.011 / 1.032 |
+| open-all | large (12k, 24k) | today | 20 | 0.0 % | 4136.98 | 4117.24 | 1.0 | - / - / - | - / - / - |
+| open-all | large (12k, 24k) | lift | 12 | 58.3 % | 3063.08 | 2986.71 | 1.0 | 1.000 / 1.001 / 1.001 | 1.001 / 1.004 / 1.004 |
+
+#### Gates over the local toggles (count of toggles that break the gate, of those that ran locally)
+
+G1 line-node hits above the fresh layout; G2 geometry issues above the fresh layout; G3 an edge without a route, or a route whose ends are not at its source and target (more than the fresh layout); G4 hard violations (overlaps, hits, container traversals, shared segments) above the fresh layout; G5a crossings sum over fresh sum; G5b bends sum over fresh sum.
+
+| config | class | local toggles | G1 | G2 | G3 | G4 | G5a crossings sum ratio | G5b bends sum ratio |
+|---|---|---|---|---|---|---|---|---|
+| lift | medium (2k-3k) | 466 | 0 | 0 | 0 | 37 | 0.983 | 1.001 |
+| lift | large (12k, 24k) | 57 | 0 | 0 | 0 | 0 | 1.001 | 1.000 |
+| lift0 | small (<=104 nodes) | 643 | 0 | 0 | 0 | 3 | 1.228 | 1.105 |
+| lift0 | medium (2k-3k) | 466 | 0 | 0 | 0 | 37 | 0.983 | 1.001 |
+
+#### Declines by reason (all toggles)
+
+| config | variant | declined | by reason |
+|---|---|---|---|
+| today | collapsed | 434 of 434 | : 434 |
+| today | open1 | 434 of 434 | : 434 |
+| today | open-all | 422 of 422 | : 422 |
+| lift | collapsed | 250 of 434 | : 234; other: 16 |
+| lift | open1 | 249 of 434 | : 234; other: 14; a new route runs through a box of its area (gate): 1 |
+| lift | open-all | 260 of 414 | : 234; other: 18; a new route runs through a box of its area (gate): 8 |
+| lift0 | collapsed | 44 of 402 | other: 44 |
+| lift0 | open1 | 17 of 402 | other: 14; more than a quarter of the routes repaired: 2; more geometry issues than before (gate): 1 |
+| lift0 | open-all | 36 of 402 | other: 27; a new route runs through a box of its area (gate): 7; more than a quarter of the routes repaired: 2 |
+
+

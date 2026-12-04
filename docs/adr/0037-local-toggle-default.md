@@ -1,6 +1,6 @@
 # ADR 0037: `localToggle` as the default for expand and collapse, and the lifting rule
 
-Status: proposed (2026-12-04). The quality gate fails, so the default is not switched; this is a recommendation with the
+Status: proposed (2026-12-04, second measurement the same day). The quality gate still fails, so the default is not switched; this is a recommendation with the
 measurement, and the conditions under which the switch should be made. Provisional throughout.
 
 ## Context
@@ -41,6 +41,19 @@ Results:
    layout there takes 0.4 to 1.5 ms, so a local toggle gains 0.2 to 1 ms and is not worth any loss.
 5. The lifting rule below behaves as intended; `liftEdges` unset already lifts every view that starts abstract, so the customer's
    use is unaffected by the rule.
+
+## Second measurement (carried and new routes given tracks together)
+
+Cause (`benchmarks/results/local-toggle-default-20261204.md`, second section): the map that carries routes along a push is not one to one,
+so carried routes could overlap each other, and the repair (`repair_subset_counted`) knows no other route (its seeds take the middle track).
+Fix: `local_toggle.rs` looks at the routes of every moved area for shared lines (`shared_pairs`), draws the later route of a carried pair again,
+builds new routes that share a line again around the others (then the carried partners too) and declines what is left ("could not separate").
+Views below `liftEdgesFrom` edges between non-siblings take the full layout.
+
+Result: G4 0 of 57 (large, before 55 of 78), 37 of 466 (medium, before 261 of 498), 3 of 643 (small with the local path); local share
+58 to 81 % (large), 88 to 96 % (medium); median toggle 3.2 to 3.5 times faster (medium), 2.3 times (large, two scenarios). **G4 is not
+at 0 and the large views are below 90 % local: the default stays.** Open: two new routes whose port slots moved end on one line (jog at
+the end of one route over the last run of the other), the cause of most remaining declines at 24k.
 
 ## Decision (proposed)
 
