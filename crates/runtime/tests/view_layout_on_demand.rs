@@ -225,6 +225,13 @@ fn eager_views_are_laid_out_by_the_write_and_draw_what_a_lazy_view_draws() {
             &json!({"op": "patch", "patch": {"removeNodes": ["nope"]}}).to_string(),
         ));
         assert!(refused.get("laidOut").is_none(), "{refused}");
+        // Nor does one that answers `ok` without publishing a revision (a `diff` that is not applied).
+        let dry = parse(&store.source_run(
+            source,
+            &json!({"op": "diff", "graph": g, "apply": false}).to_string(),
+        ));
+        assert_eq!(dry["ok"], json!(true), "{dry}");
+        assert!(dry.get("laidOut").is_none(), "{dry}");
     }
 }
 

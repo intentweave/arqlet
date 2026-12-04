@@ -376,8 +376,10 @@ impl SharedViewStore {
         };
         let outcome = match src.write() {
             Ok(mut guard) => guarded(|| {
+                let before = guard.revision();
                 let answer = guard.write(request);
-                (answer, guard.heap_estimate())
+                let published = guard.revision() != before;
+                (answer, guard.heap_estimate(), published)
             }),
             Err(_) => None,
         };
@@ -388,14 +390,18 @@ impl SharedViewStore {
                 book.views.retain(|_, v| v.source != id);
                 failed("source")
             }
-            Some((answer, bytes)) => {
+            Some((answer, bytes, published)) => {
                 if let Some(entry) = book.sources.get_mut(&id) {
                     entry.active = entry.active.saturating_sub(1);
                     entry.bytes = bytes;
                 }
                 self.keep_within_limit(&mut book, None, Some(id));
                 std::mem::drop(book);
-                self.lay_out_eager(id, answer)
+                if published {
+                    self.lay_out_eager(id, answer)
+                } else {
+                    answer
+                }
             }
         }
     }
@@ -412,7 +418,7 @@ impl SharedViewStore {
                 .map(|(view, _)| *view)
                 .collect()
         };
-        if eager.is_empty() || !answer.contains("\"ok\":true") {
+        if eager.is_empty() {
             return answer;
         }
         let mut laid = Vec::new();
