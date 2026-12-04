@@ -1,4 +1,4 @@
-# ADR 0036: Cypher writes as one change, for in-memory write-through
+# ADR 0039: Cypher writes as one change, for in-memory write-through
 
 Date: 2026-12-04.
 Status: proposed. A design spike (branch `spike-cypher-writes`): a thin prototype and a measurement exist, nothing is wired into

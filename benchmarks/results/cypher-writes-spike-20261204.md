@@ -1,4 +1,4 @@
-# Cypher writes spike (ADR 0036 draft): what one small write costs today, 2026-12-04
+# Cypher writes spike (ADR 0039 draft): what one small write costs today, 2026-12-04
 
 Indicative only. Machine: Apple M3 (arm64), 16 GB, macOS (Darwin 25.0.0), **not idle**: load average 57 / 42 at the start of
 run 1 and 41 / 34 at run 2 (other builds and agents running), so absolute times are inflated and noisy; the ratios and the

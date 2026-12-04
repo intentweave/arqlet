@@ -71,7 +71,7 @@ pub fn run_stoppable(
     run_with(ModelStore::new(graph, payload), graph, payload, v, stop)
 }
 
-/// Provisional, spike (ADR 0036 draft): a write query answered as a change, never applied: `{ok: true, applied: false,
+/// Provisional, spike (ADR 0039 draft): a write query answered as a change, never applied: `{ok: true, applied: false,
 /// change: {patch?, payload?}, counters: {...}}`. Request: `query`, optional `params`, `maxSteps`, `maxRows`, and `idPrefix`
 /// (default `w`: the host passes `w{source revision}` so that created ids are a function of revision, query and parameters).
 /// The store is only read; the host commits the change to its database, then applies it with `change` and the revision it

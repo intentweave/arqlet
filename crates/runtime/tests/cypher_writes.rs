@@ -1,4 +1,4 @@
-//! Spike (ADR 0036 draft): Cypher writes answered as a change (`arqlet_query_json::write`, `apply: false` semantics: the store
+//! Spike (ADR 0039 draft): Cypher writes answered as a change (`arqlet_query_json::write`, `apply: false` semantics: the store
 //! is only read), and the change applied through the existing `change` op gives the graph a hand-written patch gives.
 #![cfg(feature = "query")]
 use arqlet_model::Graph;
@@ -261,7 +261,7 @@ fn the_sketched_oracle_cases_agree_with_the_prototype_on_counters_and_errors() {
 
 #[test]
 fn deleted_content_stays_behind_and_a_recreated_id_inherits_it() {
-    // Known gap of step 1 (ADR 0036 draft, "Prerequisites"): the store cannot list a node's keys, so the change does not
+    // Known gap of step 1 (ADR 0039 draft, "Prerequisites"): the store cannot list a node's keys, so the change does not
     // clean the content of a deleted node. A new node with the same id sees the old properties. A payload `forget` is needed.
     let mut s = session();
     let del = write("MATCH (n {id: 'p0/f0'}) DETACH DELETE n", "w1").unwrap();

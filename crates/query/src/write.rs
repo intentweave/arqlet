@@ -1,4 +1,4 @@
-//! Provisional, spike (ADR 0036 draft): Cypher writes as a description of a change, never as a mutation of the store.
+//! Provisional, spike (ADR 0039 draft): Cypher writes as a description of a change, never as a mutation of the store.
 //!
 //! A write query is lowered into a [`WritePlan`]: a read plan (the `MATCH ... WHERE` part, run by the ordinary executor,
 //! which hands over the values every write needs as columns of its rows) and the write steps, in the order written.

@@ -1301,7 +1301,7 @@ pub fn json_of(value: &Value) -> Result<serde_json::Value, String> {
     })
 }
 
-/// Provisional, spike (ADR 0036 draft): a [`Change`](arqlet_query::write::Change) as the request parts `change` of the
+/// Provisional, spike (ADR 0039 draft): a [`Change`](arqlet_query::write::Change) as the request parts `change` of the
 /// engine takes: `{patch, payload}`, each left out when empty. Nothing here applies it. The order inside each list is the
 /// change's (the query's).
 ///

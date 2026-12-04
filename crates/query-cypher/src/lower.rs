@@ -1259,7 +1259,7 @@ fn scalar(name: &str) -> Option<Function> {
     })
 }
 
-/// Provisional, spike (ADR 0036 draft): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
+/// Provisional, spike (ADR 0039 draft): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
 /// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v` and `DELETE`/`DETACH DELETE`
 /// follow, no `WITH` or `RETURN` after a write, one query part. Everything else is refused by name.
 pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {

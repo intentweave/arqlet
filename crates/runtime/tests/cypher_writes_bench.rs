@@ -1,4 +1,4 @@
-//! Measurements for the Cypher-writes spike (ADR 0036 draft). Ignored by default:
+//! Measurements for the Cypher-writes spike (ADR 0039 draft). Ignored by default:
 //! `CW_SIZES=10000,100000 CW_RUNS=7 cargo test --release -p arqlet-runtime --features query --test all cypher_writes_bench -- --ignored --nocapture --test-threads=1`
 //!
 //! Synthetic graph (seed `SEED`): ten modules, the rest leaves spread over ten kinds, 2.2 edges per leaf (the graph of
