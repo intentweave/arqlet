@@ -314,6 +314,48 @@ pub(crate) fn hubs_of(hubs: &arqlet_model::CommunityHubs) -> arqlet_layout::over
     }
 }
 
+/// The number of resolved edges of the source graph whose ends have different parents (not siblings): the edges `liftEdges`
+/// would lift in a view that shows everything.
+pub fn edges_between_non_siblings(graph: &Graph) -> usize {
+    let parent: std::collections::HashMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    graph
+        .edges
+        .iter()
+        .filter(|e| {
+            e.target.as_deref().is_some_and(|t| {
+                match (parent.get(e.source.as_str()), parent.get(t)) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                }
+            })
+        })
+        .count()
+}
+
+/// Provisional (ADR 0037): `liftEdges: "auto"` is decided once per import from the graph: edges are lifted when at least
+/// `liftEdgesFrom` (default `DEFAULT_LIFT_EDGES_FROM`) edges join nodes that are not siblings; the snapshot's options then
+/// carry `true` or `false`, so every later operation of the view (toggle, patch, details) uses the same answer. Deterministic;
+/// it depends on the graph and the options, never on a viewport or on zoom.
+fn resolve_lift_edges(graph: &Graph, options: &LayoutOptions) -> Option<LayoutOptions> {
+    if options.lift_edges != Some(arqlet_model::LiftEdges::Auto) {
+        return None;
+    }
+    let from = options
+        .lift_edges_from
+        .unwrap_or(arqlet_model::DEFAULT_LIFT_EDGES_FROM);
+    let mut resolved = options.clone();
+    resolved.lift_edges = Some(if edges_between_non_siblings(graph) >= from {
+        arqlet_model::LiftEdges::On
+    } else {
+        arqlet_model::LiftEdges::Off
+    });
+    Some(resolved)
+}
+
 /// Whether the view adds containers of its own (communities, given groups, rests of partly shown containers).
 fn derives_groups(options: &LayoutOptions) -> bool {
     options.communities > 0 || !options.groups.is_empty() || !options.partial.is_empty()
@@ -1206,6 +1248,8 @@ pub(crate) fn prepare_import(
     let options = single_pass.as_ref().unwrap_or(options);
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
+    let lifted = resolve_lift_edges(&graph, options);
+    let options = lifted.as_ref().unwrap_or(options);
     // #145: a bus given with taps is a shared medium whatever its `edges` hold.
     graph.taps_as_media();
     // What validation resolved (positions of parents and ends, the table of ids) indexes the graph below, without another
@@ -1246,6 +1290,8 @@ pub(crate) fn prepare_import_shared(
     let options = single_pass.as_ref().unwrap_or(options);
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
+    let lifted = resolve_lift_edges(&graph, options);
+    let options = lifted.as_ref().unwrap_or(options);
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let again = graph.clone();

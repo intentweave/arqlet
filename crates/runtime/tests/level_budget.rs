@@ -201,6 +201,43 @@ fn lift_edges_is_on_by_default_in_views_that_start_abstract() {
 }
 
 #[test]
+fn lift_edges_auto_is_decided_at_import_from_the_edges_between_non_siblings() {
+    // ADR 0037: `liftEdges: "auto"` lifts when the graph has at least `liftEdgesFrom` edges between non-siblings (grouped():
+    // 4), whatever the level of detail says; the snapshot stores the answer, and explicit values keep their meaning.
+    use arqlet_model::LiftEdges;
+    let opts = |v: serde_json::Value| -> LayoutOptions { serde_json::from_value(v).unwrap() };
+    assert_eq!(arqlet_runtime::edges_between_non_siblings(&grouped()), 4);
+    let at = |from: usize| {
+        import_graph_with(
+            grouped(),
+            100,
+            &opts(
+                json!({"liftEdges": "auto", "liftEdgesFrom": from, "levelOfDetail": {"depth": 0}}),
+            ),
+        )
+        .unwrap()
+        .options
+    };
+    assert_eq!(at(4).lift_edges, Some(LiftEdges::On));
+    assert!(at(4).lifts_edges());
+    assert_eq!(at(5).lift_edges, Some(LiftEdges::Off));
+    assert!(!at(5).lifts_edges());
+    // The wire format: true, false and "auto"; anything else is refused.
+    let wire = |v: serde_json::Value| serde_json::to_value(opts(v)).unwrap()["liftEdges"].clone();
+    assert_eq!(wire(json!({"liftEdges": "auto"})), "auto");
+    assert_eq!(wire(json!({"liftEdges": true})), true);
+    assert!(serde_json::from_value::<LayoutOptions>(json!({"liftEdges": "sometimes"})).is_err());
+    // Explicit values are not touched by the import.
+    let explicit = import_graph_with(
+        grouped(),
+        100,
+        &opts(json!({"liftEdges": false, "levelOfDetail": {"depth": 0}})),
+    )
+    .unwrap();
+    assert_eq!(explicit.options.lift_edges, Some(LiftEdges::Off));
+}
+
+#[test]
 fn a_first_view_over_its_budget_says_by_how_much_and_why() {
     // Ten top-level nodes and no containers: a budget of 4 cannot hold the top level.
     let nodes: Vec<serde_json::Value> = (0..10)

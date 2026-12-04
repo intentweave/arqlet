@@ -298,6 +298,12 @@ fixedBlocks?: boolean,
  */
 localToggle?: boolean,
 /**
+ * Provisional (ADR 0037, gate G4): with `localToggle`, a toggle is also declined when its result has more route pairs that
+ * share a line segment than the drawing before (the carried and the new routes are not given tracks together, so a new
+ * route can run over a carried one). Without it nothing is checked for. Omitted when off.
+ */
+localToggleStrict?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -430,7 +436,12 @@ levelOfDetail?: LevelOfDetail | null,
  * `levelOfDetail` or `communities`, where member edges between opened containers otherwise make the drawing grow to a
  * million units), off elsewhere; `true` or `false` sets it.
  */
-liftEdges?: boolean,
+liftEdges?: boolean | "auto",
+/**
+ * Provisional: the threshold of `liftEdges: "auto"`: the number of edges between nodes that are not siblings (not the
+ * same parent) in the source graph from which the import lifts them. `None`: `DEFAULT_LIFT_EDGES_FROM`. Omitted when unset.
+ */
+liftEdgesFrom?: number,
 /**
  * Provisional (view state, set by `filter`): what the view hides, keeping the place of the rest. Omitted when empty.
  */

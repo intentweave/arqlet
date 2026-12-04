@@ -677,6 +677,20 @@ pub(crate) fn complete(
             previous.geometry_issues.len()
         ));
     }
+    // With `localToggleStrict`: not more routes that share a line segment than the drawing before (ADR 0037 gate G4: the carried and the new routes
+    // are not given tracks together, so a new route can run over a carried one; a full layout does not).
+    if let (true, Ok(now), Ok(before)) = (
+        options.local_toggle_strict,
+        crate::published_metrics(&drawing),
+        crate::published_metrics(previous),
+    ) {
+        if now.shared_line_pairs > before.shared_line_pairs {
+            return Err(format!(
+                "{} route pairs share a line against {} before",
+                now.shared_line_pairs, before.shared_line_pairs
+            ));
+        }
+    }
     crate::labels::decorate(&mut drawing);
     Ok((
         drawing,

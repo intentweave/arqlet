@@ -116,6 +116,17 @@ fn off_by_default_and_omitted() {
     assert!(s["options"].get("localToggle").is_none());
     let on = import(json!({"localToggle": true}));
     assert_eq!(on["options"]["localToggle"], true);
+    assert!(on["options"].get("localToggleStrict").is_none());
+    let strict = import(json!({"localToggle": true, "localToggleStrict": true}));
+    assert_eq!(strict["options"]["localToggleStrict"], true);
+    // Strict, a toggle is local or declined, and valid either way.
+    let t = toggled(&strict, "p0");
+    assert!(
+        diagnostic(&t, "Local toggle").is_some(),
+        "{:?}",
+        t["layoutDiagnostics"]
+    );
+    assert_valid(&t);
     // Off, a toggle is the layout it always was: no local diagnostic.
     let t = toggled(&s, "p0");
     assert!(diagnostic(&t, "Local toggle").is_none());
