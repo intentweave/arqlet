@@ -4266,9 +4266,9 @@ pub fn set_import_plan(global: Option<bool>) {
 
 /// Provisional (ADR 0038, round 4, spike): switch the steps of round 4 off for a measurement
 /// (`arqlet_layout::separate::Variant::plain_borders`, `keep_jogs`).
-pub fn set_import_round4_off(plain_borders: bool, keep_jogs: bool) {
+pub fn set_import_round4_off(plain_borders: bool, keep_jogs: bool, plain_order: bool) {
     IMPORT_ROUND4_OFF.store(
-        u8::from(plain_borders) | (u8::from(keep_jogs) << 1),
+        u8::from(plain_borders) | (u8::from(keep_jogs) << 1) | (u8::from(plain_order) << 2),
         std::sync::atomic::Ordering::Relaxed,
     );
 }
@@ -4329,6 +4329,7 @@ pub fn layout_separate_cached(
             simple: IMPORT_SIMPLE.load(std::sync::atomic::Ordering::Relaxed),
             plain_borders: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 1 != 0,
             keep_jogs: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 2 != 0,
+            plain_order: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 4 != 0,
             hybrid: (least != usize::MAX).then_some((least, per_child)),
             global_plan: match IMPORT_PLAN.load(std::sync::atomic::Ordering::Relaxed) {
                 1 => Some(false),

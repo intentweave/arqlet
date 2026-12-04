@@ -261,7 +261,100 @@ fn debug_bends(snapshot: &Snapshot) {
     eprintln!("BENDS total {total}; segments between two bends, by length bucket (<=): {short:?}");
 }
 
+/// Debug: the crossings of the routes by the deepest container that holds the point, and by the kind of the two edges
+/// (S: between siblings, X: across containers).
+fn debug_crossings(snapshot: &Snapshot) {
+    let rects = absolute(snapshot);
+    let parent: BTreeMap<&str, Option<&str>> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let depth = |id: &str| {
+        let mut d = 0;
+        let mut at = parent.get(id).copied().flatten();
+        while let Some(p) = at {
+            d += 1;
+            at = parent.get(p).copied().flatten();
+        }
+        d
+    };
+    let containers: Vec<(usize, Rect)> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| {
+            snapshot
+                .graph
+                .nodes
+                .iter()
+                .any(|m| m.parent_id.as_deref() == Some(n.id.as_str()))
+        })
+        .filter_map(|n| rects.get(&n.id).map(|r| (depth(&n.id) + 1, r.clone())))
+        .collect();
+    let kind: BTreeMap<&str, bool> = snapshot
+        .graph
+        .edges
+        .iter()
+        .map(|e| {
+            let t = e.target.as_deref().unwrap_or("");
+            (
+                e.id.as_str(),
+                parent.get(e.source.as_str()) != parent.get(t),
+            )
+        })
+        .collect();
+    let mut hs = vec![];
+    let mut vs = vec![];
+    for (i, r) in snapshot.routes.iter().enumerate() {
+        for w in r.points.windows(2) {
+            if (w[0].y - w[1].y).abs() < 1e-9 && (w[0].x - w[1].x).abs() > 1e-9 {
+                hs.push((i, w[0].y, w[0].x.min(w[1].x), w[0].x.max(w[1].x)));
+            } else if (w[0].x - w[1].x).abs() < 1e-9 && (w[0].y - w[1].y).abs() > 1e-9 {
+                vs.push((i, w[0].x, w[0].y.min(w[1].y), w[0].y.max(w[1].y)));
+            }
+        }
+    }
+    hs.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mut by: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    for &(vi, x, y0, y1) in &vs {
+        for &(hi, y, x0, x1) in &hs {
+            if x0 > x {
+                break;
+            }
+            if hi == vi || !(x > x0 + 1e-6 && x < x1 - 1e-6 && y > y0 + 1e-6 && y < y1 - 1e-6) {
+                continue;
+            }
+            let d = containers
+                .iter()
+                .filter(|(_, r)| x > r.x && x < r.x + r.width && y > r.y && y < r.y + r.height)
+                .map(|(d, _)| *d)
+                .max()
+                .unwrap_or(0);
+            let (a, b) = (
+                kind.get(snapshot.routes[vi].id.as_str())
+                    .copied()
+                    .unwrap_or(false),
+                kind.get(snapshot.routes[hi].id.as_str())
+                    .copied()
+                    .unwrap_or(false),
+            );
+            let k = match (a, b) {
+                (false, false) => "SS",
+                (true, true) => "XX",
+                _ => "SX",
+            };
+            *by.entry((d, k)).or_default() += 1;
+        }
+    }
+    eprintln!("CROSSINGS by (container depth, kind): {by:?}");
+}
+
 fn quality(snapshot: &Snapshot) -> Value {
+    if std::env::var("SEPARATE_CROSSLEVEL").is_ok() {
+        debug_crossings(snapshot);
+    }
     if let Ok(path) = std::env::var("SEPARATE_ROUTES") {
         let routes: Vec<Value> = snapshot
             .routes
@@ -489,6 +582,7 @@ fn main() {
         arqlet_runtime::set_import_round4_off(
             std::env::var("SEPARATE_PLAIN_BORDERS").is_ok(),
             std::env::var("SEPARATE_KEEP_JOGS").is_ok(),
+            std::env::var("SEPARATE_PLAIN_ORDER").is_ok(),
         );
         arqlet_runtime::set_import_simple(
             std::env::var("SEPARATE_VARIANT").is_ok_and(|v| v == "simple"),

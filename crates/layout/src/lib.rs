@@ -5688,6 +5688,14 @@ fn compute_once(
                     }
                 }
             }
+            // `separateContainers`: the order of the global plan (children, dummies and border nodes of the area's ranks).
+            if !options.given_order.is_empty() {
+                for plan in run.plans.values_mut() {
+                    for ids in plan.ranks.iter_mut() {
+                        placement_order::follow_groups(ids, &options.given_order);
+                    }
+                }
+            }
             if fixed_dirty.is_some() && !backward_between && !order_only && hierarchy_improved {
                 let mut again = dirty.clone();
                 for area in &moved_blocks {
@@ -8311,6 +8319,9 @@ fn place(
             plans.get(parent.unwrap_or("<root>")),
             &options.order_hints,
         );
+        if !options.given_order.is_empty() {
+            placement_order::follow_given(&mut levels, &options.given_order);
+        }
         counters.reused_orderings += usize::from(reused);
         counters.ordering_passes += usize::from(!reused);
         // Side nodes stand on their side of the area: the entering ones first across the flow, the leaving ones last. Within

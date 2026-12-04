@@ -62,6 +62,8 @@ pub struct Prepared {
     /// Round 4: a unit that ends at one child takes its port to the line of the route's first leg where that takes a jog away
     /// (`absorb_border_jog`).
     absorb_jogs: bool,
+    /// The children of a container stand in the order of the global plan (order hints).
+    child_order: bool,
     /// Bundled crossing edges (`crossingEdges`): the edges of a pair of containers that part at one level, from this many on,
     /// share a trunk and a border port per container (`None`: every edge on its own).
     bundle_at: Option<usize>,
@@ -360,6 +362,7 @@ pub fn prepare(
         simple: false,
         inside_borders: true,
         absorb_jogs: true,
+        child_order: true,
         bundle_at,
         stable: bundle_at.is_some() || options.local_toggle,
         children,
@@ -518,6 +521,8 @@ pub struct Plan {
     /// By (container, edge): the place across the flow of the edge's border node in the container's plan, from the global order
     /// of `hierarchy_order` (empty for the proxy plan).
     border: BTreeMap<(String, usize), f64>,
+    /// By container: the ranks of its area in the global plan (children, dummies and border nodes), in order across the flow.
+    ranks: BTreeMap<String, Vec<Vec<String>>>,
     /// By container: its children in columns (the ranks of its plan without dummies and border nodes), in order across the flow.
     columns: BTreeMap<String, Vec<Vec<String>>>,
     /// By edge: the bundle it belongs to (`NO_BUNDLE`: it is routed on its own).
@@ -565,6 +570,10 @@ pub fn plan_global(graph: &Graph, prep: &Prepared, options: &LayoutOptions) -> O
             }
         }
     }
+    let ranks: BTreeMap<String, Vec<Vec<String>>> = plans
+        .iter()
+        .map(|(container, area)| (container.clone(), area.ranks.clone()))
+        .collect();
     let mut columns = BTreeMap::new();
     for (container, area) in &plans {
         let Some(kids) = prep.children.get(container) else {
@@ -588,6 +597,7 @@ pub fn plan_global(graph: &Graph, prep: &Prepared, options: &LayoutOptions) -> O
         keys: BTreeMap::new(),
         back,
         border,
+        ranks,
         columns,
         bundle_of: Vec::new(),
         groups: Vec::new(),
@@ -646,6 +656,7 @@ pub fn plan(prep: &Prepared) -> Plan {
         keys,
         back,
         border: BTreeMap::new(),
+        ranks: BTreeMap::new(),
         columns: BTreeMap::new(),
         bundle_of: Vec::new(),
         groups: Vec::new(),
@@ -966,6 +977,12 @@ fn build_container(
             previous = Some(id);
         }
     }
+    if prep.child_order {
+        // The children stand in the order of the global plan, as the ports (its border nodes) were ordered by it: the order of
+        // the container's own ordering pass may differ, and then the ports and the children cross inside and the far ends cross
+        // outside.
+        sub_options.given_order = plan.ranks.get(container).cloned().unwrap_or_default();
+    }
     sub_options.order_hints = hints;
     let mut sub_edges: Vec<Edge> = Vec::new();
     let mut ports: Vec<Port> = Vec::new();
@@ -1151,6 +1168,18 @@ fn build_container(
                 inner: laid_for,
                 junction,
             });
+        }
+    }
+    if prep.child_order {
+        // The far ends (outside the container) and the border nodes in the order of the plan's ports.
+        for entering in [false, true] {
+            let stand_ins: Vec<String> = units
+                .iter()
+                .zip(&port_names)
+                .filter(|(u, _)| u.entering == entering)
+                .map(|(_, (id, _))| port_node(id))
+                .collect();
+            sub_options.given_order.push(stand_ins);
         }
     }
     sub.edges = sub_edges.into();
@@ -1752,6 +1781,9 @@ pub struct Variant {
     pub plain_borders: bool,
     /// Round 4, switched off for a measurement: no port moves onto the line of the route's first leg (`absorb_border_jog`).
     pub keep_jogs: bool,
+    /// Round 5, switched off for a measurement: a container's layout decides the order of its children, stand-ins and borders
+    /// itself instead of following the global plan's.
+    pub plain_order: bool,
 }
 
 pub fn compute_with(
@@ -1790,6 +1822,7 @@ pub fn compute_with_cache(
     prep.inside_borders = !variant.plain_borders;
     prep.base.inside_borders = prep.inside_borders;
     prep.absorb_jogs = !variant.keep_jogs;
+    prep.child_order = !variant.plain_order;
     stats.prepare_nanos = crate::elapsed_nanos(started);
     let started = crate::stage_timer_start();
     let global_wanted = variant

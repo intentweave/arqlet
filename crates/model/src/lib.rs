@@ -3043,6 +3043,12 @@ pub struct LayoutOptions {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub inside_borders: bool,
+    /// Internal, never serialized (ADR 0038, round 5): set by `separateContainers` for the layout of one container: groups of
+    /// nodes (the ranks of the container's area in the global plan, children, dummies and border nodes; the far ends
+    /// outside) whose order across the flow the ordering and the hierarchical sweep keep, whatever else stands between them.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub given_order: Vec<Vec<String>>,
     /// Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
     /// (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
     /// edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
@@ -3551,6 +3557,7 @@ impl Default for LayoutOptions {
             fixed_blocks: false,
             separate_containers: false,
             inside_borders: false,
+            given_order: Vec::new(),
             local_toggle: false,
             carry_toggle: false,
             continue_patch: false,
