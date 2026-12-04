@@ -6765,6 +6765,7 @@ fn placed_snapshot(
         full_graph: previous.and_then(|s| s.full_graph.clone()),
         view_limit: previous.and_then(|s| s.view_limit),
         structure: None,
+        separate_cache: None,
         source_digest: None,
     }
 }

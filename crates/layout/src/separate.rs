@@ -20,8 +20,9 @@ mod simple;
 
 use crate::{finish_routes, placed_snapshot};
 use arqlet_model::{
-    DirectionConstraint, Edge, EdgePorts, Graph, LayoutOptions, LayoutStrategy, Node, NodeSize,
-    OrderHint, Point, Port, PortSide, Rect, Route, Snapshot, StrategyConstraint,
+    CachedContainer, DirectionConstraint, Edge, EdgePorts, Graph, LayoutOptions, LayoutStrategy,
+    Node, NodeSize, OrderHint, Point, Port, PortSide, Rect, Route, SeparateCache, Snapshot,
+    StrategyConstraint,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +59,9 @@ pub struct Prepared {
     /// Bundled crossing edges (`crossingEdges`): the edges of a pair of containers that part at one level, from this many on,
     /// share a trunk and a border port per container (`None`: every edge on its own).
     bundle_at: Option<usize>,
+    /// Names, not positions in the edge list, break every tie (with bundled edges and `localToggle`): the layout of a container
+    /// is then the same when the view's edges are numbered again.
+    stable: bool,
     /// The children of every container (`ROOT` too), in graph order.
     children: BTreeMap<String, Vec<String>>,
     /// Containers by height (0: no container below), innermost first; the root is last and alone.
@@ -97,6 +101,10 @@ pub struct ContainerResult {
     pub notes: Vec<String>,
     /// Where the time of the container's own layout went (name, nanoseconds); zero without the benchmark timings.
     pub phases: Vec<(&'static str, u64)>,
+    /// Taken from the cache of an earlier layout (its signature was the same).
+    pub reused: bool,
+    /// The named pieces of this result, for the cache of the next layout (with `localToggle`).
+    pub cached: Option<CachedContainer>,
 }
 
 /// Why the option does not apply, or the hierarchy, the places of the edges and the order of the ports.
@@ -322,8 +330,10 @@ pub fn prepare(
         ..options.clone()
     };
     base.separate_containers = false;
+    // View state that names the view's own edges; the layout of a container has other edges.
+    base.aggregate_weights.clear();
     let bundle_at = match options.crossing_edges {
-        Some(arqlet_model::CrossingEdges::Bundled) => Some(2),
+        Some(arqlet_model::CrossingEdges::Bundled) => Some(1),
         Some(arqlet_model::CrossingEdges::Auto) => Some(
             options
                 .bundle_from
@@ -337,6 +347,7 @@ pub fn prepare(
         reversed: orientation.reversed(),
         simple: false,
         bundle_at,
+        stable: bundle_at.is_some() || options.local_toggle,
         children,
         levels,
         edges,
@@ -668,6 +679,7 @@ pub fn bundle(prep: &Prepared, plan: &mut Plan) {
 /// The ports of a container, by edge index: a unit is the edges of one bundle (or one edge) that share a port; the units are
 /// ordered by the place of the child that holds the far end where the ends part (the mean over a bundle's edges).
 fn ordered_ports(
+    graph: &Graph,
     prep: &Prepared,
     plan: &Plan,
     container: &str,
@@ -710,19 +722,25 @@ fn ordered_ports(
             (key, unit[0], unit)
         })
         .collect();
-    keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    if prep.stable {
+        // Ties by the unit's name, not by where the edge stands in the view's list.
+        keyed.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| unit_name(graph, plan, a.1).cmp(&unit_name(graph, plan, b.1)))
+        });
+    } else {
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
     keyed.into_iter().map(|(_, _, unit)| unit).collect()
 }
 
 /// One unit of edges that cross the border of a container, as the layout of the container saw it.
 struct CrossingUnit {
-    /// The edges of the unit (they share a port at the border), ascending.
-    members: Vec<usize>,
     entering: bool,
     /// The id of the edge that reaches the border (the whole piece of a unit with one inner end, the stem of a junction).
     stem_id: String,
-    /// The pieces inside: the edges that end at the same child (their first index) and the id of the edge laid out for them;
-    /// with more than one, a junction node joins them to the stem.
+    /// The pieces inside: the edges that end at the same child, and the id of the edge laid out for them; with more than one, a
+    /// junction node joins them to the stem.
     inner: Vec<(Vec<usize>, String)>,
     junction: bool,
 }
@@ -779,8 +797,57 @@ fn join_at_junction(stem: &[Point], mut inner: Vec<Point>, entering: bool) -> Ve
     out
 }
 
-/// Lays out one container (`ROOT` for the top level) from its children. `done` holds the results of the containers below.
-pub fn layout_container(
+/// The name of a unit of edges in the layout of a container: the edge's id, or the bundle's name. The names stay the same when
+/// the view's edges are numbered again (the cache of a container is by them).
+fn unit_name(graph: &Graph, plan: &Plan, e: usize) -> String {
+    match plan.bundle_of.get(e).copied().filter(|&b| b != NO_BUNDLE) {
+        Some(b) => format!("\u{3}{}", plan.group_names[b]),
+        None => graph.edges[e].id.clone(),
+    }
+}
+
+/// The weight of the edge that stands for `members`: their sum (an aggregated edge weighs the edges it stands for), the
+/// edge's own for one.
+fn weight_of(graph: &Graph, members: &[usize]) -> Option<u32> {
+    if members.len() == 1 {
+        return graph.edges[members[0]].weight;
+    }
+    let sum: u32 = members
+        .iter()
+        .map(|&e| graph.edges[e].weight.unwrap_or(1))
+        .fold(0u32, |a, w| a.saturating_add(w));
+    (sum != 1).then_some(sum)
+}
+
+/// A container ready to be laid out: its graph, the names of the pieces its edges take their routes from, and a signature of
+/// everything the layout is made from.
+struct Built {
+    sub: Graph,
+    sub_options: LayoutOptions,
+    wrapped: bool,
+    /// The pieces inside: the id of the route in the container's layout, and the edges that take it.
+    pieces: Vec<(String, Vec<usize>)>,
+    /// The ports at the border: the name, and the edges that share the port.
+    port_names: Vec<(String, Vec<usize>)>,
+    units: Vec<CrossingUnit>,
+    /// The ids of the routes of the edges between children (bundles: one).
+    level_ids: Vec<String>,
+    signature: u64,
+    build_nanos: u64,
+}
+
+/// FNV-1a over bytes, in `u64` (the same on every platform).
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Builds the layout of one container (`ROOT` for the top level) from its children. `done` holds the results of the containers below.
+fn build_container(
     graph: &Graph,
     prep: &Prepared,
     plan: &Plan,
@@ -788,13 +855,15 @@ pub fn layout_container(
     container: &str,
     done: &BTreeMap<String, ContainerResult>,
     options: &LayoutOptions,
-) -> Result<ContainerResult, String> {
+    with_signature: bool,
+) -> Result<Built, String> {
     let started = crate::stage_timer_start();
     let kids = &prep.children[container];
     let wrapped = container != ROOT;
     let empty: Vec<usize> = Vec::new();
     let at_level = prep.at_level.get(container).unwrap_or(&empty);
     let bundled = |e: usize| plan.bundle_of.get(e).copied().filter(|&b| b != NO_BUNDLE);
+    let name = |e: usize| unit_name(graph, plan, e);
     // Ports by the direction of the layout: an edge that runs against the flow is laid out reversed (the plan's cycle break),
     // so one that leaves the container logically enters it in the layout, and the other way round.
     let by_layout = |entering: bool| -> Vec<Vec<usize>> {
@@ -813,23 +882,14 @@ pub fn layout_container(
             )
             .copied()
             .collect();
-        ordered_ports(prep, plan, container, &list, entering)
+        ordered_ports(graph, prep, plan, container, &list, entering)
     };
     let entering_units = by_layout(true);
     let leaving_units = by_layout(false);
-    let entering: Vec<usize> = entering_units.iter().flatten().copied().collect();
-    let leaving: Vec<usize> = leaving_units.iter().flatten().copied().collect();
 
-    // The container with its children, and for every edge across its border the far end as a node outside it: the layout
-    // places the border ports itself (border nodes in the extra ranks of its sides), and the far ends stand in the order of the
-    // plan (the first of the entering and of the leaving ones first, each after its predecessor).
-    if prep.simple {
-        let mut result = simple::layout(
-            graph, prep, plan, node_index, container, done, options, at_level, &entering, &leaving,
-        )?;
-        result.nanos = crate::elapsed_nanos(started);
-        return Ok(result);
-    }
+    // The container with its children, and for every unit of edges across its border the far end as a node outside it: the
+    // layout places the border ports itself (border nodes in the extra ranks of its sides), and the far ends stand in the order of
+    // the plan (the first of the entering and of the leaving ones first, each after its predecessor).
     let mut sub = graph.shell();
     // The axis is the same everywhere (`prepare`), and the entries of the container map name nodes this graph does not have.
     sub.container_directions.clear();
@@ -864,7 +924,7 @@ pub fn layout_container(
     for list in [&entering_units, &leaving_units] {
         let mut previous: Option<String> = None;
         for unit in list {
-            let id = port_node(&graph.edges[unit[0]].id);
+            let id = port_node(&name(unit[0]));
             sub.nodes.push(Node {
                 id: id.clone(),
                 kind: "port".into(),
@@ -892,13 +952,13 @@ pub fn layout_container(
     let mut sub_edges: Vec<Edge> = Vec::new();
     let mut ports: Vec<Port> = Vec::new();
     let mut edge_ports: Vec<EdgePorts> = Vec::new();
-    // The port of an edge at a child that is a laid out container.
+    // The port of a unit at a child that is a laid out container.
     let end = |e: usize, child: &str, source: bool, ports: &mut Vec<Port>| -> Option<String> {
         let r = done.get(child)?;
         let (side, offset) = r.ports.get(&e)?;
         let id = format!(
-            "{}\u{2}{}",
-            graph.edges[e].id,
+            "{}\u{2}{child}\u{2}{}",
+            name(e),
             if source { "s" } else { "t" }
         );
         ports.push(Port {
@@ -911,18 +971,18 @@ pub fn layout_container(
         Some(id)
     };
     let mut push_edge = |id: String,
-                         e: usize,
+                         kind: String,
+                         weight: Option<u32>,
                          from: String,
                          to: String,
                          from_port: Option<String>,
                          to_port: Option<String>| {
-        let original = &graph.edges[e];
         sub_edges.push(Edge {
             id: id.clone(),
-            kind: original.kind.clone(),
+            kind,
             source: from,
             target: Some(to),
-            weight: original.weight,
+            weight,
         });
         if from_port.is_some() || to_port.is_some() {
             edge_ports.push(EdgePorts {
@@ -932,22 +992,54 @@ pub fn layout_container(
             });
         }
     };
-    // The edges between children: a bundle is one trunk, named after its first edge.
+    // The kind of the edge a unit is laid out as: its own, or "bundle".
+    let kind_of = |e: usize, bundle: bool| {
+        if bundle {
+            "bundle".to_string()
+        } else {
+            graph.edges[e].kind.clone()
+        }
+    };
+    // The edges between children: a bundle is one trunk (named by the bundle), the others each. With stable names the order is
+    // by name, so that it does not depend on how the view's edges are numbered.
+    let mut level: Vec<(String, usize)> = Vec::new();
     for &e in at_level {
         if bundled(e).is_some_and(|b| plan.groups[b][0] != e) {
             continue;
         }
-        let info = &prep.edges[e];
+        level.push((name(e), e));
+    }
+    if prep.stable {
+        level.sort();
+    }
+    let mut pieces: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut level_ids: Vec<String> = Vec::new();
+    for (id, e) in &level {
+        let info = &prep.edges[*e];
         let (mut a, mut b) = (
             lift(prep, container, &info.source),
             lift(prep, container, &info.target),
         );
-        if plan.back[e] {
+        if plan.back[*e] {
             std::mem::swap(&mut a, &mut b);
         }
-        let pa = end(e, &a, true, &mut ports);
-        let pb = end(e, &b, false, &mut ports);
-        push_edge(graph.edges[e].id.clone(), e, a, b, pa, pb);
+        let pa = end(*e, &a, true, &mut ports);
+        let pb = end(*e, &b, false, &mut ports);
+        let members: Vec<usize> = match bundled(*e) {
+            Some(g) => plan.groups[g].clone(),
+            None => vec![*e],
+        };
+        push_edge(
+            id.clone(),
+            kind_of(*e, bundled(*e).is_some()),
+            weight_of(graph, &members),
+            a,
+            b,
+            pa,
+            pb,
+        );
+        level_ids.push(id.clone());
+        pieces.push((id.clone(), members));
     }
     // The child inside the container is the end of the logical source for a leaving edge and of the target for an entering one.
     let inner = |e: usize| {
@@ -959,19 +1051,26 @@ pub fn layout_container(
         }
     };
     let mut units: Vec<CrossingUnit> = Vec::new();
+    let mut port_names: Vec<(String, Vec<usize>)> = Vec::new();
     for (list, is_entering) in [(&leaving_units, false), (&entering_units, true)] {
         for unit in list {
             let rep = unit[0];
-            let far = port_node(&graph.edges[rep].id);
+            let unit_id = name(rep);
+            let is_bundle = bundled(rep).is_some();
+            let far = port_node(&unit_id);
             // The edges of the unit by the child they end at (one piece each).
             let mut by_child: BTreeMap<String, Vec<usize>> = BTreeMap::new();
             for &e in unit {
                 by_child.entry(inner(e)).or_default().push(e);
             }
-            let mut pieces: Vec<(String, Vec<usize>)> = by_child.into_iter().collect();
-            pieces.sort_by_key(|(_, members)| members[0]);
-            let junction = pieces.len() > 1;
-            let joint = format!("\u{2}junction:{}", graph.edges[rep].id);
+            let mut by_child: Vec<(String, Vec<usize>)> = by_child.into_iter().collect();
+            if prep.stable {
+                by_child.sort_by(|a, b| a.0.cmp(&b.0));
+            } else {
+                by_child.sort_by_key(|(_, members)| members[0]);
+            }
+            let junction = by_child.len() > 1;
+            let joint = format!("\u{2}junction:{unit_id}");
             if junction {
                 sub.nodes.push(Node {
                     id: joint.clone(),
@@ -989,39 +1088,46 @@ pub fn layout_container(
                 );
             }
             let stem_id = if junction {
-                format!("{}\u{2}stem", graph.edges[rep].id)
+                format!("{unit_id}\u{2}stem")
             } else {
-                graph.edges[pieces[0].1[0]].id.clone()
+                unit_id.clone()
             };
             let mut laid_for: Vec<(Vec<usize>, String)> = Vec::new();
-            for (k, members) in &pieces {
+            for (k, members) in &by_child {
                 let e0 = members[0];
                 let id = if junction {
-                    format!("{}\u{2}in", graph.edges[e0].id)
+                    format!("{unit_id}\u{2}in\u{2}{k}")
                 } else {
                     stem_id.clone()
                 };
+                let weight = weight_of(graph, members);
+                let kind = kind_of(e0, is_bundle);
                 // The port at the child is the unit's, whichever of its edges names it.
                 if is_entering {
                     let pk = end(e0, k, plan.back[e0], &mut ports);
                     let from = if junction { joint.clone() } else { far.clone() };
-                    push_edge(id.clone(), e0, from, k.clone(), None, pk);
+                    push_edge(id.clone(), kind, weight, from, k.clone(), None, pk);
                 } else {
                     let pk = end(e0, k, !plan.back[e0], &mut ports);
                     let to = if junction { joint.clone() } else { far.clone() };
-                    push_edge(id.clone(), e0, k.clone(), to, pk, None);
+                    push_edge(id.clone(), kind, weight, k.clone(), to, pk, None);
                 }
                 laid_for.push((members.clone(), id));
             }
             if junction {
+                let weight = weight_of(graph, unit);
+                let kind = kind_of(rep, is_bundle);
                 if is_entering {
-                    push_edge(stem_id.clone(), rep, far, joint, None, None);
+                    push_edge(stem_id.clone(), kind, weight, far, joint, None, None);
                 } else {
-                    push_edge(stem_id.clone(), rep, joint, far, None, None);
+                    push_edge(stem_id.clone(), kind, weight, joint, far, None, None);
                 }
             }
+            for (members, id) in &laid_for {
+                pieces.push((id.clone(), members.clone()));
+            }
+            port_names.push((unit_id, unit.clone()));
             units.push(CrossingUnit {
-                members: unit.clone(),
                 entering: is_entering,
                 stem_id,
                 inner: laid_for,
@@ -1032,14 +1138,45 @@ pub fn layout_container(
     sub.edges = sub_edges.into();
     sub.ports = ports;
     sub.edge_ports = edge_ports;
-    let all: BTreeSet<String> = sub.nodes.iter().map(|n| n.id.clone()).collect();
-    let build_nanos = crate::elapsed_nanos(started);
+    let signature = if with_signature {
+        // Debug text of the graph and the options: complete (every field) and the same on every platform (shortest `f64` text).
+        let text = format!("{:?}", (&sub, &sub_options));
+        if std::env::var("SEPARATE_SIGDEBUG").is_ok_and(|v| v == container) {
+            eprintln!("SIG {container} {}\n{text}", fnv(text.as_bytes()));
+        }
+        fnv(text.as_bytes())
+    } else {
+        0
+    };
+    Ok(Built {
+        sub,
+        sub_options,
+        wrapped,
+        pieces,
+        port_names,
+        units,
+        level_ids,
+        signature,
+        build_nanos: crate::elapsed_nanos(started),
+    })
+}
+
+/// The container laid out: its graph through the layout, the pieces cut at the border and the junctions joined, named.
+fn finish_container(
+    container: &str,
+    kids: &[String],
+    built: &Built,
+) -> Result<(CachedContainer, Vec<(&'static str, u64)>), String> {
     let compute_started = crate::stage_timer_start();
-    let (laid, counters) = crate::compute_counted(&sub, None, &all, &sub_options)
+    let all: BTreeSet<String> = built.sub.nodes.iter().map(|n| n.id.clone()).collect();
+    let (laid, counters) = crate::compute_counted(&built.sub, None, &all, &built.sub_options)
         .map_err(|m| format!("container {container}: {m}"))?;
     let compute_nanos = crate::elapsed_nanos(compute_started);
     let post_started = crate::stage_timer_start();
-    let mut result = ContainerResult::default();
+    let mut result = CachedContainer {
+        signature: built.signature,
+        ..Default::default()
+    };
     // What a container reports as a problem (a route through a node, an unrouted edge); the notes about its channels are left out.
     result.notes = laid
         .routing_issues
@@ -1047,7 +1184,7 @@ pub fn layout_container(
         .filter(|m| !m.contains("Abstract capacity") && !m.contains("Single pass:"))
         .map(|m| format!("{container}: {m}"))
         .collect();
-    let frame = if wrapped {
+    let frame = if built.wrapped {
         laid.boxes
             .get(container)
             .cloned()
@@ -1084,16 +1221,14 @@ pub fn layout_container(
             .ok_or_else(|| format!("container {container}: edge {id} has no route"))?;
         Ok(route.points.iter().map(to_frame).collect())
     };
-    for &e in at_level {
-        let rep = bundled(e).map_or(e, |b| plan.groups[b][0]);
-        let id = &graph.edges[rep].id;
+    for id in &built.level_ids {
         let points = route_of(id)?;
         if points.len() < 2 {
             return Err(format!("container {container}: edge {id} has no course"));
         }
-        result.routes.insert(e, points);
+        result.routes.insert(id.clone(), points);
     }
-    for unit in &units {
+    for (unit, (port, _)) in built.units.iter().zip(&built.port_names) {
         let id = &unit.stem_id;
         let mut points = route_of(id)?;
         if unit.entering {
@@ -1107,16 +1242,12 @@ pub fn layout_container(
         if clipped.len() < 2 {
             return Err(format!("container {container}: edge {id} has no course"));
         }
-        for &e in &unit.members {
-            result.ports.insert(e, (side, offset));
-        }
+        result.ports.insert(port.clone(), (side, offset));
         if !unit.junction {
-            for &e in &unit.members {
-                result.routes.insert(e, clipped.clone());
-            }
+            result.routes.insert(id.clone(), clipped);
             continue;
         }
-        for (members, laid_id) in &unit.inner {
+        for (_, laid_id) in &unit.inner {
             let piece = route_of(laid_id)?;
             if piece.len() < 2 {
                 return Err(format!(
@@ -1124,14 +1255,11 @@ pub fn layout_container(
                 ));
             }
             let joined = join_at_junction(&clipped, piece, unit.entering);
-            for &e in members {
-                result.routes.insert(e, joined.clone());
-            }
+            result.routes.insert(laid_id.clone(), joined);
         }
     }
     let ac = &counters.abstract_completion;
-    result.phases = vec![
-        ("build", build_nanos),
+    let phases = vec![
         ("compute", compute_nanos),
         ("placement", counters.placement_nanos),
         ("portResolution", counters.port_resolution_nanos),
@@ -1143,6 +1271,111 @@ pub fn layout_container(
         ("finalization", ac.finalization_nanos),
         ("post", crate::elapsed_nanos(post_started)),
     ];
+    Ok((result, phases))
+}
+
+/// The result of a container by edge index, from the named pieces.
+fn expand(named: &CachedContainer, built: &Built) -> Result<ContainerResult, String> {
+    let mut result = ContainerResult {
+        size: named.size,
+        boxes: named.boxes.clone(),
+        notes: named.notes.clone(),
+        ..Default::default()
+    };
+    for (id, members) in &built.pieces {
+        let points = named
+            .routes
+            .get(id)
+            .ok_or_else(|| format!("a piece {id:?} is missing in the container"))?;
+        for &e in members {
+            result.routes.insert(e, points.clone());
+        }
+    }
+    for (port, members) in &built.port_names {
+        let at = named
+            .ports
+            .get(port)
+            .ok_or_else(|| format!("a port {port:?} is missing in the container"))?;
+        for &e in members {
+            result.ports.insert(e, *at);
+        }
+    }
+    Ok(result)
+}
+
+/// Lays out one container (`ROOT` for the top level) from its children. `done` holds the results of the containers below. With
+/// the cache of an earlier layout, a container whose signature is the same is not laid out again.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_container(
+    graph: &Graph,
+    prep: &Prepared,
+    plan: &Plan,
+    node_index: &BTreeMap<&str, &Node>,
+    container: &str,
+    done: &BTreeMap<String, ContainerResult>,
+    options: &LayoutOptions,
+    previous: Option<&SeparateCache>,
+) -> Result<ContainerResult, String> {
+    let started = crate::stage_timer_start();
+    if prep.simple {
+        let empty: Vec<usize> = Vec::new();
+        let at_level = prep.at_level.get(container).unwrap_or(&empty);
+        let by_layout = |entering: bool| -> Vec<usize> {
+            let list: Vec<usize> = prep
+                .entering
+                .get(container)
+                .unwrap_or(&empty)
+                .iter()
+                .filter(|&&e| !plan.back[e] == entering)
+                .chain(
+                    prep.leaving
+                        .get(container)
+                        .unwrap_or(&empty)
+                        .iter()
+                        .filter(|&&e| plan.back[e] == entering),
+                )
+                .copied()
+                .collect();
+            ordered_ports(graph, prep, plan, container, &list, entering)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let (entering, leaving) = (by_layout(true), by_layout(false));
+        let mut result = simple::layout(
+            graph, prep, plan, node_index, container, done, options, at_level, &entering, &leaving,
+        )?;
+        result.nanos = crate::elapsed_nanos(started);
+        return Ok(result);
+    }
+    let built = build_container(
+        graph,
+        prep,
+        plan,
+        node_index,
+        container,
+        done,
+        options,
+        options.local_toggle,
+    )?;
+    let kids = &prep.children[container];
+    if let Some(hit) = previous
+        .and_then(|cache| cache.containers.get(container))
+        .filter(|c| c.signature == built.signature)
+    {
+        let mut result = expand(hit, &built)?;
+        result.reused = true;
+        result.cached = Some(hit.clone());
+        result.nanos = crate::elapsed_nanos(started);
+        return Ok(result);
+    }
+    let (named, mut phases) = finish_container(container, kids, &built)?;
+    phases.insert(0, ("build", built.build_nanos));
+    let mut result = expand(&named, &built)?;
+    result.phases = phases;
+    if options.local_toggle {
+        result.cached = Some(named);
+    }
     result.nanos = crate::elapsed_nanos(started);
     Ok(result)
 }
@@ -1232,6 +1465,9 @@ pub struct Stats {
     /// The bundles of crossing edges and the edges in them.
     pub bundles: usize,
     pub bundled_edges: usize,
+    /// The containers taken from the cache of an earlier layout (`localToggle`) and the ones laid out.
+    pub reused: usize,
+    pub laid_out: usize,
     /// The plan came from the global order (`plan_global`), not the proxy.
     pub global_plan: bool,
     /// The phases of the root's own layout.
@@ -1267,6 +1503,20 @@ pub fn compute_with_variant(
     run: LevelRunner<'_>,
     variant: Variant,
 ) -> Result<(Snapshot, Stats), String> {
+    compute_with_cache(graph, options, run, variant, None)
+}
+
+/// `compute_with_variant` that continues an earlier layout: a container whose signature is the one in `previous` (the same
+/// children, results of the children, edges and ports) is not laid out again, its result is taken from the cache. The
+/// drawing is what a layout without the cache draws. With `localToggle` the snapshot carries the cache of this layout
+/// (`Snapshot::separate_cache`).
+pub fn compute_with_cache(
+    graph: &Graph,
+    options: &LayoutOptions,
+    run: LevelRunner<'_>,
+    variant: Variant,
+    previous: Option<&SeparateCache>,
+) -> Result<(Snapshot, Stats), String> {
     let mut stats = Stats::default();
     let started = crate::stage_timer_start();
     let mut prep = prepare(graph, options, variant.hybrid)?;
@@ -1288,20 +1538,38 @@ pub fn compute_with_variant(
     let node_index: BTreeMap<&str, &Node> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut done: BTreeMap<String, ContainerResult> = BTreeMap::new();
+    let mut cache = SeparateCache::default();
     for level in &prep.levels {
         let started = crate::stage_timer_start();
         let results = {
             let done_ref = &done;
             let work = |c: &String| {
-                layout_container(graph, &prep, &plan, &node_index, c, done_ref, options)
+                layout_container(
+                    graph,
+                    &prep,
+                    &plan,
+                    &node_index,
+                    c,
+                    done_ref,
+                    options,
+                    previous,
+                )
             };
             run(level, &work)
         };
         for (c, r) in level.iter().zip(results) {
-            let r = r?;
+            let mut r = r?;
             stats.container_work_nanos = stats.container_work_nanos.saturating_add(r.nanos);
+            if r.reused {
+                stats.reused += 1;
+            } else {
+                stats.laid_out += 1;
+            }
             if c == ROOT {
                 stats.root_phases = r.phases.clone();
+            }
+            if let Some(named) = r.cached.take() {
+                cache.containers.insert(c.clone(), named);
             }
             done.insert(c.clone(), r);
         }
@@ -1309,7 +1577,10 @@ pub fn compute_with_variant(
         stats.level_nanos.push(crate::elapsed_nanos(started));
     }
     let started = crate::stage_timer_start();
-    let snapshot = assemble(graph, options, &prep, &plan, &done)?;
+    let mut snapshot = assemble(graph, options, &prep, &plan, &done)?;
+    if options.local_toggle {
+        snapshot.separate_cache = Some(std::sync::Arc::new(cache));
+    }
     stats.assemble_nanos = crate::elapsed_nanos(started);
     Ok((snapshot, stats))
 }

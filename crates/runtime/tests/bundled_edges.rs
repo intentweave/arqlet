@@ -264,3 +264,56 @@ fn a_bundle_is_one_trunk_between_two_ports() {
         );
     }
 }
+
+/// A toggle with `localToggle` takes the containers whose input did not change from the earlier layout, and draws what a layout
+/// of the new view without the cache draws.
+#[test]
+fn a_local_toggle_draws_what_a_whole_layout_of_the_view_draws() {
+    use arqlet_model::LevelOfDetail;
+    for mode in [
+        CrossingEdges::Bundled,
+        CrossingEdges::Individual,
+        CrossingEdges::Auto,
+    ] {
+        let options = LayoutOptions {
+            separate_containers: true,
+            local_toggle: true,
+            crossing_edges: Some(mode),
+            level_of_detail: Some(LevelOfDetail {
+                depth: Some(1),
+                ..LevelOfDetail::default()
+            }),
+            ..Default::default()
+        };
+        let mut current = arqlet_runtime::import_graph_with(typed(view()), 1000, &options).unwrap();
+        assert!(current.separate_cache.is_some(), "{mode:?}");
+        let mut reused_somewhere = false;
+        for id in ["p0f0", "p1f1", "p0f0", "p1f1", "p2", "p2"] {
+            let next = arqlet_runtime::toggle_container(
+                &current,
+                current.revision,
+                current.layout_version,
+                id,
+            )
+            .unwrap_or_else(|e| panic!("{mode:?} {id}: {e}"));
+            let local = next
+                .layout_diagnostics
+                .iter()
+                .find(|d| d.starts_with("Local toggle: separate containers"))
+                .unwrap_or_else(|| panic!("{mode:?} {id}: {:?}", next.layout_diagnostics));
+            reused_somewhere |= !local.ends_with(" 0 taken over");
+            let mut fresh_options = next.options.clone();
+            fresh_options.continue_toggle = false;
+            let fresh = layout_separate(&next.graph, &fresh_options, 1).unwrap();
+            assert_eq!(next.boxes, fresh.boxes, "{mode:?} {id}: boxes");
+            assert_eq!(
+                serde_json::to_string(&next.routes).unwrap(),
+                serde_json::to_string(&fresh.routes).unwrap(),
+                "{mode:?} {id}: routes"
+            );
+            check(&next, &format!("{mode:?} {id}"));
+            current = next;
+        }
+        assert!(reused_somewhere, "{mode:?}: no container was taken over");
+    }
+}

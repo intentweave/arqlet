@@ -6,6 +6,7 @@ import type { BusStyle } from "./BusStyle";
 import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { ContainerSizing } from "./ContainerSizing";
+import type { CrossingEdges } from "./CrossingEdges";
 import type { EdgeRouting } from "./EdgeRouting";
 import type { GroupingCriterion } from "./GroupingCriterion";
 import type { Hidden } from "./Hidden";
@@ -290,7 +291,7 @@ stableOrder?: boolean,
  */
 fixedBlocks?: boolean,
 /**
- * Provisional (ADR 0037, spike): lay out every container on its own. An edge that crosses a container border is split at
+ * Provisional (ADR 0038, spike): lay out every container on its own. An edge that crosses a container border is split at
  * the border (one port per edge); each container is laid out from its own children with its border ports as fixed
  * boundary nodes, bottom-up, independent containers of one level in parallel; the level above places the container as a
  * block with its ports. Falls back to the whole layout, with a diagnostic, for what it does not support (mixed axes, buses,
@@ -439,6 +440,22 @@ levelOfDetail?: LevelOfDetail | null,
  * million units), off elsewhere; `true` or `false` sets it.
  */
 liftEdges?: boolean,
+/**
+ * Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
+ * (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
+ * edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
+ * and inside each container every edge from a shared border port of its bundle to its own node (the whole edge is
+ * inner piece, trunk, inner piece, in logical direction); `auto`: `bundled` for a pair of containers with at least
+ * `bundleFrom` edges, `individual` below (a number of the graph and the view state, never of the zoom). `bundled` and
+ * `auto` act in `separateContainers` layouts (elsewhere they draw every edge on its own). When set, it replaces `liftEdges`
+ * and the default of views that start abstract. Unset (the default, omitted): as before.
+ */
+crossingEdges?: CrossingEdges,
+/**
+ * Provisional (ADR 0038, round 3): the number of edges from which `crossingEdges: auto` bundles the edges of a pair of
+ * containers (unset: `DEFAULT_BUNDLE_FROM`). Omitted when unset.
+ */
+bundleFrom?: number,
 /**
  * Provisional (view state, set by `filter`): what the view hides, keeping the place of the rest. Omitted when empty.
  */

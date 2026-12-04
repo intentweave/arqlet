@@ -197,3 +197,24 @@ petri-net equals the default drawing (32 crossings, 84 bends, same area), layerw
 crossings 22 against 20, and takes 3x the time (246 against 82 ms under load 3).
 
 Note on the rows: the 3k rows of the jsonl were stored in a second run under load 13.8 (default 775 ms, pipeline 2501 / 1046 ms); their quality values are identical to the table, their times are not (the table has the first runs at load 2.4 to 3.2, printed by the driver and not stored). The 12k, 24k and view rows are the stored runs of the table.
+
+# Round 3 (2026-12-04): crossing edges bundled, `auto`, local toggle
+
+## Quality gate for bundled edges (defined before the measurements of this round)
+
+The drawing of `bundled` and `auto` is judged on the **composed individual edges**: each logical edge is its inner piece, the
+trunk and the inner piece (joined at the shared ports), as the snapshot's `routes` hold them; a trunk counts once for every edge
+that runs on it. Measured with `arqlet_layout::published_metrics` on that snapshot, against the whole-layout default of the same graph
+and against the round 2 pipeline (`individual`):
+
+1. valid geometry: 0 geometry issues, 0 sibling and cross-branch overlaps;
+2. every edge complete and in logical direction: a route for every edge, its first point on the box of its source and its last on
+   the box of its target (1 unit of slack), orthogonal segments only;
+3. 0 line-node hits and 0 container traversals;
+4. no unintended sharing: `shared_line_pairs` is 0 for `individual` and at most the number of pairs of edges that belong to
+   one bundle for `bundled` (the intended sharing of a trunk; a pair outside a bundle that shares a segment is a violation);
+5. bends (counted first, by `DEFAULT_OBJECTIVES`) and crossings of the composed edges: **strict** pass is not above the default's,
+   **tolerant** pass is at most 10 % above it for both. Area and time are reported, not gated (the area is 0.1x to 0.3x of the default's
+   in this layout, see round 1).
+
+Where one criterion fails the mode does not pass the gate; the numbers are reported either way.

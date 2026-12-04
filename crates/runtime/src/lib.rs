@@ -1937,7 +1937,39 @@ fn relayout_collapsed(
         }
         arqlet_layout::compute(&graph, Some(snapshot), &dirty, options)
     };
-    let mut result = if continued {
+    // Provisional (ADR 0038, round 3): with `separateContainers`, `localToggle` and edges that are not lifted (`crossingEdges`
+    // `individual`, `bundled` or `auto`), the view is laid out container by container and only the containers whose input
+    // changed are laid out again (the opened or closed one, the containers above it, and those with an edge to it that is
+    // not a bundle); the others are taken from the cache the earlier layout left in the snapshot. What the layout does not
+    // support (it says why) is laid out as before.
+    let separated = if options.local_toggle
+        && options.separate_containers
+        && !options.lifts_edges()
+        && !changed.is_empty()
+    {
+        let previous = snapshot.separate_cache.as_deref();
+        match layout_separate_cached(&graph, &options, import_threads(), previous) {
+            Ok((mut laid, stats)) => {
+                laid.layout_diagnostics.push(if previous.is_some() {
+                    format!(
+                        "Local toggle: separate containers, {} of {} containers laid out again, {} taken over",
+                        stats.laid_out,
+                        stats.laid_out + stats.reused,
+                        stats.reused
+                    )
+                } else {
+                    "Local toggle declined: no earlier layout of the containers (the snapshot was loaded or not made with localToggle); laid out whole".to_string()
+                });
+                Some(laid)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let mut result = if let Some(laid) = separated {
+        laid
+    } else if continued {
         let mut with = options.clone();
         with.continue_toggle = true;
         match attempt(&changed, &with) {
@@ -4266,6 +4298,18 @@ pub fn layout_separate(
     options: &LayoutOptions,
     threads: usize,
 ) -> Result<Snapshot, String> {
+    layout_separate_cached(graph, options, threads, None).map(|(snapshot, _)| snapshot)
+}
+
+/// Provisional (ADR 0038, round 3): `layout_separate` that continues an earlier layout (`previous`, the
+/// `Snapshot::separate_cache` of it): a container whose input did not change is taken over, not laid out again. The drawing is
+/// the one `layout_separate` makes. Also the statistics of the layout (containers laid out, taken over).
+pub fn layout_separate_cached(
+    graph: &Graph,
+    options: &LayoutOptions,
+    threads: usize,
+    previous: Option<&arqlet_model::SeparateCache>,
+) -> Result<(Snapshot, arqlet_layout::separate::Stats), String> {
     let variant = {
         let least = IMPORT_HYBRID_LEAST.load(std::sync::atomic::Ordering::Relaxed);
         let per_child = IMPORT_HYBRID_PER_CHILD.load(std::sync::atomic::Ordering::Relaxed);
@@ -4279,7 +4323,17 @@ pub fn layout_separate(
             },
         }
     };
-    layout_separate_variant(graph, options, threads, variant)
+    let (snapshot, stats) = arqlet_layout::separate::compute_with_cache(
+        graph,
+        options,
+        &|items, f| parallel_map(items, threads, |c| f(c)),
+        variant,
+        previous,
+    )?;
+    if let Ok(mut last) = SEPARATE_STATS.lock() {
+        *last = Some(stats.clone());
+    }
+    Ok((snapshot, stats))
 }
 
 /// `layout_separate` in a given version of the layout of a container (`arqlet_layout::separate::Variant`).
@@ -5743,6 +5797,7 @@ mod tests {
             full_graph: None,
             view_limit: None,
             structure: None,
+            separate_cache: None,
             source_digest: None,
             geometry_issues: Vec::new(),
             resolved_ports: Vec::new(),

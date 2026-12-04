@@ -140,3 +140,31 @@ Details and numbers: the section "Round 2" of the [results file](../../benchmark
    assembly 7 %, root layout) bound it. Open: the port sweep (not built), a root layout that does not route 4 000 long edges through the pipeline (the corridor router of
    `simple` at the root only, with the pipeline below), the assembly (`finish_routes` for all edges at once), a better track order for `simple` (its crossings), and an
    idle machine.
+
+## Round 3 (2026-12-04): crossing edges bundled
+
+Decision of the user: an edge-detail setting `crossingEdges` (provisional, `LayoutOptions`, omitted when unset): `lifted` (today's
+`liftEdges`), `individual` (every edge on its own at every level, rounds 1 and 2), `bundled` (new) and `auto`. The layout does not depend on
+the zoom or the viewport, only on the graph and the view state. Numbers: the section "Round 3" of the
+[results file](../../benchmarks/results/separate-containers-20261203.md).
+
+1. **Bundles.** An edge that crosses a container border belongs to the pair of children of the container where its ends part, in the
+   direction of the layout (an edge the plan reverses joins the pair the other way round, so A to B and B to A share one bundle).
+   `bundled`: every such pair is a bundle (edges between siblings are not); `auto`: a pair with at least `bundleFrom` edges (4 unless
+   set). The bundle has one **trunk** at the level above (one edge between the two blocks, at the shared border ports) and in every
+   container it crosses **one border port**; inside, each edge is routed from that port to its own node, through a junction node
+   where the edges of the bundle end at different children (the junction is a small node inside the container; the stem joins the
+   border port to it, the inner pieces leave it; the end of an inner piece is carried to the height of the stem's end when the route
+   has a bend to take the jog, as in `localToggle`, else the jog is drawn). The whole edge is inner piece, trunk, inner piece in
+   logical direction; every edge is complete and has its own route (edges of a bundle share the segments of the trunk).
+2. **Plan.** `bundled` and `auto` (and `individual` with `localToggle`) use the proxy plan per level, with the pairs of children
+   counted once (an opened container turns one edge into many and must not change the plan of the level above); the global order
+   of round 2 (`ordered_plans`) is not used there (it depends on the whole view). Names break every tie.
+3. **Local toggle.** The layout of a container is a pure function of its sub-graph (children, their results, its units of edges at
+   the border, named by edge or by bundle). Its signature is a hash of that; a layout with `localToggle` leaves
+   `Snapshot::separate_cache` (never serialized) with the named result of every container, and a `toggle` takes a container whose
+   signature is unchanged from it and lays out the others. With a bundle's name stable across the toggle, the containers on the far
+   side of a bundle are untouched when a container opens; with `individual` the edge ids change and they are laid out again. The
+   drawing equals that of a layout of the new view without the cache (test). What stays: the containers above the toggled one, up
+   to the root, are laid out again (their blocks change size), and the assembly of the whole snapshot is serial and O(edges); the
+   push of `localToggle` (carry the routes of the level above through a shift map) is not built for this path.

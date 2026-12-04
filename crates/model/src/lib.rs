@@ -849,6 +849,13 @@ pub struct Snapshot {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub structure: Option<std::sync::Arc<ViewStructure>>,
+    /// Provisional (ADR 0038, round 3): what a layout with `separateContainers` and `localToggle` made of every container
+    /// (its size, boxes and the pieces of its routes, with a signature of what it was made from), so that a `toggle` lays out
+    /// again only the containers whose input changed. Never serialized: a loaded snapshot has none, and the toggle lays the
+    /// view out whole.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub separate_cache: Option<std::sync::Arc<SeparateCache>>,
     #[serde(default)]
     pub geometry_issues: Vec<GeometryIssue>,
     #[serde(default)]
@@ -3754,6 +3761,26 @@ impl BusStyle {
     pub fn is_bar(&self) -> bool {
         *self == BusStyle::Bar
     }
+}
+
+/// Provisional (ADR 0038, round 3): the results of the containers of a `separateContainers` layout, by container id
+/// (`Snapshot::separate_cache`). The pieces of routes and ports are named by what they are (the edge, or the bundle and the
+/// child inside the container), so that they stay valid when the view's edges are numbered again.
+#[derive(Clone, Debug, Default)]
+pub struct SeparateCache {
+    pub containers: BTreeMap<String, CachedContainer>,
+}
+
+/// One container of a `SeparateCache`.
+#[derive(Clone, Debug, Default)]
+pub struct CachedContainer {
+    /// A hash of everything the container's layout was made from (its children, their results, its edges and ports).
+    pub signature: u64,
+    pub size: (f64, f64),
+    pub boxes: BTreeMap<String, Rect>,
+    pub routes: BTreeMap<String, Vec<Point>>,
+    pub ports: BTreeMap<String, (PortSide, f64)>,
+    pub notes: Vec<String>,
 }
 
 /// Provisional (ADR 0038, round 3): how edges across containers are drawn (`LayoutOptions::crossing_edges`).
