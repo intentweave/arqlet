@@ -1,0 +1,13 @@
+[package]
+name = "arqlet-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+description = "Provisional, test only: seeded generators with shrinking for the property tests of the Arqlet crates (#385). No dependencies."
+publish = false
+
+[dependencies]
