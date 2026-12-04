@@ -678,9 +678,34 @@ pub(crate) fn complete(
                 break;
             }
             if round == 2 {
+                // The construction left these edges to the router (`TrackTaken`: the channel has no free track, the full
+                // layout would have widened it) and the router knows no other route: their segments move aside by tracks.
+                let order: Vec<(String, String)> = pairs.iter().cloned().collect();
+                let track = crate::constructive_spacing(options).track;
+                for (a, b) in &order {
+                    let idx = |id: &String| routes.iter().position(|r| &r.id == id);
+                    let (Some(ia), Some(ib)) = (idx(a), idx(b)) else {
+                        continue;
+                    };
+                    // The later route moves; the earlier one when the later one cannot.
+                    for (mover, other) in [(ib, ia), (ia, ib)] {
+                        let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
+                        let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
+                        let was = was.as_ref().expect("pairs were computed");
+                        if nudge_apart(&mut routes, mover, other, track, boxes, &in_touched, was) {
+                            fresh_ids.insert(routes[mover].id.clone());
+                            break;
+                        }
+                    }
+                }
+                let mut again = pairs_of(&routes);
+                again.retain(|p| !was.as_ref().is_some_and(|w| w.contains(p)));
+                if again.is_empty() {
+                    break;
+                }
                 return Err(format!(
                     "{} route pairs share a line that the tracks of the changed channels could not separate",
-                    pairs.len()
+                    again.len()
                 ));
             }
             // First the new routes of the pairs, then every route of them.
@@ -725,6 +750,32 @@ pub(crate) fn complete(
                 }
             }
             fresh_ids.extend(redo);
+        }
+        // Pairs the drawing before had are not new and never decline the toggle; where a segment can move aside they are
+        // separated too (best effort), so that a chain of toggles does not carry them along.
+        let inherited = pairs_of(&routes);
+        for (a, b) in &inherited {
+            let idx = |id: &String| routes.iter().position(|r| &r.id == id);
+            let (Some(ia), Some(ib)) = (idx(a), idx(b)) else {
+                continue;
+            };
+            for (mover, other) in [(ib, ia), (ia, ib)] {
+                let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
+                let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
+                let track = crate::constructive_spacing(options).track;
+                if nudge_apart(
+                    &mut routes,
+                    mover,
+                    other,
+                    track,
+                    boxes,
+                    &in_touched,
+                    &inherited,
+                ) {
+                    fresh_ids.insert(routes[mover].id.clone());
+                    break;
+                }
+            }
         }
     }
     // Gate: a new or changed route runs through no box of its area (the boxes of its siblings, containers with everything in
@@ -869,6 +920,195 @@ fn build_subset(
     built.routes
 }
 
+/// Moves the segments of `routes[mover]` that lie on a line with a segment of `routes[other]` aside, by whole tracks (`step`)
+/// and halves of one, nearest first: only inner segments move (the ends stay at their ports), the legs next to the moved one
+/// grow or shrink but keep their direction, the route stays clear of `boxes`, and the move adds no shared line against the
+/// routes `in_touched` that the drawing before (`was`) did not have. Returns whether the two no longer share a line.
+fn nudge_apart(
+    routes: &mut [Route],
+    mover: usize,
+    other: usize,
+    step: f64,
+    boxes: &[(&str, &Rect)],
+    in_touched: &[usize],
+    was: &BTreeSet<(String, String)>,
+) -> bool {
+    let overlapping = |a: &Route, b: &Route| -> Vec<usize> {
+        let mut found = Vec::new();
+        for (k, w) in a.points.windows(2).enumerate() {
+            let horizontal = (w[0].y - w[1].y).abs() <= EPS && (w[0].x - w[1].x).abs() > EPS;
+            let vertical = (w[0].x - w[1].x).abs() <= EPS && (w[0].y - w[1].y).abs() > EPS;
+            if !horizontal && !vertical {
+                continue;
+            }
+            let overlap =
+                |lo: f64, hi: f64, v0: f64, v1: f64| hi.min(v0.max(v1)) - lo.max(v0.min(v1)) > EPS;
+            let hit = b.points.windows(2).any(|v| {
+                if horizontal {
+                    (v[0].y - v[1].y).abs() <= EPS
+                        && (v[0].y - w[0].y).abs() <= EPS
+                        && overlap(w[0].x.min(w[1].x), w[0].x.max(w[1].x), v[0].x, v[1].x)
+                } else {
+                    (v[0].x - v[1].x).abs() <= EPS
+                        && (v[0].x - w[0].x).abs() <= EPS
+                        && overlap(w[0].y.min(w[1].y), w[0].y.max(w[1].y), v[0].y, v[1].y)
+                }
+            });
+            if hit {
+                found.push(k);
+            }
+        }
+        found
+    };
+    let step = if step > EPS { step } else { 6. };
+    // Whole tracks first, then halves, then sixths (when the room between two routes is a few units wide); nearest first.
+    let rank = |d: f64| {
+        let m = (d / step * 6.).round() as i64;
+        if m % 6 == 0 {
+            0
+        } else if m % 3 == 0 {
+            1
+        } else {
+            2
+        }
+    };
+    let mut offsets: Vec<f64> = (1..=48).map(|m| m as f64 * step / 6.).collect();
+    offsets.sort_by(|a, b| rank(*a).cmp(&rank(*b)).then(a.total_cmp(b)));
+    // A candidate is taken when it is clear of the boxes and adds no shared line that was not there.
+    let acceptable = |routes: &[Route], candidate: &Route| -> bool {
+        if runs_through(candidate, boxes).is_some() {
+            return false;
+        }
+        let mut refs: Vec<&Route> = vec![candidate];
+        refs.extend(
+            in_touched
+                .iter()
+                .filter(|&&i| i != mover)
+                .map(|&i| &routes[i]),
+        );
+        !shared_pairs(&refs).into_iter().any(|(a, b)| {
+            a == 0 && {
+                let (x, y) = (&refs[a].id, &refs[b].id);
+                !was.contains(&(x.min(y).clone(), x.max(y).clone()))
+            }
+        })
+    };
+    for _ in 0..8 {
+        let segments = overlapping(&routes[mover], &routes[other]);
+        if segments.is_empty() {
+            return true;
+        }
+        let n = routes[mover].points.len();
+        let mut moved_one = false;
+        'segments: for &k in &segments {
+            let horizontal =
+                (routes[mover].points[k].y - routes[mover].points[k + 1].y).abs() <= EPS;
+            // 1. The whole inner segment moves aside, its legs growing or shrinking; the segments next to the shared one
+            // too (the track of the corner, which frees an end segment).
+            for s in [k, k.wrapping_sub(1), k + 1] {
+                if s < 1 || s >= n.saturating_sub(2) {
+                    continue;
+                }
+                let sh = (routes[mover].points[s].y - routes[mover].points[s + 1].y).abs() <= EPS;
+                if sh == horizontal && s != k {
+                    continue;
+                }
+                'candidates: for d in offsets.iter().flat_map(|d| [*d, -*d]) {
+                    let mut candidate = routes[mover].clone();
+                    for j in [s, s + 1] {
+                        if sh {
+                            candidate.points[j].y += d;
+                        } else {
+                            candidate.points[j].x += d;
+                        }
+                    }
+                    // The legs at both ends of the moved segment are perpendicular, keep their direction and a length.
+                    for (j, before) in [(s, s - 1), (s + 1, s + 2)] {
+                        let (a, b) = (&routes[mover].points[before], &routes[mover].points[j]);
+                        let (c, e) = (&candidate.points[before], &candidate.points[j]);
+                        let (old, new, perpendicular) = if sh {
+                            (b.y - a.y, e.y - c.y, (b.x - a.x).abs() <= EPS)
+                        } else {
+                            (b.x - a.x, e.x - c.x, (b.y - a.y).abs() <= EPS)
+                        };
+                        if !perpendicular || new.abs() < 1. || old * new < 0. {
+                            continue 'candidates;
+                        }
+                    }
+                    if overlapping(&candidate, &routes[other]).len() < segments.len()
+                        && acceptable(routes, &candidate)
+                    {
+                        routes[mover] = candidate;
+                        moved_one = true;
+                        break 'segments;
+                    }
+                }
+            }
+            // 2. A jog: the segment keeps its ends and steps aside around the stretch it shares (also at the end segments
+            // and where the next leg lies on the same line).
+            let (a, b) = (
+                routes[mover].points[k].clone(),
+                routes[mover].points[k + 1].clone(),
+            );
+            let (from, to) = if horizontal { (a.x, b.x) } else { (a.y, b.y) };
+            let sign = if to >= from { 1. } else { -1. };
+            // The stretch shared with the other route, along the segment's direction.
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for v in routes[other].points.windows(2) {
+                let same = if horizontal {
+                    (v[0].y - v[1].y).abs() <= EPS && (v[0].y - a.y).abs() <= EPS
+                } else {
+                    (v[0].x - v[1].x).abs() <= EPS && (v[0].x - a.x).abs() <= EPS
+                };
+                if !same {
+                    continue;
+                }
+                let (p, q) = if horizontal {
+                    (v[0].x.min(v[1].x), v[0].x.max(v[1].x))
+                } else {
+                    (v[0].y.min(v[1].y), v[0].y.max(v[1].y))
+                };
+                lo = lo.min(p);
+                hi = hi.max(q);
+            }
+            let (seg_lo, seg_hi) = (from.min(to), from.max(to));
+            let (lo, hi) = (lo.max(seg_lo), hi.min(seg_hi));
+            // The jog's two legs lie outside the shared stretch, inside the segment, a track from its ends at least.
+            let (first, second) = (lo - step, hi + step);
+            if first < seg_lo + step || second > seg_hi - step || lo >= hi {
+                continue;
+            }
+            let (t0, t1) = if sign > 0. {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            for d in offsets.iter().flat_map(|d| [*d, -*d]) {
+                let at = |t: f64, off: f64| {
+                    if horizontal {
+                        Point { x: t, y: a.y + off }
+                    } else {
+                        Point { x: a.x + off, y: t }
+                    }
+                };
+                let mut candidate = routes[mover].clone();
+                candidate
+                    .points
+                    .splice(k + 1..k + 1, [at(t0, 0.), at(t0, d), at(t1, d), at(t1, 0.)]);
+                if acceptable(routes, &candidate) {
+                    routes[mover] = candidate;
+                    moved_one = true;
+                    break 'segments;
+                }
+            }
+        }
+        if !moved_one {
+            return false;
+        }
+    }
+    overlapping(&routes[mover], &routes[other]).is_empty()
+}
+
 /// Pairs of routes that share a line segment (collinear, overlapping by more than `EPS`), as indices into `routes` with
 /// `i < j`: the pairs the shared-line metric counts (nothing here has ports or bundles that would exempt a stub). One sweep per
 /// line, no pairwise test of all routes.
@@ -999,4 +1239,123 @@ fn runs_through<'a>(route: &Route, boxes: &[(&'a str, &Rect)]) -> Option<&'a str
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(id: &str, points: &[(f64, f64)]) -> Route {
+        Route::new(id, points.iter().map(|&(x, y)| Point { x, y }).collect())
+    }
+
+    fn pairs(routes: &[Route]) -> usize {
+        let refs: Vec<&Route> = routes.iter().collect();
+        shared_pairs(&refs).len()
+    }
+
+    fn orthogonal(r: &Route) -> bool {
+        r.points
+            .windows(2)
+            .all(|w| (w[0].x - w[1].x).abs() <= EPS || (w[0].y - w[1].y).abs() <= EPS)
+    }
+
+    /// The router's route into a port slot runs a leg of its own along the last run of another route (the case of the
+    /// shifted port slot in synthetic-3k): the segment steps aside in a jog; ends and orthogonality stay.
+    #[test]
+    fn a_leg_on_the_last_run_of_another_route_steps_aside_in_a_jog() {
+        let mut routes = vec![
+            route(
+                "e515",
+                &[
+                    (68828., 4212.75),
+                    (68804., 4212.75),
+                    (68804., 1746.75),
+                    (10862., 1746.75),
+                ],
+            ),
+            route(
+                "e816",
+                &[
+                    (105950., 5895.9375),
+                    (87359., 5895.9375),
+                    (87359., 4212.75),
+                    (68788., 4212.75),
+                    (68768., 4212.75),
+                ],
+            ),
+        ];
+        assert_eq!(pairs(&routes), 1);
+        let ends: Vec<(Point, Point)> = routes
+            .iter()
+            .map(|r| (r.points[0].clone(), r.points.last().unwrap().clone()))
+            .collect();
+        let was = BTreeSet::new();
+        assert!(nudge_apart(&mut routes, 1, 0, 6., &[], &[0, 1], &was));
+        assert_eq!(pairs(&routes), 0);
+        assert!(routes.iter().all(orthogonal));
+        for (r, (first, last)) in routes.iter().zip(&ends) {
+            assert!(near(&r.points[0], first) && near(r.points.last().unwrap(), last));
+        }
+    }
+
+    /// The segment next to the shared one moves when the shared one is an end segment: the vertical leg of a Z route steps
+    /// by whole tracks until the end run clears the other route.
+    #[test]
+    fn the_corner_of_a_z_route_moves_to_free_its_end_run() {
+        let mut routes = vec![
+            route("a", &[(0., 40.), (30., 40.)]),
+            route("b", &[(0., 0.), (20., 0.), (20., 40.), (60., 40.)]),
+        ];
+        assert_eq!(pairs(&routes), 1);
+        assert!(nudge_apart(
+            &mut routes,
+            1,
+            0,
+            6.,
+            &[],
+            &[0, 1],
+            &BTreeSet::new()
+        ));
+        assert_eq!(pairs(&routes), 0);
+        assert!((routes[1].points[1].x - 32.).abs() < EPS);
+        assert!(orthogonal(&routes[1]));
+    }
+
+    /// Two Z routes that cross in opposite directions between the same two columns cannot be separated by moving
+    /// segments: any corner position puts one end run or the corner on a shared line; nothing is changed that helps.
+    #[test]
+    fn opposite_z_routes_cannot_be_separated_by_moving_segments() {
+        let mut routes = vec![
+            route(
+                "e1003",
+                &[
+                    (1518., 763.5),
+                    (1536., 763.5),
+                    (1536., 835.5),
+                    (1560., 835.5),
+                ],
+            ),
+            route(
+                "e1946",
+                &[
+                    (1518., 835.5),
+                    (1539., 835.5),
+                    (1539., 763.5),
+                    (1560., 763.5),
+                ],
+            ),
+        ];
+        assert_eq!(pairs(&routes), 1);
+        assert!(!nudge_apart(
+            &mut routes,
+            0,
+            1,
+            6.,
+            &[],
+            &[0, 1],
+            &BTreeSet::new()
+        ));
+        assert!(routes.iter().all(orthogonal));
+    }
 }

@@ -305,6 +305,7 @@ fn main() {
             } else {
                 "collapse"
             };
+            let hard_before = hard(&on);
             let (a, b) = (toggle(&on, c), toggle(&off, c));
             let (Ok((a, ms_on)), Ok((b, ms_off))) = (a, b) else {
                 println!(
@@ -328,7 +329,7 @@ fn main() {
                            "crossEdges": cross, "edges": edges, "visible": a.boxes.len(),
                            "missingOn": completeness(&a).0, "wrongDirOn": completeness(&a).1,
                            "missingOff": completeness(&b).0, "wrongDirOff": completeness(&b).1,
-                           "hardOn": hard(&a), "hardOff": hard(&b),
+                           "hardOn": hard(&a), "hardOff": hard(&b), "hardBefore": hard_before,
                            "hardPartsOn": hard_parts(&a), "hardPartsOff": hard_parts(&b),
                            "sharedLenOn": arqlet_layout::published_metrics(&a).unwrap().shared_line_length,
                            "sharedLenOff": arqlet_layout::published_metrics(&b).unwrap().shared_line_length})
