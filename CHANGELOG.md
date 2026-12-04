@@ -5,6 +5,24 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A view catches up with its source by patch instead of a redraw (#366, step 1; provisional, behind `catchUp: "patch"`).** `source.openView({limit, catchUp: 'patch'})`
+  (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default `'redraw'`): after a write to the source that
+  changed the graph, the view applies the patches of the writes to its own drawing with the session's patch path (the same code and options; several
+  writes behind are laid out once) instead of drawing again from its state. The source keeps the patches of its last 64 writes (8 MiB) for this. A write
+  that changes nothing the view shows (no removed or changed node or edge of its selection, no added edge between its nodes, no node added while the
+  view is at its limit) costs no layout. The answer names the path: `caughtUp.catchUp` is `"none"`, `"patch"` or `"redraw"`, with a `reason` for a redraw
+  and for `"none"`, `patches` and `layout` for a patch. The patch-or-redraw rule (#234), deterministic and the same on every platform: a redraw when the view's
+  layout is pending; the source no longer holds the writes; more than 16 writes behind, or writes times source nodes above 300 000 (each patch is staged on
+  the whole graph); the view was patched 32 revisions since it was drawn; the view abstracts or has bus lines; the view has edits and a write removes or changes
+  nodes of its selection; the writes change more than a twentieth of the view; the patch path refuses; or the patched drawing has more hard violations than
+  the one before or more than half again its crossings or bends (measured with the shared metric). The default stays `'redraw'` and every default output,
+  answer apart from the added `caughtUp.catchUp`, and fingerprint is unchanged. Measured (synthetic code graphs, release build, a heavily loaded M3): one small
+  write at 10k nodes, 250 ms against 313 ms for the redraw, at 100k 430 to 505 ms against 674 to 726 ms; a write outside the view 0.1 ms and 0.2 ms against 316 ms
+  and 721 ms; eight writes at 100k are redrawn by the rule (patching them cost as much). The patched drawing is valid but not as good as a redraw
+  on layered views: 13 to 15 % more crossings, the same bends, and the engine's `incrementalPatch` declines on a layered area, so the option is off by
+  default (`benchmarks/results/view-catchup-patch-20261204.md`). A view patched this way is not what a fresh draw of its descriptor gives. Also fixed: a view told
+  its graph from the source's by the address of the graph's object, which the next graph can take after the first is freed (two writes in a row could leave a
+  view unchanged); it is a counter of the writes that changed the graph now.
 - **Query: `shortestPath`, `allShortestPaths` and path variables (#427, part of #313; provisional).** `MATCH p = shortestPath((a)-[:T*..n]->(b))`
   and `allShortestPaths(...)` (also `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST 1`, `SHORTEST 1 GROUPS`) are a new plan operator: a breadth-first
   search from the start node with parent pointers (all parents of a level for the all-paths form), over the edge types, the direction (out, in,

@@ -946,6 +946,29 @@ revision is never answered as new. A hit on a key alone gives a view of your own
 carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the descriptor reduces an edit that undoes the one before it (`toggle` twice, `direction` twice), but otherwise the edits are kept as a
 history, not normalized into sets, so another order of the same edits is another key.
 
+### Catching up by patch (provisional, #366)
+
+A view that is behind a write to its source draws again from its state by default. A view opened with `catchUp: 'patch'` applies the patches
+of the writes to its drawing instead, as a session applies `patch`:
+
+```js
+const view = await source.openView({limit: 400, catchUp: 'patch'});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+const answer = await view.run({op: 'scene'});
+answer.caughtUp.catchUp;   // 'patch', 'none' (nothing the view shows changed: no layout) or 'redraw'
+answer.caughtUp.reason;    // why it redrew (or why nothing was needed); `patches` and `layout` say what a patch did
+```
+
+- The engine decides by a fixed rule (the same on every platform and thread count): it redraws when the view's layout is pending, when the source
+  no longer holds the writes (the last 64, or 8 MiB), when more than 16 writes are behind or writes times source nodes pass 300 000, when the view was
+  patched 32 revisions since it was drawn, when it abstracts or has bus lines, when the view has edits and a write removes or changes nodes of its selection, when
+  the writes change more than a twentieth of the view, when the patch path refuses, and when the patched drawing has more hard violations than the one
+  before or more than half again its crossings or bends. Every redraw says why.
+- A patched drawing is what a session that applied the same patches draws; it can differ from a fresh draw of the same graph (on layered views it has
+  more crossings, `benchmarks/results/view-catchup-patch-20261204.md`), so a view opened again from its descriptor at that revision is a fresh draw. Leave the
+  default `'redraw'` where the drawing must equal a fresh one. `catchUp: 'patch'` is part of the descriptor and the `viewKey`.
+- A write that changes only the content is `'none'` in either mode. A write that changes the graph but nothing the view shows is `'none'` only with `'patch'` (a redraw selects the view again, which may differ).
+
 ### A cache of views with leases (provisional, #368)
 
 A host that serves many clients keeps no per-client state and lets the engine's store be a cache of views. One request names the
