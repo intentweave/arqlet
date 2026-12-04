@@ -4198,6 +4198,8 @@ static IMPORT_HYBRID_LEAST: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);
 static IMPORT_HYBRID_PER_CHILD: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// 0: the layout decides, 1: the proxy plan per level, 2: the global order.
+static IMPORT_PLAN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static SEPARATE_STATS: std::sync::Mutex<Option<arqlet_layout::separate::Stats>> =
     std::sync::Mutex::new(None);
 
@@ -4216,6 +4218,17 @@ pub fn set_import_simple(simple: bool) {
     IMPORT_SIMPLE.store(simple, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Provisional (ADR 0038, round 3, spike): the plan of the ports' order (`arqlet_layout::separate::Variant::global_plan`):
+/// `None` lets the layout decide, `Some(false)` the proxy plan per level, `Some(true)` the global order.
+pub fn set_import_plan(global: Option<bool>) {
+    let value = match global {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    IMPORT_PLAN.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Provisional (ADR 0038, spike): the hybrid threshold (`arqlet_layout::separate::Variant::hybrid`); `None` turns it off.
 pub fn set_import_hybrid(hybrid: Option<(usize, usize)>) {
     let (least, per_child) = hybrid.unwrap_or((usize::MAX, usize::MAX));
@@ -4232,6 +4245,19 @@ pub fn take_separate_stats() -> Option<arqlet_layout::separate::Stats> {
     SEPARATE_STATS.lock().ok()?.take()
 }
 
+/// Provisional (ADR 0038, round 3, for drivers): the view an import with `limit` and `options` would lay out (selection,
+/// projection), without laying it out.
+pub fn import_view_graph(
+    graph: Graph,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<Graph, String> {
+    Ok(match prepare_import(graph, limit, options)? {
+        PreparedImport::Projected { projected, .. } => projected,
+        PreparedImport::Plain { graph, .. } => graph,
+    })
+}
+
 /// Provisional (ADR 0038, spike): the layout of `graph` with every container on its own
 /// (`arqlet_layout::separate`), the containers of a level on `threads` threads (`parallel_map`, serial on `wasm32`). `Err`
 /// says why the option does not apply; the caller lays out as a whole.
@@ -4246,6 +4272,11 @@ pub fn layout_separate(
         arqlet_layout::separate::Variant {
             simple: IMPORT_SIMPLE.load(std::sync::atomic::Ordering::Relaxed),
             hybrid: (least != usize::MAX).then_some((least, per_child)),
+            global_plan: match IMPORT_PLAN.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => Some(false),
+                2 => Some(true),
+                _ => None,
+            },
         }
     };
     layout_separate_variant(graph, options, threads, variant)

@@ -2229,6 +2229,9 @@ impl LayoutOptions {
     /// Whether edges are lifted to their outermost differing containers (`lift_edges`): as set, else in views that start
     /// abstract (`levelOfDetail`, `communities`).
     pub fn lifts_edges(&self) -> bool {
+        if let Some(mode) = self.crossing_edges {
+            return mode == CrossingEdges::Lifted;
+        }
         self.lift_edges
             .unwrap_or(self.level_of_detail.is_some() || self.communities > 0)
     }
@@ -3019,6 +3022,22 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub lift_edges: Option<bool>,
+    /// Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
+    /// (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
+    /// edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
+    /// and inside each container every edge from a shared border port of its bundle to its own node (the whole edge is
+    /// inner piece, trunk, inner piece, in logical direction); `auto`: `bundled` for a pair of containers with at least
+    /// `bundleFrom` edges, `individual` below (a number of the graph and the view state, never of the zoom). `bundled` and
+    /// `auto` act in `separateContainers` layouts (elsewhere they draw every edge on its own). When set, it replaces `liftEdges`
+    /// and the default of views that start abstract. Unset (the default, omitted): as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub crossing_edges: Option<CrossingEdges>,
+    /// Provisional (ADR 0038, round 3): the number of edges from which `crossingEdges: auto` bundles the edges of a pair of
+    /// containers (unset: `DEFAULT_BUNDLE_FROM`). Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub bundle_from: Option<usize>,
     /// Provisional (view state, set by `filter`): what the view hides, keeping the place of the rest. Omitted when empty.
     #[serde(default, skip_serializing_if = "Hidden::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Hidden>"))]
@@ -3533,6 +3552,8 @@ impl Default for LayoutOptions {
             groups: BTreeMap::new(),
             level_of_detail: None,
             lift_edges: None,
+            crossing_edges: None,
+            bundle_from: None,
             hidden: Hidden::default(),
             community_hubs: CommunityHubs::default(),
             community_algorithm: CommunityAlgorithm::Louvain,
@@ -3734,6 +3755,20 @@ impl BusStyle {
         *self == BusStyle::Bar
     }
 }
+
+/// Provisional (ADR 0038, round 3): how edges across containers are drawn (`LayoutOptions::crossing_edges`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum CrossingEdges {
+    Lifted,
+    Bundled,
+    Individual,
+    Auto,
+}
+
+/// Provisional: the pair size from which `crossingEdges: auto` bundles (`LayoutOptions::bundle_from` overrides it).
+pub const DEFAULT_BUNDLE_FROM: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

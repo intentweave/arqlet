@@ -26,7 +26,7 @@ impl Rng {
 
 /// package > dir (5) > file (5) > symbol (8): 231 nodes per package; edges: 70 % in a file, 15 % in a package, 15 % across
 /// (the form of `border_contract`, seed 1).
-fn synthetic(n: usize) -> Value {
+fn synthetic(n: usize, dependencies: usize) -> Value {
     let (dirs, files, syms) = (5, 5, 8);
     let per = 1 + dirs * (1 + files * (1 + syms));
     let pkgs = (n / per).max(2);
@@ -57,6 +57,22 @@ fn synthetic(n: usize) -> Value {
             }
         }
     }
+    // Round 3: with `dependencies` > 0 the edges across packages go to one of that many fixed other packages of the source's
+    // package (a package depends on a few others, with many edges along each dependency, the way a code base does); with 0
+    // they go to a random leaf anywhere (the form of rounds 1 and 2).
+    let per_pkg = dirs * files * syms;
+    let depends: Vec<Vec<usize>> = (0..pkgs)
+        .map(|p| {
+            let mut v: Vec<usize> = vec![];
+            while v.len() < dependencies.min(pkgs - 1) {
+                let q = rng.next(pkgs);
+                if q != p && !v.contains(&q) {
+                    v.push(q);
+                }
+            }
+            v
+        })
+        .collect();
     let mut edges = vec![];
     let total = leaves.len() * 3 / 2;
     for i in 0..total {
@@ -67,6 +83,9 @@ fn synthetic(n: usize) -> Value {
             a / syms * syms + rng.next(syms)
         } else if roll < 85 {
             p * dirs * files * syms + rng.next(dirs * files * syms)
+        } else if dependencies > 0 {
+            let q = depends[p][rng.next(depends[p].len())];
+            q * per_pkg + rng.next(per_pkg)
         } else {
             rng.next(leaves.len())
         };
@@ -165,7 +184,53 @@ fn debug_hits(snapshot: &Snapshot) {
     }
 }
 
+/// Debug: the bends of the edges that cross containers (not siblings), as a histogram, and the points of a few of them.
+fn debug_bends(snapshot: &Snapshot) {
+    let parent: BTreeMap<&str, Option<&str>> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let mut hist: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut shown = 0;
+    let routes: BTreeMap<&str, &arqlet_model::Route> =
+        snapshot.routes.iter().map(|r| (r.id.as_str(), r)).collect();
+    for e in snapshot.graph.edges.iter() {
+        let t = e.target.as_deref().unwrap();
+        if parent[e.source.as_str()] == parent[t] {
+            continue;
+        }
+        let r = routes[e.id.as_str()];
+        let mut bends = 0;
+        for w in r.points.windows(3) {
+            let (a, b, c) = (&w[0], &w[1], &w[2]);
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if cross.abs() > 1e-6 {
+                bends += 1;
+            }
+        }
+        *hist.entry(bends).or_default() += 1;
+        if bends >= 8 && shown < 3 {
+            shown += 1;
+            eprintln!(
+                "EDGE {} bends {} {:?}",
+                e.id,
+                bends,
+                r.points
+                    .iter()
+                    .map(|p| (p.x.round(), p.y.round()))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    eprintln!("BENDS histogram of crossing edges: {hist:?}");
+}
+
 fn quality(snapshot: &Snapshot) -> Value {
+    if std::env::var("SEPARATE_BENDS").is_ok() {
+        debug_bends(snapshot);
+    }
     if std::env::var("SEPARATE_HITS").is_ok() {
         debug_hits(snapshot);
     }
@@ -184,6 +249,92 @@ fn quality(snapshot: &Snapshot) -> Value {
         }),
         Err(e) => json!({"metricsError": e, "endpointErrors": wrong, "missingRoutes": missing}),
     }
+}
+
+/// Round 3, step 2: how many edges cross containers, and how many distinct pairs of containers they make at the level where
+/// their ends part (the children of the lowest common container), by depth of that level.
+fn pair_counts(graph: &Graph) -> Value {
+    let mut parent: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for n in &graph.nodes {
+        parent.insert(n.id.as_str(), n.parent_id.as_deref());
+    }
+    let up = |id: &str| -> Vec<&str> {
+        let mut chain = vec![];
+        let mut at = parent.get(id).copied().flatten();
+        while let Some(p) = at {
+            chain.push(p);
+            at = parent.get(p).copied().flatten();
+        }
+        chain
+    };
+    // Per level (the lca, "" for the top): directed pairs of lifted ends with the number of edges.
+    let mut pairs: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    let (mut crossing, mut siblings) = (0usize, 0usize);
+    for e in graph.edges.iter() {
+        let Some(t) = e.target.as_deref() else {
+            continue;
+        };
+        let (us, ut) = (up(&e.source), up(t));
+        // The lowest common container: the first of the source's ancestors that is also the target's.
+        let lca = us.iter().position(|c| ut.contains(c));
+        let (lca_name, sa, ta) = match lca {
+            Some(i) => {
+                let c = us[i];
+                let j = ut.iter().position(|x| *x == c).unwrap();
+                (
+                    c,
+                    if i == 0 { e.source.as_str() } else { us[i - 1] },
+                    if j == 0 { t } else { ut[j - 1] },
+                )
+            }
+            None => (
+                "",
+                us.last().copied().unwrap_or(e.source.as_str()),
+                ut.last().copied().unwrap_or(t),
+            ),
+        };
+        if sa == e.source && ta == t {
+            siblings += 1;
+            continue;
+        }
+        crossing += 1;
+        *pairs
+            .entry((lca_name.to_string(), sa.to_string(), ta.to_string()))
+            .or_default() += 1;
+    }
+    let depth = |c: &str| if c.is_empty() { 0 } else { up(c).len() + 1 };
+    let mut undirected: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    for ((l, a, b), n) in &pairs {
+        let key = if a <= b {
+            (l.clone(), a.clone(), b.clone())
+        } else {
+            (l.clone(), b.clone(), a.clone())
+        };
+        *undirected.entry(key).or_default() += n;
+    }
+    let summary = |m: &BTreeMap<(String, String, String), usize>, from: usize| -> (usize, usize) {
+        let v: Vec<usize> = m.values().copied().filter(|n| *n >= from).collect();
+        (v.len(), v.iter().sum())
+    };
+    let mut by_depth: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
+    for ((l, _, _), n) in &pairs {
+        let d = by_depth.entry(depth(l)).or_default();
+        d.0 += 1;
+        d.1 += n;
+    }
+    for ((l, _, _), _) in &undirected {
+        by_depth.entry(depth(l)).or_default().2 += 1;
+    }
+    let thresholds = [1usize, 2, 4, 8, 16];
+    json!({
+        "nodes": graph.nodes.len(), "edges": graph.edges.len(), "edgesBetweenSiblings": siblings, "crossingEdges": crossing,
+        "directedPairs": pairs.len(), "undirectedPairs": undirected.len(),
+        "pairsFrom": thresholds.iter().map(|&t| {
+            let (p, e) = summary(&pairs, t);
+            json!({"from": t, "directedPairs": p, "edgesInThem": e})
+        }).collect::<Vec<_>>(),
+        "byLevelDepth": by_depth.iter().map(|(d, (p, e, u))| json!({"depth": d, "directedPairs": p, "crossingEdges": e, "undirectedPairs": u})).collect::<Vec<_>>(),
+    })
 }
 
 fn load_average() -> f64 {
@@ -207,16 +358,20 @@ fn main() {
         usize,
         bool,
     ) = match args.first().map(String::as_str) {
-        Some("synthetic") => {
+        Some(form @ ("synthetic" | "synthetic-dep")) => {
             let n: usize = args[1].parse().unwrap();
-            let doc = synthetic(n);
+            let doc = synthetic(n, if form == "synthetic-dep" { 4 } else { 0 });
             if let Ok(path) = std::env::var("SEPARATE_DUMP") {
                 std::fs::write(path, doc.to_string()).unwrap();
             }
             let count = doc["nodes"].as_array().unwrap().len();
             (
                 doc,
-                format!("synthetic-{n}"),
+                if form == "synthetic-dep" {
+                    format!("synthetic-dep-{n}")
+                } else {
+                    format!("synthetic-{n}")
+                },
                 count,
                 args[2].parse().unwrap(),
                 args[3].parse().unwrap(),
@@ -239,9 +394,20 @@ fn main() {
                 args.get(5).map(String::as_str) == Some("skip-default"),
             )
         }
-        _ => panic!("synthetic N RUNS THREADS | file PATH LIMIT RUNS THREADS [skip-default]"),
+        _ => panic!("synthetic[-dep] N RUNS THREADS | file PATH LIMIT RUNS THREADS [skip-default]"),
     };
     let graph: Graph = serde_json::from_value(graph_value).unwrap();
+    if std::env::var("SEPARATE_PAIRS").is_ok() {
+        // The view an import lays out (a file goes through the selection of `limit` nodes; a synthetic graph is laid out as is).
+        let view = if name.starts_with("synthetic") {
+            graph.clone()
+        } else {
+            arqlet_runtime::import_view_graph(graph.clone(), limit, &LayoutOptions::default())
+                .expect("view")
+        };
+        println!("{}", json!({"form": name, "pairs": pair_counts(&view)}));
+        return;
+    }
     let load = load_average();
     let mut identical: Option<bool> = None;
     let mut first_json: Option<String> = None;
@@ -255,10 +421,24 @@ fn main() {
         v
     };
     for (mode, separate, t) in modes {
+        // Round 3: how the edges across containers are drawn (`individual`, `bundled`, `auto`, `lifted`; unset: as before), the
+        // size of a pair from which `auto` bundles, and the plan of the ports' order (`global` or `proxy`).
+        let crossing = std::env::var("SEPARATE_EDGES").ok().map(|v| {
+            serde_json::from_value::<arqlet_model::CrossingEdges>(json!(v)).expect("crossing edges")
+        });
         let options = LayoutOptions {
             separate_containers: separate,
+            crossing_edges: crossing,
+            bundle_from: std::env::var("SEPARATE_BUNDLE_FROM")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             ..Default::default()
         };
+        arqlet_runtime::set_import_plan(match std::env::var("SEPARATE_PLAN").as_deref() {
+            Ok("global") => Some(true),
+            Ok("proxy") => Some(false),
+            _ => None,
+        });
         arqlet_runtime::set_import_threads(t);
         arqlet_runtime::set_import_hybrid(std::env::var("SEPARATE_HYBRID").ok().and_then(|v| {
             let (a, b) = v.split_once(',')?;
@@ -319,6 +499,7 @@ fn main() {
                 "levelsMs": st.level_nanos.iter().map(|n| ns(*n)).collect::<Vec<_>>(),
                 "innerWallMs": ns(inner), "rootMs": ns(root), "assembleMs": ns(st.assemble_nanos),
                 "containerWorkMs": ns(st.container_work_nanos), "containers": st.containers, "globalPlan": st.global_plan,
+                "bundles": st.bundles, "bundledEdges": st.bundled_edges,
                 "rootPhasesMs": st.root_phases.iter().map(|(k, v)| json!([k, ns(*v)])).collect::<Vec<_>>(),
             })
         });
@@ -333,6 +514,7 @@ fn main() {
                 "form": name, "mode": mode, "threads": t, "nodes": s.graph.nodes.len(),
                 "edges": s.graph.edges.len(), "layoutMs": (best * 10.).round() / 10., "runsMs": times,
                 "load1": load, "quality": quality(&s), "phases": phases, "diagnostics": diagnostics,
+                "crossingEdges": crossing, "bundleFrom": options.bundle_from, "plan": std::env::var("SEPARATE_PLAN").ok(),
                 "identicalAcrossThreads": if mode.starts_with("separate-t") && t > 1 { json!(identical) } else { Value::Null },
             })
         );

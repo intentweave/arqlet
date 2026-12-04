@@ -55,6 +55,9 @@ pub struct Prepared {
     reversed: bool,
     /// Lay out the containers without the layout pipeline (`simple`), from the global order.
     simple: bool,
+    /// Bundled crossing edges (`crossingEdges`): the edges of a pair of containers that part at one level, from this many on,
+    /// share a trunk and a border port per container (`None`: every edge on its own).
+    bundle_at: Option<usize>,
     /// The children of every container (`ROOT` too), in graph order.
     children: BTreeMap<String, Vec<String>>,
     /// Containers by height (0: no container below), innermost first; the root is last and alone.
@@ -319,10 +322,21 @@ pub fn prepare(
         ..options.clone()
     };
     base.separate_containers = false;
+    let bundle_at = match options.crossing_edges {
+        Some(arqlet_model::CrossingEdges::Bundled) => Some(2),
+        Some(arqlet_model::CrossingEdges::Auto) => Some(
+            options
+                .bundle_from
+                .unwrap_or(arqlet_model::DEFAULT_BUNDLE_FROM)
+                .max(2),
+        ),
+        _ => None,
+    };
     Ok(Prepared {
         vertical: orientation.vertical(),
         reversed: orientation.reversed(),
         simple: false,
+        bundle_at,
         children,
         levels,
         edges,
@@ -481,7 +495,14 @@ pub struct Plan {
     border: BTreeMap<(String, usize), f64>,
     /// By container: its children in columns (the ranks of its plan without dummies and border nodes), in order across the flow.
     columns: BTreeMap<String, Vec<Vec<String>>>,
+    /// By edge: the bundle it belongs to (`NO_BUNDLE`: it is routed on its own).
+    bundle_of: Vec<usize>,
+    /// By bundle: its edges, ascending (the first is the representative the bundle's pieces are named after), and its name.
+    groups: Vec<Vec<usize>>,
+    group_names: Vec<String>,
 }
+
+const NO_BUNDLE: usize = usize::MAX;
 
 /// The plan from the global order: the plans of all areas after the order-only placement and the hierarchical sweep
 /// (`crate::ordered_plans`). The edges that run against the flow are the links the cycle break of the area where the ends part
@@ -543,6 +564,9 @@ pub fn plan_global(graph: &Graph, prep: &Prepared, options: &LayoutOptions) -> O
         back,
         border,
         columns,
+        bundle_of: Vec::new(),
+        groups: Vec::new(),
+        group_names: Vec::new(),
     })
 }
 
@@ -568,9 +592,29 @@ pub fn plan(prep: &Prepared) -> Plan {
                 (index[a.as_str()], index[b.as_str()])
             })
             .collect();
-        let flags = level_places(kids, &lifted, &mut keys);
-        for (&e, flag) in at.iter().zip(flags) {
-            back[e] = flag;
+        if prep.bundle_at.is_some() {
+            // Bundled: the plan of a level is of the pairs of children that have an edge, not of their number (an opened
+            // container turns one edge into many, and must not change the plan of the level above).
+            let mut unique: Vec<(usize, usize)> = Vec::new();
+            let mut slot: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+            let of: Vec<usize> = lifted
+                .iter()
+                .map(|&pair| {
+                    *slot.entry(pair).or_insert_with(|| {
+                        unique.push(pair);
+                        unique.len() - 1
+                    })
+                })
+                .collect();
+            let flags = level_places(kids, &unique, &mut keys);
+            for (&e, &u) in at.iter().zip(&of) {
+                back[e] = flags[u];
+            }
+        } else {
+            let flags = level_places(kids, &lifted, &mut keys);
+            for (&e, flag) in at.iter().zip(flags) {
+                back[e] = flag;
+            }
         }
     }
     Plan {
@@ -578,36 +622,161 @@ pub fn plan(prep: &Prepared) -> Plan {
         back,
         border: BTreeMap::new(),
         columns: BTreeMap::new(),
+        bundle_of: Vec::new(),
+        groups: Vec::new(),
+        group_names: Vec::new(),
     }
 }
 
-/// The order of the ports of a container, by edge index: by the place of the child that holds the far end where the ends part.
+/// Groups the edges that cross a container border into bundles: those with the same pair of children of the level where
+/// their ends part, in the direction of the layout (`plan.back`), when the pair has at least `prep.bundle_at` edges. An edge
+/// between siblings is never bundled. Sets `plan.bundle_of`, `plan.groups` and `plan.group_names`.
+pub fn bundle(prep: &Prepared, plan: &mut Plan) {
+    plan.bundle_of = vec![NO_BUNDLE; prep.edges.len()];
+    plan.groups.clear();
+    plan.group_names.clear();
+    let Some(at) = prep.bundle_at else {
+        return;
+    };
+    let mut by_pair: BTreeMap<(String, String, String), Vec<usize>> = BTreeMap::new();
+    for (e, info) in prep.edges.iter().enumerate() {
+        if info.source_chain.is_empty() && info.target_chain.is_empty() {
+            continue;
+        }
+        let (mut a, mut b) = (
+            lift(prep, &info.lca, &info.source),
+            lift(prep, &info.lca, &info.target),
+        );
+        if plan.back[e] {
+            std::mem::swap(&mut a, &mut b);
+        }
+        by_pair.entry((info.lca.clone(), a, b)).or_default().push(e);
+    }
+    for ((lca, a, b), members) in by_pair {
+        if members.len() < at {
+            continue;
+        }
+        let g = plan.groups.len();
+        for &e in &members {
+            plan.bundle_of[e] = g;
+        }
+        plan.groups.push(members);
+        plan.group_names.push(format!("{lca}\u{1}{a}\u{1}{b}"));
+    }
+}
+
+/// The ports of a container, by edge index: a unit is the edges of one bundle (or one edge) that share a port; the units are
+/// ordered by the place of the child that holds the far end where the ends part (the mean over a bundle's edges).
 fn ordered_ports(
     prep: &Prepared,
     plan: &Plan,
     container: &str,
     list: &[usize],
     entering: bool,
-) -> Vec<usize> {
-    let mut keyed: Vec<(f64, usize)> = list
-        .iter()
-        .map(|&e| {
-            let info = &prep.edges[e];
-            // The far end by the direction of the layout (an edge that runs against the flow is laid out reversed).
-            let far = if entering != plan.back[e] {
-                &info.source
-            } else {
-                &info.target
-            };
-            if let Some(&place) = plan.border.get(&(container.to_string(), e)) {
-                return (place, e);
+) -> Vec<Vec<usize>> {
+    let mut slot: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    for &e in list {
+        match plan.bundle_of.get(e).copied().filter(|&b| b != NO_BUNDLE) {
+            Some(b) => {
+                let at = *slot.entry(b).or_insert_with(|| {
+                    units.push(Vec::new());
+                    units.len() - 1
+                });
+                units[at].push(e);
             }
-            let part = lift(prep, &info.lca, far);
-            (plan.keys.get(&part).copied().unwrap_or(0.5), e)
+            None => units.push(vec![e]),
+        }
+    }
+    let place = |e: usize| -> f64 {
+        let info = &prep.edges[e];
+        // The far end by the direction of the layout (an edge that runs against the flow is laid out reversed).
+        let far = if entering != plan.back[e] {
+            &info.source
+        } else {
+            &info.target
+        };
+        if let Some(&place) = plan.border.get(&(container.to_string(), e)) {
+            return place;
+        }
+        let part = lift(prep, &info.lca, far);
+        plan.keys.get(&part).copied().unwrap_or(0.5)
+    };
+    let mut keyed: Vec<(f64, usize, Vec<usize>)> = units
+        .into_iter()
+        .map(|mut unit| {
+            unit.sort_unstable();
+            let key = unit.iter().map(|&e| place(e)).sum::<f64>() / unit.len() as f64;
+            (key, unit[0], unit)
         })
         .collect();
     keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    keyed.into_iter().map(|(_, e)| e).collect()
+    keyed.into_iter().map(|(_, _, unit)| unit).collect()
+}
+
+/// One unit of edges that cross the border of a container, as the layout of the container saw it.
+struct CrossingUnit {
+    /// The edges of the unit (they share a port at the border), ascending.
+    members: Vec<usize>,
+    entering: bool,
+    /// The id of the edge that reaches the border (the whole piece of a unit with one inner end, the stem of a junction).
+    stem_id: String,
+    /// The pieces inside: the edges that end at the same child (their first index) and the id of the edge laid out for them;
+    /// with more than one, a junction node joins them to the stem.
+    inner: Vec<(Vec<usize>, String)>,
+    junction: bool,
+}
+
+/// The piece of the route of an edge through a junction: the stem (between the border and the junction) and the inner piece
+/// (between the junction and the child), joined. The end of the inner piece that meets the junction is carried to the height
+/// (or place) of the stem's end when the route has a bend to take the jog, else the jog is drawn.
+fn join_at_junction(stem: &[Point], mut inner: Vec<Point>, entering: bool) -> Vec<Point> {
+    use crate::local_toggle::{attach, attach_end, near};
+    let mut out: Vec<Point> = Vec::with_capacity(stem.len() + inner.len() + 1);
+    let push = |out: &mut Vec<Point>, p: &Point| {
+        if out.last().is_none_or(|l| !near(l, p)) {
+            out.push(p.clone());
+        }
+    };
+    if entering {
+        let (a, b) = (stem.last().expect("stem"), inner[0].clone());
+        let horizontal = inner.len() > 1 && (inner[0].y - inner[1].y).abs() < 1e-6;
+        let q = if horizontal {
+            Point { x: b.x, y: a.y }
+        } else {
+            Point { x: a.x, y: b.y }
+        };
+        let carried = inner.len() >= 3 && attach(&mut inner, &q);
+        for p in stem {
+            push(&mut out, p);
+        }
+        if !carried {
+            push(&mut out, &q);
+        }
+        for p in &inner {
+            push(&mut out, p);
+        }
+    } else {
+        let (a, b) = (inner.last().expect("inner").clone(), &stem[0]);
+        let n = inner.len();
+        let horizontal = n > 1 && (inner[n - 1].y - inner[n - 2].y).abs() < 1e-6;
+        let q = if horizontal {
+            Point { x: a.x, y: b.y }
+        } else {
+            Point { x: b.x, y: a.y }
+        };
+        let carried = inner.len() >= 3 && attach_end(&mut inner, &q);
+        for p in &inner {
+            push(&mut out, p);
+        }
+        if !carried {
+            push(&mut out, &q);
+        }
+        for p in stem {
+            push(&mut out, p);
+        }
+    }
+    out
 }
 
 /// Lays out one container (`ROOT` for the top level) from its children. `done` holds the results of the containers below.
@@ -625,9 +794,10 @@ pub fn layout_container(
     let wrapped = container != ROOT;
     let empty: Vec<usize> = Vec::new();
     let at_level = prep.at_level.get(container).unwrap_or(&empty);
+    let bundled = |e: usize| plan.bundle_of.get(e).copied().filter(|&b| b != NO_BUNDLE);
     // Ports by the direction of the layout: an edge that runs against the flow is laid out reversed (the plan's cycle break),
     // so one that leaves the container logically enters it in the layout, and the other way round.
-    let by_layout = |entering: bool| -> Vec<usize> {
+    let by_layout = |entering: bool| -> Vec<Vec<usize>> {
         let list: Vec<usize> = prep
             .entering
             .get(container)
@@ -645,8 +815,10 @@ pub fn layout_container(
             .collect();
         ordered_ports(prep, plan, container, &list, entering)
     };
-    let entering = by_layout(true);
-    let leaving = by_layout(false);
+    let entering_units = by_layout(true);
+    let leaving_units = by_layout(false);
+    let entering: Vec<usize> = entering_units.iter().flatten().copied().collect();
+    let leaving: Vec<usize> = leaving_units.iter().flatten().copied().collect();
 
     // The container with its children, and for every edge across its border the far end as a node outside it: the layout
     // places the border ports itself (border nodes in the extra ranks of its sides), and the far ends stand in the order of the
@@ -689,10 +861,10 @@ pub fn layout_container(
             sub_options.node_sizes.insert(k.clone(), *s);
         }
     }
-    for list in [&entering, &leaving] {
+    for list in [&entering_units, &leaving_units] {
         let mut previous: Option<String> = None;
-        for &e in list {
-            let id = port_node(&graph.edges[e].id);
+        for unit in list {
+            let id = port_node(&graph.edges[unit[0]].id);
             sub.nodes.push(Node {
                 id: id.clone(),
                 kind: "port".into(),
@@ -738,25 +910,33 @@ pub fn layout_container(
         });
         Some(id)
     };
-    let mut push_edge =
-        |e: usize, from: String, to: String, from_port: Option<String>, to_port: Option<String>| {
-            let original = &graph.edges[e];
-            sub_edges.push(Edge {
-                id: original.id.clone(),
-                kind: original.kind.clone(),
-                source: from,
-                target: Some(to),
-                weight: original.weight,
+    let mut push_edge = |id: String,
+                         e: usize,
+                         from: String,
+                         to: String,
+                         from_port: Option<String>,
+                         to_port: Option<String>| {
+        let original = &graph.edges[e];
+        sub_edges.push(Edge {
+            id: id.clone(),
+            kind: original.kind.clone(),
+            source: from,
+            target: Some(to),
+            weight: original.weight,
+        });
+        if from_port.is_some() || to_port.is_some() {
+            edge_ports.push(EdgePorts {
+                edge_id: id,
+                source_port: from_port,
+                target_port: to_port,
             });
-            if from_port.is_some() || to_port.is_some() {
-                edge_ports.push(EdgePorts {
-                    edge_id: original.id.clone(),
-                    source_port: from_port,
-                    target_port: to_port,
-                });
-            }
-        };
+        }
+    };
+    // The edges between children: a bundle is one trunk, named after its first edge.
     for &e in at_level {
+        if bundled(e).is_some_and(|b| plan.groups[b][0] != e) {
+            continue;
+        }
         let info = &prep.edges[e];
         let (mut a, mut b) = (
             lift(prep, container, &info.source),
@@ -767,7 +947,7 @@ pub fn layout_container(
         }
         let pa = end(e, &a, true, &mut ports);
         let pb = end(e, &b, false, &mut ports);
-        push_edge(e, a, b, pa, pb);
+        push_edge(graph.edges[e].id.clone(), e, a, b, pa, pb);
     }
     // The child inside the container is the end of the logical source for a leaving edge and of the target for an entering one.
     let inner = |e: usize| {
@@ -778,15 +958,76 @@ pub fn layout_container(
             lift(prep, container, &info.target)
         }
     };
-    for &e in &leaving {
-        let k = inner(e);
-        let pk = end(e, &k, !plan.back[e], &mut ports);
-        push_edge(e, k, port_node(&graph.edges[e].id), pk, None);
-    }
-    for &e in &entering {
-        let k = inner(e);
-        let pk = end(e, &k, plan.back[e], &mut ports);
-        push_edge(e, port_node(&graph.edges[e].id), k, None, pk);
+    let mut units: Vec<CrossingUnit> = Vec::new();
+    for (list, is_entering) in [(&leaving_units, false), (&entering_units, true)] {
+        for unit in list {
+            let rep = unit[0];
+            let far = port_node(&graph.edges[rep].id);
+            // The edges of the unit by the child they end at (one piece each).
+            let mut by_child: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for &e in unit {
+                by_child.entry(inner(e)).or_default().push(e);
+            }
+            let mut pieces: Vec<(String, Vec<usize>)> = by_child.into_iter().collect();
+            pieces.sort_by_key(|(_, members)| members[0]);
+            let junction = pieces.len() > 1;
+            let joint = format!("\u{2}junction:{}", graph.edges[rep].id);
+            if junction {
+                sub.nodes.push(Node {
+                    id: joint.clone(),
+                    kind: "port".into(),
+                    label: String::new(),
+                    parent_id: Some(container.to_string()),
+                    shape: Default::default(),
+                });
+                sub_options.node_sizes.insert(
+                    joint.clone(),
+                    NodeSize {
+                        width: FAR_END,
+                        height: FAR_END,
+                    },
+                );
+            }
+            let stem_id = if junction {
+                format!("{}\u{2}stem", graph.edges[rep].id)
+            } else {
+                graph.edges[pieces[0].1[0]].id.clone()
+            };
+            let mut laid_for: Vec<(Vec<usize>, String)> = Vec::new();
+            for (k, members) in &pieces {
+                let e0 = members[0];
+                let id = if junction {
+                    format!("{}\u{2}in", graph.edges[e0].id)
+                } else {
+                    stem_id.clone()
+                };
+                // The port at the child is the unit's, whichever of its edges names it.
+                if is_entering {
+                    let pk = end(e0, k, plan.back[e0], &mut ports);
+                    let from = if junction { joint.clone() } else { far.clone() };
+                    push_edge(id.clone(), e0, from, k.clone(), None, pk);
+                } else {
+                    let pk = end(e0, k, !plan.back[e0], &mut ports);
+                    let to = if junction { joint.clone() } else { far.clone() };
+                    push_edge(id.clone(), e0, k.clone(), to, pk, None);
+                }
+                laid_for.push((members.clone(), id));
+            }
+            if junction {
+                if is_entering {
+                    push_edge(stem_id.clone(), rep, far, joint, None, None);
+                } else {
+                    push_edge(stem_id.clone(), rep, joint, far, None, None);
+                }
+            }
+            units.push(CrossingUnit {
+                members: unit.clone(),
+                entering: is_entering,
+                stem_id,
+                inner: laid_for,
+                junction,
+            });
+        }
     }
     sub.edges = sub_edges.into();
     sub.ports = ports;
@@ -837,32 +1078,56 @@ pub fn layout_container(
         x: p.x - frame.x,
         y: p.y - frame.y,
     };
-    let entering_set: BTreeSet<usize> = entering.iter().copied().collect();
-    let leaving_set: BTreeSet<usize> = leaving.iter().copied().collect();
-    for &e in at_level.iter().chain(&entering).chain(&leaving) {
-        let id = &graph.edges[e].id;
+    let route_of = |id: &str| -> Result<Vec<Point>, String> {
         let route = by_id
-            .get(id.as_str())
+            .get(id)
             .ok_or_else(|| format!("container {container}: edge {id} has no route"))?;
-        let mut points: Vec<Point> = route.points.iter().map(to_frame).collect();
-        let entering_edge = entering_set.contains(&e);
-        if entering_edge || leaving_set.contains(&e) {
-            if entering_edge {
-                points.reverse();
-            }
-            let (clipped, side, offset) = clip(&points, result.size).ok_or_else(|| {
-                format!("container {container}: edge {id} does not cross its border")
-            })?;
-            points = clipped;
-            if entering_edge {
-                points.reverse();
-            }
-            result.ports.insert(e, (side, offset));
-        }
+        Ok(route.points.iter().map(to_frame).collect())
+    };
+    for &e in at_level {
+        let rep = bundled(e).map_or(e, |b| plan.groups[b][0]);
+        let id = &graph.edges[rep].id;
+        let points = route_of(id)?;
         if points.len() < 2 {
             return Err(format!("container {container}: edge {id} has no course"));
         }
         result.routes.insert(e, points);
+    }
+    for unit in &units {
+        let id = &unit.stem_id;
+        let mut points = route_of(id)?;
+        if unit.entering {
+            points.reverse();
+        }
+        let (mut clipped, side, offset) = clip(&points, result.size)
+            .ok_or_else(|| format!("container {container}: edge {id} does not cross its border"))?;
+        if unit.entering {
+            clipped.reverse();
+        }
+        if clipped.len() < 2 {
+            return Err(format!("container {container}: edge {id} has no course"));
+        }
+        for &e in &unit.members {
+            result.ports.insert(e, (side, offset));
+        }
+        if !unit.junction {
+            for &e in &unit.members {
+                result.routes.insert(e, clipped.clone());
+            }
+            continue;
+        }
+        for (members, laid_id) in &unit.inner {
+            let piece = route_of(laid_id)?;
+            if piece.len() < 2 {
+                return Err(format!(
+                    "container {container}: edge {laid_id} has no course"
+                ));
+            }
+            let joined = join_at_junction(&clipped, piece, unit.entering);
+            for &e in members {
+                result.routes.insert(e, joined.clone());
+            }
+        }
     }
     let ac = &counters.abstract_completion;
     result.phases = vec![
@@ -964,6 +1229,9 @@ pub struct Stats {
     pub container_work_nanos: u64,
     pub assemble_nanos: u64,
     pub containers: usize,
+    /// The bundles of crossing edges and the edges in them.
+    pub bundles: usize,
+    pub bundled_edges: usize,
     /// The plan came from the global order (`plan_global`), not the proxy.
     pub global_plan: bool,
     /// The phases of the root's own layout.
@@ -979,6 +1247,9 @@ pub struct Variant {
     /// Hybrid: a container with fewer children than `.0`, or more than `.1` edges across its border per child, is laid out in its
     /// parent's layout (not a unit of its own). `None`: every container is one.
     pub hybrid: Option<(usize, usize)>,
+    /// The plan of the ports' order: `Some(true)` the global order (`plan_global`), `Some(false)` the proxy plan per level; `None`
+    /// the global order, except with bundled edges and `localToggle` (a plan of the whole view would change with every toggle).
+    pub global_plan: Option<bool>,
 }
 
 pub fn compute_with(
@@ -1002,10 +1273,16 @@ pub fn compute_with_variant(
     prep.simple = variant.simple;
     stats.prepare_nanos = crate::elapsed_nanos(started);
     let started = crate::stage_timer_start();
-    let (plan, global) = match plan_global(graph, &prep, options) {
-        Some(p) => (p, true),
-        None => (plan(&prep), false),
+    let global_wanted = variant
+        .global_plan
+        .unwrap_or(prep.bundle_at.is_none() && !options.local_toggle);
+    let (mut plan, global) = match global_wanted.then(|| plan_global(graph, &prep, options)) {
+        Some(Some(p)) => (p, true),
+        _ => (plan(&prep), false),
     };
+    bundle(&prep, &mut plan);
+    stats.bundles = plan.groups.len();
+    stats.bundled_edges = plan.groups.iter().map(Vec::len).sum();
     stats.global_plan = global;
     stats.plan_nanos = crate::elapsed_nanos(started);
     let node_index: BTreeMap<&str, &Node> =
