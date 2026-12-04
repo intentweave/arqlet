@@ -238,6 +238,31 @@ fn lift_edges_auto_is_decided_at_import_from_the_edges_between_non_siblings() {
 }
 
 #[test]
+fn lift_edges_auto_counts_every_edge_when_the_view_derives_its_groups() {
+    // Review of #435: a flat graph has no edge between non-siblings, but a view with communities groups it itself, so any
+    // edge may join two groups. `"auto"` counts every resolved edge there instead of turning the default rule around.
+    use arqlet_model::LiftEdges;
+    let nodes: Vec<serde_json::Value> = (0..12)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "k", "label": "n"}))
+        .collect();
+    let edges: Vec<serde_json::Value> = (0..12)
+        .map(|i| json!({"id": format!("e{i}"), "kind": "k", "source": format!("n{i}"), "target": format!("n{}", (i + 1) % 12)}))
+        .collect();
+    let flat =
+        || -> Graph { serde_json::from_value(json!({"nodes": nodes, "edges": edges})).unwrap() };
+    assert_eq!(arqlet_runtime::edges_between_non_siblings(&flat()), 0);
+    let at = |from: usize| {
+        let opts: LayoutOptions = serde_json::from_value(
+            json!({"liftEdges": "auto", "liftEdgesFrom": from, "communities": 3}),
+        )
+        .unwrap();
+        import_graph_with(flat(), 100, &opts).unwrap().options
+    };
+    assert_eq!(at(12).lift_edges, Some(LiftEdges::On));
+    assert_eq!(at(13).lift_edges, Some(LiftEdges::Off));
+}
+
+#[test]
 fn a_first_view_over_its_budget_says_by_how_much_and_why() {
     // Ten top-level nodes and no containers: a budget of 4 cannot hold the top level.
     let nodes: Vec<serde_json::Value> = (0..10)
