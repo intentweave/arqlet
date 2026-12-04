@@ -342,6 +342,23 @@ fn edges_between_non_siblings_up_to(graph: &Graph, limit: usize) -> usize {
         .count()
 }
 
+/// The edges a view of `graph` with `options` could lift, counted up to `limit`: with groups the view derives itself
+/// (communities, given groups, partial rests), any resolved edge may join two of them, so every resolved edge counts; otherwise
+/// the edges between non-siblings of the source's own containers. Review of #435: counting only the source's parents gave 0 on a
+/// flat graph with communities, so `"auto"` turned the default rule around there and such views never toggled locally.
+fn liftable_edges_up_to(graph: &Graph, options: &LayoutOptions, limit: usize) -> usize {
+    if derives_groups(options) {
+        graph
+            .edges
+            .iter()
+            .filter(|e| e.target.is_some())
+            .take(limit)
+            .count()
+    } else {
+        edges_between_non_siblings_up_to(graph, limit)
+    }
+}
+
 /// Provisional (ADR 0037): `liftEdges: "auto"` is decided once per import from the graph: edges are lifted when at least
 /// `liftEdgesFrom` (default `DEFAULT_LIFT_EDGES_FROM`) edges join nodes that are not siblings; the snapshot's options then
 /// carry `true` or `false`, so every later operation of the view (toggle, patch, details) uses the same answer. Deterministic;
@@ -354,7 +371,7 @@ fn resolve_lift_edges(graph: &Graph, options: &LayoutOptions) -> Option<LayoutOp
         .lift_edges_from
         .unwrap_or(arqlet_model::DEFAULT_LIFT_EDGES_FROM);
     let mut resolved = options.clone();
-    resolved.lift_edges = Some(if edges_between_non_siblings(graph) >= from {
+    resolved.lift_edges = Some(if liftable_edges_up_to(graph, options, from) >= from {
         arqlet_model::LiftEdges::On
     } else {
         arqlet_model::LiftEdges::Off
@@ -1953,8 +1970,9 @@ fn relayout_collapsed(
     let continued = options.local_toggle
         && !changed.is_empty()
         && abstracts(&options)
-        && edges_between_non_siblings_up_to(
+        && liftable_edges_up_to(
             canonical,
+            &options,
             options
                 .lift_edges_from
                 .unwrap_or(arqlet_model::DEFAULT_LIFT_EDGES_FROM),

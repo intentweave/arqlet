@@ -203,7 +203,7 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   }
   const toggleOf = (snapshot, nodeId) => ({op: 'toggle', snapshot, nodeId, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
   const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
-  const first = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {levelOfDetail: {depth: 0}, localToggle: true}});
+  const first = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {levelOfDetail: {depth: 0}, localToggle: true, liftEdgesFrom: 0}});
   if (!first.ok) { console.error(`localToggle import: ${first.error}`); process.exit(1); }
   const opened = nativeCall(toggleOf(first.snapshot, 'p0'));
   const deeper = nativeCall(toggleOf(opened.snapshot, 'p0f0'));
