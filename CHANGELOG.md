@@ -20,9 +20,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   write at 10k nodes, 250 ms against 313 ms for the redraw, at 100k 430 to 505 ms against 674 to 726 ms; a write outside the view 0.1 ms and 0.2 ms against 316 ms
   and 721 ms; eight writes at 100k are redrawn by the rule (patching them cost as much). The patched drawing is valid but not as good as a redraw
   on layered views: 13 to 15 % more crossings, the same bends, and the engine's `incrementalPatch` declines on a layered area, so the option is off by
-  default (`benchmarks/results/view-catchup-patch-20261204.md`). A view patched this way is not what a fresh draw of its descriptor gives. Also fixed: a view told
-  its graph from the source's by the address of the graph's object, which the next graph can take after the first is freed (two writes in a row could leave a
-  view unchanged); it is a counter of the writes that changed the graph now.
+  default (`benchmarks/results/view-catchup-patch-20261204.md`). A view patched this way is not what a fresh draw of its descriptor gives. The fix of the graph address is its own entry below (#432).
+- **Fixed: a view could stay on the old graph after two writes in a row (provisional views, #366).** A view over a shared source told whether the graph had
+  changed by the address of the graph's object; once the first graph is freed, the next can take its address, so a view could take a changed graph for the
+  unchanged one and keep its drawing (the selection cache of the source had the same key). The source now counts the writes that changed the graph
+  (`graph_version`) and the view and the selection cache compare that counter. The default views were affected too (no option involved); no output
+  changes otherwise.
 - **Query: `shortestPath`, `allShortestPaths` and path variables (#427, part of #313; provisional).** `MATCH p = shortestPath((a)-[:T*..n]->(b))`
   and `allShortestPaths(...)` (also `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST 1`, `SHORTEST 1 GROUPS`) are a new plan operator: a breadth-first
   search from the start node with parent pointers (all parents of a level for the all-paths form), over the edge types, the direction (out, in,

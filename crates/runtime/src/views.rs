@@ -233,6 +233,9 @@ pub struct Source {
     /// The writer: whole graph, content, query store, change log. Its view is empty and never laid out.
     owner: EngineSession,
     revision: u64,
+    /// Counts the writes that changed the graph (1 at open). A view tells its graph by this, never by the address of the graph's
+    /// object: the next graph can take the address of a freed one.
+    graph_version: u64,
     /// The whole graph as a shared object when the writer holds none (a graph of fewer than two nodes is not a bounded import of
     /// limit 1): made once per graph, so every call gives the same `Arc`.
     tiny: Option<Arc<Graph>>,
@@ -286,6 +289,7 @@ impl Source {
             id: open.id,
             owner,
             revision: 1,
+            graph_version: 1,
             tiny: None,
             history: Default::default(),
             history_bytes: 0,
@@ -601,7 +605,7 @@ pub struct View {
     session: EngineSession,
     /// The reads' cache: the source's structures by reference, plus this view's own structure and view data.
     cache: QueryCache,
-    /// The address of the source graph the drawing was made from (to tell a write that changed the graph from one that did not).
+    /// The source's `graph_version` the drawing was made from (to tell a write that changed the graph from one that did not).
     graph_id: u64,
     /// Whether the cache holds something the source's lacks (set by a read that built it).
     adoptable: bool,
@@ -1572,6 +1576,45 @@ mod tests {
             a.cache.heap_bytes_unshared() < source.owner.query_cache_ref().heap_bytes() / 10,
             true
         );
+    }
+
+    /// A view told its graph from the source's by the address of the graph's object, which the next graph can take once the
+    /// first is freed (two writes in a row could leave a view on the old drawing). It is a counter of the graph's changes.
+    #[test]
+    fn a_view_follows_every_graph_change_of_its_source_by_a_counter() {
+        let (mut source, _) = Source::open(&big(40)).unwrap();
+        assert_eq!(source.graph_version, 1);
+        let (mut view, _) = View::open(&source, &json!({"limit": 200})).unwrap();
+        let scene_nodes = |view: &mut View, source: &Source| -> usize {
+            let answer: Value =
+                serde_json::from_str(&view.run(source, r#"{"op":"scene"}"#)).unwrap();
+            assert_eq!(answer["ok"], json!(true), "{answer}");
+            answer["scene"]["nodes"].as_array().unwrap().len()
+        };
+        assert_eq!(scene_nodes(&mut view, &source), 40);
+        // A content write leaves the graph: the counter stays, and the view is not rebuilt.
+        let payload = r#"{"op":"payload","set":{"nodes":{"n1":{"k":1}}}}"#;
+        assert!(source.write(payload).contains("\"graphChanged\":false"));
+        assert_eq!(source.graph_version, 1);
+        // Many graph changes in a row, the view asked after each: the old graph is freed each time, so the allocator may hand its
+        // address to the next one. The view must follow every one.
+        for n in 0..60 {
+            let patch = format!(
+                r#"{{"op":"patch","patch":{{"nodes":[{{"id":"x{n}","kind":"x","label":"X"}}],"edges":[{{"id":"xe{n}","kind":"x","source":"x{n}","target":"n0"}}]}}}}"#
+            );
+            assert!(source.write(&patch).contains("\"graphChanged\":true"));
+            assert_eq!(source.graph_version, 2 + n);
+            assert_eq!(scene_nodes(&mut view, &source), 41 + n as usize);
+            assert_eq!(view.graph_id, source.graph_version);
+        }
+        // Two writes before the view is asked again.
+        for n in 60..62 {
+            let patch = format!(
+                r#"{{"op":"patch","patch":{{"nodes":[{{"id":"x{n}","kind":"x","label":"X"}}],"edges":[]}}}}"#
+            );
+            assert!(source.write(&patch).contains("\"graphChanged\":true"));
+        }
+        assert_eq!(scene_nodes(&mut view, &source), 102);
     }
 
     #[test]
