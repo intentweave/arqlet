@@ -254,6 +254,31 @@ fn a_snapshot_round_trips_byte_for_byte_on_the_same_revision() {
 }
 
 #[test]
+fn a_snapshot_with_a_parent_out_of_range_or_a_place_not_a_number_is_refused() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"id": "g"}));
+    let (view, _) = drawn(&store, source, "modules");
+    let snapshot = run(&store, view, json!({"op": "exportLens"}))["snapshot"].clone();
+    let n = snapshot["overview"]["state"]["ids"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(n > 1);
+    let mut far = snapshot.clone();
+    far["overview"]["state"]["parents"][0] = json!(n + 99);
+    let mut own = snapshot.clone();
+    own["overview"]["state"]["parents"][0] = json!(0);
+    let mut text = snapshot.clone();
+    text["overview"]["state"]["last"]["x"][0] = json!("left");
+    let refused = run(&store, view, json!({"op": "memory", "ifBehind": "bogus"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    for bad in [far, own, text] {
+        let answer = parse(&store.open_view(source, &json!({"snapshot": bad}).to_string()));
+        assert_eq!(answer["ok"], false, "{answer}");
+    }
+}
+
+#[test]
 fn the_snapshot_of_a_view_without_a_whole_drawing_restores_its_places() {
     let store = SharedViewStore::default();
     let source = open_source(&store, json!({}));

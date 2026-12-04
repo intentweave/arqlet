@@ -1566,8 +1566,19 @@ impl OverviewSession {
         let parents: Vec<Option<usize>> =
             serde_json::from_value(state["parents"].clone()).map_err(|_| bad())?;
         let last = state["last"].clone();
-        let sized = |k: &str| last[k].as_array().map(Vec::len) == Some(ids.len());
-        if parents.len() != ids.len() || !(sized("x") && sized("y") && sized("r")) {
+        // A snapshot comes from a host: every parent must name another cluster and every place must be a number, or
+        // a later request that carries the places would index past the clusters.
+        let sized = |k: &str| {
+            last[k]
+                .as_array()
+                .is_some_and(|a| a.len() == ids.len() && a.iter().all(Value::is_number))
+        };
+        let parents_valid = parents
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.is_none_or(|p| p < ids.len() && p != i));
+        if parents.len() != ids.len() || !parents_valid || !(sized("x") && sized("y") && sized("r"))
+        {
             return Err(bad());
         }
         self.graph = Some(graph);

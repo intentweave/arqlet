@@ -333,16 +333,14 @@ impl View {
         let stale = self.is_stale(source);
         // Behind: on an older revision, or caught up with it but not yet laid out on its new graph.
         let behind = stale || self.lens.as_ref().is_some_and(|l| l.needs_graph);
-        if behind {
-            let answers_old = v["ifBehind"] == json!("answer");
-            if answers_old {
-                return self.behind_overview(source, op);
-            }
-            if v.get("ifBehind")
-                .is_some_and(|x| !x.is_null() && x != "catchUp")
-            {
-                return error("ifBehind must be \"catchUp\" or \"answer\"".into());
-            }
+        // Checked on every request, as on a layered view, not only when the view is behind.
+        if v.get("ifBehind")
+            .is_some_and(|x| !x.is_null() && x != "catchUp" && x != "answer")
+        {
+            return error("ifBehind must be \"catchUp\" or \"answer\"".into());
+        }
+        if behind && v["ifBehind"] == json!("answer") {
+            return self.behind_overview(source, op);
         }
         let leave_behind = stale && self.state.layout_on == LayoutOn::Draw && op == "memory";
         let mut caught_up = None;
