@@ -23,7 +23,7 @@
 mod cache;
 pub mod ops;
 
-use crate::views::{Source, View};
+use crate::views::{LayoutOn, Source, View};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -45,6 +45,8 @@ struct ViewEntry {
     bytes: usize,
     used: u64,
     active: usize,
+    /// Provisional (#366): when the view lays out after a write; `Write` views are caught up by the write.
+    layout_on: LayoutOn,
     /// Provisional (#368): held by the view cache for any client with this key (read-only; an edit goes to a copy).
     shared: bool,
     /// Provisional (#368): the lease that keeps this private view: `(token, ttl, expires)`, in the host's time unit.
@@ -92,6 +94,14 @@ fn parse_answer(text: &str) -> Value {
 
 fn failed(what: &str) -> String {
     json!({"ok": false, "error": format!("The {what} failed and was closed")}).to_string()
+}
+
+fn with_raw(mut answer: String, name: &str, json: &str) -> String {
+    if answer.ends_with('}') && answer.len() > 2 {
+        answer.pop();
+        answer.push_str(&format!(",\"{name}\":{json}}}"));
+    }
+    answer
 }
 
 fn with_field(mut answer: String, name: &str, value: u64) -> String {
@@ -173,9 +183,17 @@ impl SharedViewStore {
         if crate::protocol::peek_field(request, "viewKey").is_some() {
             if let Ok(v) = serde_json::from_str::<Value>(request) {
                 if v.get("descriptor").is_none_or(Value::is_null) {
-                    if let Some(field) = ["limit", "options", "layout", "lens", "selection"]
-                        .into_iter()
-                        .find(|f| v.get(*f).is_some_and(|x| !x.is_null()))
+                    if let Some(field) = [
+                        "limit",
+                        "options",
+                        "layout",
+                        "lens",
+                        "selection",
+                        "catchUp",
+                        "layoutOn",
+                    ]
+                    .into_iter()
+                    .find(|f| v.get(*f).is_some_and(|x| !x.is_null()))
                     {
                         return json!({"ok": false, "error": format!("`{field}` next to a viewKey alone: the key names the view, send one or the other")}).to_string();
                     }
@@ -234,6 +252,7 @@ impl SharedViewStore {
                         source,
                         key: view.view_key().to_string(),
                         revision: view.source_revision(),
+                        layout_on: view.state().layout_on,
                         view: Arc::new(RwLock::new(view)),
                         bytes,
                         used,
@@ -357,8 +376,10 @@ impl SharedViewStore {
         };
         let outcome = match src.write() {
             Ok(mut guard) => guarded(|| {
+                let before = guard.revision();
                 let answer = guard.write(request);
-                (answer, guard.heap_estimate())
+                let published = guard.revision() != before;
+                (answer, guard.heap_estimate(), published)
             }),
             Err(_) => None,
         };
@@ -369,14 +390,73 @@ impl SharedViewStore {
                 book.views.retain(|_, v| v.source != id);
                 failed("source")
             }
-            Some((answer, bytes)) => {
+            Some((answer, bytes, published)) => {
                 if let Some(entry) = book.sources.get_mut(&id) {
                     entry.active = entry.active.saturating_sub(1);
                     entry.bytes = bytes;
                 }
                 self.keep_within_limit(&mut book, None, Some(id));
-                answer
+                std::mem::drop(book);
+                if published {
+                    self.lay_out_eager(id, answer)
+                } else {
+                    answer
+                }
             }
+        }
+    }
+
+    /// Provisional (#366): the views of source `id` opened with `layoutOn: "write"` catch up now, in the order of their handles,
+    /// after a write that published a revision. The answer of the write names them (`laidOut`, and `layoutFailed` with the
+    /// error for one that could not catch up); a write that publishes nothing, or no such view, leaves it as it is.
+    fn lay_out_eager(&self, id: u64, answer: String) -> String {
+        let eager: Vec<u64> = {
+            let book = self.book();
+            book.views
+                .iter()
+                .filter(|(_, v)| v.source == id && v.layout_on == LayoutOn::Write)
+                .map(|(view, _)| *view)
+                .collect()
+        };
+        if eager.is_empty() {
+            return answer;
+        }
+        let mut laid = Vec::new();
+        let mut failed = Vec::new();
+        for view in eager {
+            let done = parse_answer(&self.view_run(view, r#"{"op":"memory"}"#));
+            if done["ok"] == json!(true) {
+                laid.push(json!(view));
+            } else if done["unknown"].is_null() {
+                failed.push(json!({"view": view, "error": done["error"]}));
+            }
+        }
+        let mut answer = with_raw(answer, "laidOut", &Value::Array(laid).to_string());
+        if !failed.is_empty() {
+            answer = with_raw(answer, "layoutFailed", &Value::Array(failed).to_string());
+        }
+        answer
+    }
+
+    /// The read of `Source::read` on a source held by `src`: shared while its query store has what the read needs, with the
+    /// builds first under the write lock otherwise (#408). Answers the text and the source's weight when it was measured.
+    fn read_source(src: &Arc<RwLock<Source>>, request: &str) -> (String, Option<usize>) {
+        if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
+            return (answer, None);
+        }
+        let weight = src.write().ok().map(|mut s| {
+            s.prepare_read(request);
+            s.heap_estimate()
+        });
+        if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
+            return (answer, weight);
+        }
+        match src.write() {
+            Ok(mut s) => {
+                let answer = s.read(request);
+                (answer, Some(s.heap_estimate()))
+            }
+            Err(_) => (failed("source"), None),
         }
     }
 
@@ -393,26 +473,7 @@ impl SharedViewStore {
             entry.used = used;
             Arc::clone(&entry.source)
         };
-        let outcome = guarded(|| {
-            if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
-                return (answer, None);
-            }
-            // #408: the builds under the write lock, the read (and its answer's text) under the read lock.
-            let weight = src.write().ok().map(|mut s| {
-                s.prepare_read(request);
-                s.heap_estimate()
-            });
-            if let Some(answer) = src.read().ok().and_then(|s| s.read_shared(request)) {
-                return (answer, weight);
-            }
-            match src.write() {
-                Ok(mut s) => {
-                    let answer = s.read(request);
-                    (answer, Some(s.heap_estimate()))
-                }
-                Err(_) => (failed("source"), None),
-            }
-        });
+        let outcome = guarded(|| Self::read_source(&src, request));
         let mut book = self.book();
         match outcome {
             None => {
@@ -460,6 +521,20 @@ impl SharedViewStore {
         // Lock order: view, then source.
         let outcome =
             (|| -> Option<(String, Option<usize>, Option<usize>, Option<(String, u64)>)> {
+                // Provisional (#366): under `layoutOn: "draw"` a `query` to a view that is behind is answered by the source (it needs
+                // no drawing), and says so; the view stays as it is.
+                let behind = {
+                    let (v, s) = (view.read().ok()?, src.read().ok()?);
+                    v.answers_from_source(&s, request)
+                        .then(|| v.source_revision())
+                };
+                if let Some(view_revision) = behind {
+                    let (answer, weight) = Self::read_source(&src, request);
+                    let answer = with_raw(answer, "behind", "true");
+                    let answer = with_field(answer, "viewRevision", view_revision);
+                    let answer = with_raw(answer, "answeredBy", "\"source\"");
+                    return Some((answer, None, weight, None));
+                }
                 if View::is_shared_read(request) {
                     let (v, s) = (view.read().ok()?, src.read().ok()?);
                     if let Some(answer) = guarded(|| v.run_shared(&s, request))? {

@@ -41,7 +41,7 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
  * untyped JSON of the store, not model types the contract generator reads. Time is the host's (`cache.now`; the backend sets it).
  */
 export type ViewOpRequest =
-  | {op: 'openSource'; graph: unknown; id?: string}
+  | {op: 'openSource'; graph: unknown; id?: string; sharedStaging?: boolean}
   | {op: 'sourceRun'; source: number | string; request: EngineRequest}
   | {op: 'sourceRead'; source: number | string; request: EngineRequest}
   | {op: 'closeSource'; source: number | string}
@@ -78,6 +78,12 @@ export interface SourceInfo {
 export interface OpenSourceOptions {
   /** The host's name for the data set: part of every view descriptor (a descriptor of another source is refused). */
   id?: string;
+  /**
+   * Provisional (#366): `false` turns off the sharing of the source's staging of a write (each view that catches up by patch then
+   * applies the patch to a copy of the whole graph itself, as 0.13 did). The default shares it, and the drawings are the same
+   * either way; the option exists for measurements and tests.
+   */
+  sharedStaging?: boolean;
 }
 
 /** Provisional (#366): the first view of a view, as `import` takes it: the most nodes it selects and the layout options. */
@@ -94,6 +100,61 @@ export interface OpenViewOptions {
   scene?: boolean;
   /** `'defer'` opens the view without laying out (as `import`'s, #350): the first request that needs the drawing makes it. */
   layout?: 'defer' | 'now';
+  /**
+   * Provisional (#366): how the view catches up after a write to the source that changed the graph. `'redraw'` (default): it is
+   * drawn again from its state. `'patch'`: the patches of the writes are applied to its drawing as a session applies a `patch`
+   * (changes the view does not show cost no layout), unless the engine's rule says a redraw is better; `caughtUp.catchUp` and
+   * `caughtUp.reason` say what happened. Part of the descriptor when `'patch'`. What a patched view draws is what a session that
+   * applied the same patches draws, which can differ from a fresh draw of the same graph.
+   */
+  catchUp?: 'redraw' | 'patch';
+  /**
+   * Provisional (#366): when the view lays out after a write to its source. A write never lays a view out by itself, except for
+   * `'write'`. `'request'` (default, what 0.13 does): the first request of any kind to the view catches it up. `'write'`: the write
+   * catches the view up before it answers (the answer of the write lists the views in `laidOut`, a failure in `layoutFailed`).
+   * `'draw'`: only a request that needs the drawing does; a `query` is answered from the new graph and `memory` by the view as it is,
+   * both with `behind: true`, `viewRevision` (the source revision the drawing is for) and `sourceRevision`. Writes behind are
+   * coalesced into one catch-up. Part of the descriptor unless `'request'`.
+   */
+  layoutOn?: 'request' | 'write' | 'draw';
+}
+
+/**
+ * Provisional (#366): the fields a request to a view may carry and an answer of a view that is behind may add. `ifBehind: 'answer'`
+ * on a `scene` of a view that is behind its source answers with the view's old drawing instead of catching up, marked
+ * `behind: true` with `viewRevision` and `sourceRevision`; the view stays behind (a host draws it while the layout is made by a
+ * `layout` request elsewhere). Any other request with `ifBehind: 'answer'`, and a view whose first layout is still pending, answer
+ * `ok: false` with `behind: true`. `'catchUp'` is the default.
+ */
+export interface BehindFields {
+  ifBehind?: 'catchUp' | 'answer';
+  behind?: true;
+  viewRevision?: number;
+  sourceRevision?: number;
+  /** `'source'`: a `query` of a `layoutOn: 'draw'` view that is behind was answered by the source, the view not laid out. */
+  answeredBy?: 'source';
+}
+
+/** Provisional (#366): what a catch-up did. */
+export interface CaughtUp {
+  from: number;
+  to: number;
+  /** The view was drawn again (`catchUp: 'redraw'`). */
+  rebuilt: boolean;
+  /** With a redraw: the edits replayed, those that no longer applied (`skipped`, and `dropped` with why). */
+  replayed: number;
+  skipped: number;
+  dropped: unknown[];
+  /** `'none'`: nothing the view shows changed (only content, or writes outside its projection): no layout. `'patch'`: the writes were applied to the drawing. `'redraw'`: it was drawn again. */
+  catchUp: 'none' | 'patch' | 'redraw';
+  /** Why a view opened with `catchUp: 'patch'` did not patch (a redraw), or why nothing was needed (`'none'`). Absent for a patch and for the default `'redraw'`. */
+  reason?: string;
+  /** With `'patch'`: how many writes were applied (laid out once). */
+  patches?: number;
+  /** With `'patch'`: how many of those patches took the staging the source made once for its views (the rest were staged by the view). */
+  sharedStagings?: number;
+  /** With `'patch'`: what the layout of the patch says of `incrementalPatch` (`local`, or `full layout` and why), when the option is on. */
+  layout?: string;
 }
 
 /**
@@ -112,6 +173,10 @@ export interface ViewDescriptor {
   options?: Record<string, unknown>;
   /** `'defer'`: the view is drawn on demand. */
   layout?: 'defer';
+  /** Provisional (#366): `'patch'` (left out for the default `'redraw'`): see `OpenViewOptions.catchUp`. */
+  catchUp?: 'patch';
+  /** Provisional (#366): `'write'` or `'draw'` (left out for the default `'request'`): see `OpenViewOptions.layoutOn`. */
+  layoutOn?: 'write' | 'draw';
   lens?: unknown;
   selection?: unknown;
   /** The edits the view accepted, in order (toggle, reveal, filter, pin, measure, ...: opened and closed containers, pinned positions, measured sizes). */
@@ -136,7 +201,7 @@ export interface OpenViewRefused {
 export interface OpenViewByDescriptor {
   /** The view a descriptor describes, drawn again from it; it answers what the original answered. A descriptor of an older source revision is `stale`. */
   descriptor?: ViewDescriptor;
-  /** Alone (no descriptor): the open view of this source that holds this key: you get a view of your own, drawn again from the held descriptor (`cached: true`), never the holder's; else `unknown`. With a descriptor: checked against it. Neither takes `limit`, `options`, `layout`, `lens` or `selection` beside them (refused). */
+  /** Alone (no descriptor): the open view of this source that holds this key: you get a view of your own, drawn again from the held descriptor (`cached: true`), never the holder's; else `unknown`. With a descriptor: checked against it. Neither takes `limit`, `options`, `layout`, `lens`, `selection` or `catchUp` beside them (refused). */
   viewKey?: string;
   /** `false` leaves the scene out of the opening answer. */
   scene?: boolean;
@@ -147,9 +212,9 @@ export interface OpenViewByDescriptor {
  * what that derives (the drawing); the graph, the read structures and the content are the source's, shared with its other views.
  *
  * Every answer names the source revision it is for (`sourceRevision`). A view on an older revision catches up on its next
- * request (the answer then has `caughtUp: {from, to, rebuilt, replayed, skipped}`): when only the content changed it reads on, when
+ * request (the answer then has `caughtUp`, see `CaughtUp`): when only the content changed it reads on, when
  * the graph changed it is built again from its state (the edits it accepted are replayed; one that no longer applies is dropped
- * and counted). Its `revision` and `layoutVersion` go on counting, so a host's expected values of the old drawing are refused.
+ * and counted), or, with `catchUp: 'patch'` (#366), the writes are applied to its drawing. Its `revision` and `layoutVersion` go on counting, so a host's expected values of the old drawing are refused.
  * `patch`, `payload`, `change`, `diff`, `add`, `import`, `load`, `keep`, `recall`, `content`, `changesSince`, `revisionKey`, `release`
  * and `layoutMode` are refused on a view (writes go to the source; a view holds no content or change log). A catch-up that cannot replay
  * an edit reports it in `caughtUp.dropped` and keeps it in the view's state; a request that names `expectedRevision` or
@@ -185,6 +250,8 @@ export interface CacheRequest {
   limit?: number;
   options?: Record<string, unknown>;
   layout?: 'defer' | 'now';
+  catchUp?: 'redraw' | 'patch';
+  layoutOn?: 'request' | 'write' | 'draw';
   lens?: unknown;
   selection?: unknown;
   /** A held view by its content address; `unknown: 'view'` when the cache holds none (send the descriptor). */
@@ -204,7 +271,7 @@ export type CacheAnswer = EngineResponse & {
   /** The source revision the answer is for (never an older one). */
   sourceRevision?: number;
   /** Present when the view was caught up with a newer source revision for this request. */
-  caughtUp?: {from: number; to: number; rebuilt: boolean; replayed: number; skipped: number; dropped: unknown[]};
+  caughtUp?: CaughtUp;
   cache?: {hit: boolean; shared: boolean; forked: boolean; admitted: boolean};
   lease?: {token: string; ttlMs: number; expiresAt: number};
   unknown?: 'view' | 'lease' | 'source';

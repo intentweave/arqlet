@@ -44,7 +44,8 @@ fn graph() -> Value {
 }
 
 fn import(options: Value) -> Value {
-    let mut opts = json!({"levelOfDetail": {"depth": 0}});
+    // `liftEdgesFrom: 0`: these small graphs take the local path (below the lifting threshold a toggle is a full layout).
+    let mut opts = json!({"levelOfDetail": {"depth": 0}, "liftEdgesFrom": 0});
     for (k, v) in options.as_object().unwrap() {
         opts[k] = v.clone();
     }
@@ -116,6 +117,17 @@ fn off_by_default_and_omitted() {
     assert!(s["options"].get("localToggle").is_none());
     let on = import(json!({"localToggle": true}));
     assert_eq!(on["options"]["localToggle"], true);
+    assert!(on["options"].get("localToggleStrict").is_none());
+    let strict = import(json!({"localToggle": true, "localToggleStrict": true}));
+    assert_eq!(strict["options"]["localToggleStrict"], true);
+    // Strict, a toggle is local or declined, and valid either way.
+    let t = toggled(&strict, "p0");
+    assert!(
+        diagnostic(&t, "Local toggle").is_some(),
+        "{:?}",
+        t["layoutDiagnostics"]
+    );
+    assert_valid(&t);
     // Off, a toggle is the layout it always was: no local diagnostic.
     let t = toggled(&s, "p0");
     assert!(diagnostic(&t, "Local toggle").is_none());
@@ -341,14 +353,17 @@ fn ports_stay_on_the_border_seed_128() {
     // Found by fuzzing PR 421: a lane of a container's border node, pushed beyond the container, put a port far outside its box.
     let graph: Value = serde_json::from_str(include_str!("local_toggle_seed128.json")).unwrap();
     let r = call(json!({"op": "import", "graph": graph, "limit": 100,
-        "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
+        "options": {"levelOfDetail": {"depth": 0}, "liftEdgesFrom": 0, "localToggle": true}}));
     assert_eq!(r["ok"], true, "{r}");
     let mut s = r["snapshot"].clone();
     for id in ["p0", "p0f2", "p1", "p0f2", "p0f3", "p0f1"] {
         s = toggled(&s, id);
         // Continued locally, not declined into a full layout (which would hide a wrong port).
+        // (A decline for two new routes that stay on one line, ADR 0037, is a full layout too, and checked the same.)
         assert!(
-            diagnostic(&s, "Local toggle:").is_some(),
+            diagnostic(&s, "Local toggle:").is_some()
+                || diagnostic(&s, "Local toggle declined")
+                    .is_some_and(|d| d.contains("share a line")),
             "{id}: {:?}",
             diagnostic(&s, "Local toggle declined")
         );
@@ -403,7 +418,7 @@ fn deterministic_fuzz_keeps_ports_on_borders_and_overlaps_out() {
     for seed in 0..150u64 {
         let (graph, containers, walk) = fuzz_graph(seed);
         let r = call(json!({"op": "import", "graph": graph, "limit": 100,
-            "options": {"levelOfDetail": {"depth": 0}, "localToggle": true}}));
+            "options": {"levelOfDetail": {"depth": 0}, "liftEdgesFrom": 0, "localToggle": true}}));
         assert_eq!(r["ok"], true, "{r}");
         let mut s = r["snapshot"].clone();
         let mut w = walk;
@@ -431,6 +446,86 @@ fn deterministic_fuzz_keeps_ports_on_borders_and_overlaps_out() {
         }
     }
     assert!(total >= 60, "{total} toggles");
-    // Measured: 1250 of 1250 local; with the lane filter off, 1240 of 1250 (99.2 %).
-    assert!(local * 1000 >= total * 995, "{local} of {total} local");
+    // Measured: 1250 of 1250 local before the check against new shared lines (ADR 0037), 1214 of 1250 (97.1 %) with it: the
+    // rest declines because two new routes whose port slots moved stay on one line ("could not separate").
+    assert!(local * 100 >= total * 95, "{local} of {total} local");
+}
+
+/// The route pairs of a snapshot that share a line segment (the shared metric of the published drawing).
+fn shared_line_pairs(s: &Value) -> usize {
+    let snapshot: arqlet_model::Snapshot = serde_json::from_value(s.clone()).expect("a snapshot");
+    arqlet_layout::published_metrics(&snapshot)
+        .expect("metrics")
+        .shared_line_pairs
+}
+
+#[test]
+fn a_local_toggle_adds_no_shared_line_the_full_layout_lacks() {
+    // ADR 0037, gate G4: carried and new routes were not given tracks together, so a new route could run over a carried one
+    // (2 to 3 route pairs on a line of 340 to 950 units in 232 of 664 local toggles of the small views, 261 of 498 of the
+    // medium ones). The same toggles are laid out in full beside the local ones; where a toggle was local it has no more
+    // route pairs on one line than the full layout of the same view state.
+    let (mut local, mut total) = (0, 0);
+    for seed in 0..150u64 {
+        let (graph, containers, walk) = fuzz_graph(seed);
+        let start = |extra: Value| {
+            let mut options = json!({"levelOfDetail": {"depth": 0}, "liftEdgesFrom": 0});
+            for (k, v) in extra.as_object().unwrap() {
+                options[k] = v.clone();
+            }
+            let r = call(json!({"op": "import", "graph": graph, "limit": 100, "options": options}));
+            assert_eq!(r["ok"], true, "{r}");
+            r["snapshot"].clone()
+        };
+        let mut on = start(json!({"localToggle": true}));
+        let mut off = start(json!({"liftEdges": true}));
+        let mut w = walk;
+        for step in 0..16 {
+            w = w
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let id = &containers[((w >> 33) % containers.len() as u64) as usize];
+            let visible = on["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["id"] == id.as_str());
+            if !visible {
+                continue;
+            }
+            on = toggled(&on, id);
+            off = toggled(&off, id);
+            total += 1;
+            if diagnostic(&on, "Local toggle:").is_some() {
+                local += 1;
+                let (a, b) = (shared_line_pairs(&on), shared_line_pairs(&off));
+                assert!(
+                    a <= b,
+                    "seed {seed} step {step} {id}: {a} shared pairs against {b}"
+                );
+            }
+        }
+    }
+    assert!(
+        total >= 60 && local * 10 >= total * 9,
+        "{local} of {total} local"
+    );
+}
+
+#[test]
+fn below_the_lifting_threshold_a_toggle_is_a_full_layout() {
+    // ADR 0037: a view with fewer edges between non-siblings than `liftEdgesFrom` does not take the local path (a full layout
+    // there costs a few milliseconds and keeps the bends).
+    let options = json!({"levelOfDetail": {"depth": 0}, "localToggle": true});
+    let r = call(json!({"op": "import", "graph": graph(), "limit": 100, "options": options}));
+    assert_eq!(r["ok"], true, "{r}");
+    let t = toggled(&r["snapshot"], "p0");
+    assert!(diagnostic(&t, "Local toggle").is_none());
+    assert_valid(&t);
+    let plain = call(json!({"op": "import", "graph": graph(), "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "liftEdges": true}}));
+    assert_eq!(plain["ok"], true, "{plain}");
+    let full = toggled(&plain["snapshot"], "p0");
+    assert_eq!(t["boxes"], full["boxes"]);
+    assert_eq!(t["routes"], full["routes"]);
 }

@@ -946,6 +946,60 @@ revision is never answered as new. A hit on a key alone gives a view of your own
 carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the descriptor reduces an edit that undoes the one before it (`toggle` twice, `direction` twice), but otherwise the edits are kept as a
 history, not normalized into sets, so another order of the same edits is another key.
 
+### Catching up by patch (provisional, #366)
+
+A view that is behind a write to its source draws again from its state by default. A view opened with `catchUp: 'patch'` applies the patches
+of the writes to its drawing instead, as a session applies `patch`:
+
+```js
+const view = await source.openView({limit: 400, catchUp: 'patch'});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+const answer = await view.run({op: 'scene'});
+answer.caughtUp.catchUp;   // 'patch', 'none' (nothing the view shows changed: no layout) or 'redraw'
+answer.caughtUp.reason;    // why it redrew (or why nothing was needed); `patches` and `layout` say what a patch did
+```
+
+- The engine decides by a fixed rule (the same on every platform and thread count): it redraws when the view's layout is pending, when the source
+  no longer holds the writes (the last 64, or 8 MiB), when more than 16 writes are behind or the patches the view has to stage itself (those whose staging the
+  source did not keep, see below) times source nodes pass 300 000, when the view was
+  patched 32 revisions since it was drawn, when it abstracts or has bus lines, when the view has edits and a write removes or changes nodes of its selection, when
+  the writes change more than a twentieth of the view, when the patch path refuses, and when the patched drawing has more hard violations than the one
+  before or more than half again its crossings or bends. Every redraw says why.
+- A patched drawing is what a session that applied the same patches draws; it can differ from a fresh draw of the same graph (on layered views it has
+  more crossings, `benchmarks/results/view-catchup-patch-20261204.md`), so a view opened again from its descriptor at that revision is a fresh draw. Leave the
+  default `'redraw'` where the drawing must equal a fresh one. `catchUp: 'patch'` is part of the descriptor and the `viewKey`.
+- A write that changes only the content is `'none'` in either mode. A write that changes the graph but nothing the view shows is `'none'` only with `'patch'` (a redraw selects the view again, which may differ).
+
+### Layout on demand (provisional, #366)
+
+A write to a source never lays a view out by itself: it publishes a revision, and each view is *behind* until a request reaches it. Several writes
+behind are one catch-up (the patches laid out once, or one redraw). `layoutOn` says when a view catches up:
+
+```js
+const view = await source.openView({limit: 400, catchUp: 'patch', layoutOn: 'draw'});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f4', label: 'renamed'}]}});
+(await view.run({op: 'memory'})).behind;                    // true: nothing was laid out, `viewRevision` 1, `sourceRevision` 3
+(await view.run({op: 'scene', ifBehind: 'answer'})).behind; // true: the old drawing, marked, nothing caught up
+(await view.run({op: 'scene'})).caughtUp.patches;           // 2: both writes laid out once
+```
+
+- `'request'` (default, what the engine did before the option): the first request of any kind to a view that is behind catches it up.
+- `'write'` (eager): the write catches every such view up before it answers; its answer lists them (`laidOut`, and `layoutFailed` with the error for one that could not).
+  Each write is a layout of each view: no coalescing. The drawings are those of the default for one write.
+- `'draw'`: only a request that needs the drawing catches the view up. A `query` is answered by the source from the new graph (`behind: true`, `viewRevision`,
+  `sourceRevision`, `answeredBy: 'source'`), and `memory` by the view as it is (`behind`). `details`, `find`, `neighbourhood` and `trace` read the view's
+  projection (what it shows), which the layout makes, so they catch the view up like a `scene` does.
+- `ifBehind: 'answer'` on a `scene` of a view that is behind answers with its old drawing instead of waiting for the layout: `behind: true`, `viewRevision` (the source revision the
+  drawing is for) and `sourceRevision`, the drawing's own `revision` and `layoutVersion` unchanged. The view stays behind; a host draws the old scene while another call
+  (`{op: 'layout', scene: false}`) lays the view out. Other requests with it, and a view whose first layout is pending (no drawing yet), answer `ok: false, behind: true`.
+  A request that names `expectedRevision` from before the catch-up is refused as stale afterwards, as before. A behind view never answers with its old drawing unless the request says so.
+- `layoutOn` is part of the descriptor and the `viewKey` unless `'request'`.
+- The source stages each write once: applying a patch to the whole graph does not depend on the view, and the source's writer does it anyway. It keeps that staging with the write
+  (the newest is the source's own graph; older ones while their graphs fit 400 000 nodes, counted in the source's weight), and a view that catches up by patch takes it instead of
+  applying the patch to a copy of the whole graph itself (about 39 ms per write and view at 100 000 nodes). `caughtUp.sharedStagings` says how many of the patches took it.
+  The drawings are the same as without sharing (`openSource(graph, {sharedStaging: false})` turns it off, for measurements). Measured: `benchmarks/results/view-layout-on-demand-20261204.md`.
+
 ### A cache of views with leases (provisional, #368)
 
 A host that serves many clients keeps no per-client state and lets the engine's store be a cache of views. One request names the

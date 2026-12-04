@@ -237,6 +237,7 @@ fn patch_with(
 
 /// What the source graph became under one patch, before any layout (provisional, #294: a session that defers the layout
 /// keeps this and lays out later).
+#[derive(Clone)]
 pub(crate) struct Staged {
     pub source: Arc<Graph>,
     pub omitted: usize,
@@ -1289,6 +1290,61 @@ fn fixed_blocks_acceptable(before: &Snapshot, after: &Snapshot) -> Result<(), St
         return Err(format!(
             "{} crossings and {} bends against {} and {} before",
             a.crossings, a.bends, b.crossings, b.bends
+        ));
+    }
+    Ok(())
+}
+
+/// Provisional (#366): what a view's catch-up by patch measures of a drawing to decide whether the patched one may stay.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QualityMark {
+    hard: usize,
+    line_node_hits: usize,
+    crossings: usize,
+    bends: usize,
+}
+
+/// A patched view's drawing may have this share more crossings or bends than the one before (beyond the room below) before the
+/// catch-up draws it again. It is a guard against a blow-up (#234: a patch that drew a view 45 times taller, 386 crossings where
+/// an import has none), not a measure of quality: the quality of patched against redrawn views is in
+/// `benchmarks/results/view-catchup-patch-*.md`.
+const VIEW_PATCH_SLACK: f64 = 0.5;
+
+/// The hard violations, line-node hits, crossings and bends of the drawing in `snapshot` (the shared metric of the published key).
+pub(crate) fn quality_mark(snapshot: &Snapshot) -> Result<QualityMark, String> {
+    let metrics = arqlet_layout::published_metrics(snapshot)?;
+    Ok(QualityMark {
+        hard: arqlet_layout::hard_violations(
+            &metrics,
+            snapshot.options.required_clearance.is_some(),
+        ),
+        line_node_hits: metrics.line_node_hits,
+        crossings: metrics.crossings,
+        bends: metrics.bends,
+    })
+}
+
+/// Whether a patched drawing (`after`) may stay: no more hard violations than before (overlaps, routes through nodes, container
+/// traversals, shared segments), and crossings and bends not above the guard (`VIEW_PATCH_SLACK`, plus room for the edges the
+/// patches changed, `changed_edges`).
+pub(crate) fn patched_view_acceptable(
+    before: &QualityMark,
+    after: &QualityMark,
+    changed_edges: usize,
+) -> Result<(), String> {
+    if after.hard > before.hard {
+        return Err(format!(
+            "the patched drawing has {} hard violations ({} routes through nodes), the drawing before had {} ({})",
+            after.hard, after.line_node_hits, before.hard, before.line_node_hits
+        ));
+    }
+    // Room for a small drawing, where a few crossings are a large share, and for the edges the patches changed.
+    let room = 40. + 6. * changed_edges as f64;
+    let above = |now: usize, then: usize| now as f64 > then as f64 * (1. + VIEW_PATCH_SLACK) + room;
+    if above(after.crossings, before.crossings) || above(after.bends, before.bends) {
+        return Err(format!(
+            "the patched drawing has {} crossings and {} bends against {} and {} before",
+            after.crossings, after.bends, before.crossings, before.bends
         ));
     }
     Ok(())
