@@ -199,3 +199,16 @@ Numbers and setup: the section "Round 4" of the [results file](../../benchmarks/
 4. **Not built:** incremental assembly (the push changes the absolute coordinates of every edge that passes a moved container, `finish_routes` is O(E)), a carry for `individual` (its edge ids change with the view), a root that survives the toggle of a top-level package,
    taps or a bus for the junctions, a top-down lane pass, a measurement on an idle machine.
 
+
+## Round 5 (2026-12-05): `individual` in the order of the global plan
+
+Numbers and setup: the section "Round 5" of the [results file](../../benchmarks/results/separate-containers-20261203.md).
+
+1. **Cause of the crossings.** The excess crossings of `individual` were at the root: a container's layout decided the order of its border nodes (and so of its ports) by the inside, because its far ends are stand-ins connected only to it, so the order of the ports did not follow the
+   global plan, which the level above had assumed (37 % of the pairs of ports inverted).
+2. **Built.** `plan_global` keeps the ranks of every area; `LayoutOptions::given_order` (internal, not serialized) gives them to the container's layout, which, after the ordering and after the hierarchical sweep, puts the nodes of each group in the plan's order in the places they hold
+   (`placement_order::follow_group`; dummies and border nodes have the same names in both layouts), and the stand-ins of the far ends too. Besides, `follow_hints` applies a chain of order hints in chain order (it applied them in the order of the ids). Cached with the container.
+3. **Result.** `individual` against the default at 3k/12k/24k with dependencies: bends +3.0 %/+3.3 %/+2.8 % (round 4: +10.4 %), crossings +6.7 %/+4.9 %/+2.4 % (+28 %/+16 %/+3.7 %), no hits, identical for any thread count; the random form +1.1 %/+0.5 % bends at 12k/24k, crossings -0.6 %/-0.9 %, but +11.3 %
+   crossings at 3k. The gate is passed except for criterion 4 (shared lines: 0 at 3k with dependencies, 1 to 26 elsewhere; most at the root, from the router's track assignment). layerweave-code: bends -9.7 %, crossings equal.
+4. **Carry for `individual`:** not possible (the edges of all ancestors change with the aggregation). **Incremental assembly:** not built; the measured split is in the results file (`finish_routes` 100 ms, `prepare` 54 ms, signature hashing at 12k with everything open); the copy of the routes is gone.
+5. **Environment:** the core crates read no environment variable any more (`SEPARATE_STRUCT_DEBUG`, `SEPARATE_SIGDEBUG`, `SEPARATE_ASM`, `SEPARATE_CARRY_DEBUG` removed); the example drivers keep theirs.

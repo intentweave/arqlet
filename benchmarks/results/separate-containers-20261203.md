@@ -679,3 +679,138 @@ avoidable, the geometry check, is cached per container.
   and junction steps tried: the bundle's fan-out costs two bends per member that does not run straight on, and the lane change at every border is the cost of laying the containers out one at a time. On the real-shaped view layerweave-code `bundled` improves more (+80 % to +30 % bends; 1340 to 964).
 - Toggle: with `carryToggle` 29 ms (`bundled`) and 36 ms (`auto`) at 12k with dependencies in `collapsed` and `open1` (93 ms without, 441 ms full separate layout, 3.6 and 12 ms the lifted push), 10 ms at 3k, 58 ms on layerweave-code (239 without); with everything open 337 ms against 4147 ms (12k) and 141 against 1394 (layerweave-code), where the carry is faster than the lifted push (987 and 221 ms) and the assembly bounds it.
 - Open: tap junctions per child (a bus) or a top-down lane pass; the incremental assembly (`finish_routes`, `prepare`, plan O(E)); the carry for `individual` (its edge ids change with the view); a root whose edges do not change with the toggle of a top-level package; an idle machine; a real export.
+
+
+# Round 5 (2026-12-05): `individual` in the order of the global plan
+
+## Setup of round 5
+
+- Machine: Apple M3 (8 logical CPUs), macOS (Darwin 25.0.0); Rust 1.99.0. Revision: `f3b060d` (branch `separate-containers`; `1c5f800` order of the global plan, `f3b060d` environment variables removed) on top of
+  `d8e4a08` (round 4). Build: release, thin LTO, native, `cargo build -j 4 --release -p arqlet-runtime --features benchmark-timings --example separate_containers --example toggle_declines`.
+  The round 4 toggle numbers were measured again with a binary built from `d8e4a08` in the same session.
+- Load: **the machine was shared and loaded** (1-minute load 3 to 12 during the quality sweep, 13 to 16 at the end of the toggle sweep; `load1` is in every row of the quality rows). Times are the minimum of 4 runs (3k),
+  2 (12k, 24k), 5 (views); toggles are single measurements, medians over the toggles. **Not an idle-machine result**; the ratios inside one run set are the figures to read, and the timings of the quality rows
+  (default measured once per size, at its own load) are optimistic or pessimistic by the load difference printed in the rows. Quality figures (bends, crossings, shared pairs) are deterministic.
+- Graphs and options as in rounds 3 and 4 (seed 1; `synthetic-dep`, `synthetic`; the 15 views at limit 100 through the import); `crossingEdges: individual`, 8 threads; the drawing is identical for 1 and 8 threads in every row (`identicalAcrossThreads`).
+  `r5-plain-order` = the same code with the container's own order (`Variant::plain_order`, driver `SEPARATE_PLAIN_ORDER`), i.e. round 4 plus the fix of the hint chains (see below).
+- Rows: `separate-containers-20261205-round5.jsonl` (time and quality), `-round5-views.jsonl`, `-round5-toggles.jsonl` (one line per toggle; blocks tagged `lifted`, `r4`, `r5`).
+  Default fingerprints (15 views, release, threads 1 and 4, `benchmarks/fingerprint_compare.py` against `fingerprints-20261202-default-0.13.0.jsonl`): `summary: identical 15`.
+- Diagnostics added to the driver (environment variables of the example only, the core crates read none): `SEPARATE_CROSSLEVEL=1` (crossings by the deepest container that holds them and the kind of the two edges), `SEPARATE_SHARED=1` (every pair that shares a stretch of a line, with
+  the container that holds it and the edges' ends), `SEPARATE_PLAIN_ORDER=1` (round 5 off).
+
+## Step 1: where the extra crossings came from, and what removed them
+
+`synthetic-dep` 3k, composed edges, crossings by the deepest container that holds the crossing (`SEPARATE_CROSSLEVEL`; the default's 38 514 in brackets):
+
+| where | default | round 4 `individual` | round 5 |
+|---|---:|---:|---:|
+| root | 26 042 | 35 256 | 26 068 |
+| package | 11 287 | 12 385 | 13 046 |
+| directory | 642 | 2 235 | 997 |
+| file (S/S, S/X, X/X) | 751 | 271 | 1 282 |
+
+So the excess was at the root (+9 200 of +10 900): the order of the ports along a container's border did not follow the order the global plan gave them. Measured as inversions between the plan's order of the units and
+their order along the side (`synthetic-dep` 3k, 746 containers): 48 296 of 128 750 pairs (37 %, a mix of reversed and consistent containers), 7 294 (5.7 %) after the change. Causes, in the order they were found:
+
+1. **The hint chain of the far ends was applied in the order of the ids.** `follow_hints` applied `after` hints one node at a time in the order of the node ids, so a chain (b after a, c after b) held only when the ids sorted like the chain.
+   Now a hint that names a hinted sibling is applied after that sibling's (a cycle of hints falls back to the ids' order); the hint of a user without a chain is applied as before. Alone (`r5-plain-order`): 3k crossings 49 426 to 44 883, shared pairs 28 to 4.
+2. **The container's own sweep reorders everything.** In a container's layout the far ends are stand-ins outside it, connected only to the container; every permutation of them is crossing-free, so the hierarchical sweep orders the border nodes by the
+   inside and the ports follow the inside, not the plan. Hints do not reach the sweep. Ordering only the border ranks after the sweep did not help either (the dummies of the chains inside stay in the old order: crossings +15 % at 3k).
+3. **Built: the global plan's order for the container, complete.** `plan_global` keeps the ranks of every area of the global plan (children, long-edge dummies, border nodes; the dummies and border nodes carry the same names in the global plan and in the container's layout, because the
+   edges of `individual` keep their ids). `LayoutOptions::given_order` (internal, never serialized) carries them as groups into the container's layout: after the order of the placement and after the hierarchical sweep every group takes the places its nodes
+   occupy among themselves in the group's order, nodes of other groups stay where they are (`placement_order::follow_group`); the stand-ins of the far ends (entering and leaving apart) are two more groups. Cached with the container (the options are part of its signature).
+   `Variant::plain_order` switches it off.
+
+Result against the default (8 threads; ratio = default time / time; `load1` in the rows; default row at its own load):
+
+| form | version | time ms (8 threads) | speed | crossings | bends | area | hits/trav | shared pairs |
+|---|---|---:|---:|---:|---:|---:|---|---:|
+| synthetic-dep 3k | default | 1588 (1 thread) | | 38 514 | 11 096 | 1.0 | 0/0 | 0 |
+| | r4 individual (jsonl round 4) | | | 49 426 (+28.3 %) | 12 252 (+10.4 %) | | 0/0 | 28 |
+| | r5-plain-order | 619 | 2.56x | 44 883 (+16.5 %) | 12 210 (+10.0 %) | 0.23 | 0/0 | 4 |
+| | **r5 individual** | 778 | 2.04x | **41 077 (+6.7 %)** | **11 434 (+3.0 %)** | 0.24 | 0/0 | **0** |
+| synthetic-dep 12k | default | 5573 | | 382 313 | 47 750 | 1.0 | 1/0 | 1 |
+| | r4 individual | | | 444 223 (+16.2 %) | 52 712 (+10.4 %) | | 0/0 | 15 |
+| | r5-plain-order | 2975 | 1.87x | 433 320 (+13.3 %) | 52 372 (+9.7 %) | 0.19 | 0/0 | 18 |
+| | **r5 individual** | 3070 | 1.82x | **401 220 (+4.9 %)** | **49 310 (+3.3 %)** | 0.22 | 0/0 | 26 |
+| synthetic-dep 24k | default | 14 357 (1 thread) | | 1 385 501 | 95 478 | 1.0 | 9/11 | 5 |
+| | r4 individual | | | 1 436 094 (+3.7 %) | 105 452 (+10.4 %) | | 0/0 | 18 |
+| | r5-plain-order | 6212 | 2.31x | 1 424 666 (+2.8 %) | 104 422 (+9.4 %) | 0.17 | 0/0 | 15 |
+| | **r5 individual** | 6511 | 2.20x | **1 419 299 (+2.4 %)** | **98 112 (+2.8 %)** | 0.19 | 0/0 | **22** |
+| synthetic 3k | default | 854 (1 thread) | | 29 831 | 11 078 | 1.0 | 0/0 | 0 |
+| | r5-plain-order | 570 | 1.50x | 41 408 (+38.8 %) | 11 740 (+6.0 %) | 0.22 | 0/0 | 10 |
+| | **r5 individual** | 549 | 1.56x | **33 195 (+11.3 %)** | **11 540 (+4.2 %)** | 0.17 | 0/0 | **1** |
+| synthetic 12k | default | 6507 | | 463 901 | 48 750 | 1.0 | 0/0 | 0 |
+| | r5-plain-order | 3571 | 1.82x | 490 265 (+5.7 %) | 52 240 (+7.2 %) | 0.09 | 0/0 | 13 |
+| | **r5 individual** | 3789 | 1.72x | **461 074 (-0.6 %)** | **49 282 (+1.1 %)** | 0.10 | 0/0 | **15** |
+| synthetic 24k | default | 21 451 | | 1 907 057 | 98 938 | 1.0 | 0/0 | 5 |
+| | r5-plain-order | 11 817 | 1.82x | 1 939 416 (+1.7 %) | 105 692 (+6.8 %) | 0.11 | 0/0 | 18 |
+| | **r5 individual** | 13 301 | 1.61x | **1 890 327 (-0.9 %)** | **99 406 (+0.5 %)** | 0.12 | 0/0 | **22** |
+
+(Round 4 rows: `separate-containers-20261204-round4.jsonl`, same graphs. The time of one thread is about the default's at 24k; the time is not what the gate asks.) The global order costs the planning time of round 2 (`planMs`, 15 % to 20 % of the default) as before.
+
+The 15 views (limit 100): the three that run with the option (petri-net, state-tcp, layerweave-code) have 0 hits and 0 shared pairs. petri-net and state-tcp draw what the default draws (crossings 32 and 0, bends 84 and 26). layerweave-code: crossings 20 against 20, bends 672 against 744
+(-9.7 %; round 4: 22 and 896); 70 ms against 36 ms by default (not a use for the option); the other twelve fall back as before.
+
+Where the shared line pairs of `individual` come from (`SEPARATE_SHARED`, `synthetic-dep` 12k, 26 pairs, 16 at the root, 10 inside files): at the root two routes with the same pair of packages run on one vertical track over tens of thousands of units (the router's track assignment of the root layout,
+which routes every edge from port to port; with `absorb_border_jog` off the root has 2 of them), inside a file parallel edges between the same two leaves or two routes that swap rows share a stretch of 1 to 8 units because the two ports lie on one line (also with the step off, 9 of the 10). Not removed.
+
+## Step 2: carry for `individual`
+
+Not built, because it cannot apply. A container is carried when its edges and ports are those of the earlier layout; with `individual` the edges of every ancestor of the toggled container change with the view: opening a container replaces the one aggregated
+edge between it and another visible node by one edge per pair of ends (and the other way round when it closes), so the edge set of the toggled container's parent and of every container above it, up to the root, differs (`bundled` keeps one trunk per pair of containers, which is why the carry works there).
+The toggled path is laid out again, the other containers are taken over by their signature, which does not depend on edge ids that change in the unchanged ones (laid out 4 / carried 0 / taken over 11 at 3k, 49.5 at 12k, `collapsed` and `open1`). Keying the signature by the source edges' ids would change nothing for the ancestors.
+What costs is the root: at 12k with everything open 800 to 900 ms of a toggle of a top-level package are the root's own layout.
+
+The toggled drawing uses the proxy plan (the global plan of the whole view would change with every toggle), so the order of step 1 does not apply to it: against the full layout of the same view (which does use the global plan) bends are 0.88 to 1.07 and crossings 0.75 to 1.31 times
+(layerweave-code with everything open: 1.31, the worst). 0 line-node hits and 0 geometry issues in all toggles.
+
+## Step 3: toggle time and assembly
+
+Medians over the toggles (single measurements; load 13 to 16 at the end, so every figure is pessimistic and noisy; the lifted view draws aggregated edges, its rows are not the same drawing). Round 4 code measured again in this session (`individual`; round 4 had no row for it):
+
+| view | scenario | version | toggles | local | median ms continued | median ms full layout | laid out / carried / taken over (median) | bends on/off | crossings on/off | hits | geometry issues |
+|---|---|---|---:|---:|---:|---:|---|---|---|---:|---:|
+| synthetic-dep-3000 | collapsed | lifted (round 3 push) | 32 | 32 | 1.0 | 4.3 |  | 1.032 | 1.004 | 0 | 0 |
+| synthetic-dep-3000 | collapsed | round 4 code | 32 | 32 | 95.8 | 294.6 | 4 / 0 / 11 | 0.958 | 0.810 | 0 | 0 |
+| synthetic-dep-3000 | collapsed | round 5 code | 32 | 32 | 97.3 | 297.6 | 4 / 0 / 11 | 0.882 | 0.952 | 0 | 0 |
+| layerweave-code | collapsed | lifted (round 3 push) | 32 | 32 | 2.2 | 13.4 |  | 0.999 | 1.013 | 0 | 0 |
+| layerweave-code | collapsed | round 4 code | 32 | 32 | 745.6 | 925.8 | 4 / 0 / 16.5 | 0.963 | 0.936 | 0 | 0 |
+| layerweave-code | collapsed | round 5 code | 32 | 32 | 816.6 | 983.1 | 4 / 0 / 16.5 | 0.929 | 1.026 | 0 | 0 |
+| synthetic-dep-12000 | collapsed | lifted (round 3 push) | 24 | 24 | 3.8 | 27.9 |  | 1.000 | 1.005 | 0 | 0 |
+| synthetic-dep-12000 | collapsed | round 4 code | 24 | 24 | 726.5 | 1619.0 | 4 / 0 / 49.5 | 0.961 | 0.708 | 0 | 0 |
+| synthetic-dep-12000 | collapsed | round 5 code | 24 | 24 | 733.9 | 1739.8 | 4 / 0 / 49.5 | 0.887 | 0.749 | 0 | 0 |
+| synthetic-dep-3000 | open1 | lifted (round 3 push) | 32 | 32 | 2.6 | 11.8 |  | 1.027 | 1.041 | 0 | 0 |
+| synthetic-dep-3000 | open1 | round 4 code | 32 | 32 | 96.1 | 295.1 | 4 / 0 / 11 | 0.958 | 0.810 | 0 | 0 |
+| synthetic-dep-3000 | open1 | round 5 code | 32 | 32 | 98.4 | 294.6 | 4 / 0 / 11 | 0.882 | 0.952 | 0 | 0 |
+| layerweave-code | open1 | lifted (round 3 push) | 32 | 32 | 7.7 | 59.1 |  | 0.999 | 1.006 | 0 | 0 |
+| layerweave-code | open1 | round 4 code | 32 | 32 | 982.0 | 1494.6 | 4 / 0 / 16.5 | 0.963 | 0.936 | 0 | 0 |
+| layerweave-code | open1 | round 5 code | 32 | 32 | 797.6 | 978.5 | 4 / 0 / 16.5 | 0.929 | 1.026 | 0 | 0 |
+| synthetic-dep-12000 | open1 | lifted (round 3 push) | 24 | 24 | 23.1 | 115.0 |  | 1.002 | 1.002 | 0 | 0 |
+| synthetic-dep-12000 | open1 | round 4 code | 24 | 24 | 1120.8 | 2784.3 | 4 / 0 / 49.5 | 0.961 | 0.708 | 0 | 0 |
+| synthetic-dep-12000 | open1 | round 5 code | 24 | 24 | 1132.4 | 3523.8 | 4 / 0 / 49.5 | 0.887 | 0.749 | 0 | 0 |
+| synthetic-dep-3000 | open-all | lifted (round 3 push) | 24 | 23 | 252.6 | 591.5 |  | 1.004 | 1.026 | 0 | 0 |
+| synthetic-dep-3000 | open-all | round 4 code | 24 | 24 | 392.6 | 1887.6 | 16.5 / 0 / 334.5 | 0.991 | 0.772 | 0 | 0 |
+| synthetic-dep-3000 | open-all | round 5 code | 24 | 24 | 350.8 | 1762.5 | 16.5 / 0 / 334.5 | 1.060 | 1.010 | 0 | 0 |
+| layerweave-code | open-all | lifted (round 3 push) | 24 | 23 | 380.8 | 539.3 |  | 1.001 | 0.974 | 0 | 0 |
+| layerweave-code | open-all | round 4 code | 24 | 24 | 5438.7 | 9245.6 | 10.5 / 0 / 146 | 0.967 | 0.921 | 0 | 0 |
+| layerweave-code | open-all | round 5 code | 24 | 24 | 5779.6 | 8713.6 | 10.5 / 0 / 146 | 1.007 | 1.307 | 0 | 0 |
+| synthetic-dep-12000 | open-all | lifted (round 3 push) | 12 | 9 | 946.5 | 1596.3 |  | 1.000 | 0.998 | 0 | 0 |
+| synthetic-dep-12000 | open-all | round 4 code | 12 | 12 | 1311.2 | 6692.8 | 4.5 / 0 / 1575 | 0.994 | 0.748 | 0 | 0 |
+| synthetic-dep-12000 | open-all | round 5 code | 12 | 12 | 1178.6 | 6945.8 | 4.5 / 0 / 1575 | 1.068 | 0.820 | 0 | 0 |
+
+
+- `individual` toggles are the same in round 4 and round 5 within the noise (the step changes the layout of the containers laid out, not which ones): `collapsed`/`open1` at 12k 727 to 1132 ms against 1620 to 3520 ms for the full separate layout (`SEPARATE_ASM` in an earlier run: 340 to 390 ms at 12k with everything open
+  when the load was 3 to 5; the table above was measured at 13 to 16). The lifted push is 3.8 to 23 ms where it applies.
+- Where the time goes in a toggle with everything open at 12k (load 3 to 5, before the variable was removed): assembly 115 ms (composition 9.6, geometry 0.2, `placed_snapshot` 0.5, `finish_routes` 100: port resolution 44, copy of the routes 16, boundary crossings 44), `prepare` 54, plan 11, the levels
+  about 150 (signature hashing of 1 550 containers and the few laid out). The copy of the routes in `finish_routes` is gone (2 to 3 ms); the others are O(E) in the generic code (`resolve_with`, `ports::boundaries`) and are not made incremental: re-composing only the edges whose pieces changed still leaves these two, and the boundary crossings of the
+  separate path are the container ports, so they could be derived from the pieces, which needs a check that the result is the same as `ports::boundaries`. **Incremental assembly is not built.**
+
+## Verdict of round 5
+
+- Gate for `individual` (criteria of round 3): 1 geometry, 2 complete edges in logical direction, 3 no hits and no traversals: pass in every row. 5 bends and crossings: **tolerant pass** (at most +10 %) at every size of `synthetic-dep` (bends +3.0 %, +3.3 %, +2.8 %; crossings +6.7 %, +4.9 %, +2.4 %) and of
+  `synthetic` at 12k and 24k (bends +1.1 %, +0.5 %; crossings -0.6 %, -0.9 %); **not at synthetic 3k** (crossings +11.3 %, bends +4.2 %); strict pass at none for bends. 4 no shared lines: **fails**, 0 at synthetic-dep 3k, 1 to 26 elsewhere (the default has 0 to 5).
+  So `individual` passes the gate except criterion 4 and synthetic 3k crossings.
+- Time against the default: 1.6x to 2.2x on 8 threads at 12k and 24k (loaded machine), about 1x on one thread at 24k.
+- Open: the shared pairs (the root's track assignment; the step of `absorb_border_jog` adds 14 at the root), a carry that survives the aggregation (not possible with one edge per end pair), incremental assembly and the O(E) `prepare`, port resolution and boundary
+  crossings, an order for the toggled drawing (the proxy plan: cache the plan's ranks with the containers), the 3k random form, an idle machine, a real export.
