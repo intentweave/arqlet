@@ -16,6 +16,8 @@
 //! The core stays synchronous and pure: `layout_container` lays out one container; `compute_with` takes the function that
 //! runs the independent containers of one level (the runtime gives `parallel_map`, `compute_serial` runs them in order).
 //! What is not supported falls back to the whole layout with a diagnostic (`prepare` says why).
+mod simple;
+
 use crate::{finish_routes, placed_snapshot};
 use arqlet_model::{
     DirectionConstraint, Edge, EdgePorts, Graph, LayoutOptions, LayoutStrategy, Node, NodeSize,
@@ -43,10 +45,16 @@ struct EdgeInfo {
     source_chain: Vec<String>,
     /// The same for the target.
     target_chain: Vec<String>,
+    /// The area where the ends part in the hierarchy as it is (the plan's, whatever is hybrid).
+    true_lca: String,
 }
 
 /// What `prepare` found: the hierarchy, the edges' places and the order of the ports.
 pub struct Prepared {
+    vertical: bool,
+    reversed: bool,
+    /// Lay out the containers without the layout pipeline (`simple`), from the global order.
+    simple: bool,
     /// The children of every container (`ROOT` too), in graph order.
     children: BTreeMap<String, Vec<String>>,
     /// Containers by height (0: no container below), innermost first; the root is last and alone.
@@ -60,6 +68,8 @@ pub struct Prepared {
     base: LayoutOptions,
     /// The parent of every node (`ROOT` for the top level).
     parent: BTreeMap<String, String>,
+    /// The nearest separate container above every node (`ROOT` for the top level): the container whose layout holds it.
+    owner: BTreeMap<String, String>,
 }
 
 impl Prepared {
@@ -82,10 +92,16 @@ pub struct ContainerResult {
     pub nanos: u64,
     /// What the layout of the container reported (routing issues, diagnostics), by the container's id.
     pub notes: Vec<String>,
+    /// Where the time of the container's own layout went (name, nanoseconds); zero without the benchmark timings.
+    pub phases: Vec<(&'static str, u64)>,
 }
 
 /// Why the option does not apply, or the hierarchy, the places of the edges and the order of the ports.
-pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, String> {
+pub fn prepare(
+    graph: &Graph,
+    options: &LayoutOptions,
+    hybrid: Option<(usize, usize)>,
+) -> Result<Prepared, String> {
     let no = |why: &str| Err(why.to_string());
     if options.lifts_edges() {
         return no("lifted edges");
@@ -165,18 +181,12 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
         }
         Ok(chain)
     };
-    let mut edges = Vec::with_capacity(graph.edges.len());
-    for e in graph.edges.iter() {
-        let Some(target) = e.target.clone() else {
-            return no("an unresolved edge");
-        };
-        if !parent.contains_key(&e.source) || !parent.contains_key(&target) {
-            return no("an edge to a node that is not there");
-        }
-        if is_container(&e.source) || is_container(&target) {
-            return no("an edge at a container");
-        }
-        let (us, ut) = (up(&e.source)?, up(&target)?);
+    // Edges by the containers of the hierarchy as it is (`up_original`).
+    let classify = |up: &dyn Fn(&str) -> Result<Vec<String>, String>,
+                    source: &str,
+                    target: &str|
+     -> Result<(String, Vec<String>, Vec<String>), String> {
+        let (us, ut) = (up(source)?, up(target)?);
         let in_t: BTreeSet<&String> = ut.iter().collect();
         let at = us
             .iter()
@@ -186,12 +196,79 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
             .expect("the root is common");
         let lca = us[at].clone();
         let tat = ut.iter().position(|x| *x == lca).expect("common");
+        Ok((lca, us[1..at].to_vec(), ut[1..tat].to_vec()))
+    };
+    let mut crossing: BTreeMap<String, usize> = BTreeMap::new();
+    let mut original: Vec<String> = Vec::with_capacity(graph.edges.len());
+    for e in graph.edges.iter() {
+        let Some(target) = e.target.as_deref() else {
+            return no("an unresolved edge");
+        };
+        if !parent.contains_key(&e.source) || !parent.contains_key(target) {
+            return no("an edge to a node that is not there");
+        }
+        if is_container(&e.source) || is_container(target) {
+            return no("an edge at a container");
+        }
+        let (lca, s_chain, t_chain) = classify(&up, &e.source, target)?;
+        for x in s_chain.iter().chain(&t_chain) {
+            *crossing.entry(x.clone()).or_default() += 1;
+        }
+        original.push(lca);
+    }
+    // Hybrid: a container with few children, or many edges across its border for its size, is no unit of its own; it is laid
+    // out in the layout of the container that holds it, as in a whole layout.
+    let separate: BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| is_container(&n.id))
+        .filter(|n| {
+            let kids = children[n.id.as_str()].len();
+            hybrid.is_none_or(|(least, per_child)| {
+                kids >= least && crossing.get(&n.id).copied().unwrap_or(0) <= per_child * kids
+            })
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    let mut owner: BTreeMap<String, String> = BTreeMap::new();
+    for n in &graph.nodes {
+        let mut at = parent[&n.id].as_str();
+        while at != ROOT && !separate.contains(at) {
+            at = parent[at].as_str();
+        }
+        owner.insert(n.id.clone(), at.to_string());
+    }
+    let mut kids_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    kids_of.insert(ROOT.into(), Vec::new());
+    for c in &separate {
+        kids_of.insert(c.clone(), Vec::new());
+    }
+    for n in &graph.nodes {
+        kids_of
+            .get_mut(owner[&n.id].as_str())
+            .expect("an owner is separate")
+            .push(n.id.clone());
+    }
+    let children = kids_of;
+    let up_owner = |id: &str| -> Result<Vec<String>, String> {
+        let mut chain = vec![id.to_string()];
+        while chain.last().map(String::as_str) != Some(ROOT) {
+            let last = chain.last().expect("one");
+            chain.push(owner.get(last).cloned().unwrap_or_else(|| ROOT.to_string()));
+        }
+        Ok(chain)
+    };
+    let mut edges = Vec::with_capacity(graph.edges.len());
+    for (i, e) in graph.edges.iter().enumerate() {
+        let target = e.target.clone().expect("resolved");
+        let (lca, source_chain, target_chain) = classify(&up_owner, &e.source, &target)?;
         edges.push(EdgeInfo {
             source: e.source.clone(),
             target,
             lca,
-            source_chain: us[1..at].to_vec(),
-            target_chain: ut[1..tat].to_vec(),
+            source_chain,
+            target_chain,
+            true_lca: original[i].clone(),
         });
     }
     let mut at_level: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -206,13 +283,13 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
             entering.entry(x.clone()).or_default().push(i);
         }
     }
-    // Levels by height.
+    // Levels by height in the tree of the separate containers.
     let containers: Vec<String> = std::iter::once(ROOT.to_string())
         .chain(
             graph
                 .nodes
                 .iter()
-                .filter(|n| is_container(&n.id))
+                .filter(|n| separate.contains(&n.id))
                 .map(|n| n.id.clone()),
         )
         .collect();
@@ -220,13 +297,13 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
     // Deepest first: by the depth of the chain to the root.
     let mut by_depth: Vec<(usize, &String)> = Vec::new();
     for c in &containers {
-        by_depth.push((up(c)?.len(), c));
+        by_depth.push((up_owner(c)?.len(), c));
     }
     by_depth.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     for (_, c) in &by_depth {
         let h = children[c.as_str()]
             .iter()
-            .filter(|k| is_container(k))
+            .filter(|k| separate.contains(*k))
             .map(|k| height[k.as_str()] + 1)
             .max()
             .unwrap_or(0);
@@ -243,6 +320,9 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
     };
     base.separate_containers = false;
     Ok(Prepared {
+        vertical: orientation.vertical(),
+        reversed: orientation.reversed(),
+        simple: false,
         children,
         levels,
         edges,
@@ -251,6 +331,7 @@ pub fn prepare(graph: &Graph, options: &LayoutOptions) -> Result<Prepared, Strin
         leaving,
         base,
         parent,
+        owner,
     })
 }
 
@@ -365,6 +446,18 @@ fn level_places(
 /// The child of `container` that holds `node` (`node` itself when it is one).
 fn lift(prep: &Prepared, container: &str, node: &str) -> String {
     let mut cur = node;
+    while let Some(o) = prep.owner.get(cur) {
+        if o == container {
+            return cur.to_string();
+        }
+        cur = o;
+    }
+    node.to_string()
+}
+
+/// `lift` in the hierarchy as it is (the child of `container` that holds `node`, however deep the hybrid containers are).
+fn lift_original(prep: &Prepared, container: &str, node: &str) -> String {
+    let mut cur = node;
     while let Some(p) = prep.parent.get(cur) {
         if p == container {
             return cur.to_string();
@@ -383,6 +476,74 @@ pub struct Plan {
     keys: BTreeMap<String, f64>,
     /// By edge: the edge runs against the flow in the level where its ends part (the cycle break of the plan reverses it).
     back: Vec<bool>,
+    /// By (container, edge): the place across the flow of the edge's border node in the container's plan, from the global order
+    /// of `hierarchy_order` (empty for the proxy plan).
+    border: BTreeMap<(String, usize), f64>,
+    /// By container: its children in columns (the ranks of its plan without dummies and border nodes), in order across the flow.
+    columns: BTreeMap<String, Vec<Vec<String>>>,
+}
+
+/// The plan from the global order: the plans of all areas after the order-only placement and the hierarchical sweep
+/// (`crate::ordered_plans`). The edges that run against the flow are the links the cycle break of the area where the ends part
+/// reversed; the order of the ports of a container is the order of its border nodes. `None` when the layout does not get to
+/// the sweep or an area is missing.
+pub fn plan_global(graph: &Graph, prep: &Prepared, options: &LayoutOptions) -> Option<Plan> {
+    let plain = LayoutOptions {
+        separate_containers: false,
+        ..options.clone()
+    };
+    let plans = crate::ordered_plans(graph, &plain)?;
+    let by_id: BTreeMap<&str, usize> = graph
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i))
+        .collect();
+    let mut back = vec![false; prep.edges.len()];
+    for (i, info) in prep.edges.iter().enumerate() {
+        let area = plans.get(&info.true_lca)?;
+        let a = lift_original(prep, &info.true_lca, &info.source);
+        let b = lift_original(prep, &info.true_lca, &info.target);
+        back[i] = area.reversed_links.contains(&(a, b));
+    }
+    let mut border = BTreeMap::new();
+    for (container, area) in &plans {
+        let at: BTreeMap<&str, usize> = area
+            .ranks
+            .iter()
+            .flat_map(|r| r.iter().enumerate().map(|(p, d)| (d.as_str(), p)))
+            .collect();
+        for (edge, dummy) in &area.borders {
+            if let (Some(&i), Some(&p)) = (by_id.get(edge.as_str()), at.get(dummy.as_str())) {
+                border.insert((container.clone(), i), p as f64);
+            }
+        }
+    }
+    let mut columns = BTreeMap::new();
+    for (container, area) in &plans {
+        let Some(kids) = prep.children.get(container) else {
+            continue;
+        };
+        let known: std::collections::BTreeSet<&str> = kids.iter().map(String::as_str).collect();
+        let cols: Vec<Vec<String>> = area
+            .ranks
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .filter(|id| known.contains(id.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|r| !r.is_empty())
+            .collect();
+        columns.insert(container.clone(), cols);
+    }
+    Some(Plan {
+        keys: BTreeMap::new(),
+        back,
+        border,
+        columns,
+    })
 }
 
 /// Builds the plan (see the module text).
@@ -412,11 +573,22 @@ pub fn plan(prep: &Prepared) -> Plan {
             back[e] = flag;
         }
     }
-    Plan { keys, back }
+    Plan {
+        keys,
+        back,
+        border: BTreeMap::new(),
+        columns: BTreeMap::new(),
+    }
 }
 
 /// The order of the ports of a container, by edge index: by the place of the child that holds the far end where the ends part.
-fn ordered_ports(prep: &Prepared, plan: &Plan, list: &[usize], entering: bool) -> Vec<usize> {
+fn ordered_ports(
+    prep: &Prepared,
+    plan: &Plan,
+    container: &str,
+    list: &[usize],
+    entering: bool,
+) -> Vec<usize> {
     let mut keyed: Vec<(f64, usize)> = list
         .iter()
         .map(|&e| {
@@ -427,6 +599,9 @@ fn ordered_ports(prep: &Prepared, plan: &Plan, list: &[usize], entering: bool) -
             } else {
                 &info.target
             };
+            if let Some(&place) = plan.border.get(&(container.to_string(), e)) {
+                return (place, e);
+            }
             let part = lift(prep, &info.lca, far);
             (plan.keys.get(&part).copied().unwrap_or(0.5), e)
         })
@@ -468,7 +643,7 @@ pub fn layout_container(
             )
             .copied()
             .collect();
-        ordered_ports(prep, plan, &list, entering)
+        ordered_ports(prep, plan, container, &list, entering)
     };
     let entering = by_layout(true);
     let leaving = by_layout(false);
@@ -476,6 +651,13 @@ pub fn layout_container(
     // The container with its children, and for every edge across its border the far end as a node outside it: the layout
     // places the border ports itself (border nodes in the extra ranks of its sides), and the far ends stand in the order of the
     // plan (the first of the entering and of the leaving ones first, each after its predecessor).
+    if prep.simple {
+        let mut result = simple::layout(
+            graph, prep, plan, node_index, container, done, options, at_level, &entering, &leaving,
+        )?;
+        result.nanos = crate::elapsed_nanos(started);
+        return Ok(result);
+    }
     let mut sub = graph.shell();
     // The axis is the same everywhere (`prepare`), and the entries of the container map name nodes this graph does not have.
     sub.container_directions.clear();
@@ -489,7 +671,11 @@ pub fn layout_container(
     }
     for k in kids {
         let mut node = node_index[k.as_str()].clone();
-        node.parent_id = wrapped.then(|| container.to_string());
+        // A child of the container hangs below it; one inside a hybrid container keeps its parent.
+        node.parent_id = match node.parent_id.as_deref() {
+            Some(p) if p != container => node.parent_id.clone(),
+            _ => wrapped.then(|| container.to_string()),
+        };
         sub.nodes.push(node);
         if let Some(r) = done.get(k) {
             sub_options.node_sizes.insert(
@@ -606,8 +792,12 @@ pub fn layout_container(
     sub.ports = ports;
     sub.edge_ports = edge_ports;
     let all: BTreeSet<String> = sub.nodes.iter().map(|n| n.id.clone()).collect();
-    let laid = crate::compute(&sub, None, &all, &sub_options)
+    let build_nanos = crate::elapsed_nanos(started);
+    let compute_started = crate::stage_timer_start();
+    let (laid, counters) = crate::compute_counted(&sub, None, &all, &sub_options)
         .map_err(|m| format!("container {container}: {m}"))?;
+    let compute_nanos = crate::elapsed_nanos(compute_started);
+    let post_started = crate::stage_timer_start();
     let mut result = ContainerResult::default();
     // What a container reports as a problem (a route through a node, an unrouted edge); the notes about its channels are left out.
     result.notes = laid
@@ -674,6 +864,20 @@ pub fn layout_container(
         }
         result.routes.insert(e, points);
     }
+    let ac = &counters.abstract_completion;
+    result.phases = vec![
+        ("build", build_nanos),
+        ("compute", compute_nanos),
+        ("placement", counters.placement_nanos),
+        ("portResolution", counters.port_resolution_nanos),
+        ("routing", counters.routing_nanos),
+        ("abstractPlan", ac.abstract_plan_nanos),
+        ("growth", ac.growth_nanos),
+        ("construction", ac.construction_nanos),
+        ("fallbackRouting", ac.fallback_nanos),
+        ("finalization", ac.finalization_nanos),
+        ("post", crate::elapsed_nanos(post_started)),
+    ];
     result.nanos = crate::elapsed_nanos(started);
     Ok(result)
 }
@@ -760,20 +964,49 @@ pub struct Stats {
     pub container_work_nanos: u64,
     pub assemble_nanos: u64,
     pub containers: usize,
+    /// The plan came from the global order (`plan_global`), not the proxy.
+    pub global_plan: bool,
+    /// The phases of the root's own layout.
+    pub root_phases: Vec<(&'static str, u64)>,
 }
 
 /// The whole layout: `Err(reason)` when the option does not apply (the caller lays out as a whole).
+/// What differs between the versions of the layout of a container the spike measures.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Variant {
+    /// Lay out the containers without the layout pipeline (`simple`).
+    pub simple: bool,
+    /// Hybrid: a container with fewer children than `.0`, or more than `.1` edges across its border per child, is laid out in its
+    /// parent's layout (not a unit of its own). `None`: every container is one.
+    pub hybrid: Option<(usize, usize)>,
+}
+
 pub fn compute_with(
     graph: &Graph,
     options: &LayoutOptions,
     run: LevelRunner<'_>,
 ) -> Result<(Snapshot, Stats), String> {
+    compute_with_variant(graph, options, run, Variant::default())
+}
+
+/// `compute_with` in one of the versions.
+pub fn compute_with_variant(
+    graph: &Graph,
+    options: &LayoutOptions,
+    run: LevelRunner<'_>,
+    variant: Variant,
+) -> Result<(Snapshot, Stats), String> {
     let mut stats = Stats::default();
     let started = crate::stage_timer_start();
-    let prep = prepare(graph, options)?;
+    let mut prep = prepare(graph, options, variant.hybrid)?;
+    prep.simple = variant.simple;
     stats.prepare_nanos = crate::elapsed_nanos(started);
     let started = crate::stage_timer_start();
-    let plan = plan(&prep);
+    let (plan, global) = match plan_global(graph, &prep, options) {
+        Some(p) => (p, true),
+        None => (plan(&prep), false),
+    };
+    stats.global_plan = global;
     stats.plan_nanos = crate::elapsed_nanos(started);
     let node_index: BTreeMap<&str, &Node> =
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -790,6 +1023,9 @@ pub fn compute_with(
         for (c, r) in level.iter().zip(results) {
             let r = r?;
             stats.container_work_nanos = stats.container_work_nanos.saturating_add(r.nanos);
+            if c == ROOT {
+                stats.root_phases = r.phases.clone();
+            }
             done.insert(c.clone(), r);
         }
         stats.containers += level.len();
@@ -820,18 +1056,32 @@ fn assemble(
             boxes.insert(id.clone(), b.clone());
         }
     }
-    // Absolute origin of every container, outermost first (a container's box is known once its parent's origin is).
+    // Absolute origin of every container (separate or hybrid): its parent's origin and its box.
     let mut origin: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     origin.insert(ROOT, (0., 0.));
-    for level in prep.levels.iter().rev() {
-        for c in level {
-            if c == ROOT {
-                continue;
+    let mut pending: Vec<&str> = prep
+        .parent
+        .values()
+        .map(String::as_str)
+        .filter(|p| *p != ROOT)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|c| {
+            let p = prep.parent[*c].as_str();
+            match origin.get(p).copied() {
+                Some((px, py)) => {
+                    let b = &boxes[*c];
+                    origin.insert(c, (px + b.x, py + b.y));
+                    false
+                }
+                None => true,
             }
-            let p = prep.parent[c.as_str()].as_str();
-            let (px, py) = origin[p];
-            let b = &boxes[c.as_str()];
-            origin.insert(c.as_str(), (px + b.x, py + b.y));
+        });
+        if pending.len() == before {
+            break;
         }
     }
     // The level of a container is below its parent's: walk the levels from the root down.

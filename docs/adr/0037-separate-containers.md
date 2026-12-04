@@ -1,7 +1,7 @@
 # ADR 0037: Separate containers (compositional layout per container)
 
 Date: 2026-12-03.
-Status: proposed (draft after a spike). Built as a spike behind `LayoutOptions::separateContainers` (provisional, off; omitted
+Status: proposed (draft after two rounds of a spike). Built as a spike behind `LayoutOptions::separateContainers` (provisional, off; omitted
 when off). No default changes.
 
 Related: [ADR 0036](https://github.com/intentweave/arqlet/blob/factor10-spike/docs/adr/0036-layout-factor-ten.md) (approach 3,
@@ -117,3 +117,26 @@ unresolved edge, an edge at a container, and a layout that continues an earlier 
 - Patch, toggle and caching on the container results; the thread count in the import request; WASM measurement (serial).
 - Measured on one synthetic form and three small real views, on a loaded machine; an idle machine and a real export (kept
   outside the repository) are needed before any claim.
+
+## Round 2 (2026-12-04)
+
+Details and numbers: the section "Round 2" of the [results file](../../benchmarks/results/separate-containers-20261203.md).
+
+1. **Root level at 24k:** 7.8 s of the 12.3 s are the root's own layout, 35 % placement (with the dummies of the long edges) and 64 % routing
+   (construction 2.6 s, abstract plan 1.4 s, growth 0.9 s); the stub nodes are not a separate cost. The assembly adds 1.4 to 1.7 s, serial.
+2. **Global order:** `layout::ordered_plans` (the order-only placement and `hierarchical_sweep`, stopped before the placement with
+   coordinates) gives ranks, the order of the border nodes (the order of the ports) and the edges the cycle break reverses. It costs 15 % to 20 % of the
+   default's time (173 ms at 3k, 972 ms at 12k, 3.1 s at 24k), less than half of the placement's 37 %, and replaces the proxy plan. Crossings against round 1: -2.6 %
+   (3k), +1.2 % (12k), +4.2 % (24k): no gain where it matters.
+3. **No pipeline (`Variant::simple`):** ports on the child blocks (leaves get slots, blocks their own ports), columns from the ranks, channels with constrained
+   left-edge colouring and two corridors, at most 2 bends (neighbouring columns) or 4. Valid (0 hits) and 4x to 4.3x faster than the default at 12k and 24k,
+   but 2.4x to 4.2x the crossings and 2.2x the bends.
+4. **Hybrid (`Variant::hybrid = (m, k)`):** a container with fewer than m children or more than k crossing edges per child is laid out in its parent's layout. The
+   extreme (9, inf) reproduces the default drawing exactly. With the files separate and everything above absorbed, (0, 2): crossings +0.8 % to +4 %, bends +20 %,
+   area 0.9x, time 1.0x to 1.2x (1 thread) and 0.7x to 0.9x (8 threads) of the default at 3k and 12k. The thresholds are chosen from the synthetic form
+   (a file: 8 children, 0.9 crossing edges per child; a directory 2.8; a package 10); that is a property of this one form.
+5. **Verdict:** none of the versions passes the quality gate against the default (bends +13 % at best), and none gives the factor ten; the compositional layout
+   as built gives a factor of 1.5 to 2.3 on 8 threads (pipeline), 4 (simple, poor drawing) or about 1 (hybrid). The serial parts (global order 15 %,
+   assembly 7 %, root layout) bound it. Open: the port sweep (not built), a root layout that does not route 4 000 long edges through the pipeline (the corridor router of
+   `simple` at the root only, with the pipeline below), the assembly (`finish_routes` for all edges at once), a better track order for `simple` (its crossings), and an
+   idle machine.

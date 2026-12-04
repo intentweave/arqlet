@@ -122,6 +122,8 @@ struct Run<'a> {
     /// narrow, so that the routing of the same drawing starts from it. The next `route_all` takes it, whichever engine it
     /// uses; the construction checks that boxes and ports are those it was computed on.
     prepared: Option<constructive::Preparation>,
+    /// Provisional (`separateContainers`): stop after the hierarchical sweep with the plans of that order (`ordered_plans`).
+    plans_only: bool,
     #[cfg(test)]
     disable_phase_reuse: bool,
     #[cfg(test)]
@@ -326,6 +328,7 @@ impl<'a> Run<'a> {
             capacity_seeds: Vec::new(),
             pins: Default::default(),
             prepared: None,
+            plans_only: false,
             #[cfg(test)]
             disable_phase_reuse: false,
             #[cfg(test)]
@@ -1520,7 +1523,9 @@ fn compute_mode_plain(
         match compute_requested(graph, previous, dirty, optimize, options, run) {
             // A declined local toggle is the runtime's to answer (it lays the view out as before), not a reason to leave
             // single pass.
-            Err(Abort::Failed(reason)) if reason.starts_with(LOCAL_TOGGLE_DECLINED) => {
+            Err(Abort::Failed(reason))
+                if reason.starts_with(LOCAL_TOGGLE_DECLINED) || reason == PLANS_ONLY =>
+            {
                 return Err(Abort::Failed(reason))
             }
             Err(Abort::Failed(reason)) => {
@@ -3875,6 +3880,19 @@ pub fn layered_plans(graph: &Graph, options: &LayoutOptions) -> layered_plan::La
     }
 }
 
+const PLANS_ONLY: &str = "internal: plans only";
+
+/// Provisional (`separateContainers`, ADR 0037): the plans of all layered areas after the order-only placement and the
+/// hierarchical sweep (ranks, chains, border and side nodes, order; no coordinates), without the placement, the growth and the
+/// routing that follow. `None` when the layout does not reach the sweep (the views the option does not apply to).
+pub fn ordered_plans(graph: &Graph, options: &LayoutOptions) -> Option<layered_plan::LayeredPlans> {
+    let mut run = Run::new(&|| false);
+    run.plans_only = true;
+    let all: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+    let _ = compute_mode(graph, None, &all, 0, options, &mut run);
+    (!run.plans.is_empty()).then_some(run.plans)
+}
+
 /// Provisional (experimental layered construction): the routes the construction builds for a drawing, from the ports the
 /// layout resolves for it (not from the published ports, which take the ends of the finished routes).
 pub fn layered_constructed_routes(
@@ -5636,6 +5654,9 @@ fn compute_once(
                     0
                 },
             );
+            if run.plans_only {
+                return Err(Abort::Failed(PLANS_ONLY.into()));
+            }
             let hierarchy_improved = after < before;
             if hierarchy_improved {
                 // Single pass keeps the border ranks the sweep agreed across container borders; the placement improves only

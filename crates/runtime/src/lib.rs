@@ -4193,6 +4193,11 @@ fn candidate_ids(jobs: &[Job]) -> Vec<CandidateId> {
 }
 
 static IMPORT_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+static IMPORT_SIMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static IMPORT_HYBRID_LEAST: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+static IMPORT_HYBRID_PER_CHILD: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
 static SEPARATE_STATS: std::sync::Mutex<Option<arqlet_layout::separate::Stats>> =
     std::sync::Mutex::new(None);
 
@@ -4204,6 +4209,18 @@ pub fn set_import_threads(threads: usize) {
         threads.clamp(1, MAX_THREADS),
         std::sync::atomic::Ordering::Relaxed,
     );
+}
+
+/// Provisional (ADR 0037, spike): lay the containers out without the layout pipeline (`arqlet_layout::separate::Variant`).
+pub fn set_import_simple(simple: bool) {
+    IMPORT_SIMPLE.store(simple, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Provisional (ADR 0037, spike): the hybrid threshold (`arqlet_layout::separate::Variant::hybrid`); `None` turns it off.
+pub fn set_import_hybrid(hybrid: Option<(usize, usize)>) {
+    let (least, per_child) = hybrid.unwrap_or((usize::MAX, usize::MAX));
+    IMPORT_HYBRID_LEAST.store(least, std::sync::atomic::Ordering::Relaxed);
+    IMPORT_HYBRID_PER_CHILD.store(per_child, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn import_threads() -> usize {
@@ -4223,9 +4240,30 @@ pub fn layout_separate(
     options: &LayoutOptions,
     threads: usize,
 ) -> Result<Snapshot, String> {
-    let (snapshot, stats) = arqlet_layout::separate::compute_with(graph, options, &|items, f| {
-        parallel_map(items, threads, |c| f(c))
-    })?;
+    let variant = {
+        let least = IMPORT_HYBRID_LEAST.load(std::sync::atomic::Ordering::Relaxed);
+        let per_child = IMPORT_HYBRID_PER_CHILD.load(std::sync::atomic::Ordering::Relaxed);
+        arqlet_layout::separate::Variant {
+            simple: IMPORT_SIMPLE.load(std::sync::atomic::Ordering::Relaxed),
+            hybrid: (least != usize::MAX).then_some((least, per_child)),
+        }
+    };
+    layout_separate_variant(graph, options, threads, variant)
+}
+
+/// `layout_separate` in a given version of the layout of a container (`arqlet_layout::separate::Variant`).
+pub fn layout_separate_variant(
+    graph: &Graph,
+    options: &LayoutOptions,
+    threads: usize,
+    variant: arqlet_layout::separate::Variant,
+) -> Result<Snapshot, String> {
+    let (snapshot, stats) = arqlet_layout::separate::compute_with_variant(
+        graph,
+        options,
+        &|items, f| parallel_map(items, threads, |c| f(c)),
+        variant,
+    )?;
     if let Ok(mut last) = SEPARATE_STATS.lock() {
         *last = Some(stats);
     }

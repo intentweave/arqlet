@@ -255,3 +255,81 @@ fn flat_graph_and_empty_containers_work() {
         .contains("laid out on its own"));
     assert_eq!(s["routes"].as_array().unwrap().len(), 2);
 }
+
+/// The versions of the layout of a container: the layout pipeline with the global order (the default of the option), without the
+/// pipeline (`simple`), and with hybrid containers.
+fn variants() -> Vec<(&'static str, arqlet_layout::separate::Variant)> {
+    use arqlet_layout::separate::Variant;
+    vec![
+        ("pipeline", Variant::default()),
+        (
+            "simple",
+            Variant {
+                simple: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "hybrid",
+            Variant {
+                hybrid: Some((0, 2)),
+                ..Default::default()
+            },
+        ),
+        (
+            "hybrid-small",
+            Variant {
+                hybrid: Some((5, 1000)),
+                ..Default::default()
+            },
+        ),
+    ]
+}
+
+#[test]
+fn every_version_is_identical_for_one_and_eight_threads_and_valid() {
+    let graph = typed(view());
+    for (name, variant) in variants() {
+        let one = arqlet_runtime::layout_separate_variant(&graph, &options(), 1, variant)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let eight =
+            arqlet_runtime::layout_separate_variant(&graph, &options(), 8, variant).unwrap();
+        assert_eq!(
+            serde_json::to_string(&one).unwrap(),
+            serde_json::to_string(&eight).unwrap(),
+            "{name}"
+        );
+        assert!(
+            one.geometry_issues.is_empty(),
+            "{name}: {:?}",
+            one.geometry_issues
+        );
+        let m = arqlet_layout::published_metrics(&one).unwrap();
+        assert_eq!(m.line_node_hits, 0, "{name}");
+        assert_eq!(m.sibling_overlaps, 0, "{name}");
+        // Every edge from its source to its target, in logical direction.
+        let rects = absolute(&one);
+        let routes: BTreeMap<&str, &arqlet_model::Route> =
+            one.routes.iter().map(|r| (r.id.as_str(), r)).collect();
+        assert_eq!(one.routes.len(), one.graph.edges.len(), "{name}");
+        let on = |r: &Rect, p: &arqlet_model::Point| {
+            p.x >= r.x - 1.
+                && p.x <= r.x + r.width + 1.
+                && p.y >= r.y - 1.
+                && p.y <= r.y + r.height + 1.
+        };
+        for e in one.graph.edges.iter() {
+            let r = routes[e.id.as_str()];
+            assert!(
+                on(&rects[&e.source], r.points.first().unwrap()),
+                "{name}: {} start",
+                e.id
+            );
+            assert!(
+                on(&rects[e.target.as_ref().unwrap()], r.points.last().unwrap()),
+                "{name}: {} end",
+                e.id
+            );
+        }
+    }
+}

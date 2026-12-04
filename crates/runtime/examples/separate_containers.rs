@@ -220,7 +220,7 @@ fn main() {
                 count,
                 args[2].parse().unwrap(),
                 args[3].parse().unwrap(),
-                false,
+                args.get(4).map(String::as_str) == Some("skip-default"),
             )
         }
         Some("file") => {
@@ -260,6 +260,13 @@ fn main() {
             ..Default::default()
         };
         arqlet_runtime::set_import_threads(t);
+        arqlet_runtime::set_import_hybrid(std::env::var("SEPARATE_HYBRID").ok().and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        }));
+        arqlet_runtime::set_import_simple(
+            std::env::var("SEPARATE_VARIANT").is_ok_and(|v| v == "simple"),
+        );
         let mut best = f64::MAX;
         let mut times = vec![];
         let mut snapshot: Option<Snapshot> = None;
@@ -311,7 +318,8 @@ fn main() {
                 "prepareMs": ns(st.prepare_nanos), "planMs": ns(st.plan_nanos),
                 "levelsMs": st.level_nanos.iter().map(|n| ns(*n)).collect::<Vec<_>>(),
                 "innerWallMs": ns(inner), "rootMs": ns(root), "assembleMs": ns(st.assemble_nanos),
-                "containerWorkMs": ns(st.container_work_nanos), "containers": st.containers,
+                "containerWorkMs": ns(st.container_work_nanos), "containers": st.containers, "globalPlan": st.global_plan,
+                "rootPhasesMs": st.root_phases.iter().map(|(k, v)| json!([k, ns(*v)])).collect::<Vec<_>>(),
             })
         });
         let diagnostics: Vec<&String> = s
