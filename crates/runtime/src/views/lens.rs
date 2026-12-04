@@ -23,8 +23,8 @@
 //! **Which source takes a snapshot.** Always the same data set, never silently another: the ids must be equal (both absent counts),
 //! the origins equal; a snapshot of the source's own revision needs the digest to be equal too (the same graph); a snapshot of an
 //! older revision restores the view as it was, behind the source, and it catches up like any view (below); a snapshot ahead of the
-//! source is refused. A lens the source has under the snapshot's name with another key is refused; one it lacks is registered from
-//! the snapshot.
+//! source is refused. A lens the source has under the snapshot's name with another key is refused; one it lacks stays unregistered (the
+//! view holds its own copy of the definition; opening a view needs the source only shared).
 //!
 //! **Catch-up.** A source write leaves a lens view behind. When it answers its next request it takes the new revision; when the
 //! graph changed, the next `overview` request carries the new graph, as a session given a new graph does: without `start` the lens
@@ -87,6 +87,11 @@ fn failed(error: impl Into<String>) -> Value {
 }
 
 impl Source {
+    /// The whole graph, shared (for the lens set's export).
+    pub(crate) fn graph_shared(&self) -> Arc<Graph> {
+        self.graph()
+    }
+
     /// The registered lenses, name to definition.
     pub fn lenses(&self) -> &std::collections::BTreeMap<String, Arc<Value>> {
         &self.lenses
@@ -611,7 +616,7 @@ impl View {
                 "same revision {revision} but another graph (digest differs)"
             )));
         }
-        // The lens: the source's under that name must be the snapshot's; one it lacks is registered from the snapshot.
+        // The lens: the source's under that name must be the snapshot's; one it lacks stays unregistered (the view keeps the snapshot's copy).
         let lens = &snap["lens"];
         let name = lens["name"]
             .as_str()

@@ -154,10 +154,8 @@ impl SharedViewStore {
     /// Opens a source on a graph (`{"graph": {...}}`); answers `{ok, source, sourceRevision, nodes, edges}`.
     pub fn open_source(&self, request: &str) -> String {
         if request.contains("\"lensSet\"") {
-            if let Some(set) =
-                crate::protocol::peek_field(request, "lensSet").filter(|s| !s.is_null())
-            {
-                return self.open_lens_set(request, &set);
+            if let Some(answer) = self.open_lens_set(request) {
+                return answer;
             }
         }
         let opened = guarded(|| Source::open(request));

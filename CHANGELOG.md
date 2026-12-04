@@ -5,6 +5,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Several lenses of one graph open at once as views over a source, a snapshot per lens view (#430, #366 step 3; provisional, opt-in).** A source holds named lenses
+  (`openSource(graph, {lenses})`, `source.setLenses({name: lens | null})`, ADR 0034) and `source.openView({lens: name, overview?})` opens one lens view per lens: a view whose drawing is that lens's overview on the source's whole
+  graph, sharing the graph with the source and every other view (the overview session holds the source's `Arc`, no copy). `view.overview(request)` answers, byte for byte, what a session given the same graph, `lenses` and `lens`
+  answers to the same requests (plus `sourceRevision`); opening another lens lays out only that view, and the open views each keep their own drawing, so there is no switch to pay for (a session pays a new overview).
+  `view.exportLens()` is a lean snapshot that names the source (`id`, `origin`: the digest of the graph it was opened with, `digest`, `revision`) and holds the descriptor, the lens definition, the overview's state and the drawing;
+  `source.openView({snapshot})` restores exactly what was exported (not a drawing made again from the descriptor: a snapshot carries the drawing, the descriptor a fresh one), on a source of the same revision; a snapshot of an older revision
+  is restored behind and catches up (the next `overview` carries the new graph, from the places with `start: {carry: true}`); a snapshot ahead of the source, of another id or origin, of the same revision but another graph, or whose
+  lens name has another definition here is refused with the reason, never silently. `source.exportLenses({full: true})` and `engine.openSource(null, {lensSet})` carry the graph for a host without a shared source (the split deployment); the layered
+  session snapshot (`export`, `load`) is unchanged. A write leaves lens views behind; `layoutOn: 'write'` lays them out after the write. The descriptor of a lens view has `lens`, `lensKey` and `overview` and no `limit`. A lens view has no
+  layered drawing (`scene`, `toggle`, a view's `query` are refused with that reason). Through `@arqlet/node`, the WASM engine and its worker (typed in `wasm-client.d.ts`); no new FFI function and no contract type changed. Defaults, default answers and fingerprints are unchanged.
+  Measured (synthetic, a heavily loaded M3, `benchmarks/results/lenses-as-views-20261204.md`): at 100k nodes an idle lens view holds nothing, a laid-out one 97 to 119 MB (the hierarchy is a copy of the graph with groups: the extra lens view costs about the source, a session
+  234 MB), the first overview of a lens view is what a session pays (6.7 to 15 s), the lean snapshot is 16 to 25 MB (exported in 0.3 to 0.4 s, imported in 0.5 s), the full set of three views 94 MB (3.2 s to open). Not built: a per-lens cache keyed by the source revision (#376), the focus and cut depth as view state
+  (#356), `query`, `details` and `find` on a lens view, a hierarchy that shares the graph.
 - **Layout on demand for views over a source, and the source's staging shared by its views (#366, step 2; provisional).** A write to a source never lays a view out; it was
   already so (each view caught up on the first request that reached it, the writes behind as one catch-up), and now it is an option with names. `source.openView({limit, layoutOn})`
   (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default): `'request'` (default, unchanged), `'write'` (the write catches the views up, its answer lists them in

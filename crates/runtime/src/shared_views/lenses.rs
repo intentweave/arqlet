@@ -34,9 +34,11 @@ impl SharedViewStore {
                 .collect();
             (src, views)
         };
-        let (source, lenses) = match src.read() {
+        // The graph goes into the text as it serializes, never as a JSON value (a large graph's value is many times its text).
+        let (source, graph, lenses) = match src.read() {
             Ok(guard) => (
-                guard.snapshot_source(full),
+                guard.snapshot_source(false),
+                full.then(|| serde_json::to_string(&*guard.graph_shared()).unwrap_or_default()),
                 guard
                     .lenses()
                     .iter()
@@ -45,6 +47,11 @@ impl SharedViewStore {
             ),
             Err(_) => return failed("source"),
         };
+        let mut source = source.to_string();
+        if let Some(graph) = graph {
+            source.pop();
+            source.push_str(&format!(",\"graph\":{graph}}}"));
+        }
         let mut snapshots = Vec::new();
         for view in &views {
             let done = parse_answer(&self.view_run(*view, r#"{"op":"exportLens"}"#));
@@ -55,69 +62,126 @@ impl SharedViewStore {
             }
             snapshots.push(done["snapshot"].clone());
         }
-        json!({"ok": true, "views": views, "snapshot": {"kind": "lensSet", "version": SET_VERSION,
-            "source": source, "lenses": lenses, "views": snapshots}})
-        .to_string()
+        format!(
+            "{{\"ok\":true,\"views\":{},\"snapshot\":{{\"kind\":\"lensSet\",\"version\":{SET_VERSION},\"source\":{source},\"lenses\":{},\"views\":{}}}}}",
+            json!(views),
+            json!(lenses),
+            Value::Array(snapshots)
+        )
     }
 
     /// `openSource({lensSet, sharedStaging?})`: a source on the graph of a full set, at the set's revision and with the set's lenses, and
     /// its lens views restored (`views: [{view, ...}]`, in the set's order). Refused (and nothing stays open) when the set has no graph,
-    /// when the graph is not the one its digest names, or when a view's snapshot is.
-    pub(super) fn open_lens_set(&self, request: &str, set: &Value) -> String {
+    /// when the graph is not the one its digest names, or when a view's snapshot is. `None` when the request has no `lensSet`.
+    /// The set is read as text: the graph and the snapshots are handed on as they are, never as a JSON value of the whole set.
+    pub(super) fn open_lens_set(&self, request: &str) -> Option<String> {
+        #[derive(serde::Deserialize)]
+        struct Request<'a> {
+            #[serde(borrow, rename = "lensSet")]
+            lens_set: Option<&'a serde_json::value::RawValue>,
+            #[serde(borrow)]
+            graph: Option<&'a serde_json::value::RawValue>,
+            #[serde(rename = "sharedStaging")]
+            shared_staging: Option<bool>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Set<'a> {
+            kind: Option<String>,
+            version: Option<u64>,
+            #[serde(borrow)]
+            source: Option<Named<'a>>,
+            #[serde(borrow)]
+            lenses: Option<&'a serde_json::value::RawValue>,
+            #[serde(borrow, default)]
+            views: Vec<&'a serde_json::value::RawValue>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Named<'a> {
+            id: Option<String>,
+            origin: Option<String>,
+            digest: Option<String>,
+            revision: Option<u64>,
+            #[serde(borrow)]
+            graph: Option<&'a serde_json::value::RawValue>,
+        }
         let fail = |error: String| json!({"ok": false, "error": error}).to_string();
-        if set["kind"] != json!("lensSet") || set["version"] != json!(SET_VERSION) {
-            return fail(format!(
+        let top: Request = match serde_json::from_str(request) {
+            Ok(top) => top,
+            Err(error) => return Some(fail(error.to_string())),
+        };
+        let raw = top.lens_set.filter(|r| r.get() != "null")?;
+        let set: Set = match serde_json::from_str(raw.get()) {
+            Ok(set) => set,
+            Err(error) => return Some(fail(format!("`lensSet` is not a lens set: {error}"))),
+        };
+        if set.kind.as_deref() != Some("lensSet") || set.version != Some(SET_VERSION) {
+            return Some(fail(format!(
                 "`lensSet` is not a lens set of version {SET_VERSION}"
+            )));
+        }
+        if top.graph.is_some_and(|g| g.get() != "null") {
+            return Some(fail(
+                "`graph` next to a lens set: the set holds the graph".into(),
             ));
         }
-        if crate::protocol::peek_field(request, "graph").is_some_and(|g| !g.is_null()) {
-            return fail("`graph` next to a lens set: the set holds the graph".into());
+        let Some(named) = set.source else {
+            return Some(fail("The lens set names no source".into()));
+        };
+        let (Some(graph), Some(revision), Some(origin)) = (
+            named.graph.filter(|g| g.get().starts_with('{')),
+            named.revision,
+            named.origin.as_ref(),
+        ) else {
+            return Some(fail("The lens set has no graph (export it with `full: true`): open the views on a source of the same data set instead".into()));
+        };
+        let mut open = format!(
+            "{{\"graph\":{},\"revision\":{revision},\"origin\":{}",
+            graph.get(),
+            json!(origin)
+        );
+        if let Some(lenses) = set.lenses {
+            open.push_str(&format!(",\"lenses\":{}", lenses.get()));
         }
-        let named = &set["source"];
-        if !named["graph"].is_object() {
-            return fail("The lens set has no graph (export it with `full: true`): open the views on a source of the same data set instead".into());
+        if let Some(id) = &named.id {
+            open.push_str(&format!(",\"id\":{}", json!(id)));
         }
-        let mut open = json!({"graph": named["graph"], "revision": named["revision"],
-            "origin": named["origin"], "lenses": set["lenses"]});
-        if let Some(id) = named.get("id").filter(|i| !i.is_null()) {
-            open["id"] = id.clone();
+        if let Some(staging) = top.shared_staging {
+            open.push_str(&format!(",\"sharedStaging\":{staging}"));
         }
-        if let Some(staging) = crate::protocol::peek_field(request, "sharedStaging") {
-            open["sharedStaging"] = staging;
-        }
-        let mut answer = parse_answer(&self.open_source(&open.to_string()));
+        open.push('}');
+        let mut answer = parse_answer(&self.open_source(&open));
+        drop(open);
         if answer["ok"] != json!(true) {
-            return answer.to_string();
+            return Some(answer.to_string());
         }
         let Some(sid) = answer["source"].as_u64() else {
-            return fail("The source was not opened".into());
+            return Some(fail("The source was not opened".into()));
         };
         let digest = {
             let src = self.book().sources.get(&sid).map(|e| Arc::clone(&e.source));
             src.and_then(|s| s.read().ok().map(|g| g.digest()))
         };
-        if digest.as_deref() != named["digest"].as_str() {
+        if digest != named.digest {
             self.close_source(sid);
-            return fail(
+            return Some(fail(
                 "The graph of the lens set is not the one its digest names (the set is damaged)"
                     .into(),
-            );
+            ));
         }
         let mut opened = Vec::new();
-        let empty = Vec::new();
-        for (n, snapshot) in set["views"].as_array().unwrap_or(&empty).iter().enumerate() {
-            let done =
-                parse_answer(&self.open_view(sid, &json!({"snapshot": snapshot}).to_string()));
+        for (n, snapshot) in set.views.iter().enumerate() {
+            let text = format!("{{\"snapshot\":{}}}", snapshot.get());
+            let done = parse_answer(&self.open_view(sid, &text));
             if done["ok"] != json!(true) {
                 self.close_source(sid);
-                return fail(format!(
+                return Some(fail(format!(
                     "The lens set's view {n} is refused: {}",
                     done["error"].as_str().unwrap_or("refused")
-                ));
+                )));
             }
             opened.push(done);
         }
         answer["views"] = Value::Array(opened);
-        answer.to_string()
+        Some(answer.to_string())
     }
 }
