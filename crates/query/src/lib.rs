@@ -16,6 +16,7 @@ mod functions;
 pub mod plan;
 pub mod store;
 pub mod value;
+pub mod write;
 
 pub use exec::{
     execute, execute_counted, execute_partial, execute_partial_report, Limits, ResultSet,

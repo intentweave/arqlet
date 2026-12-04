@@ -9,13 +9,14 @@ use arqlet_query::plan::{
     AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Shortest,
     SortKey,
 };
+use arqlet_query::write::{Target, WritePlan, WriteStep};
 use arqlet_query::Direction;
 use arqlet_query::{QueryError, Value};
 use decypher::hir::arena::{BindingId, ExprId, HirArenas};
 use decypher::hir::expr::{
     BinaryOp, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
 };
-use decypher::hir::ops::{AggregateItem, Operation, SortDirection, UnionOp};
+use decypher::hir::ops::{AggregateItem, Operation, SetItem, SortDirection, UnionOp};
 use decypher::hir::pattern::{
     GraphPattern, LabelExpr, NodePattern, PathSelector, RelationshipDirection, RelationshipLength,
 };
@@ -1256,6 +1257,268 @@ fn scalar(name: &str) -> Option<Function> {
         "length" => Function::Length,
         _ => return None,
     })
+}
+
+/// Provisional, spike (ADR 0036 draft): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
+/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v` and `DELETE`/`DETACH DELETE`
+/// follow, no `WITH` or `RETURN` after a write, one query part. Everything else is refused by name.
+pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
+    let hir = crate::checked_with(query, true)?;
+    let [part] = hir.parts.as_slice() else {
+        return Err(QueryError::unsupported(
+            "a write query with WITH or several parts is not supported in step 1 of the writes",
+        ));
+    };
+    let ops = &part.operations;
+    let is_write = |o: &Operation| {
+        matches!(
+            o,
+            Operation::Create(_) | Operation::Set(_) | Operation::Delete(_)
+        )
+    };
+    let first = ops
+        .iter()
+        .position(is_write)
+        .ok_or_else(|| QueryError::unsupported("a write query has no CREATE, SET or DELETE"))?;
+    // A query that ends in a write has a final `Finish` in the HIR (no RETURN).
+    let writes = &ops[first..];
+    let writes = match writes.split_last() {
+        Some((Operation::Finish, rest)) => rest,
+        _ => writes,
+    };
+    if let Some(bad) = writes.iter().find(|o| !is_write(o)) {
+        return Err(QueryError::unsupported(format!(
+            "{} after a write is not supported in step 1 (reads come first; RETURN after writes is a later step)",
+            format!("{bad:?}").split(['(', ' ', '{']).next().unwrap_or("?")
+        )));
+    }
+    let slots = hir.arenas.bindings.iter().count();
+    let mut lowering = Lowering {
+        arenas: &hir.arenas,
+        next_slot: slots,
+        bound: BTreeSet::new(),
+        sure: BTreeSet::new(),
+        in_optional: false,
+        ops: Vec::new(),
+        aliases: BTreeMap::new(),
+        grouped: Vec::new(),
+        distinct_return: false,
+        return_columns: None,
+    };
+    for op in &ops[..first] {
+        lowering.op(op)?;
+    }
+    let mut w = WriteLowering::default();
+    for op in writes {
+        match op {
+            Operation::Create(c) => w.create(&mut lowering, &c.pattern)?,
+            Operation::Set(set) => w.set(&mut lowering, &set.items)?,
+            Operation::Delete(d) => w.delete(&mut lowering, d.detach, &d.targets)?,
+            _ => unreachable!("checked above"),
+        }
+    }
+    let columns = w
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, (_, slot))| Column {
+            name: format!("c{i}"),
+            slot: *slot,
+        })
+        .collect();
+    let mut read_ops = lowering.ops;
+    read_ops.push(Op::Project {
+        items: w.items,
+        distinct: false,
+    });
+    let read = Plan {
+        slots: lowering.next_slot,
+        ops: read_ops,
+        columns,
+    };
+    available(&read, &hir.arenas)?;
+    Ok(WritePlan {
+        read,
+        steps: w.steps,
+    })
+}
+
+/// Lowers and builds the change of a write query over a store (`id_prefix`: see `arqlet_query::write`).
+pub fn run_write(
+    query: &str,
+    store: &dyn arqlet_query::GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: arqlet_query::Limits,
+    id_prefix: &str,
+) -> Result<arqlet_query::write::Change, QueryError> {
+    arqlet_query::write::build_change(&lower_write(query)?, store, params, limits, id_prefix)
+}
+
+#[derive(Default)]
+struct WriteLowering {
+    steps: Vec<WriteStep>,
+    /// The values the steps read: an expression per column of the read plan, with its slot.
+    items: Vec<(Expr, usize)>,
+    /// Binding slot of a node the query creates, to the index of its `CreateNode` step among the created nodes.
+    created: BTreeMap<usize, usize>,
+    created_nodes: usize,
+}
+
+impl WriteLowering {
+    fn column(&mut self, l: &mut Lowering, expr: Expr) -> usize {
+        if let Some(i) = self.items.iter().position(|(e, _)| *e == expr) {
+            return i;
+        }
+        let slot = l.fresh();
+        self.items.push((expr, slot));
+        self.items.len() - 1
+    }
+
+    fn props(
+        &mut self,
+        l: &mut Lowering,
+        map: Option<ExprId>,
+    ) -> Result<Vec<(String, usize)>, QueryError> {
+        l.props(map)?
+            .into_iter()
+            .map(|(k, e)| Ok((k, self.column(l, e))))
+            .collect()
+    }
+
+    /// The variable an expression names, as a target: a node the query created, or a column holding a node or relationship.
+    fn variable(&mut self, l: &mut Lowering, id: ExprId) -> Result<Target, QueryError> {
+        match &l.arenas.expressions.get(id).kind {
+            ExprKind::Binding(b) => self.binding(l, b.0),
+            _ => Err(QueryError::unsupported(
+                "a write names a variable (`n`, not an expression)",
+            )),
+        }
+    }
+
+    fn binding(&mut self, l: &mut Lowering, slot: usize) -> Result<Target, QueryError> {
+        if let Some(k) = self.created.get(&slot) {
+            return Ok(Target::Created(*k));
+        }
+        if !l.bound.contains(&slot) {
+            return Err(QueryError::unsupported(
+                "a write names a variable that no MATCH or CREATE before it binds",
+            ));
+        }
+        Ok(Target::Column(self.column(l, Expr::Slot(slot))))
+    }
+
+    fn create(&mut self, l: &mut Lowering, pattern: &GraphPattern) -> Result<(), QueryError> {
+        if !pattern.quantified.is_empty() || pattern.paths.iter().any(|p| p.binding.is_some()) {
+            return Err(QueryError::unsupported(
+                "CREATE of a path variable or a quantified pattern is not supported",
+            ));
+        }
+        let mut targets: Vec<Target> = Vec::new();
+        for node in &pattern.nodes {
+            let slot = node.binding.map(|b| b.0);
+            let known = slot.filter(|s| self.created.contains_key(s) || l.bound.contains(s));
+            if let Some(s) = known {
+                if !node.labels.is_empty() || node.properties.is_some() {
+                    return Err(QueryError::unsupported(
+                        "CREATE cannot give labels or properties to a variable that is bound already",
+                    ));
+                }
+                targets.push(self.binding(l, s)?);
+                continue;
+            }
+            let (label, _) = l.node_constraints(&NodePattern {
+                properties: None,
+                ..node.clone()
+            })?;
+            let props = self.props(l, node.properties)?;
+            let k = self.created_nodes;
+            self.created_nodes += 1;
+            self.steps.push(WriteStep::CreateNode { label, props });
+            if let Some(s) = slot {
+                self.created.insert(s, k);
+            }
+            targets.push(Target::Created(k));
+        }
+        for rel in &pattern.relationships {
+            if rel.type_expression.is_some()
+                || rel.types.len() != 1
+                || !matches!(rel.length, RelationshipLength::Single)
+            {
+                return Err(QueryError::unsupported(
+                    "CREATE of a relationship needs exactly one type and a single hop",
+                ));
+            }
+            let kind = l
+                .arenas
+                .relationship_types
+                .name_of(rel.types[0])
+                .unwrap_or("")
+                .to_string();
+            let (from, to) = match rel.direction {
+                RelationshipDirection::LeftToRight => (targets[rel.left], targets[rel.right]),
+                RelationshipDirection::RightToLeft => (targets[rel.right], targets[rel.left]),
+                _ => {
+                    return Err(QueryError::syntax(
+                        "CREATE of a relationship needs a direction (`->` or `<-`)",
+                    ))
+                }
+            };
+            let props = self.props(l, rel.properties)?;
+            self.steps.push(WriteStep::CreateEdge {
+                from,
+                to,
+                kind,
+                props,
+            });
+        }
+        Ok(())
+    }
+
+    fn set(&mut self, l: &mut Lowering, items: &[SetItem]) -> Result<(), QueryError> {
+        for item in items {
+            let SetItem::SetProperty { target, value } = item else {
+                return Err(QueryError::unsupported(
+                    "only `SET n.key = value` is supported in step 1 (not `SET n = {..}`, `SET n += {..}` or `SET n:Label`)",
+                ));
+            };
+            let ExprKind::Property { base, key } = &l.arenas.expressions.get(*target).kind else {
+                return Err(QueryError::unsupported(
+                    "SET names a property of a variable (`n.key`)",
+                ));
+            };
+            let key = l
+                .arenas
+                .property_keys
+                .name_of(*key)
+                .unwrap_or("")
+                .to_string();
+            let target = self.variable(l, *base)?;
+            let value = l.expr(*value)?;
+            let value = self.column(l, value);
+            self.steps
+                .push(WriteStep::SetProperty { target, key, value });
+        }
+        Ok(())
+    }
+
+    fn delete(
+        &mut self,
+        l: &mut Lowering,
+        detach: bool,
+        targets: &[ExprId],
+    ) -> Result<(), QueryError> {
+        for t in targets {
+            match self.variable(l, *t)? {
+                Target::Column(target) => self.steps.push(WriteStep::Delete { target, detach }),
+                Target::Created(_) => {
+                    return Err(QueryError::unsupported(
+                        "DELETE of an element the same query creates is not supported",
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

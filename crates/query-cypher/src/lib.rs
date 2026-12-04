@@ -12,7 +12,7 @@
 
 mod lower;
 
-pub use lower::lower;
+pub use lower::{lower, lower_write, run_write};
 
 use arqlet_query::{execute, GraphStore, Limits, QueryError, ResultSet, Value};
 use decypher::hir::expr::ExprKind;
@@ -122,6 +122,12 @@ pub fn check(query: &str) -> Result<(), QueryError> {
 
 /// [`check`], returning the HIR for the lowering.
 fn checked(query: &str) -> Result<HirQuery, QueryError> {
+    checked_with(query, false)
+}
+
+/// [`checked`]; with `writes` the guard lets `CREATE`, `SET` and `DELETE` through (spike, ADR 0036 draft: only
+/// [`lower_write`] asks for it, and it refuses what it does not lower). `MERGE`, `REMOVE` and `FOREACH` stay refused.
+fn checked_with(query: &str, writes: bool) -> Result<HirQuery, QueryError> {
     if query.len() > MAX_QUERY_BYTES {
         return Err(QueryError::unsupported(format!(
             "the query is {} bytes; the limit is {MAX_QUERY_BYTES}",
@@ -132,7 +138,7 @@ fn checked(query: &str) -> Result<HirQuery, QueryError> {
     if let Some(first) = parsed.errors.first() {
         return Err(QueryError::syntax(first.to_string()));
     }
-    guard(&parsed.tree)?;
+    guard(&parsed.tree, writes)?;
     // The AST and the HIR are built from the same tree and can still refuse what the tree accepts.
     let hir = decypher::analyze(query).map_err(|e| {
         // A construct decypher reads but its HIR does not carry (for example a `GROUP BY` key that is not returned) is a
@@ -316,9 +322,9 @@ fn shortest_shape(pattern: &GraphPattern) -> bool {
 }
 
 /// Walks the syntax tree in document order and rejects the first construct outside the first release.
-fn guard(tree: &SyntaxNode) -> Result<(), QueryError> {
+fn guard(tree: &SyntaxNode, writes: bool) -> Result<(), QueryError> {
     for element in tree.descendants_with_tokens() {
-        if let Some(reason) = reject(&element) {
+        if let Some(reason) = reject(&element, writes) {
             return Err(QueryError::unsupported(reason));
         }
     }
@@ -326,9 +332,13 @@ fn guard(tree: &SyntaxNode) -> Result<(), QueryError> {
 }
 
 /// Why an element of the syntax tree is not run, or `None` when it is.
-fn reject(element: &SyntaxElement) -> Option<String> {
+fn reject(element: &SyntaxElement, writes: bool) -> Option<String> {
     let kind = element.kind();
     let reason = match kind {
+        K::CREATE_CLAUSE | K::SET_CLAUSE | K::DELETE_CLAUSE if writes => return None,
+        K::MERGE_CLAUSE | K::REMOVE_CLAUSE | K::FOREACH_CLAUSE if writes => {
+            "MERGE, REMOVE and FOREACH are not part of step 1 of the writes (ADR 0036 draft)"
+        }
         // Writes and administration: the first release only reads.
         K::CREATE_CLAUSE | K::MERGE_CLAUSE | K::SET_CLAUSE | K::DELETE_CLAUSE | K::REMOVE_CLAUSE | K::FOREACH_CLAUSE => {
             "a write (CREATE, MERGE, SET, DELETE, REMOVE, FOREACH) is outside the first release, which only reads"

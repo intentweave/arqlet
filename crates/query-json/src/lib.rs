@@ -71,6 +71,60 @@ pub fn run_stoppable(
     run_with(ModelStore::new(graph, payload), graph, payload, v, stop)
 }
 
+/// Provisional, spike (ADR 0036 draft): a write query answered as a change, never applied: `{ok: true, applied: false,
+/// change: {patch?, payload?}, counters: {...}}`. Request: `query`, optional `params`, `maxSteps`, `maxRows`, and `idPrefix`
+/// (default `w`: the host passes `w{source revision}` so that created ids are a function of revision, query and parameters).
+/// The store is only read; the host commits the change to its database, then applies it with `change` and the revision it
+/// read at.
+pub fn write(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Value, String> {
+    write_with(&ModelStore::new(graph, payload), v)
+}
+
+/// [`write`] over an index the host kept for the graph (see [`run_indexed`]): no index is built for the call.
+pub fn write_indexed(
+    graph: &Graph,
+    index: &ModelIndex,
+    ignored: usize,
+    payload: &dyn PayloadSource,
+    v: &Value,
+) -> Result<Value, String> {
+    write_with(&ModelStore::with_index(graph, index, payload, ignored), v)
+}
+
+fn write_with(store: &ModelStore, v: &Value) -> Result<Value, String> {
+    let text = v["query"]
+        .as_str()
+        .ok_or("A write request needs the query text in `query`")?;
+    let mut params = BTreeMap::new();
+    if let Some(Value::Object(map)) = v.get("params") {
+        for (name, value) in map {
+            params.insert(
+                name.clone(),
+                value_of(value).map_err(|e| format!("query parameter ${name}: {e}"))?,
+            );
+        }
+    }
+    let mut limits = Limits::default();
+    if let Some(n) = v.get("maxSteps").and_then(Value::as_u64) {
+        limits.max_steps = n;
+    }
+    if let Some(n) = v.get("maxRows").and_then(Value::as_u64) {
+        limits.max_rows = n.min(usize::MAX as u64) as usize;
+    }
+    let prefix = v.get("idPrefix").and_then(Value::as_str).unwrap_or("w");
+    let change = arqlet_query_cypher::run_write(text, store, &params, limits, prefix)
+        .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
+    let c = change.counters;
+    Ok(json!({
+        "ok": true,
+        "applied": false,
+        "change": arqlet_query_model::change_to_json(&change)?,
+        "counters": {"nodesCreated": c.nodes_created, "relationshipsCreated": c.relationships_created,
+            "propertiesSet": c.properties_set, "nodesDeleted": c.nodes_deleted,
+            "relationshipsDeleted": c.relationships_deleted},
+    }))
+}
+
 /// Provisional (#353): the function a host gives to be asked every [`arqlet_query::STOP_EVERY`] steps of the executor whether the
 /// call was cancelled; a query it stops fails with the error `query limit: cancelled`.
 pub type Stop = fn() -> bool;
