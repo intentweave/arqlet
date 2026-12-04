@@ -5837,7 +5837,13 @@ fn compute_once(
         // changed lane on both sides of the border (`border_alignment`).
         // One pass: repeating it until nothing moves saved 102 more bends on the uniform views but drew 97 more crossings and
         // delegated 4 more edges (`benchmarks/results/single-pass-bends-20261107.md`).
-        border_alignment::align_borders(graph, &boxes, &mut run.plans, options.track_spacing);
+        border_alignment::align_borders(
+            graph,
+            &boxes,
+            &mut run.plans,
+            options.track_spacing,
+            options.inside_borders,
+        );
     }
     run.search.placement_nanos = run
         .search

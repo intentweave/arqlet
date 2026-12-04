@@ -56,6 +56,11 @@ pub struct Prepared {
     reversed: bool,
     /// Lay out the containers without the layout pipeline (`simple`), from the global order.
     simple: bool,
+    /// Round 4: a border node takes the lane of its inside neighbour only (`LayoutOptions::inside_borders`).
+    inside_borders: bool,
+    /// Round 4: a unit that ends at one child takes its port to the line of the route's first leg where that takes a jog away
+    /// (`absorb_border_jog`).
+    absorb_jogs: bool,
     /// Bundled crossing edges (`crossingEdges`): the edges of a pair of containers that part at one level, from this many on,
     /// share a trunk and a border port per container (`None`: every edge on its own).
     bundle_at: Option<usize>,
@@ -330,6 +335,7 @@ pub fn prepare(
         ..options.clone()
     };
     base.separate_containers = false;
+    base.inside_borders = true;
     // View state that names the view's own edges; the layout of a container has other edges.
     base.aggregate_weights.clear();
     let bundle_at = match options.crossing_edges {
@@ -346,6 +352,8 @@ pub fn prepare(
         vertical: orientation.vertical(),
         reversed: orientation.reversed(),
         simple: false,
+        inside_borders: true,
+        absorb_jogs: true,
         bundle_at,
         stable: bundle_at.is_some() || options.local_toggle,
         children,
@@ -832,6 +840,8 @@ struct Built {
     units: Vec<CrossingUnit>,
     /// The ids of the routes of the edges between children (bundles: one).
     level_ids: Vec<String>,
+    /// Take the ports of the units to the line of the route's first leg where that saves a jog (`absorb_border_jog`).
+    absorb_jogs: bool,
     signature: u64,
     build_nanos: u64,
 }
@@ -1156,9 +1166,114 @@ fn build_container(
         port_names,
         units,
         level_ids,
+        absorb_jogs: prep.absorb_jogs,
         signature,
         build_nanos: crate::elapsed_nanos(started),
     })
+}
+
+/// Least distance of two ports on one side of a container, and of a route's new leg from a child's box.
+const PORT_GAP: f64 = 6.;
+const LEG_CLEARANCE: f64 = 3.;
+
+/// Round 4: a route that runs from inside a container to its border (`points`, the last point on the border `side`) and ends
+/// in a jog, a leg along the flow, a short step across it and a last leg to the border, takes its port to the line of the first
+/// leg instead: the step and one bend go, and with them the other (`points.len() == 4`: a straight line). The port moves along
+/// the border, so the route stays where it is otherwise. Only when the longer last leg is free of the container's boxes and of
+/// every other route, and no other port of that side lies between the old and the new place (or closer than `PORT_GAP` to the
+/// new one). Returns the new place of the port along the border.
+fn absorb_border_jog(
+    points: &mut Vec<Point>,
+    side: PortSide,
+    size: (f64, f64),
+    kids: &[&Rect],
+    others: &[(&str, &Vec<Point>)],
+    own: &str,
+    ports: &[f64],
+) -> Option<f64> {
+    const EPS: f64 = 1e-6;
+    let n = points.len();
+    if n < 4 {
+        return None;
+    }
+    // (along the flow, across it) of a point: the border is at `along == edge`.
+    let flat = matches!(side, PortSide::Left | PortSide::Right);
+    let uv = |p: &Point| if flat { (p.x, p.y) } else { (p.y, p.x) };
+    let (extent_u, extent_v) = if flat { size } else { (size.1, size.0) };
+    let edge = match side {
+        PortSide::Left | PortSide::Top => 0.,
+        PortSide::Right => extent_u,
+        PortSide::Bottom => extent_u,
+    };
+    let (p0, p1, p2, p3) = (
+        uv(&points[n - 4]),
+        uv(&points[n - 3]),
+        uv(&points[n - 2]),
+        uv(&points[n - 1]),
+    );
+    // A leg along the flow, a step across it, the last leg to the border.
+    let shape = (p0.1 - p1.1).abs() < EPS
+        && (p1.0 - p2.0).abs() < EPS
+        && (p2.1 - p3.1).abs() < EPS
+        && (p3.0 - edge).abs() < EPS
+        && (p1.1 - p2.1).abs() > EPS
+        && (p0.0 - p1.0).abs() > EPS
+        && (p2.0 - p3.0).abs() > EPS;
+    if !shape {
+        return None;
+    }
+    let (from, to) = (p2.1, p1.1);
+    if to < -EPS || to > extent_v + EPS {
+        return None;
+    }
+    // The new stretch: along the flow from the step to the border, at the first leg's line.
+    let (lo, hi) = (p2.0.min(p3.0), p2.0.max(p3.0));
+    for r in kids {
+        let (ru0, ru1, rv0, rv1) = if flat {
+            (r.x, r.x + r.width, r.y, r.y + r.height)
+        } else {
+            (r.y, r.y + r.height, r.x, r.x + r.width)
+        };
+        if ru1 > lo - LEG_CLEARANCE
+            && ru0 < hi + LEG_CLEARANCE
+            && rv1 > to - LEG_CLEARANCE
+            && rv0 < to + LEG_CLEARANCE
+        {
+            return None;
+        }
+    }
+    for (id, route) in others {
+        if *id == own {
+            continue;
+        }
+        for w in route.windows(2) {
+            let (a, b) = (uv(&w[0]), uv(&w[1]));
+            // A leg along the flow on the new line, or a step that lies on the new stretch (touching it).
+            if (a.1 - to).abs() < PORT_GAP.min(1.) && (b.1 - to).abs() < PORT_GAP.min(1.) {
+                if a.0.max(b.0) > lo + EPS && a.0.min(b.0) < hi - EPS {
+                    return None;
+                }
+            }
+        }
+    }
+    let (v_lo, v_hi) = (from.min(to), from.max(to));
+    for &v in ports {
+        if (v - from).abs() < EPS {
+            continue;
+        }
+        if (v > v_lo - EPS && v < v_hi + EPS) || (v - to).abs() < PORT_GAP {
+            return None;
+        }
+    }
+    // Cut the step: the last two points go, the border point takes the first leg's line.
+    points.truncate(n - 2);
+    let end = if flat {
+        Point { x: edge, y: to }
+    } else {
+        Point { x: to, y: edge }
+    };
+    points.push(end);
+    Some(to)
 }
 
 /// The container laid out: its graph through the layout, the pieces cut at the border and the junctions joined, named.
@@ -1256,6 +1371,56 @@ fn finish_container(
             }
             let joined = join_at_junction(&clipped, piece, unit.entering);
             result.routes.insert(laid_id.clone(), joined);
+        }
+    }
+    if built.absorb_jogs {
+        // Round 4: the units that end at one child (no junction) take their port to the line of the route's first leg where that
+        // takes a jog and its bends away.
+        let kid_boxes: Vec<&Rect> = result.boxes.values().collect();
+        for (unit, (port, _)) in built.units.iter().zip(&built.port_names) {
+            if unit.junction {
+                continue;
+            }
+            let id = &unit.stem_id;
+            let Some(&(side, _)) = result.ports.get(port) else {
+                continue;
+            };
+            let mut points = result.routes[id].clone();
+            if unit.entering {
+                points.reverse();
+            }
+            let flat = matches!(side, PortSide::Left | PortSide::Right);
+            let (_, extent_v) = if flat {
+                result.size
+            } else {
+                (result.size.1, result.size.0)
+            };
+            let others: Vec<(&str, &Vec<Point>)> =
+                result.routes.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            let ports: Vec<f64> = result
+                .ports
+                .values()
+                .filter(|(s, _)| *s == side)
+                .map(|(_, o)| o * extent_v)
+                .collect();
+            let Some(at) = absorb_border_jog(
+                &mut points,
+                side,
+                result.size,
+                &kid_boxes,
+                &others,
+                id,
+                &ports,
+            ) else {
+                continue;
+            };
+            if unit.entering {
+                points.reverse();
+            }
+            result.routes.insert(id.clone(), points);
+            result
+                .ports
+                .insert(port.clone(), (side, (at / extent_v).clamp(0., 1.)));
         }
     }
     let ac = &counters.abstract_completion;
@@ -1488,6 +1653,10 @@ pub struct Variant {
     /// The plan of the ports' order: `Some(true)` the global order (`plan_global`), `Some(false)` the proxy plan per level; `None`
     /// the global order, except with bundled edges and `localToggle` (a plan of the whole view would change with every toggle).
     pub global_plan: Option<bool>,
+    /// Round 4, switched off for a measurement: a border node follows its outside neighbour as well (`inside_borders` off).
+    pub plain_borders: bool,
+    /// Round 4, switched off for a measurement: no port moves onto the line of the route's first leg (`absorb_border_jog`).
+    pub keep_jogs: bool,
 }
 
 pub fn compute_with(
@@ -1523,6 +1692,9 @@ pub fn compute_with_cache(
     let started = crate::stage_timer_start();
     let mut prep = prepare(graph, options, variant.hybrid)?;
     prep.simple = variant.simple;
+    prep.inside_borders = !variant.plain_borders;
+    prep.base.inside_borders = prep.inside_borders;
+    prep.absorb_jogs = !variant.keep_jogs;
     stats.prepare_nanos = crate::elapsed_nanos(started);
     let started = crate::stage_timer_start();
     let global_wanted = variant
@@ -1699,4 +1871,101 @@ fn assemble(
         .layout_diagnostics
         .push("separateContainers: every container laid out on its own".into());
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f64, y: f64) -> Point {
+        Point { x, y }
+    }
+
+    fn jog() -> Vec<Point> {
+        vec![pt(10., 50.), pt(100., 50.), pt(100., 30.), pt(200., 30.)]
+    }
+
+    #[test]
+    fn a_port_moves_onto_the_line_of_the_first_leg() {
+        let mut points = jog();
+        let at = absorb_border_jog(
+            &mut points,
+            PortSide::Right,
+            (200., 100.),
+            &[],
+            &[],
+            "e",
+            &[30.],
+        );
+        assert_eq!(at, Some(50.));
+        assert_eq!(points.last(), Some(&pt(200., 50.)));
+        assert!(points.iter().all(|p| (p.y - 50.).abs() < 1e-9));
+    }
+
+    #[test]
+    fn it_stays_when_a_box_is_in_the_way_or_another_port_is_between() {
+        let blocker = Rect {
+            x: 120.,
+            y: 40.,
+            width: 30.,
+            height: 20.,
+        };
+        let mut points = jog();
+        assert_eq!(
+            absorb_border_jog(
+                &mut points,
+                PortSide::Right,
+                (200., 100.),
+                &[&blocker],
+                &[],
+                "e",
+                &[30.]
+            ),
+            None
+        );
+        assert_eq!(points, jog());
+        assert_eq!(
+            absorb_border_jog(
+                &mut points,
+                PortSide::Right,
+                (200., 100.),
+                &[],
+                &[],
+                "e",
+                &[30., 40.]
+            ),
+            None
+        );
+        // Another route on the new line over the new stretch.
+        let other = vec![pt(110., 50.), pt(190., 50.)];
+        assert_eq!(
+            absorb_border_jog(
+                &mut points,
+                PortSide::Right,
+                (200., 100.),
+                &[],
+                &[("f", &other)],
+                "e",
+                &[30.]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn it_works_across_a_horizontal_border_too() {
+        // A top border: the flow runs down, the route ends on y = 0.
+        let mut points = vec![pt(50., 100.), pt(50., 40.), pt(30., 40.), pt(30., 0.)];
+        let at = absorb_border_jog(
+            &mut points,
+            PortSide::Top,
+            (100., 100.),
+            &[],
+            &[],
+            "e",
+            &[30.],
+        );
+        assert_eq!(at, Some(50.));
+        assert_eq!(points.last(), Some(&pt(50., 0.)));
+    }
 }

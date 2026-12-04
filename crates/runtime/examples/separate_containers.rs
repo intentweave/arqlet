@@ -225,9 +225,51 @@ fn debug_bends(snapshot: &Snapshot) {
         }
     }
     eprintln!("BENDS histogram of crossing edges: {hist:?}");
+    // Short jogs: two bends joined by a segment of at most `limit` units, over all edges (bends in such pairs, by the length).
+    let mut short: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut total = 0usize;
+    for r in routes.values() {
+        let pts = &r.points;
+        let mut at: Vec<usize> = vec![];
+        for i in 1..pts.len().saturating_sub(1) {
+            let (a, b, c) = (&pts[i - 1], &pts[i], &pts[i + 1]);
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if cross.abs() > 1e-6 {
+                at.push(i);
+            }
+        }
+        total += at.len();
+        for w in at.windows(2) {
+            let (a, b) = (&pts[w[0]], &pts[w[1]]);
+            let len = (a.x - b.x).abs() + (a.y - b.y).abs();
+            let bucket = if len <= 12. {
+                12
+            } else if len <= 30. {
+                30
+            } else if len <= 60. {
+                60
+            } else if len <= 120. {
+                120
+            } else {
+                0
+            };
+            if bucket > 0 {
+                *short.entry(bucket).or_default() += 1;
+            }
+        }
+    }
+    eprintln!("BENDS total {total}; segments between two bends, by length bucket (<=): {short:?}");
 }
 
 fn quality(snapshot: &Snapshot) -> Value {
+    if let Ok(path) = std::env::var("SEPARATE_ROUTES") {
+        let routes: Vec<Value> = snapshot
+            .routes
+            .iter()
+            .map(|r| json!({"id": r.id, "points": r.points.iter().map(|p| json!([p.x, p.y])).collect::<Vec<_>>()}))
+            .collect();
+        std::fs::write(path, Value::Array(routes).to_string()).unwrap();
+    }
     if std::env::var("SEPARATE_BENDS").is_ok() {
         debug_bends(snapshot);
     }
@@ -444,6 +486,10 @@ fn main() {
             let (a, b) = v.split_once(',')?;
             Some((a.parse().ok()?, b.parse().ok()?))
         }));
+        arqlet_runtime::set_import_round4_off(
+            std::env::var("SEPARATE_PLAIN_BORDERS").is_ok(),
+            std::env::var("SEPARATE_KEEP_JOGS").is_ok(),
+        );
         arqlet_runtime::set_import_simple(
             std::env::var("SEPARATE_VARIANT").is_ok_and(|v| v == "simple"),
         );

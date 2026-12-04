@@ -4226,6 +4226,8 @@ fn candidate_ids(jobs: &[Job]) -> Vec<CandidateId> {
 
 static IMPORT_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 static IMPORT_SIMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Round 4 steps switched off for a measurement: bit 0 `insideBorders`, bit 1 `absorbJogs`.
+static IMPORT_ROUND4_OFF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static IMPORT_HYBRID_LEAST: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);
 static IMPORT_HYBRID_PER_CHILD: std::sync::atomic::AtomicUsize =
@@ -4259,6 +4261,15 @@ pub fn set_import_plan(global: Option<bool>) {
         Some(true) => 2,
     };
     IMPORT_PLAN.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Provisional (ADR 0038, round 4, spike): switch the steps of round 4 off for a measurement
+/// (`arqlet_layout::separate::Variant::plain_borders`, `keep_jogs`).
+pub fn set_import_round4_off(plain_borders: bool, keep_jogs: bool) {
+    IMPORT_ROUND4_OFF.store(
+        u8::from(plain_borders) | (u8::from(keep_jogs) << 1),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// Provisional (ADR 0038, spike): the hybrid threshold (`arqlet_layout::separate::Variant::hybrid`); `None` turns it off.
@@ -4315,6 +4326,8 @@ pub fn layout_separate_cached(
         let per_child = IMPORT_HYBRID_PER_CHILD.load(std::sync::atomic::Ordering::Relaxed);
         arqlet_layout::separate::Variant {
             simple: IMPORT_SIMPLE.load(std::sync::atomic::Ordering::Relaxed),
+            plain_borders: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 1 != 0,
+            keep_jogs: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 2 != 0,
             hybrid: (least != usize::MAX).then_some((least, per_child)),
             global_plan: match IMPORT_PLAN.load(std::sync::atomic::Ordering::Relaxed) {
                 1 => Some(false),

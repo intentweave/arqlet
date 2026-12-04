@@ -3029,6 +3029,12 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub lift_edges: Option<bool>,
+    /// Internal, never serialized (ADR 0038, round 4): set by `separateContainers` for the layout of one container, whose far
+    /// ends stand in as nodes outside it: a border node then takes the lane of its inside neighbour only (the lane of the
+    /// stand-in outside means nothing).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub inside_borders: bool,
     /// Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
     /// (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
     /// edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
@@ -3536,6 +3542,7 @@ impl Default for LayoutOptions {
             stable_order: false,
             fixed_blocks: false,
             separate_containers: false,
+            inside_borders: false,
             local_toggle: false,
             continue_patch: false,
             continue_toggle: false,
