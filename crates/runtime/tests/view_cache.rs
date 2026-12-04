@@ -3,7 +3,7 @@
 use arqlet_runtime::shared_views::SharedViewStore;
 use serde_json::{json, Value};
 
-fn graph(dirs: usize, files: usize) -> Value {
+pub(crate) fn graph(dirs: usize, files: usize) -> Value {
     let mut nodes = Vec::new();
     for d in 0..dirs {
         nodes
@@ -21,23 +21,23 @@ fn graph(dirs: usize, files: usize) -> Value {
     json!({"nodes": nodes, "edges": edges})
 }
 
-fn parse(text: &str) -> Value {
+pub(crate) fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 
-fn open_source(store: &SharedViewStore, g: &Value) -> u64 {
+pub(crate) fn open_source(store: &SharedViewStore, g: &Value) -> u64 {
     parse(&store.open_source(&json!({"graph": g}).to_string()))["source"]
         .as_u64()
         .unwrap()
 }
 
-fn ask(store: &SharedViewStore, source: u64, now: u64, mut request: Value) -> Value {
+pub(crate) fn ask(store: &SharedViewStore, source: u64, now: u64, mut request: Value) -> Value {
     request["now"] = json!(now);
     parse(&store.cache_request_text(source, &request.to_string()))
 }
 
 /// An answer without what only the cache adds.
-fn plain(mut v: Value) -> Value {
+pub(crate) fn plain(mut v: Value) -> Value {
     if let Some(map) = v.as_object_mut() {
         map.remove("cache");
         map.remove("lease");
@@ -45,7 +45,7 @@ fn plain(mut v: Value) -> Value {
     v
 }
 
-fn first(store: &SharedViewStore, source: u64) -> Value {
+pub(crate) fn first(store: &SharedViewStore, source: u64) -> Value {
     ask(
         store,
         source,
