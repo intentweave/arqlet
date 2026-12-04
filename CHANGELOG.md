@@ -5,6 +5,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Fixed: a view could stay on the old graph after two writes in a row (provisional views, #366).** A view over a shared source told whether the graph had
+  changed by the address of the graph's object; once the first graph is freed, the next can take its address, so a view could take a changed graph for the
+  unchanged one and keep its drawing (the selection cache of the source had the same key). The source now counts the writes that changed the graph
+  (`graph_version`) and the view and the selection cache compare that counter. The default views were affected too (no option involved); no output
+  changes otherwise.
 - **Query: `shortestPath`, `allShortestPaths` and path variables (#427, part of #313; provisional).** `MATCH p = shortestPath((a)-[:T*..n]->(b))`
   and `allShortestPaths(...)` (also `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST 1`, `SHORTEST 1 GROUPS`) are a new plan operator: a breadth-first
   search from the start node with parent pointers (all parents of a level for the all-paths form), over the edge types, the direction (out, in,
