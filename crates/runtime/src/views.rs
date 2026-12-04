@@ -233,9 +233,6 @@ pub struct Source {
     /// The writer: whole graph, content, query store, change log. Its view is empty and never laid out.
     owner: EngineSession,
     revision: u64,
-    /// Counts the writes that changed the graph (1 at open). A view tells its graph by this, never by the address of the graph's
-    /// object: the next graph can take the address of a freed one.
-    graph_version: u64,
     /// The whole graph as a shared object when the writer holds none (a graph of fewer than two nodes is not a bounded import of
     /// limit 1): made once per graph, so every call gives the same `Arc`.
     tiny: Option<Arc<Graph>>,
@@ -289,7 +286,6 @@ impl Source {
             id: open.id,
             owner,
             revision: 1,
-            graph_version: 1,
             tiny: None,
             history: Default::default(),
             history_bytes: 0,
