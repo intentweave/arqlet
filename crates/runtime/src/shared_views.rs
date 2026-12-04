@@ -173,9 +173,10 @@ impl SharedViewStore {
         if crate::protocol::peek_field(request, "viewKey").is_some() {
             if let Ok(v) = serde_json::from_str::<Value>(request) {
                 if v.get("descriptor").is_none_or(Value::is_null) {
-                    if let Some(field) = ["limit", "options", "layout", "lens", "selection"]
-                        .into_iter()
-                        .find(|f| v.get(*f).is_some_and(|x| !x.is_null()))
+                    if let Some(field) =
+                        ["limit", "options", "layout", "lens", "selection", "catchUp"]
+                            .into_iter()
+                            .find(|f| v.get(*f).is_some_and(|x| !x.is_null()))
                     {
                         return json!({"ok": false, "error": format!("`{field}` next to a viewKey alone: the key names the view, send one or the other")}).to_string();
                     }

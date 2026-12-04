@@ -89,9 +89,9 @@ export function workerRun(worker, {onPublication} = {}) {
     return {
       id, info,
       write: (request, options) => post({source: id, request}, options),
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
-          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {})}});
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {})}});
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;
           throw Error(answer.error);

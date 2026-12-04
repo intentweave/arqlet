@@ -21,6 +21,31 @@
 //! (`caughtUp`). A view's `revision` and `layoutVersion` go on counting from the drawing it replaces, so a host's expected
 //! values of the old drawing are refused as stale, never applied silently.
 //!
+//! **Catch-up by patch** (provisional, #366). A view opened with `catchUp: "patch"` that is behind a write which changed the graph
+//! does not draw again: the source keeps the patches of its last writes, and the view applies them to its own drawing as a
+//! session applies a `patch` (the same code: bounded selection, `incrementalPatch`, `fixedBlocks` and the other options of the
+//! view), several of them laid out once. Three outcomes, named in the answer (`caughtUp.catchUp`):
+//!
+//! - `"none"`: the writes change nothing the view shows (no removed or changed node or edge of its selection, no added edge between
+//!   its nodes, no added node while the view is at its limit): no layout, the view takes the new graph.
+//! - `"patch"`: the patch path ran.
+//! - `"redraw"`, with a `reason`: the view is drawn again from its state, as without the option. The rule (deterministic, the
+//!   same on every platform and thread count): the layout of the view is pending; the source no longer holds the writes (more than
+//!   64 revisions or 8 MiB behind) or a write was not logged; more than [`PATCH_MAX_WRITES`] writes behind; the view was patched
+//!   [`PATCH_MAX_PATCHED`] revisions since it was last drawn (a patch keeps the places and can drift from what a fresh draw
+//!   gives, #234); the view abstracts or has bus lines (a patch lays those out from scratch anyway); the view has edits and a
+//!   write removes or changes nodes of its selection (a redraw replays the edits and reports those that no longer apply); the
+//!   writes change more than a twentieth of the view (and more than [`PATCH_MIN_ITEMS`] items); more than
+//!   [`PATCH_MAX_STAGED`] nodes of the source would be staged by the patches (each patch is applied to the whole graph first: that
+//!   cost grows with writes times source nodes, and above it a redraw is cheaper, `benchmarks/results/view-catchup-patch-*.md`);
+//!   the patch path refuses; or the patched drawing is worse than the one before: more hard violations (overlaps, routes through
+//!   nodes, container traversals, shared segments), or more than half again the crossings or bends (a guard against a blow-up,
+//!   #234; the drawing before and after are measured with the shared metric, which costs about a tenth of a patch).
+//!
+//! What the patch path draws is what a session draws that applies the same patches (one `patch` for one write; for several,
+//! all but the last with `layout: "defer"`), so it can differ from a fresh draw of the same graph, and a view opened again from
+//! its descriptor at this revision is such a fresh draw.
+//!
 //! **Not here** (see ADR 0033): the canonical descriptor and `viewKey` (#367, `ViewState` is the struct it serializes), leases
 //! (#368), reads that go to the source without a view, and the session expressed as a source plus a view.
 use crate::engine_session::EngineSession;
@@ -28,6 +53,116 @@ use crate::query::QueryCache;
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+/// Provisional (#366): the patch-or-redraw rule's numbers. A view behind by more writes than this, or patched this many
+/// revisions since it was drawn, is drawn again; a patch that changes more than `1/PATCH_SHARE` of the view's nodes and edges
+/// (and more than `PATCH_MIN_ITEMS` of them) too.
+pub const PATCH_MAX_WRITES: usize = 16;
+pub const PATCH_MAX_PATCHED: u32 = 32;
+pub const PATCH_MIN_ITEMS: usize = 64;
+/// Writes behind times nodes of the source above which a redraw is cheaper than patching (see the module's text).
+pub const PATCH_MAX_STAGED: usize = 300_000;
+const PATCH_SHARE: usize = 20;
+
+/// Provisional (#366): how a view that is behind its source catches up after a write that changed the graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CatchUp {
+    /// It is drawn again from its state (the default; what 0.13 does).
+    #[default]
+    Redraw,
+    /// It applies the patches of the writes to its drawing, unless the rule says a redraw is better.
+    Patch,
+}
+
+impl CatchUp {
+    fn parse(value: &Value) -> Result<CatchUp, String> {
+        match value.as_str() {
+            Some("redraw") => Ok(CatchUp::Redraw),
+            Some("patch") => Ok(CatchUp::Patch),
+            _ => Err("catchUp must be \"redraw\" or \"patch\"".into()),
+        }
+    }
+}
+
+/// Provisional (#366): what a run of patches changes of what a view shows.
+struct Touch {
+    /// Anything: a removed or changed node or edge of the view, an edge added between its nodes, a node added while the view is
+    /// below its limit, memberships.
+    any: bool,
+    /// A node of the view's selection is removed or changed.
+    nodes_hit: bool,
+    /// How many such nodes and edges.
+    items: usize,
+}
+
+impl Touch {
+    /// The projection of `patches` onto the view `snapshot` draws: its selection (the nodes of its source graph) and its edges.
+    /// A patch evolves the selection only by adding nodes while it is below the limit (`patch::next_selection`) and by removing
+    /// nodes; a run of patches that removes none of its nodes and adds none to it leaves it as it is, so each patch can be judged
+    /// against the selection as it is now.
+    fn of(snapshot: &Snapshot, patches: &[arqlet_model::GraphPatch]) -> Touch {
+        let view = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+        let selected: std::collections::HashSet<&str> =
+            view.nodes.iter().map(|n| n.id.as_str()).collect();
+        let bounded = snapshot.full_graph.is_some();
+        let room =
+            !bounded || view.nodes.len() < snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT);
+        let needs_edges = patches
+            .iter()
+            .any(|p| !p.remove_edges.is_empty() || !p.change_edges.is_empty());
+        let edge_ids: std::collections::HashSet<&str> = if needs_edges {
+            view.edges.iter().map(|e| e.id.as_str()).collect()
+        } else {
+            Default::default()
+        };
+        let mut touch = Touch {
+            any: false,
+            nodes_hit: false,
+            items: 0,
+        };
+        for patch in patches {
+            if patch.memberships.is_some() || !patch.remove_memberships.is_empty() {
+                touch.any = true;
+                touch.items += 1;
+            }
+            let hit = patch
+                .remove_nodes
+                .iter()
+                .map(String::as_str)
+                .chain(patch.change_nodes.iter().map(|c| c.id.as_str()))
+                .filter(|id| selected.contains(id))
+                .count();
+            touch.nodes_hit |= hit > 0;
+            touch.items += hit;
+            if room {
+                touch.items += patch.nodes.len();
+            }
+            touch.items += patch
+                .edges
+                .iter()
+                .filter(|e| {
+                    selected.contains(e.source.as_str())
+                        && e.target.as_deref().is_some_and(|t| selected.contains(t))
+                })
+                .count();
+            touch.items += patch
+                .remove_edges
+                .iter()
+                .filter(|id| edge_ids.contains(id.as_str()))
+                .count();
+            // An edge changed in place that the view does not draw may get ends it does: counted, to be safe.
+            touch.items += patch
+                .change_edges
+                .iter()
+                .filter(|c| {
+                    edge_ids.contains(c.id.as_str()) || c.source.is_some() || c.target.is_some()
+                })
+                .count();
+        }
+        touch.any |= touch.items > 0;
+        touch
+    }
+}
 
 /// What a view refuses, with the reason: the graph, the content and the change log are the source's, and a view is opened, not
 /// imported or loaded; its state is its edits.
@@ -76,6 +211,21 @@ const EDITS: [&str; 16] = [
 /// The reads of a view that go through the shared query structures.
 const CACHED_READS: [&str; 5] = ["query", "neighbourhood", "trace", "details", "find"];
 
+/// How many revisions and how many bytes of heap (estimated) of the writes a source keeps for the views that are behind.
+const HISTORY_REVISIONS: usize = 64;
+const HISTORY_BYTES: usize = 8 << 20;
+
+/// Provisional (#366): what one source revision changed.
+struct Written {
+    /// The revision this write published.
+    revision: u64,
+    /// The write changed the graph (a content-only write did not: a view reads on).
+    graph_changed: bool,
+    /// The patch it applied (also of a `change` and an applied `diff`), when the graph changed and the change log still has it.
+    patch: Option<Value>,
+    bytes: usize,
+}
+
 /// What a source holds for all its views. Provisional.
 pub struct Source {
     /// The host's name for this data set (`openSource`'s `id`), which a view descriptor carries; none unless the host gave one.
@@ -83,12 +233,16 @@ pub struct Source {
     /// The writer: whole graph, content, query store, change log. Its view is empty and never laid out.
     owner: EngineSession,
     revision: u64,
-    /// Counts the writes that changed the graph (1 at open). A view tells its graph by this, never by the address of the graph's
-    /// object: the next graph can take the address of a freed one.
-    graph_version: u64,
     /// The whole graph as a shared object when the writer holds none (a graph of fewer than two nodes is not a bounded import of
     /// limit 1): made once per graph, so every call gives the same `Arc`.
     tiny: Option<Arc<Graph>>,
+    /// Provisional (#366): what the last writes changed, newest last, one entry per revision (consecutive), so that a view that
+    /// is behind can catch up by the patches instead of a redraw. Bounded by count and bytes: a view further behind redraws.
+    history: std::collections::VecDeque<Written>,
+    history_bytes: usize,
+    /// Counts the writes that changed the graph (1 at open). A view tells whether its drawing is of this graph by it, not by the
+    /// address of the graph's object: an address of an object that is gone can be taken by the next one.
+    graph_version: u64,
     /// The connected selection of the graph for a view limit (a pure function of the graph and the limit), kept so that a view
     /// of a limit already seen does not select again; entries of an older graph are dropped.
     selections: std::sync::Mutex<
@@ -132,8 +286,10 @@ impl Source {
             id: open.id,
             owner,
             revision: 1,
-            graph_version: 1,
             tiny: None,
+            history: Default::default(),
+            history_bytes: 0,
+            graph_version: 1,
             selections: Default::default(),
         };
         let mut source = source;
@@ -193,7 +349,7 @@ impl Source {
 
     /// The source's weight in heap bytes (graph, content, query structures, once for all its views).
     pub fn heap_estimate(&self) -> usize {
-        self.owner.heap_estimate()
+        self.owner.heap_estimate() + self.history_bytes
     }
 
     /// Whether `op` is a write the source takes.
@@ -237,6 +393,7 @@ impl Source {
             }
         }
         let before = self.snapshot().whole_arc().cloned();
+        let sequence = self.owner.log_sequence();
         let answer = self.owner.run(input);
         let mut value: Value = match serde_json::from_str(&answer) {
             Ok(v) => v,
@@ -279,6 +436,7 @@ impl Source {
             if graph_changed {
                 self.graph_version += 1;
             }
+            self.record_write(sequence, graph_changed);
         }
         // A deferred layout is not the source's business: its view is empty. The writer's own answer carries its state; the
         // source's is the revision.
@@ -288,6 +446,70 @@ impl Source {
             map.insert("graphChanged".into(), json!(applies && graph_changed));
         }
         value.to_string()
+    }
+
+    /// Keeps what the write that just published `self.revision` changed (the one group it logged).
+    fn record_write(&mut self, sequence: u64, graph_changed: bool) {
+        let patch = if graph_changed {
+            let since = self.owner.changes_since(sequence);
+            match since.get("changes").and_then(Value::as_array) {
+                Some(groups) if groups.len() == 1 => groups[0].get("patch").cloned(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let bytes = patch.as_ref().map_or(0, crate::memory::value);
+        // A patch that large is not kept twice: the entry stays (the revisions stay consecutive), without its patch.
+        let patch = patch.filter(|_| bytes <= HISTORY_BYTES);
+        let bytes = if patch.is_some() { bytes } else { 0 };
+        self.history.push_back(Written {
+            revision: self.revision,
+            graph_changed,
+            patch,
+            bytes,
+        });
+        self.history_bytes += bytes;
+        while self.history.len() > HISTORY_REVISIONS
+            || (self.history_bytes > HISTORY_BYTES && self.history.len() > 1)
+        {
+            if let Some(old) = self.history.pop_front() {
+                self.history_bytes -= old.bytes;
+            }
+        }
+    }
+
+    /// Provisional (#366): the patches of the revisions after `from`, in order, up to the source's revision; those of writes that
+    /// changed no graph are left out. `Err` says why they are not all known (the log has been cut, a write was not logged).
+    pub(crate) fn patches_since(&self, from: u64) -> Result<Vec<&Value>, String> {
+        if from >= self.revision {
+            return Ok(Vec::new());
+        }
+        let Some(first) = self.history.front() else {
+            return Err("the source keeps no history of its writes".into());
+        };
+        if first.revision > from + 1 {
+            return Err(format!(
+                "the source no longer holds the writes after revision {from} (it keeps the last {HISTORY_REVISIONS}, or {} MiB)",
+                HISTORY_BYTES >> 20
+            ));
+        }
+        let mut patches = Vec::new();
+        for written in self.history.iter().filter(|w| w.revision > from) {
+            if !written.graph_changed {
+                continue;
+            }
+            match &written.patch {
+                Some(patch) => patches.push(patch),
+                None => {
+                    return Err(format!(
+                        "the patch of revision {} is not kept (the change log dropped it)",
+                        written.revision
+                    ))
+                }
+            }
+        }
+        Ok(patches)
     }
 
     /// Takes over what a view built that the source's cache lacks (row maps, property indexes), so that the next view shares it.
@@ -368,6 +590,8 @@ pub struct ViewState {
     pub lens: Option<Value>,
     /// Provisional (#367): the host's selection (any JSON), part of the descriptor.
     pub selection: Option<Value>,
+    /// Provisional (#366): how the view catches up after a write (`catchUp`); part of the descriptor when not the default.
+    pub catch_up: CatchUp,
 }
 
 /// One view of a source. Provisional.
@@ -383,6 +607,11 @@ pub struct View {
     adoptable: bool,
     /// The `viewKey` of the descriptor as it is (kept up to date by every change of the state).
     key: String,
+    /// Provisional (#366): the revisions the drawing was patched to since it was drawn.
+    patched: u32,
+    /// Provisional (#366): the measure of the drawing the last catch-up by patch took (so that the next one does not measure it
+    /// again); unknown (`None`) after a redraw and after an edit.
+    mark: Option<crate::patch::QualityMark>,
 }
 
 /// Provisional (#368): the edits as the descriptor lists them, reduced to the state they reach: a `toggle` of a node right after
@@ -481,11 +710,16 @@ impl View {
             Some(Value::String(l)) if l == "now" => false,
             Some(_) => return Err("layout must be \"defer\" or \"now\"".into()),
         };
+        let catch_up = match request.get("catchUp").filter(|c| !c.is_null()) {
+            Some(value) => CatchUp::parse(value)?,
+            None => CatchUp::Redraw,
+        };
         let mut state = ViewState {
             limit,
             options,
             source_revision: source.revision,
             layout_deferred: defer,
+            catch_up,
             ..ViewState::default()
         };
         for (field, slot) in [
@@ -550,6 +784,8 @@ impl View {
             graph_id: id,
             adoptable: false,
             key: String::new(),
+            patched: 0,
+            mark: None,
         };
         view.refresh_key(source);
         answer["viewKey"] = json!(view.key);
@@ -564,7 +800,7 @@ impl View {
         let Some(descriptor) = request.get("descriptor").filter(|d| !d.is_null()) else {
             return Self::open(source, request).map_err(failed);
         };
-        if let Some(field) = ["limit", "options", "layout", "lens", "selection"]
+        if let Some(field) = ["limit", "options", "layout", "lens", "selection", "catchUp"]
             .into_iter()
             .find(|f| request.get(*f).is_some_and(|x| !x.is_null()))
         {
@@ -592,7 +828,7 @@ impl View {
         let map = descriptor
             .as_object()
             .ok_or_else(|| failed("A descriptor must be an object".into()))?;
-        const KNOWN: [&str; 10] = [
+        const KNOWN: [&str; 11] = [
             "descriptorVersion",
             "source",
             "sourceRevision",
@@ -603,6 +839,7 @@ impl View {
             "selection",
             "edits",
             "dropped",
+            "catchUp",
         ];
         if let Some(extra) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(failed(format!("Unknown descriptor field `{extra}`")));
@@ -659,6 +896,10 @@ impl View {
             dropped: list("dropped")?,
             lens: map.get("lens").filter(|o| !o.is_null()).cloned(),
             selection: map.get("selection").filter(|o| !o.is_null()).cloned(),
+            catch_up: match map.get("catchUp") {
+                None => CatchUp::Redraw,
+                Some(value) => CatchUp::parse(value).map_err(failed)?,
+            },
         })
     }
 
@@ -686,6 +927,9 @@ impl View {
         }
         if self.state.layout_deferred {
             map.insert("layout".into(), json!("defer"));
+        }
+        if self.state.catch_up == CatchUp::Patch {
+            map.insert("catchUp".into(), json!("patch"));
         }
         for (name, value) in [
             ("lens", &self.state.lens),
@@ -816,6 +1060,8 @@ impl View {
             graph_id: self.graph_id,
             adoptable: false,
             key: self.key.clone(),
+            patched: self.patched,
+            mark: None,
         })
     }
 
@@ -865,13 +1111,44 @@ impl View {
         self.adoptable = false;
     }
 
-    /// Catches the view up with the source: what was written since the revision the view is on. Answers what it did.
+    /// Catches the view up with the source: what was written since the revision the view is on. Answers what it did:
+    /// `{from, to, rebuilt, replayed, skipped, dropped, catchUp, reason?, patches?}` (`catchUp`: `"none"`, `"patch"` or `"redraw"`).
     fn catch_up(&mut self, source: &Source) -> Result<Value, String> {
         let from = self.state.source_revision;
         let graph = source.graph();
         let rebuilt = source.graph_version != self.graph_id;
         let mut replayed = 0usize;
         let mut dropped: Vec<Value> = Vec::new();
+        let mut path = "none";
+        let mut reason = (!rebuilt).then(|| "only the content changed".to_string());
+        let mut patches = 0usize;
+        let mut incremental = None;
+        if rebuilt && self.state.catch_up == CatchUp::Patch {
+            match self.patch_up(source, from, &graph) {
+                Ok((done, n)) => {
+                    path = done;
+                    patches = n;
+                    // What the layout of the patch did (`incrementalPatch: local` or `... full layout: why`), when it says.
+                    incremental = self.session.snapshot_ref().and_then(|s| {
+                        s.layout_diagnostics
+                            .iter()
+                            .rev()
+                            .find(|n| n.starts_with("incrementalPatch:"))
+                            .cloned()
+                    });
+                    if done == "none" {
+                        reason = Some("the writes change nothing the view shows".into());
+                    }
+                }
+                Err(why) => {
+                    path = "redraw";
+                    reason = Some(why);
+                }
+            }
+        } else if rebuilt {
+            path = "redraw";
+        }
+        let rebuilt = path == "redraw";
         if rebuilt {
             let old = self.session.snapshot_ref();
             let (revision, layout_version) =
@@ -913,15 +1190,138 @@ impl View {
             self.state.edits = kept;
             self.session = session;
             self.graph_id = id;
+            self.patched = 0;
+            self.mark = None;
         }
         self.cache = Self::cache_for(source, &self.session);
         self.adoptable = false;
         self.state.source_revision = source.revision;
         self.refresh_key(source);
-        Ok(
-            json!({"from": from, "to": source.revision, "rebuilt": rebuilt,
-            "replayed": replayed, "skipped": dropped.len(), "dropped": dropped}),
-        )
+        let mut done = json!({"from": from, "to": source.revision, "rebuilt": rebuilt,
+            "replayed": replayed, "skipped": dropped.len(), "dropped": dropped, "catchUp": path});
+        if let Some(reason) = reason {
+            done["reason"] = json!(reason);
+        }
+        if path == "patch" {
+            done["patches"] = json!(patches);
+            if let Some(note) = incremental {
+                done["layout"] = json!(note);
+            }
+        }
+        Ok(done)
+    }
+
+    /// Provisional (#366): the patch path of a catch-up. `Ok(("patch", writes))` when the writes were applied to the drawing,
+    /// `Ok(("none", 0))` when they change nothing it shows (the view takes the new graph, no layout), `Err(reason)` when the rule
+    /// says to draw again (see the module's text). On `Err` the view may hold a half-patched drawing: the caller replaces it.
+    fn patch_up(
+        &mut self,
+        source: &Source,
+        from: u64,
+        graph: &Arc<Graph>,
+    ) -> Result<(&'static str, usize), String> {
+        if self.session.layout_is_pending() {
+            return Err("the view's layout is pending".into());
+        }
+        let written = source.patches_since(from)?;
+        if written.is_empty() {
+            return Err("the source recorded no patch for the graph it changed".into());
+        }
+        let snapshot = self
+            .session
+            .snapshot_ref()
+            .ok_or("the view has no drawing")?;
+        if crate::abstracts(&snapshot.options) || !snapshot.graph.buses.is_empty() {
+            return Err(
+                "the view abstracts or has bus lines: a patch lays it out from scratch".into(),
+            );
+        }
+        let mut patches = Vec::with_capacity(written.len());
+        for (n, patch) in written.iter().enumerate() {
+            patches.push(
+                serde_json::from_value::<arqlet_model::GraphPatch>((*patch).clone())
+                    .map_err(|e| format!("write {n} is not a patch this engine reads: {e}"))?,
+            );
+        }
+        let touch = Touch::of(snapshot, &patches);
+        if !touch.any {
+            self.session
+                .adopt_whole_graph(graph.clone(), source.omitted());
+            self.graph_id = source.graph_version;
+            return Ok(("none", 0));
+        }
+        // The bounds on the writes and their staging cost count only for a patch: writes outside the view cost no layout
+        // however many there are and however large the source is (judged above, before any staging).
+        if written.len() > PATCH_MAX_WRITES {
+            return Err(format!(
+                "{} writes behind (more than {PATCH_MAX_WRITES})",
+                written.len()
+            ));
+        }
+        let staged = written.len().saturating_mul(graph.nodes.len());
+        if staged > PATCH_MAX_STAGED {
+            return Err(format!(
+                "{} writes behind on a source of {} nodes (the patches would stage {staged} nodes, more than {PATCH_MAX_STAGED})",
+                written.len(),
+                graph.nodes.len()
+            ));
+        }
+        let drift = u32::try_from(patches.len()).unwrap_or(u32::MAX);
+        if self.patched.saturating_add(drift) > PATCH_MAX_PATCHED {
+            return Err(format!(
+                "patched {} revisions since it was drawn (more than {PATCH_MAX_PATCHED})",
+                self.patched.saturating_add(drift)
+            ));
+        }
+        if touch.nodes_hit && !self.state.edits.is_empty() {
+            return Err(
+                "the view has edits and a write removes or changes nodes of its selection".into(),
+            );
+        }
+        let shown = snapshot.graph.nodes.len() + snapshot.graph.edges.len();
+        if touch.items > PATCH_MIN_ITEMS && touch.items * PATCH_SHARE > shown {
+            return Err(format!(
+                "the writes change {} of the view's {shown} nodes and edges (more than one in {PATCH_SHARE})",
+                touch.items
+            ));
+        }
+        // The drawing before, measured now (it is gone after the patch) unless the last catch-up measured it.
+        let before = match self.mark.take() {
+            Some(mark) => mark,
+            None => crate::patch::quality_mark(snapshot)
+                .map_err(|e| format!("the drawing could not be measured: {e}"))?,
+        };
+        let changed_edges: usize = patches
+            .iter()
+            .map(|p| p.edges.len() + p.remove_edges.len() + p.change_edges.len())
+            .sum();
+        let last = patches.len() - 1;
+        for (n, patch) in written.iter().enumerate() {
+            let mut request = json!({"op": "patch", "patch": patch, "scene": false});
+            if n < last {
+                request["layout"] = json!("defer");
+            }
+            let answer: Value = serde_json::from_str(&self.session.run(&request.to_string()))
+                .unwrap_or(Value::Null);
+            if answer["ok"].as_bool() != Some(true) {
+                return Err(format!(
+                    "the patch path refused write {n}: {}",
+                    answer["error"].as_str().unwrap_or("refused")
+                ));
+            }
+        }
+        let after = match self.session.snapshot_ref() {
+            Some(s) => crate::patch::quality_mark(s)
+                .map_err(|e| format!("the patched drawing could not be measured: {e}"))?,
+            None => return Err("the view has no drawing".into()),
+        };
+        crate::patch::patched_view_acceptable(&before, &after, changed_edges)?;
+        self.mark = Some(after);
+        self.session
+            .adopt_whole_graph(graph.clone(), source.omitted());
+        self.graph_id = source.graph_version;
+        self.patched = self.patched.saturating_add(drift);
+        Ok(("patch", patches.len()))
     }
 
     /// Runs one request on the view: the reads of the shared structures, the edits of the view, and the reads of its drawing
@@ -975,6 +1375,7 @@ impl View {
         } else {
             let answer = self.session.run(input);
             if EDITS.contains(&op.as_str()) {
+                self.mark = None;
                 self.after_edit(source, &v, &answer);
             }
             answer

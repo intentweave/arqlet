@@ -213,9 +213,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       read: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRead(id, body), JSON.stringify(request), init)),
       // Provisional (#367): `{descriptor}` opens the view a descriptor describes, `{viewKey}` alone the view the engine holds under
       // that key. A miss (`unknown`) or a stale descriptor (`stale`) is not thrown: `openView` answers it (`{ok: false, ...}`).
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp} = {}) => {
         const request = {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
-          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {})};
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {})};
         const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;

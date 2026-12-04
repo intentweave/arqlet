@@ -88,9 +88,9 @@ export async function createEngine(bytes,{onPublish}={}) {
         id,info,
         write:request=>exchange(request,(ptr,len)=>api.lw_source_run(id,ptr,len)),
         read:request=>exchange(request,(ptr,len)=>api.lw_source_read(id,ptr,len)),
-        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection}={})=>{
+        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection,catchUp}={})=>{
           const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
-            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
+            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
           if(!answer.ok){
             if(answer.unknown==='view'||answer.stale) return answer;
             throw Error(answer.error);

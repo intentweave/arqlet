@@ -302,6 +302,7 @@ impl SharedViewStore {
             "layout",
             "lens",
             "selection",
+            "catchUp",
         ] {
             if let Some(value) = v.get(field).filter(|x| !x.is_null()) {
                 open.insert(field.into(), value.clone());

@@ -299,6 +299,41 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#366): the sequence of the last change the session logged.
+    pub(crate) fn log_sequence(&self) -> u64 {
+        self.log.sequence
+    }
+
+    /// Provisional (#366): the change groups after `sequence` (`changesSince`'s answer).
+    pub(crate) fn changes_since(&self, sequence: u64) -> Value {
+        self.log.since(sequence)
+    }
+
+    /// Provisional (#366): the whole graph a view's drawing is of is now `graph`, a graph that differs from the one it held only
+    /// where the drawing does not show it (a change outside the view's projection), or the very graph the drawing was just
+    /// patched to (the view then shares the source's object instead of holding the copy its own patch made). `omitted` is the
+    /// source's count of edges left out. A bounded view keeps its selection and its drawing; one that holds the whole graph
+    /// keeps the drawing and drops the structure it kept for the earlier graph object.
+    pub(crate) fn adopt_whole_graph(
+        &mut self,
+        graph: std::sync::Arc<arqlet_model::Graph>,
+        omitted: usize,
+    ) {
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return;
+        };
+        snapshot.omitted_unresolved_edges = omitted;
+        if snapshot.full_graph.is_some() {
+            snapshot.source_bounded = Some(graph.nodes.len());
+            snapshot.full_graph = Some(graph);
+        } else {
+            snapshot.source_graph = Some(graph);
+            snapshot.structure = None;
+        }
+        self.columns = None;
+        self.weight_rest.set(None);
+    }
+
     /// The snapshot as it is (no layout is pending in a view).
     pub(crate) fn snapshot_ref(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()

@@ -158,3 +158,22 @@ test('a source answers a query without a view (#366)', {skip}, async () => {
   assert.deepEqual(b, answer);
   await source.close();
 });
+
+test('a view opened with catchUp: "patch" says what its catch-up did (#366)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const patching = await source.openView({limit: 100, catchUp: 'patch'});
+  const redrawing = await source.openView({limit: 100});
+  assert.equal((await patching.descriptor()).descriptor.catchUp, 'patch');
+  assert.equal((await redrawing.descriptor()).descriptor.catchUp, undefined, 'the default stays out of the descriptor');
+  assert.notEqual(patching.opened.viewKey, redrawing.opened.viewKey);
+  await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+  const a = await patching.run({op: 'details', nodeId: 'f3'});
+  assert.equal(a.sourceRevision, 2);
+  assert.ok(['patch', 'redraw'].includes(a.caughtUp.catchUp), JSON.stringify(a.caughtUp));
+  if (a.caughtUp.catchUp === 'redraw') assert.equal(typeof a.caughtUp.reason, 'string');
+  const b = await redrawing.run({op: 'details', nodeId: 'f3'});
+  assert.equal(b.caughtUp.catchUp, 'redraw');
+  assert.equal(b.caughtUp.reason, undefined);
+  await source.close();
+});
