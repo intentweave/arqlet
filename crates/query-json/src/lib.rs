@@ -16,7 +16,7 @@
 //! operators, the way each variable-length step and each seek goes, and why a fast path was not taken. Without these fields
 //! the answer is as before.
 //! Answer: `columns`, `rowCount`, `rows` (nodes as `{"node": id}`, edges as
-//! `{"edge": id}`, maps as `{"map": {key: value}}`; every object in a row is one of the three), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what
+//! `{"edge": id}`, maps as `{"map": {key: value}}`, paths (#427) as `{"path": {"nodes": [{"node": id}, …], "relationships": [{"edge": id}, …]}}`; every object in a row is one of the four), `nodes` and `edges` (the ids once each, in the order they first appear) and `graph` (the size of what
 //! the query could see). Errors read `query <class>: message`.
 //!
 //! Demand (provisional, #278): with a payload source that loads on demand ([`PayloadSource::on_demand`]) a property that is
@@ -245,6 +245,20 @@ fn run_with(
                     seen.edges.push(id.to_string());
                 }
                 json!({ "edge": id })
+            }
+            // A path names its nodes and its edges in order, each as a node and an edge are shown, under the key `path`.
+            Cell::Path(p) => {
+                let nodes = p
+                    .nodes
+                    .iter()
+                    .map(|n| show(store, &Cell::Node(*n), seen))
+                    .collect::<Vec<_>>();
+                let edges = p
+                    .edges
+                    .iter()
+                    .map(|e| show(store, &Cell::Edge(*e), seen))
+                    .collect::<Vec<_>>();
+                json!({ "path": { "nodes": nodes, "relationships": edges } })
             }
         }
     }

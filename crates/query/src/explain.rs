@@ -109,6 +109,42 @@ impl Cx<'_> {
                 Op::Expand(x) => {
                     let _ = writeln!(out, "{ind}Expand {}", self.expand(plan, i, x, mode));
                 }
+                Op::Shortest(sh) => {
+                    let x = &sh.expand;
+                    let arrow = match x.direction {
+                        Direction::Out => "->",
+                        Direction::In => "<-",
+                        Direction::Both => "-",
+                    };
+                    let types = if x.types.is_empty() {
+                        String::new()
+                    } else {
+                        format!(":{}", x.types.join("|"))
+                    };
+                    let props = if x.props.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", prop_map(&x.props))
+                    };
+                    let (min, max) = x.hops.unwrap_or((1, None));
+                    let range = match max {
+                        Some(m) => format!("*{min}..{m}"),
+                        None => format!("*{min}.."),
+                    };
+                    let (name, how) = if sh.all {
+                        (
+                            "AllShortestPaths",
+                            "all paths of the minimal length, in the order of the parents from the end",
+                        )
+                    } else {
+                        ("ShortestPath", "one path, the first parent at every node")
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{ind}{name} (s{}){arrow}[s{}{types}{props}{range}]{arrow}(s{}) -> shortest path (breadth-first, parents; stops at the level of the end node; {how})",
+                        x.from, x.rel, x.to
+                    );
+                }
                 Op::Optional(inner) => {
                     let _ = writeln!(out, "{ind}Optional");
                     let sub = Plan {
@@ -363,7 +399,12 @@ impl Cx<'_> {
             } else if let Some(v) = self.constant(e) {
                 let plain = !matches!(
                     v,
-                    Value::List(_) | Value::Null | Value::Map(_) | Value::Node(_) | Value::Edge(_)
+                    Value::List(_)
+                        | Value::Null
+                        | Value::Map(_)
+                        | Value::Node(_)
+                        | Value::Edge(_)
+                        | Value::Path(_)
                 );
                 if plain && self.store.can_seek(SeekProbe::Property(key, &v)) {
                     return format!("property-index seek ({key} =)");
@@ -687,6 +728,7 @@ fn literal(v: &Value) -> String {
         Value::Map(_) => "{…}".into(),
         Value::Node(n) => format!("node#{}", n.0),
         Value::Edge(e) => format!("edge#{}", e.0),
+        Value::Path(_) => "path".into(),
     }
 }
 

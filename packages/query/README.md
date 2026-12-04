@@ -52,6 +52,17 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
 - List and map literals, `[x IN list WHERE … | …]`, `list[i]`, `list[from..to]`, `map.key`, `map['key']` (also on a node
   or relationship) and `+` on lists. In an answer a map is `{map: {…}}`, as a node is `{node: id}`. The variable of a
   comprehension needs a name that no variable or alias outside it has.
+- `shortestPath((a)-[:T*..n]->(b))` and `allShortestPaths(…)` (also `ANY SHORTEST` and `ALL SHORTEST`; provisional, #427): a
+  breadth-first search from `a`, over the edge types, direction and `{key: value}` filters of the relationship, with a
+  maximum and a minimum of 0 or 1 (no minimum above 1). Both ends are matched first (scanned with their label and
+  properties, or the variables you bound). The work follows the search, not the graph. No path gives no row; a start equal
+  to the end gives none either unless the minimum is 0 (then the path of no edges). `shortestPath` returns one path, the
+  first by edge order; `allShortestPaths` every path of the minimal length, in a fixed order. Neo4j differs where it takes
+  a `WHERE` into the search (here the `WHERE` filters the paths found) and for a minimum above 1 (refused here).
+- A path variable `p = (a)-[…]->(b)` for a pattern of one relationship (also `p = shortestPath(…)`), with `nodes(p)`,
+  `relationships(p)` (or `rels(p)`) and `length(p)`. In an answer a path is `{path: {nodes: […], relationships: […]}}`,
+  as a node is `{node: id}`; paths can be compared, grouped (`count(DISTINCT p)`) and sorted. No path variable for a
+  pattern of several relationships, none inside `EXISTS`.
 - `id`, `elementId` (both give the string id; openCypher's `id` is an integer), `type`, `labels`, `size`, `coalesce`,
   `toString`, `toUpper`, `toLower`, `trim`, `btrim`, `ltrim`, `rtrim` (each with an optional character to remove, and
   `trim([BOTH | LEADING | TRAILING] [c] FROM s)`), `replace`, `substring`, `left`, `right`, `split`, `reverse`. Text is counted in characters. `toString` of a float is limited to 0 and magnitudes from 0.001 up to

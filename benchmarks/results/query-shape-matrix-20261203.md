@@ -446,3 +446,73 @@ start node.
 | 1591 | hub 200k | A: both *1..6 edge ids of the reach set | 20M | None | error |
 | 1577 | hub 200k | A: out *1..6 path list LIMIT 3 | 20M | None | error |
 | 1566 | hub 10k | A: both *1..6 DISTINCT b.score | 20M | None | error |
+
+
+## Block C: shortestPath, allShortestPaths and path variables (#427)
+
+A third block of the matrix, 78 cells per graph: `shortestPath` and `allShortestPaths` (direction out, in, both; ranges `*`, `*..6`
+and `:calls*`; returning `length(p)`, `count(p)`, `size(nodes(p))` or `p`), both ends fixed by id (`$x` the head and `$y` the tail,
+swapped for `in`), and six path-variable and end-scanned shapes. 624 cells in all, `query-shape-matrix-20261204-paths.jsonl`
+(`QM_BLOCK=C`). Same graphs, seed and limits as above. The rows of the other blocks are not rerun here; the plans of blocks A and B
+do not change (no operator they use changed).
+
+- **Machine:** Apple M3, 8 cores, shared with other work (load average about 6 during the run), so the times in the jsonl are
+  indicative only; the steps are exact.
+- **Revision:** `22ad3a0` (main) plus the change of this commit. **Build:** `cargo test --profile fast -j 4`.
+- **Command:** `QM_BLOCK=C QM_OUT=benchmarks/results/query-shape-matrix-20261204-paths.jsonl cargo test -j 4 --profile fast -p arqlet-runtime --features query --test all query_shape_matrix -- --ignored --nocapture`.
+- Codes: `sp` shortestPath, `asp` allShortestPaths (breadth-first with parent pointers); `walk` and `one` as above.
+
+What the steps show:
+
+- A search from one start node with a fixed end explores the ball around the start up to the level of the end node: one step per
+  edge looked at (the steps of the two id seeks and the path read-off are a few). On the tree the end is the deepest leaf, so a
+  search from the root reaches nearly every node first (200k steps at 200k nodes, the number of edges); on the chain the path has
+  200k edges, so 600k steps (search, read-off, and the `pathOf` projection, one step per edge each). Where the end is near (the
+  `in` direction on the tree: 41 steps; `:calls*` on the chain: 6) the cost is that of the neighbourhood. The search is
+  unidirectional; a bidirectional search would cut the ball on the tree and the sparse graph, and is not built.
+- `allShortestPaths` costs the search plus one step per parent edge followed on the way back and one per path found: 1.0 to 2.0
+  times the steps of `shortestPath` here (the shortest paths of these graphs are nearly unique; 2.0 on the undirected hub); the dense ladder of
+  `crates/query-cypher/tests/shortest.rs` (2^24 shortest paths) is stopped by the rows limit and not by the search.
+- A maximum (`*..6`) cuts the search at that depth: on the chain 11 steps for an end that is out of reach.
+- A path variable on a variable-length pattern runs on the path walk (it needs the edge list) and costs what the walk costs:
+  the dense hub with `*1..3` is 11M steps at 10k nodes and the work budget at 200k, as `RETURN r` is in block A. The fast spelling
+  for reachability is a `DISTINCT` of the end nodes, which takes the breadth-first reach.
+- A `shortestPath` whose end is not fixed (`(b:k1)`) scans the end nodes and searches once per start-end pair, so it costs the
+  number of candidate ends times a search (6.1M on tree 200k, 2.3M on sparse 200k, the work budget on hub 200k); the spelling
+  `(a)-[*1..4]->(b:k1)` with `count(DISTINCT b)` takes one breadth-first reach (272, 100 and 743k steps). Fix the end node with
+  an id where the pair is known; a single search for all ends is not built.
+
+Steps by graph (`length(p)` returned; the other three returns of a shape have the same steps within a few):
+
+| shape | tree 10k | sparse 10k | hub 10k | chain 10k | tree 200k | sparse 200k | hub 200k | chain 200k |
+|---|---|---|---|---|---|---|---|---|
+| out shortestPath * length | sp 10k | sp 2.2k | sp 20k | sp 30k | sp 200k | sp 20k | sp 162k | sp 600k |
+| out shortestPath *..6 length | sp 1.1k | sp 180 | sp 20k | sp 11 | sp 1.1k | sp 207 | sp 162k | sp 11 |
+| out shortestPath :calls* length | sp 770 | sp 7.4k | sp 1.3k | sp 6 | sp 4.2k | sp 181k | sp 25k | sp 6 |
+| out allShortestPaths * length | asp 10k | asp 2.5k | asp 24k | asp 30k | asp 200k | asp 25k | asp 260k | asp 600k |
+| out allShortestPaths *..6 length | asp 1.1k | asp 180 | asp 24k | asp 11 | asp 1.1k | asp 207 | asp 260k | asp 11 |
+| out allShortestPaths :calls* length | asp 770 | asp 7.7k | asp 1.3k | asp 6 | asp 4.2k | asp 181k | asp 25k | asp 6 |
+| in shortestPath * length | sp 35 | sp 2.9k | sp 2.5k | sp 30k | sp 41 | sp 31k | sp 50k | sp 600k |
+| in shortestPath *..6 length | sp 11 | sp 309 | sp 2.5k | sp 11 | sp 11 | sp 486 | sp 50k | sp 11 |
+| in shortestPath :calls* length | sp 11 | sp 2.3k | sp 2.5k | sp 8 | sp 6 | sp 25 | sp 50k | sp 6 |
+| in allShortestPaths * length | asp 35 | asp 3.7k | asp 5.0k | asp 30k | asp 41 | asp 53k | asp 100k | asp 600k |
+| in allShortestPaths *..6 length | asp 11 | asp 309 | asp 5.0k | asp 11 | asp 11 | asp 486 | asp 100k | asp 11 |
+| in allShortestPaths :calls* length | asp 11 | asp 2.3k | asp 5.0k | asp 8 | asp 6 | asp 25 | asp 100k | asp 6 |
+| both shortestPath * length | sp 13k | sp 1.9k | sp 7.5k | sp 40k | sp 267k | sp 30k | sp 150k | sp 800k |
+| both shortestPath *..6 length | sp 1.5k | sp 1.9k | sp 7.5k | sp 16 | sp 1.5k | sp 7.7k | sp 150k | sp 16 |
+| both shortestPath :calls* length | sp 1.3k | sp 548 | sp 5.0k | sp 6 | sp 7.0k | sp 6.8k | sp 100k | sp 6 |
+| both allShortestPaths * length | asp 20k | asp 6.1k | asp 12k | asp 40k | asp 289k | asp 31k | asp 250k | asp 800k |
+| both allShortestPaths *..6 length | asp 1.5k | asp 6.1k | asp 12k | asp 16 | asp 1.5k | asp 7.7k | asp 250k | asp 16 |
+| both allShortestPaths :calls* length | asp 1.3k | asp 1.2k | asp 10.0k | asp 6 | asp 7.0k | asp 11k | asp 200k | asp 6 |
+| path variable *1..3 count | walk 260 | walk 87 | walk 11M | walk 20 | walk 260 | walk 131 | walk ERR-steps 20M | walk 20 |
+| path variable *1..3 length LIMIT | walk 133 | walk 87 | walk 139 | walk 20 | walk 133 | walk 131 | walk 139 | walk 20 |
+| path variable *1..3 count DISTINCT | walk 260 | walk 87 | walk 11M | walk 20 | walk 260 | walk 131 | walk ERR-steps 20M | walk 20 |
+| path variable one hop | one 14 | one 6 | one 5.0k | one 6 | one 14 | one 14 | one 100k | one 6 |
+| shortestPath to a label (end scanned) | sp 303k | sp 95k | sp 14M | sp 15k | sp 6.1M | sp 2.3M | sp ERR-steps 20M | sp 300k |
+| the same by reach (fast spelling) | bfs 272 | bfs 81 | bfs 35k | bfs 11 | bfs 272 | bfs 100 | bfs 743k | bfs 11 |
+
+Note on block C (added with the review of #428): the jsonl above was recorded before the unbounded `*` of a shortest path was capped at
+`max_hops` (64) and before `pathOf` charged the neighbours it looks at. With the cap, the cells whose shortest path is longer than 64
+edges (the chain with `*` at 10k and 200k nodes, 600k and 30k steps above) now end in the hop-limit error; the `*..6` and `:calls*` cells
+and every other graph are unchanged in plan, and the steps of cells that return a path grow by the neighbours `pathOf` reads. The
+file was not rerun.

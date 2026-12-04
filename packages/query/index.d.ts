@@ -50,7 +50,9 @@ export interface QueryInit {
 
 /**
  * A value in a row of an answer: a JSON value or a list. Every object is tagged: a node is `{node: id}`, an edge
- * `{edge: id}`, a map `{map: {key: value}}`.
+ * `{edge: id}`, a map `{map: {key: value}}`, a path (`shortestPath`, `allShortestPaths`, `p = …`; provisional, #427)
+ * `{path: {nodes: [{node: id}, …], relationships: [{edge: id}, …]}}` with one node more than relationships, in the order
+ * the pattern is written.
  */
 export type QueryValue =
   | null
@@ -60,6 +62,7 @@ export type QueryValue =
   | {node: string}
   | {edge: string}
   | {map: {[key: string]: QueryValue}}
+  | {path: {nodes: {node: string}[]; relationships: {edge: string}[]}}
   | QueryValue[];
 
 export interface LoadAnswer {

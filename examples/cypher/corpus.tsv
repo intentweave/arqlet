@@ -4,7 +4,7 @@ c02	basic	ok	supported	MATCH (n:Person {name: 'Ann'}) WHERE n.age > 30 RETURN n.
 c03	rel	ok	supported	MATCH (a:Person)-[r:KNOWS]->(b:Person) RETURN a, r, b
 c04	rel	ok	supported	MATCH (a)-[r:KNOWS|FOLLOWS]-(b) RETURN count(*)
 c05	varlen	ok	supported	MATCH (a)-[:KNOWS*1..3]->(b) RETURN DISTINCT b
-c06	varlen	ok	open	MATCH p = (a)-[*]->(b) RETURN length(p)
+c06	varlen	ok	supported	MATCH p = (a)-[*]->(b) RETURN length(p)
 c07	optional	ok	supported	MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b) RETURN a, b
 c08	with	ok	supported	MATCH (a)-[:KNOWS]->(b) WITH a, count(b) AS c WHERE c > 2 RETURN a.name, c ORDER BY c DESC SKIP 5 LIMIT 5
 c09	expr	ok	supported	UNWIND [1, 2, 3] AS x RETURN x * 2
@@ -18,7 +18,7 @@ c16	string	ok	later	MATCH (n) WHERE n.name =~ '(?i)an.*' AND n.name CONTAINS 'n'
 c17	expr	ok	supported	MATCH (n) WHERE n.x IN [1, 2, 3] AND n.y IS NOT NULL RETURN n
 c18	expr	ok	open	MATCH (n) WHERE all(x IN n.tags WHERE x <> '') RETURN n
 c19	expr	ok	open	MATCH (n) RETURN n {.name, .age, extra: 1}
-c20	varlen	ok	later	MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p
+c20	varlen	ok	supported	MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p
 c21	union	ok	supported	MATCH (a:A) RETURN a.x AS x UNION ALL MATCH (b:B) RETURN b.x AS x
 c22	rel	ok	supported	MATCH (a)-[:R]->(b), (b)-[:S]->(c) RETURN a, c
 c23	basic	ok	open	MATCH (n:A:B) RETURN n

@@ -10,8 +10,8 @@
 //! `QM_OUT=/tmp/matrix.jsonl QM_SIZES=10000,200000 cargo test -j 2 --profile fast -p arqlet-runtime --features query --test all query_shape_matrix -- --ignored --nocapture`
 //!
 //! Environment: `QM_SIZES` (nodes, default `10000,200000`), `QM_SHAPES` (default `tree,sparse,hub,chain`), `QM_BLOCK` (`A`: the
-//! traversals, `B`: the others, default both), `QM_MAX_STEPS` (default: the engine's 20 000 000), `QM_OUT` (the file; default
-//! the standard output only). `benchmarks/query_shape_matrix_summary.py` turns the file into the table of the results.
+//! traversals, `B`: the others, `C`: shortest paths and path variables (#427), default all), `QM_MAX_STEPS` (default: the engine's
+//! 20 000 000), `QM_OUT` (the file; default the standard output only). `benchmarks/query_shape_matrix_summary.py` turns the file into the table of the results.
 //!
 //! The graphs are generated from a seed with integer arithmetic only (splitmix64), so every run builds the same graphs. Nodes
 //! `n0…`, kinds `k0…k3` by `i % 4`, edge kinds `calls` and `uses`; every node has the payload keys `score` (0..9) and `tag`
@@ -244,6 +244,79 @@ fn others() -> Vec<Cell> {
         .collect()
 }
 
+/// Block C (#427): `shortestPath`, `allShortestPaths` and path variables. Both ends are fixed (`$x` and `$y`: the head and the
+/// tail of the graph, swapped for the incoming direction), so every cell has a path to find where the graph has one.
+fn paths() -> Vec<Cell> {
+    let dirs = [("out", "-", "->"), ("in", "<-", "-"), ("both", "-", "-")];
+    let selectors = [
+        ("shortestPath", "shortestPath"),
+        ("allShortestPaths", "allShortestPaths"),
+    ];
+    let ranges = [("*", "*"), ("*..6", "*..6"), (":calls*", ":calls*")];
+    let returns = [
+        ("length", "RETURN length(p) AS l"),
+        ("count", "RETURN count(p) AS c"),
+        ("nodes", "RETURN size(nodes(p)) AS n"),
+        ("p", "RETURN p"),
+    ];
+    let mut cells = Vec::new();
+    for (dir, left, right) in dirs {
+        for (sel_name, sel) in selectors {
+            for (range_name, range) in ranges {
+                for (ret_name, ret) in returns {
+                    let (types, depth) = match range.strip_prefix(':') {
+                        Some(t) => (format!(":{}", t.trim_end_matches('*')), "*".to_string()),
+                        None => (String::new(), range.to_string()),
+                    };
+                    cells.push(Cell {
+                        block: "C",
+                        shape_name: format!("{dir} {sel_name} {range_name} {ret_name}"),
+                        query: format!(
+                            "MATCH p = {sel}((a {{id: $x}}){left}[{types}{depth}]{right}(b {{id: $y}})) {ret}"
+                        ),
+                        start: if dir == "in" { "tail" } else { "head" },
+                    });
+                }
+            }
+        }
+    }
+    // The path variable of a variable-length pattern, the end not fixed.
+    for (name, query) in [
+        (
+            "path variable *1..3 count",
+            "MATCH p = (a {id: $x})-[*1..3]->(b) RETURN count(p) AS c",
+        ),
+        (
+            "path variable *1..3 length LIMIT",
+            "MATCH p = (a {id: $x})-[*1..3]->(b) RETURN length(p) AS l LIMIT 10",
+        ),
+        (
+            "path variable *1..3 count DISTINCT",
+            "MATCH p = (a {id: $x})-[*1..3]->(b) RETURN count(DISTINCT p) AS c",
+        ),
+        (
+            "path variable one hop",
+            "MATCH p = (a {id: $x})-[]->(b) RETURN length(p) AS l",
+        ),
+        (
+            "shortestPath to a label (end scanned)",
+            "MATCH p = shortestPath((a {id: $x})-[*..4]->(b:k1)) RETURN count(p) AS c",
+        ),
+        (
+            "the same by reach (fast spelling)",
+            "MATCH (a {id: $x})-[*1..4]->(b:k1) RETURN count(DISTINCT b) AS c",
+        ),
+    ] {
+        cells.push(Cell {
+            block: "C",
+            shape_name: name.to_string(),
+            query: query.to_string(),
+            start: "head",
+        });
+    }
+    cells
+}
+
 fn stopped_after(error: &str) -> Option<u64> {
     let at = error.find("stopped after ")? + "stopped after ".len();
     error[at..].split(' ').next()?.parse().ok()
@@ -258,7 +331,7 @@ fn query_shape_matrix() {
         .map(|s| s.trim().parse().unwrap())
         .collect();
     let shapes = env("QM_SHAPES", "tree,sparse,hub,chain");
-    let block = env("QM_BLOCK", "AB");
+    let block = env("QM_BLOCK", "ABC");
     let max_steps: Option<u64> = std::env::var("QM_MAX_STEPS")
         .ok()
         .map(|s| s.parse().unwrap());
@@ -271,6 +344,9 @@ fn query_shape_matrix() {
     }
     if block.contains('B') {
         cells.extend(others());
+    }
+    if block.contains('C') {
+        cells.extend(paths());
     }
     for n in sizes {
         for shape in shapes.split(',') {
@@ -318,8 +394,14 @@ fn query_shape_matrix() {
                     "tail" if shape != "hub" => format!("n{}", n - 1),
                     _ => "n0".to_string(),
                 };
+                // The other end of a path: the head when the start is the tail, else the tail.
+                let end = if start == "n0" {
+                    format!("n{}", n - 1)
+                } else {
+                    "n0".to_string()
+                };
                 let mut request =
-                    json!({"op": "query", "query": cell.query, "params": {"x": start}});
+                    json!({"op": "query", "query": cell.query, "params": {"x": start, "y": end}});
                 if let Some(m) = max_steps {
                     request["maxSteps"] = json!(m);
                 }

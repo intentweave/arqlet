@@ -17,7 +17,7 @@ pub use lower::lower;
 use arqlet_query::{execute, GraphStore, Limits, QueryError, ResultSet, Value};
 use decypher::hir::expr::ExprKind;
 use decypher::hir::ops::{MatchMode, Operation};
-use decypher::hir::pattern::{GraphPattern, PathMode, PathSelector};
+use decypher::hir::pattern::{GraphPattern, PathCount, PathMode, PathSelector, RelationshipLength};
 use decypher::hir::HirQuery;
 use decypher::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode};
 use std::collections::BTreeMap;
@@ -92,6 +92,10 @@ pub const FUNCTIONS: &[&str] = &[
     "ltrim",
     "max",
     "min",
+    "nodes",
+    "relationships",
+    "rels",
+    "length",
     "replace",
     "reverse",
     "right",
@@ -142,7 +146,7 @@ fn checked(query: &str) -> Result<HirQuery, QueryError> {
     })?;
     guard_union(&hir)?;
     guard_declarations(&hir)?;
-    guard_patterns(&hir)?;
+    guard_patterns(&hir, false)?;
     Ok(hir)
 }
 
@@ -204,7 +208,7 @@ fn guard_declarations(hir: &HirQuery) -> Result<(), QueryError> {
 }
 
 /// Rejects the first pattern of a `MATCH` or `OPTIONAL MATCH` that uses what the executor does not run yet.
-fn guard_patterns(hir: &HirQuery) -> Result<(), QueryError> {
+fn guard_patterns(hir: &HirQuery, nested: bool) -> Result<(), QueryError> {
     for op in hir.parts.iter().flat_map(|p| &p.operations) {
         match op {
             Operation::Match(m) | Operation::OptionalMatch(m) => {
@@ -213,16 +217,19 @@ fn guard_patterns(hir: &HirQuery) -> Result<(), QueryError> {
                         "the match mode REPEATABLE ELEMENTS is not supported; a MATCH binds each relationship once",
                     ));
                 }
-                pattern_support(&m.pattern)?
+                pattern_support(&m.pattern, nested)?
             }
-            Operation::Union(u) => u.branches.iter().try_for_each(guard_patterns)?,
+            Operation::Union(u) => u
+                .branches
+                .iter()
+                .try_for_each(|b| guard_patterns(b, nested))?,
             _ => {}
         }
     }
     // The subqueries of `EXISTS { … }` have a HIR of their own, in the expressions of this one.
     for (_, expr) in hir.arenas.expressions.iter() {
         if let ExprKind::ExistsSubquery(sub) = &expr.kind {
-            guard_patterns(&sub.query)?;
+            guard_patterns(&sub.query, true)?;
             guard_exists_body(&sub.query)?;
         }
     }
@@ -250,14 +257,25 @@ fn guard_exists_body(query: &HirQuery) -> Result<(), QueryError> {
     Ok(())
 }
 
-/// Why a pattern is not run, as an error, or `Ok` when it is.
-fn pattern_support(pattern: &GraphPattern) -> Result<(), QueryError> {
-    let reason = if pattern
-        .paths
-        .iter()
-        .any(|p| p.selector != PathSelector::All)
-    {
-        "path selectors (shortestPath, allShortestPaths, ANY, SHORTEST) are not supported yet (ADR 0021, Later)"
+/// Why a pattern is not run, as an error, or `Ok` when it is. `nested`: the pattern is inside `EXISTS` or is a pattern
+/// predicate, where path selectors and path variables are not run.
+fn pattern_support(pattern: &GraphPattern, nested: bool) -> Result<(), QueryError> {
+    let selected = |p: &decypher::hir::pattern::PathPattern| p.selector != PathSelector::All;
+    let one = |c: &PathCount| matches!(c, PathCount::Fixed(n) if n.get() == 1);
+    let supported_selector = |p: &decypher::hir::pattern::PathPattern| match &p.selector {
+        PathSelector::All => true,
+        PathSelector::Shortest(c) | PathSelector::ShortestGroups(c) => one(c),
+        PathSelector::Any(_) => false,
+    };
+    let reason = if pattern.paths.iter().any(|p| !supported_selector(p)) {
+        "only shortestPath and allShortestPaths (ANY SHORTEST, ALL SHORTEST) are supported as path selectors; ANY, SHORTEST k \
+         and SHORTEST k GROUPS are not (ADR 0021, Later)"
+    } else if nested && pattern.paths.iter().any(selected) {
+        "shortestPath and allShortestPaths are not supported inside EXISTS or a pattern predicate (ADR 0021, Later)"
+    } else if pattern.paths.iter().any(selected) && !shortest_shape(pattern) {
+        "shortestPath and allShortestPaths take a pattern of two nodes and one variable-length relationship \
+         (`shortestPath((a)-[:T*..n]->(b))`) of at least 0 or 1 hops, and nothing else in the same MATCH pattern \
+         (a minimum above 1 is not supported)"
     } else if pattern
         .paths
         .iter()
@@ -270,12 +288,31 @@ fn pattern_support(pattern: &GraphPattern) -> Result<(), QueryError> {
         || pattern.relationships.iter().any(|r| r.predicate.is_some())
     {
         "WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later)"
-    } else if pattern.paths.iter().any(|p| p.binding.is_some()) {
-        "a path variable is undecided (ADR 0021, open)"
+    } else if pattern
+        .paths
+        .iter()
+        .any(|p| p.binding.is_some() && (nested || p.relationships.len() != 1))
+    {
+        "a path variable is supported for a pattern of exactly one relationship (`p = (a)-[r:T*1..3]->(b)`), outside \
+         EXISTS and pattern predicates (ADR 0021, Later)"
     } else {
         return Ok(());
     };
     Err(QueryError::unsupported(reason))
+}
+
+/// The pattern of a path selector: one path, two different nodes, one relationship of variable length with a minimum of
+/// 0 or 1 (`None` is 1).
+fn shortest_shape(pattern: &GraphPattern) -> bool {
+    let [rel] = pattern.relationships.as_slice() else {
+        return false;
+    };
+    pattern.paths.len() == 1
+        && pattern.nodes.len() == 2
+        && pattern.quantified.is_empty()
+        && rel.left != rel.right
+        && rel.type_expression.is_none()
+        && matches!(rel.length, RelationshipLength::Variable { min, .. } if min.unwrap_or(1) <= 1)
 }
 
 /// Walks the syntax tree in document order and rejects the first construct outside the first release.
@@ -406,18 +443,36 @@ mod tests {
     }
 
     #[test]
-    fn path_selectors_are_rejected() {
+    fn shortest_paths_pass_and_the_other_selectors_are_rejected() {
         for q in [
             "MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p",
-            "MATCH p = allShortestPaths((a)-[*]-(b)) RETURN p",
-            "MATCH p = SHORTESTPATH((a)-[*]-(b)) RETURN p",
+            "MATCH p = allShortestPaths((a)-[:T*]->(b)) RETURN p",
+            "MATCH p = SHORTESTPATH((a)-[*0..]-(b)) RETURN p",
+            "MATCH p = shortestPath((a:X {k: 1})<-[r:T*1..4 {w: 2}]-(b:Y)) RETURN length(p), nodes(p)",
             "MATCH ANY SHORTEST (a)-[*]-(b) RETURN b",
-            "MATCH SHORTEST 2 (a)-[*]-(b) RETURN b",
-            "MATCH SHORTEST 1 GROUPS (a)-[*]-(b) RETURN b",
-            "MATCH ANY (a)-->(b) RETURN b",
             "OPTIONAL MATCH ALL SHORTEST (a)-[*]-(b) RETURN b",
+            "MATCH SHORTEST 1 GROUPS (a)-[*]-(b) RETURN b",
+            "MATCH SHORTEST 1 (a)-[*]-(b) RETURN b",
+            "MATCH p = (a)-[r*1..3]->(b) RETURN relationships(p), rels(p)",
+            "MATCH p = (a)-->(b) RETURN length(p)",
+        ] {
+            assert_eq!(class(q), None, "{q}");
+        }
+        for q in [
+            "MATCH SHORTEST 2 (a)-[*]-(b) RETURN b",
+            "MATCH ANY (a)-->(b) RETURN b",
+            "MATCH ANY 3 (a)-[*]->(b) RETURN b",
         ] {
             unsupported_naming(q, "path selectors");
+        }
+        // Outside the shape the executor runs: one variable-length relationship, a minimum of 0 or 1, nothing else beside.
+        for q in [
+            "MATCH p = shortestPath((a)-[*2..4]-(b)) RETURN p",
+            "MATCH p = shortestPath((a)-->(b)) RETURN p",
+            "MATCH p = shortestPath((a)-[*]-(b)-[*]-(c)) RETURN p",
+            "MATCH p = shortestPath((a)-[*]-(b)), (c)-->(d) RETURN p",
+        ] {
+            unsupported_naming(q, "shortestPath and allShortestPaths take a pattern");
         }
     }
 
@@ -553,8 +608,13 @@ mod tests {
     }
 
     #[test]
-    fn a_path_variable_is_rejected() {
-        unsupported_naming("MATCH p = (a)-->(b) RETURN p", "path variable");
+    fn a_path_variable_needs_one_relationship() {
+        unsupported_naming("MATCH p = (a)-->(b)-->(c) RETURN p", "path variable");
+        unsupported_naming("MATCH p = (a) RETURN p", "path variable");
+        unsupported_naming(
+            "MATCH (n) WHERE EXISTS { MATCH p = (n)-->(m) } RETURN n",
+            "path variable",
+        );
     }
 
     #[test]
@@ -616,7 +676,7 @@ mod tests {
         // What the executor does not run is refused inside the subquery as it is outside.
         unsupported_naming(
             "MATCH (n) WHERE EXISTS { MATCH p = shortestPath((n)-[*]-(m)) } RETURN n",
-            "path selectors",
+            "inside EXISTS",
         );
         unsupported_naming(
             "MATCH (n) WHERE EXISTS { MATCH (n)-[:K]->{1,2}(m) } RETURN n",
