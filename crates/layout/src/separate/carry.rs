@@ -77,13 +77,7 @@ pub(super) fn push(
     built: &Built,
     kids: &[String],
 ) -> Option<CachedContainer> {
-    let r = push_why(old, built, kids);
-    if std::env::var("SEPARATE_CARRY_DEBUG").is_ok() {
-        if let Err(why) = &r {
-            eprintln!("CARRY declined: {why}");
-        }
-    }
-    r.ok()
+    push_why(old, built, kids).ok()
 }
 
 fn push_why(

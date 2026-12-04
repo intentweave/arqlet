@@ -1203,9 +1203,6 @@ fn build_container(
             "{:?}",
             (&sub.nodes, edges_of, &sub.edge_ports, ports_of, &options_of)
         );
-        if std::env::var("SEPARATE_STRUCT_DEBUG").is_ok_and(|v| v == container) {
-            eprintln!("STRUCT {container} {}\n{text}", fnv(text.as_bytes()));
-        }
         fnv(text.as_bytes())
     } else {
         0
@@ -1213,9 +1210,6 @@ fn build_container(
     let signature = if with_signature {
         // Debug text of the graph and the options: complete (every field) and the same on every platform (shortest `f64` text).
         let text = format!("{:?}", (&sub, &sub_options));
-        if std::env::var("SEPARATE_SIGDEBUG").is_ok_and(|v| v == container) {
-            eprintln!("SIG {container} {}\n{text}", fnv(text.as_bytes()));
-        }
         fnv(text.as_bytes())
     } else {
         0
@@ -1942,7 +1936,6 @@ fn assemble(
         }
     }
     // The level of a container is below its parent's: walk the levels from the root down.
-    let t_compose = crate::stage_timer_start();
     let mut routes = Vec::with_capacity(graph.edges.len());
     for (i, edge) in graph.edges.iter().enumerate() {
         let info = &prep.edges[i];
@@ -1976,8 +1969,6 @@ fn assemble(
         }
         routes.push(Route::new(edge.id.clone(), points));
     }
-    let compose_ns = crate::elapsed_nanos(t_compose);
-    let t_geo = crate::stage_timer_start();
     // The containers are nested by construction: the check of every container's own children is the check of the whole (a
     // container reused from the cache brings its earlier result).
     let geometry_issues = if prep.simple {
@@ -1989,8 +1980,6 @@ fn assemble(
             .flat_map(|c| done[c.as_str()].geometry.iter().cloned())
             .collect()
     };
-    let geo_ns = crate::elapsed_nanos(t_geo);
-    let t_placed = crate::stage_timer_start();
     let mut snapshot = placed_snapshot(
         graph,
         None,
@@ -2003,19 +1992,7 @@ fn assemble(
         Vec::new(),
         &Default::default(),
     );
-    let placed_ns = crate::elapsed_nanos(t_placed);
-    let t_finish = crate::stage_timer_start();
     finish_routes(&mut snapshot, true);
-    if std::env::var("SEPARATE_ASM").is_ok() {
-        eprintln!(
-            "ASM compose {:.2} geometry {:.2} placed {:.2} finish {:.2} ms, {} edges",
-            compose_ns as f64 / 1e6,
-            geo_ns as f64 / 1e6,
-            placed_ns as f64 / 1e6,
-            crate::elapsed_nanos(t_finish) as f64 / 1e6,
-            graph.edges.len()
-        );
-    }
     for level in prep.levels.iter() {
         for c in level {
             snapshot

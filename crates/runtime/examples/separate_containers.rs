@@ -351,7 +351,114 @@ fn debug_crossings(snapshot: &Snapshot) {
     eprintln!("CROSSINGS by (container depth, kind): {by:?}");
 }
 
+/// Debug: the pairs of routes that run along a common stretch of a line (the metric's shared line pairs), with the stretch,
+/// the edges' ends and the deepest container that holds the stretch.
+fn debug_shared(snapshot: &Snapshot) {
+    let rects = absolute(snapshot);
+    let parents: BTreeMap<&str, Option<&str>> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let edge: BTreeMap<&str, &arqlet_model::Edge> = snapshot
+        .graph
+        .edges
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
+    let mut lines: BTreeMap<(bool, i64), Vec<(usize, f64, f64)>> = BTreeMap::new();
+    for (i, r) in snapshot.routes.iter().enumerate() {
+        for w in r.points.windows(2) {
+            if (w[0].y - w[1].y).abs() < 1e-9 && (w[0].x - w[1].x).abs() > 1e-9 {
+                lines
+                    .entry((true, (w[0].y * 1000.).round() as i64))
+                    .or_default()
+                    .push((i, w[0].x.min(w[1].x), w[0].x.max(w[1].x)));
+            } else if (w[0].x - w[1].x).abs() < 1e-9 && (w[0].y - w[1].y).abs() > 1e-9 {
+                lines
+                    .entry((false, (w[0].x * 1000.).round() as i64))
+                    .or_default()
+                    .push((i, w[0].y.min(w[1].y), w[0].y.max(w[1].y)));
+            }
+        }
+    }
+    let mut pairs: BTreeMap<(usize, usize), (bool, f64, f64, f64)> = BTreeMap::new();
+    for ((horizontal, at), segs) in &lines {
+        for a in 0..segs.len() {
+            for b in a + 1..segs.len() {
+                let (p, q) = (&segs[a], &segs[b]);
+                if p.0 == q.0 {
+                    continue;
+                }
+                let (lo, hi) = (p.1.max(q.1), p.2.min(q.2));
+                if hi - lo > 1e-6 {
+                    let key = (p.0.min(q.0), p.0.max(q.0));
+                    pairs
+                        .entry(key)
+                        .or_insert((*horizontal, *at as f64 / 1000., lo, hi));
+                }
+            }
+        }
+    }
+    let name = |i: usize| {
+        let r = &snapshot.routes[i];
+        let e = edge[r.id.as_str()];
+        let t = e.target.as_deref().unwrap_or("");
+        let chain = |id: &str| {
+            let mut v = vec![id.to_string()];
+            let mut at = parents.get(id).copied().flatten();
+            while let Some(p) = at {
+                v.push(p.to_string());
+                at = parents.get(p).copied().flatten();
+            }
+            v.reverse();
+            v.join("/")
+        };
+        format!("{} {} -> {}", e.id, chain(&e.source), chain(t))
+    };
+    for ((i, j), (horizontal, at, lo, hi)) in &pairs {
+        let (x, y) = if *horizontal {
+            ((lo + hi) / 2., *at)
+        } else {
+            (*at, (lo + hi) / 2.)
+        };
+        let holder = snapshot
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                rects.get(&n.id).is_some_and(|r| {
+                    snapshot
+                        .graph
+                        .nodes
+                        .iter()
+                        .any(|m| m.parent_id.as_deref() == Some(n.id.as_str()))
+                        && x > r.x
+                        && x < r.x + r.width
+                        && y > r.y
+                        && y < r.y + r.height
+                })
+            })
+            .map(|n| n.id.as_str())
+            .max_by_key(|id| id.len())
+            .unwrap_or("<root>");
+        eprintln!(
+            "SHARED in {holder}: {} {:.0}..{:.0} at {:.1}\n   A {}\n   B {}",
+            if *horizontal { "h" } else { "v" },
+            lo,
+            hi,
+            at,
+            name(*i),
+            name(*j)
+        );
+    }
+}
+
 fn quality(snapshot: &Snapshot) -> Value {
+    if std::env::var("SEPARATE_SHARED").is_ok() {
+        debug_shared(snapshot);
+    }
     if std::env::var("SEPARATE_CROSSLEVEL").is_ok() {
         debug_crossings(snapshot);
     }

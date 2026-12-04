@@ -11160,13 +11160,20 @@ fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
             }
         }
     }
-    let drawn: Vec<Route> = routes
-        .iter()
-        .filter(|r| r.bundle_of.is_none())
-        .cloned()
-        .collect();
+    // The routes as they are when none is a bundle's (the usual case): no copy of every route.
+    let selected: Vec<Route>;
+    let drawn: &[Route] = if routes.iter().all(|r| r.bundle_of.is_none()) {
+        &routes
+    } else {
+        selected = routes
+            .iter()
+            .filter(|r| r.bundle_of.is_none())
+            .cloned()
+            .collect();
+        &selected
+    };
     snapshot.boundary_crossings =
-        ports::boundaries(&snapshot.graph, &snapshot.boxes, &drawn, &BTreeSet::new());
+        ports::boundaries(&snapshot.graph, &snapshot.boxes, drawn, &BTreeSet::new());
     snapshot.resolved_ports = resolved;
     snapshot.routes = routes;
 }

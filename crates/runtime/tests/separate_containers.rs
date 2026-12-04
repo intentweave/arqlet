@@ -263,6 +263,13 @@ fn variants() -> Vec<(&'static str, arqlet_layout::separate::Variant)> {
     vec![
         ("pipeline", Variant::default()),
         (
+            "plain-order",
+            Variant {
+                plain_order: true,
+                ..Default::default()
+            },
+        ),
+        (
             "simple",
             Variant {
                 simple: true,
