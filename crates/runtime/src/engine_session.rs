@@ -474,6 +474,36 @@ impl EngineSession {
         self.columns.as_ref()
     }
 
+    /// Provisional (#430): one `overview` request on a graph that is a shared object (a lens view's source graph, no copy); `graph`
+    /// is handed over as a request's `graph` is (the first time, and again when the source's graph changed), `None` keeps the
+    /// session's. The answer is the one a request with the same graph gives.
+    pub(crate) fn run_overview_shared(
+        &mut self,
+        request: &Value,
+        graph: Option<std::sync::Arc<arqlet_model::Graph>>,
+    ) -> Value {
+        let threads = request["threads"]
+            .as_u64()
+            .unwrap_or(1)
+            .clamp(1, crate::MAX_THREADS as u64) as usize;
+        let answer = self.overview.run_arc(request, graph, threads);
+        // The caller hands the lens with every request: the session keeps none of it.
+        self.overview.forget_lenses();
+        answer
+    }
+
+    pub(crate) fn overview_state(&self) -> Option<Value> {
+        self.overview.export_state()
+    }
+
+    pub(crate) fn restore_overview(
+        &mut self,
+        graph: std::sync::Arc<arqlet_model::Graph>,
+        state: &Value,
+    ) -> Result<(), String> {
+        self.overview.restore(graph, state)
+    }
+
     /// The numbers of the last `overview` request with `columns: true`, valid until the session's next overview request.
     pub fn overview_columns(&self) -> Option<&crate::columns::OverviewColumns> {
         self.overview.columns()
@@ -1313,7 +1343,7 @@ impl EngineSession {
         let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
-            + self.overview.heap_estimate()
+            + self.overview.heap_estimate_beside(shared)
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);

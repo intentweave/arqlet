@@ -998,6 +998,55 @@ await source.write({op: 'patch', patch: {changeNodes: [{id: 'f4', label: 'rename
 - The source stages each write once: applying a patch to the whole graph does not depend on the view, and the source's writer does it anyway. It keeps that staging with the write
   (the newest is the source's own graph; older ones while their graphs fit 400 000 nodes, counted in the source's weight), and a view that catches up by patch takes it instead of
   applying the patch to a copy of the whole graph itself (about 39 ms per write and view at 100 000 nodes). `caughtUp.sharedStagings` says how many of the patches took it.
+
+**Several lenses of one graph open at once (provisional, ADR 0034 addendum, #430).** A source holds the named lenses of its data set; each
+`openView({lens: name})` opens a *lens view*: a view whose drawing is the overview of that lens on the source's whole graph. All lens views of a
+source share the graph (the overview session holds the source's `Arc`, no copy); each holds only its cluster hierarchy, the places of its last
+overview and that answer. Opening another lens lays out only that view; there is nothing to switch, the views are all open and each answers from
+its own state.
+
+```js
+const source = await engine.openSource(graph, {id: 'repo', lenses: {folders: {groups: byFolder}, modules: {groups: byModule, options: {compressGroups: true}}}});
+await source.setLenses({tests: {groups: byTestSuite}});                   // more lenses later; null removes one; no revision, open views keep theirs
+const folders = await source.openView({lens: 'folders', overview: {options: {communities: 0}}});   // laid out now: folders.opened.overview
+const modules = await source.openView({lens: 'modules'});                  // holds nothing yet
+await modules.overview({options: {communities: 0}});                       // the request of a session that has the lens, without graph, lens and lenses
+await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // continues from its own places; `modules` is not touched
+```
+
+- A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
+  `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
+  `overviewNeighbourhood`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle`, a view's `query` and the like are refused with
+  that reason (a `query` of the whole graph is `source.read`). `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+- The descriptor of a lens view names the lens (`lens`, `lensKey`: the content address of its definition) and holds its last overview request
+  (`overview`); it has no `limit`. `openView({descriptor})` opens it again and lays out a *fresh* drawing; a lens registered under that name with another
+  definition is refused (the key differs). Only a string `lens` at `openView` is applied; any other `lens` value stays what the host keeps (#367).
+- **A snapshot per lens view.** `view.exportLens()` is `{ok, snapshot}`: the descriptor, the lens definition, the overview's state (places, clusters,
+  options key) and the drawing (the last whole `overview` answer), naming the source (`id`, `origin` = the digest of the graph it was opened with, `digest` of the graph
+  the view was drawn on, `revision`) and *not* holding the graph. It is the size of the drawing (10 MB to 25 MB at 100 000 nodes), not of the graph. A view whose last answer was
+  `columns` or `positionsOnly` has no whole drawing: the snapshot has `drawing: null` and keeps the places. `source.openView({snapshot})` restores the view.
+  **What is restored is what was exported**, not a drawing made again from the descriptor: the answer carries the drawing, `exportLens` of the restored view gives the
+  same bytes, and the next request continues from the restored places (`start: {}`, `{carry: true}`, `focus`) as the exported view would have.
+- **Which source takes a snapshot** (never silently another): the ids are equal (both none counts), the origins are equal, and at the same revision the digests too. A snapshot of an older
+  revision is restored *behind* the source (`behind: true`, `viewRevision`) and catches up like any view; a snapshot ahead of the source is refused, and so is one whose lens name
+  has another definition at this source (a lens it lacks stays unregistered; the view holds its own copy). A refusal is an error naming the reason.
+- **Writes and catch-up.** A write to the source leaves the lens views behind. A request to a view that is behind takes the new revision (`caughtUp`) and, when the graph changed, the next
+  `overview` request carries the new graph, as a session given a new graph: without `start` a fresh layout, with `start: {carry: true}` (or `focus`) from the places it had.
+  `overviewTrace`, `overviewNeighbourhood` and `exportLens` of a view whose overview is of the older graph are refused until an `overview` request laid it out, and
+  `ifBehind: 'answer'` on `overview` gives the old drawing marked `behind: true`. With `layoutOn: 'write'` the write lays the view out from its last request (listed in `laidOut`);
+  `catchUp: 'patch'` then continues from its places (carry), the default `'redraw'` lays out afresh. The views are not cached per source revision (see #376); the host's
+  copy of the drawing is its cache, and `exportLens` returns the engine's.
+- **The patched drawing and the fresh one.** A layered view that catches up by patch can differ from a view drawn fresh from the same descriptor (#366). A lens view has the same two
+  paths and keeps them apart: a carry continues from the places, a fresh `overview` does not; the descriptor describes the fresh one, and a snapshot carries the drawing itself so that no
+  re-draw is ever needed to restore it.
+- **A full snapshot, for a host without a shared source** (the split deployment: the backend lays the lenses out, the browser continues on its WASM engine): `source.exportLenses({full: true})`
+  is `{ok, snapshot}` with the graph, the source's revision and origin, its lenses and the lean snapshot of each lens view, in the order of their handles; without `full` the graph is left out
+  and the set opens only on a source of the same data set. `engine.openSource(null, {lensSet: snapshot})` opens a source on that graph at that revision with those lenses, restores the views
+  (`source.views`, in the set's order) and refuses a graph that is not the one its digest names. The layered snapshot of a session (`export`, `load`, the lean form with `sourceDigest`) is unchanged.
+- Through the protocol: `openSource` takes `lenses` and `lensSet`; the source operations `lenses` and `exportLenses` go through `sourceRun`, `exportLens` through `viewRun`, a snapshot through `openView`.
+  Native, WASM and the worker give the same answers (tests in `packages/node/views.test.mjs` and `packages/engine-client/views.test.mjs`).
+
+Tests: `crates/runtime/tests/lens_views.rs`. Measurements: `benchmarks/results/lenses-as-views-20261204.md`.
   The drawings are the same as without sharing (`openSource(graph, {sharedStaging: false})` turns it off, for measurements). Measured: `benchmarks/results/view-layout-on-demand-20261204.md`.
 
 ### A cache of views with leases (provisional, #368)
