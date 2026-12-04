@@ -207,7 +207,7 @@ fn constrained(segments: &[Segment]) -> (Vec<usize>, usize) {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout(
-    graph: &Graph,
+    _graph: &Graph,
     prep: &Prepared,
     plan: &Plan,
     node_index: &BTreeMap<&str, &Node>,

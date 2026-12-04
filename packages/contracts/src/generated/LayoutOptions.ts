@@ -315,6 +315,7 @@ localToggle?: boolean,
  * drawing is then not the one a layout of the new view draws (its quality is gated, not its bytes). Omitted when off.
  */
 carryToggle?: boolean,
+/**
  * Provisional (ADR 0037, gate G4): with `localToggle`, a toggle is also declined when its result has more route pairs that
  * share a line segment than the drawing before (the carried and the new routes are not given tracks together, so a new
  * route can run over a carried one). Without it nothing is checked for. Omitted when off.
@@ -455,11 +456,6 @@ levelOfDetail?: LevelOfDetail | null,
  */
 liftEdges?: boolean | "auto",
 /**
- * Provisional: the threshold of `liftEdges: "auto"`: the number of edges between nodes that are not siblings (not the
- * same parent) in the source graph from which the import lifts them. `None`: `DEFAULT_LIFT_EDGES_FROM`. Omitted when unset.
- */
-liftEdgesFrom?: number,
-/**
  * Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
  * (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
  * edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
@@ -475,6 +471,11 @@ crossingEdges?: CrossingEdges,
  * containers (unset: `DEFAULT_BUNDLE_FROM`). Omitted when unset.
  */
 bundleFrom?: number,
+/**
+ * Provisional: the threshold of `liftEdges: "auto"`: the number of edges between nodes that are not siblings (not the
+ * same parent) in the source graph from which the import lifts them. `None`: `DEFAULT_LIFT_EDGES_FROM`. Omitted when unset.
+ */
+liftEdgesFrom?: number,
 /**
  * Provisional (view state, set by `filter`): what the view hides, keeping the place of the rest. Omitted when empty.
  */
