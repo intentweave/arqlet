@@ -306,6 +306,7 @@ fn with_shift(
         ports,
         notes: old.notes.clone(),
         structure: built.structure,
+        geometry: Vec::new(),
         child_ports: built
             .sub
             .ports

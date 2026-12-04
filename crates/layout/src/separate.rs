@@ -111,6 +111,9 @@ pub struct ContainerResult {
     pub reused: bool,
     /// Carried from the cache of an earlier layout (`carry`): pushed for a child that changed its size.
     pub carried: bool,
+    /// The geometry issues of the container's children (a container with a layout of its own checks its own children, the
+    /// union over the containers is the layout's check).
+    pub geometry: Vec<arqlet_model::GeometryIssue>,
     /// The named pieces of this result, for the cache of the next layout (with `localToggle`).
     pub cached: Option<CachedContainer>,
 }
@@ -1477,12 +1480,49 @@ fn finish_container(
     Ok((result, phases))
 }
 
+/// The geometry issues of the children of a container: the check of `arqlet_scene::validate_geometry` on the container and its
+/// children alone (siblings that overlap or come closer than the gap, a child outside its container's padding and header). The
+/// containers are nested by construction, so no other pair of nodes can come too close when this holds in every container.
+fn container_geometry(
+    graph: &Graph,
+    built: &Built,
+    named: &CachedContainer,
+    container: &str,
+) -> Vec<arqlet_model::GeometryIssue> {
+    let mut mini = graph.shell();
+    mini.container_directions.clear();
+    mini.container_strategies.clear();
+    let mut boxes: BTreeMap<String, Rect> = named.boxes.clone();
+    for n in built
+        .sub
+        .nodes
+        .iter()
+        .filter(|n| !n.id.starts_with('\u{2}'))
+    {
+        mini.nodes.push(n.clone());
+    }
+    if built.wrapped {
+        boxes.insert(
+            container.to_string(),
+            Rect {
+                x: 0.,
+                y: 0.,
+                width: named.size.0,
+                height: named.size.1,
+            },
+        );
+    }
+    mini.nodes.retain(|n| boxes.contains_key(&n.id));
+    arqlet_scene::validate_geometry(&mini, &boxes, arqlet_scene::GeometryRules::default())
+}
+
 /// The result of a container by edge index, from the named pieces.
 fn expand(named: &CachedContainer, built: &Built) -> Result<ContainerResult, String> {
     let mut result = ContainerResult {
         size: named.size,
         boxes: named.boxes.clone(),
         notes: named.notes.clone(),
+        geometry: named.geometry.clone(),
         ..Default::default()
     };
     for (id, members) in &built.pieces {
@@ -1577,7 +1617,8 @@ pub fn layout_container(
             .and_then(|cache| cache.containers.get(container))
             .filter(|c| c.structure == built.structure)
             .and_then(|c| carry::push(c, &built, kids));
-        if let Some(named) = carried {
+        if let Some(mut named) = carried {
+            named.geometry = container_geometry(graph, &built, &named, container);
             let mut result = expand(&named, &built)?;
             result.carried = true;
             result.cached = Some(named);
@@ -1585,7 +1626,8 @@ pub fn layout_container(
             return Ok(result);
         }
     }
-    let (named, mut phases) = finish_container(container, kids, &built)?;
+    let (mut named, mut phases) = finish_container(container, kids, &built)?;
+    named.geometry = container_geometry(graph, &built, &named, container);
     phases.insert(0, ("build", built.build_nanos));
     let mut result = expand(&named, &built)?;
     result.phases = phases;
@@ -1867,6 +1909,7 @@ fn assemble(
         }
     }
     // The level of a container is below its parent's: walk the levels from the root down.
+    let t_compose = crate::stage_timer_start();
     let mut routes = Vec::with_capacity(graph.edges.len());
     for (i, edge) in graph.edges.iter().enumerate() {
         let info = &prep.edges[i];
@@ -1900,8 +1943,21 @@ fn assemble(
         }
         routes.push(Route::new(edge.id.clone(), points));
     }
-    let geometry_issues =
-        arqlet_scene::validate_geometry(graph, &boxes, arqlet_scene::GeometryRules::default());
+    let compose_ns = crate::elapsed_nanos(t_compose);
+    let t_geo = crate::stage_timer_start();
+    // The containers are nested by construction: the check of every container's own children is the check of the whole (a
+    // container reused from the cache brings its earlier result).
+    let geometry_issues = if prep.simple {
+        arqlet_scene::validate_geometry(graph, &boxes, arqlet_scene::GeometryRules::default())
+    } else {
+        prep.levels
+            .iter()
+            .flatten()
+            .flat_map(|c| done[c.as_str()].geometry.iter().cloned())
+            .collect()
+    };
+    let geo_ns = crate::elapsed_nanos(t_geo);
+    let t_placed = crate::stage_timer_start();
     let mut snapshot = placed_snapshot(
         graph,
         None,
@@ -1914,7 +1970,19 @@ fn assemble(
         Vec::new(),
         &Default::default(),
     );
+    let placed_ns = crate::elapsed_nanos(t_placed);
+    let t_finish = crate::stage_timer_start();
     finish_routes(&mut snapshot, true);
+    if std::env::var("SEPARATE_ASM").is_ok() {
+        eprintln!(
+            "ASM compose {:.2} geometry {:.2} placed {:.2} finish {:.2} ms, {} edges",
+            compose_ns as f64 / 1e6,
+            geo_ns as f64 / 1e6,
+            placed_ns as f64 / 1e6,
+            crate::elapsed_nanos(t_finish) as f64 / 1e6,
+            graph.edges.len()
+        );
+    }
     for level in prep.levels.iter() {
         for c in level {
             snapshot

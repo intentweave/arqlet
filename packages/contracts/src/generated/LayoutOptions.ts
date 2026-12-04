@@ -307,6 +307,15 @@ separateContainers?: boolean,
  */
 localToggle?: boolean,
 /**
+ * Provisional (ADR 0038, round 4): with `separateContainers`, `localToggle` and `crossingEdges` `bundled` or `auto`, a toggle
+ * carries a container whose edges and ports are those of the earlier layout and only a child changed its size or its ports
+ * (the containers above the toggled one): the boxes right of and below the child move on by its growth (a closed child
+ * lets them close up when nothing overlaps), the routes follow by the same map of the plane, the ends at the child are moved
+ * to its new ports; the container is laid out again when that leaves a route through a box or an end not at its port. The
+ * drawing is then not the one a layout of the new view draws (its quality is gated, not its bytes). Omitted when off.
+ */
+carryToggle?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

@@ -3802,6 +3802,9 @@ pub struct CachedContainer {
     pub structure: u64,
     /// The ports of the children the layout used: id, node, side and place along the side (a fraction).
     pub child_ports: Vec<(String, String, PortSide, f64)>,
+    /// The geometry issues of the container's own children (their boxes in its frame): the layout's geometry check is the union of
+    /// these over the containers (round 4).
+    pub geometry: Vec<GeometryIssue>,
 }
 
 /// Provisional (ADR 0038, round 3): how edges across containers are drawn (`LayoutOptions::crossing_edges`).
