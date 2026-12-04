@@ -317,3 +317,58 @@ fn a_local_toggle_draws_what_a_whole_layout_of_the_view_draws() {
         assert!(reused_somewhere, "{mode:?}: no container was taken over");
     }
 }
+
+/// `carryToggle` (round 4): a container whose edges and ports are the earlier ones and in which only a child changed its size is
+/// pushed, not laid out. The drawing is not the one a whole layout draws, but it is valid and complete, and the same for a
+/// toggle of the same view made twice.
+#[test]
+fn a_carried_toggle_is_valid_complete_and_carries() {
+    use arqlet_model::LevelOfDetail;
+    for mode in [CrossingEdges::Bundled, CrossingEdges::Auto] {
+        let options = LayoutOptions {
+            separate_containers: true,
+            local_toggle: true,
+            carry_toggle: true,
+            crossing_edges: Some(mode),
+            bundle_from: Some(2),
+            level_of_detail: Some(LevelOfDetail {
+                depth: Some(1),
+                ..LevelOfDetail::default()
+            }),
+            ..Default::default()
+        };
+        let start = arqlet_runtime::import_graph_with(typed(view()), 1000, &options).unwrap();
+        let mut current = start.clone();
+        let mut carried_somewhere = false;
+        for id in ["p0f0", "p1f1", "p0f0", "p1f1", "p2", "p2", "p2", "p0f1"] {
+            let next = arqlet_runtime::toggle_container(
+                &current,
+                current.revision,
+                current.layout_version,
+                id,
+            )
+            .unwrap_or_else(|e| panic!("{mode:?} {id}: {e}"));
+            let local = next
+                .layout_diagnostics
+                .iter()
+                .find(|d| d.starts_with("Local toggle: separate containers"))
+                .unwrap_or_else(|| panic!("{mode:?} {id}: {:?}", next.layout_diagnostics));
+            carried_somewhere |= !local.ends_with(" 0 carried");
+            check(&next, &format!("{mode:?} carried {id}"));
+            current = next;
+        }
+        assert!(carried_somewhere, "{mode:?}: no container was carried");
+        // The same sequence again gives the same drawing (no state outside the cache).
+        let mut again = start;
+        for id in ["p0f0", "p1f1", "p0f0", "p1f1", "p2", "p2", "p2", "p0f1"] {
+            again =
+                arqlet_runtime::toggle_container(&again, again.revision, again.layout_version, id)
+                    .unwrap();
+        }
+        assert_eq!(
+            serde_json::to_string(&again.routes).unwrap(),
+            serde_json::to_string(&current.routes).unwrap(),
+            "{mode:?}"
+        );
+    }
+}

@@ -1952,10 +1952,11 @@ fn relayout_collapsed(
             Ok((mut laid, stats)) => {
                 laid.layout_diagnostics.push(if previous.is_some() {
                     format!(
-                        "Local toggle: separate containers, {} of {} containers laid out again, {} taken over",
+                        "Local toggle: separate containers, {} of {} containers laid out again, {} taken over, {} carried",
                         stats.laid_out,
-                        stats.laid_out + stats.reused,
-                        stats.reused
+                        stats.laid_out + stats.reused + stats.carried,
+                        stats.reused,
+                        stats.carried
                     )
                 } else {
                     "Local toggle declined: no earlier layout of the containers (the snapshot was loaded or not made with localToggle); laid out whole".to_string()

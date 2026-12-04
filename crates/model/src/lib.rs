@@ -2903,6 +2903,14 @@ pub struct LayoutOptions {
     /// `Local toggle:`). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle: bool,
+    /// Provisional (ADR 0038, round 4): with `separateContainers`, `localToggle` and `crossingEdges` `bundled` or `auto`, a toggle
+    /// carries a container whose edges and ports are those of the earlier layout and only a child changed its size or its ports
+    /// (the containers above the toggled one): the boxes right of and below the child move on by its growth (a closed child
+    /// lets them close up when nothing overlaps), the routes follow by the same map of the plane, the ends at the child are moved
+    /// to its new ports; the container is laid out again when that leaves a route through a box or an end not at its port. The
+    /// drawing is then not the one a layout of the new view draws (its quality is gated, not its bytes). Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub carry_toggle: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3544,6 +3552,7 @@ impl Default for LayoutOptions {
             separate_containers: false,
             inside_borders: false,
             local_toggle: false,
+            carry_toggle: false,
             continue_patch: false,
             continue_toggle: false,
             pins_in_single_pass: false,
@@ -3788,6 +3797,11 @@ pub struct CachedContainer {
     pub routes: BTreeMap<String, Vec<Point>>,
     pub ports: BTreeMap<String, (PortSide, f64)>,
     pub notes: Vec<String>,
+    /// A hash of what the layout is made of apart from the sizes of the children and the places of their ports (round 4): equal
+    /// when only those changed, so that the container can be carried (pushed) instead of laid out again. 0: unknown.
+    pub structure: u64,
+    /// The ports of the children the layout used: id, node, side and place along the side (a fraction).
+    pub child_ports: Vec<(String, String, PortSide, f64)>,
 }
 
 /// Provisional (ADR 0038, round 3): how edges across containers are drawn (`LayoutOptions::crossing_edges`).

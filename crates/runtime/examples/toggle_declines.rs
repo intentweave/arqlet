@@ -22,6 +22,18 @@ fn toggle(s: &Snapshot, id: &str) -> Result<(Snapshot, f64), String> {
     Ok((r, t.elapsed().as_secs_f64() * 1000.))
 }
 
+/// The phases of the separate layout a toggle just made (needs `--features benchmark-timings`), in milliseconds.
+fn phases() -> Value {
+    let ns = |n: u64| (n as f64 / 1e4).round() / 100.;
+    match arqlet_runtime::take_separate_stats() {
+        Some(st) => json!({
+            "prepare": ns(st.prepare_nanos), "plan": ns(st.plan_nanos),
+            "levels": st.level_nanos.iter().map(|n| ns(*n)).collect::<Vec<_>>(), "assemble": ns(st.assemble_nanos),
+        }),
+        None => Value::Null,
+    }
+}
+
 fn reason(s: &Snapshot) -> (&'static str, String) {
     if let Some(d) = s
         .layout_diagnostics
@@ -66,23 +78,24 @@ fn reason(s: &Snapshot) -> (&'static str, String) {
     ("not-attempted", String::new())
 }
 
-/// The containers a toggle with `separateContainers` laid out again and took over (from its diagnostic).
-fn taken(s: &Snapshot) -> (usize, usize) {
+/// The containers a toggle with `separateContainers` laid out again, took over and carried (from its diagnostic).
+fn taken(s: &Snapshot) -> (usize, usize, usize) {
     let Some(d) = s
         .layout_diagnostics
         .iter()
         .find(|d| d.starts_with("Local toggle: separate containers, "))
     else {
-        return (0, 0);
+        return (0, 0, 0);
     };
     let n: Vec<usize> = d
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|t| t.parse().ok())
         .collect();
-    // "N of M containers laid out again, K taken over"
+    // "N of M containers laid out again, K taken over, C carried"
     (
         n.first().copied().unwrap_or(0),
         n.get(2).copied().unwrap_or(0),
+        n.get(3).copied().unwrap_or(0),
     )
 }
 
@@ -136,6 +149,9 @@ fn main() {
             return;
         }
     };
+    // Round 4: the suffix `-carry` turns `carryToggle` on for the continued layout (the full layout it is compared with is unchanged).
+    let carry = variant.ends_with("-carry");
+    let variant = &variant.trim_end_matches("-carry").to_string();
     let depth = match variant.as_str() {
         "collapsed" => 0,
         v if v.starts_with("open-all") => 99,
@@ -163,6 +179,7 @@ fn main() {
     }
     let on_options = LayoutOptions {
         local_toggle: true,
+        carry_toggle: carry,
         ..options.clone()
     };
     let parent: BTreeMap<&str, &str> = graph
@@ -255,7 +272,9 @@ fn main() {
             } else {
                 "collapse"
             };
-            let (a, b) = (toggle(&on, c), toggle(&off, c));
+            let a = toggle(&on, c);
+            let phases_on = phases();
+            let b = toggle(&off, c);
             let (Ok((a, ms_on)), Ok((b, ms_off))) = (a, b) else {
                 println!(
                     "{}",
@@ -276,7 +295,7 @@ fn main() {
                            "crossingsOff": qb.0, "bendsOff": qb.1, "hitsOff": qb.2,
                            "geometryIssuesOn": a.geometry_issues.len(), "geometryIssuesOff": b.geometry_issues.len(),
                            "crossEdges": cross, "edges": edges, "visible": a.boxes.len(),
-                           "containersLaidOut": taken(&a).0, "containersTakenOver": taken(&a).1})
+                           "containersLaidOut": taken(&a).0, "containersTakenOver": taken(&a).1, "containersCarried": taken(&a).2, "phasesMs": phases_on})
                 );
             }
             on = a;

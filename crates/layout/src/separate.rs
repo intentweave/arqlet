@@ -16,6 +16,7 @@
 //! The core stays synchronous and pure: `layout_container` lays out one container; `compute_with` takes the function that
 //! runs the independent containers of one level (the runtime gives `parallel_map`, `compute_serial` runs them in order).
 //! What is not supported falls back to the whole layout with a diagnostic (`prepare` says why).
+mod carry;
 mod simple;
 
 use crate::{finish_routes, placed_snapshot};
@@ -108,6 +109,8 @@ pub struct ContainerResult {
     pub phases: Vec<(&'static str, u64)>,
     /// Taken from the cache of an earlier layout (its signature was the same).
     pub reused: bool,
+    /// Carried from the cache of an earlier layout (`carry`): pushed for a child that changed its size.
+    pub carried: bool,
     /// The named pieces of this result, for the cache of the next layout (with `localToggle`).
     pub cached: Option<CachedContainer>,
 }
@@ -843,6 +846,8 @@ struct Built {
     /// Take the ports of the units to the line of the route's first leg where that saves a jog (`absorb_border_jog`).
     absorb_jogs: bool,
     signature: u64,
+    /// A hash of the layout's input without the children's sizes and the places of their ports (0 without a signature).
+    structure: u64,
     build_nanos: u64,
 }
 
@@ -1148,6 +1153,31 @@ fn build_container(
     sub.edges = sub_edges.into();
     sub.ports = ports;
     sub.edge_ports = edge_ports;
+    let structure = if with_signature {
+        let mut options_of = sub_options.clone();
+        options_of.node_sizes.clear();
+        let ports_of: Vec<(&String, &String, &PortSide)> = sub
+            .ports
+            .iter()
+            .map(|p| (&p.id, &p.node_id, &p.side))
+            .collect();
+        // The edges by their ends, not their weights or kinds: a carried container keeps its earlier drawing.
+        let edges_of: Vec<(&String, &String, &Option<String>)> = sub
+            .edges
+            .iter()
+            .map(|e| (&e.id, &e.source, &e.target))
+            .collect();
+        let text = format!(
+            "{:?}",
+            (&sub.nodes, edges_of, &sub.edge_ports, ports_of, &options_of)
+        );
+        if std::env::var("SEPARATE_STRUCT_DEBUG").is_ok_and(|v| v == container) {
+            eprintln!("STRUCT {container} {}\n{text}", fnv(text.as_bytes()));
+        }
+        fnv(text.as_bytes())
+    } else {
+        0
+    };
     let signature = if with_signature {
         // Debug text of the graph and the options: complete (every field) and the same on every platform (shortest `f64` text).
         let text = format!("{:?}", (&sub, &sub_options));
@@ -1168,6 +1198,7 @@ fn build_container(
         level_ids,
         absorb_jogs: prep.absorb_jogs,
         signature,
+        structure,
         build_nanos: crate::elapsed_nanos(started),
     })
 }
@@ -1290,6 +1321,13 @@ fn finish_container(
     let post_started = crate::stage_timer_start();
     let mut result = CachedContainer {
         signature: built.signature,
+        structure: built.structure,
+        child_ports: built
+            .sub
+            .ports
+            .iter()
+            .map(|p| (p.id.clone(), p.node_id.clone(), p.side, p.offset))
+            .collect(),
         ..Default::default()
     };
     // What a container reports as a problem (a route through a node, an unrouted edge); the notes about its channels are left out.
@@ -1534,6 +1572,19 @@ pub fn layout_container(
         result.nanos = crate::elapsed_nanos(started);
         return Ok(result);
     }
+    if options.carry_toggle && built.structure != 0 {
+        let carried = previous
+            .and_then(|cache| cache.containers.get(container))
+            .filter(|c| c.structure == built.structure)
+            .and_then(|c| carry::push(c, &built, kids));
+        if let Some(named) = carried {
+            let mut result = expand(&named, &built)?;
+            result.carried = true;
+            result.cached = Some(named);
+            result.nanos = crate::elapsed_nanos(started);
+            return Ok(result);
+        }
+    }
     let (named, mut phases) = finish_container(container, kids, &built)?;
     phases.insert(0, ("build", built.build_nanos));
     let mut result = expand(&named, &built)?;
@@ -1635,6 +1686,8 @@ pub struct Stats {
     /// The containers taken from the cache of an earlier layout (`localToggle`) and the ones laid out.
     pub reused: usize,
     pub laid_out: usize,
+    /// The containers carried (`carry_toggle`): pushed for a child that changed its size, not laid out.
+    pub carried: usize,
     /// The plan came from the global order (`plan_global`), not the proxy.
     pub global_plan: bool,
     /// The phases of the root's own layout.
@@ -1741,6 +1794,8 @@ pub fn compute_with_cache(
             stats.container_work_nanos = stats.container_work_nanos.saturating_add(r.nanos);
             if r.reused {
                 stats.reused += 1;
+            } else if r.carried {
+                stats.carried += 1;
             } else {
                 stats.laid_out += 1;
             }
