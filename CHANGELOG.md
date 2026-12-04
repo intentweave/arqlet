@@ -5,6 +5,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`localToggle`: routes the router drew step aside where they share a line (ADR 0037, third measurement; provisional).** The routes left to the router when a channel has no free track (it knows no other route) are
+  moved by whole tracks (segment, corner or jog) when they share a line with another route; no new shared line, hug, node hit or box traversal is accepted. No change to the default import or the full layout. Measured
+  (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): no toggle adds a shared pair that the drawing before or the fresh layout lacks; local share 94 to 97 % (2k to 3k), 65 to 94 % (12k, 24k; everything open 65 %), so
+  `localToggle` stays off.
 - **`localToggle`: carried and new routes no longer share lines (ADR 0037, second measurement; provisional).** A local toggle checks the routes of the areas it moved for shared line segments and builds the
   routes that share one again around the others; what it cannot separate declines. The cause was a push map that is not one to one (carried routes onto each other) and a repair that knows no other route.
   Views below `liftEdgesFrom` liftable edges (edges between non-siblings; every resolved edge in a view that derives its groups,

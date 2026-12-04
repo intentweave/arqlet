@@ -571,3 +571,127 @@ G1 line-node hits above the fresh layout; G2 geometry issues above the fresh lay
 | lift0 | open-all | 36 of 402 | other: 27; a new route runs through a box of its area (gate): 7; more than a quarter of the routes repaired: 2 |
 
 
+
+# Third measurement: the router's routes step aside (branch `local-toggle-slots`, 2026-12-04)
+
+Apple M3 (8 cores), Darwin 25.0.0, rustc 1.99.0, release build, revision 84a81ee (on top of `local-toggle-default` 87c0993; the merge brings the review fix for the lifting threshold in derived-group views). Load
+(`uptime` before and after the sweep, shared machine): `21:27 load averages: 5,94 22,84 36,01`; `22:38 load averages: 5,13 8,02 7,66`; every time is a single measurement.
+Rows: `local-toggle-default-20261204-slots.jsonl` (configurations `lift` = `localToggle` + `liftEdges: true` with the threshold rule, `lift0` = the same with `liftEdgesFrom: 0`; the `today` rows below are the first run's, the
+path did not change; `localToggleStrict` off). Same driver, views, scenarios and samples as the second measurement; the harness now also prints `hardBefore` (the hard violations of the drawing before the toggle) and the hug pairs among the hard parts.
+No run ended early: the open-all scenario of synthetic-24k ran its 4 toggles per variant completely (20 toggles in the open-all large class, 12 before).
+
+## What the remaining declines were (cause found)
+
+For the "two new routes whose port slots moved" the diagnosis is different from the second measurement's guess. Listing every declined pair of synthetic-3k and what built it: the routes that stayed on a shared line were never built by the
+construction (`construct_planned_subset` delegated them as `TrackTaken`: the channel next to the port has no free track, the full layout would have made it wider) but drawn by the router from the moved port slots (`moved_ends`), and the router
+knows no other route (`repair_subset_counted`). The staircase of 6-unit jogs at the end of such a route (`(116382,..)`, `(116376,..)`, `(116352,..)`) is the router's track search around the slot, not a defect of the slot handling in the construction.
+So the construction cannot be fixed to make room (it would have to widen a channel, which a local toggle does not do); the router's routes are moved instead.
+
+## The fix (`crates/layout/src/local_toggle.rs`, `nudge_apart`)
+
+After the two rebuilds (round 0 and 1) a pair that still shares a line is separated by moving segments of one route (the later one, else the other), by whole tracks, nearest first: (1) the shared segment itself if it is an inner segment, or the
+segment next to it (the corner of a Z route, which frees an end run); (2) a jog around the stretch it shares (also for end segments and where the next leg lies on the same line). A move is taken only when the ends stay at their ports, the
+route stays orthogonal and inside the box of its area, it runs through no box of its siblings, no box comes closer than the hug margin that the route was not already that close to (stubs exempt, as in the metric), no more nodes are hit
+(obstacles with the repair's clearance) than before, and no shared line appears that the drawing before did not have. Pairs the drawing before had are separated the same way where possible (best effort, never a decline). Smaller offsets (halves,
+sixths of a track) were tried and rejected: they hug (8 to 20 hug pairs among the hard violations in synthetic-2k). Only whole tracks remain. Two Z routes that cross between the same two columns in opposite directions cannot be separated by moving segments (any corner position puts one end run or the corner on a line of the other): they stay declined.
+The path is in `local_toggle.rs` only, so the full layout and the default import are not affected (no change to the construction or the router). Regression tests (`local_toggle::tests`): `a_leg_on_the_last_run_of_another_route_steps_aside_in_a_jog` (the measured case, e816 and e515 of synthetic-3k),
+`the_corner_of_a_z_route_moves_to_free_its_end_run`, `opposite_z_routes_cannot_be_separated_by_moving_segments`.
+
+## Classification of the G4 pairs on synthetic-2k and synthetic-3k
+
+`G4 vs fresh` is the second measurement's definition (hard violations above the fresh layout of the same view state). Split with `hardBefore`:
+
+- synthetic-3k (open-all, 6 toggles): one shared pair of 27 units that the import (full layout) of the open-all view itself has (`importHard` 1); the local toggle carries it over (the drawing before had 1), the fresh layout after a collapse happens not to have it.
+  Not new. Net-new: 0.
+- synthetic-2k (open-all): the import has 22 shared pairs itself (`importHard`), and the fresh layouts of the toggled states have between 12 and 23, depending on the state. The local result keeps the pairs of the drawing before (22) minus those it separates (3 to 21 left);
+  where the fresh layout of that state has fewer, the local one is "above" it. Not new either: net-new 0 of 482 local toggles in the medium views. The 16 of 37 second-measurement cases with five equal printed components differed in the hug pairs, which the harness did not print then (it does now).
+- Real new overlaps (shared pairs that neither the drawing before nor the fresh layout has): 0 after the fix. A first version with offsets of one sixth of a track traded shared lines for hug pairs; it is not in the numbers below.
+- Small views with `lift0` (not the default path): 3 toggles with net-new pairs, bends 1.11 of the fresh layout, as before; they keep the full layout by the threshold rule.
+
+
+## Verdict (third measurement)
+
+**Gates: G1, G2, G3 0; G4 net-new 0 (G4 vs the fresh layout: 17 of 482 in the medium views, all inherited from the drawing before, 0 of 72 in the large views); G5 crossings 0.98 to 1.00 and bends 1.00 in medium and large views; speed kept (see `x`). The local share of the large views is
+93.8 % (collapsed), 90.6 % (top level open) and 65.0 % (everything open: 13 of 20 toggles; the 7 declines are 5 times "a new route runs through a box" (the router found no way, the full layout makes room) and 2 times "could not separate"),
+85.7 % over all large toggles (72 of 84); the condition of the ADR (large views above 90 %) is met in two of three scenarios, not in the third. The default is not switched.**
+Against the second measurement: large 58 to 81 % to 65 to 94 %, medium 88 to 96 % to 94 to 97 %, G4 vs fresh 37 to 17 (net-new 0), median speed gain medium 3.2 to 3.4 (collapsed, top level open) and 1.7 (everything open), large 2.8, 2.4 and 1.0.
+
+### Per scenario, configuration and view class
+
+Time columns are medians of single measurements per toggle (ms); `fresh` is the full layout of the same view state with the same lifting; `local` is the share of toggles that ran `Local toggle:`; `x` is the median of fresh/time per toggle. Quality columns compare the toggle result with the fresh layout of that state: ratio of crossings and of bends as median / 95th percentile / maximum over the toggles that ran locally (declined toggles are the full layout and equal it by construction).
+
+| scenario | class | config | toggles | local | median ms | median fresh ms | x | crossings on/fresh med / p95 / max | bends on/fresh med / p95 / max |
+|---|---|---|---|---|---|---|---|---|---|
+| collapsed | small (<=104 nodes) | today | 234 | 0.0 % | 0.49 | 0.47 | 0.9 | - / - / - | - / - / - |
+| collapsed | small (<=104 nodes) | lift | 234 | 0.0 % | 0.47 | 0.44 | 0.9 | - / - / - | - / - / - |
+| collapsed | small (<=104 nodes) | lift0 | 234 | 88.9 % | 0.26 | 0.45 | 1.9 | 1.000 / inf / inf | 1.160 / 2.375 / inf |
+| collapsed | medium (2k-3k) | today | 168 | 0.0 % | 8.72 | 8.76 | 1.0 | - / - / - | - / - / - |
+| collapsed | medium (2k-3k) | lift | 168 | 95.8 % | 2.21 | 7.55 | 3.2 | 1.018 / 1.158 / 1.286 | 1.006 / 1.056 / 1.115 |
+| collapsed | medium (2k-3k) | lift0 | 168 | 95.8 % | 2.00 | 7.16 | 3.3 | 1.018 / 1.158 / 1.286 | 1.006 / 1.056 / 1.115 |
+| collapsed | large (12k, 24k) | today | 32 | 0.0 % | 568.87 | 572.60 | 1.0 | - / - / - | - / - / - |
+| collapsed | large (12k, 24k) | lift | 32 | 93.8 % | 151.66 | 420.19 | 2.8 | 1.000 / 1.013 / 1.013 | 1.000 / 1.003 / 1.004 |
+| open1 | small (<=104 nodes) | today | 234 | 0.0 % | 1.02 | 0.96 | 0.9 | - / - / - | - / - / - |
+| open1 | small (<=104 nodes) | lift | 234 | 0.0 % | 0.94 | 0.89 | 0.9 | - / - / - | - / - / - |
+| open1 | small (<=104 nodes) | lift0 | 234 | 97.0 % | 0.46 | 0.94 | 2.1 | 1.000 / inf / inf | 1.050 / 2.375 / inf |
+| open1 | medium (2k-3k) | today | 168 | 0.0 % | 19.45 | 19.24 | 1.0 | - / - / - | - / - / - |
+| open1 | medium (2k-3k) | lift | 168 | 97.0 % | 4.88 | 15.92 | 3.4 | 1.001 / 1.071 / 1.119 | 1.004 / 1.022 / 1.046 |
+| open1 | medium (2k-3k) | lift0 | 168 | 97.0 % | 4.54 | 15.08 | 3.5 | 1.001 / 1.071 / 1.119 | 1.004 / 1.022 / 1.046 |
+| open1 | large (12k, 24k) | today | 32 | 0.0 % | 731.89 | 731.89 | 1.0 | - / - / - | - / - / - |
+| open1 | large (12k, 24k) | lift | 32 | 90.6 % | 279.15 | 527.50 | 2.4 | 1.000 / 1.004 / 1.004 | 1.001 / 1.004 / 1.010 |
+| open-all | small (<=104 nodes) | today | 234 | 0.0 % | 1.91 | 1.90 | 1.0 | - / - / - | - / - / - |
+| open-all | small (<=104 nodes) | lift | 234 | 0.0 % | 1.62 | 1.56 | 1.0 | - / - / - | - / - / - |
+| open-all | small (<=104 nodes) | lift0 | 234 | 94.9 % | 0.74 | 1.55 | 2.0 | 1.000 / 1.000 / inf | 1.034 / 1.500 / inf |
+| open-all | medium (2k-3k) | today | 168 | 0.0 % | 382.40 | 380.19 | 1.0 | - / - / - | - / - / - |
+| open-all | medium (2k-3k) | lift | 168 | 94.0 % | 163.13 | 300.28 | 1.7 | 0.992 / 1.021 / 1.094 | 1.001 / 1.011 / 1.032 |
+| open-all | medium (2k-3k) | lift0 | 168 | 94.0 % | 163.48 | 301.43 | 1.8 | 0.992 / 1.021 / 1.094 | 1.001 / 1.011 / 1.032 |
+| open-all | large (12k, 24k) | today | 20 | 0.0 % | 4136.98 | 4117.24 | 1.0 | - / - / - | - / - / - |
+| open-all | large (12k, 24k) | lift | 20 | 65.0 % | 3189.53 | 3088.00 | 1.0 | 1.000 / 1.001 / 1.001 | 1.000 / 1.011 / 1.011 |
+
+### Gates over the local toggles (count of toggles that break the gate, of those that ran locally)
+
+G1 line-node hits above the fresh layout; G2 geometry issues above the fresh layout; G3 an edge without a route, or a route whose ends are not at its source and target (more than the fresh layout); G4 hard violations (overlaps, hits, container traversals, shared segments) above the fresh layout; G5a crossings sum over fresh sum; G5b bends sum over fresh sum.
+
+| config | class | local toggles | G1 | G2 | G3 | G4 vs fresh | G4 net-new | G5a crossings sum ratio | G5b bends sum ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| lift | medium (2k-3k) | 482 | 0 | 0 | 0 | 17 | 0 | 0.983 | 1.001 |
+| lift | large (12k, 24k) | 72 | 0 | 0 | 0 | 0 | 0 | 1.000 | 1.001 |
+| lift0 | small (<=104 nodes) | 657 | 0 | 0 | 0 | 3 | 3 | 1.271 | 1.111 |
+| lift0 | medium (2k-3k) | 482 | 0 | 0 | 0 | 17 | 0 | 0.983 | 1.001 |
+
+### Declines by reason (all toggles)
+
+| config | variant | declined | by reason |
+|---|---|---|---|
+| today | collapsed | 434 of 434 | : 434 |
+| today | open1 | 434 of 434 | : 434 |
+| today | open-all | 422 of 422 | : 422 |
+| lift | collapsed | 243 of 434 | : 234; other: 9 |
+| lift | open1 | 242 of 434 | : 234; other: 7; a new route runs through a box of its area (gate): 1 |
+| lift | open-all | 251 of 422 | : 234; a new route runs through a box of its area (gate): 9; other: 8 |
+| lift0 | collapsed | 33 of 402 | other: 31; a new route runs through a box of its area (gate): 2 |
+| lift0 | open1 | 12 of 402 | other: 8; more than a quarter of the routes repaired: 3; more geometry issues than before (gate): 1 |
+| lift0 | open-all | 22 of 402 | other: 10; a new route runs through a box of its area (gate): 7; more than a quarter of the routes repaired: 3; more geometry issues than before (gate): 2 |
+
+### Per view, local toggles: time and quality (config lift, all scenarios)
+
+| view | toggles | local | median ms | median fresh ms | crossings sum on / fresh | bends sum on / fresh |
+|---|---|---|---|---|---|---|
+| activity-order | 24 | 0 | 0.94 | 0.89 | 0 / 0 | 0 / 0 |
+| arqlet-pipeline | 36 | 0 | 1.48 | 1.42 | 0 / 0 | 0 / 0 |
+| bpmn-pools | 30 | 0 | 0.39 | 0.35 | 0 / 0 | 0 / 0 |
+| cloud-architecture | 84 | 0 | 0.79 | 0.75 | 0 / 0 | 0 / 0 |
+| deployment-cluster | 54 | 0 | 0.60 | 0.58 | 0 / 0 | 0 / 0 |
+| er-diagram | 72 | 0 | 0.80 | 0.77 | 0 / 0 | 0 / 0 |
+| layerweave-code | 156 | 145 | 18.27 | 58.78 | 388682 / 397099 | 381906 / 381442 |
+| network-vlan | 30 | 0 | 1.74 | 1.61 | 0 / 0 | 0 / 0 |
+| org-chart | 198 | 0 | 1.08 | 1.02 | 0 / 0 | 0 / 0 |
+| state-order | 6 | 0 | 0.46 | 0.41 | 0 / 0 | 0 / 0 |
+| synthetic-12k | 52 | 45 | 198.10 | 514.20 | 3421746 / 3422225 | 278566 / 278312 |
+| synthetic-24k | 32 | 27 | 1475.99 | 3343.05 | 16869061 / 16867047 | 384792 / 384608 |
+| synthetic-2k | 174 | 170 | 3.53 | 11.74 | 24619 / 24328 | 213168 / 212622 |
+| synthetic-3k | 174 | 167 | 5.08 | 15.96 | 32448 / 31965 | 199050 / 199436 |
+| uml-class | 120 | 0 | 0.91 | 0.84 | 0 / 0 | 0 / 0 |
+| workflow-dag | 48 | 0 | 0.97 | 0.93 | 0 / 0 | 0 / 0 |
+
+Errors / timeouts: 0
+
