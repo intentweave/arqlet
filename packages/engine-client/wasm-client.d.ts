@@ -93,14 +93,9 @@ export interface OpenSourceOptions {
   lensSet?: LensSet;
 }
 
-/** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model. */
-export interface LensDefinition {
-  groups?: Record<string, unknown>;
-  options?: Record<string, unknown>;
-  configSet?: unknown;
-  intent?: unknown;
-  depth?: number | null;
-}
+/** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
+import type {LensDefinition} from '@arqlet/contracts';
+export type {LensDefinition};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
 export interface OpenLensViewOptions {
