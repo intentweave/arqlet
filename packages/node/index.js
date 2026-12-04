@@ -199,8 +199,8 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   // Provisional (ADR 0033 step 2, #366): a source (the graph, its read structures and its content, once) and views over it
   // (each its own drawing). Calls of a view are ordered as a session's are (its reads run at the same time); writes to the source
   // are ordered among themselves. Reads of different views run at the same time, up to libuv's pool.
-  run.openSource = async (graph, {id: sourceId} = {}) => {
-    const opened = JSON.parse(await engine.openSource(JSON.stringify({graph, ...(sourceId === undefined ? {} : {id: sourceId})})));
+  run.openSource = async (graph, {id: sourceId, sharedStaging} = {}) => {
+    const opened = JSON.parse(await engine.openSource(JSON.stringify({graph, ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {})})));
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, ...info} = opened;
     const writes = orderedCalls();
@@ -213,9 +213,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       read: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRead(id, body), JSON.stringify(request), init)),
       // Provisional (#367): `{descriptor}` opens the view a descriptor describes, `{viewKey}` alone the view the engine holds under
       // that key. A miss (`unknown`) or a stale descriptor (`stale`) is not thrown: `openView` answers it (`{ok: false, ...}`).
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn} = {}) => {
         const request = {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
-          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {})};
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {})};
         const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;

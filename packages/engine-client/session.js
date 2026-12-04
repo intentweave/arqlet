@@ -82,16 +82,16 @@ export function workerRun(worker, {onPublication} = {}) {
   };
   // Provisional (ADR 0033 step 2, #366): a source and its views kept in the worker (see `createEngine`'s `openSource`; here every
   // call is asynchronous). The views share the source's graph and read structures inside the worker's module.
-  run.openSource = async (graph, {id: sourceId} = {}) => {
-    const opened = await post({source: 'open', graph, ...(sourceId === undefined ? {} : {id: sourceId})});
+  run.openSource = async (graph, {id: sourceId, sharedStaging} = {}) => {
+    const opened = await post({source: 'open', graph, ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {})});
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, ...info} = opened;
     return {
       id, info,
       write: (request, options) => post({source: id, request}, options),
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
-          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {})}});
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {})}});
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;
           throw Error(answer.error);

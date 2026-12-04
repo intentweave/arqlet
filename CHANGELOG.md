@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Layout on demand for views over a source, and the source's staging shared by its views (#366, step 2; provisional).** A write to a source never lays a view out; it was
+  already so (each view caught up on the first request that reached it, the writes behind as one catch-up), and now it is an option with names. `source.openView({limit, layoutOn})`
+  (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default): `'request'` (default, unchanged), `'write'` (the write catches the views up, its answer lists them in
+  `laidOut`) and `'draw'` (only a request that needs the drawing does: a `query` is answered by the source from the new graph and `memory` by the view, both with `behind: true`, `viewRevision`, `sourceRevision`).
+  A `scene` request with `ifBehind: 'answer'` gives a view that is behind its old drawing marked as behind, catching nothing up (the host draws it while a `layout` request lays the view out). A view never answers
+  with its old drawing unless the request says so. The source's writer stages every patch on the whole graph anyway; the source now keeps that with the write and the views that catch up by patch take it instead
+  of staging themselves (`caughtUp.sharedStagings`; older stagings are kept while their graphs fit 400 000 nodes, counted in the source's weight); `PATCH_MAX_STAGED` counts only the patches a view stages itself.
+  `openSource(graph, {sharedStaging: false})` turns the sharing off. Drawings are identical with and without sharing; the default's answers, fingerprints and parity are unchanged. Measured (synthetic, a loaded M3,
+  `benchmarks/results/view-layout-on-demand-20261204.md`): four open views, eight writes, 7 to 8 s eager against 0.9 s on demand at 10k nodes; the shared staging itself is inside the noise of the measurement (at most 3 to 7 % at 100k, two repetitions), its effect is the bound.
 - **A view catches up with its source by patch instead of a redraw (#366, step 1; provisional, behind `catchUp: "patch"`).** `source.openView({limit, catchUp: 'patch'})`
   (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default `'redraw'`): after a write to the source that
   changed the graph, the view applies the patches of the writes to its own drawing with the session's patch path (the same code and options; several

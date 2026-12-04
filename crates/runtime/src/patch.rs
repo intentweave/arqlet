@@ -237,6 +237,7 @@ fn patch_with(
 
 /// What the source graph became under one patch, before any layout (provisional, #294: a session that defers the layout
 /// keeps this and lays out later).
+#[derive(Clone)]
 pub(crate) struct Staged {
     pub source: Arc<Graph>,
     pub omitted: usize,
