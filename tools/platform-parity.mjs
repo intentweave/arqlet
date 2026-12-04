@@ -71,6 +71,9 @@ const requests = [
   ['import organic-100', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200}],
   ['import tree-100', {op: 'import', graph: graph('benchmarks/datasets/tree-100.json'), limit: 200}],
   ['import mixed-layouts', {op: 'import', graph: graph('benchmarks/datasets/mixed-layouts.json'), limit: 200}],
+  // separateContainers (ADR 0038, provisional): every container on its own, every edge on its own and bundled.
+  ['import state-tcp separateContainers', {op: 'import', graph: graph('benchmarks/datasets/state-tcp.json'), limit: 100, options: {separateContainers: true, crossingEdges: 'individual'}}],
+  ['import state-tcp separateContainers bundled', {op: 'import', graph: graph('benchmarks/datasets/state-tcp.json'), limit: 100, options: {separateContainers: true, crossingEdges: 'bundled'}}],
   // The octilinear star with its refinement (octilinearRefine): the made-up city's metro (cycles between its lines) placed
   // as an octilinear area, and the vehicle's buses as metro lines.
   ['import metro-map octilinear refined', {op: 'import', graph: {...graph('benchmarks/datasets/metro-map.json'), defaultDirection: 'auto', defaultStrategy: 'octilinear', defaultRouting: 'straight'}, limit: 100, options: {octilinearRefine: true}}],

@@ -1,8 +1,10 @@
 # ADR 0038: Separate containers (compositional layout per container)
 
 Date: 2026-12-03.
-Status: proposed (draft after two rounds of a spike). Built as a spike behind `LayoutOptions::separateContainers` (provisional, off; omitted
-when off). No default changes.
+Status: proposed, built behind options (rounds 1 to 5 of a spike). The options are provisional and off, omitted from the serialized
+options at their defaults: `separateContainers`, `crossingEdges`, `bundleFrom`, `carryToggle`. No default changes (the 15 default
+fingerprints are identical, release, threads 1 and 4). The quality gate is not passed for every mode: `individual` passes it except
+for shared lines (round 5), `bundled` and `auto` fail on bends, and the factor ten is not reached.
 
 Related: [ADR 0036](https://github.com/intentweave/arqlet/blob/factor10-spike/docs/adr/0036-layout-factor-ten.md) (approach 3,
 compositional; on branch `factor10-spike`), [ADR 0035](0035-border-contracts-incremental-layout.md) (border contracts, fixed blocks),
