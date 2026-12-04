@@ -165,7 +165,7 @@ fn main() {
         ..LayoutOptions::default()
     };
     if variant.ends_with("-cross") {
-        options.lift_edges = Some(false);
+        options.lift_edges = Some(arqlet_model::LiftEdges::Off);
     }
     for (suffix, mode) in [
         ("-individual", arqlet_model::CrossingEdges::Individual),

@@ -158,3 +158,101 @@ test('a source answers a query without a view (#366)', {skip}, async () => {
   assert.deepEqual(b, answer);
   await source.close();
 });
+
+test('a view opened with catchUp: "patch" says what its catch-up did (#366)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const patching = await source.openView({limit: 100, catchUp: 'patch'});
+  const redrawing = await source.openView({limit: 100});
+  assert.equal((await patching.descriptor()).descriptor.catchUp, 'patch');
+  assert.equal((await redrawing.descriptor()).descriptor.catchUp, undefined, 'the default stays out of the descriptor');
+  assert.notEqual(patching.opened.viewKey, redrawing.opened.viewKey);
+  await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+  const a = await patching.run({op: 'details', nodeId: 'f3'});
+  assert.equal(a.sourceRevision, 2);
+  assert.ok(['patch', 'redraw'].includes(a.caughtUp.catchUp), JSON.stringify(a.caughtUp));
+  if (a.caughtUp.catchUp === 'redraw') assert.equal(typeof a.caughtUp.reason, 'string');
+  const b = await redrawing.run({op: 'details', nodeId: 'f3'});
+  assert.equal(b.caughtUp.catchUp, 'redraw');
+  assert.equal(b.caughtUp.reason, undefined);
+  await source.close();
+});
+
+test('layout on demand: layoutOn, ifBehind and the shared staging (#366)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const draw = await source.openView({limit: 100, catchUp: 'patch', layoutOn: 'draw'});
+  const eager = await source.openView({limit: 100, catchUp: 'patch', layoutOn: 'write'});
+  assert.equal((await draw.descriptor()).descriptor.layoutOn, 'draw');
+  assert.equal((await eager.descriptor()).descriptor.layoutOn, 'write');
+  const before = await draw.run({op: 'scene'});
+  const written = await source.write({op: 'patch', patch: {nodes: [{id: 'g1', kind: 'file', label: 'g1', parentId: 'd1'}], edges: [{id: 'ge1', kind: 'calls', source: 'f2', target: 'g1'}]}});
+  await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+  assert.equal(written.laidOut.length, 1);
+  const memory = await draw.run({op: 'memory'});
+  assert.equal(memory.behind, true);
+  assert.equal(memory.viewRevision, 1);
+  assert.equal(memory.sourceRevision, 3);
+  const old = await draw.run({op: 'scene', ifBehind: 'answer'});
+  assert.equal(old.behind, true);
+  assert.equal(old.scene.revision, before.scene.revision);
+  const now = await draw.run({op: 'scene'});
+  assert.equal(now.caughtUp.to, 3);
+  assert.equal(now.caughtUp.patches, 2);
+  assert.equal(now.caughtUp.sharedStagings, 2);
+  assert.equal(now.behind, undefined);
+  const eagerScene = await eager.run({op: 'scene'});
+  assert.equal(eagerScene.caughtUp, undefined);
+  // An eager view lays out per write, a lazy one once for both: the same nodes, the drawings may differ.
+  assert.deepEqual(eagerScene.scene.nodes.map(n => n.id).sort(), now.scene.nodes.map(n => n.id).sort());
+  await source.close();
+  const unshared = await engine.openSource(graph(60), {sharedStaging: false});
+  const view = await unshared.openView({limit: 100, catchUp: 'patch'});
+  await unshared.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+  const answer = await view.run({op: 'scene'});
+  assert.equal(answer.caughtUp.sharedStagings, 0);
+  await unshared.close();
+});
+
+// Provisional (#430): lenses as views over one source, a snapshot per lens view.
+const lensGroups = mod => Object.fromEntries(Array.from({length: 60}, (_, i) => [`f${i}`, [`g${i % mod}`]]));
+const lenses = {by3: {groups: lensGroups(3)}, by5: {groups: lensGroups(5), options: {compressGroups: true}}};
+const overviewRequest = (extra = {}) => ({options: {communities: 0}, ...extra});
+
+test('lens views over one source answer what sessions with the lens answer, and snapshots round-trip', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const g = graph(60);
+  const source = await engine.openSource(g, {id: 'g', lenses});
+  const a = await source.openView({lens: 'by3'});
+  const b = await source.openView({lens: 'by5', overview: overviewRequest()});
+  for (const [view, lens] of [[a, 'by3'], [b, 'by5']]) {
+    const session = await engine.openSession();
+    const want = await session.run({op: 'overview', graph: g, lens, lenses, ...overviewRequest()});
+    const got = await view.overview(overviewRequest());
+    assert.deepEqual(plain(got), want, lens);
+  }
+  assert.deepEqual(b.opened.overview, (await b.overview(overviewRequest())).overview);
+  // A snapshot names the source and restores byte for byte; another source refuses it.
+  const exported = await a.exportLens();
+  assert.equal(exported.ok, true);
+  assert.equal(exported.snapshot.source.id, 'g');
+  assert.equal(exported.snapshot.source.graph, undefined);
+  await a.close();
+  const restored = await source.openView({snapshot: exported.snapshot});
+  assert.deepEqual((await restored.exportLens()).snapshot, exported.snapshot);
+  const other = await engine.openSource(g, {id: 'other', lenses});
+  await assert.rejects(other.openView({snapshot: exported.snapshot}), /names source/);
+  // A write leaves the lens views behind; the next overview catches up.
+  await source.write({op: 'patch', patch: {nodes: [{id: 'fresh', kind: 'file', label: 'fresh', parentId: 'd1'}], edges: [{id: 'fe', kind: 'calls', source: 'f2', target: 'fresh'}]}});
+  assert.equal((await restored.exportLens()).ok, false);
+  const caught = await restored.overview(overviewRequest({start: {carry: true}}));
+  assert.equal(caught.ok, true);
+  assert.ok(caught.overview.ids.includes('fresh'));
+  // The full set opens a source of its own (a host without the shared source).
+  await b.overview(overviewRequest({start: {carry: true}}));
+  const set = await source.exportLenses({full: true});
+  assert.equal(set.ok, true, JSON.stringify(set));
+  const browser = await engine.openSource(null, {lensSet: set.snapshot});
+  assert.equal(browser.views.length, 2);
+  assert.deepEqual((await browser.exportLenses({full: true})).snapshot, set.snapshot);
+});

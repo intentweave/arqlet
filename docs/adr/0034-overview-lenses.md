@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional; step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth) and multiple membership (#376) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional; step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -152,11 +152,35 @@ different lenses at the same time without a copy of the graph. Today's single ov
 - Lenses are looked up by name only, so the answer does not depend on the order in which they were given, nor on the
   thread count.
 
+### 7. Lenses as views over a source, a snapshot per lens view (built, #430)
+
+Section 5 said that many views of one source may use different lenses at the same time. That is built, provisional:
+
+- **The source holds the lenses** (`openSource({lenses})`, the source operation `lenses`; `null` removes a name), checked as an overview checks them. A lens is copied into a view
+  when the view opens (as an `Arc` of the registry's, not a copy), so registering another definition under a name leaves open views as they are; a descriptor names the lens by
+  `lensKey` (the content address of its canonical definition) and is refused for another definition.
+- **A lens view** is `openView({lens: name, overview?})`: a view of the source whose drawing is that lens's overview. It shares the graph (`OverviewSession` holds the source's `Arc<Graph>`
+  and does not copy it; `run_arc`), the read structures and the content with every other view. It holds the cluster hierarchy, the places of the last overview and that answer as text.
+  Its `overview` is, byte for byte, the answer of a session given the same graph, `lenses` and `lens` and the same requests (tests `lens_views::`); the lens and the graph are the view's and
+  the source's and are refused in the request. A lens view has no layered drawing and says so for the operations that need one. Opening another lens lays out only that view; the views
+  are all open, so there is no switch to pay for. A session that shows one lens at a time pays a new overview per switch (`benchmarks/results/lenses-as-views-20261204.md`).
+- **The snapshot** (`exportLens`, `openView({snapshot})`, section "Lenses" of the integration guide) is lean: it names the source (`id`, `origin`, `digest`, `revision`) and holds the view's
+  descriptor, the lens definition, the overview's state and the drawing. Source identity is the id and the origin (the digest of the graph the source was opened with, kept across revisions),
+  the revision orders the snapshot against the source, and at the same revision the digest says the graph is the same. A snapshot of an older revision restores *behind*; a newer one, another
+  origin or id, or a lens name with another definition is refused with the reason. **Patched or fresh:** the descriptor describes a fresh drawing, a snapshot carries the drawing itself, and what an
+  import restores is what was exported; the next request continues from the restored places. The full form (`exportLenses({full: true})`, `openSource({lensSet})`) adds the graph for a host without a
+  shared source and refuses a graph that is not the one its digest names.
+- **Writes.** A write leaves a lens view behind (`caughtUp`); the next `overview` carries the new graph as a session given a new graph does (fresh without `start`, from the places with
+  `start: {carry: true}`); the answers that read the old graph are refused until then; `layoutOn: "write"` lays the view out right after the write from its last request. There is no per-lens cache keyed by
+  the source revision: the host's copy of the drawing is the cache, and the question belongs with #376.
+
 ## Provisional and open
 
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
 - Built (step 1): `lenses`, `lens`, switching in a session and without one, `start.carry` across a switch as today
   (unchanged: it keeps what it kept), typed in `@arqlet/contracts` and `session.d.ts`.
-- Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) reference edges for multiple membership (not built); (c) a per-lens hierarchy cache in a session, if switching back is
-  measured to be slow (no figure exists yet); (d) lenses as part of ADR 0033's view descriptor when it is built.
+- Built (#430): lenses at the source, lens views, a snapshot per lens view, the lens set (section 7).
+- Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) reference edges for multiple membership (not built); (c) a per-lens cache keyed by the source revision (#376; a session's switch back is
+  measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) the focus and cut depth as view state of a lens view (#356: `focus` is a request field today, and a lens view keeps it in
+  its last overview request); (e) `query`, `details` and `find` on a lens view (they need a layered drawing today).
 - No performance claim is made.

@@ -27,8 +27,10 @@ self.onmessage=async({data})=>{
   if(data.source!==undefined||data.view!==undefined){
    if(!run.openSource)throw Error('This engine has no sources');
    if(data.source==='open'){
-    const source=run.openSource(data.graph,data.id===undefined?undefined:{id:data.id});const id=++nextSource;sources.set(id,source);
-    self.postMessage({requestId:data.requestId,...source.info,ok:true,source:id});return;
+    const source=run.openSource(data.graph,{...(data.id===undefined?{}:{id:data.id}),...(data.sharedStaging===false?{sharedStaging:false}:{}),...(data.lenses?{lenses:data.lenses}:{}),...(data.lensSet?{lensSet:data.lensSet}:{})});const id=++nextSource;sources.set(id,source);
+    // The lens views of a source opened from a `lensSet` (#430) get handles of this worker.
+    const restored=source.views.map(view=>{const viewId=++nextView;views.set(viewId,view);return {...view.opened,view:viewId};});
+    self.postMessage({requestId:data.requestId,...source.info,...(restored.length?{views:restored}:{}),ok:true,source:id});return;
    }
    if(data.view!==undefined){
     const view=views.get(data.view);

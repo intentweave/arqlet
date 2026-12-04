@@ -2239,8 +2239,12 @@ impl LayoutOptions {
         if let Some(mode) = self.crossing_edges {
             return mode == CrossingEdges::Lifted;
         }
-        self.lift_edges
-            .unwrap_or(self.level_of_detail.is_some() || self.communities > 0)
+        match self.lift_edges {
+            Some(LiftEdges::On) => true,
+            Some(LiftEdges::Off) => false,
+            // `auto` not resolved yet (the runtime resolves it against the graph when a view is imported): the default rule.
+            Some(LiftEdges::Auto) | None => self.level_of_detail.is_some() || self.communities > 0,
+        }
     }
 
     /// The effective `isolated_grid_from`: as set (`0`: none), else 50 in views that start abstract, unless `isolatedGrid`
@@ -2492,6 +2496,47 @@ pub struct ViewStructure {
     /// `partial` derives a view from it and does not structure the source graph again.
     pub base: Option<std::sync::Arc<ViewStructure>>,
 }
+
+/// The `liftEdges` setting (provisional): `true` and `false` set it, `"auto"` lets the import decide from the graph (the number
+/// of edges between non-siblings against `LayoutOptions::lift_edges_from`; the runtime stores the answer as `true` or `false`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiftEdges {
+    Auto,
+    On,
+    Off,
+}
+
+impl Serialize for LiftEdges {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            LiftEdges::Auto => s.serialize_str("auto"),
+            LiftEdges::On => s.serialize_bool(true),
+            LiftEdges::Off => s.serialize_bool(false),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LiftEdges {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Flag(bool),
+            Word(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Flag(true) => Ok(LiftEdges::On),
+            Raw::Flag(false) => Ok(LiftEdges::Off),
+            Raw::Word(w) if w == "auto" => Ok(LiftEdges::Auto),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!(
+                "liftEdges is true, false or \"auto\", not \"{w}\""
+            ))),
+        }
+    }
+}
+
+/// The default of `LayoutOptions::lift_edges_from`, set by the measurement of ADR 0037.
+pub const DEFAULT_LIFT_EDGES_FROM: usize = 1000;
 
 /// The level of detail (provisional): which containers a view shows collapsed at first, by depth and by kind; opening
 /// them is up to the user (`toggle`, `reveal`, or a click in the cluster overview). The same value for the layered view
@@ -2911,6 +2956,11 @@ pub struct LayoutOptions {
     /// drawing is then not the one a layout of the new view draws (its quality is gated, not its bytes). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub carry_toggle: bool,
+    /// Provisional (ADR 0037, gate G4): with `localToggle`, a toggle is also declined when its result has more route pairs that
+    /// share a line segment than the drawing before (the carried and the new routes are not given tracks together, so a new
+    /// route can run over a carried one). Without it nothing is checked for. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_toggle_strict: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3035,8 +3085,8 @@ pub struct LayoutOptions {
     /// `levelOfDetail` or `communities`, where member edges between opened containers otherwise make the drawing grow to a
     /// million units), off elsewhere; `true` or `false` sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub lift_edges: Option<bool>,
+    #[cfg_attr(feature = "ts", ts(optional, type = "boolean | \"auto\""))]
+    pub lift_edges: Option<LiftEdges>,
     /// Internal, never serialized (ADR 0038, round 4): set by `separateContainers` for the layout of one container, whose far
     /// ends stand in as nodes outside it: a border node then takes the lane of its inside neighbour only (the lane of the
     /// stand-in outside means nothing).
@@ -3065,6 +3115,11 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub bundle_from: Option<usize>,
+    /// Provisional: the threshold of `liftEdges: "auto"`: the number of edges between nodes that are not siblings (not the
+    /// same parent) in the source graph from which the import lifts them. `None`: `DEFAULT_LIFT_EDGES_FROM`. Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub lift_edges_from: Option<usize>,
     /// Provisional (view state, set by `filter`): what the view hides, keeping the place of the rest. Omitted when empty.
     #[serde(default, skip_serializing_if = "Hidden::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Hidden>"))]
@@ -3560,6 +3615,7 @@ impl Default for LayoutOptions {
             given_order: Vec::new(),
             local_toggle: false,
             carry_toggle: false,
+            local_toggle_strict: false,
             continue_patch: false,
             continue_toggle: false,
             pins_in_single_pass: false,
@@ -3584,6 +3640,7 @@ impl Default for LayoutOptions {
             lift_edges: None,
             crossing_edges: None,
             bundle_from: None,
+            lift_edges_from: None,
             hidden: Hidden::default(),
             community_hubs: CommunityHubs::default(),
             community_algorithm: CommunityAlgorithm::Louvain,

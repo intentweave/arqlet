@@ -814,12 +814,29 @@ fn resolve_lens(
     Ok((Some(resolved), given))
 }
 
+/// Provisional (#430): whether `definition` is a lens ADR 0034 reads (its keys, its options and depth), as `resolve_lens` checks it.
+pub(crate) fn check_lens(name: &str, definition: &Value) -> Result<(), String> {
+    let lenses = json!({ name: definition });
+    resolve_lens(&json!({"lens": name, "lenses": lenses}), None).map(|_| ())
+}
+
 /// The graph of a request, checked.
 pub(crate) fn graph_of(v: &Value) -> Result<Graph, String> {
     // Read from the value in place: a clone of it first would hold the graph's JSON twice (#263).
     let graph =
         <Graph as serde::Deserialize>::deserialize(&v["graph"]).map_err(|e| e.to_string())?;
     checked_graph(graph)
+}
+
+/// A shared graph, checked as a request's graph is (size and validity), without a copy.
+fn checked_arc(graph: std::sync::Arc<Graph>) -> Result<std::sync::Arc<Graph>, String> {
+    if graph.nodes.len() > MAX_OVERVIEW_NODES {
+        return Err(format!(
+            "An overview takes at most {MAX_OVERVIEW_NODES} nodes"
+        ));
+    }
+    validate(&graph)?;
+    Ok(graph)
 }
 
 /// A request's graph, checked (size and validity).
@@ -1415,7 +1432,7 @@ fn stats_of(h: &overview::Hierarchy) -> OverviewContainerStats {
 /// answers are the same as those of `dispatch` given the graph and the positions in full.
 #[derive(Default)]
 pub struct OverviewSession {
-    graph: Option<Graph>,
+    graph: Option<std::sync::Arc<Graph>>,
     /// The options the hierarchy depends on, the graph with its groups, the hierarchy, and whether its clusters are
     /// those of places by id (`start.nodes`) instead of the graph's own.
     hierarchy: Option<(Value, Graph, overview::Hierarchy, bool)>,
@@ -1429,13 +1446,24 @@ pub struct OverviewSession {
     columns: Option<crate::columns::OverviewColumns>,
     /// Provisional (ADR 0034): the lenses (name → `groups`) the last request that gave `lenses` registered.
     lenses: Option<Value>,
+    /// Provisional (#430): the ids and parents of the clusters a restored session continues from while it has built no
+    /// hierarchy yet (`restore`); `places_to_carry` reads them as it reads the hierarchy's. Dropped when a hierarchy is built.
+    restored: Option<(Vec<String>, Vec<Option<usize>>)>,
 }
 
 impl OverviewSession {
     /// The heap the overview session holds: its graph, the graph with its groups and the last answer (estimated, see
     /// `crate::memory`).
     pub fn heap_estimate(&self) -> usize {
-        self.graph.as_ref().map_or(0, crate::memory::graph)
+        self.heap_estimate_beside(None)
+    }
+
+    /// `heap_estimate`, leaving out the graph when it is the shared object `shared` (a lens view's weight beside its source's).
+    pub fn heap_estimate_beside(&self, shared: Option<&std::sync::Arc<Graph>>) -> usize {
+        self.graph
+            .as_ref()
+            .filter(|g| !shared.is_some_and(|s| std::sync::Arc::ptr_eq(s, g)))
+            .map_or(0, |g| crate::memory::graph(g))
             + self.hierarchy.as_ref().map_or(0, |(options, graph, ..)| {
                 crate::memory::value(options) + crate::memory::graph(graph)
             })
@@ -1452,6 +1480,11 @@ impl OverviewSession {
 
     /// The graph of the session's overview, if it has one.
     pub fn graph(&self) -> Option<&Graph> {
+        self.graph.as_deref()
+    }
+
+    /// Provisional (#430): the shared graph object of the session, if it has one.
+    pub fn graph_arc(&self) -> Option<&std::sync::Arc<Graph>> {
         self.graph.as_ref()
     }
 
@@ -1470,6 +1503,17 @@ impl OverviewSession {
     /// everything else, #263): the answer is that of `run` on the request with the graph in it, without a JSON value of the
     /// graph.
     pub fn run_with(&mut self, v: &Value, graph: Option<Graph>, threads: usize) -> Value {
+        self.run_arc(v, graph.map(std::sync::Arc::new), threads)
+    }
+
+    /// Provisional (#430): `run_with` for a graph that is a shared object (a lens view's source graph: no copy). The graph is
+    /// checked as a request's is (size, validity). The answer is the one `run_with` gives for the same graph.
+    pub fn run_arc(
+        &mut self,
+        v: &Value,
+        graph: Option<std::sync::Arc<Graph>>,
+        threads: usize,
+    ) -> Value {
         self.columns = None;
         let columnar = v["columns"].as_bool() == Some(true);
         match self.overview(v, graph, threads) {
@@ -1490,6 +1534,62 @@ impl OverviewSession {
         }
     }
 
+    /// Provisional (#430): lets go of the lenses the last request registered (a lens view hands its lens with every request).
+    pub fn forget_lenses(&mut self) {
+        self.lenses = None;
+    }
+
+    /// Provisional (#430): what a session needs to continue from its last overview without the hierarchy: the options the clusters
+    /// depend on (`key`), the places (`last`: `x`, `y`, `r`), the flags of the answer's extras, and the clusters' ids and parents
+    /// (indices). `None` before the first overview.
+    pub fn export_state(&self) -> Option<Value> {
+        let (key, last, flags) = self.last.as_ref()?;
+        let (ids, parents): (&Vec<String>, &Vec<Option<usize>>) =
+            match (&self.hierarchy, &self.restored) {
+                (Some((_, _, h, _)), _) => (&h.ids, &h.parent),
+                (None, Some((ids, parents))) => (ids, parents),
+                (None, None) => return None,
+            };
+        Some(json!({"key": key, "last": last,
+            "flags": [flags.0, flags.1, flags.2, flags.3], "ids": ids, "parents": parents}))
+    }
+
+    /// Provisional (#430): the session of `export_state` again on `graph` (the graph the state was made on; the caller checks it).
+    /// The hierarchy is built by the next request; places and clusters of the state serve a request that continues from them.
+    pub fn restore(&mut self, graph: std::sync::Arc<Graph>, state: &Value) -> Result<(), String> {
+        let bad = || "The overview state of the snapshot is not valid".to_string();
+        let graph = checked_arc(graph)?;
+        let flags = state["flags"].as_array().ok_or_else(bad)?;
+        let flag = |i: usize| flags.get(i).and_then(Value::as_bool).ok_or_else(bad);
+        let flags = (flag(0)?, flag(1)?, flag(2)?, flag(3)?);
+        let ids: Vec<String> = serde_json::from_value(state["ids"].clone()).map_err(|_| bad())?;
+        let parents: Vec<Option<usize>> =
+            serde_json::from_value(state["parents"].clone()).map_err(|_| bad())?;
+        let last = state["last"].clone();
+        // A snapshot comes from a host: every parent must name another cluster and every place must be a number, or
+        // a later request that carries the places would index past the clusters.
+        let sized = |k: &str| {
+            last[k]
+                .as_array()
+                .is_some_and(|a| a.len() == ids.len() && a.iter().all(Value::is_number))
+        };
+        let parents_valid = parents
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.is_none_or(|p| p < ids.len() && p != i));
+        if parents.len() != ids.len() || !parents_valid || !(sized("x") && sized("y") && sized("r"))
+        {
+            return Err(bad());
+        }
+        self.graph = Some(graph);
+        self.hierarchy = None;
+        self.clustering = (0, false);
+        self.columns = None;
+        self.last = Some((state["key"].clone(), last, flags));
+        self.restored = Some((ids, parents));
+        Ok(())
+    }
+
     /// The places by id of the last overview, with each node's parent, for a request whose `start` gives no positions and
     /// asks to `carry` (#239), or comes with a new graph (#241: a session given another graph with `start: {}` continues
     /// from its own last places by id, as the graph may differ from the one those places belong to); `None` for any other
@@ -1502,17 +1602,21 @@ impl OverviewSession {
         if !wanted || start.get("x").is_some() || start.get("nodes").is_some() {
             return Ok(None);
         }
-        let (Some((_, _, h, _)), Some((_, last, _))) = (&self.hierarchy, &self.last) else {
+        let clusters = match (&self.hierarchy, &self.restored) {
+            (Some((_, _, h, _)), _) => Some((&h.ids, &h.parent)),
+            (None, Some((ids, parent))) => Some((ids, parent)),
+            (None, None) => None,
+        };
+        let (Some((ids, parent)), Some((_, last, _))) = (clusters, &self.last) else {
             return Err("No overview to continue from: lay out without start first.".into());
         };
-        let nodes: serde_json::Map<String, Value> = h
-            .ids
+        let nodes: serde_json::Map<String, Value> = ids
             .iter()
             .enumerate()
             .map(|(i, id)| {
                 let mut place = json!({"x": last["x"][i], "y": last["y"][i], "r": last["r"][i]});
-                if let Some(p) = h.parent[i] {
-                    place["parent"] = json!(h.ids[p]);
+                if let Some(p) = parent[i] {
+                    place["parent"] = json!(ids[p]);
                 }
                 (id.clone(), place)
             })
@@ -1525,14 +1629,14 @@ impl OverviewSession {
     fn overview(
         &mut self,
         v: &Value,
-        graph: Option<Graph>,
+        graph: Option<std::sync::Arc<Graph>>,
         threads: usize,
     ) -> Result<(Overview, bool), String> {
         let options = options_of(v)?;
         let has_graph = graph.is_some() || v.get("graph").is_some();
         let new_graph = match graph {
-            Some(graph) => Some(checked_graph(graph)?),
-            None if has_graph => Some(graph_of(v)?),
+            Some(graph) => Some(checked_arc(graph)?),
+            None if has_graph => Some(std::sync::Arc::new(graph_of(v)?)),
             None => None,
         };
         let graph = match (&new_graph, &self.graph) {
@@ -1663,6 +1767,7 @@ impl OverviewSession {
         if let Some((g, h, from_places)) = built {
             self.hierarchy = Some((key, g, h, from_places.is_some()));
             self.clustering = clustering;
+            self.restored = None;
         }
         if let Some(g) = new_graph {
             self.graph = Some(g);

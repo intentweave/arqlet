@@ -5,6 +5,64 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Several lenses of one graph open at once as views over a source, a snapshot per lens view (#430, #366 step 3; provisional, opt-in).** A source holds named lenses
+  (`openSource(graph, {lenses})`, `source.setLenses({name: lens | null})`, ADR 0034) and `source.openView({lens: name, overview?})` opens one lens view per lens: a view whose drawing is that lens's overview on the source's whole
+  graph, sharing the graph with the source and every other view (the overview session holds the source's `Arc`, no copy). `view.overview(request)` answers, byte for byte, what a session given the same graph, `lenses` and `lens`
+  answers to the same requests (plus `sourceRevision`); opening another lens lays out only that view, and the open views each keep their own drawing, so there is no switch to pay for (a session pays a new overview).
+  `view.exportLens()` is a lean snapshot that names the source (`id`, `origin`: the digest of the graph it was opened with, `digest`, `revision`) and holds the descriptor, the lens definition, the overview's state and the drawing;
+  `source.openView({snapshot})` restores exactly what was exported (not a drawing made again from the descriptor: a snapshot carries the drawing, the descriptor a fresh one), on a source of the same revision; a snapshot of an older revision
+  is restored behind and catches up (the next `overview` carries the new graph, from the places with `start: {carry: true}`); a snapshot ahead of the source, of another id or origin, of the same revision but another graph, or whose
+  lens name has another definition here is refused with the reason, never silently. `source.exportLenses({full: true})` and `engine.openSource(null, {lensSet})` carry the graph for a host without a shared source (the split deployment); the layered
+  session snapshot (`export`, `load`) is unchanged. A write leaves lens views behind; `layoutOn: 'write'` lays them out after the write. The descriptor of a lens view has `lens`, `lensKey` and `overview` and no `limit`. A lens view has no
+  layered drawing (`scene`, `toggle`, a view's `query` are refused with that reason). Through `@arqlet/node`, the WASM engine and its worker (typed in `wasm-client.d.ts`); no new FFI function and no contract type changed. Defaults, default answers and fingerprints are unchanged.
+  Measured (synthetic, a heavily loaded M3, `benchmarks/results/lenses-as-views-20261204.md`): at 100k nodes an idle lens view holds nothing, a laid-out one 97 to 119 MB (the hierarchy is a copy of the graph with groups: the extra lens view costs about the source, a session
+  234 MB), the first overview of a lens view is what a session pays (6.7 to 15 s), the lean snapshot is 16 to 25 MB (exported in 0.3 to 0.4 s, imported in 0.5 s), the full set of three views 94 MB (3.2 s to open). Not built: a per-lens cache keyed by the source revision (#376), the focus and cut depth as view state
+  (#356), `query`, `details` and `find` on a lens view, a hierarchy that shares the graph.
+
+- **`localToggle`: carried and new routes no longer share lines (ADR 0037, second measurement; provisional).** A local toggle checks the routes of the areas it moved for shared line segments and builds the
+  routes that share one again around the others; what it cannot separate declines. The cause was a push map that is not one to one (carried routes onto each other) and a repair that knows no other route.
+  Views below `liftEdgesFrom` liftable edges (edges between non-siblings; every resolved edge in a view that derives its groups,
+  such as communities) take the full layout in a toggle. Behaviour change for existing `localToggle` users: such small views no
+  longer toggle locally. Measured (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): route pairs on a shared line
+  in local toggles 0 of 57 (12k/24k, before 55 of 78), 37 of 466 (2k to 3k, before 261 of 498); local share 58 to 81 % at 12k/24k, so the default stays off. Default imports and fingerprints unchanged.
+
+- **Acceptance of `localToggle` as the default: measured, gate failed, default unchanged (ADR 0037, proposed; provisional).** New options `liftEdges: "auto"` with `liftEdgesFrom` (default 1000):
+  the import lifts the edges when the source graph has at least that many edges between non-siblings and draws them individually below, and stores the answer; `true`/`false` and the unset default are unchanged.
+  `localToggleStrict` (off) declines a local toggle whose result has more route pairs on a shared line. The measurement (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3, single runs)
+  found local results with shared line segments in 232 of 664 (small views), 261 of 498 (2k to 3k) and 55 of 78 (12k, 24k) toggles, and bends above the fresh layout in small views, so `localToggle` stays off;
+  the default imports and fingerprints are unchanged. Harnesses `toggle_declines` and `toggle_default` (`crates/runtime/examples`).
+
+- **Layout on demand for views over a source, and the source's staging shared by its views (#366, step 2; provisional).** A write to a source never lays a view out; it was
+  already so (each view caught up on the first request that reached it, the writes behind as one catch-up), and now it is an option with names. `source.openView({limit, layoutOn})`
+  (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default): `'request'` (default, unchanged), `'write'` (the write catches the views up, its answer lists them in
+  `laidOut`) and `'draw'` (only a request that needs the drawing does: a `query` is answered by the source from the new graph and `memory` by the view, both with `behind: true`, `viewRevision`, `sourceRevision`).
+  A `scene` request with `ifBehind: 'answer'` gives a view that is behind its old drawing marked as behind, catching nothing up (the host draws it while a `layout` request lays the view out). A view never answers
+  with its old drawing unless the request says so. The source's writer stages every patch on the whole graph anyway; the source now keeps that with the write and the views that catch up by patch take it instead
+  of staging themselves (`caughtUp.sharedStagings`; older stagings are kept while their graphs fit 400 000 nodes, counted in the source's weight); `PATCH_MAX_STAGED` counts only the patches a view stages itself.
+  `openSource(graph, {sharedStaging: false})` turns the sharing off. Drawings are identical with and without sharing; the default's answers, fingerprints and parity are unchanged. Measured (synthetic, a loaded M3,
+  `benchmarks/results/view-layout-on-demand-20261204.md`): four open views, eight writes, 7 to 8 s eager against 0.9 s on demand at 10k nodes; the shared staging itself is inside the noise of the measurement (at most 3 to 7 % at 100k, two repetitions), its effect is the bound.
+- **A view catches up with its source by patch instead of a redraw (#366, step 1; provisional, behind `catchUp: "patch"`).** `source.openView({limit, catchUp: 'patch'})`
+  (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default `'redraw'`): after a write to the source that
+  changed the graph, the view applies the patches of the writes to its own drawing with the session's patch path (the same code and options; several
+  writes behind are laid out once) instead of drawing again from its state. The source keeps the patches of its last 64 writes (8 MiB) for this. A write
+  that changes nothing the view shows (no removed or changed node or edge of its selection, no added edge between its nodes, no node added while the
+  view is at its limit) costs no layout, however many writes are behind (not in a view that abstracts or has bus lines, whose layout is pending,
+  or behind writes the source no longer holds). The answer names the path: `caughtUp.catchUp` is `"none"`, `"patch"` or `"redraw"`, with a `reason` for a redraw
+  and for `"none"`, `patches` and `layout` for a patch. The patch-or-redraw rule (#234), deterministic and the same on every platform: a redraw when the view's
+  layout is pending; the source no longer holds the writes; more than 16 writes behind, or writes times source nodes above 300 000 (each patch is staged on
+  the whole graph); the view was patched 32 revisions since it was drawn; the view abstracts or has bus lines; the view has edits and a write removes or changes
+  nodes of its selection; the writes change more than a twentieth of the view; the patch path refuses; or the patched drawing has more hard violations than
+  the one before or more than half again its crossings or bends (measured with the shared metric). The default stays `'redraw'` and every default output,
+  answer apart from the added `caughtUp.catchUp`, and fingerprint is unchanged. Measured (synthetic code graphs, release build, a heavily loaded M3): one small
+  write at 10k nodes, 250 ms against 313 ms for the redraw, at 100k 430 to 505 ms against 674 to 726 ms; a write outside the view 0.1 ms and 0.2 ms against 316 ms
+  and 721 ms; eight writes at 100k are redrawn by the rule (patching them cost as much). The patched drawing is valid but not as good as a redraw
+  on layered views: 13 to 15 % more crossings, the same bends, and the engine's `incrementalPatch` declines on a layered area, so the option is off by
+  default (`benchmarks/results/view-catchup-patch-20261204.md`). A view patched this way is not what a fresh draw of its descriptor gives. The fix of the graph address is its own entry below (#432).
+- **Fixed: a view could stay on the old graph after two writes in a row (provisional views, #366).** A view over a shared source told whether the graph had
+  changed by the address of the graph's object; once the first graph is freed, the next can take its address, so a view could take a changed graph for the
+  unchanged one and keep its drawing (the selection cache of the source had the same key). The source now counts the writes that changed the graph
+  (`graph_version`) and the view and the selection cache compare that counter. The default views were affected too (no option involved); no output
+  changes otherwise.
 - **Query: `shortestPath`, `allShortestPaths` and path variables (#427, part of #313; provisional).** `MATCH p = shortestPath((a)-[:T*..n]->(b))`
   and `allShortestPaths(...)` (also `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST 1`, `SHORTEST 1 GROUPS`) are a new plan operator: a breadth-first
   search from the start node with parent pointers (all parents of a level for the all-paths form), over the edge types, the direction (out, in,

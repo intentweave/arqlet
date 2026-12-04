@@ -90,6 +90,8 @@ mod isolated_grid_from;
 mod lanes;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "lens_views.rs"]
+mod lens_views;
 #[path = "level_budget.rs"]
 mod level_budget;
 #[path = "local_edit_large.rs"]
@@ -208,6 +210,10 @@ mod structured_communities;
 mod text_requests;
 #[path = "view_cache.rs"]
 mod view_cache;
+#[path = "view_catchup.rs"]
+mod view_catchup;
+#[path = "view_layout_on_demand.rs"]
+mod view_layout_on_demand;
 #[path = "view_ops.rs"]
 mod view_ops;
 #[path = "view_props.rs"]

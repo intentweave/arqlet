@@ -75,6 +75,12 @@ pub struct EngineSession {
     /// Provisional (#354): the host's key for the content of the source graph (`revisionKey`), valid while the source graph is
     /// the one it was recorded for.
     revision_key: Option<RevisionKey>,
+    /// Provisional (#366): a staging made elsewhere (by the source's writer) for the patch about to run; taken by the next
+    /// `patch_deferred` and dropped when that request ends. See `run_with_staging`.
+    staging_in: Option<std::sync::Arc<crate::patch::Staged>>,
+    /// Provisional (#366): the stagings this session made (or was given) for its patches since the last `take_staged`, when it
+    /// records them (the source's writer does, to share them with the views that are behind).
+    staging_out: Option<Vec<std::sync::Arc<crate::patch::Staged>>>,
 }
 
 /// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
@@ -241,6 +247,34 @@ impl EngineSession {
         self.query_cache.clear();
     }
 
+    /// Provisional (#366): the session records the staging of every patch it applies (`take_staged`).
+    pub(crate) fn record_staging(&mut self) {
+        self.staging_out.get_or_insert_with(Vec::new);
+    }
+
+    /// Provisional (#366): the stagings recorded since the last call, in the order the patches ran.
+    pub(crate) fn take_staged(&mut self) -> Vec<std::sync::Arc<crate::patch::Staged>> {
+        self.staging_out
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Provisional (#366): `run` for a `patch` whose staging (the patch applied to the whole graph, which does not depend on the
+    /// view) was made already for the same graph and patch, by the source's writer: the view takes it instead of applying the
+    /// patch to a copy of the whole graph again. A staging that does not fit the graph (another edge count before) is
+    /// not used and the patch is staged here; the answer is the one `run` gives either way.
+    pub(crate) fn run_with_staging(
+        &mut self,
+        input: &str,
+        staged: std::sync::Arc<crate::patch::Staged>,
+    ) -> String {
+        self.staging_in = Some(staged);
+        let answer = self.run(input);
+        self.staging_in = None;
+        answer
+    }
+
     /// Whether a deferred layout is pending (`layoutPending` of the answers).
     pub fn layout_pending(&self) -> bool {
         self.pending.is_some()
@@ -297,6 +331,41 @@ impl EngineSession {
         if let Some(p) = self.pending.as_mut() {
             *p = Pending::new(p.layout_revision, 0);
         }
+    }
+
+    /// Provisional (#366): the sequence of the last change the session logged.
+    pub(crate) fn log_sequence(&self) -> u64 {
+        self.log.sequence
+    }
+
+    /// Provisional (#366): the change groups after `sequence` (`changesSince`'s answer).
+    pub(crate) fn changes_since(&self, sequence: u64) -> Value {
+        self.log.since(sequence)
+    }
+
+    /// Provisional (#366): the whole graph a view's drawing is of is now `graph`, a graph that differs from the one it held only
+    /// where the drawing does not show it (a change outside the view's projection), or the very graph the drawing was just
+    /// patched to (the view then shares the source's object instead of holding the copy its own patch made). `omitted` is the
+    /// source's count of edges left out. A bounded view keeps its selection and its drawing; one that holds the whole graph
+    /// keeps the drawing and drops the structure it kept for the earlier graph object.
+    pub(crate) fn adopt_whole_graph(
+        &mut self,
+        graph: std::sync::Arc<arqlet_model::Graph>,
+        omitted: usize,
+    ) {
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return;
+        };
+        snapshot.omitted_unresolved_edges = omitted;
+        if snapshot.full_graph.is_some() {
+            snapshot.source_bounded = Some(graph.nodes.len());
+            snapshot.full_graph = Some(graph);
+        } else {
+            snapshot.source_graph = Some(graph);
+            snapshot.structure = None;
+        }
+        self.columns = None;
+        self.weight_rest.set(None);
     }
 
     /// The snapshot as it is (no layout is pending in a view).
@@ -403,6 +472,36 @@ impl EngineSession {
     /// step 4). A host that views them as memory must not keep the view across a change of this session.
     pub fn columns(&self) -> Option<&crate::columns::SceneColumns> {
         self.columns.as_ref()
+    }
+
+    /// Provisional (#430): one `overview` request on a graph that is a shared object (a lens view's source graph, no copy); `graph`
+    /// is handed over as a request's `graph` is (the first time, and again when the source's graph changed), `None` keeps the
+    /// session's. The answer is the one a request with the same graph gives.
+    pub(crate) fn run_overview_shared(
+        &mut self,
+        request: &Value,
+        graph: Option<std::sync::Arc<arqlet_model::Graph>>,
+    ) -> Value {
+        let threads = request["threads"]
+            .as_u64()
+            .unwrap_or(1)
+            .clamp(1, crate::MAX_THREADS as u64) as usize;
+        let answer = self.overview.run_arc(request, graph, threads);
+        // The caller hands the lens with every request: the session keeps none of it.
+        self.overview.forget_lenses();
+        answer
+    }
+
+    pub(crate) fn overview_state(&self) -> Option<Value> {
+        self.overview.export_state()
+    }
+
+    pub(crate) fn restore_overview(
+        &mut self,
+        graph: std::sync::Arc<arqlet_model::Graph>,
+        state: &Value,
+    ) -> Result<(), String> {
+        self.overview.restore(graph, state)
     }
 
     /// The numbers of the last `overview` request with `columns: true`, valid until the session's next overview request.
@@ -1244,7 +1343,7 @@ impl EngineSession {
         let mut total = self.content.heap_bytes()
             + self.log.heap_estimate()
             + self.columns.as_ref().map_or(0, memory::columns)
-            + self.overview.heap_estimate()
+            + self.overview.heap_estimate_beside(shared)
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);
@@ -1606,7 +1705,23 @@ impl EngineSession {
             return self.summary(with_scene).map(Some);
         }
         self.release_structure_unless_patchable(true);
-        let staged = crate::patch::stage(self.current()?, &patch)?;
+        let staged = {
+            let given = self.staging_in.take();
+            let current = self.current()?;
+            let whole = current
+                .full_graph
+                .as_deref()
+                .or(current.source_graph.as_deref());
+            match given {
+                Some(given) if whole.is_some_and(|w| w.edges.len() == given.edges_before) => {
+                    (*given).clone()
+                }
+                _ => crate::patch::stage(current, &patch)?,
+            }
+        };
+        if let Some(log) = self.staging_out.as_mut() {
+            log.push(std::sync::Arc::new(staged.clone()));
+        }
         let stash = self.stash();
         let snapshot = self
             .snapshot

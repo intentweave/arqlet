@@ -946,6 +946,109 @@ revision is never answered as new. A hit on a key alone gives a view of your own
 carries `limit` or `options` beside a key or a descriptor is refused. A rebuilt view's `revision` and `layoutVersion` start again. `view.descriptor({lens, selection})` records what the host keeps beside the view. Limits: the descriptor reduces an edit that undoes the one before it (`toggle` twice, `direction` twice), but otherwise the edits are kept as a
 history, not normalized into sets, so another order of the same edits is another key.
 
+### Catching up by patch (provisional, #366)
+
+A view that is behind a write to its source draws again from its state by default. A view opened with `catchUp: 'patch'` applies the patches
+of the writes to its drawing instead, as a session applies `patch`:
+
+```js
+const view = await source.openView({limit: 400, catchUp: 'patch'});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+const answer = await view.run({op: 'scene'});
+answer.caughtUp.catchUp;   // 'patch', 'none' (nothing the view shows changed: no layout) or 'redraw'
+answer.caughtUp.reason;    // why it redrew (or why nothing was needed); `patches` and `layout` say what a patch did
+```
+
+- The engine decides by a fixed rule (the same on every platform and thread count): it redraws when the view's layout is pending, when the source
+  no longer holds the writes (the last 64, or 8 MiB), when more than 16 writes are behind or the patches the view has to stage itself (those whose staging the
+  source did not keep, see below) times source nodes pass 300 000, when the view was
+  patched 32 revisions since it was drawn, when it abstracts or has bus lines, when the view has edits and a write removes or changes nodes of its selection, when
+  the writes change more than a twentieth of the view, when the patch path refuses, and when the patched drawing has more hard violations than the one
+  before or more than half again its crossings or bends. Every redraw says why.
+- A patched drawing is what a session that applied the same patches draws; it can differ from a fresh draw of the same graph (on layered views it has
+  more crossings, `benchmarks/results/view-catchup-patch-20261204.md`), so a view opened again from its descriptor at that revision is a fresh draw. Leave the
+  default `'redraw'` where the drawing must equal a fresh one. `catchUp: 'patch'` is part of the descriptor and the `viewKey`.
+- A write that changes only the content is `'none'` in either mode. A write that changes the graph but nothing the view shows is `'none'` only with `'patch'` (a redraw selects the view again, which may differ).
+
+### Layout on demand (provisional, #366)
+
+A write to a source never lays a view out by itself: it publishes a revision, and each view is *behind* until a request reaches it. Several writes
+behind are one catch-up (the patches laid out once, or one redraw). `layoutOn` says when a view catches up:
+
+```js
+const view = await source.openView({limit: 400, catchUp: 'patch', layoutOn: 'draw'});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+await source.write({op: 'patch', patch: {changeNodes: [{id: 'f4', label: 'renamed'}]}});
+(await view.run({op: 'memory'})).behind;                    // true: nothing was laid out, `viewRevision` 1, `sourceRevision` 3
+(await view.run({op: 'scene', ifBehind: 'answer'})).behind; // true: the old drawing, marked, nothing caught up
+(await view.run({op: 'scene'})).caughtUp.patches;           // 2: both writes laid out once
+```
+
+- `'request'` (default, what the engine did before the option): the first request of any kind to a view that is behind catches it up.
+- `'write'` (eager): the write catches every such view up before it answers; its answer lists them (`laidOut`, and `layoutFailed` with the error for one that could not).
+  Each write is a layout of each view: no coalescing. The drawings are those of the default for one write.
+- `'draw'`: only a request that needs the drawing catches the view up. A `query` is answered by the source from the new graph (`behind: true`, `viewRevision`,
+  `sourceRevision`, `answeredBy: 'source'`), and `memory` by the view as it is (`behind`). `details`, `find`, `neighbourhood` and `trace` read the view's
+  projection (what it shows), which the layout makes, so they catch the view up like a `scene` does.
+- `ifBehind: 'answer'` on a `scene` of a view that is behind answers with its old drawing instead of waiting for the layout: `behind: true`, `viewRevision` (the source revision the
+  drawing is for) and `sourceRevision`, the drawing's own `revision` and `layoutVersion` unchanged. The view stays behind; a host draws the old scene while another call
+  (`{op: 'layout', scene: false}`) lays the view out. Other requests with it, and a view whose first layout is pending (no drawing yet), answer `ok: false, behind: true`.
+  A request that names `expectedRevision` from before the catch-up is refused as stale afterwards, as before. A behind view never answers with its old drawing unless the request says so.
+- `layoutOn` is part of the descriptor and the `viewKey` unless `'request'`.
+- The source stages each write once: applying a patch to the whole graph does not depend on the view, and the source's writer does it anyway. It keeps that staging with the write
+  (the newest is the source's own graph; older ones while their graphs fit 400 000 nodes, counted in the source's weight), and a view that catches up by patch takes it instead of
+  applying the patch to a copy of the whole graph itself (about 39 ms per write and view at 100 000 nodes). `caughtUp.sharedStagings` says how many of the patches took it.
+
+**Several lenses of one graph open at once (provisional, ADR 0034 addendum, #430).** A source holds the named lenses of its data set; each
+`openView({lens: name})` opens a *lens view*: a view whose drawing is the overview of that lens on the source's whole graph. All lens views of a
+source share the graph (the overview session holds the source's `Arc`, no copy); each holds only its cluster hierarchy, the places of its last
+overview and that answer. Opening another lens lays out only that view; there is nothing to switch, the views are all open and each answers from
+its own state.
+
+```js
+const source = await engine.openSource(graph, {id: 'repo', lenses: {folders: {groups: byFolder}, modules: {groups: byModule, options: {compressGroups: true}}}});
+await source.setLenses({tests: {groups: byTestSuite}});                   // more lenses later; null removes one; no revision, open views keep theirs
+const folders = await source.openView({lens: 'folders', overview: {options: {communities: 0}}});   // laid out now: folders.opened.overview
+const modules = await source.openView({lens: 'modules'});                  // holds nothing yet
+await modules.overview({options: {communities: 0}});                       // the request of a session that has the lens, without graph, lens and lenses
+await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // continues from its own places; `modules` is not touched
+```
+
+- A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
+  `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
+  `overviewNeighbourhood`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle`, a view's `query` and the like are refused with
+  that reason (a `query` of the whole graph is `source.read`). `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+- The descriptor of a lens view names the lens (`lens`, `lensKey`: the content address of its definition) and holds its last overview request
+  (`overview`); it has no `limit`. `openView({descriptor})` opens it again and lays out a *fresh* drawing; a lens registered under that name with another
+  definition is refused (the key differs). Only a string `lens` at `openView` is applied; any other `lens` value stays what the host keeps (#367).
+- **A snapshot per lens view.** `view.exportLens()` is `{ok, snapshot}`: the descriptor, the lens definition, the overview's state (places, clusters,
+  options key) and the drawing (the last whole `overview` answer), naming the source (`id`, `origin` = the digest of the graph it was opened with, `digest` of the graph
+  the view was drawn on, `revision`) and *not* holding the graph. It is the size of the drawing (10 MB to 25 MB at 100 000 nodes), not of the graph. A view whose last answer was
+  `columns` or `positionsOnly` has no whole drawing: the snapshot has `drawing: null` and keeps the places. `source.openView({snapshot})` restores the view.
+  **What is restored is what was exported**, not a drawing made again from the descriptor: the answer carries the drawing, `exportLens` of the restored view gives the
+  same bytes, and the next request continues from the restored places (`start: {}`, `{carry: true}`, `focus`) as the exported view would have.
+- **Which source takes a snapshot** (never silently another): the ids are equal (both none counts), the origins are equal, and at the same revision the digests too. A snapshot of an older
+  revision is restored *behind* the source (`behind: true`, `viewRevision`) and catches up like any view; a snapshot ahead of the source is refused, and so is one whose lens name
+  has another definition at this source (a lens it lacks stays unregistered; the view holds its own copy). A refusal is an error naming the reason.
+- **Writes and catch-up.** A write to the source leaves the lens views behind. A request to a view that is behind takes the new revision (`caughtUp`) and, when the graph changed, the next
+  `overview` request carries the new graph, as a session given a new graph: without `start` a fresh layout, with `start: {carry: true}` (or `focus`) from the places it had.
+  `overviewTrace`, `overviewNeighbourhood` and `exportLens` of a view whose overview is of the older graph are refused until an `overview` request laid it out, and
+  `ifBehind: 'answer'` on `overview` gives the old drawing marked `behind: true`. With `layoutOn: 'write'` the write lays the view out from its last request (listed in `laidOut`);
+  `catchUp: 'patch'` then continues from its places (carry), the default `'redraw'` lays out afresh. The views are not cached per source revision (see #376); the host's
+  copy of the drawing is its cache, and `exportLens` returns the engine's.
+- **The patched drawing and the fresh one.** A layered view that catches up by patch can differ from a view drawn fresh from the same descriptor (#366). A lens view has the same two
+  paths and keeps them apart: a carry continues from the places, a fresh `overview` does not; the descriptor describes the fresh one, and a snapshot carries the drawing itself so that no
+  re-draw is ever needed to restore it.
+- **A full snapshot, for a host without a shared source** (the split deployment: the backend lays the lenses out, the browser continues on its WASM engine): `source.exportLenses({full: true})`
+  is `{ok, snapshot}` with the graph, the source's revision and origin, its lenses and the lean snapshot of each lens view, in the order of their handles; without `full` the graph is left out
+  and the set opens only on a source of the same data set. `engine.openSource(null, {lensSet: snapshot})` opens a source on that graph at that revision with those lenses, restores the views
+  (`source.views`, in the set's order) and refuses a graph that is not the one its digest names. The layered snapshot of a session (`export`, `load`, the lean form with `sourceDigest`) is unchanged.
+- Through the protocol: `openSource` takes `lenses` and `lensSet`; the source operations `lenses` and `exportLenses` go through `sourceRun`, `exportLens` through `viewRun`, a snapshot through `openView`.
+  Native, WASM and the worker give the same answers (tests in `packages/node/views.test.mjs` and `packages/engine-client/views.test.mjs`).
+
+Tests: `crates/runtime/tests/lens_views.rs`. Measurements: `benchmarks/results/lenses-as-views-20261204.md`.
+  The drawings are the same as without sharing (`openSource(graph, {sharedStaging: false})` turns it off, for measurements). Measured: `benchmarks/results/view-layout-on-demand-20261204.md`.
+
 ### A cache of views with leases (provisional, #368)
 
 A host that serves many clients keeps no per-client state and lets the engine's store be a cache of views. One request names the

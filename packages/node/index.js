@@ -199,39 +199,56 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   // Provisional (ADR 0033 step 2, #366): a source (the graph, its read structures and its content, once) and views over it
   // (each its own drawing). Calls of a view are ordered as a session's are (its reads run at the same time); writes to the source
   // are ordered among themselves. Reads of different views run at the same time, up to libuv's pool.
-  run.openSource = async (graph, {id: sourceId} = {}) => {
-    const opened = JSON.parse(await engine.openSource(JSON.stringify({graph, ...(sourceId === undefined ? {} : {id: sourceId})})));
+  run.openSource = async (graph, {id: sourceId, sharedStaging, lenses, lensSet} = {}) => {
+    const opened = JSON.parse(await engine.openSource(JSON.stringify({...(graph === undefined || graph === null ? {} : {graph}), ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {}),
+      ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {})})));
     if (!opened.ok) throw Error(opened.error);
-    const {source: id, ok, ...info} = opened;
+    const {source: id, ok, views: restored, ...info} = opened;
     const writes = orderedCalls();
     const parse = promise => promise.then(JSON.parse);
+    const makeView = (viewId, state) => {
+      const schedule = orderedCalls();
+      const viewRun = (request, init) => parse(call(schedule, CancelToken, (b, token) => engine.viewRun(viewId, b, token), JSON.stringify(request), init));
+      return {
+        id: viewId,
+        sourceId: id,
+        opened: state,
+        run: viewRun,
+        /** The canonical descriptor and `viewKey` of the view as it is; `lens` and `selection` record what the host keeps there. */
+        descriptor: (record = {}) => viewRun({op: 'descriptor', ...record}, {}),
+        /** Provisional (#430): the overview of a lens view (the request of a session that has the lens, without `graph`, `lens` and `lenses`). */
+        overview: (request = {}, init) => viewRun({op: 'overview', ...request}, init),
+        /** Provisional (#430): a lens view's snapshot, `{ok, snapshot}`; `{full: true}` includes the source's graph and lenses. */
+        exportLens: ({full} = {}, init) => viewRun({op: 'exportLens', ...(full ? {full: true} : {})}, init),
+        close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
+      };
+    };
     return {
       id,
       info,
+      // The lens views of a source opened from a `lensSet` (provisional, #430), in the set's order.
+      views: (restored ?? []).map(({view, ...state}) => makeView(view, state)),
       write: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify(request), init)),
       // Provisional (#366): a `query` answered by the source itself, without a view (ordered after the writes sent before it, like a view's reads).
       read: (request, init) => parse(call(writes, CancelToken, body => engine.sourceRead(id, body), JSON.stringify(request), init)),
+      // Provisional (#430): registers lenses (`{name: definition | null}`); no revision, no view changes.
+      setLenses: (lensesToSet, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify({op: 'lenses', lenses: lensesToSet}), init)),
+      // Provisional (#430): the snapshot of all lens views of the source (`{full: true}`: with the graph, for a host without the source).
+      exportLenses: ({full} = {}, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify({op: 'exportLenses', ...(full ? {full: true} : {})}), init)),
       // Provisional (#367): `{descriptor}` opens the view a descriptor describes, `{viewKey}` alone the view the engine holds under
       // that key. A miss (`unknown`) or a stale descriptor (`stale`) is not thrown: `openView` answers it (`{ok: false, ...}`).
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection} = {}) => {
+      // Provisional (#430): `{lens: name}` (a registered lens, with `overview` laid out at once) opens a lens view; `{snapshot}` one a snapshot holds.
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot} = {}) => {
         const request = {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
-          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {})};
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
+          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {})};
         const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;
           throw Error(answer.error);
         }
         const {view: viewId, ...state} = answer;
-        const schedule = orderedCalls();
-        return {
-          id: viewId,
-          sourceId: id,
-          opened: state,
-          run: (request, init) => parse(call(schedule, CancelToken, (b, token) => engine.viewRun(viewId, b, token), JSON.stringify(request), init)),
-          /** The canonical descriptor and `viewKey` of the view as it is; `lens` and `selection` record what the host keeps there. */
-          descriptor: (record = {}) => parse(call(schedule, CancelToken, (b, token) => engine.viewRun(viewId, b, token), JSON.stringify({op: 'descriptor', ...record}), {})),
-          close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
-        };
+        return makeView(viewId, state);
       },
       // Provisional (ADR 0033 step 4, #368): one request on the view cache of this source (see `EngineSource.cache`). The host's
       // time is `now` (milliseconds; `Date.now()` when the request has none). Cache requests run at the same time.

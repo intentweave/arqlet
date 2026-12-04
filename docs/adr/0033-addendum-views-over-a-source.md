@@ -70,3 +70,52 @@ nodes, and calls per second with K views against K sessions. See there for machi
   edits it keeps today, not a separate state.
 - Note (performance, not changed): a source write while views still hold the old revision copies the whole index (`Arc::make_mut`
   of the shared index, once per write); the old copy lives until the views catch up.
+
+## Catch-up by patch (#366, step 1; provisional)
+
+A view opened with `catchUp: "patch"` does not draw again after a write that changed the graph. The source keeps one entry per revision
+(the patch the write applied, taken from its change log, for the last 64 revisions and 8 MiB); the view applies the entries after its revision to its
+own drawing with the session's patch path (all but the last with `layout: "defer"`, so the layout is made once), then takes the source's graph object so that
+it goes on sharing the graph and the read structures. A write that changes nothing the view shows (judged on its selection and its edges, before any
+staging and before the bounds on the number of writes and the staging cost) costs no layout and leaves the drawing as it was, unless the view abstracts
+or has bus lines, its layout is pending, or the source no longer holds the writes. The answer says which path ran (`caughtUp.catchUp`: `none`, `patch`, `redraw`) and why not a patch.
+The rule that chooses (documented in `crates/runtime/src/views.rs`) is a fixed function of the view, the writes and the source's size, so it is the same
+on every platform and thread count; the guard after a patch (more hard violations, or half again the crossings or bends of the drawing before) is the engine's
+own metric and is deterministic too. The default stays a redraw, because on layered views the patched drawing is valid but has more crossings than a redraw
+(`benchmarks/results/view-catchup-patch-20261204.md`). Consequences: a descriptor describes a view as a fresh draw would draw it, so a patched view opened
+again from its descriptor may differ; the `viewKey` carries `catchUp`. A view tells its graph from the source's by a counter of the writes that changed the
+graph (`graph_version`), no longer by the address of the graph's object.
+
+## Layout on demand and shared staging (#366, step 2; provisional)
+
+What the code did before this step, found by reading it and by the tests: a write to the source never laid a view out. It published a revision
+(and logged the patch); each view was laid out by the first request of any kind that reached it (`View::run` caught up before it dispatched, so
+even `descriptor`, `memory` and `query` laid out), the writes behind coalesced into one catch-up (one redraw, or one patch layout) and the source's own writer never drew.
+A view with `layout: "defer"` only deferred its *first* layout; the session's `layoutMode: "onDemand"` is a mode of a session, and views refuse it.
+The packages' source cache (`packages/engine-client/source-cache.js`) is a client-side mode that keeps the source idle without views. What was missing, and is built:
+
+- **`layoutOn`** (`request`, `write`, `draw`): when a view that is behind lays out. `request` is the old behaviour and the default (left out of the descriptor and the `viewKey`);
+  `write` is eager (the store catches the views up after the write, in handle order, and the write's answer lists them); `draw` leaves a view behind for requests that need no drawing:
+  `query` is answered by the source (it reads the graph and the content, which are the source's and new), `memory` by the view, both marked `behind` with `viewRevision` and `sourceRevision`.
+  `details`, `find`, `neighbourhood` and `trace` stay requests that catch up: they read the view's projection, which the layout makes (making them layout-free would need the projection
+  of a behind view without its layout, which the session does only for a first deferred layout, `reads_from_placeholder`).
+- **`ifBehind: "answer"`** on a `scene`: the old drawing, marked `behind`, nothing caught up and nothing applied; its `revision` and `layoutVersion` are the old ones, so a host's edit made against it
+  is refused as stale after the catch-up. This is the way a host draws what it has while another call (`layout`) lays the view out. A view never answers with its old drawing unless the request says so.
+- **Shared staging.** Applying a patch to the whole graph (`patch::stage`, ~39 ms at 100 000 nodes: a clone of the graph and the patch applied) is a function of the graph and the patch, not of the view.
+  The source's writer (a bounded session of limit 1) computes it for every write anyway; the source now keeps it with the write (`Written::staged`: the staged whole graph and what the patch changed) and a
+  view that catches up by patch gives it to its session (`EngineSession::run_with_staging`) instead of staging. The graph a staging holds is a whole graph of its own, so the source keeps the
+  newest one (it is the source's graph, no extra memory) and older ones only while their graphs fit `STAGING_KEEP_NODES` (400 000 nodes: at 10 000 nodes the last 40, at 100 000 the last 4, at 1 000 000 none),
+  counted in the source's weight; a view behind a write whose staging was let go stages that patch itself. A staging is used only for the write that follows the graph the view's drawing is of
+  by exactly one graph change (a counter), so a view behind several writes takes the shared ones and stages the others. `PATCH_MAX_STAGED` (writes times source nodes) counts only the patches a view has to stage itself.
+  A write that staged no patch on the writer (a content write) keeps no staging, and neither does one that staged more than one. The drawings are identical with and without
+  sharing (tested on three configurations, one, two and eight writes; `openSource({sharedStaging: false})`).
+- Not done: a view behind a write could take the new graph without a layout and answer the projection-dependent reads from it (a "staged but not drawn" state of a view that is not a first layout); the layout of a view
+  in a background worker while the host draws the old scene exists only as the two calls above (`ifBehind: "answer"`, then `layout`), not as a scheduler.
+  Measurement: `benchmarks/results/view-layout-on-demand-20261204.md`.
+
+## Lens views (#430, provisional)
+
+A view may be a *lens view*: `openView({lens})` on a lens the source holds, whose drawing is that lens's overview ([ADR 0034](0034-overview-lenses.md), section 7). It is the
+view descriptor's `lens` field applied (a string, with `lensKey` and the last `overview` request in the descriptor), shares the graph with the source and every other view, and exports and
+imports as a lean snapshot that names the source (`id`, `origin`, `digest`, `revision`); the full set (`exportLenses({full: true})`, `openSource({lensSet})`) carries the graph for hosts
+without a shared source. Code: `crates/runtime/src/views/lens.rs`, `shared_views/lenses.rs`; tests `crates/runtime/tests/lens_views.rs`.
