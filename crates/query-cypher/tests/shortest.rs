@@ -190,9 +190,9 @@ fn pattern(dir: Dir, types: &str, range: &str) -> String {
 
 fn as_path(v: &Value) -> (Vec<u32>, Vec<u32>) {
     match v {
-        Value::Path { nodes, edges } => (
-            nodes.iter().map(|n| n.0).collect(),
-            edges.iter().map(|e| e.0).collect(),
+        Value::Path(p) => (
+            p.nodes.iter().map(|n| n.0).collect(),
+            p.edges.iter().map(|e| e.0).collect(),
         ),
         other => panic!("not a path: {other:?}"),
     }

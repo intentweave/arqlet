@@ -653,7 +653,7 @@ impl Run<'_> {
             | Value::Map(_)
             | Value::Node(_)
             | Value::Edge(_)
-            | Value::Path { .. } => None,
+            | Value::Path(_) => None,
             value => self.store.nodes_with_property(key, &value),
         }
     }
@@ -2487,13 +2487,13 @@ impl Run<'_> {
             (Function::Nodes | Function::Relationships | Function::Length, [Value::Null]) => {
                 Ok(Value::Null)
             }
-            (Function::Nodes, [Value::Path { nodes, .. }]) => {
-                Ok(Value::List(nodes.iter().map(|n| Value::Node(*n)).collect()))
-            }
-            (Function::Relationships, [Value::Path { edges, .. }]) => {
-                Ok(Value::List(edges.iter().map(|e| Value::Edge(*e)).collect()))
-            }
-            (Function::Length, [Value::Path { edges, .. }]) => Ok(Value::Int(edges.len() as i64)),
+            (Function::Nodes, [Value::Path(p)]) => Ok(Value::List(
+                p.nodes.iter().map(|n| Value::Node(*n)).collect(),
+            )),
+            (Function::Relationships, [Value::Path(p)]) => Ok(Value::List(
+                p.edges.iter().map(|e| Value::Edge(*e)).collect(),
+            )),
+            (Function::Length, [Value::Path(p)]) => Ok(Value::Int(p.edges.len() as i64)),
             (Function::Nodes | Function::Relationships | Function::Length, [other]) => {
                 Err(wrong("a path", other))
             }
@@ -2547,7 +2547,7 @@ impl Run<'_> {
             nodes.reverse();
             edges.reverse();
         }
-        Ok(Value::Path { nodes, edges })
+        Ok(Value::path(nodes, edges))
     }
 
     fn binary(&self, op: BinOp, a: &Expr, b: &Expr, row: &Row) -> Result<Value, QueryError> {
@@ -2655,9 +2655,7 @@ fn equals(a: &Value, b: &Value) -> Option<bool> {
         (Value::String(x), Value::String(y)) => Some(x == y),
         (Value::Node(x), Value::Node(y)) => Some(x == y),
         (Value::Edge(x), Value::Edge(y)) => Some(x == y),
-        (Value::Path { nodes: n, edges: e }, Value::Path { nodes: m, edges: f }) => {
-            Some(n == m && e == f)
-        }
+        (Value::Path(x), Value::Path(y)) => Some(x == y),
         (Value::List(x), Value::List(y)) => {
             if x.len() != y.len() {
                 return Some(false);
@@ -2728,7 +2726,7 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
             Value::Int(_) | Value::Float(_) => 4,
             Value::Node(_) => 5,
             Value::Edge(_) => 6,
-            Value::Path { .. } => 7,
+            Value::Path(_) => 7,
             Value::Null => 8,
         }
     }
@@ -2756,8 +2754,8 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         }),
         (Value::Node(x), Value::Node(y)) => x.cmp(y),
         (Value::Edge(x), Value::Edge(y)) => x.cmp(y),
-        (Value::Path { nodes: n, edges: e }, Value::Path { nodes: m, edges: f }) => {
-            n.cmp(m).then_with(|| e.cmp(f))
+        (Value::Path(x), Value::Path(y)) => {
+            x.nodes.cmp(&y.nodes).then_with(|| x.edges.cmp(&y.edges))
         }
         _ => order(a, b).unwrap_or(Ordering::Equal),
     }
@@ -2939,12 +2937,12 @@ fn group_key<'a>(values: impl Iterator<Item = &'a Value>) -> String {
             }
             Value::Node(n) => out.push_str(&format!("N{};", n.0)),
             Value::Edge(e) => out.push_str(&format!("E{};", e.0)),
-            Value::Path { nodes, edges } => {
+            Value::Path(p) => {
                 out.push('P');
-                for n in nodes {
+                for n in &p.nodes {
                     out.push_str(&format!("N{},", n.0));
                 }
-                for e in edges {
+                for e in &p.edges {
                     out.push_str(&format!("E{},", e.0));
                 }
                 out.push(';');
@@ -4746,6 +4744,16 @@ mod tests {
         );
     }
 
+    /// The budget of a walk that is meant to run out on a dense graph: far above what the breadth-first plans of these
+    /// tests need (under 2000 steps), far below the default, whose run to the end held gigabytes of rows (three such
+    /// tests at once shut the CI runner down).
+    fn walk_budget() -> Limits {
+        Limits {
+            max_steps: 200_000,
+            ..Limits::default()
+        }
+    }
+
     #[test]
     fn the_edges_of_a_reach_set_cost_the_edges_looked_at_where_the_walk_runs_out_of_budget() {
         let graph = Gen::complete(8);
@@ -4755,7 +4763,7 @@ mod tests {
             .rows;
         assert_eq!(rows, vec![vec![Value::Int(56)]]);
         let walk = edge_ids(true, 1, Some(12), Direction::Out, true, false);
-        let e = execute(&walk, &graph, &BTreeMap::new(), Limits::default()).unwrap_err();
+        let e = execute(&walk, &graph, &BTreeMap::new(), walk_budget()).unwrap_err();
         assert_eq!(e.class, crate::ErrorClass::Limit);
         let (_, steps) = execute_counted(&fast, &graph, &BTreeMap::new(), Limits::default(), true);
         assert!(steps < 2000, "{steps}");
@@ -4803,7 +4811,7 @@ mod tests {
         assert!(rows.iter().all(|r| r[1] == Value::Int(8)));
         // The walk runs out of the work budget; the budget is deterministic, so the error is too.
         let walk = distinct_count(&[], 1, Some(12), Direction::Out, true);
-        let e = execute(&walk, &graph, &BTreeMap::new(), Limits::default()).unwrap_err();
+        let e = execute(&walk, &graph, &BTreeMap::new(), walk_budget()).unwrap_err();
         assert_eq!(e.class, crate::ErrorClass::Limit);
         // The breadth-first step is bound by the budget too, and stops at the same step count every time.
         let tight = Limits {
@@ -5248,7 +5256,7 @@ mod tests {
             .collect();
         assert_eq!(rows, want);
         let (slow, _) = id_query(0, 1, Some(12), Direction::Out, true);
-        let e = execute(&slow, &graph, &BTreeMap::new(), Limits::default()).unwrap_err();
+        let e = execute(&slow, &graph, &BTreeMap::new(), walk_budget()).unwrap_err();
         assert_eq!(e.class, crate::ErrorClass::Limit);
     }
 

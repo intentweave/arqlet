@@ -247,12 +247,14 @@ fn run_with(
                 json!({ "edge": id })
             }
             // A path names its nodes and its edges in order, each as a node and an edge are shown, under the key `path`.
-            Cell::Path { nodes, edges } => {
-                let nodes = nodes
+            Cell::Path(p) => {
+                let nodes = p
+                    .nodes
                     .iter()
                     .map(|n| show(store, &Cell::Node(*n), seen))
                     .collect::<Vec<_>>();
-                let edges = edges
+                let edges = p
+                    .edges
                     .iter()
                     .map(|e| show(store, &Cell::Edge(*e), seen))
                     .collect::<Vec<_>>();

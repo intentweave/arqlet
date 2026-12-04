@@ -168,9 +168,9 @@ fn to_json(v: &Value) -> serde_json::Value {
             .collect::<serde_json::Map<_, _>>() }),
         Value::Node(n) => serde_json::json!(format!("node {}", n.0)),
         Value::Edge(e) => serde_json::json!(format!("edge {}", e.0)),
-        Value::Path { nodes, edges } => serde_json::json!({ "path": {
-            "nodes": nodes.iter().map(|n| format!("node {}", n.0)).collect::<Vec<_>>(),
-            "relationships": edges.iter().map(|e| format!("edge {}", e.0)).collect::<Vec<_>>(),
+        Value::Path(p) => serde_json::json!({ "path": {
+            "nodes": p.nodes.iter().map(|n| format!("node {}", n.0)).collect::<Vec<_>>(),
+            "relationships": p.edges.iter().map(|e| format!("edge {}", e.0)).collect::<Vec<_>>(),
         } }),
     }
 }

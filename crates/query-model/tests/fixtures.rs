@@ -35,9 +35,9 @@ fn to_json(store: &ModelStore, v: &Value) -> serde_json::Value {
         Value::Node(n) => serde_json::json!({ "node": store.node_id(*n) }),
         Value::Edge(e) => serde_json::json!({ "edge": store.edge_id(*e) }),
         // The oracle has no ids of the store: it names a path's nodes and edges by their index (the order of the file).
-        Value::Path { nodes, edges } => serde_json::json!({ "path": {
-            "nodes": nodes.iter().map(|n| format!("node {}", n.0)).collect::<Vec<_>>(),
-            "relationships": edges.iter().map(|e| format!("edge {}", e.0)).collect::<Vec<_>>(),
+        Value::Path(p) => serde_json::json!({ "path": {
+            "nodes": p.nodes.iter().map(|n| format!("node {}", n.0)).collect::<Vec<_>>(),
+            "relationships": p.edges.iter().map(|e| format!("edge {}", e.0)).collect::<Vec<_>>(),
         } }),
     }
 }

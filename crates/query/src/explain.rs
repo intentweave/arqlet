@@ -404,7 +404,7 @@ impl Cx<'_> {
                         | Value::Map(_)
                         | Value::Node(_)
                         | Value::Edge(_)
-                        | Value::Path { .. }
+                        | Value::Path(_)
                 );
                 if plain && self.store.can_seek(SeekProbe::Property(key, &v)) {
                     return format!("property-index seek ({key} =)");
@@ -728,7 +728,7 @@ fn literal(v: &Value) -> String {
         Value::Map(_) => "{…}".into(),
         Value::Node(n) => format!("node#{}", n.0),
         Value::Edge(e) => format!("edge#{}", e.0),
-        Value::Path { .. } => "path".into(),
+        Value::Path(_) => "path".into(),
     }
 }
 
