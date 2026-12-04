@@ -1,4 +1,4 @@
-//! `separateContainers` (provisional, ADR 0037, spike): every container is laid out on its own, the containers of a level
+//! `separateContainers` (provisional, ADR 0038, spike): every container is laid out on its own, the containers of a level
 //! concurrently, and the level above places them as blocks with ports. Off by default, and then nothing changes.
 use arqlet_model::{Graph, LayoutOptions, Rect, Snapshot};
 use arqlet_runtime::{dispatch, layout_separate};

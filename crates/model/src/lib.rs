@@ -2879,7 +2879,7 @@ pub struct LayoutOptions {
     /// the root and the root are placed again. Without `stableOrder` it does nothing. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed_blocks: bool,
-    /// Provisional (ADR 0037, spike): lay out every container on its own. An edge that crosses a container border is split at
+    /// Provisional (ADR 0038, spike): lay out every container on its own. An edge that crosses a container border is split at
     /// the border (one port per edge); each container is laid out from its own children with its border ports as fixed
     /// boundary nodes, bottom-up, independent containers of one level in parallel; the level above places the container as a
     /// block with its ports. Falls back to the whole layout, with a diagnostic, for what it does not support (mixed axes, buses,

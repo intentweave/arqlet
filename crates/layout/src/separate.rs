@@ -1,4 +1,4 @@
-//! Provisional (ADR 0037, spike, `LayoutOptions::separate_containers`): every container is laid out on its own.
+//! Provisional (ADR 0038, spike, `LayoutOptions::separate_containers`): every container is laid out on its own.
 //!
 //! An edge that crosses a container border is split at the border: each crossing edge has its own port on the border of
 //! every container it crosses. A container is laid out from its own children, bottom-up, with its border ports as fixed

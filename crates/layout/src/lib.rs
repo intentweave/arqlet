@@ -537,7 +537,7 @@ fn compute_counted_unclocked(
     options: &LayoutOptions,
     compared: bool,
 ) -> Result<(Snapshot, SearchCounters), String> {
-    // Provisional (ADR 0037, `separateContainers`): an import lays out every container on its own (here one after the other;
+    // Provisional (ADR 0038, `separateContainers`): an import lays out every container on its own (here one after the other;
     // the runtime runs the containers of a level concurrently). What it does not support is laid out as a whole.
     if options.separate_containers {
         let reason = if previous.is_some() {
@@ -3882,7 +3882,7 @@ pub fn layered_plans(graph: &Graph, options: &LayoutOptions) -> layered_plan::La
 
 const PLANS_ONLY: &str = "internal: plans only";
 
-/// Provisional (`separateContainers`, ADR 0037): the plans of all layered areas after the order-only placement and the
+/// Provisional (`separateContainers`, ADR 0038): the plans of all layered areas after the order-only placement and the
 /// hierarchical sweep (ranks, chains, border and side nodes, order; no coordinates), without the placement, the growth and the
 /// routing that follow. `None` when the layout does not reach the sweep (the views the option does not apply to).
 pub fn ordered_plans(graph: &Graph, options: &LayoutOptions) -> Option<layered_plan::LayeredPlans> {

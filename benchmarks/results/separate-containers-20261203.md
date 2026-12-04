@@ -1,6 +1,6 @@
 # `separateContainers` spike: every container laid out on its own (2026-12-03)
 
-Measurement of the spike behind `LayoutOptions::separateContainers` ([ADR 0037](../../docs/adr/0037-separate-containers.md),
+Measurement of the spike behind `LayoutOptions::separateContainers` ([ADR 0038](../../docs/adr/0038-separate-containers.md),
 provisional, off). Rows: [`separate-containers-20261203.jsonl`](./separate-containers-20261203.jsonl) (one JSON line per
 size, mode and run set; the elk-rs rows are at the end).
 

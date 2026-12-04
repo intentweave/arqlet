@@ -1,4 +1,4 @@
-# ADR 0037: Separate containers (compositional layout per container)
+# ADR 0038: Separate containers (compositional layout per container)
 
 Date: 2026-12-03.
 Status: proposed (draft after two rounds of a spike). Built as a spike behind `LayoutOptions::separateContainers` (provisional, off; omitted

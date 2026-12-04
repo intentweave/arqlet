@@ -1,4 +1,4 @@
-//! Provisional (ADR 0037, round 2): one container laid out without the layout pipeline, from the global order.
+//! Provisional (ADR 0038, round 2): one container laid out without the layout pipeline, from the global order.
 //!
 //! The ranks and the order of the children are those of the container's plan after the hierarchical sweep (`Plan::columns`).
 //! The children stand in columns (the ranks), top to bottom in the order of the plan, centred on the tallest column. The ports

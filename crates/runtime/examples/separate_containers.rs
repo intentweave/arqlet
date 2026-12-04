@@ -1,4 +1,4 @@
-//! Measurement driver of the spike for `separateContainers` (ADR 0037, provisional): the import of one graph laid out as a whole
+//! Measurement driver of the spike for `separateContainers` (ADR 0038, provisional): the import of one graph laid out as a whole
 //! (today's default, single pass) and with every container on its own at 1 and N threads, with the quality of each drawing.
 //!
 //!   cargo run --release -p arqlet-runtime --features benchmark-timings --example separate_containers -- \

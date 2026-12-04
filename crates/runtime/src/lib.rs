@@ -1521,7 +1521,7 @@ fn layout_prepared(
 pub(crate) fn layout_prepared_keeping(
     prepared: PreparedImport,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
-    // Provisional (ADR 0037, `separateContainers`): the containers of a level are laid out concurrently; what the option does
+    // Provisional (ADR 0038, `separateContainers`): the containers of a level are laid out concurrently; what the option does
     // not support goes the usual way below, which says so in the diagnostics.
     let separate = match &prepared {
         PreparedImport::Projected {
@@ -4201,7 +4201,7 @@ static IMPORT_HYBRID_PER_CHILD: std::sync::atomic::AtomicUsize =
 static SEPARATE_STATS: std::sync::Mutex<Option<arqlet_layout::separate::Stats>> =
     std::sync::Mutex::new(None);
 
-/// Provisional (ADR 0037, spike): the number of threads an import with `separateContainers` lays out the containers of a
+/// Provisional (ADR 0038, spike): the number of threads an import with `separateContainers` lays out the containers of a
 /// level with (1 by default; capped at `MAX_THREADS`). The answer does not depend on it. A process-wide setting because the
 /// import request carries no thread count yet.
 pub fn set_import_threads(threads: usize) {
@@ -4211,12 +4211,12 @@ pub fn set_import_threads(threads: usize) {
     );
 }
 
-/// Provisional (ADR 0037, spike): lay the containers out without the layout pipeline (`arqlet_layout::separate::Variant`).
+/// Provisional (ADR 0038, spike): lay the containers out without the layout pipeline (`arqlet_layout::separate::Variant`).
 pub fn set_import_simple(simple: bool) {
     IMPORT_SIMPLE.store(simple, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Provisional (ADR 0037, spike): the hybrid threshold (`arqlet_layout::separate::Variant::hybrid`); `None` turns it off.
+/// Provisional (ADR 0038, spike): the hybrid threshold (`arqlet_layout::separate::Variant::hybrid`); `None` turns it off.
 pub fn set_import_hybrid(hybrid: Option<(usize, usize)>) {
     let (least, per_child) = hybrid.unwrap_or((usize::MAX, usize::MAX));
     IMPORT_HYBRID_LEAST.store(least, std::sync::atomic::Ordering::Relaxed);
@@ -4227,12 +4227,12 @@ fn import_threads() -> usize {
     IMPORT_THREADS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Provisional (ADR 0037, spike): the times of the last layout with `separateContainers` in this process, for drivers.
+/// Provisional (ADR 0038, spike): the times of the last layout with `separateContainers` in this process, for drivers.
 pub fn take_separate_stats() -> Option<arqlet_layout::separate::Stats> {
     SEPARATE_STATS.lock().ok()?.take()
 }
 
-/// Provisional (ADR 0037, spike): the layout of `graph` with every container on its own
+/// Provisional (ADR 0038, spike): the layout of `graph` with every container on its own
 /// (`arqlet_layout::separate`), the containers of a level on `threads` threads (`parallel_map`, serial on `wasm32`). `Err`
 /// says why the option does not apply; the caller lays out as a whole.
 pub fn layout_separate(
