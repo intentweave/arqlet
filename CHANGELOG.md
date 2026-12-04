@@ -18,6 +18,20 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   Measured (synthetic, a heavily loaded M3, `benchmarks/results/lenses-as-views-20261204.md`): at 100k nodes an idle lens view holds nothing, a laid-out one 97 to 119 MB (the hierarchy is a copy of the graph with groups: the extra lens view costs about the source, a session
   234 MB), the first overview of a lens view is what a session pays (6.7 to 15 s), the lean snapshot is 16 to 25 MB (exported in 0.3 to 0.4 s, imported in 0.5 s), the full set of three views 94 MB (3.2 s to open). Not built: a per-lens cache keyed by the source revision (#376), the focus and cut depth as view state
   (#356), `query`, `details` and `find` on a lens view, a hierarchy that shares the graph.
+
+- **`localToggle`: carried and new routes no longer share lines (ADR 0037, second measurement; provisional).** A local toggle checks the routes of the areas it moved for shared line segments and builds the
+  routes that share one again around the others; what it cannot separate declines. The cause was a push map that is not one to one (carried routes onto each other) and a repair that knows no other route.
+  Views below `liftEdgesFrom` liftable edges (edges between non-siblings; every resolved edge in a view that derives its groups,
+  such as communities) take the full layout in a toggle. Behaviour change for existing `localToggle` users: such small views no
+  longer toggle locally. Measured (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): route pairs on a shared line
+  in local toggles 0 of 57 (12k/24k, before 55 of 78), 37 of 466 (2k to 3k, before 261 of 498); local share 58 to 81 % at 12k/24k, so the default stays off. Default imports and fingerprints unchanged.
+
+- **Acceptance of `localToggle` as the default: measured, gate failed, default unchanged (ADR 0037, proposed; provisional).** New options `liftEdges: "auto"` with `liftEdgesFrom` (default 1000):
+  the import lifts the edges when the source graph has at least that many edges between non-siblings and draws them individually below, and stores the answer; `true`/`false` and the unset default are unchanged.
+  `localToggleStrict` (off) declines a local toggle whose result has more route pairs on a shared line. The measurement (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3, single runs)
+  found local results with shared line segments in 232 of 664 (small views), 261 of 498 (2k to 3k) and 55 of 78 (12k, 24k) toggles, and bends above the fresh layout in small views, so `localToggle` stays off;
+  the default imports and fingerprints are unchanged. Harnesses `toggle_declines` and `toggle_default` (`crates/runtime/examples`).
+
 - **Layout on demand for views over a source, and the source's staging shared by its views (#366, step 2; provisional).** A write to a source never lays a view out; it was
   already so (each view caught up on the first request that reached it, the writes behind as one catch-up), and now it is an option with names. `source.openView({limit, layoutOn})`
   (also in `openView` requests, `cache` requests and the descriptor, where it is left out for the default): `'request'` (default, unchanged), `'write'` (the write catches the views up, its answer lists them in
