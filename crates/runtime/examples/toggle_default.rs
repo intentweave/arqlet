@@ -120,7 +120,7 @@ fn hard(s: &Snapshot) -> usize {
     arqlet_layout::hard_violations(&m, s.options.required_clearance.is_some())
 }
 
-fn hard_parts(s: &Snapshot) -> [usize; 5] {
+fn hard_parts(s: &Snapshot) -> [usize; 6] {
     let m = arqlet_layout::published_metrics(s).expect("metrics");
     [
         m.sibling_overlaps,
@@ -128,6 +128,11 @@ fn hard_parts(s: &Snapshot) -> [usize; 5] {
         m.line_node_hits,
         m.container_traversals,
         m.shared_line_pairs,
+        if s.options.required_clearance.is_some() {
+            m.hug_pairs
+        } else {
+            0
+        },
     ]
 }
 

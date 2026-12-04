@@ -650,6 +650,19 @@ pub(crate) fn complete(
                 })
                 .collect()
         };
+        let hits = |r: &Route| {
+            arqlet_routing::routes_hitting_nodes(
+                graph,
+                &new,
+                std::slice::from_ref(r),
+                routing_params(options),
+            )
+        };
+        let margin = options
+            .required_clearance
+            .map_or(arqlet_scene::metrics::HUG_MARGIN, |c| {
+                c.max(arqlet_scene::metrics::HUG_MARGIN)
+            });
         let mut was: Option<BTreeSet<(String, String)>> = None;
         for round in 0..3 {
             let mut pairs = pairs_of(&routes);
@@ -691,8 +704,20 @@ pub(crate) fn complete(
                     for (mover, other) in [(ib, ia), (ia, ib)] {
                         let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                         let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
+                        let within = area.and_then(|a| new.get(a));
                         let was = was.as_ref().expect("pairs were computed");
-                        if nudge_apart(&mut routes, mover, other, track, boxes, &in_touched, was) {
+                        if nudge_apart(
+                            &mut routes,
+                            mover,
+                            other,
+                            track,
+                            boxes,
+                            within,
+                            &hits,
+                            margin,
+                            &in_touched,
+                            was,
+                        ) {
                             fresh_ids.insert(routes[mover].id.clone());
                             break;
                         }
@@ -762,6 +787,7 @@ pub(crate) fn complete(
             for (mover, other) in [(ib, ia), (ia, ib)] {
                 let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                 let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
+                let within = area.and_then(|a| new.get(a));
                 let track = crate::constructive_spacing(options).track;
                 if nudge_apart(
                     &mut routes,
@@ -769,6 +795,9 @@ pub(crate) fn complete(
                     other,
                     track,
                     boxes,
+                    within,
+                    &hits,
+                    margin,
                     &in_touched,
                     &inherited,
                 ) {
@@ -921,7 +950,7 @@ fn build_subset(
 }
 
 /// Moves the segments of `routes[mover]` that lie on a line with a segment of `routes[other]` aside, by whole tracks (`step`)
-/// and halves of one, nearest first: only inner segments move (the ends stay at their ports), the legs next to the moved one
+/// nearest first: only inner segments move (the ends stay at their ports), the legs next to the moved one
 /// grow or shrink but keep their direction, the route stays clear of `boxes`, and the move adds no shared line against the
 /// routes `in_touched` that the drawing before (`was`) did not have. Returns whether the two no longer share a line.
 fn nudge_apart(
@@ -930,6 +959,9 @@ fn nudge_apart(
     other: usize,
     step: f64,
     boxes: &[(&str, &Rect)],
+    within: Option<&Rect>,
+    hits: &dyn Fn(&Route) -> usize,
+    margin: f64,
     in_touched: &[usize],
     was: &BTreeSet<(String, String)>,
 ) -> bool {
@@ -961,23 +993,52 @@ fn nudge_apart(
         found
     };
     let step = if step > EPS { step } else { 6. };
-    // Whole tracks first, then halves, then sixths (when the room between two routes is a few units wide); nearest first.
-    let rank = |d: f64| {
-        let m = (d / step * 6.).round() as i64;
-        if m % 6 == 0 {
-            0
-        } else if m % 3 == 0 {
-            1
-        } else {
-            2
-        }
-    };
-    let mut offsets: Vec<f64> = (1..=48).map(|m| m as f64 * step / 6.).collect();
-    offsets.sort_by(|a, b| rank(*a).cmp(&rank(*b)).then(a.total_cmp(b)));
+    // Whole tracks, nearest first: a closer line would hug the other routes (the required clearance follows the track spacing).
+    let offsets: Vec<f64> = (1..=8).map(|m| m as f64 * step).collect();
     // A candidate is taken when it is clear of the boxes and adds no shared line that was not there.
     let acceptable = |routes: &[Route], candidate: &Route| -> bool {
         if runs_through(candidate, boxes).is_some() {
             return false;
+        }
+        // No box of the area comes closer than the margin that the route was not already that close to (the metric's
+        // hugging); the boxes of the route's own ends are among those it starts at.
+        let grazed = |r: &Route| -> BTreeSet<&str> {
+            let mut set = BTreeSet::new();
+            // The stub at each end (as long as the margin) is exempt, as in the metric.
+            let pts = trimmed(&r.points, margin);
+            for w in pts.windows(2) {
+                let (x0, x1) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
+                let (y0, y1) = (w[0].y.min(w[1].y), w[0].y.max(w[1].y));
+                for (id, b) in boxes {
+                    if x1 > b.x - margin + 1e-3
+                        && x0 < b.x + b.width + margin - 1e-3
+                        && y1 > b.y - margin + 1e-3
+                        && y0 < b.y + b.height + margin - 1e-3
+                    {
+                        set.insert(*id);
+                    }
+                }
+            }
+            set
+        };
+        if !grazed(candidate).is_subset(&grazed(&routes[mover])) {
+            return false;
+        }
+        // No more nodes hit (with the clearance of the repair's obstacles) than the route had.
+        if hits(candidate) > hits(&routes[mover]) {
+            return false;
+        }
+        // The route stays inside the box of its area: it must not run over the nodes of other areas.
+        if let Some(r) = within {
+            let m = 1e-3;
+            if candidate.points.iter().any(|p| {
+                p.x < r.x - m
+                    || p.x > r.x + r.width + m
+                    || p.y < r.y - m
+                    || p.y > r.y + r.height + m
+            }) {
+                return false;
+            }
         }
         let mut refs: Vec<&Route> = vec![candidate];
         refs.extend(
@@ -1107,6 +1168,41 @@ fn nudge_apart(
         }
     }
     overlapping(&routes[mover], &routes[other]).is_empty()
+}
+
+/// The polyline without its first and last `length` units (empty when it is not longer than twice that).
+fn trimmed(points: &[Point], length: f64) -> Vec<Point> {
+    let cut = |pts: &[Point], mut left: f64| -> Vec<Point> {
+        let mut at = 0;
+        while at + 1 < pts.len() {
+            let d = (pts[at + 1].x - pts[at].x).abs() + (pts[at + 1].y - pts[at].y).abs();
+            if d > left {
+                let t = left / d;
+                let start = Point {
+                    x: pts[at].x + (pts[at + 1].x - pts[at].x) * t,
+                    y: pts[at].y + (pts[at + 1].y - pts[at].y) * t,
+                };
+                let mut out = vec![start];
+                out.extend(pts[at + 1..].iter().cloned());
+                return out;
+            }
+            left -= d;
+            at += 1;
+        }
+        Vec::new()
+    };
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let front = cut(points, length);
+    if front.len() < 2 {
+        return Vec::new();
+    }
+    let mut back: Vec<Point> = front;
+    back.reverse();
+    let mut out = cut(&back, length);
+    out.reverse();
+    out
 }
 
 /// Pairs of routes that share a line segment (collinear, overlapping by more than `EPS`), as indices into `routes` with
@@ -1291,7 +1387,18 @@ mod tests {
             .map(|r| (r.points[0].clone(), r.points.last().unwrap().clone()))
             .collect();
         let was = BTreeSet::new();
-        assert!(nudge_apart(&mut routes, 1, 0, 6., &[], &[0, 1], &was));
+        assert!(nudge_apart(
+            &mut routes,
+            1,
+            0,
+            6.,
+            &[],
+            None,
+            &|_| 0,
+            0.,
+            &[0, 1],
+            &was
+        ));
         assert_eq!(pairs(&routes), 0);
         assert!(routes.iter().all(orthogonal));
         for (r, (first, last)) in routes.iter().zip(&ends) {
@@ -1314,6 +1421,9 @@ mod tests {
             0,
             6.,
             &[],
+            None,
+            &|_| 0,
+            0.,
             &[0, 1],
             &BTreeSet::new()
         ));
@@ -1353,6 +1463,9 @@ mod tests {
             1,
             6.,
             &[],
+            None,
+            &|_| 0,
+            0.,
             &[0, 1],
             &BTreeSet::new()
         ));
