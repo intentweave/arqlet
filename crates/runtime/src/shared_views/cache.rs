@@ -303,6 +303,7 @@ impl SharedViewStore {
             "lens",
             "selection",
             "catchUp",
+            "layoutOn",
         ] {
             if let Some(value) = v.get(field).filter(|x| !x.is_null()) {
                 open.insert(field.into(), value.clone());
@@ -420,6 +421,7 @@ impl SharedViewStore {
                 source: sid,
                 key: copy.view_key().to_string(),
                 revision: copy.source_revision(),
+                layout_on: copy.state().layout_on,
                 view: Arc::new(RwLock::new(copy)),
                 bytes,
                 used,

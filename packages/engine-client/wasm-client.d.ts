@@ -41,7 +41,7 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
  * untyped JSON of the store, not model types the contract generator reads. Time is the host's (`cache.now`; the backend sets it).
  */
 export type ViewOpRequest =
-  | {op: 'openSource'; graph: unknown; id?: string}
+  | {op: 'openSource'; graph: unknown; id?: string; sharedStaging?: boolean}
   | {op: 'sourceRun'; source: number | string; request: EngineRequest}
   | {op: 'sourceRead'; source: number | string; request: EngineRequest}
   | {op: 'closeSource'; source: number | string}
@@ -78,6 +78,12 @@ export interface SourceInfo {
 export interface OpenSourceOptions {
   /** The host's name for the data set: part of every view descriptor (a descriptor of another source is refused). */
   id?: string;
+  /**
+   * Provisional (#366): `false` turns off the sharing of the source's staging of a write (each view that catches up by patch then
+   * applies the patch to a copy of the whole graph itself, as 0.13 did). The default shares it, and the drawings are the same
+   * either way; the option exists for measurements and tests.
+   */
+  sharedStaging?: boolean;
 }
 
 /** Provisional (#366): the first view of a view, as `import` takes it: the most nodes it selects and the layout options. */
@@ -102,6 +108,31 @@ export interface OpenViewOptions {
    * applied the same patches draws, which can differ from a fresh draw of the same graph.
    */
   catchUp?: 'redraw' | 'patch';
+  /**
+   * Provisional (#366): when the view lays out after a write to its source. A write never lays a view out by itself, except for
+   * `'write'`. `'request'` (default, what 0.13 does): the first request of any kind to the view catches it up. `'write'`: the write
+   * catches the view up before it answers (the answer of the write lists the views in `laidOut`, a failure in `layoutFailed`).
+   * `'draw'`: only a request that needs the drawing does; a `query` is answered from the new graph and `memory` by the view as it is,
+   * both with `behind: true`, `viewRevision` (the source revision the drawing is for) and `sourceRevision`. Writes behind are
+   * coalesced into one catch-up. Part of the descriptor unless `'request'`.
+   */
+  layoutOn?: 'request' | 'write' | 'draw';
+}
+
+/**
+ * Provisional (#366): the fields a request to a view may carry and an answer of a view that is behind may add. `ifBehind: 'answer'`
+ * on a `scene` of a view that is behind its source answers with the view's old drawing instead of catching up, marked
+ * `behind: true` with `viewRevision` and `sourceRevision`; the view stays behind (a host draws it while the layout is made by a
+ * `layout` request elsewhere). Any other request with `ifBehind: 'answer'`, and a view whose first layout is still pending, answer
+ * `ok: false` with `behind: true`. `'catchUp'` is the default.
+ */
+export interface BehindFields {
+  ifBehind?: 'catchUp' | 'answer';
+  behind?: true;
+  viewRevision?: number;
+  sourceRevision?: number;
+  /** `'source'`: a `query` of a `layoutOn: 'draw'` view that is behind was answered by the source, the view not laid out. */
+  answeredBy?: 'source';
 }
 
 /** Provisional (#366): what a catch-up did. */
@@ -120,6 +151,8 @@ export interface CaughtUp {
   reason?: string;
   /** With `'patch'`: how many writes were applied (laid out once). */
   patches?: number;
+  /** With `'patch'`: how many of those patches took the staging the source made once for its views (the rest were staged by the view). */
+  sharedStagings?: number;
   /** With `'patch'`: what the layout of the patch says of `incrementalPatch` (`local`, or `full layout` and why), when the option is on. */
   layout?: string;
 }
@@ -142,6 +175,8 @@ export interface ViewDescriptor {
   layout?: 'defer';
   /** Provisional (#366): `'patch'` (left out for the default `'redraw'`): see `OpenViewOptions.catchUp`. */
   catchUp?: 'patch';
+  /** Provisional (#366): `'write'` or `'draw'` (left out for the default `'request'`): see `OpenViewOptions.layoutOn`. */
+  layoutOn?: 'write' | 'draw';
   lens?: unknown;
   selection?: unknown;
   /** The edits the view accepted, in order (toggle, reveal, filter, pin, measure, ...: opened and closed containers, pinned positions, measured sizes). */
@@ -216,6 +251,7 @@ export interface CacheRequest {
   options?: Record<string, unknown>;
   layout?: 'defer' | 'now';
   catchUp?: 'redraw' | 'patch';
+  layoutOn?: 'request' | 'write' | 'draw';
   lens?: unknown;
   selection?: unknown;
   /** A held view by its content address; `unknown: 'view'` when the cache holds none (send the descriptor). */

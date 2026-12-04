@@ -4,7 +4,7 @@ import type {EngineSource, OpenSourceOptions} from '@arqlet/engine-client/wasm-c
 
 import type {CacheStats} from '@arqlet/engine-client/wasm-client.js';
 export type {CacheAnswer, CacheRequest, CacheStats} from '@arqlet/engine-client/wasm-client.js';
-export type {CaughtUp, EngineRequest, EngineResponse, EngineSource, EngineView, OpenSourceOptions, OpenViewByDescriptor, OpenViewOptions, OpenViewRefused, SourceInfo, ViewDescriptor} from '@arqlet/engine-client/wasm-client.js';
+export type {BehindFields, CaughtUp, EngineRequest, EngineResponse, EngineSource, EngineView, OpenSourceOptions, OpenViewByDescriptor, OpenViewOptions, OpenViewRefused, SourceInfo, ViewDescriptor} from '@arqlet/engine-client/wasm-client.js';
 
 /** The open sessions of a native engine, their estimated weight together and how many the byte limit dropped so far. */
 export interface SessionList {

@@ -177,3 +177,39 @@ test('a view opened with catchUp: "patch" says what its catch-up did (#366)', {s
   assert.equal(b.caughtUp.reason, undefined);
   await source.close();
 });
+
+test('layout on demand: layoutOn, ifBehind and the shared staging (#366)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60));
+  const draw = await source.openView({limit: 100, catchUp: 'patch', layoutOn: 'draw'});
+  const eager = await source.openView({limit: 100, catchUp: 'patch', layoutOn: 'write'});
+  assert.equal((await draw.descriptor()).descriptor.layoutOn, 'draw');
+  assert.equal((await eager.descriptor()).descriptor.layoutOn, 'write');
+  const before = await draw.run({op: 'scene'});
+  const written = await source.write({op: 'patch', patch: {nodes: [{id: 'g1', kind: 'file', label: 'g1', parentId: 'd1'}], edges: [{id: 'ge1', kind: 'calls', source: 'f2', target: 'g1'}]}});
+  await source.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+  assert.equal(written.laidOut.length, 1);
+  const memory = await draw.run({op: 'memory'});
+  assert.equal(memory.behind, true);
+  assert.equal(memory.viewRevision, 1);
+  assert.equal(memory.sourceRevision, 3);
+  const old = await draw.run({op: 'scene', ifBehind: 'answer'});
+  assert.equal(old.behind, true);
+  assert.equal(old.scene.revision, before.scene.revision);
+  const now = await draw.run({op: 'scene'});
+  assert.equal(now.caughtUp.to, 3);
+  assert.equal(now.caughtUp.patches, 2);
+  assert.equal(now.caughtUp.sharedStagings, 2);
+  assert.equal(now.behind, undefined);
+  const eagerScene = await eager.run({op: 'scene'});
+  assert.equal(eagerScene.caughtUp, undefined);
+  // An eager view lays out per write, a lazy one once for both: the same nodes, the drawings may differ.
+  assert.deepEqual(eagerScene.scene.nodes.map(n => n.id).sort(), now.scene.nodes.map(n => n.id).sort());
+  await source.close();
+  const unshared = await engine.openSource(graph(60), {sharedStaging: false});
+  const view = await unshared.openView({limit: 100, catchUp: 'patch'});
+  await unshared.write({op: 'patch', patch: {changeNodes: [{id: 'f3', label: 'renamed'}]}});
+  const answer = await view.run({op: 'scene'});
+  assert.equal(answer.caughtUp.sharedStagings, 0);
+  await unshared.close();
+});

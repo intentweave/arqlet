@@ -27,7 +27,7 @@ self.onmessage=async({data})=>{
   if(data.source!==undefined||data.view!==undefined){
    if(!run.openSource)throw Error('This engine has no sources');
    if(data.source==='open'){
-    const source=run.openSource(data.graph,data.id===undefined?undefined:{id:data.id});const id=++nextSource;sources.set(id,source);
+    const source=run.openSource(data.graph,{...(data.id===undefined?{}:{id:data.id}),...(data.sharedStaging===false?{sharedStaging:false}:{})});const id=++nextSource;sources.set(id,source);
     self.postMessage({requestId:data.requestId,...source.info,ok:true,source:id});return;
    }
    if(data.view!==undefined){

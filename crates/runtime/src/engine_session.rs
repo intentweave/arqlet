@@ -75,6 +75,12 @@ pub struct EngineSession {
     /// Provisional (#354): the host's key for the content of the source graph (`revisionKey`), valid while the source graph is
     /// the one it was recorded for.
     revision_key: Option<RevisionKey>,
+    /// Provisional (#366): a staging made elsewhere (by the source's writer) for the patch about to run; taken by the next
+    /// `patch_deferred` and dropped when that request ends. See `run_with_staging`.
+    staging_in: Option<std::sync::Arc<crate::patch::Staged>>,
+    /// Provisional (#366): the stagings this session made (or was given) for its patches since the last `take_staged`, when it
+    /// records them (the source's writer does, to share them with the views that are behind).
+    staging_out: Option<Vec<std::sync::Arc<crate::patch::Staged>>>,
 }
 
 /// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
@@ -239,6 +245,34 @@ impl EngineSession {
     #[doc(hidden)]
     pub fn drop_query_index(&mut self) {
         self.query_cache.clear();
+    }
+
+    /// Provisional (#366): the session records the staging of every patch it applies (`take_staged`).
+    pub(crate) fn record_staging(&mut self) {
+        self.staging_out.get_or_insert_with(Vec::new);
+    }
+
+    /// Provisional (#366): the stagings recorded since the last call, in the order the patches ran.
+    pub(crate) fn take_staged(&mut self) -> Vec<std::sync::Arc<crate::patch::Staged>> {
+        self.staging_out
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Provisional (#366): `run` for a `patch` whose staging (the patch applied to the whole graph, which does not depend on the
+    /// view) was made already for the same graph and patch, by the source's writer: the view takes it instead of applying the
+    /// patch to a copy of the whole graph again. A staging that does not fit the graph (another edge count before) is
+    /// not used and the patch is staged here; the answer is the one `run` gives either way.
+    pub(crate) fn run_with_staging(
+        &mut self,
+        input: &str,
+        staged: std::sync::Arc<crate::patch::Staged>,
+    ) -> String {
+        self.staging_in = Some(staged);
+        let answer = self.run(input);
+        self.staging_in = None;
+        answer
     }
 
     /// Whether a deferred layout is pending (`layoutPending` of the answers).
@@ -1641,7 +1675,23 @@ impl EngineSession {
             return self.summary(with_scene).map(Some);
         }
         self.release_structure_unless_patchable(true);
-        let staged = crate::patch::stage(self.current()?, &patch)?;
+        let staged = {
+            let given = self.staging_in.take();
+            let current = self.current()?;
+            let whole = current
+                .full_graph
+                .as_deref()
+                .or(current.source_graph.as_deref());
+            match given {
+                Some(given) if whole.is_some_and(|w| w.edges.len() == given.edges_before) => {
+                    (*given).clone()
+                }
+                _ => crate::patch::stage(current, &patch)?,
+            }
+        };
+        if let Some(log) = self.staging_out.as_mut() {
+            log.push(std::sync::Arc::new(staged.clone()));
+        }
         let stash = self.stash();
         let snapshot = self
             .snapshot
