@@ -193,6 +193,88 @@ def t_not_null(v):
 #         invalid    - not valid Cypher; must give a syntax error
 
 
+def step_edges(g, kinds, direction):
+    """The steps a path may take, as (edge, from node, to node), edges in file order. `direction` is out, in or both; a
+    self-loop is one step."""
+    steps = []
+    for e in g.edges:
+        if kinds and e["kind"] not in kinds:
+            continue
+        if direction in ("out", "both"):
+            steps.append((e, e["source"], e["target"]))
+        if direction in ("in", "both") and not (direction == "both" and e["source"] == e["target"]):
+            steps.append((e, e["target"], e["source"]))
+    return steps
+
+
+def shortest_paths(g, src, dst, kinds=(), direction="out", lo=1, hi=None, keep=lambda e: True):
+    """Every shortest path from `src` to `dst` as (node ids, edge ids) (#427; independent of the engine's parent pointers):
+    the distance of every node from `src` by levels, then every walk from `src` whose levels rise by one and that ends at
+    `dst` at its distance. `src` equal to `dst` gives the path of no edges when `lo` is 0, none otherwise; no path, none."""
+    if src == dst:
+        return [([src], [])] if lo == 0 else []
+    steps = [s for s in step_edges(g, kinds, direction) if keep(s[0])]
+    dist = {src: 0}
+    level = 0
+    while dst not in dist and (hi is None or level < hi):
+        level += 1
+        new = {t for (_, f, t) in steps if dist.get(f) == level - 1 and t not in dist}
+        if not new:
+            break
+        for t in new:
+            dist[t] = level
+    if dst not in dist:
+        return []
+    found = []
+
+    def walk(node, nodes, edges):
+        if node == dst:
+            found.append((nodes, edges))
+            return
+        for (e, f, t) in steps:
+            if f == node and dist.get(t) == dist[node] + 1 and dist[t] <= dist[dst]:
+                walk(t, nodes + [t], edges + [e["id"]])
+
+    walk(src, [src], [])
+    return found
+
+
+def first_shortest(g, src, dst, kinds=(), direction="out", lo=1, hi=None):
+    """The path `shortestPath` returns (#427), by the rule the engine documents: breadth first from `src`, edges of a node in
+    file order; a node keeps the first edge that reached it; the path follows those parents back from `dst`. As (node ids,
+    edge ids), or None."""
+    if src == dst:
+        return ([src], []) if lo == 0 else None
+    steps = step_edges(g, kinds, direction)
+    parent = {src: None}
+    frontier = [src]
+    level = 0
+    while frontier and dst not in parent and (hi is None or level < hi):
+        level += 1
+        nxt = []
+        for n in frontier:
+            for (e, f, t) in steps:
+                if f == n and t not in parent:
+                    parent[t] = (e["id"], n)
+                    nxt.append(t)
+        frontier = nxt
+    if dst not in parent:
+        return None
+    nodes, edges = [dst], []
+    while parent[nodes[-1]] is not None:
+        e, before = parent[nodes[-1]]
+        edges.append(e)
+        nodes.append(before)
+    return nodes[::-1], edges[::-1]
+
+
+def path_json(g, nodes, edges):
+    """A path as the test harness shows it: the store's index of every node (file order) and of every resolved edge."""
+    node_index = {n: i for i, n in enumerate(g.nodes)}
+    edge_index = {e["id"]: i for i, e in enumerate(g.edges)}
+    return {"path": {"nodes": [f"node {node_index[n]}" for n in nodes], "relationships": [f"edge {edge_index[e]}" for e in edges]}}
+
+
 def cases():
     C = []
 
@@ -247,7 +329,7 @@ def cases():
     add("net-05", "network-vlan", "MATCH (f:firewall)-[r:allow|deny]->(s:switch) RETURN f.label, count(r) AS rules ORDER BY f.label", "supported", lambda g: sorted([[k, v] for k, v in collections.Counter(g.nodes[e["source"]]["label"] for e in g.of_kind("allow", "deny") if g.nodes[e["source"]]["kind"] == "firewall" and g.nodes[e["target"]]["kind"] == "switch").items()]), ["f.label", "rules"], ordered=True, note="relationship type alternatives with a grouping")
 
     # Constructs the first release must reject (ADR 0021, items 4 and 5). decypher before 0.3 dropped the first four silently; the guard now rejects them from its HIR.
-    add("reject-01", "small", "MATCH p = shortestPath((a)-[*]-(b)) RETURN p", "later", error="unsupported", note="a path selector; decypher 0.2 dropped shortestPath (upstream #133)")
+    add("reject-01", "small", "MATCH p = shortestPath((a)-[*2..4]-(b)) RETURN p", "later", error="unsupported", note="a path selector with a minimum above 1 (#427); decypher 0.2 dropped shortestPath (upstream #133). shortestPath with a minimum of 0 or 1 is supported, see the path-* cases")
     add("reject-02", "small", "MATCH (a)-[:calls]->{1,3}(b) RETURN b", "later", error="unsupported", note="a quantified relationship; decypher 0.2 lowered it to one hop (upstream #134)")
     add("reject-03", "small", "MATCH (n WHERE n.label = 'Parse') RETURN n", "later", error="unsupported", note="WHERE inside a pattern; decypher 0.2 dropped it (upstream #132)")
     add("reject-04", "small", "MATCH (a)((x)-[:calls]->(y)){2}(b) RETURN b", "later", error="unsupported", note="a quantified path pattern; decypher 0.2 split it into three patterns (upstream #134)")
@@ -301,7 +383,7 @@ def cases():
     add("spike-12", "spike", "MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name", "supported", lambda g: [[p["name"]] for p in g.nodes.values() if any(e["source"] == p["id"] and g.nodes[e["target"]]["age"] > 35 for e in g.of_kind("KNOWS"))], ["a.name"], payload=P, note="EXISTS subquery (#313)")
     add("spike-13", "spike", "UNWIND [1, 2, 3] AS x RETURN x * 2", "supported", lambda g: [[2], [4], [6]], ["x * 2"], payload=P)
     add("spike-14", "spike", "MATCH (n:Person) RETURN n.name ORDER BY n.age DESC SKIP 1 LIMIT 2", "supported", lambda g: [[p["name"]] for p in sorted(g.nodes.values(), key=lambda p: -p["age"])][1:3], ["n.name"], ordered=True, payload=P)
-    add("spike-15", "spike", "MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)", "later", lambda g: count(2), ["length(p)"], payload=P, error="unsupported", note="Dee -> Ann -> Bob")
+    add("spike-15", "spike", "MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)", "supported", lambda g: count(2), ["length(p)"], payload=P, note="Dee -> Ann -> Bob (shortestPath, #427)")
     add("spike-16", "spike", "MATCH (a:Person {name: 'Ann'}) RETURN size([(a)-[:KNOWS]->(b) | b.name])", "open", lambda g: count(sum(1 for e in g.of_kind("KNOWS") if e["source"] == "ann")), ["size([(a)-[:KNOWS]->(b) | b.name])"], payload=P, note="pattern comprehension is not in the ADR's subset table")
     add("spike-17", "spike", "MATCH (n:Person) RETURN CASE WHEN n.age < 18 THEN 'minor' ELSE 'adult' END AS g ORDER BY g", "supported", lambda g: [["minor" if p["age"] < 18 else "adult"] for p in sorted(g.nodes.values(), key=lambda p: ("minor" if p["age"] < 18 else "adult"))], ["g"], ordered=True, payload=P)
     add("spike-18", "spike", "MATCH ()-[r:KNOWS {since: 2020}]->() RETURN r.id", "supported", lambda g: [[e["id"]] for e in g.of_kind("KNOWS") if e["props"].get("since") == 2020], ["r.id"], payload=P, note="a payload property on an edge, used in the pattern")
@@ -867,6 +949,79 @@ def cases():
     add("c25-is-09", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS LABELED Person RETURN n.name", "supported", lambda g: who(g, lambda g, n: out_of(g, n, ["FOLLOWS"])), ["n.name"], payload=P, note="unknown filters the row out")
     add("c25-is-10", "small", "MATCH (n) WHERE n IS :directory RETURN count(n)", "invalid", error="syntax", note="`IS :label` is not GQL (GQL has `IS LABELED label` and `:label`); decypher 0.5.0 gives a syntax error")
     add("c25-is-11", "small", "MATCH (n) WHERE n IS directory|symbol RETURN count(n)", "open", lambda g: count(len(g.nodes_of("directory")) + len(g.nodes_of("symbol"))), ["count(n)"], note="a label expression: undecided in ADR 0021; Arqlet refuses it as unsupported")
+
+    # shortestPath, allShortestPaths and path variables (#427). The oracle finds the distances by levels and walks every path
+    # that rises one level at a time (`shortest_paths`), not by parent pointers. Paths come out as lists (`nodes(p)`,
+    # `relationships(p)` mapped to ids) because the harness compares values, not the engine's own ids.
+    def person_id(g, name):
+        return [p["id"] for p in people(g) if p["name"] == name][0]
+
+    def spike_paths(a, b, kinds, direction, lo=1, hi=None, keep=lambda e: True):
+        return lambda g: shortest_paths(g, person_id(g, a), person_id(g, b), kinds, direction, lo, hi, keep)
+
+    def rel_ids(f):
+        return lambda g: [[edges] for (_, edges) in f(g)]
+
+    def lengths(f):
+        return lambda g: [[len(edges)] for (_, edges) in f(g)]
+
+    RELS = "[r IN relationships(p) | r.id]"
+    add("path-01", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, " + RELS + " AS rs", "supported", lambda g: [[len(e), n, e] for (n, e) in spike_paths("Ann", "Cid", ("KNOWS",), "out")(g)], ["l", "ns", "rs"], payload=P, note="one path, e5; the two-edge path through Bob is longer")
+    add("path-02", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN " + RELS + " AS rs", "supported", rel_ids(spike_paths("Ann", "Bob", ("KNOWS",), "out")), ["rs"], payload=P, note="the parallel edges e1 and e2 are two paths")
+    add("path-03", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]-(b:Person {name: 'Cid'})) RETURN " + RELS + " AS rs", "supported", rel_ids(spike_paths("Ann", "Cid", ("KNOWS",), "both")), ["rs"], payload=P, note="undirected: e4 and e5 are one edge long each")
+    add("path-04", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Bob'})<-[:KNOWS*]-(b:Person {name: 'Ann'})) RETURN " + RELS + " AS rs, [n IN nodes(p) | n.id] AS ns", "supported", lambda g: [[e, n] for (n, e) in shortest_paths(g, person_id(g, "Bob"), person_id(g, "Ann"), ("KNOWS",), "in")], ["rs", "ns"], payload=P, note="against the direction: from Bob over the edges that end at him, back to Ann; the path starts at the left node")
+    add("path-05", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Dee'})) RETURN count(p) AS c", "supported", lambda g: count(min(1, len(spike_paths("Ann", "Dee", (), "out")(g)))), ["c"], payload=P, note="Dee has no incoming edge: no path, no row")
+    add("path-06", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Ann'})) RETURN count(p) AS c", "supported", lambda g: count(min(1, len(spike_paths("Ann", "Ann", (), "out")(g)))), ["c"], payload=P, note="start equal to end: no path with a minimum of 1 (as in Neo4j), although the cycle Ann, Bob, Cid, Ann exists")
+    add("path-07", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[*0..]->(b:Person {name: 'Ann'})) RETURN length(p) AS l", "supported", lambda g: lengths(spike_paths("Ann", "Ann", (), "out", 0))(g), ["l"], payload=P, note="a minimum of 0: the path of no edges")
+    add("path-08", "spike", "MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..1]->(b:Person {name: 'Bob'})) RETURN count(p) AS c", "supported", lambda g: count(min(1, len(spike_paths("Dee", "Bob", (), "out", 1, 1)(g)))), ["c"], payload=P, note="the maximum cuts the search: Bob is two edges away")
+    add("path-09", "spike", "MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..2]->(b:Person {name: 'Bob'})) RETURN length(p) AS l", "supported", lambda g: lengths(spike_paths("Dee", "Bob", (), "out", 1, 2))(g)[:1], ["l"], payload=P)
+    add("path-10", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2020}]->(b:Person {name: 'Bob'})) RETURN " + RELS + " AS rs", "supported", rel_ids(spike_paths("Ann", "Bob", ("KNOWS",), "out", keep=lambda e: e["props"].get("since") == 2020)), ["rs"], payload=P, note="a property of the relationship filters the edges the search takes: only e2")
+    add("path-11", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2019}]->(b:Person {name: 'Cid'})) RETURN count(p) AS c", "supported", lambda g: count(min(1, len(spike_paths("Ann", "Cid", ("KNOWS",), "out", keep=lambda e: e["props"].get("since") == 2019)(g)))), ["c"], payload=P, note="e5 has no `since`: no path")
+    add("path-12", "spike", "MATCH p = allShortestPaths((a:Person)-[:KNOWS*]->(b:Person)) WHERE a.name <> b.name RETURN a.name, b.name, " + RELS + " AS rs", "supported", lambda g: [[g.nodes[a]["name"], g.nodes[b]["name"], e] for a in [p["id"] for p in people(g)] for b in [p["id"] for p in people(g)] if a != b for (_, e) in shortest_paths(g, a, b, ("KNOWS",), "out")], ["a.name", "b.name", "rs"], payload=P, note="both ends scanned: every ordered pair of people with a path, every shortest path of it")
+    add("path-13", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [n IN nodes(p) | n.name] AS ns, " + RELS + " AS rs", "supported", lambda g: [[[g.nodes[n]["name"] for n in ns], e] for (ns, e) in spike_paths("Dee", "Bob", (), "out")(g)], ["ns", "rs"], payload=P, note="any type: Dee, Ann, Bob over the parallel edges e1 and e2")
+    add("path-14", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN " + RELS + " AS rs ORDER BY rs[1] DESC", "supported", lambda g: sorted([[e] for (_, e) in spike_paths("Dee", "Bob", (), "out")(g)], key=lambda r: r[0][1], reverse=True), ["rs"], ordered=True, payload=P, note="a path as the source of an ORDER BY")
+    add("path-15", "spike", "MATCH (a:Person {name: 'Dee'}) MATCH p = shortestPath((a)-[*]->(b:Person)) WHERE b.name <> 'Dee' RETURN b.name, length(p)", "supported", lambda g: [[g.nodes[b]["name"], len(shortest_paths(g, person_id(g, "Dee"), b, (), "out")[0][1])] for b in [p["id"] for p in people(g)] if b != person_id(g, "Dee") and shortest_paths(g, person_id(g, "Dee"), b, (), "out")], ["b.name", "length(p)"], payload=P, note="the start is bound by an earlier MATCH, the end is scanned with its label")
+    main = "fn:crates/runtime/src/bin/layout-command.rs::main"
+    simplify = "fn:crates/routing/src/lib.rs::simplify_points"
+    add("path-16", "layerweave-code", "MATCH p = allShortestPaths((a {id: '" + main + "'})-[:calls*]->(b {id: '" + simplify + "'})) RETURN length(p) AS l, [r IN relationships(p) | r.id] AS rs", "supported", lambda g: [[len(e), e] for (_, e) in shortest_paths(g, main, simplify, ("calls",), "out")], ["l", "rs"], note="twelve paths of nine calls: ties at several levels")
+    add("path-17", "layerweave-code", "MATCH p = shortestPath((a {id: '" + main + "'})-[:calls*]->(b {id: '" + simplify + "'})) RETURN length(p) AS l", "supported", lambda g: [[len(shortest_paths(g, main, simplify, ("calls",), "out")[0][1])]], ["l"], note="the same pair with one path: the length is the minimal one whichever path is chosen")
+    add("path-18", "layerweave-code", "MATCH p = shortestPath((a:function {label: 'main'})-[:calls*]->(b:function)) RETURN a.id, b.id, length(p) AS l", "supported", lambda g: [[a, b, len(ps[0][1])] for a in [p["id"] for p in g.nodes_of("function") if p["label"] == "main"] for b in [p["id"] for p in g.nodes_of("function")] for ps in [shortest_paths(g, a, b, ("calls",), "out")] if ps], ["a.id", "b.id", "l"], note="every function a `main` reaches, with its distance")
+    add("path-19", "layerweave-code", "MATCH p = shortestPath((a {id: '" + main + "'})-[*]-(b {id: '" + simplify + "'})) RETURN length(p) AS l", "supported", lambda g: [[len(shortest_paths(g, main, simplify, (), "both")[0][1])]], ["l"], note="undirected over every edge type")
+
+    def trails(g, start, kinds, lo, hi, direction="out"):
+        """Walks of `lo` to `hi` distinct edges from `start`, as (nodes, edge ids), in the order of a depth-first search."""
+        steps = step_edges(g, kinds, direction)
+        found = []
+
+        def go(node, nodes, edges):
+            if len(edges) >= lo:
+                found.append((nodes, edges))
+            if len(edges) == hi:
+                return
+            for (e, f, t) in steps:
+                if f == node and e["id"] not in edges:
+                    go(t, nodes + [t], edges + [e["id"]])
+
+        go(start, [start], [])
+        return found
+
+    add("path-20", "spike", "MATCH p = (a:Person {name: 'Dee'})-[:FOLLOWS|KNOWS*1..2]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, " + RELS + " AS rs", "supported", lambda g: [[len(e), n, e] for (n, e) in trails(g, "dee", ("FOLLOWS", "KNOWS"), 1, 2)], ["l", "ns", "rs"], payload=P, note="a path variable on a variable-length pattern: every trail of one or two edges")
+    add("path-21", "spike", "MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN [n IN nodes(p) | n.id] AS ns, " + RELS + " AS rs", "supported", lambda g: [[n[::-1], e[::-1]] for (n, e) in trails(g, "dee", ("FOLLOWS", "KNOWS"), 1, 2)], ["ns", "rs"], payload=P, note="the right end is bound and the pattern is walked from there: the path still reads from the left node to the right one")
+    add("path-22", "spike", "MATCH p = (a:Person {name: 'Dee'})-[r]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, " + RELS + " AS rs", "supported", lambda g: [[len(e), n, e] for (n, e) in trails(g, "dee", (), 1, 1)], ["l", "ns", "rs"], payload=P, note="one relationship of one hop")
+    add("path-23", "spike", "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:FOLLOWS]->(b) RETURN a.name, length(p) AS l", "supported", lambda g: [[p["name"], 1 if p["id"] == "dee" else None] for p in people(g)], ["a.name", "l"], payload=P, note="a path variable of an OPTIONAL MATCH is null where nothing matched")
+    add("path-24", "spike", "MATCH p = (a)-[:KNOWS*1..2]->(b) RETURN count(DISTINCT p) AS c", "supported", lambda g: count(len(knows_paths(g, 1, 2))), ["c"], payload=P, note="paths are values: two paths over the parallel edges are different")
+    add("path-25", "spike", "MATCH p = (a:Person {name: 'Ann'})-[:KNOWS*0..1]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns", "supported", lambda g: [[len(e), n] for (n, e) in trails(g, "ann", ("KNOWS",), 0, 1)], ["l", "ns"], payload=P, note="a path of no edges starts and ends at the same node")
+    add("path-26", "spike", "MATCH p = (a:Person {name: 'Ann'})-[:KNOWS*1..2]->(a) RETURN " + RELS + " AS rs", "supported", lambda g: [[e] for (n, e) in trails(g, "ann", ("KNOWS",), 1, 2) if n[-1] == "ann"], ["rs"], payload=P, note="a closed trail")
+    add("path-27", "spike", "MATCH p = (a)-->(b)-->(c) RETURN p", "later", error="unsupported", payload=P, note="a path variable is supported for a pattern of one relationship (#427)")
+    add("path-28", "spike", "MATCH p = shortestPath((a)-[*]->(b)), (c)-->(d) RETURN p", "later", error="unsupported", payload=P, note="a path selector beside other parts of the pattern (#427)")
+    add("path-29", "spike", "MATCH p = SHORTEST 2 (a)-[*]->(b) RETURN p", "later", error="unsupported", payload=P, note="SHORTEST k with k above 1 (#427)")
+    add("path-30", "spike", "MATCH (a) WHERE EXISTS { MATCH p = shortestPath((a)-[*]->(b)) } RETURN a", "later", error="unsupported", payload=P, note="a path selector inside EXISTS (#427)")
+    add("path-31", "small", "MATCH p = shortestPath((a)-[*]-(b)) RETURN p", "supported", lambda g: [[path_json(g, *first_shortest(g, a, b, (), "both"))] for a in g.nodes for b in g.nodes if first_shortest(g, a, b, (), "both")], ["p"], note="a path as a value, over every ordered pair of nodes that has one: the answer names the store's nodes and edges in path order. Ties are broken by the documented rule (the first parent in the order of the search), which first_shortest implements on its own")
+    add("path-32", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN p", "supported", lambda g: [[path_json(g, n, e)] for (n, e) in shortest_paths(g, person_id(g, "Ann"), person_id(g, "Bob"), ("KNOWS",), "out")], ["p"], payload=P, note="two paths over the parallel edges as values")
+    add("path-33", "spike", "MATCH p = (a:Person {name: 'Dee'})-[:FOLLOWS|KNOWS*1..2]->(b) RETURN p", "supported", lambda g: [[path_json(g, n, e)] for (n, e) in trails(g, "dee", ("FOLLOWS", "KNOWS"), 1, 2)], ["p"], payload=P, note="a path variable of a variable-length pattern as a value")
+    add("path-34", "spike", "MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN p", "supported", lambda g: [[path_json(g, n[::-1], e[::-1])] for (n, e) in trails(g, "dee", ("FOLLOWS", "KNOWS"), 1, 2)], ["p"], payload=P, note="walked from the bound right end, the value still reads from the left node")
+    add("path-35", "spike", "MATCH p = (a:Person {name: 'Dee'})-->(b) RETURN p", "supported", lambda g: [[path_json(g, n, e)] for (n, e) in trails(g, "dee", (), 1, 1)], ["p"], payload=P, note="one relationship, one hop, as a value")
+    add("path-36", "spike", "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:FOLLOWS]->(b) RETURN a.name, p", "supported", lambda g: [[q["name"], path_json(g, *trails(g, "dee", ("FOLLOWS",), 1, 1)[0]) if q["id"] == "dee" else None] for q in people(g)], ["a.name", "p"], payload=P, note="null where the OPTIONAL MATCH found nothing")
     return C
 
 

@@ -22,3 +22,5 @@ decypher = { version = "=0.5.0" }
 [dev-dependencies]
 # Tests read the fixtures of `examples/cypher/`.
 serde_json = "1"
+# Property tests (#385): seeded generators with shrinking, in-house, no dependency of its own.
+arqlet-testkit = { workspace = true }

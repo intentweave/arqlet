@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-const MIN_PASSING: usize = 284;
+const MIN_PASSING: usize = 317;
 
 fn fixture(path: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,6 +34,11 @@ fn to_json(store: &ModelStore, v: &Value) -> serde_json::Value {
             .collect::<serde_json::Map<_, _>>() }),
         Value::Node(n) => serde_json::json!({ "node": store.node_id(*n) }),
         Value::Edge(e) => serde_json::json!({ "edge": store.edge_id(*e) }),
+        // The oracle has no ids of the store: it names a path's nodes and edges by their index (the order of the file).
+        Value::Path(p) => serde_json::json!({ "path": {
+            "nodes": p.nodes.iter().map(|n| format!("node {}", n.0)).collect::<Vec<_>>(),
+            "relationships": p.edges.iter().map(|e| format!("edge {}", e.0)).collect::<Vec<_>>(),
+        } }),
     }
 }
 

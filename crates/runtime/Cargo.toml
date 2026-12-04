@@ -47,3 +47,4 @@ arqlet-query-json = { workspace = true, optional = true }
 
 [dev-dependencies]
 arqlet-routing = { workspace = true }
+arqlet-testkit = { workspace = true }

@@ -6,7 +6,8 @@
 //! The columns of the answer come from the HIR too: the `RETURN` names its columns in output order.
 
 use arqlet_query::plan::{
-    AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, SortKey,
+    AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Shortest,
+    SortKey,
 };
 use arqlet_query::Direction;
 use arqlet_query::{QueryError, Value};
@@ -16,7 +17,7 @@ use decypher::hir::expr::{
 };
 use decypher::hir::ops::{AggregateItem, Operation, SortDirection, UnionOp};
 use decypher::hir::pattern::{
-    GraphPattern, LabelExpr, NodePattern, RelationshipDirection, RelationshipLength,
+    GraphPattern, LabelExpr, NodePattern, PathSelector, RelationshipDirection, RelationshipLength,
 };
 use decypher::hir::HirQuery;
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +182,15 @@ fn check_ops(
                     check_expr(e, there, arenas)?;
                 }
             }
+            Op::Shortest(s) => {
+                let x = &s.expand;
+                read(x.from, there, arenas)?;
+                read(x.to, there, arenas)?;
+                for (_, e) in &x.props {
+                    check_expr(e, there, arenas)?;
+                }
+                there.insert(x.rel);
+            }
             Op::Expand(x) => {
                 read(x.from, there, arenas)?;
                 if x.to_bound {
@@ -267,6 +277,11 @@ fn mentioned(ops: &[Op], out: &mut BTreeSet<usize>) {
             Op::ScanNodes { slot, props, .. } | Op::CheckNode { slot, props, .. } => {
                 out.insert(*slot);
                 props.iter().for_each(|(_, e)| expr(e, out));
+            }
+            Op::Shortest(s) => {
+                let x = &s.expand;
+                out.extend([x.from, x.rel, x.to]);
+                x.props.iter().for_each(|(_, e)| expr(e, out));
             }
             Op::Expand(x) => {
                 out.extend([x.from, x.rel, x.to]);
@@ -536,6 +551,13 @@ impl Lowering<'_> {
                 None => self.fresh(),
             })
             .collect();
+        if let Some(path) = pattern
+            .paths
+            .iter()
+            .find(|p| p.selector != PathSelector::All)
+        {
+            return self.shortest(pattern, path, &node_slots);
+        }
         let mut touched = vec![false; pattern.nodes.len()];
         let mut rel_slots: Vec<usize> = Vec::new();
         // A node no relationship reaches is taken where it is written, before the relationships written after it, so
@@ -546,7 +568,7 @@ impl Lowering<'_> {
             alone[rel.right] = false;
         }
 
-        for rel in &pattern.relationships {
+        for (rel_index, rel) in pattern.relationships.iter().enumerate() {
             for i in 0..rel.left.min(rel.right) {
                 if alone[i] && !touched[i] {
                     self.node(&pattern.nodes[i], node_slots[i])?;
@@ -628,6 +650,7 @@ impl Lowering<'_> {
                 self.sure.insert(rel_slot);
             }
             rel_slots.push(rel_slot);
+            self.path_variable(pattern, rel_index, node_slots[from], rel_slot, !from_left);
         }
 
         for (i, node) in pattern.nodes.iter().enumerate() {
@@ -635,6 +658,113 @@ impl Lowering<'_> {
                 self.node(node, node_slots[i])?;
             }
         }
+        Ok(())
+    }
+
+    /// The path variable of the path that holds the relationship `rel_index`, if it has one: a projection of the path from
+    /// the node the step started at (`reversed`: the step went from the right end, so the path is turned to read left to
+    /// right) and the relationship (an edge, or the list of edges of a variable-length one). The guard allows a path
+    /// variable only on a path of one relationship.
+    fn path_variable(
+        &mut self,
+        pattern: &GraphPattern,
+        rel_index: usize,
+        start: usize,
+        rel_slot: usize,
+        reversed: bool,
+    ) {
+        let Some(binding) = pattern
+            .paths
+            .iter()
+            .find(|p| p.relationships.contains(&rel_index))
+            .and_then(|p| p.binding)
+        else {
+            return;
+        };
+        let expr = Expr::Call(
+            Function::PathOf,
+            vec![
+                Expr::Slot(start),
+                Expr::Slot(rel_slot),
+                Expr::Literal(Value::Bool(reversed)),
+            ],
+        );
+        self.ops.push(Op::Project {
+            items: vec![(expr, binding.0)],
+            distinct: false,
+        });
+        self.bound.insert(binding.0);
+        if !self.in_optional {
+            self.sure.insert(binding.0);
+        }
+    }
+
+    /// `shortestPath((a)-[:T*..n]->(b))` and `allShortestPaths(...)` (#427): both end nodes are bound first (scanned with
+    /// their label and properties when they are not bound yet, checked when they are), then one `Shortest` searches from
+    /// the left one to the right one. The guard checked the shape (`crate::shortest_shape`).
+    fn shortest(
+        &mut self,
+        pattern: &GraphPattern,
+        path: &decypher::hir::pattern::PathPattern,
+        node_slots: &[usize],
+    ) -> Result<(), QueryError> {
+        let rel = &pattern.relationships[0];
+        let (l, r) = (rel.left, rel.right);
+        for i in [l, r] {
+            self.node(&pattern.nodes[i], node_slots[i])?;
+        }
+        let RelationshipLength::Variable { min, max } = rel.length else {
+            return Err(QueryError::unsupported(
+                "shortestPath needs a variable-length relationship",
+            ));
+        };
+        let types = rel
+            .types
+            .iter()
+            .map(|t| {
+                self.arenas
+                    .relationship_types
+                    .name_of(*t)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        let rel_slot = match rel.binding {
+            Some(b) => b.0,
+            None => self.fresh(),
+        };
+        if self.bound.contains(&rel_slot) {
+            return Err(QueryError::unsupported(
+                "shortestPath cannot name a relationship variable that is bound already",
+            ));
+        }
+        let direction = match rel.direction {
+            RelationshipDirection::LeftToRight => Direction::Out,
+            RelationshipDirection::RightToLeft => Direction::In,
+            _ => Direction::Both,
+        };
+        self.ops.push(Op::Shortest(Shortest {
+            expand: Expand {
+                from: node_slots[l],
+                rel: rel_slot,
+                to: node_slots[r],
+                direction,
+                types,
+                props: self.props(rel.properties)?,
+                to_bound: true,
+                rel_bound: false,
+                to_label: None,
+                to_props: Vec::new(),
+                distinct_from: Vec::new(),
+                hops: Some((min.unwrap_or(1), max)),
+            },
+            all: matches!(path.selector, PathSelector::ShortestGroups(_)),
+        }));
+        self.bound.insert(rel_slot);
+        if !self.in_optional {
+            self.sure.insert(rel_slot);
+        }
+        self.path_variable(pattern, 0, node_slots[l], rel_slot, false);
         Ok(())
     }
 
@@ -888,7 +1018,7 @@ impl Lowering<'_> {
     /// A pattern predicate, `(a)-[:K]->()`: an existence test of the pattern, every variable of which is one of the
     /// query (decypher refuses a pattern predicate that introduces a variable).
     fn pattern_predicate(&self, pattern: &GraphPattern) -> Result<Expr, QueryError> {
-        crate::pattern_support(pattern)?;
+        crate::pattern_support(pattern, true)?;
         let slots: BTreeSet<usize> = pattern
             .nodes
             .iter()
@@ -923,7 +1053,7 @@ impl Lowering<'_> {
 
     /// `EXISTS { … }`: the subquery has arenas of its own; the variables of the outer query that it reads are copied in.
     fn exists_subquery(&self, sub: &ExistsSubquery) -> Result<Expr, QueryError> {
-        crate::guard_patterns(&sub.query)?;
+        crate::guard_patterns(&sub.query, true)?;
         let arenas = &sub.query.arenas;
         // The outer variables are the first bindings of the subquery, in the order of `imported_bindings`; matched by name.
         let outer: BTreeMap<&str, usize> = sub
@@ -1121,6 +1251,9 @@ fn scalar(name: &str) -> Option<Function> {
         "right" => Function::Right,
         "split" => Function::Split,
         "reverse" => Function::Reverse,
+        "nodes" => Function::Nodes,
+        "relationships" | "rels" => Function::Relationships,
+        "length" => Function::Length,
         _ => return None,
     })
 }

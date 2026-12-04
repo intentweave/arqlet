@@ -1038,4 +1038,53 @@ mod tests {
             assert_eq!(again.work.moves, 0);
         }
     }
+
+    /// Property `fixed_tracks_sweep_equals_all_pairs` (#385): the sweep gives the conflicts of the all-pairs scan, in the
+    /// same order, on generated orthogonal and awkward routes (`-0.0`, zero-length segments, NaN, infinities, huge
+    /// coordinates) and spacings (also zero, negative, NaN: the sweep then falls back to all pairs).
+    #[test]
+    fn fixed_tracks_sweep_equals_all_pairs() {
+        use arqlet_testkit::{check, geometry, Config};
+        check(
+            "fixed_tracks_sweep_equals_all_pairs",
+            Config::cases(1500),
+            |src| {
+                let track = *src.pick(&[8.0, 10.0, 0.5, 1e-9, 0.0, -2.0, f64::NAN, f64::INFINITY]);
+                let step = if track.is_finite() && track > 0.0 {
+                    track * 0.5
+                } else {
+                    4.0
+                };
+                let count = src.index(40);
+                let awkward = src.chance(1, 3);
+                let routes: Vec<Route> = (0..count)
+                    .map(|i| {
+                        let pts = geometry::route(src, true, awkward, false, step, 40, 6);
+                        route(&format!("r{i}"), &pts)
+                    })
+                    .collect();
+                let segs: Vec<_> = routes.iter().map(segments).collect();
+                let mut brute = Vec::new();
+                for i in 0..segs.len() {
+                    for j in i + 1..segs.len() {
+                        if conflict(&segs[i], &segs[j], track) {
+                            brute.push((routes[i].id.clone(), routes[j].id.clone()));
+                        }
+                    }
+                }
+                let swept = conflicts(&routes, track);
+                if swept == brute {
+                    Ok(())
+                } else {
+                    let pts: Vec<Vec<(f64, f64)>> = routes
+                        .iter()
+                        .map(|r| r.points.iter().map(|p| (p.x, p.y)).collect())
+                        .collect();
+                    Err(format!(
+                        "track {track}\n  routes {pts:?}\n  sweep {swept:?}\n  all pairs {brute:?}"
+                    ))
+                }
+            },
+        );
+    }
 }

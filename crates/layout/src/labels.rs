@@ -118,6 +118,14 @@ impl OutlineGrid {
         out.clear();
         out.extend(self.large.iter().copied());
         for w in points.windows(2) {
+            // `f64::min` and `max` skip a NaN, so a segment with a NaN end would be bounded by its other end: not bounded.
+            if !(w[0].x.is_finite()
+                && w[0].y.is_finite()
+                && w[1].x.is_finite()
+                && w[1].y.is_finite())
+            {
+                return true;
+            }
             let (Some(xs), Some(ys)) = (
                 Self::range(w[0].x.min(w[1].x), w[0].x.max(w[1].x)),
                 Self::range(w[0].y.min(w[1].y), w[0].y.max(w[1].y)),
@@ -351,5 +359,99 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
                 .routing_issues
                 .push(format!("No free space for the {kind} label {id}"));
         }
+    }
+}
+
+/// Property `node_grid_finds_every_hit_outline` (#385): for generated outlines (rectangles, squares, circles; empty, with
+/// `-0.0`, one of 1e12 and one very tall) and generated routes (orthogonal or diagonal, with `-0.0`, zero-length segments,
+/// NaN, infinities and huge coordinates), the outlines the grid offers for a route, tested in index order, are the hits
+/// of testing all of them: every outline the route hits is among them, once, in ascending order.
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use arqlet_testkit::{check, geometry, Config};
+
+    /// Counterexample of the property below (shrunk from case 1847 of the fixed seeds): a route with a NaN end of a segment was
+    /// bounded by the segment's other end, and the grid did not offer an outline that the full test reports as hit.
+    #[test]
+    fn a_nan_segment_offers_every_outline() {
+        let id = "n".to_string();
+        let rect = Rect {
+            x: 300.,
+            y: 0.,
+            width: 0.,
+            height: 100.,
+        };
+        let outlines = vec![(
+            &id,
+            arqlet_model::outline::Outline::of(arqlet_model::NodeShape::Rect, &rect),
+        )];
+        let grid = OutlineGrid::new(&outlines);
+        let route = Route::new(
+            "r",
+            [(300., 300.), (f64::NAN, 300.), (0., 0.)]
+                .iter()
+                .map(|&(x, y)| Point { x, y })
+                .collect(),
+        );
+        let mut near = Vec::new();
+        assert!(
+            grid.near(&route.points, &mut near),
+            "unbounded: all outlines"
+        );
+    }
+
+    #[test]
+    fn node_grid_finds_every_hit_outline() {
+        check(
+            "node_grid_finds_every_hit_outline",
+            Config::cases(2000),
+            |src| {
+                let awkward = src.chance(1, 2);
+                let ids: Vec<String> = (0..src.index(25)).map(|i| format!("n{i}")).collect();
+                let step = *src.pick(&[10.0, 100.0, 300.0]);
+                let outlines: Vec<(&String, arqlet_model::outline::Outline)> = ids
+                    .iter()
+                    .map(|id| {
+                        let (x, y, width, height) = geometry::rect(src, step, 12, awkward);
+                        let shape = *src.pick(&[
+                            arqlet_model::NodeShape::Rect,
+                            arqlet_model::NodeShape::Square,
+                            arqlet_model::NodeShape::Circle,
+                        ]);
+                        let rect = Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        };
+                        (id, arqlet_model::outline::Outline::of(shape, &rect))
+                    })
+                    .collect();
+                let grid = OutlineGrid::new(&outlines);
+                let orthogonal = src.chance(1, 2);
+                let mut near = Vec::new();
+                for r in 0..1 + src.index(6) {
+                    let pts = geometry::route(src, orthogonal, awkward, false, step, 12, 7);
+                    let route = Route::new(
+                        format!("r{r}"),
+                        pts.iter().map(|&(x, y)| Point { x, y }).collect(),
+                    );
+                    let prepared = arqlet_routing::PreparedRoutes::new(&[&route]);
+                    let everything = grid.near(&route.points, &mut near);
+                    if !everything && near.windows(2).any(|w| w[0] >= w[1]) {
+                        return Err(format!("candidates not ascending and unique: {near:?}"));
+                    }
+                    for (at, (_, outline)) in outlines.iter().enumerate() {
+                        if prepared.hits_outline(0, outline) && !everything && !near.contains(&at) {
+                            return Err(format!(
+                                "outline {at} {outline:?} is hit by {pts:?} but the grid does not offer it ({near:?})"
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            },
+        );
     }
 }

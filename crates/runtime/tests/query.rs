@@ -895,3 +895,58 @@ fn the_plan_is_asked_for_by_explain_or_plan_and_changes_nothing_else() {
     .unwrap();
     assert_eq!(ok(stateless)["explain"], true);
 }
+
+/// shortestPath, allShortestPaths and path variables (#427) through the operation: a path is `{path: {nodes, relationships}}`,
+/// the ids it names come back in `nodes` and `edges`, EXPLAIN names the operator, and a budget that is too small is a limit
+/// error, not a cut list.
+#[test]
+fn paths_come_back_as_values_with_their_ids() {
+    let mut s = session();
+    let a = ok(s.run_value(&json!({
+        "op": "query",
+        "query": "MATCH p = shortestPath((x {id: 'x'})-[:calls*]->(b {id: 'b'})) RETURN p, length(p) AS l",
+    })));
+    assert_eq!(
+        a["rows"],
+        json!([[
+            {"path": {
+                "nodes": [{"node": "x"}, {"node": "a"}, {"node": "b"}],
+                "relationships": [{"edge": "xa"}, {"edge": "ab"}],
+            }},
+            2
+        ]])
+    );
+    assert_eq!(a["nodes"], json!(["x", "a", "b"]));
+    assert_eq!(a["edges"], json!(["xa", "ab"]));
+    // All shortest paths against the direction, with the functions.
+    let all = ok(s.run_value(&json!({
+        "op": "query",
+        "query": "MATCH p = allShortestPaths((b {id: 'b'})<-[*]-(x {id: 'x'})) RETURN [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs",
+    })));
+    assert_eq!(all["rows"], json!([[["b", "a", "x"], ["ab", "xa"]]]));
+}
+
+#[test]
+fn explain_and_the_budget_cover_the_path_operator() {
+    let mut s = session();
+    let q = "MATCH p = allShortestPaths((x {id: 'x'})-[*]->(b {id: 'b'})) RETURN p";
+    let e = ok(s.run_value(&json!({"op": "query", "query": q, "explain": true})));
+    assert!(
+        e["plan"]
+            .as_str()
+            .unwrap()
+            .contains("shortest path (breadth-first, parents"),
+        "{e}"
+    );
+    let ran = ok(s.run_value(&json!({"op": "query", "query": q, "plan": true})));
+    let steps = ran["steps"].as_u64().unwrap();
+    assert!(steps > 0);
+    let again = ok(s.run_value(&json!({"op": "query", "query": q, "plan": true})));
+    assert_eq!(again["steps"], ran["steps"], "the steps are deterministic");
+    let tiny = s.run_value(&json!({"op": "query", "query": q, "maxSteps": 2}));
+    assert_eq!(tiny["ok"], false, "{tiny}");
+    assert!(tiny["error"].as_str().unwrap().contains("limit"), "{tiny}");
+    // The same budget the run needed gives the answer unchanged.
+    let exact = ok(s.run_value(&json!({"op": "query", "query": q, "maxSteps": steps})));
+    assert_eq!(exact["rows"], ran["rows"]);
+}

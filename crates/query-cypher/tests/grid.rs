@@ -29,17 +29,19 @@ struct Case {
 /// Every combination of the parts below: about 1 500 queries.
 fn grid() -> Vec<Case> {
     let clauses = ["MATCH", "OPTIONAL MATCH"];
-    // (before the pattern, after it, unsupported)
+    // (before the pattern, after it, unsupported, runs only on a variable-length relationship): shortestPath and
+    // allShortestPaths (#427) run on one variable-length relationship, a path variable on one relationship.
     let selectors = [
-        ("", "", false),
-        ("ALL ", "", false),
-        ("ANY ", "", true),
-        ("ANY SHORTEST ", "", true),
-        ("SHORTEST 2 ", "", true),
-        ("SHORTEST 1 GROUPS ", "", true),
-        ("p = ", "", true),
-        ("p = shortestPath(", ")", true),
-        ("p = allShortestPaths(", ")", true),
+        ("", "", false, false),
+        ("ALL ", "", false, false),
+        ("ANY ", "", true, false),
+        ("ANY SHORTEST ", "", false, true),
+        ("ALL SHORTEST ", "", false, true),
+        ("SHORTEST 2 ", "", true, false),
+        ("SHORTEST 1 GROUPS ", "", false, true),
+        ("p = ", "", false, false),
+        ("p = shortestPath(", ")", false, true),
+        ("p = allShortestPaths(", ")", false, true),
     ];
     let lefts = [
         ("(a)", false),
@@ -65,13 +67,15 @@ fn grid() -> Vec<Case> {
     let rights = [("(b)", false), ("(b WHERE b.label = 'Parse')", true)];
     let mut cases = Vec::new();
     for clause in clauses {
-        for (open, close, s) in selectors {
+        for (open, close, s, var_only) in selectors {
             for (left, l) in lefts {
                 for (rel, r) in relationships {
                     for (right, b) in rights {
+                        let var_len =
+                            rel.contains('*') && !rel.contains("->*") && !rel.contains('(');
                         cases.push(Case {
                             query: format!("{clause} {open}{left}{rel}{right}{close} RETURN b"),
-                            unsupported: s || l || r || b,
+                            unsupported: s || l || r || b || (var_only && !var_len),
                         });
                     }
                 }
@@ -186,7 +190,7 @@ fn unsupported_constructs_never_lower_to_a_plan() {
 fn supported_patterns_lower_and_all_is_no_selector() {
     for case in grid().into_iter().filter(|c| !c.unsupported) {
         let plan = lower(&case.query).unwrap_or_else(|e| panic!("{}: {e}", case.query));
-        if case.query.contains(" ALL ") {
+        if case.query.contains(" ALL ") && !case.query.contains(" ALL SHORTEST ") {
             let plain = case.query.replace(" ALL ", " ");
             assert_eq!(plan, lower(&plain).unwrap(), "{}", case.query);
         }

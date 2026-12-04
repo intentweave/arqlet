@@ -5,6 +5,27 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: `shortestPath`, `allShortestPaths` and path variables (#427, part of #313; provisional).** `MATCH p = shortestPath((a)-[:T*..n]->(b))`
+  and `allShortestPaths(...)` (also `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST 1`, `SHORTEST 1 GROUPS`) are a new plan operator: a breadth-first
+  search from the start node with parent pointers (all parents of a level for the all-paths form), over the edge types, the direction (out, in,
+  both) and the `{key: value}` filters of the relationship, with a maximum and a minimum of 0 or 1; both end nodes are matched first, by their
+  label and properties or as bound, and the search stops at the level of the end node, so the work follows the search and not the graph. Among
+  equal paths `shortestPath` takes the one that follows the first parent (the first edge in the store's order) at every node, and
+  `allShortestPaths` gives every path of the minimal length, ordered by the parents of the end node, then of theirs, back to the start: the
+  same on every platform and thread count. Deviations: no path gives no row; a start equal to the end gives no row unless the minimum is 0
+  (Neo4j gives none); a minimum above 1, several relationships, other parts in the same pattern, `ANY k` and `SHORTEST k` for k above 1, and
+  any of them inside `EXISTS` are refused (`unsupported`); a `WHERE` filters the paths found, it does not enter the search (Neo4j pushes some
+  predicates in). Path variables: `p = (a)-[r:T*1..3]->(b)` for a pattern of one relationship (also `p = shortestPath(...)`), with `nodes(p)`,
+  `relationships(p)` (`rels(p)`) and `length(p)`; a path is a value that can be returned, compared, sorted and counted `DISTINCT`, and is
+  `{"path": {"nodes": [{"node": id}, …], "relationships": [{"edge": id}, …]}}` in the answer, in the order the pattern is written (also when
+  the pattern is walked from its right end). The budget, `overBudget`-free limit errors, cancel and `steps` are those of the other operators
+  (a run out of budget is a limit error, not a cut list); `EXPLAIN` names the operator ("shortest path (breadth-first, parents; …)"). Oracle:
+  36 `path-*` cases (an independent level-by-level enumeration; `RETURN p` is compared by the store's node and edge indices) and `MIN_PASSING`
+  317; property tests against a brute-force reference over 40 random graphs with cycles, loops and parallel edges
+  (`crates/query-cypher/tests/shortest.rs`); shape matrix block C (624 cells, `benchmarks/results/query-shape-matrix-20261203.md`).
+  `length` is a function of paths only: `length(n.name)` is now a runtime error (it was refused at lowering as an unknown function, so it raised no error on an empty match). The unbounded `*` of a shortest path stops with the walk's hop-limit error when the search would need more than `max_hops` (64) edges. Not built: a bidirectional search, one search for all ends when the end is not fixed (it costs a search per end node; fix the end by id), the
+  partial answer for a cut search.
+- **Property tests with an in-house harness (#385, step 3 of #411; test only, provisional).** New crate `arqlet-testkit` (`publish = false`, no dependency): seeded xorshift draws recorded on a tape, shrinking of a failing case by removing and halving draws (no shrinker per type), fixed seeds per property name in CI, `ARQLET_PROPTEST_CASES` / `ARQLET_PROPTEST_SEED` for more. Properties: query (fast plan equals path walk, a larger budget never gives fewer rows, work of a breadth-first plan within a constant times the graph it touches, a `LIMIT` without `ORDER BY` is a prefix), `PreparedRoutes::sharing_pairs`, the `fixed_tracks` sweep and the node grid of `labels.rs` against their all-pairs tests (with `-0.0`, zero-length segments, NaN, infinities, huge outlines), and the view cache (normalized keys, leases never shortened, copy on write). Found and fixed: `OutlineGrid::near` bounded a segment with a NaN end by its other end and did not offer an outline the full test reports as hit (a route with a NaN coordinate only). Found and pinned, not changed: a budget that runs out inside an `EXISTS` makes a larger `maxSteps` fail where a smaller one answered a cut; the descriptor normalizes only adjacent edits, so commuting non-adjacent edits reach two keys of one state.
 - **`trace` answers from the kept structures, lists its path from start to end (#407); a cold read no longer holds the session's write lock for its query (#408; provisional).**
   `trace` searched over the whole graph on every call (an id map, edge lists and distance arrays of the graph's size, and the
   view map built again): 140 to 415 ms for one hop or many on 200k nodes. It now runs over the edge rows of the session's query
