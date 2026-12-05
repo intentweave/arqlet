@@ -6099,6 +6099,11 @@ fn compute_once(
                             "Local toggle: {} of {} routes carried along, {} constructed, {} repaired",
                             counts.carried, counts.routes, counts.constructed, counts.repaired
                         ));
+                            if widen_attempt > 0 {
+                                snapshot
+                                    .layout_diagnostics
+                                    .push(format!("Local toggle widened {widen_attempt} time(s)"));
+                            }
                             return Ok(snapshot);
                         }
                         Err(reason) => {

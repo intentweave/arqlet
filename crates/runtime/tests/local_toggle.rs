@@ -269,6 +269,12 @@ fn absolute(s: &Value) -> std::collections::BTreeMap<String, (f64, f64, f64, f64
 /// Every route end lies on the border of its box and leaves it on the side of its port; no route runs through the inside of a
 /// box that is not an end of the edge or a container of one (the corners of the crossing are the router's business).
 fn assert_geometry(s: &Value, what: &str) {
+    assert_geometry_with(s, what, false);
+}
+
+/// With `along_border`, an end run may also lie along the border of its box (the gate of the layout allows it: a route that the
+/// router drew around a box leaves its port that way).
+fn assert_geometry_with(s: &Value, what: &str, along_border: bool) {
     let a = absolute(s);
     let nodes = s["graph"]["nodes"].as_array().unwrap();
     let parent = |id: &str| {
@@ -317,11 +323,24 @@ fn assert_geometry(s: &Value, what: &str) {
                 at.0 >= x - eps && at.0 <= x + w + eps,
                 at.1 >= y - eps && at.1 <= y + h + eps,
             );
+            let (dx, dy) = (next.0 - at.0, next.1 - at.1);
             let ok = match port["side"].as_str().unwrap() {
-                "left" => (at.0 - x).abs() < eps && in_y && next.0 < at.0 - eps,
-                "right" => (at.0 - x - w).abs() < eps && in_y && next.0 > at.0 + eps,
-                "top" => (at.1 - y).abs() < eps && in_x && next.1 < at.1 - eps,
-                _ => (at.1 - y - h).abs() < eps && in_x && next.1 > at.1 + eps,
+                "left" => {
+                    (at.0 - x).abs() < eps && in_y && (dx < -eps || along_border && dx.abs() < eps)
+                }
+                "right" => {
+                    (at.0 - x - w).abs() < eps
+                        && in_y
+                        && (dx > eps || along_border && dx.abs() < eps)
+                }
+                "top" => {
+                    (at.1 - y).abs() < eps && in_x && (dy < -eps || along_border && dy.abs() < eps)
+                }
+                _ => {
+                    (at.1 - y - h).abs() < eps
+                        && in_x
+                        && (dy > eps || along_border && dy.abs() < eps)
+                }
             };
             assert!(
                 ok,
@@ -528,4 +547,127 @@ fn below_the_lifting_threshold_a_toggle_is_a_full_layout() {
     let full = toggled(&plain["snapshot"], "p0");
     assert_eq!(t["boxes"], full["boxes"]);
     assert_eq!(t["routes"], full["routes"]);
+}
+
+/// `localToggleWiden` (provisional, ADR 0037): the walks of the fuzz graphs with tight spacings, where a new route can find no
+/// way around the boxes of its area. Such a toggle is built again and, when that does not help, the channels are widened and
+/// the toggle is tried again ("Local toggle widened"). Returns those toggles with the shared line pairs of the full layout of
+/// the same view state, and the number of local toggles.
+fn widen_walk(threads: u64) -> (Vec<(u64, usize, String, Value, usize, usize)>, usize) {
+    let tight = json!({"levelOfDetail": {"depth": 0}, "liftEdgesFrom": 0, "nodeSpacing": 8, "layerSpacing": 8});
+    let (mut widened, mut local) = (Vec::new(), 0);
+    for seed in 0..150u64 {
+        let (graph, containers, walk) = fuzz_graph(seed);
+        let start = |extra: Value| {
+            let mut options = tight.clone();
+            for (k, v) in extra.as_object().unwrap() {
+                options[k] = v.clone();
+            }
+            let r = call(
+                json!({"op": "import", "graph": graph, "limit": 100, "threads": threads,
+                "options": options}),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            r["snapshot"].clone()
+        };
+        let step_toggle = |s: &Value, id: &str| {
+            let r = call(
+                json!({"op": "toggle", "snapshot": s, "nodeId": id, "threads": threads,
+                "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]}),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            r["snapshot"].clone()
+        };
+        let mut on = start(json!({"localToggle": true, "localToggleWiden": true}));
+        let mut off = start(json!({"liftEdges": true}));
+        let mut w = walk;
+        for step in 0..16 {
+            w = w
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let id = &containers[((w >> 33) % containers.len() as u64) as usize];
+            if !on["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["id"] == id.as_str())
+            {
+                continue;
+            }
+            on = step_toggle(&on, id);
+            off = step_toggle(&off, id);
+            if diagnostic(&on, "Local toggle:").is_some() {
+                local += 1;
+            }
+            if diagnostic(&on, "Local toggle widened").is_some() {
+                widened.push((
+                    seed,
+                    step,
+                    id.clone(),
+                    on.clone(),
+                    shared_line_pairs(&off),
+                    off["geometryIssues"].as_array().map_or(0, Vec::len),
+                ));
+            }
+        }
+    }
+    (widened, local)
+}
+
+#[test]
+fn a_widened_local_toggle_passes_the_gates_and_is_the_same_for_any_thread_count() {
+    let (one, local) = widen_walk(1);
+    let (four, _) = widen_walk(4);
+    assert!(local > 0);
+    assert!(
+        !one.is_empty(),
+        "no toggle of the walks reached the widening"
+    );
+    assert_eq!(one.len(), four.len());
+    let mut clean = 0;
+    for ((seed, step, id, s, full_shared, full_issues), (_, _, _, s4, _, _)) in
+        one.iter().zip(&four)
+    {
+        let what = format!("seed {seed} step {step} {id}");
+        assert_eq!(s, s4, "{what}: threads 1 against 4");
+        // The gates of a local toggle: no more geometry issues than the full layout of the same view state (these tight views
+        // have some of their own: a toggle that adds one declines), every edge complete, no more route pairs on a line than
+        // that full layout.
+        let issues = s["geometryIssues"].as_array().map_or(0, Vec::len);
+        assert!(
+            issues <= *full_issues,
+            "{what}: {issues} issues against {full_issues}"
+        );
+        let shared = shared_line_pairs(s);
+        assert!(
+            shared <= *full_shared,
+            "{what}: {shared} shared pairs against {full_shared}"
+        );
+        let resolved = s["graph"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| !e["target"].is_null())
+            .count();
+        assert_eq!(s["routes"].as_array().unwrap().len(), resolved, "{what}");
+        // Where the drawing has no issue at all: valid geometry, ends at the ports of their edges in logical direction, no
+        // line through a box, no overlap.
+        if issues == 0 {
+            clean += 1;
+            assert_valid(s);
+            assert_geometry_with(s, &what, true);
+            assert_no_overlap(s);
+        }
+    }
+    assert!(clean > 0, "no widened toggle without a geometry issue");
+}
+
+#[test]
+fn local_toggle_widen_is_omitted_when_off() {
+    let s = import(json!({"localToggle": true}));
+    assert!(s["options"].get("localToggleWiden").is_none());
+    let on = import(json!({"localToggle": true, "localToggleWiden": true}));
+    assert_eq!(on["options"]["localToggleWiden"], true);
+    let off = import(json!({"localToggle": true, "localToggleWiden": false}));
+    assert!(off["options"].get("localToggleWiden").is_none());
 }

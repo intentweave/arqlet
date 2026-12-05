@@ -2961,9 +2961,9 @@ pub struct LayoutOptions {
     /// route can run over a carried one). Without it nothing is checked for. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle_strict: bool,
-    /// Provisional (ADR 0037): with `localToggle`, a toggle whose new routes find no way around the boxes of their area (or
-    /// whose shared lines the tracks cannot separate) widens the channels around those routes inside the area instead of
-    /// being declined: the boxes beyond a cut move on by whole tracks, the areas above grow like for an opened container,
+    /// Provisional (ADR 0037): with `localToggle`, a toggle whose new routes find no way around the boxes of their area
+    /// (a route that runs through a box; shared lines the tracks cannot separate still decline) widens the channels around
+    /// those routes inside the area instead of being declined: the boxes beyond a cut move on by whole tracks, the areas above grow like for an opened container,
     /// and the toggle is tried again (at most three times). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle_widen: bool,
