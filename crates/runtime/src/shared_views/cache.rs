@@ -422,6 +422,7 @@ impl SharedViewStore {
                 key: copy.view_key().to_string(),
                 revision: copy.source_revision(),
                 layout_on: copy.state().layout_on,
+                lens: copy.is_lens_view(),
                 view: Arc::new(RwLock::new(copy)),
                 bytes,
                 used,

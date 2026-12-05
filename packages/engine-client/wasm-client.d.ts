@@ -84,6 +84,59 @@ export interface OpenSourceOptions {
    * either way; the option exists for measurements and tests.
    */
   sharedStaging?: boolean;
+  /** Provisional (#430): the named lenses of the data set (`{name: definition}`, ADR 0034), which `openView({lens: name})` opens views on. */
+  lenses?: Record<string, LensDefinition>;
+  /**
+   * Provisional (#430): opens the source from a full lens set (`source.exportLenses({full: true}).snapshot`) instead of a graph: the
+   * graph, the revision, the lenses and the lens views of the set (`source.views`). For a host that has no shared source to name.
+   */
+  lensSet?: LensSet;
+}
+
+/** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
+import type {LensDefinition} from '@arqlet/contracts';
+export type {LensDefinition};
+
+/** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
+export interface OpenLensViewOptions {
+  /** The name of a lens registered at the source (`openSource(graph, {lenses})` or `source.setLenses`). */
+  lens: string;
+  /** Lays this overview out at once (the request of an `overview` without `graph`, `lens` and `lenses`); the answer holds it. Without it the view holds nothing until its first `overview`. */
+  overview?: Record<string, unknown>;
+  /** `'patch'`: a catch-up under `layoutOn: 'write'` continues from the places the view had (carry); `'redraw'` (default) lays out afresh. */
+  catchUp?: 'redraw' | 'patch';
+  layoutOn?: 'request' | 'write' | 'draw';
+  /** The host's selection (any JSON); part of the descriptor. */
+  selection?: unknown;
+}
+
+/** Provisional (#430): a lens view's snapshot (`view.exportLens()`): its state and drawing, naming the source instead of copying the graph. */
+export interface LensViewSnapshot {
+  kind: 'lensView';
+  version: 1;
+  /** The source it names: `id` (when it has one), `origin` (the digest of the graph the source was opened with: its lineage), `digest` (of the graph the view was drawn on), `revision`. `graph` only for `full: true`. */
+  source: {id?: string; origin: string; digest: string; revision: number; nodes: number; edges: number; graph?: unknown};
+  descriptor: ViewDescriptor;
+  viewKey: string;
+  lens: {name: string; key: string; definition: LensDefinition};
+  /** `state`: the places, clusters and options key the overview continues from; `drawing`: the last whole `overview` answer (null after a `columns` or `positionsOnly` answer). */
+  overview: {state: Record<string, unknown> | null; drawing: Record<string, unknown> | null};
+  /** With `full: true`: the source's lenses. */
+  lenses?: Record<string, LensDefinition>;
+}
+
+/** Provisional (#430): all lens views of a source (`source.exportLenses()`); `source.graph` is there with `full: true`. */
+export interface LensSet {
+  kind: 'lensSet';
+  version: 1;
+  source: LensViewSnapshot['source'];
+  lenses: Record<string, LensDefinition>;
+  views: LensViewSnapshot[];
+}
+
+/** Provisional (#430): `openView({snapshot})`: the lens view a snapshot holds, restored on a source of the same data set. */
+export interface OpenLensSnapshot {
+  snapshot: LensViewSnapshot;
 }
 
 /** Provisional (#366): the first view of a view, as `import` takes it: the most nodes it selects and the layout options. */
@@ -162,13 +215,17 @@ export interface CaughtUp {
  * left out. `viewKey` is the content address of these bytes.
  */
 export interface ViewDescriptor {
-  /** The form's version (1); reserved for when the engine applies `lens` and `selection` itself. */
+  /** The form's version (1); reserved for when the engine applies `selection` itself. */
   descriptorVersion: 1;
   /** The host's name of the source (`openSource(graph, {id})`); absent when none was given. */
   source?: string;
   /** The source revision the view is for. */
   sourceRevision: number;
-  limit: number;
+  /** Absent for a lens view (its graph is the whole graph). */
+  limit?: number;
+  /** Provisional (#430): a lens view: the key of the lens's definition (`lens` is its name), and its last `overview` request. */
+  lensKey?: string;
+  overview?: Record<string, unknown>;
   /** The layout options that differ from the defaults. */
   options?: Record<string, unknown>;
   /** `'defer'`: the view is drawn on demand. */
@@ -232,6 +289,14 @@ export interface EngineView<M extends CallMode = 'sync'> {
    * the new `viewKey` too.
    */
   descriptor(record?: {lens?: unknown; selection?: unknown}): Answer<M, {ok: boolean; descriptor?: ViewDescriptor; viewKey?: string; error?: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#430), lens views: the overview of the view's lens on the source's graph. The request is that of a session that has the
+   * lens (`options`, `intent`, `focus`, `start`, `columns`, ...) without `graph`, `lens` and `lenses`; the answer is, byte for byte, that
+   * session's, plus `sourceRevision`. Opening another lens view lays out only that view; this one keeps its own drawing and places.
+   */
+  overview(request?: Record<string, unknown>, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
+  /** Provisional (#430), lens views: `{ok, snapshot}`, the view's lean snapshot (`full: true`: with the source's graph and lenses). A view that is behind its source is refused: lay it out first. */
+  exportLens(options?: {full?: boolean}, init?: {signal?: AbortSignal}): Answer<M, {ok: boolean; snapshot?: LensViewSnapshot; full?: boolean; error?: string; sourceRevision?: number}>;
   /** Closes the view; the source stays. */
   /**
    * Provisional (ADR 0033 step 4, #368): one request on the view cache of this source. The cache keeps views by (source revision,
@@ -312,6 +377,18 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    */
   read(request: EngineRequest & {op: 'query'}, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   openView(options: OpenViewOptions): Answer<M, EngineView<M>>;
+  /**
+   * Provisional (#430): a lens view (a registered lens by name), or the lens view a snapshot holds. A snapshot is refused (never silently) when it
+   * names another source (id, origin), is ahead of the source, is of the same revision but another graph, or its lens name has another
+   * definition here; one of an older revision is restored behind the source and catches up like any view.
+   */
+  openView(options: OpenLensViewOptions | OpenLensSnapshot): Answer<M, EngineView<M>>;
+  /** Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with. */
+  setLenses(lenses: Record<string, LensDefinition | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
+  /** Provisional (#430): the snapshot of all lens views of the source, `snapshot.source.graph` with `full: true`. */
+  exportLenses(options?: {full?: boolean}): Answer<M, {ok: boolean; snapshot?: LensSet; views?: number[]; error?: string; view?: number}>;
+  /** Provisional (#430): the lens views of a source opened from a `lensSet`, in the set's order. */
+  readonly views: EngineView<M>[];
   /** Provisional (#367): a view from its descriptor, or from a `viewKey` the engine may hold; a miss or a stale descriptor is answered, not thrown. */
   openView(options: OpenViewByDescriptor): Answer<M, EngineView<M> | OpenViewRefused>;
   close(): Answer<M, boolean | {ok: boolean}>;
