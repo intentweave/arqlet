@@ -322,6 +322,13 @@ carryToggle?: boolean,
  */
 localToggleStrict?: boolean,
 /**
+ * Provisional (ADR 0037): with `localToggle`, a toggle whose new routes find no way around the boxes of their area
+ * (a route that runs through a box; shared lines the tracks cannot separate still decline) widens the channels around
+ * those routes inside the area instead of being declined: the boxes beyond a cut move on by whole tracks, the areas above grow like for an opened container,
+ * and the toggle is tried again (at most three times). Omitted when off.
+ */
+localToggleWiden?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

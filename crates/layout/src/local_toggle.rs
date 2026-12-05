@@ -25,8 +25,16 @@ pub(crate) struct Counts {
 
 const EPS: f64 = 1e-6;
 
+/// How often a declined toggle is tried again after widening (`localToggleWiden`).
+pub(crate) const WIDEN_ATTEMPTS: usize = 3;
+
 /// Up to this many edges of a toggle, besides the new ones, are built from the plans' sections instead of repaired.
 const CONSTRUCT_AT_MOST: usize = 24;
+
+/// With `localToggleWiden`: at most this many routes that run through a box are built again from the plans (and the toggle is
+/// tried again after widening only for so few): the construction around the carried routes costs seconds to minutes per
+/// long route in a large view (12k: 33 routes took more than 20 minutes), more than the full layout.
+const REBUILD_AT_MOST: usize = 12;
 
 /// The shift of a coordinate by a push: the samples (old coordinate, shift of that edge), sorted.
 #[derive(Default)]
@@ -336,6 +344,7 @@ pub(crate) fn complete(
     plans: &LayeredPlans,
     options: &LayoutOptions,
     search: &mut arqlet_routing::channel::SearchCounters,
+    hint: &mut Vec<String>,
 ) -> Result<(Snapshot, Counts), String> {
     applies(graph, previous, options)?;
     // Every area with children needs a plan: the construction builds from the plans' sections.
@@ -518,6 +527,7 @@ pub(crate) fn complete(
     let mut built_routes: Vec<Route> = Vec::new();
     let mut constructed = 0;
     let mut repaired = 0;
+    let mut repaired_ids: BTreeSet<String> = BTreeSet::new();
     if !affected.is_empty() {
         // Edges without an earlier route (the inside of an opened container) are built from the plans' sections; an edge whose
         // carried route failed goes to the repair (the sections' tracks are taken by the routes kept around it).
@@ -550,6 +560,7 @@ pub(crate) fn complete(
                     .filter(|r| affected.contains(&r.id))
                     .collect();
             repaired = seeds.len();
+            repaired_ids.extend(seeds.iter().map(|r| r.id.clone()));
             let fixed: Vec<Route> = kept.iter().chain(built_routes.iter()).cloned().collect();
             let drawn = arqlet_routing::repair_subset_counted(
                 graph,
@@ -618,7 +629,53 @@ pub(crate) fn complete(
             }
         }
         repaired += failing.len();
+        repaired_ids.extend(failing.iter().cloned());
         fresh_ids.extend(failing.iter().cloned());
+    }
+    // `localToggleWiden`: a drawn route that runs through a box of its area (the router found no way and left the seed) is
+    // built from the plans' sections around the other routes instead; what the construction cannot build stays.
+    if options.local_toggle_widen {
+        let edge_by: BTreeMap<&str, &arqlet_model::Edge> =
+            graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+        let through: BTreeSet<String> = routes
+            .iter()
+            .filter(|r| fresh_ids.contains(&r.id))
+            .filter(|r| {
+                edge_by.get(r.id.as_str()).is_some_and(|e| {
+                    let area = parent_of.get(e.source.as_str()).copied().flatten();
+                    runs_through(r, siblings.get(&area).map(|v| &v[..]).unwrap_or(&[])).is_some()
+                })
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        if !through.is_empty() && through.len() <= REBUILD_AT_MOST {
+            let fixed: Vec<Route> = routes
+                .iter()
+                .filter(|r| !through.contains(&r.id))
+                .cloned()
+                .collect();
+            let built = build_subset(
+                graph,
+                &new,
+                &mut ports_now,
+                options,
+                plans,
+                &through,
+                &fixed,
+                search,
+            );
+            // A route repaired before and built now counts once, as constructed.
+            let again = built.iter().filter(|r| repaired_ids.remove(&r.id)).count();
+            repaired = repaired.saturating_sub(again);
+            constructed += built.len();
+            let mut by_id: BTreeMap<String, Route> =
+                built.into_iter().map(|r| (r.id.clone(), r)).collect();
+            for route in routes.iter_mut() {
+                if let Some(better) = by_id.remove(&route.id) {
+                    *route = better;
+                }
+            }
+        }
     }
     // No new shared line: the routes of every area that was moved or has a new route share no line segment that the drawing
     // before did not have already. New routes that share one (a seed drawn by the repair takes the middle track whoever
@@ -761,6 +818,8 @@ pub(crate) fn complete(
                     &fixed,
                     search,
                 );
+                let again = built.iter().filter(|r| repaired_ids.remove(&r.id)).count();
+                repaired = repaired.saturating_sub(again);
                 constructed += built.len();
                 for route in built {
                     fixed.push(route.clone());
@@ -808,17 +867,25 @@ pub(crate) fn complete(
     // them, and the boxes of its own ends but along the border): only these routes, against the boxes of their area.
     let edge_of: BTreeMap<&str, &arqlet_model::Edge> =
         graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut through: Option<String> = None;
+    let mut through_ids: Vec<String> = Vec::new();
     for route in routes.iter().filter(|r| fresh_ids.contains(&r.id)) {
         let Some(edge) = edge_of.get(route.id.as_str()) else {
             continue;
         };
         let area = parent_of.get(edge.source.as_str()).copied().flatten();
         if let Some(id) = runs_through(route, siblings.get(&area).map(|v| &v[..]).unwrap_or(&[])) {
-            return Err(format!(
-                "the new route of {} runs through the box of {id}",
-                route.id
-            ));
+            through_ids.push(route.id.clone());
+            through.get_or_insert_with(|| {
+                format!("the new route of {} runs through the box of {id}", route.id)
+            });
         }
+    }
+    if let Some(reason) = through {
+        if through_ids.len() <= REBUILD_AT_MOST {
+            hint.extend(through_ids);
+        }
+        return Err(reason);
     }
     let ends_now = ports::PortEnds::new(&ports_now);
     for route in &routes {
@@ -944,6 +1011,180 @@ fn build_subset(
         }
     }
     built.routes
+}
+
+/// Provisional (`localToggleWiden`): widens the channels that the routes `edges` need, in the boxes of their areas. For each
+/// area the gaps between its children along the axis (attempt 0: the axis the two ends are further apart on; later attempts
+/// both axes) that touch the span of an edge's ends are made wider by a track for every failing edge that uses them (two at
+/// least; from attempt 2 on twice that): the children at or beyond the gap move on, the area's box grows by the same, and so
+/// does every box above it (the boxes beyond an area's earlier edge move on in the area above, as a child that grew pushes its
+/// neighbours). The dummies of the plans move like the boxes. The areas are taken deepest first, and the gaps of each are
+/// found on the boxes as the areas below left them, so a box that an earlier area moved or grew is not looked at by its old
+/// place. Edges whose ends lie in different areas are skipped (the boxes are relative to the area). Returns the areas that
+/// were changed (`None` when no gap was found).
+pub(crate) fn widen(
+    graph: &Graph,
+    boxes: &mut BTreeMap<String, Rect>,
+    plans: &mut LayeredPlans,
+    edges: &[String],
+    attempt: usize,
+    track: f64,
+) -> Option<Vec<String>> {
+    let track = if track > EPS { track } else { 6. };
+    let parent_of: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let edge_of: BTreeMap<&str, &arqlet_model::Edge> =
+        graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let depth = |area: Option<&str>| {
+        let mut d = 0usize;
+        let mut at = area;
+        while let Some(a) = at {
+            d += 1;
+            at = parent_of.get(a).copied().flatten();
+            if d > parent_of.len() {
+                break;
+            }
+        }
+        d
+    };
+    // The edges of each area with the axes they widen along (decided on the boxes as they are given).
+    let mut wanted: BTreeMap<Option<&str>, Vec<(&arqlet_model::Edge, Vec<bool>)>> = BTreeMap::new();
+    for id in edges {
+        let Some(edge) = edge_of.get(id.as_str()) else {
+            continue;
+        };
+        let area = parent_of.get(edge.source.as_str()).copied().flatten();
+        let Some(target) = edge.target.as_deref() else {
+            continue;
+        };
+        if parent_of.get(target).copied().flatten() != area {
+            continue;
+        }
+        let (Some(s), Some(t)) = (boxes.get(edge.source.as_str()), boxes.get(target)) else {
+            continue;
+        };
+        let spread_x = ((s.x + s.width / 2.) - (t.x + t.width / 2.)).abs();
+        let spread_y = ((s.y + s.height / 2.) - (t.y + t.height / 2.)).abs();
+        let axes = if attempt == 0 {
+            vec![spread_y > spread_x]
+        } else {
+            vec![false, true]
+        };
+        wanted.entry(area).or_default().push((edge, axes));
+    }
+    let mut order: Vec<Option<&str>> = wanted.keys().copied().collect();
+    order.sort_by(|p, q| depth(*q).cmp(&depth(*p)).then(p.cmp(q)));
+    let mut widened: Vec<String> = Vec::new();
+    let mut any = false;
+    for area in order {
+        for vertical in [false, true] {
+            // The cuts of this area and axis on the boxes as they are now: the edge of the child beyond a gap, with the
+            // number of failing edges that use the gap. (`+ 0.` turns -0.0 into 0.0, so one cut has one key.)
+            let mut cuts: BTreeMap<u64, usize> = BTreeMap::new();
+            let along = |r: &Rect| {
+                if vertical {
+                    (r.y, r.y + r.height)
+                } else {
+                    (r.x, r.x + r.width)
+                }
+            };
+            let mut spans: Vec<(f64, f64)> = graph
+                .nodes
+                .iter()
+                .filter(|n| n.parent_id.as_deref() == area)
+                .filter_map(|n| boxes.get(&n.id).map(along))
+                .collect();
+            spans.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+            for (edge, axes) in &wanted[&area] {
+                if !axes.contains(&vertical) {
+                    continue;
+                }
+                let (Some(s), Some(t)) = (
+                    boxes.get(edge.source.as_str()),
+                    edge.target.as_deref().and_then(|t| boxes.get(t)),
+                ) else {
+                    continue;
+                };
+                let (a, b) = (along(s), along(t));
+                let (lo, hi) = (a.0.min(b.0), a.1.max(b.1));
+                // The gaps between the merged spans that touch [lo, hi].
+                let mut reach = f64::NEG_INFINITY;
+                for &(from, to) in &spans {
+                    if reach.is_finite()
+                        && from >= reach - 1e-9
+                        && reach <= hi + EPS
+                        && from >= lo - EPS
+                    {
+                        *cuts.entry((from + 0.).to_bits()).or_insert(0) += 1;
+                    }
+                    reach = reach.max(to);
+                }
+            }
+            let mut at: Vec<(f64, usize)> = cuts
+                .into_iter()
+                .map(|(b, n)| (f64::from_bits(b), n))
+                .collect();
+            at.sort_by(|p, q| q.0.total_cmp(&p.0));
+            for (cut, demand) in at {
+                any = true;
+                // The channel needs a track for every failing route that uses it (from attempt 2 on twice as many), two at
+                // least.
+                let delta = track * (demand.max(2) as f64) * if attempt >= 2 { 2. } else { 1. };
+                let mut level: Option<String> = area.map(str::to_string);
+                let mut cut = cut;
+                loop {
+                    let pick = |r: &mut Rect| {
+                        let v = if vertical { &mut r.y } else { &mut r.x };
+                        if *v >= cut - 1e-9 {
+                            *v += delta;
+                        }
+                    };
+                    for n in graph
+                        .nodes
+                        .iter()
+                        .filter(|n| n.parent_id.as_deref() == level.as_deref())
+                    {
+                        if let Some(r) = boxes.get_mut(&n.id) {
+                            pick(r);
+                        }
+                    }
+                    if let Some(plan) = plans.get_mut(level.as_deref().unwrap_or("<root>")) {
+                        for d in plan.dummies.values_mut() {
+                            pick(d);
+                        }
+                    }
+                    widened.push(level.clone().unwrap_or_else(|| "<root>".into()));
+                    let Some(l) = level else { break };
+                    let Some(r) = boxes.get_mut(&l) else { break };
+                    cut = if vertical {
+                        r.y + r.height
+                    } else {
+                        r.x + r.width
+                    };
+                    if vertical {
+                        r.height += delta;
+                    } else {
+                        r.width += delta;
+                    }
+                    level = parent_of
+                        .get(l.as_str())
+                        .copied()
+                        .flatten()
+                        .map(str::to_string);
+                }
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    widened.retain(|a| a != "<root>");
+    widened.sort();
+    widened.dedup();
+    Some(widened)
 }
 
 /// Moves the segments of `routes[mover]` that lie on a line with a segment of `routes[other]` aside, by whole tracks (`step`)
@@ -1648,5 +1889,149 @@ mod tests {
             &BTreeSet::new()
         ));
         assert_eq!(routes[1].points, z_pair()[1].points);
+    }
+
+    fn widen_graph() -> Graph {
+        serde_json::from_value(serde_json::json!({
+            "nodes": [
+                {"id": "k", "kind": "group", "label": "K", "parentId": null},
+                {"id": "z", "kind": "symbol", "label": "Z", "parentId": null},
+                {"id": "a", "kind": "symbol", "label": "A", "parentId": "k"},
+                {"id": "b", "kind": "symbol", "label": "B", "parentId": "k"},
+                {"id": "c", "kind": "symbol", "label": "C", "parentId": "k"}
+            ],
+            "edges": [
+                {"id": "e1", "kind": "calls", "source": "a", "target": "c"},
+                {"id": "e2", "kind": "calls", "source": "a", "target": "a"}
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn widen_boxes() -> BTreeMap<String, Rect> {
+        let rect = |x: f64, y: f64, width: f64, height: f64| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        [
+            ("k", rect(0., 0., 300., 40.)),
+            ("z", rect(400., 0., 20., 20.)),
+            ("a", rect(10., 10., 20., 20.)),
+            ("b", rect(100., 10., 20., 20.)),
+            ("c", rect(200., 10., 20., 20.)),
+        ]
+        .into_iter()
+        .map(|(id, r)| (id.to_string(), r))
+        .collect()
+    }
+
+    /// The gaps between the ends of a failing edge are widened inside its area; the area grows by the same and pushes its
+    /// right neighbour on; nothing left of a gap moves.
+    #[test]
+    fn widening_moves_the_boxes_beyond_each_gap_and_grows_the_area() {
+        let graph = widen_graph();
+        let mut boxes = widen_boxes();
+        let mut plans = LayeredPlans::new();
+        let areas = widen(&graph, &mut boxes, &mut plans, &["e1".to_string()], 0, 6.)
+            .expect("two gaps lie between the ends");
+        assert_eq!(areas, vec!["k".to_string()]);
+        // Two tracks at each of the two gaps.
+        assert!((boxes["a"].x - 10.).abs() < EPS);
+        assert!((boxes["b"].x - 112.).abs() < EPS);
+        assert!((boxes["c"].x - 224.).abs() < EPS);
+        assert!((boxes["k"].width - 324.).abs() < EPS);
+        assert!((boxes["z"].x - 424.).abs() < EPS);
+        // The heights and the other axis stay.
+        assert!((boxes["k"].height - 40.).abs() < EPS && (boxes["c"].y - 10.).abs() < EPS);
+    }
+
+    /// Without a gap next to the ends (one child, a self-loop) there is nothing to widen.
+    #[test]
+    fn widening_without_a_gap_changes_nothing() {
+        let mut graph = widen_graph();
+        graph.nodes.retain(|n| n.id != "b" && n.id != "c");
+        let mut boxes = widen_boxes();
+        let before = boxes.clone();
+        assert!(widen(
+            &graph,
+            &mut boxes,
+            &mut LayeredPlans::new(),
+            &["e2".to_string()],
+            0,
+            6.
+        )
+        .is_none());
+        assert_eq!(boxes, before);
+    }
+
+    /// More failing edges at a gap need more room there, and later attempts widen twice as much.
+    #[test]
+    fn widening_grows_with_the_demand_and_the_attempt() {
+        let graph = widen_graph();
+        let mut boxes = widen_boxes();
+        let ids: Vec<String> = ["e1"; 5].iter().map(|s| s.to_string()).collect();
+        widen(&graph, &mut boxes, &mut LayeredPlans::new(), &ids, 2, 6.).unwrap();
+        // Five edges, twice as many tracks from attempt 2: 60 at each gap.
+        assert!((boxes["c"].x - 320.).abs() < EPS);
+    }
+
+    /// An area that sorts before the area above it (`a_in` inside `b_out`) is widened first; the gaps of the area above are
+    /// then found on the boxes as they are, so that a box next to the shifted ones does not move with them by a stale cut.
+    #[test]
+    fn a_child_area_before_its_ancestor_leaves_the_stale_cut_alone() {
+        let graph: Graph = serde_json::from_value(serde_json::json!({
+            "nodes": [
+                {"id": "b_out", "kind": "group", "label": "B", "parentId": null},
+                {"id": "d", "kind": "symbol", "label": "D", "parentId": "b_out"},
+                {"id": "a_in", "kind": "group", "label": "A", "parentId": "b_out"},
+                {"id": "h", "kind": "symbol", "label": "H", "parentId": "b_out"},
+                {"id": "e", "kind": "symbol", "label": "E", "parentId": "b_out"},
+                {"id": "p", "kind": "symbol", "label": "P", "parentId": "a_in"},
+                {"id": "q", "kind": "symbol", "label": "Q", "parentId": "a_in"}
+            ],
+            "edges": [
+                {"id": "f1", "kind": "calls", "source": "p", "target": "q"},
+                {"id": "f2", "kind": "calls", "source": "d", "target": "e"}
+            ]
+        }))
+        .unwrap();
+        let rect = |x: f64, y: f64, width: f64, height: f64| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut boxes: BTreeMap<String, Rect> = [
+            ("b_out", rect(0., 0., 400., 100.)),
+            ("d", rect(10., 10., 20., 20.)),
+            ("a_in", rect(100., 10., 200., 50.)),
+            ("h", rect(310., 10., 5., 20.)),
+            ("e", rect(320., 10., 20., 20.)),
+            ("p", rect(10., 10., 20., 20.)),
+            ("q", rect(150., 10., 20., 20.)),
+        ]
+        .into_iter()
+        .map(|(id, r)| (id.to_string(), r))
+        .collect();
+        let areas = widen(
+            &graph,
+            &mut boxes,
+            &mut LayeredPlans::new(),
+            &["f1".to_string(), "f2".to_string()],
+            0,
+            6.,
+        )
+        .unwrap();
+        assert_eq!(areas, vec!["a_in".to_string(), "b_out".to_string()]);
+        // a_in: one gap of two tracks (12) between p and q; b_out: three gaps (e, h, a_in) of 12 each, the cuts taken from the
+        // boxes after a_in grew.
+        assert!((boxes["q"].x - 162.).abs() < EPS);
+        assert!((boxes["a_in"].x - 112.).abs() < EPS && (boxes["a_in"].width - 212.).abs() < EPS);
+        assert!((boxes["d"].x - 10.).abs() < EPS);
+        assert!((boxes["h"].x - 346.).abs() < EPS, "{}", boxes["h"].x);
+        assert!((boxes["e"].x - 368.).abs() < EPS, "{}", boxes["e"].x);
+        assert!((boxes["b_out"].width - 448.).abs() < EPS);
     }
 }

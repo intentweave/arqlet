@@ -5965,117 +5965,176 @@ fn compute_once(
         if (run.stop)() {
             return Err(Abort::Stopped);
         }
-        let started = stage_timer_start();
-        // `localToggle`: only the nodes whose ports changed are resolved (the rest keep their earlier ports).
-        let toggled = previous
-            .filter(|_| options.continue_toggle && !all_placed)
-            .map(|p| {
-                let changed = local_toggle::changed_nodes(graph, p, &boxes);
-                let sub = local_toggle::reduced_graph(graph, &changed);
-                (changed, sub)
+        let widening = options.local_toggle_widen
+            && options.continue_toggle
+            && !all_placed
+            && previous.is_some();
+        let mut widen_attempt = 0usize;
+        let mut widened: Vec<String> = Vec::new();
+        let input = loop {
+            let started = stage_timer_start();
+            // `localToggle`: only the nodes whose ports changed are resolved (the rest keep their earlier ports).
+            let toggled = previous
+                .filter(|_| options.continue_toggle && !all_placed)
+                .map(|p| {
+                    let changed = local_toggle::changed_nodes(graph, p, &boxes);
+                    let sub = local_toggle::reduced_graph(graph, &changed);
+                    (changed, sub)
+                });
+            let resolving = toggled.as_ref().map_or(graph, |(_, sub)| sub);
+            let resolving_context = toggled.as_ref().map(|(_, sub)| {
+                ports::PortContext::new(sub)
+                    .with_flow_sides(options.layered_construction)
+                    .with_loop_space(options.loop_space)
             });
-        let resolving = toggled.as_ref().map_or(graph, |(_, sub)| sub);
-        let resolving_context = toggled.as_ref().map(|(_, sub)| {
-            ports::PortContext::new(sub)
-                .with_flow_sides(options.layered_construction)
-                .with_loop_space(options.loop_space)
-        });
-        // The lanes of a container's border nodes are plan geometry (the border node's place in the container's frame). A push
-        // moves the plan's dummies with the boxes but not with the container's own size, so such a lane can lie beyond the
-        // container's side: a toggle takes the order of the plan's keys and spreads the ports of a container along its side
-        // (the edges at a container's border are lifted ones, which do not continue inside).
-        let mut lanes =
-            layered_plan::port_lanes(&run.plans, resolving, &absolute_all(resolving, &boxes));
-        if toggled.is_some() {
-            let containers: BTreeSet<&str> = resolving
-                .nodes
-                .iter()
-                .filter_map(|n| n.parent_id.as_deref())
-                .collect();
-            let ends: BTreeMap<&str, (&str, Option<&str>)> = resolving
-                .edges
-                .iter()
-                .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
-                .collect();
-            lanes.retain(|(edge, source), _| {
-                ends.get(edge.as_str()).is_none_or(|(s, t)| {
-                    let end = if *source { Some(*s) } else { *t };
-                    !end.is_some_and(|n| containers.contains(n))
-                })
-            });
-        }
-        let resolved = resolving_context
-            .as_ref()
-            .unwrap_or(&port_context)
-            .clone()
-            .with_order_keys(layered_plan::port_keys(&run.plans, resolving))
-            .with_end_sides(layered_plan::end_sides(
-                &run.plans,
-                resolving,
-                options.single_pass,
-            ))
-            .with_lanes(lanes)
-            .resolve_with(
-                &boxes,
-                options.port_placement,
-                options.min_port_spacing,
-                &options.node_rows,
-                options.row_port_order,
-            );
-        run.search.port_resolution_nanos = run
-            .search
-            .port_resolution_nanos
-            .saturating_add(elapsed_nanos(started));
-        let mut input = placed_snapshot(
-            graph,
-            previous,
-            options,
-            boxes,
-            Vec::new(),
-            orientations,
-            &gaps,
-            repair_issues,
-            changed,
-            &run.plans,
-        );
-        input.resolved_ports = resolved;
-        // Provisional (`localToggle`, ADR 0037): a toggle continues the drawing; only the routes at the container and those
-        // the push cut are built, the others are carried along. A drawing that cannot be continued this way is declined and
-        // the runtime lays the view out as before.
-        if options.continue_toggle && !all_placed {
-            if let Some(p) = previous {
-                let started = stage_timer_start();
-                let local = local_toggle::complete(
-                    graph,
-                    p,
-                    &input,
-                    toggled.as_ref().map_or(&BTreeSet::new(), |(c, _)| c),
+            // The lanes of a container's border nodes are plan geometry (the border node's place in the container's frame). A push
+            // moves the plan's dummies with the boxes but not with the container's own size, so such a lane can lie beyond the
+            // container's side: a toggle takes the order of the plan's keys and spreads the ports of a container along its side
+            // (the edges at a container's border are lifted ones, which do not continue inside).
+            let mut lanes =
+                layered_plan::port_lanes(&run.plans, resolving, &absolute_all(resolving, &boxes));
+            if toggled.is_some() {
+                let containers: BTreeSet<&str> = resolving
+                    .nodes
+                    .iter()
+                    .filter_map(|n| n.parent_id.as_deref())
+                    .collect();
+                let ends: BTreeMap<&str, (&str, Option<&str>)> = resolving
+                    .edges
+                    .iter()
+                    .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+                    .collect();
+                lanes.retain(|(edge, source), _| {
+                    ends.get(edge.as_str()).is_none_or(|(s, t)| {
+                        let end = if *source { Some(*s) } else { *t };
+                        !end.is_some_and(|n| containers.contains(n))
+                    })
+                });
+            }
+            let resolved = resolving_context
+                .as_ref()
+                .unwrap_or(&port_context)
+                .clone()
+                .with_order_keys(layered_plan::port_keys(&run.plans, resolving))
+                .with_end_sides(layered_plan::end_sides(
                     &run.plans,
-                    options,
-                    &mut run.search,
+                    resolving,
+                    options.single_pass,
+                ))
+                .with_lanes(lanes)
+                .resolve_with(
+                    &boxes,
+                    options.port_placement,
+                    options.min_port_spacing,
+                    &options.node_rows,
+                    options.row_port_order,
                 );
-                run.search.routing_nanos = run
-                    .search
-                    .routing_nanos
-                    .saturating_add(elapsed_nanos(started));
-                return match local {
-                    Ok((mut snapshot, counts)) => {
-                        if counts.repaired * 4 > counts.routes.max(8) {
-                            return Err(Abort::Failed(format!(
-                                "{LOCAL_TOGGLE_DECLINED}{} of {} routes had to be repaired",
-                                counts.repaired, counts.routes
-                            )));
-                        }
-                        snapshot.layout_diagnostics.push(format!(
+            run.search.port_resolution_nanos = run
+                .search
+                .port_resolution_nanos
+                .saturating_add(elapsed_nanos(started));
+            let mut input = placed_snapshot(
+                graph,
+                previous,
+                options,
+                if widening {
+                    boxes.clone()
+                } else {
+                    std::mem::take(&mut boxes)
+                },
+                Vec::new(),
+                if widening {
+                    orientations.clone()
+                } else {
+                    std::mem::take(&mut orientations)
+                },
+                &gaps,
+                if widening {
+                    repair_issues.clone()
+                } else {
+                    std::mem::take(&mut repair_issues)
+                },
+                {
+                    let mut c = if widening {
+                        changed.clone()
+                    } else {
+                        std::mem::take(&mut changed)
+                    };
+                    c.extend(widened.iter().cloned());
+                    c
+                },
+                &run.plans,
+            );
+            input.resolved_ports = resolved;
+            // Provisional (`localToggle`, ADR 0037): a toggle continues the drawing; only the routes at the container and those
+            // the push cut are built, the others are carried along. A drawing that cannot be continued this way is declined and
+            // the runtime lays the view out as before.
+            if options.continue_toggle && !all_placed {
+                if let Some(p) = previous {
+                    let started = stage_timer_start();
+                    let mut hint: Vec<String> = Vec::new();
+                    let local = local_toggle::complete(
+                        graph,
+                        p,
+                        &input,
+                        toggled.as_ref().map_or(&BTreeSet::new(), |(c, _)| c),
+                        &run.plans,
+                        options,
+                        &mut run.search,
+                        &mut hint,
+                    );
+                    run.search.routing_nanos = run
+                        .search
+                        .routing_nanos
+                        .saturating_add(elapsed_nanos(started));
+                    match local {
+                        Ok((mut snapshot, counts)) => {
+                            if counts.repaired * 4 > counts.routes.max(8) {
+                                return Err(Abort::Failed(format!(
+                                    "{LOCAL_TOGGLE_DECLINED}{} of {} routes had to be repaired",
+                                    counts.repaired, counts.routes
+                                )));
+                            }
+                            snapshot.layout_diagnostics.push(format!(
                             "Local toggle: {} of {} routes carried along, {} constructed, {} repaired",
                             counts.carried, counts.routes, counts.constructed, counts.repaired
                         ));
-                        Ok(snapshot)
+                            if widen_attempt > 0 {
+                                snapshot
+                                    .layout_diagnostics
+                                    .push(format!("Local toggle widened {widen_attempt} time(s)"));
+                            }
+                            return Ok(snapshot);
+                        }
+                        Err(reason) => {
+                            // `localToggleWiden`: the channels the failing routes need are widened inside their areas (the
+                            // boxes beyond a cut move on, the areas above grow), then the toggle is tried again.
+                            if widening
+                                && widen_attempt < local_toggle::WIDEN_ATTEMPTS
+                                && !hint.is_empty()
+                            {
+                                let track = constructive_spacing(options).track;
+                                let widening_done = local_toggle::widen(
+                                    graph,
+                                    &mut boxes,
+                                    &mut run.plans,
+                                    &hint,
+                                    widen_attempt,
+                                    track,
+                                );
+                                if let Some(areas) = widening_done {
+                                    widened.extend(areas);
+                                    widen_attempt += 1;
+                                    continue;
+                                }
+                            }
+                            return Err(Abort::Failed(format!("{LOCAL_TOGGLE_DECLINED}{reason}")));
+                        }
                     }
-                    Err(reason) => Err(Abort::Failed(format!("{LOCAL_TOGGLE_DECLINED}{reason}"))),
-                };
+                }
             }
-        }
+            break input;
+        };
         let capacity_seeds = run.capacity_seeds.clone();
         // The completion is where a large view peaks: the placement's memos (pure caches) are not needed during it and
         // would only keep their copies alive; a placement after it computes what it needs again.
