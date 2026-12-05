@@ -405,8 +405,11 @@ export type SourceDetailsAnswer = Omit<DetailsAnswer, 'node' | 'edge' | 'route'>
   edge?: Omit<EdgeDetails, 'route'>;
 };
 export type SourceFindAnswer = Omit<FindAnswer, 'matches'> & {matches: Array<Omit<FindMatch, 'shownAs'>>};
-/** `{ok: true, sourceRevision, ...answer}`, or the engine's error (`{ok: false, error}`; `unknown: 'source'` for a source that is gone; `cancelled: true`). */
-export type SourceReadAnswer<A> = ({ok: true; sourceRevision: number} & A) | {ok: false; error: string; [field: string]: unknown};
+/**
+ * `{ok: true, sourceRevision, ...answer}`, or the engine's error (`{ok: false, error}`; `unknown: 'source'` for a source that is gone; `cancelled: true`).
+ * `maxStepsCapped` (256 000 000) is present only when the request's `maxSteps` was above the cap and was lowered to it.
+ */
+export type SourceReadAnswer<A> = ({ok: true; sourceRevision: number; maxStepsCapped?: number} & A) | {ok: false; error: string; maxStepsCapped?: number; [field: string]: unknown};
 
 export interface EngineSource<M extends CallMode = 'sync'> {
   readonly id: number;

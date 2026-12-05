@@ -311,3 +311,58 @@ fn the_ops_are_protocol_requests_and_other_reads_stay_refused() {
         "source"
     );
 }
+
+#[test]
+fn a_key_find_the_index_cannot_serve_runs_under_the_budget() {
+    let s = store();
+    // The key's values are loaded on demand (every element marked), so the property index does not apply: the find scans and
+    // gets the source's budget. On a tiny graph the default budget is not reached, so the find completes without `maxSteps`.
+    let loaded = json!({"op": "payload",
+        "set": {"nodes": {"b": {"owner": "Bob"}}},
+        "loaded": {"columns": [{"on": "nodes", "key": "owner"}], "rows": {"nodes": [], "edges": []}}});
+    ok(parse(&s.source_run(1, &loaded.to_string())));
+    let found = ok(read(
+        &s,
+        json!({"op": "find", "query": "bob", "key": "owner"}),
+    ));
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["matches"][0]["id"], "b");
+    // The budget is what a scan of this graph is bounded by: a budget smaller than the graph refuses it, as for every read.
+    let err = read(
+        &s,
+        json!({"op": "find", "query": "bob", "key": "owner", "maxSteps": 2}),
+    );
+    assert_eq!(err["ok"], false, "{err}");
+    assert!(err["error"].as_str().unwrap().contains("work budget is 2"));
+}
+
+#[test]
+fn a_lowered_budget_is_named_and_only_then() {
+    let s = store();
+    let capped = ok(read(
+        &s,
+        json!({"op": "find", "query": "a", "maxSteps": u64::MAX, "overBudget": "answer"}),
+    ));
+    assert_eq!(
+        capped["maxStepsCapped"],
+        json!(arqlet_runtime::views::SOURCE_READ_STEPS_MAX)
+    );
+    assert_eq!(capped["truncated"], false);
+    let detail = ok(read(
+        &s,
+        json!({"op": "details", "nodeId": "a", "maxSteps": u64::MAX}),
+    ));
+    assert_eq!(
+        detail["maxStepsCapped"],
+        json!(arqlet_runtime::views::SOURCE_READ_STEPS_MAX)
+    );
+    // A budget within the cap is kept as asked, and nothing is named.
+    let named = ok(read(
+        &s,
+        json!({"op": "find", "query": "a", "maxSteps": 1000, "overBudget": "answer"}),
+    ));
+    assert!(named.get("maxStepsCapped").is_none(), "{named}");
+    assert!(ok(read(&s, json!({"op": "find", "query": "a"})))
+        .get("maxStepsCapped")
+        .is_none());
+}

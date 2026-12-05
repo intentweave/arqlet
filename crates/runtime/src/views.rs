@@ -708,35 +708,46 @@ impl Source {
             == Some("query")
     }
 
-    /// Provisional (#402): the request as the owner session runs it. `neighbourhood`, `details` and `find` get the work budget of
-    /// a source read when they name none (`maxSteps`), and never more than [`SOURCE_READ_STEPS_MAX`]: a read on a graph of a
-    /// million nodes cannot run unbounded. A `find` with `key` and no `maxSteps` goes through the property index (one build per
-    /// revision, then a lookup), which a budget would replace by a scan, so it keeps none. A `query` has its own limits.
-    fn owner_request(input: &str) -> std::borrow::Cow<'_, str> {
+    /// Provisional (#402, #443): the request as the owner session runs it, and the cap when `maxSteps` was lowered to it.
+    /// `neighbourhood`, `details` and `find` get the work budget of a source read when they name none (`default_steps`), and
+    /// never more than [`SOURCE_READ_STEPS_MAX`]: a read on a graph of a million nodes cannot run unbounded. A `find` with
+    /// `key` and no `maxSteps` keeps none only when the property index answers it (`key_index`, see
+    /// `EngineSession::key_index_applies`): the index is a lookup where a budget would make the search a scan. Otherwise such
+    /// a find is budgeted like the others. A `query` has its own limits.
+    fn owner_request(
+        input: &str,
+        key_index: bool,
+        default_steps: u64,
+    ) -> (std::borrow::Cow<'_, str>, Option<u64>) {
         use std::borrow::Cow;
         let op = crate::protocol::peek_field(input, "op");
         if !matches!(
             op.as_ref().and_then(Value::as_str),
             Some("neighbourhood" | "details" | "find")
         ) {
-            return Cow::Borrowed(input);
+            return (Cow::Borrowed(input), None);
         }
         let Ok(Value::Object(mut v)) = serde_json::from_str::<Value>(input) else {
-            return Cow::Borrowed(input);
+            return (Cow::Borrowed(input), None);
         };
+        let mut capped = None;
         match v.get("maxSteps") {
             None | Some(Value::Null) => {
-                if v.get("key").is_some_and(|k| !k.is_null()) {
-                    return Cow::Borrowed(input);
+                let by_index = op.as_ref().and_then(Value::as_str) == Some("find")
+                    && key_index
+                    && v.get("key").is_some_and(|k| !k.is_null());
+                if by_index {
+                    return (Cow::Borrowed(input), None);
                 }
-                v.insert("maxSteps".into(), json!(SOURCE_READ_STEPS));
+                v.insert("maxSteps".into(), json!(default_steps));
             }
             Some(n) if n.as_u64().is_some_and(|n| n > SOURCE_READ_STEPS_MAX) => {
                 v.insert("maxSteps".into(), json!(SOURCE_READ_STEPS_MAX));
+                capped = Some(SOURCE_READ_STEPS_MAX);
             }
-            Some(_) => return Cow::Borrowed(input),
+            Some(_) => return (Cow::Borrowed(input), None),
         }
-        Cow::Owned(Value::Object(v).to_string())
+        (Cow::Owned(Value::Object(v).to_string()), capped)
     }
 
     /// Provisional (#402): the owner session's answer to a `neighbourhood`, `details` or `find` as a source gives it: the fields
@@ -785,13 +796,22 @@ impl Source {
         Value::Object(v).to_string()
     }
 
-    fn answered_by_source(&self, input: &str, answer: String) -> String {
+    fn answered_by_source(&self, input: &str, answer: String, capped: Option<u64>) -> String {
         let op = crate::protocol::peek_field(input, "op");
         let answer = match op.as_ref().and_then(Value::as_str) {
             Some(op @ ("neighbourhood" | "details" | "find")) => Self::source_answer(answer, op),
             _ => answer,
         };
+        let answer = match capped {
+            Some(cap) => with_field(answer, "maxStepsCapped", &cap.to_string()),
+            None => answer,
+        };
         with_field(answer, "sourceRevision", &self.revision.to_string())
+    }
+
+    /// Provisional (#443): the request the owner session runs for `input` (see `owner_request`), and the cap if it was lowered.
+    fn request_for<'a>(&self, input: &'a str) -> (std::borrow::Cow<'a, str>, Option<u64>) {
+        Self::owner_request(input, self.owner.key_index_applies(), SOURCE_READ_STEPS)
     }
 
     /// Provisional (#366): a read of the source with it held shared, any number at once; the text `read` gives. `None` when the
@@ -800,15 +820,17 @@ impl Source {
         if !Self::is_read(input) {
             return None;
         }
-        let answer = self.owner.run_shared(&Self::owner_request(input))?;
-        Some(self.answered_by_source(input, answer))
+        let (request, capped) = self.request_for(input);
+        let answer = self.owner.run_shared(&request)?;
+        Some(self.answered_by_source(input, answer, capped))
     }
 
     /// Provisional (#408): builds what `read_shared` of this request finds missing (see `EngineSession::prepare_read`), so that
     /// the source is held exclusively for the builds and not for the read.
     pub fn prepare_read(&mut self, input: &str) {
         if Self::is_read(input) {
-            self.owner.prepare_read(&Self::owner_request(input));
+            let (request, _) = self.request_for(input);
+            self.owner.prepare_read(&request);
         }
     }
 
@@ -823,8 +845,9 @@ impl Source {
         if let Some(answer) = self.read_shared(input) {
             return answer;
         }
-        let answer = self.owner.run(&Self::owner_request(input));
-        self.answered_by_source(input, answer)
+        let (request, capped) = self.request_for(input);
+        let answer = self.owner.run(&request);
+        self.answered_by_source(input, answer, capped)
     }
 
     /// The content (shared by every view's reads).
@@ -2102,5 +2125,43 @@ mod tests {
     fn sources_and_views_are_send_and_sync() {
         assert_send_sync::<Source>();
         assert_send_sync::<View>();
+    }
+
+    #[test]
+    fn a_source_read_budgets_a_key_find_unless_the_index_answers_it() {
+        let req = |v: Value| v.to_string();
+        let find = req(json!({"op": "find", "query": "a", "key": "owner"}));
+        let steps = |out: &(std::borrow::Cow<str>, Option<u64>)| {
+            serde_json::from_str::<Value>(&out.0).unwrap()["maxSteps"].clone()
+        };
+        // The index applies: no budget, as before.
+        let by_index = Source::owner_request(&find, true, 16);
+        assert!(matches!(by_index.0, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(by_index.1, None);
+        // The index does not apply (properties loaded on demand, or the graph's reads do not): the default budget.
+        assert_eq!(steps(&Source::owner_request(&find, false, 16)), json!(16));
+        // Without a key a find is budgeted whatever the index.
+        let plain = req(json!({"op": "find", "query": "a"}));
+        assert_eq!(steps(&Source::owner_request(&plain, true, 16)), json!(16));
+        // A named budget is kept; one above the cap is lowered to it and reported.
+        let named = req(json!({"op": "find", "query": "a", "key": "owner", "maxSteps": 7}));
+        assert_eq!(Source::owner_request(&named, false, 16).0, named);
+        let huge = req(json!({"op": "details", "nodeId": "a", "maxSteps": u64::MAX}));
+        let (lowered, capped) = Source::owner_request(&huge, false, 16);
+        assert_eq!(capped, Some(SOURCE_READ_STEPS_MAX));
+        assert_eq!(
+            serde_json::from_str::<Value>(&lowered).unwrap()["maxSteps"],
+            json!(SOURCE_READ_STEPS_MAX)
+        );
+        // A query has its own limits.
+        assert_eq!(
+            Source::owner_request(
+                &req(json!({"op": "query", "query": "MATCH (n) RETURN n"})),
+                false,
+                16
+            )
+            .1,
+            None
+        );
     }
 }

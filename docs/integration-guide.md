@@ -1134,9 +1134,10 @@ await source.cache({leaseToken: leased.lease.token, request});                  
   drawing: no `shownAs`, `bounds`, `collapsed`, `route` (of a node, an edge or a drawn line), and for `neighbourhood` no `visible` and
   `distance`; ids, kinds, labels, parents, children, descendants, incoming and outgoing counts, properties (and `contentRevision`) are there.
   Every answer names `sourceRevision`. A source read never lays anything out and takes no write lock: reads run together. Their work
-  is bounded: without `maxSteps` a read runs under 16 000 000 steps, a larger `maxSteps` is lowered to 256 000 000, and over the budget
-  the read fails (or with `overBudget: "answer"` answers what the budget allowed with `truncated: true`); a `find` with `key` and no
-  `maxSteps` is answered from the property index. Unresolved edges are not in the source's graph (excluded when it is opened), so they
+  is bounded: without `maxSteps` a read runs under 16 000 000 steps, a larger `maxSteps` is lowered to 256 000 000 (the answer then
+  carries `maxStepsCapped: 256000000`, and only then), and over the budget the read fails (or with `overBudget: "answer"` answers what
+  the budget allowed with `truncated: true`); a `find` with `key` and no `maxSteps` is answered from the property index, and one the
+  index cannot answer (properties loaded on demand, or a graph whose reads do not apply) runs under the default budget. Unresolved edges are not in the source's graph (excluded when it is opened), so they
   are not edges to ask about. `trace` and the other reads still belong to a view. In TypeScript the answers are `SourceNeighbourhoodAnswer`,
   `SourceDetailsAnswer` and `SourceFindAnswer` (the generated contract types without those fields).
 - `cache.view(sourceId, {controller})` in `@arqlet/engine-client` (the source cache that keeps one session per source next to
