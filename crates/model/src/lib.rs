@@ -2936,6 +2936,12 @@ pub struct LayoutOptions {
     /// route can run over a carried one). Without it nothing is checked for. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle_strict: bool,
+    /// Provisional (ADR 0037): with `localToggle`, a toggle whose new routes find no way around the boxes of their area (or
+    /// whose shared lines the tracks cannot separate) widens the channels around those routes inside the area instead of
+    /// being declined: the boxes beyond a cut move on by whole tracks, the areas above grow like for an opened container,
+    /// and the toggle is tried again (at most three times). Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_toggle_widen: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3559,6 +3565,7 @@ impl Default for LayoutOptions {
             fixed_blocks: false,
             local_toggle: false,
             local_toggle_strict: false,
+            local_toggle_widen: false,
             continue_patch: false,
             continue_toggle: false,
             pins_in_single_pass: false,

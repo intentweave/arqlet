@@ -198,10 +198,15 @@ fn main() {
         // The full shared-line check of the result is off by default; `strict-` in front of a configuration turns it on (the
         // local check against new shared lines is part of `localToggle` itself since ADR 0037's second measurement).
         local_toggle_strict: config.starts_with("strict-"),
+        // `widen-` in front of a configuration turns on the widening of channels (`localToggleWiden`).
+        local_toggle_widen: config.starts_with("widen-"),
         ..options.clone()
     };
     let config_name = config.clone();
-    let config = config.trim_start_matches("strict-").to_string();
+    let config = config
+        .trim_start_matches("strict-")
+        .trim_start_matches("widen-")
+        .to_string();
     match config.as_str() {
         "lift" => on_options.lift_edges = Some(arqlet_model::LiftEdges::On),
         // Lifted, and the local path also in views below the lifting threshold.
@@ -240,7 +245,17 @@ fn main() {
         .collect();
     containers.sort();
     let step = containers.len().div_ceil(max.max(1)).max(1);
-    let sample: Vec<&str> = containers.iter().copied().step_by(step).collect();
+    // `TOGGLE_OFFSET=n` starts the sample n containers later (another sample of the same view).
+    let offset: usize = std::env::var("TOGGLE_OFFSET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let sample: Vec<&str> = containers
+        .iter()
+        .copied()
+        .skip(offset)
+        .step_by(step)
+        .collect();
     let t_import = Instant::now();
     let imported = arqlet_runtime::import_graph_with(graph.clone(), 10_000, &on_options);
     let import_ms = t_import.elapsed().as_secs_f64() * 1000.;
