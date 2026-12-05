@@ -198,6 +198,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_reads.rs"]
+mod source_reads;
 #[path = "sparse_stress.rs"]
 mod sparse_stress;
 #[path = "stable_order.rs"]
@@ -218,8 +220,6 @@ mod view_cache;
 mod view_catchup;
 #[path = "view_layout_on_demand.rs"]
 mod view_layout_on_demand;
-#[path = "source_reads.rs"]
-mod source_reads;
 #[path = "view_ops.rs"]
 mod view_ops;
 #[path = "view_props.rs"]

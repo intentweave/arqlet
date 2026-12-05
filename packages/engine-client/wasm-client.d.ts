@@ -95,7 +95,7 @@ export interface OpenSourceOptions {
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
-import type {DetailsAnswer, EdgeDetails, FindAnswer, FindMatch, LensDefinition, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
+import type {EdgeDetails, FindMatch, LensDefinition, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
 export type {LensDefinition};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */

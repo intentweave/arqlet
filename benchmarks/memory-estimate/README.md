@@ -47,6 +47,9 @@ Without a recalibration the estimate may fall below the peaks of the changed cod
   source graph (`omitSource` on the import, the graph beside the snapshot as `source`), the request #247 reads in one pass.
 - `rss.py`: the resident memory of `layout-command` per request, next to the estimate. Natively the estimate stands for
   the counted heap, and the resident memory can be several times that.
+- `fit.py content ROWS.jsonl [BEFORE]`: the content's constant (`CONTENT_PER_PAYLOAD_BYTE`) from the `ROW` lines of
+  `../session-memory/src/bin/content-memory.rs` (counted heap of the content per byte of payload JSON); the current rows and fit are in
+  `benchmarks/results/content-estimate-20261205.md` (model 3).
 - `check_tables.py FIT_OUTPUT`: checks that the tables in `estimate.rs` are what `fit.py report` printed.
 - `fit.py`: the layout model, the coefficients per kind of operation, place and target, the structural floor, the margin
   (`MARGIN`, as in the engine), and the reports.

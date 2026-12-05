@@ -143,8 +143,7 @@ fn find_lists_ids_kinds_labels_and_parents() {
     assert_eq!((&m["kind"], &m["label"]), (&json!("file"), &json!("alpha")));
     assert!(m.get("shownAs").is_none(), "{found}");
     // By a property key, through the property index.
-    let set =
-        json!({"op": "payload", "set": {"nodes": {"b": {"owner": "Bob"}, "x": {"owner": "Bobby"}}}});
+    let set = json!({"op": "payload", "set": {"nodes": {"b": {"owner": "Bob"}, "x": {"owner": "Bobby"}}}});
     ok(parse(&s.source_run(1, &set.to_string())));
     let by_key = ok(read(
         &s,
@@ -253,10 +252,7 @@ fn a_read_names_the_revision_and_sees_the_writes() {
     ok(parse(&s.source_run(1, &w2.to_string())));
     let seen = ok(read(&s, json!({"op": "details", "nodeId": "n2"})));
     assert_eq!(seen["sourceRevision"], 3);
-    let view = parse(&s.view_run(
-        1,
-        &json!({"op": "details", "nodeId": "n2"}).to_string(),
-    ));
+    let view = parse(&s.view_run(1, &json!({"op": "details", "nodeId": "n2"}).to_string()));
     assert_eq!(view["sourceRevision"], 3);
     assert!(view["node"].get("shownAs").is_some());
 }

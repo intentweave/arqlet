@@ -1,0 +1,12 @@
+{"countedBytes":1522154,"nodes":10000,"order":"interleaved","payloadBytes":811469,"schema":"uniform5","sessionEstimateBytes":1189118}
+{"countedBytes":3401965,"nodes":10000,"order":"interleaved","payloadBytes":3210532,"schema":"uniform20","sessionEstimateBytes":3067633}
+{"countedBytes":6684334,"nodes":10000,"order":"interleaved","payloadBytes":1934938,"schema":"mixed","sessionEstimateBytes":6348770}
+{"countedBytes":6684334,"nodes":10000,"order":"blocks","payloadBytes":1934938,"schema":"mixed","sessionEstimateBytes":6348770}
+{"countedBytes":13499402,"nodes":100000,"order":"interleaved","payloadBytes":8414660,"schema":"uniform5","sessionEstimateBytes":10858270}
+{"countedBytes":31897933,"nodes":100000,"order":"interleaved","payloadBytes":33215944,"schema":"uniform20","sessionEstimateBytes":29255505}
+{"countedBytes":64656110,"nodes":100000,"order":"interleaved","payloadBytes":19751850,"schema":"mixed","sessionEstimateBytes":62012450}
+{"countedBytes":20595422,"nodes":100000,"order":"blocks","payloadBytes":19751850,"schema":"mixed","sessionEstimateBytes":17951762}
+{"countedBytes":157143474,"nodes":1000000,"order":"interleaved","payloadBytes":87146570,"schema":"uniform5","sessionEstimateBytes":131712198}
+{"countedBytes":340514765,"nodes":1000000,"order":"interleaved","payloadBytes":343554959,"schema":"uniform20","sessionEstimateBytes":315082193}
+{"countedBytes":668297462,"nodes":1000000,"order":"interleaved","payloadBytes":201780602,"schema":"mixed","sessionEstimateBytes":642863658}
+{"countedBytes":221796854,"nodes":1000000,"order":"blocks","payloadBytes":201780602,"schema":"mixed","sessionEstimateBytes":196363050}

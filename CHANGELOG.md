@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Reads without a view: `neighbourhood`, `details` and `find` on a source (#402; provisional).** `source.read` (`sourceRead` in the protocol and the backend's allowlist; `@arqlet/node`, the WASM client and the worker client) answers the three
+  reads on the whole graph at the source's revision (`sourceRevision`), under the read lock, without opening or laying out a view. The answers are those of a view without the fields that describe a drawing (`shownAs`, `bounds`, `collapsed`, `route`, and
+  `visible` and `distance` of `neighbourhood`); typed as `SourceNeighbourhoodAnswer`, `SourceDetailsAnswer` and `SourceFindAnswer`. They run under a default work budget of 16 000 000 steps (`maxSteps` above 256 000 000 is lowered; `overBudget: "answer"` truncates deterministically).
+  ADR 0033, addendum on views over a source; tests `source_reads::`.
+- **The content estimate is recalibrated for the columnar store (#344 item 1).** `CONTENT_PER_PAYLOAD_BYTE` 16.0 to 3.5 and the estimate model version 2 to 3: the `content` part of a `change` estimate was 5.3 to 19.2 times the counted heap of the content, now 1.17 to 4.2 times, never below
+  on 12 rows (`benchmarks/results/content-estimate-20261205.md`; `fit.py content`, and `content-memory` prints the rows). Estimates of requests without a payload are unchanged.
+
 - **Lens views share the graph; reads, focus and depth on a lens view (#376, #356; provisional).** The overview hierarchy of a session or lens view no longer holds a copy of the graph's nodes with its groups: it holds the groups, the references and the positions of the resolved edges, its ids name the source's nodes by index
   (`arqlet_layout::overview::Ids`), its key holds a digest of the groups, and the last places are numbers instead of a JSON value. A laid-out lens view costs a third of the source instead of all of it (Apple M3, loaded, `benchmarks/results/lenses-shared-20261205.md`: 100k nodes 119, 97 and 101 MB
   become 40, 30 and 40 MB beside a 108 MB source; 500k nodes 593, 478 and 500 MB become 195, 142 and 197 MB beside 530 MB; first-overview times unchanged within the noise). Answers are unchanged (test `lens_views::` compares with sessions byte for byte, with edge data, a bus line and weights); the
