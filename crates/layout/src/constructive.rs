@@ -137,6 +137,7 @@ pub fn construct_ordered(
         None,
         &[],
         None,
+        None,
     )
 }
 
@@ -273,6 +274,7 @@ pub fn construct_planned_from(
         None,
         &[],
         preparation.filter(|p| p.fits(boxes, ports, spacing)),
+        None,
     )
 }
 
@@ -288,6 +290,7 @@ pub fn construct_planned_subset(
     plans: &LayeredPlans,
     only: &BTreeSet<String>,
     fixed: &[Route],
+    step_limit: Option<u64>,
 ) -> Construction {
     construct_with(
         graph,
@@ -300,6 +303,7 @@ pub fn construct_planned_subset(
         Some(only),
         fixed,
         None,
+        step_limit,
     )
 }
 
@@ -315,8 +319,12 @@ fn construct_with(
     only: Option<&BTreeSet<String>>,
     fixed: &[Route],
     preparation: Option<Preparation>,
+    step_limit: Option<u64>,
 ) -> Construction {
-    let work = RefCell::new(ConstructionCounters::default());
+    let work = RefCell::new(ConstructionCounters {
+        step_limit,
+        ..ConstructionCounters::default()
+    });
     let parents = parents_of(graph);
     let containers = containers_of(graph);
     let assigned: Vec<Segment> = fixed.iter().flat_map(|r| segments_of(&r.points)).collect();
@@ -2180,6 +2188,9 @@ fn lane_changes_in(
     window: bool,
     work: &RefCell<ConstructionCounters>,
 ) -> Option<Vec<((f64, f64), f64, f64)>> {
+    if work.borrow().exhausted {
+        return None;
+    }
     let (x_gaps, y_gaps) = search_gaps(p.gaps(track), p.from, p.to, track, window);
     let empty_index = BoxIndex::new(&[]);
     let bare = Lookup {
@@ -2520,6 +2531,11 @@ fn monotone_path(
     window: bool,
     work: &RefCell<ConstructionCounters>,
 ) -> Option<Vec<(f64, f64)>> {
+    // Work budget: once a search was refused, the rest of the edges build no lookups (the toggle declines anyway). Never set
+    // without a limit, so the default path is unchanged.
+    if work.borrow().exhausted {
+        return None;
+    }
     let (x_gaps, y_gaps) = search_gaps(gaps, from, to, track, window);
     // Every step of the search lies between the ends along the flow (`from` to `to` on the main axis); a segment whose box
     // (with the track spacing) misses that range cannot meet a step, so only the others are indexed. The answers are those
@@ -2761,9 +2777,27 @@ fn search_on(
     track: f64,
     work: &RefCell<ConstructionCounters>,
 ) -> Option<Vec<(f64, f64)>> {
+    // Work budget (provisional, `localToggle`): a pre-check by an estimate of the cells (columns times lanes plus the ends: the
+    // search allocates `n * m` and the transitions come on top, so this is approximate and may refuse a search that would just
+    // have fit, or run one that ends a few steps over; the in-search check in `search_on_counted` is the exact stop). A search that would take the constructor's steps over the limit is not run.
+    {
+        let estimate = xs.len().saturating_mul(ys.len() + 2);
+        let mut w = work.borrow_mut();
+        if w.step_limit
+            .is_some_and(|l| w.steps().saturating_add(estimate as u64) > l)
+        {
+            w.exhausted = true;
+            return None;
+        }
+    }
     let started = crate::stage_timer_start();
     let mut counted = ConstructionCounters::default();
     counted.searches = 1;
+    {
+        // The search stops by itself (finds no way) when it takes the constructor over its limit.
+        let w = work.borrow();
+        counted.step_limit = w.step_limit.map(|l| l.saturating_sub(w.steps()));
+    }
     let result = search_on_counted(lookup, vertical, from, to, xs, ys, track, &mut counted);
     counted.failed_searches = usize::from(result.is_none());
     counted.search_nanos = crate::elapsed_nanos(started);
@@ -2774,8 +2808,8 @@ fn search_on(
             edge: context.0.to_string(),
             phase: context.1,
             failed: result.is_none(),
-            states: counted.states,
-            transitions: counted.transitions,
+            states: counted.states as usize,
+            transitions: counted.transitions as usize,
         });
     #[cfg(not(feature = "benchmark-timings"))]
     let _ = context;
@@ -2830,7 +2864,7 @@ fn search_on_counted(
     }
     let n = xs.len();
     let m = ys.len();
-    work.states += n * m;
+    work.states += (n as u64) * (m as u64);
     // The first step (from the start to the first corridor) and the last (from the last corridor to the end) lie on the ends'
     // own lanes whatever the way between them; when either is blocked there is no way, and the search is not run.
     if !clear(from, (xs[0], from.1)) || !clear((xs[n - 1], to.1), to) {
@@ -2911,6 +2945,10 @@ fn search_on_counted(
             xs[0] - from.0 + between(&lane_crossings[start_lane], from.0, xs[0]);
     }
     for k in 0..n {
+        if work.step_limit.is_some_and(|l| work.steps() > l) {
+            work.exhausted = true;
+            return None;
+        }
         for j in 0..m {
             if arrive[k][j] < inf {
                 depart[k][j] = arrive[k][j];
@@ -3112,9 +3150,11 @@ fn change_lanes_sweep(
             if !piece[j - 1] {
                 set.clear();
             }
+            work.tie_work += set.len() as u64;
             from_below[j] = pick(&set, j);
         }
         if arrive[j] < inf {
+            work.tie_work += set.len() as u64;
             push(&mut set, arrive[j] - ys[j] - CROSS * low[j] as f64, j);
         }
     }
@@ -3125,9 +3165,11 @@ fn change_lanes_sweep(
             if !piece[j] {
                 set.clear();
             }
+            work.tie_work += set.len() as u64;
             from_above[j] = pick(&set, j);
         }
         if arrive[j] < inf {
+            work.tie_work += set.len() as u64;
             push(&mut set, arrive[j] + ys[j] + CROSS * high[j] as f64, j);
         }
     }
@@ -3741,6 +3783,74 @@ mod tests {
         assert_eq!(work.failed_searches, 1);
         assert_eq!(work.states, 2);
         assert_eq!(work.transitions, 1);
+    }
+
+    #[test]
+    fn a_search_over_a_zero_step_limit_is_not_run() {
+        let empty = BoxIndex::new(&[]);
+        let lookup = Lookup {
+            obstacles: &[],
+            obstacle_index: &empty,
+            assigned: &[],
+            assigned_index: &empty,
+            crossed: &[],
+            crossed_index: &empty,
+        };
+        // Through `search_on`: refused before it runs, and `exhausted` says why.
+        let work = RefCell::new(ConstructionCounters {
+            step_limit: Some(0),
+            ..ConstructionCounters::default()
+        });
+        assert!(search_on(
+            ("test", "test"),
+            &lookup,
+            false,
+            (0., 0.),
+            (100., 10.),
+            vec![50.],
+            vec![],
+            6.,
+            &work,
+        )
+        .is_none());
+        {
+            let w = work.borrow();
+            assert!(w.exhausted);
+            assert_eq!(w.steps(), 0);
+            assert_eq!(w.searches, 0);
+        }
+        // Through `search_on_counted`: stops by itself once the steps pass the limit.
+        let mut counted = ConstructionCounters {
+            step_limit: Some(0),
+            ..ConstructionCounters::default()
+        };
+        assert!(search_on_counted(
+            &lookup,
+            false,
+            (0., 0.),
+            (100., 10.),
+            vec![50.],
+            vec![],
+            6.,
+            &mut counted,
+        )
+        .is_none());
+        assert!(counted.exhausted);
+        // Without a limit the same search runs and sets nothing.
+        let work = RefCell::new(ConstructionCounters::default());
+        assert!(search_on(
+            ("test", "test"),
+            &lookup,
+            false,
+            (0., 0.),
+            (100., 10.),
+            vec![50.],
+            vec![],
+            6.,
+            &work,
+        )
+        .is_some());
+        assert!(!work.borrow().exhausted);
     }
 
     #[test]

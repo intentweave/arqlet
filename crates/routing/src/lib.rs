@@ -2294,6 +2294,10 @@ fn repair_raw(
             let Some(edge) = edges.get(route.id.as_str()) else {
                 return route.clone();
             };
+            // Work budget (`localToggle`): past the limit no obstacles or grids are built for the rest (never set by default).
+            if counters.over_limit() {
+                return route.clone();
+            }
             // Most routes run into nothing: only the nodes whose grown box meets the route's box can be hit, so the obstacles of all
             // the others are built only for a route that does hit one (the grid search needs them all).
             let skip = excluded_with(&info, edge);
@@ -2457,7 +2461,7 @@ fn grid_route(
     *counters
         .legacy_grid_pops_by_route
         .entry(route.id.clone())
-        .or_default() += counters.legacy_grid_pops - before;
+        .or_default() += (counters.legacy_grid_pops - before) as usize;
     found
 }
 
@@ -2807,6 +2811,9 @@ fn search_turns(
             break;
         }
         counters.legacy_grid_pops += 1;
+        if counters.over_limit() {
+            break;
+        }
         if cost != costs[state] {
             continue;
         }
@@ -2949,6 +2956,9 @@ fn search_grid(
             break;
         }
         counters.legacy_grid_pops += 1;
+        if counters.over_limit() {
+            break;
+        }
         if cost != costs[i] {
             continue;
         }
@@ -4798,5 +4808,39 @@ mod search_corner_tests {
             length(&circle),
             length(&rectangle)
         );
+    }
+
+    /// Work budget (`localToggle`): with the router's limit passed, `repair_raw` draws nothing more (no obstacles, no grid) and
+    /// returns the routes as they are; without a limit the same route is repaired round the box.
+    #[test]
+    fn repair_stops_when_the_step_limit_is_passed() {
+        let (graph, rects) = scene(NodeShape::Rect);
+        let through = Route::new(
+            "ab",
+            [(20., 5.), (300., 5.)]
+                .iter()
+                .map(|&(x, y)| Point { x, y })
+                .collect(),
+        );
+        let params = Params::default();
+        let mut free = channel::SearchCounters::default();
+        let drawn = repair_raw(&graph, &rects, &[through.clone()], params, &mut free);
+        assert_ne!(drawn[0].points, through.points);
+        assert!(free.legacy_grid_pops > 0);
+        // A limit of zero with a step already taken: the route is left alone and no grid is searched.
+        let mut limited = channel::SearchCounters::default();
+        limited.expansions = 1;
+        limited.step_limit = Some(0);
+        assert!(limited.over_limit());
+        let kept = repair_raw(&graph, &rects, &[through.clone()], params, &mut limited);
+        assert_eq!(kept[0].points, through.points);
+        assert_eq!(limited.legacy_grid_pops, 0);
+        // A grid search started over the limit stops at its first pop.
+        let outline = obstacle_with(false, &rects["x"], NodeShape::Rect, params);
+        let mut at_limit = channel::SearchCounters::default();
+        at_limit.step_limit = Some(0);
+        let found = grid_route(&through, &[&outline], &[false], params, &mut at_limit);
+        assert!(found.is_none());
+        assert!(at_limit.legacy_grid_pops <= 1);
     }
 }

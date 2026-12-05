@@ -550,3 +550,49 @@ fn random_streams_pass_the_gates_or_decline_to_the_default() {
     assert!(kept > 0, "kept {kept}");
     eprintln!("local {local}, kept {kept}, declined {declined_n}");
 }
+
+fn steps_of(note: &str) -> u64 {
+    let tail = note.rsplit(", ").next().unwrap();
+    tail.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// The work budget of ADR 0037 holds for a patch too: over it the patch declines (with the reason) and is the default result;
+/// the steps are the same in every run.
+#[test]
+fn a_patch_over_its_work_budget_declines_to_the_default() {
+    let mut options = options(true);
+    options.level_of_detail.as_mut().unwrap().depth = Some(2);
+    let s = arqlet_runtime::import_graph_with(graph(), 1000, &options).unwrap();
+    // A patch whose construction searches (a few edges between functions of different files).
+    let mut found = None;
+    for k in 0..12 {
+        let p = patch_of(json!({"edges": [
+            {"id": "te", "kind": "calls", "source": format!("p0f0s{}", k % 4), "target": format!("p{}f2s{}", k % 6, (k + 1) % 4)},
+            {"id": "te2", "kind": "calls", "source": format!("p1f1s{}", k % 4), "target": format!("p{}f0s{}", (k + 2) % 6, k % 4)}]}));
+        let r = apply(&s, &p).unwrap();
+        if let Some(note) = local_note(&r).filter(|n| n.starts_with("Local patch: ")) {
+            if steps_of(&note) > 1 {
+                found = Some((p, note));
+                break;
+            }
+        }
+    }
+    let (p, note) = found.expect("a patch that takes steps");
+    assert_eq!(local_note(&apply(&s, &p).unwrap()), Some(note.clone()));
+    let used = steps_of(&note);
+    let off = default_of(&s, &p);
+    for limit in [0u64, 1, used - 1] {
+        arqlet_layout::set_local_toggle_budget_total(Some(limit));
+        let r = apply(&s, &p);
+        arqlet_layout::set_local_toggle_budget_total(None);
+        let r = r.unwrap();
+        let reason = declined(&r).expect("declined");
+        assert!(reason.contains("work budget"), "{reason}");
+        assert_eq!(r.boxes, off.boxes);
+        assert_eq!(routes_json(&r), routes_json(&off));
+    }
+    arqlet_layout::set_local_toggle_budget_total(Some(used));
+    let exact = apply(&s, &p).unwrap();
+    arqlet_layout::set_local_toggle_budget_total(None);
+    assert!(is_local(&exact));
+}
