@@ -695,3 +695,6 @@ G1 line-node hits above the fresh layout; G2 geometry issues above the fresh lay
 
 Errors / timeouts: 0
 
+## Review fix of `nudge_apart` (PR #438), re-run
+
+The nudge now edits a copy of the mover and writes it back only on success (a failed nudge no longer leaves jogs behind), jogs need fewer overlaps with the other route like the segment moves, the checks run cheapest first and a candidate meets only the routes whose bounds meet its own, and the hit counter (`arqlet_routing::NodeHitCounter`) builds its edge and parent maps once. Re-run on the same machine (Apple M3, release, `lift`, medium views and synthetic-12k, load averages 29 / 31 on the shared machine, single measurements): local shares unchanged in every scenario (medium 95.8 / 97.0 / 94.0 %, 12k 100 / 90 / 58.3 %), G4 net-new 0 (17 of the medium toggles above the fresh layout, all inherited), medians of the local time within noise of the run above (medium collapsed 2.13 against 2.18 ms, 12k collapsed 143.2 against 143.5 ms, 12k open-all 2665 against 2615 ms). No change of the numbers above.
