@@ -180,5 +180,373 @@ fn what_changes_geometry_takes_the_layout() {
         ),
     )
     .unwrap();
-    assert!(note(&r, "Local patch").is_none());
+    assert_ne!(
+        note(&r, "Local patch").as_deref(),
+        Some(LOCAL_PATCH_PROPERTY_ONLY)
+    );
+}
+
+fn local_note(s: &Snapshot) -> Option<String> {
+    note(s, "Local patch")
+}
+
+fn is_local(s: &Snapshot) -> bool {
+    local_note(s).is_some_and(|n| !n.starts_with("Local patch declined"))
+}
+
+fn declined(s: &Snapshot) -> Option<String> {
+    note(s, "Local patch declined")
+}
+
+/// The patch without the option, on the same drawing: what the default path draws.
+fn default_of(s: &Snapshot, p: &GraphPatch) -> Snapshot {
+    patch_off(s, p).expect("default patch")
+}
+
+fn patch_off(s: &Snapshot, p: &GraphPatch) -> Result<Snapshot, String> {
+    let mut off = s.clone();
+    off.options.local_patch = false;
+    apply(&off, p)
+}
+
+/// A local drawing is a valid one: one route per resolved edge, orthogonal, between the ports of its edge.
+fn assert_valid(s: &Snapshot, what: &str) {
+    let routed = s.graph.edges.iter().filter(|e| e.target.is_some()).count();
+    assert_eq!(s.routes.len(), routed, "{what}: a route for each edge");
+    for r in &s.routes {
+        for w in r.points.windows(2) {
+            let d = |a: f64, b: f64| (a - b).abs();
+            assert!(
+                d(w[0].x, w[1].x) < 1e-6 || d(w[0].y, w[1].y) < 1e-6,
+                "{what}: slanted route {}",
+                r.id
+            );
+        }
+        for (end, at) in [("source", r.points.first()), ("target", r.points.last())] {
+            let port = s
+                .resolved_ports
+                .iter()
+                .find(|p| p.edge_id == r.id && p.endpoint == end)
+                .unwrap_or_else(|| panic!("{what}: no port for {}", r.id));
+            let at = at.unwrap();
+            assert!(
+                (at.x - port.position.x).abs() < 1e-6 && (at.y - port.position.y).abs() < 1e-6,
+                "{what}: route {} not at its {end} port",
+                r.id
+            );
+        }
+    }
+}
+
+fn hard(s: &Snapshot) -> usize {
+    let m = arqlet_layout::published_metrics(s).expect("metrics");
+    arqlet_layout::hard_violations(&m, s.options.required_clearance.is_some())
+}
+
+fn hits(s: &Snapshot) -> usize {
+    arqlet_layout::published_metrics(s)
+        .expect("metrics")
+        .line_node_hits
+}
+
+fn json_of<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap()
+}
+
+fn routes_json(s: &Snapshot) -> String {
+    serde_json::to_string(&s.routes).unwrap()
+}
+
+#[test]
+fn a_local_patch_builds_on_the_touched_area() {
+    let s = import(true);
+    // A node and an edge in an open package, an edge between two packages that exist already, a removed edge, a removed
+    // container, a node at the top: all continue the drawing.
+    for (p, what) in [
+        (
+            json!({"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": "p0"}],
+                   "edges": [{"id": "ne", "kind": "calls", "source": "n1", "target": "p0f1s0"}]}),
+            "node and edge in a package",
+        ),
+        (
+            json!({"edges": [{"id": "ne", "kind": "calls", "source": "p0f0s0", "target": "p3f1s0"}]}),
+            "edge across packages",
+        ),
+        (json!({"removeEdges": ["x0"]}), "removed edge"),
+        (json!({"removeNodes": ["p2f1"]}), "removed file"),
+        (
+            json!({"nodes": [{"id": "top", "kind": "fn", "label": "top"}]}),
+            "node at the top",
+        ),
+    ] {
+        let p = patch_of(p);
+        let r = apply(&s, &p).unwrap();
+        assert!(is_local(&r), "{what}: {:?}", r.layout_diagnostics);
+        assert_valid(&r, what);
+        assert_eq!(r.revision, s.revision + 1);
+        assert_eq!(r.layout_version, s.layout_version + 1);
+        // The next patch continues from it.
+        let again = apply(&r, &patch_of(json!({"removeEdges": ["y1"]}))).unwrap();
+        assert!(
+            is_local(&again),
+            "{what}: next {:?}",
+            again.layout_diagnostics
+        );
+        assert_valid(&again, what);
+    }
+}
+
+#[test]
+fn a_write_the_view_does_not_show_keeps_the_drawing() {
+    let s = import(true);
+    // A node in a closed file with an edge to a function of another package: the packages are joined already.
+    let p = patch_of(
+        json!({"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": "p0f0"}],
+        "edges": [{"id": "ne", "kind": "calls", "source": "n1", "target": "p1f1s0"}]}),
+    );
+    let r = apply(&s, &p).unwrap();
+    assert_eq!(
+        local_note(&r).as_deref(),
+        Some("Local patch: the view did not change, the drawing is kept")
+    );
+    assert_eq!(r.boxes, s.boxes);
+    assert_eq!(routes_json(&r), routes_json(&s));
+    let source = r.source_graph.as_deref().unwrap();
+    assert!(source.nodes.iter().any(|n| n.id == "n1"));
+    assert!(source.edges.iter().any(|e| e.id == "ne"));
+}
+
+#[test]
+fn what_it_cannot_continue_is_declined_with_the_default_result() {
+    let s = import(true);
+    // A node that moves to another container: declined, and the drawing is the one the default path makes.
+    let p = patch_of(json!({"changeNodes": [{"id": "p0f0", "parentId": "p1"}]}));
+    let r = apply(&s, &p).unwrap();
+    let reason = declined(&r).expect("declined");
+    assert!(reason.contains("moved to another container"), "{reason}");
+    let off = default_of(&s, &p);
+    assert_eq!(r.boxes, off.boxes);
+    assert_eq!(routes_json(&r), routes_json(&off));
+    assert_eq!(json_of(&r.graph), json_of(&off.graph));
+    // A view that does not lift its edges is declined, with the reason.
+    let plain = arqlet_runtime::import_graph_with(
+        graph(),
+        1000,
+        &LayoutOptions {
+            local_patch: true,
+            ..LayoutOptions::default()
+        },
+    )
+    .unwrap();
+    let r = apply(&plain, &patch_of(json!({"removeEdges": ["x0"]}))).unwrap();
+    assert!(
+        declined(&r).unwrap().contains("does not lift"),
+        "{:?}",
+        r.layout_diagnostics
+    );
+}
+
+#[test]
+fn a_stale_request_is_refused() {
+    let s = import(true);
+    let p = patch_of(json!({"removeEdges": ["x0"]}));
+    let r = apply(&s, &p).unwrap();
+    assert!(patch_snapshot(&r, s.revision, s.layout_version, &p).is_err());
+    assert!(patch_snapshot(&r, r.revision, s.layout_version, &p).is_err());
+}
+
+#[test]
+fn the_answer_does_not_depend_on_threads() {
+    let s = serde_json::to_value(import(true)).unwrap();
+    let call = |threads: u64| -> Value {
+        let r = json!({"op": "patch", "snapshot": s, "threads": threads,
+            "patch": {"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": "p0"}],
+                      "edges": [{"id": "ne", "kind": "calls", "source": "n1", "target": "p0f1s0"}]},
+            "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]});
+        serde_json::from_str(&arqlet_runtime::dispatch(&r.to_string())).unwrap()
+    };
+    let (one, four) = (call(1), call(4));
+    assert_eq!(one["ok"], true, "{one}");
+    assert!(one["snapshot"]["layoutDiagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d.as_str().unwrap().starts_with("Local patch:")));
+    assert_eq!(one, four);
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % bound.max(1)
+    }
+}
+
+/// The source of a random stream: what the next write may name.
+struct Model {
+    parent: std::collections::BTreeMap<String, Option<String>>,
+    edges: std::collections::BTreeMap<String, (String, String)>,
+    next: usize,
+}
+
+impl Model {
+    fn of(g: &Graph) -> Model {
+        Model {
+            parent: g
+                .nodes
+                .iter()
+                .map(|n| (n.id.clone(), n.parent_id.clone()))
+                .collect(),
+            edges: g
+                .edges
+                .iter()
+                .filter_map(|e| Some((e.id.clone(), (e.source.clone(), e.target.clone()?))))
+                .collect(),
+            next: 0,
+        }
+    }
+    fn leaves(&self) -> Vec<String> {
+        let parents: std::collections::BTreeSet<&str> =
+            self.parent.values().flatten().map(String::as_str).collect();
+        self.parent
+            .keys()
+            .filter(|k| !parents.contains(k.as_str()))
+            .cloned()
+            .collect()
+    }
+    /// One random write (and the model after it).
+    fn write(&mut self, rng: &mut Rng) -> Option<Value> {
+        self.next += 1;
+        let t = self.next;
+        let leaves = self.leaves();
+        let containers: Vec<String> = self
+            .parent
+            .keys()
+            .filter(|k| !leaves.contains(k))
+            .cloned()
+            .collect();
+        let pick = |v: &[String], rng: &mut Rng| v[rng.next(v.len())].clone();
+        match rng.next(8) {
+            0 | 1 => {
+                // A node with an edge to a leaf (the container is any, closed or open in the view).
+                let at = pick(&containers, rng);
+                let to = pick(&leaves, rng);
+                let id = format!("w{t}");
+                self.parent.insert(id.clone(), Some(at.clone()));
+                self.edges
+                    .insert(format!("{id}e"), (id.clone(), to.clone()));
+                Some(
+                    json!({"nodes": [{"id": id, "kind": "fn", "label": id, "parentId": at}],
+                    "edges": [{"id": format!("{id}e"), "kind": "calls", "source": id, "target": to}]}),
+                )
+            }
+            2 | 3 => {
+                let (a, b) = (pick(&leaves, rng), pick(&leaves, rng));
+                let id = format!("we{t}");
+                self.edges.insert(id.clone(), (a.clone(), b.clone()));
+                Some(json!({"edges": [{"id": id, "kind": "calls", "source": a, "target": b}]}))
+            }
+            4 => {
+                let ids: Vec<String> = self.edges.keys().cloned().collect();
+                if ids.is_empty() {
+                    return None;
+                }
+                let id = pick(&ids, rng);
+                self.edges.remove(&id);
+                Some(json!({"removeEdges": [id]}))
+            }
+            5 => {
+                // A leaf and what hangs on it.
+                let id = pick(&leaves, rng);
+                self.parent.remove(&id);
+                self.edges.retain(|_, (a, b)| *a != id && *b != id);
+                Some(json!({"removeNodes": [id]}))
+            }
+            6 => {
+                let id = pick(&leaves, rng);
+                Some(json!({"changeNodes": [{"id": id, "label": format!("l{t}")}]}))
+            }
+            _ => {
+                let id = format!("top{t}");
+                self.parent.insert(id.clone(), None);
+                Some(json!({"nodes": [{"id": id, "kind": "fn", "label": id}]}))
+            }
+        }
+    }
+}
+
+/// Provisional property test (style of the routing and view property tests, #385, #423): over random write streams in two views
+/// (packages open; files open) the local result passes the gates against what the default path draws for the same write on
+/// the same drawing, and a patch that declines is that default result, byte for byte.
+#[test]
+fn random_streams_pass_the_gates_or_decline_to_the_default() {
+    let (mut local, mut declined_n, mut kept) = (0, 0, 0);
+    for depth in [1usize, 2] {
+        for seed in 0..12u64 {
+            let mut options = options(true);
+            options.level_of_detail.as_mut().unwrap().depth = Some(depth);
+            let mut s = arqlet_runtime::import_graph_with(graph(), 1000, &options).unwrap();
+            let mut model = Model::of(&graph());
+            let mut rng = Rng(seed * 7919 + depth as u64);
+            for step in 0..8 {
+                let Some(w) = model.write(&mut rng) else {
+                    continue;
+                };
+                let what = format!("depth {depth} seed {seed} step {step}: {w}");
+                let p = patch_of(w);
+                let r = match apply(&s, &p) {
+                    Ok(r) => r,
+                    // A write the graph refuses is the default path's refusal too.
+                    Err(e) => {
+                        assert!(
+                            patch_off(&s, &p).is_err(),
+                            "{what}: refused only with the option: {e}"
+                        );
+                        break;
+                    }
+                };
+                let off = default_of(&s, &p);
+                assert_valid(&r, &what);
+                if let Some(reason) = declined(&r) {
+                    declined_n += 1;
+                    assert_eq!(r.boxes, off.boxes, "{what}: {reason}");
+                    assert_eq!(routes_json(&r), routes_json(&off), "{what}: {reason}");
+                    assert_eq!(json_of(&r.graph), json_of(&off.graph), "{what}");
+                    assert_eq!(
+                        json_of(&r.resolved_ports),
+                        json_of(&off.resolved_ports),
+                        "{what}"
+                    );
+                } else if local_note(&r).is_some_and(|n| n.contains("did not change")) {
+                    kept += 1;
+                    assert_eq!(r.boxes, s.boxes, "{what}");
+                } else if is_local(&r) {
+                    local += 1;
+                    // G1, G2, G4 against the fresh layout of the same view (and the drawing before).
+                    assert!(
+                        hits(&r) <= hits(&off).max(hits(&s)),
+                        "{what}: line-node hits"
+                    );
+                    assert!(
+                        r.geometry_issues.len()
+                            <= off.geometry_issues.len().max(s.geometry_issues.len()),
+                        "{what}: geometry issues"
+                    );
+                    assert!(
+                        hard(&r) <= hard(&off).max(hard(&s)),
+                        "{what}: hard violations"
+                    );
+                }
+                s = r;
+            }
+        }
+    }
+    // The stream exercises all three outcomes.
+    assert!(local > 20, "local {local}");
+    assert!(kept > 0, "kept {kept}");
+    eprintln!("local {local}, kept {kept}, declined {declined_n}");
 }

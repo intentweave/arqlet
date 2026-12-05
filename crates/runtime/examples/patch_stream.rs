@@ -12,7 +12,7 @@
 //! `collapsed`, `open1`, `open-all` (`levelOfDetail` depth 0, 1, 99: the abstracting views whose edges are lifted).
 //! CONFIGS (comma list, default `default,opts`): `default` (nothing set: the patch lays the view out again from the earlier
 //! places), `opts` (`incrementalPatch`, `stableOrder` and `fixedBlocks`: every patch path that exists today), `local` (`opts`
-//! plus `localToggle`, which a patch does not read today; a control).
+//! plus `localToggle`, which a patch does not read today; a control), `lp` (`localPatch`, ADR 0040, nothing else).
 //! KINDS (comma list, default all): add_node, remove_node, add_edge, add_edge_across, remove_edge, property, reparent, and for
 //! a bounded import outside_node, outside_edge (a write the view does not project).
 //!
@@ -132,6 +132,10 @@ fn options_of(variant: &str, config: &str) -> LayoutOptions {
         ..LayoutOptions::default()
     };
     match config {
+        // `localPatch` alone (ADR 0040): the patch continues the earlier drawing where it can.
+        "lp" => {
+            o.local_patch = true;
+        }
         "opts" | "local" => {
             o.incremental_patch = true;
             o.stable_order = true;
@@ -330,6 +334,13 @@ fn change(
 }
 
 fn notes(s: &Snapshot) -> (String, String) {
+    if let Some(d) = s
+        .layout_diagnostics
+        .iter()
+        .find(|d| d.starts_with("Local patch"))
+    {
+        return (d.clone(), String::new());
+    }
     let pick = |prefix: &str| {
         s.layout_diagnostics
             .iter()

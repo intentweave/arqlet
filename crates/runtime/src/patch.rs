@@ -5,6 +5,8 @@
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
 mod incremental;
+mod local;
+pub use local::LOCAL_PATCH_DECLINED;
 
 /// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
 /// (`arqlet_model::clock`; without one nothing is recorded). A measurement aid: nothing reads it back into the result.
@@ -325,6 +327,69 @@ pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> 
     }
     // A node the source does not have is the whole path's to refuse (with the reason).
     found == ids.len()
+}
+
+/// Provisional (`localPatch`, #431, ADR 0040 step 2): the drawing of the patched view `projected` continued from the one `before`
+/// holds, or why not (the caller lays the view out as without the option, and says so). The areas the patch touched
+/// (`local::touched_areas`) are laid out again, the areas above them grow and push, the other routes are carried along and the
+/// routes at the change are built: the machinery of `localToggle`, with its gates (no more geometry issues, routes through
+/// nodes or shared lines than before, every route at its ports) and the share of routes the construction may not draw by the
+/// repair measured against the touched areas.
+fn local_patch_layout(
+    before: &Snapshot,
+    projected: &Graph,
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
+    if !options.lifts_edges() {
+        return Err("the view does not lift its edges".into());
+    }
+    if !abstracts(options) {
+        return Err("the view does not abstract".into());
+    }
+    let touched = local::touched_areas(before, projected, options)?;
+    let kept_options = options.clone();
+    let dirty = match touched {
+        local::Touched::Unchanged => {
+            // Nothing the view shows changed: the drawing is the one before, with the view's new properties.
+            let mut kept = before.clone();
+            kept.graph = projected.clone();
+            kept.options = kept_options;
+            kept.layout_diagnostics.clear();
+            kept.layout_diagnostics
+                .push("Local patch: the view did not change, the drawing is kept".into());
+            return Ok(kept);
+        }
+        local::Touched::Areas(dirty) => dirty,
+    };
+    let mut with = options.clone();
+    with.continue_toggle = true;
+    with.local_toggle_strict = true;
+    with.local_toggle_widen = true;
+    let mut laid = match arqlet_layout::compute(projected, Some(before), &dirty, &with) {
+        Ok(laid) => laid,
+        Err(e) => {
+            return Err(e
+                .strip_prefix(arqlet_layout::LOCAL_TOGGLE_DECLINED)
+                .unwrap_or(&e)
+                .to_string())
+        }
+    };
+    if let Some(d) = laid
+        .layout_diagnostics
+        .iter()
+        .find(|d| d.starts_with(arqlet_layout::LOCAL_TOGGLE_DECLINED))
+    {
+        return Err(d
+            .trim_start_matches(arqlet_layout::LOCAL_TOGGLE_DECLINED)
+            .to_string());
+    }
+    for d in laid.layout_diagnostics.iter_mut() {
+        if let Some(rest) = d.strip_prefix("Local toggle") {
+            *d = format!("Local patch{rest}");
+        }
+    }
+    laid.options = kept_options;
+    Ok(laid)
 }
 
 /// The result of a patch that `property_only_applies` to: the source graph patched (validated as always), the view's nodes with
@@ -771,7 +836,19 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
     // Provisional (`incrementalPatch`, #257, ADR 0029 B): a view that does not abstract keeps what the patch does not touch;
     // a large patch, or a local result that fails the cheap checks, takes the path below (and says so).
     let mut note = None;
-    let local_layout = if layout_options.incremental_patch && !abstracts(&layout_options) {
+    // Provisional (`localPatch`, #431, ADR 0040 step 2): a view that lifts its edges continues the earlier drawing.
+    let mut local_patch: Option<Snapshot> = None;
+    if layout_options.local_patch {
+        match phases::time("local", || {
+            local_patch_layout(snapshot, &projected, &layout_options)
+        }) {
+            Ok(done) => local_patch = Some(done),
+            Err(reason) => note = Some(format!("{LOCAL_PATCH_DECLINED}{reason}")),
+        }
+    }
+    let local_layout = if local_patch.is_some() {
+        local_patch
+    } else if layout_options.incremental_patch && !abstracts(&layout_options) {
         let continuing = LayoutOptions {
             continue_patch: true,
             ..layout_options.clone()
@@ -798,7 +875,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             }
         }
     } else {
-        if layout_options.incremental_patch {
+        if layout_options.incremental_patch && note.is_none() {
             note = Some(format!("{INCREMENTAL_FULL}: the view abstracts"));
         }
         None
