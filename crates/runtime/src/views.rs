@@ -1045,9 +1045,10 @@ impl View {
         let map = descriptor
             .as_object()
             .ok_or_else(|| failed("A descriptor must be an object".into()))?;
-        const KNOWN: [&str; 16] = [
-            "focus",
-            "depth",
+        // `focus` and `depth` are fields of a lens descriptor only (its state_of_lens); a layered one refuses them.
+        let lens_descriptor = map.get("lensKey").and_then(Value::as_str).is_some()
+            && map.get("lens").and_then(Value::as_str).is_some();
+        const KNOWN: [&str; 14] = [
             "descriptorVersion",
             "source",
             "sourceRevision",
@@ -1063,7 +1064,10 @@ impl View {
             "lensKey",
             "overview",
         ];
-        if let Some(extra) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        if let Some(extra) = map.keys().find(|k| {
+            !KNOWN.contains(&k.as_str())
+                && !(lens_descriptor && matches!(k.as_str(), "focus" | "depth"))
+        }) {
             return Err(failed(format!("Unknown descriptor field `{extra}`")));
         }
         if map.get("descriptorVersion") != Some(&json!(DESCRIPTOR_VERSION)) {

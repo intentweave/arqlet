@@ -962,3 +962,19 @@ fn a_lens_view_keeps_its_focus_and_cut_depth_as_its_own_state() {
     let exported = run(&store, view, json!({"op": "exportLens"}));
     assert_eq!(exported["snapshot"]["descriptor"]["depth"], 1, "{exported}");
 }
+
+/// A lens descriptor takes `focus` (and `depth`) as its own state: opened again, the view keeps the focus (#442 review).
+#[test]
+fn a_lens_descriptor_with_a_focus_opens() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"id": "g"}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    // A focus continues from the view's last overview: one comes first.
+    run(&store, view, overview_request(json!({})));
+    let focused = run(&store, view, overview_request(json!({"focus": "n4"})));
+    assert_eq!(focused["ok"], true, "{focused}");
+    let descriptor = run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone();
+    assert_eq!(descriptor["focus"], "n4", "{descriptor}");
+    let (_, answer) = open_lens(&store, source, json!({"descriptor": descriptor}));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+}

@@ -687,6 +687,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         }
         None => v,
     };
+    refuse_string_groups(v)?;
     let options = options_of(v)?;
     let work = work_of(v)?;
     let mut budget = budget_of(work);
@@ -1009,6 +1010,15 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         "compressGroups": v["options"].get("compressGroups"),
         "hubs": v["options"].get("hubs"),
     })
+}
+
+/// Provisional (#376): a request's `groups` must be the object the data gives, never a string: a string is the digest form
+/// `groups_digest` makes internally, and a request that passed it through would match a hierarchy by digest unchecked.
+fn refuse_string_groups(v: &Value) -> Result<(), String> {
+    match v["options"].get("groups") {
+        Some(Value::String(_)) => Err("Overview option groups must be an object mapping node ids to a path (or to a list of paths); a string is refused".into()),
+        _ => Ok(()),
+    }
 }
 
 /// Provisional (#376): the digest of a groups value, as a string `g:<length>:<hash>` of its text.
@@ -1679,6 +1689,9 @@ impl OverviewSession {
         graph: Option<std::sync::Arc<Graph>>,
         threads: usize,
     ) -> Value {
+        if let Err(e) = refuse_string_groups(v) {
+            return json!({"ok": false, "error": e});
+        }
         self.columns = None;
         let columnar = v["columns"].as_bool() == Some(true);
         match self.overview(v, graph, threads) {
@@ -1832,6 +1845,8 @@ impl OverviewSession {
             }
             (None, registered) => (v, registered),
         };
+        // Also the groups a lens gives: checked before the session's hierarchy key is computed from them.
+        refuse_string_groups(v)?;
         // A focus continues from the last overview by id, as `start: {carry: true}` (ADR 0034).
         let focused;
         let v = if focus_of(v)?.is_some() && v.get("start").is_none() {
@@ -1992,5 +2007,57 @@ mod tests {
         assert_eq!(h.ids.len(), 33);
         assert!(h.ids.heap_bytes() < 33 * 24, "{}", h.ids.heap_bytes());
         assert_eq!(h.ids[5], "n5");
+    }
+
+    /// A request whose `groups` is a string (a digest, `g:<len>:<hash>`, or any other text) is refused, and the session keeps
+    /// what it had: the hierarchy key is not computed from it, so no hierarchy is reused by digest (#442 review).
+    #[test]
+    fn an_overview_request_with_string_groups_is_refused_and_changes_nothing() {
+        let nodes: Vec<Value> = (0..12)
+            .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+            .collect();
+        let edges: Vec<Value> = (0..12)
+            .map(|i| json!({"id": format!("e{i}"), "kind": "call", "source": format!("n{i}"), "target": format!("n{}", (i + 1) % 12)}))
+            .collect();
+        let groups: serde_json::Map<String, Value> = (0..12)
+            .map(|i| (format!("n{i}"), json!([format!("g{}", i % 2)])))
+            .collect();
+        let graph = json!({"nodes": nodes, "edges": edges});
+        let mut session = OverviewSession::default();
+        let first = session.run(
+            &json!({"graph": graph, "options": {"communities": 0, "groups": groups}}),
+            1,
+        );
+        assert_eq!(first["ok"], json!(true), "{first}");
+        let before = session.export_state();
+        let digest = groups_digest(&json!(groups));
+        for given in [digest, json!("g:3:0000000000000000"), json!("text")] {
+            let answer = session.run(
+                &json!({"options": {"communities": 0, "groups": given}, "start": {"carry": true}}),
+                1,
+            );
+            assert_eq!(answer["ok"], json!(false), "{answer}");
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("groups must be an object"),
+                "{answer}"
+            );
+            assert_eq!(session.export_state(), before);
+        }
+        // The same refusal for the stateless operation.
+        let stateless = overview_response(
+            &json!({"graph": {"nodes": [], "edges": []}, "options": {"groups": "g:0:0"}}),
+            1,
+        );
+        assert_eq!(stateless["ok"], json!(false), "{stateless}");
+        assert!(
+            stateless["error"]
+                .as_str()
+                .unwrap()
+                .contains("groups must be an object"),
+            "{stateless}"
+        );
     }
 }
