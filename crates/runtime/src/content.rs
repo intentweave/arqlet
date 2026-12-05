@@ -500,6 +500,11 @@ impl Content {
         Ok(Check::Fast)
     }
 
+    /// Provisional (ADR 0039): the refusals of a `payload` part on its own (reserved keys, shapes), without applying it.
+    pub fn validate_payload(v: &Value) -> Result<(), String> {
+        Content::default().check(v).map(|_| ())
+    }
+
     /// What happens to the marks: the new ones, or an error of the `loaded` description. Independent of the properties.
     fn marks(&self, v: &Value, graph: Option<&Graph>) -> Result<Option<Loaded>, String> {
         let mut loaded = self.loaded.clone();

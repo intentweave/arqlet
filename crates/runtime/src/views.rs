@@ -218,7 +218,7 @@ impl Touch {
 /// imported or loaded; its state is its edits.
 fn refusal(op: &str) -> Option<&'static str> {
     Some(match op {
-        "patch" | "payload" | "change" | "diff" => {
+        "patch" | "payload" | "change" | "diff" | "queryWrite" => {
             "belongs to the source, not to a view: write to the source (the views catch up)"
         }
         "add" => {
@@ -463,7 +463,7 @@ impl Source {
             crate::protocol::peek_field(input, "op")
                 .as_ref()
                 .and_then(Value::as_str),
-            Some("patch" | "payload" | "change" | "diff" | "lenses")
+            Some("patch" | "payload" | "change" | "diff" | "queryWrite" | "lenses")
         )
     }
 
@@ -485,8 +485,11 @@ impl Source {
                 Err(error) => json!({"ok": false, "error": error}).to_string(),
             };
         }
-        if !matches!(op.as_deref(), Some("patch" | "payload" | "change" | "diff")) {
-            return json!({"ok": false, "error": "A source takes patch, payload, change, diff and lenses; views take the rest"})
+        if !matches!(
+            op.as_deref(),
+            Some("patch" | "payload" | "change" | "diff" | "queryWrite")
+        ) {
+            return json!({"ok": false, "error": "A source takes patch, payload, change, diff, queryWrite and lenses; views take the rest"})
                 .to_string();
         }
         // The writer's own counters are hidden: a host's expected values of a drawing mean nothing to the source. The source's
@@ -518,7 +521,7 @@ impl Source {
         if value["ok"].as_bool() != Some(true) {
             return answer;
         }
-        let applies = op.as_deref() != Some("diff")
+        let applies = !matches!(op.as_deref(), Some("diff" | "queryWrite"))
             || value
                 .get("applied")
                 .and_then(Value::as_bool)
@@ -533,6 +536,7 @@ impl Source {
         // applied diff changes it.
         let unshared_changed = match op.as_deref() {
             Some("payload") => false,
+            Some("queryWrite") => value["change"].get("patch").is_some(),
             Some("change") => {
                 crate::protocol::peek_field(input, "patch").is_some_and(|v| !v.is_null())
             }

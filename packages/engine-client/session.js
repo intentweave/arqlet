@@ -199,7 +199,7 @@ const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
-const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load']);
+const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
 // A rough size of a journal entry: graphs and snapshots by their counts, the rest by their text.
 function weigh(request) {
   let bytes = 0;
@@ -280,6 +280,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     }
     // A diff that only completed the payload marks (`changed`) changed the session without a new revision.
     if (op === 'diff' && !(request.apply && (answer.applied || answer.changed))) return;
+    // A `queryWrite` that was not applied (`apply: false`, or nothing to change) is a read.
+    if (op === 'queryWrite' && answer.applied !== true) return;
     if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
     if (op === 'import') {
       rec.graph = keepSource ? request.graph : null;
@@ -463,6 +465,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
       ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {}),
+      // Provisional (ADR 0039): the change a `queryWrite` describes, its counters and what it removes.
+      ...(answer.change !== undefined ? {change: answer.change, counters: answer.counters, removed: answer.removed, applied: answer.applied} : {}),
       // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
       ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {})};
   };
@@ -734,6 +738,24 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     payload(change = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'payload needs a resident session'});
       return enqueue(() => call({op: 'payload', ...change}));
+    },
+
+    /**
+     * Provisional (ADR 0039, step 1; needs an engine built with the cargo feature `query`): a write query (`CREATE`, `SET`,
+     * `DELETE`/`DETACH DELETE`; `MERGE`, `REMOVE`, `FOREACH`, `RETURN` after a write and the rest are refused with their name)
+     * as one change: `{ok, applied, change: {patch?, payload?}, counters, removed, sequence, ...}`. Without `apply: true` nothing
+     * changes: the host commits `change` to its database and applies it with `change({...answer.change, expectedSequence:
+     * answer.sequence})`; a stale sequence is refused. With `apply: true` the change is applied in the same call (one revision,
+     * one change-log entry, all or nothing). See {@link QueryWriteInit}. A session that is not resident only answers the change.
+     */
+    queryWrite(text, {params, apply, expectedSequence, idPrefix, maxSteps, maxRows, maxWrites, layout, signal} = {}) {
+      return enqueue(async () => {
+        if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        return call({op: 'queryWrite', snapshot, query: text, ...(params ? {params} : {}), ...(apply ? {apply: true} : {}),
+          ...(expectedSequence !== undefined ? {expectedSequence} : {}), ...(idPrefix !== undefined ? {idPrefix} : {}),
+          ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
+          ...(maxWrites !== undefined ? {maxWrites} : {}), ...(layout ? {layout} : {})}, {signal});
+      });
     },
 
     /**
