@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Lens views share the graph; reads, focus and depth on a lens view (#376, #356; provisional).** The overview hierarchy of a session or lens view no longer holds a copy of the graph's nodes with its groups: it holds the groups, the references and the positions of the resolved edges, its ids name the source's nodes by index
+  (`arqlet_layout::overview::Ids`), its key holds a digest of the groups, and the last places are numbers instead of a JSON value. A laid-out lens view costs a third of the source instead of all of it (Apple M3, loaded, `benchmarks/results/lenses-shared-20261205.md`: 100k nodes 119, 97 and 101 MB
+  become 40, 30 and 40 MB beside a 108 MB source; 500k nodes 593, 478 and 500 MB become 195, 142 and 197 MB beside 530 MB; first-overview times unchanged within the noise). Answers are unchanged (test `lens_views::` compares with sessions byte for byte, with edge data, a bus line and weights); the
+  memory estimate of a session now counts the hierarchy. A lens view answers `find` and `details` in the lens's terms (groups are clusters, `parents` the lens's containers, `shownAs` the item itself, `bounds` its disc) and its `query` is answered by the source at its revision (`answeredBy: "source"`); `view.find`, `view.details`, `view.query` in
+  `@arqlet/node`, the worker and the WASM client, typed. `openView({lens, carryFrom: viewId, overview: {focus}})` opens a lens view that continues from another lens view's places (the answer of a session switching with `focus`, byte for byte); `focus` and `depth` of an `overview` request are state of the lens view (descriptor and
+  snapshot fields `focus` and `depth`; a descriptor with a focus can be opened again; `depth` cuts later requests too; `null` clears). The hierarchy key of an older snapshot is read in the new form. Open: multiple membership as reference edges (#376 item 1), a per-lens cache by source revision, the drawing text a lens view keeps for its snapshot.
+
 - **Cypher writes, step 1: the operation `queryWrite` (ADR 0039, proposed; provisional; #357).** With the runtime's cargo feature `query` (the engine
   build that has `query`): `CREATE` of nodes and relationships, `SET n.key = value` and `DELETE`/`DETACH DELETE` become one change (`patch` and `payload`), answered with Cypher's counters. Without `apply`
   nothing changes: the host commits the change and applies it with `change` and `expectedSequence` (on a shared source `expectedSourceRevision`); a stale token is refused. With

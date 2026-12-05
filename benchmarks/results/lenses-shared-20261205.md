@@ -39,3 +39,12 @@ Where the memory went (one lens view of 20k nodes: 18.9 MB counted before, 6.9 M
 4. **The places** (`x`, `y`, `r` of the last layout) are kept as numbers (8 bytes) and not as a JSON value (32 bytes a number).
 
 What is left per view: the hierarchy (parents, children, edges and links as index lists), the places, the last drawing as text (8 to 11 MB at 100k, 43 to 62 MB at 500k: kept for the snapshot) and the groups.
+
+## 3 and 4. Reads on a lens view, focus on switch (not timed)
+
+Behaviour only, no measurement: `find` and `details` of a lens view scan the hierarchy of its last overview (one step per item, `maxSteps` as for the layered reads) and `details` scans the source's edges for the counts at an item, so their cost grows with the lens's items and
+the source's edges; none of it was timed here and no figure is claimed. `carryFrom` copies the places of the other view as a JSON value for the opening request (transient, of the size of the places). Tests: `lens_views::` (find, details, a read after a write, `query` with the feature, `carryFrom` against a
+session's switch, focus and depth state), `packages/node/views.test.mjs`, `packages/engine-client/views.test.mjs`.
+
+An observation, not changed here: the focus of a switch is held only when the new lens leaves the node's containers in place; in the test graph (a lens that adds groups inside the source's containers) the engine reports `focusHeld: false` with a displacement of 27 units, as a session does.
+Another, also existing before: an unresolved edge (no target) is dropped when a source is opened, so a lens view's `stats.unresolvedEdges` is 0 where a session given the same graph counts it.

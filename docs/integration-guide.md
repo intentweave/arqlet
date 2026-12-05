@@ -1020,8 +1020,10 @@ await source.write({op: 'patch', patch: {changeNodes: [{id: 'f4', label: 'rename
 
 **Several lenses of one graph open at once (provisional, ADR 0034 addendum, #430).** A source holds the named lenses of its data set; each
 `openView({lens: name})` opens a *lens view*: a view whose drawing is the overview of that lens on the source's whole graph. All lens views of a
-source share the graph (the overview session holds the source's `Arc`, no copy); each holds only its cluster hierarchy, the places of its last
-overview and that answer. Opening another lens lays out only that view; there is nothing to switch, the views are all open and each answers from
+source share the graph (the overview session holds the source's `Arc`, no copy); each holds only what its lens adds: the groups (and the references of a
+multiple membership), the cluster hierarchy as index lists over the source's nodes and edges (the nodes' ids, kinds, labels and the resolved edges are the source's, named by index, #376), the places of its last
+overview as numbers and that answer as text. A laid-out lens view costs about a third of the source (100k nodes: 30 to 40 MB beside 108 MB; 500k: 142 to 197 MB beside 530 MB;
+`benchmarks/results/lenses-shared-20261205.md`), where it cost the whole source before. Opening another lens lays out only that view; there is nothing to switch, the views are all open and each answers from
 its own state.
 
 ```js
@@ -1035,8 +1037,22 @@ await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // co
 
 - A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
-  `overviewNeighbourhood`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle`, a view's `query` and the like are refused with
-  that reason (a `query` of the whole graph is `source.read`). `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+  `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with
+  that reason. `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+- **Reads on a lens view (provisional, #376).** `view.find({query, key?, limit?, nodeKinds?, maxSteps?, overBudget?})` and `view.details({nodeId | edgeId, ...})` have the request and
+  the answer (`FindAnswer`, `DetailsAnswer` of `@arqlet/contracts`) of the layered reads, in the lens's terms, from the view's last overview and the source's graph and content: every item of the lens is
+  a match (the source's nodes with their ids, labels and kinds; the lens's groups, whose ids are the clusters' ids, kind `group`; references, kind `reference`; communities the overview added, kind `community`);
+  `parents` are the lens's containers above the item, outermost first (the groups, in the source's own containers if the node has one); `shownAs` is the item itself (every item is a disc of the overview);
+  in `details`, `children` and `descendants` count in the lens's hierarchy, `incoming` and `outgoing` count the source's edges at the item itself (none for a group), `bounds` is the disc's square in the overview's
+  coordinates, `collapsed` is false, `route` is null and `edgeId` names an edge of the source. A lens view that has not laid out, or whose overview is of an older graph than the source's, refuses both with
+  the reason (send an `overview` request first). `view.query({query})` is a read of the whole graph, so the **source** answers it at its revision (`answeredBy: 'source'`; under a write the answer
+  reads the new graph and says `behind: true` and `viewRevision`; the same as `source.read`, with the cargo feature `query`). Through `viewRun` the ops are `find`, `details` and `query`.
+- **Focus and cut depth are the view's own state (provisional, #356).** An `overview` request's `focus` (a node id) and `depth` (levels; the groups below it fold into their ancestor, never deeper than the lens's own `depth`) are
+  kept by the view: the last one given is in its descriptor and snapshot as `focus` and `depth` (not in `overview`, which holds the rest of the last request); `null` clears either. `focus` anchors the request that gives it; `depth` cuts every
+  later request too. `openView({lens, carryFrom: viewId, overview: {focus: nodeId}})` opens a lens view that continues from the places of another lens view of the source (as `start: {carry: true}` does when a
+  session switches lens), so the focus node keeps its place: the answer is, byte for byte, that of a session switching with `focus` (it is held, `focusHeld`, or the answer says how far it moved, `focusDisplacement`: a
+  lens that gives the node other containers moves it). The view it came from is not changed. Refused with the reason: an unknown view, another source, not a lens view, a view without an overview, or a `start` in the
+  `overview` as well.
 - The descriptor of a lens view names the lens (`lens`, `lensKey`: the content address of its definition) and holds its last overview request
   (`overview`); it has no `limit`. `openView({descriptor})` opens it again and lays out a *fresh* drawing; a lens registered under that name with another
   definition is refused (the key differs). Only a string `lens` at `openView` is applied; any other `lens` value stays what the host keeps (#367).
