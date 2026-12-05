@@ -67,7 +67,7 @@ export interface ColumnarSet {
   columns?: Record<string, unknown[]>;
 }
 
-/** Provisional (#342): rows (`{id: {key: value}}`) as a `ColumnarSet`; null and undefined values are left out. */
+/** Provisional (#342): rows (`{id: {key: value}}`) as a `ColumnarSet`; null and undefined values are left out. Throws a `TypeError` for a row that is not an object and for a number that is not finite (JSON would write it as null). */
 export function columnarSet(rows: PayloadRows): ColumnarSet;
 
 /**
