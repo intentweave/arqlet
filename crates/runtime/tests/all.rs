@@ -8,6 +8,8 @@ mod abstract_pipeline;
 mod bookmark;
 #[path = "bounded_import.rs"]
 mod bounded_import;
+#[path = "bundled_edges.rs"]
+mod bundled_edges;
 #[path = "bus_line.rs"]
 mod bus_line;
 #[path = "cancel_overhead_bench.rs"]
@@ -176,6 +178,8 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
+#[path = "separate_containers.rs"]
+mod separate_containers;
 #[path = "session_store.rs"]
 mod session_store;
 #[path = "shape_change.rs"]

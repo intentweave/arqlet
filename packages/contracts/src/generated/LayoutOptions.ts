@@ -6,6 +6,7 @@ import type { BusStyle } from "./BusStyle";
 import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { ContainerSizing } from "./ContainerSizing";
+import type { CrossingEdges } from "./CrossingEdges";
 import type { EdgeRouting } from "./EdgeRouting";
 import type { GroupingCriterion } from "./GroupingCriterion";
 import type { Hidden } from "./Hidden";
@@ -290,6 +291,14 @@ stableOrder?: boolean,
  */
 fixedBlocks?: boolean,
 /**
+ * Provisional (ADR 0038, spike): lay out every container on its own. An edge that crosses a container border is split at
+ * the border (one port per edge); each container is laid out from its own children with its border ports as fixed
+ * boundary nodes, bottom-up, independent containers of one level in parallel; the level above places the container as a
+ * block with its ports. Falls back to the whole layout, with a diagnostic, for what it does not support (mixed axes, buses,
+ * pins, ports, strategies other than layered, edges at containers). Omitted when off.
+ */
+separateContainers?: boolean,
+/**
  * Provisional (ADR 0037): `toggle` in a view that lifts its edges (`levelOfDetail`, `communities`) continues the earlier
  * drawing instead of laying the view out again: the opened container is laid out on its own, the areas above it
  * grow and push their neighbours, and only the routes at the container and those a push stretches are routed again.
@@ -297,6 +306,15 @@ fixedBlocks?: boolean,
  * `Local toggle:`). Omitted when off.
  */
 localToggle?: boolean,
+/**
+ * Provisional (ADR 0038, round 4): with `separateContainers`, `localToggle` and `crossingEdges` `bundled` or `auto`, a toggle
+ * carries a container whose edges and ports are those of the earlier layout and only a child changed its size or its ports
+ * (the containers above the toggled one): the boxes right of and below the child move on by its growth (a closed child
+ * lets them close up when nothing overlaps), the routes follow by the same map of the plane, the ends at the child are moved
+ * to its new ports; the container is laid out again when that leaves a route through a box or an end not at its port. The
+ * drawing is then not the one a layout of the new view draws (its quality is gated, not its bytes). Omitted when off.
+ */
+carryToggle?: boolean,
 /**
  * Provisional (ADR 0037, gate G4): with `localToggle`, a toggle is also declined when its result has more route pairs that
  * share a line segment than the drawing before (the carried and the new routes are not given tracks together, so a new
@@ -437,6 +455,22 @@ levelOfDetail?: LevelOfDetail | null,
  * million units), off elsewhere; `true` or `false` sets it.
  */
 liftEdges?: boolean | "auto",
+/**
+ * Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
+ * (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
+ * edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
+ * and inside each container every edge from a shared border port of its bundle to its own node (the whole edge is
+ * inner piece, trunk, inner piece, in logical direction); `auto`: `bundled` for a pair of containers with at least
+ * `bundleFrom` edges, `individual` below (a number of the graph and the view state, never of the zoom). `bundled` and
+ * `auto` act in `separateContainers` layouts (elsewhere they draw every edge on its own). When set, it replaces `liftEdges`
+ * and the default of views that start abstract. Unset (the default, omitted): as before.
+ */
+crossingEdges?: CrossingEdges,
+/**
+ * Provisional (ADR 0038, round 3): the number of edges from which `crossingEdges: auto` bundles the edges of a pair of
+ * containers (unset: `DEFAULT_BUNDLE_FROM`). Omitted when unset.
+ */
+bundleFrom?: number,
 /**
  * Provisional: the threshold of `liftEdges: "auto"`: the number of edges between nodes that are not siblings (not the
  * same parent) in the source graph from which the import lifts them. `None`: `DEFAULT_LIFT_EDGES_FROM`. Omitted when unset.

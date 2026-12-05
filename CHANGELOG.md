@@ -10,6 +10,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): no toggle adds a shared pair that the drawing before or the fresh layout lacks; local share 94 to 97 % (2k to 3k), 65 to 94 % (12k, 24k; everything open 65 %), so
   `localToggle` stays off.
 
+- **`separateContainers`: every container laid out on its own, bottom-up and in parallel (ADR 0038, proposed; provisional, opt-in, default unchanged).** New options, all omitted at their defaults: `separateContainers`
+  (an import lays out each container from its children with one port per edge across the border, the containers of a level as independent jobs on `parallel_map`, serial on WASM; the drawing is identical for any thread
+  count), `crossingEdges` (`lifted`, `individual`, `bundled`, `auto`; unset: as before) with `bundleFrom` (default 4), and `carryToggle` (with `localToggle` and `bundled`/`auto`, a container whose only change is one child's size
+  is pushed, not laid out again). Layered views of one axis only; everything else (mixed axes, buses, pins, ports, rows, labels, lifted edges, memberships, a patch) lays out as a whole with a line in `layoutDiagnostics`.
+  Measured (`benchmarks/results/separate-containers-20261203.md`, Apple M3, shared and loaded, minimum of runs, synthetic package/dir/file/symbol graphs of 3k to 24k nodes and the 15 views): `individual` against the default has bends +3 %
+  and crossings +2 % to +7 % with dependencies between packages (round 5; +11 % crossings at 3k on the random form), 0 line-node hits, complete edges, identical for 1 and 8 threads, but 1 to 26 route pairs share a line
+  segment (0 at 3k); `bundled` is 3.9x to 4.0x faster than the whole layout on 8 threads with dependencies (2.5x to 2.9x with random edges) with bends +53 % to +64 %, so it does not pass the quality gate; with `localToggle` 744 of 744 toggles
+  were local, and `carryToggle` took a toggle at 12k from 93 ms to 29 ms (collapsed; the carried drawing is gated by quality, not by bytes). Not a factor ten, not an idle-machine result, one synthetic form. The layout of hints now applies a chain
+  of `after` hints in chain order (before: in the order of the ids; no default view has hints). Default fingerprints (15 views, release, threads 1 and 4): identical to `fingerprints-20261202-default-0.13.0.jsonl`; `tools/platform-parity.mjs` has two
+  `separateContainers` imports (native equals WASM).
+
 - **Several lenses of one graph open at once as views over a source, a snapshot per lens view (#430, #366 step 3; provisional, opt-in).** A source holds named lenses
   (`openSource(graph, {lenses})`, `source.setLenses({name: lens | null})`, ADR 0034) and `source.openView({lens: name, overview?})` opens one lens view per lens: a view whose drawing is that lens's overview on the source's whole
   graph, sharing the graph with the source and every other view (the overview session holds the source's `Arc`, no copy). `view.overview(request)` answers, byte for byte, what a session given the same graph, `lenses` and `lens`
