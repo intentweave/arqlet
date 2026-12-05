@@ -18,6 +18,13 @@ mod labels;
 mod lanes;
 pub mod layered_plan;
 mod local_toggle;
+
+/// Test hook (hidden, provisional): fixes the total of the `localToggle` work budget for the completions on the calling
+/// thread (`None` restores the formula). Not part of the API.
+#[doc(hidden)]
+pub fn set_local_toggle_budget_total(total: Option<u64>) {
+    local_toggle::set_total_override(total);
+}
 mod ports;
 mod range_tree;
 pub mod ranking;
@@ -5209,6 +5216,7 @@ fn local_routes(
             plans,
             &affected,
             &fixed,
+            None,
         );
         search.construction.add(&built.work);
         // A delegated edge whose port slot the construction moved starts from the new slot.
@@ -6096,8 +6104,8 @@ fn compute_once(
                                 )));
                             }
                             snapshot.layout_diagnostics.push(format!(
-                            "Local toggle: {} of {} routes carried along, {} constructed, {} repaired",
-                            counts.carried, counts.routes, counts.constructed, counts.repaired
+                            "Local toggle: {} of {} routes carried along, {} constructed, {} repaired, {} of {} steps",
+                            counts.carried, counts.routes, counts.constructed, counts.repaired, counts.steps, counts.budget
                         ));
                             if widen_attempt > 0 {
                                 snapshot

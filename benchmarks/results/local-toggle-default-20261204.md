@@ -738,3 +738,25 @@ carried routes costs more than the full layout, see below), 3 times "could not s
 
 12k open-all: 92.5 % local over 120 toggles in three samples (baseline 88.3 %), above the ADR's 90 %; 24k: 91 to 92 % of 12 toggles (too few to say more); G4 net-new 0, crossings and bends unchanged. The condition holds for the samples measured, not for every container: the largest containers (p0, p25 and
 the like) still decline or take minutes, with or without the option. The default is not switched; the option is off.
+
+
+# Fifth measurement: deterministic work budget of the local completion (branch `local-toggle-budget`, 2026-12-05)
+
+Apple M3, Darwin 25.0.0, release build of `toggle_default`, configuration `widen-lift`, shared and loaded machine (load 6 to 11), single measurements; rows kept outside the repository. Before: the fourth measurement above (same views, same samples, same machine, earlier the same day). After: the completion counts its steps and declines with "work budget" when it passes `BUDGET_BASE` (600 000 000) plus `BUDGET_PER_ROUTE` (50 000) for every route of the touched areas (moved, or with a route to draw). A step: a heap pop or candidate of the router, a cell, a lane transition or a tie looked at again by the construction's lane sweep (`ConstructionCounters::tie_work`), and for the nudge a route of the touched areas per call. The construction refuses a search that would pass the limit and stops inside it; the router stops its searches. The count is of work, not of time, so the same input declines at the same point for any thread count; the default path is untouched (the 15 reference fingerprints are identical, threads 1 and 4).
+
+Calibration (a build with an unlimited budget, 336 local toggles): without the ties the steps are 0.2 to 4 million, but the lane sweep's ties (a quadratic scan of equal-cost lanes, the hot spot of the slow cases in a profile: 5 115 of 6 670 samples in `change_lanes_sweep`) were not counted and the first budget (5 million plus 1 000 per route) declined 51 of 52 layerweave-code open-all toggles once they were. With the ties: local successes need up to 5.0e8 steps (synthetic-2k, 173 touched routes) and 3.6e8 at 12k (11 000 touched routes), 0.8 to 5 ms per 10^6... roughly 1e5 to 3e5 steps per ms.
+
+| case (12k, open-all) | before | after |
+|---|---|---|
+| p47d1f1 collapse | declined after 1 447 s | declined after 5.5 s (full layout 3.1 s) |
+| p0 collapse / expand | 1 000 to 2 100 s class (p0d0 24k: 2 109 s) | declined after 7.3 / 7.6 s (full 3.1 / 3.8 s) |
+| p25 collapse / expand | minutes | declined after 7.2 / 10.9 s |
+| p38 collapse | local after 1 094 s | declined after 5.7 to 7.1 s |
+| p38d0 collapse | local after 378 s | declined after 5.8 s |
+| p20d4f4 collapse | declined after 312 s | declined after 5.3 s |
+| p32d4 collapse | local after 41 s | declined after 5.8 s |
+| p0d0 24k collapse | declined after 2 109 s | declined after 11.2 s (full 6.8 s) |
+
+Local share: synthetic-12k open-all, three samples (120 toggles): 106 (88.3 %) against 111 (92.5 %); 10 declines by budget, of which 9 were local before at 16 to 1 094 s (full layout 3 to 5 s) and one (p14d1 expand, 2.2 s before, 7.8 s declined now) is a real loss. synthetic-24k open-all, offsets 1 and 2 (36 toggles): 25 local (69 %) against 11 of 12 (92 %) at offset 1 before; the 10 budget declines cost 8 to 15.6 s, the full layout 5 to 10 s, and the local toggles of that view that were before already slower than the full layout (p0d0 expand 16 s, p25d3f0 collapse 19 s, p34d4f4 collapse 8.4 s against 5.7 s) are among them. The medium views (layerweave-code, synthetic-2k, synthetic-3k, 52 to 58 toggles per scenario, nine scenarios): identical local shares to the fourth measurement (90.4 to 98.3 %), no budget decline. The ADR's 90 % at 12k is no longer reached (88.3 %); what remains local is local at a cost below the budget, and a toggle that cannot be local costs about twice the full layout instead of minutes.
+
+Limits: the budget is calibrated on these views (constants in `local_toggle.rs`, provisional); a decline still costs the steps taken (5 to 15 s at 12k to 24k, up to 4 times the full layout at the worst); the router's per-route preparation and the nudge are counted coarsely.
