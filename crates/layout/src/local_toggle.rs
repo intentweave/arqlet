@@ -21,6 +21,71 @@ pub(crate) struct Counts {
     pub carried: usize,
     pub constructed: usize,
     pub repaired: usize,
+    /// The steps the completion took (router, construction, nudges) and the budget it had.
+    pub steps: usize,
+    pub budget: usize,
+}
+
+/// Provisional (ADR 0037, work budget): the steps a completion may take, relative to the touched areas: `BUDGET_BASE` and
+/// `BUDGET_PER_ROUTE` for every route of an area that was moved or has a route to draw. A step is a heap pop or candidate of the
+/// router, a cell or a lane transition of the construction, and, for the nudge, a route of the touched areas per call. The
+/// count is of work, not of time: the same input declines at the same point on every machine and for any thread count. A
+/// completion over its budget declines with "work budget" and the toggle is laid out in full.
+pub(crate) const BUDGET_BASE: usize = 600_000_000;
+pub(crate) const BUDGET_PER_ROUTE: usize = 50_000;
+
+/// The steps taken since the completion began, against its budget.
+struct Budget {
+    total: usize,
+    router_base: usize,
+    construction_base: usize,
+    nudges: usize,
+}
+
+impl Budget {
+    fn new(total: usize, search: &arqlet_routing::channel::SearchCounters) -> Self {
+        Budget {
+            total,
+            router_base: search.router_steps(),
+            construction_base: search.construction.steps(),
+            nudges: 0,
+        }
+    }
+
+    fn used(&self, search: &arqlet_routing::channel::SearchCounters) -> usize {
+        search
+            .router_steps()
+            .saturating_sub(self.router_base)
+            .saturating_add(
+                search
+                    .construction
+                    .steps()
+                    .saturating_sub(self.construction_base),
+            )
+            .saturating_add(self.nudges)
+    }
+
+    fn remaining(&self, search: &arqlet_routing::channel::SearchCounters) -> usize {
+        self.total.saturating_sub(self.used(search))
+    }
+
+    /// Gives the router what is left of the budget (it stops by itself when that is gone).
+    fn arm_router(&self, search: &mut arqlet_routing::channel::SearchCounters) {
+        search.step_limit = Some(search.router_steps().saturating_add(self.remaining(search)));
+    }
+
+    /// Declines when the budget is gone or a search was refused for it.
+    fn check(&self, search: &arqlet_routing::channel::SearchCounters) -> Result<(), String> {
+        if search.construction.exhausted || search.over_limit() || self.used(search) > self.total {
+            Err(format!(
+                "work budget: {} steps of {} taken",
+                self.used(search),
+                self.total
+            ))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 const EPS: f64 = 1e-6;
@@ -346,6 +411,27 @@ pub(crate) fn complete(
     search: &mut arqlet_routing::channel::SearchCounters,
     hint: &mut Vec<String>,
 ) -> Result<(Snapshot, Counts), String> {
+    // The limits are the completion's own: a retry after widening starts with a new budget, and what runs after it does not
+    // inherit the limit.
+    search.construction.exhausted = false;
+    let result = complete_within(
+        graph, previous, input, changed, plans, options, search, hint,
+    );
+    search.step_limit = None;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_within(
+    graph: &Graph,
+    previous: &Snapshot,
+    input: &Snapshot,
+    changed: &BTreeSet<String>,
+    plans: &LayeredPlans,
+    options: &LayoutOptions,
+    search: &mut arqlet_routing::channel::SearchCounters,
+    hint: &mut Vec<String>,
+) -> Result<(Snapshot, Counts), String> {
     applies(graph, previous, options)?;
     // Every area with children needs a plan: the construction builds from the plans' sections.
     let parents: BTreeSet<&str> = graph
@@ -520,6 +606,23 @@ pub(crate) fn complete(
         }
     }
     let carried = kept.len();
+    // The work budget: relative to the routes of the touched areas (moved, or with a route to draw).
+    let mut budget = {
+        let areas: BTreeSet<Option<&str>> = moved
+            .iter()
+            .copied()
+            .chain(
+                affected
+                    .iter()
+                    .filter_map(|id| edge_area.get(id.as_str()).copied()),
+            )
+            .collect();
+        let touched_routes = edge_area.values().filter(|a| areas.contains(*a)).count();
+        Budget::new(
+            BUDGET_BASE.saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes)),
+            search,
+        )
+    };
     // The routes that are new or changed: built, repaired, or drawn again below.
     let mut fresh_ids: BTreeSet<String> = affected.clone();
     // The rest: built from the plans' sections around the kept routes, then repaired.
@@ -548,7 +651,9 @@ pub(crate) fn complete(
             &brand_new,
             &kept,
             search,
+            &budget,
         );
+        budget.check(search)?;
         for route in &built_routes {
             affected.remove(&route.id);
         }
@@ -562,6 +667,7 @@ pub(crate) fn complete(
             repaired = seeds.len();
             repaired_ids.extend(seeds.iter().map(|r| r.id.clone()));
             let fixed: Vec<Route> = kept.iter().chain(built_routes.iter()).cloned().collect();
+            budget.arm_router(search);
             let drawn = arqlet_routing::repair_subset_counted(
                 graph,
                 &new,
@@ -571,6 +677,7 @@ pub(crate) fn complete(
                 routing_params(options),
                 search,
             );
+            budget.check(search)?;
             built_routes.extend(drawn.into_iter().filter(|r| affected.contains(&r.id)));
         }
     }
@@ -612,6 +719,7 @@ pub(crate) fn complete(
             .filter(|r| !failing.contains(&r.id))
             .cloned()
             .collect();
+        budget.arm_router(search);
         let drawn = arqlet_routing::repair_subset_counted(
             graph,
             &new,
@@ -621,6 +729,7 @@ pub(crate) fn complete(
             routing_params(options),
             search,
         );
+        budget.check(search)?;
         let mut by_id: BTreeMap<String, Route> =
             drawn.into_iter().map(|r| (r.id.clone(), r)).collect();
         for route in routes.iter_mut() {
@@ -663,7 +772,9 @@ pub(crate) fn complete(
                 &through,
                 &fixed,
                 search,
+                &budget,
             );
+            budget.check(search)?;
             // A route repaired before and built now counts once, as constructed.
             let again = built.iter().filter(|r| repaired_ids.remove(&r.id)).count();
             repaired = repaired.saturating_sub(again);
@@ -757,6 +868,8 @@ pub(crate) fn complete(
                     };
                     // The later route moves; the earlier one when the later one cannot.
                     for (mover, other) in [(ib, ia), (ia, ib)] {
+                        budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1));
+                        budget.check(search)?;
                         let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                         let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
                         let within = area.and_then(|a| new.get(a));
@@ -817,7 +930,9 @@ pub(crate) fn complete(
                     batch,
                     &fixed,
                     search,
+                    &budget,
                 );
+                budget.check(search)?;
                 let again = built.iter().filter(|r| repaired_ids.remove(&r.id)).count();
                 repaired = repaired.saturating_sub(again);
                 constructed += built.len();
@@ -841,6 +956,8 @@ pub(crate) fn complete(
                 continue;
             };
             for (mover, other) in [(ib, ia), (ia, ib)] {
+                budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1));
+                budget.check(search)?;
                 let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                 let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
                 let within = area.and_then(|a| new.get(a));
@@ -958,6 +1075,8 @@ pub(crate) fn complete(
             carried,
             constructed,
             repaired,
+            steps: budget.used(search),
+            budget: budget.total,
         },
     ))
 }
@@ -974,6 +1093,7 @@ fn build_subset(
     ids: &BTreeSet<String>,
     fixed: &[Route],
     search: &mut arqlet_routing::channel::SearchCounters,
+    budget: &Budget,
 ) -> Vec<Route> {
     let built = constructive::construct_planned_subset(
         graph,
@@ -984,6 +1104,7 @@ fn build_subset(
         plans,
         ids,
         fixed,
+        Some(budget.remaining(search)),
     );
     search.construction.add(&built.work);
     for (id, source, target) in &built.moved_ends {
@@ -2033,5 +2154,36 @@ mod tests {
         assert!((boxes["h"].x - 346.).abs() < EPS, "{}", boxes["h"].x);
         assert!((boxes["e"].x - 368.).abs() < EPS, "{}", boxes["e"].x);
         assert!((boxes["b_out"].width - 448.).abs() < EPS);
+    }
+
+    /// The budget counts the steps of the router, the construction and the nudges taken since it began, gives the router what
+    /// is left, and declines when a search was refused or the total is passed.
+    #[test]
+    fn the_budget_counts_steps_and_declines_when_they_are_gone() {
+        let mut search = arqlet_routing::channel::SearchCounters::default();
+        search.expansions = 100;
+        search.construction.states = 50;
+        let mut budget = Budget::new(1000, &search);
+        assert_eq!(budget.used(&search), 0);
+        search.legacy_grid_pops += 300;
+        search.construction.transitions += 200;
+        budget.nudges += 100;
+        assert_eq!(budget.used(&search), 600);
+        assert_eq!(budget.remaining(&search), 400);
+        assert!(budget.check(&search).is_ok());
+        budget.arm_router(&mut search);
+        assert_eq!(search.step_limit, Some(400 + 100 + 300));
+        assert!(!search.over_limit());
+        search.legacy_grid_pops += 401;
+        assert!(search.over_limit());
+        assert!(budget
+            .check(&search)
+            .unwrap_err()
+            .starts_with("work budget"));
+        // A construction search refused for the limit declines too.
+        let mut fresh = arqlet_routing::channel::SearchCounters::default();
+        let budget = Budget::new(1000, &fresh);
+        fresh.construction.exhausted = true;
+        assert!(budget.check(&fresh).is_err());
     }
 }

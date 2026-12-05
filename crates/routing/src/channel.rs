@@ -40,12 +40,26 @@ pub struct ConstructionCounters {
     pub states: usize,
     /// Clear lane-to-lane transitions evaluated inside corridor columns.
     pub transitions: usize,
+    /// Candidates the lane sweep kept and looked at again (ties within a relative 1e-9): counted for the work budget only.
+    pub tie_work: usize,
+    /// Provisional (ADR 0037, work budget): when set, a search whose cells (`states`) would bring `states + transitions` of
+    /// these counters over the limit is not run (it finds no way) and `exhausted` is set. Deterministic: steps, not time.
+    pub step_limit: Option<usize>,
+    /// A search was refused for the limit above.
+    pub exhausted: bool,
     /// Native benchmark times; preparation includes section planning; search is constructor-internal only.
     pub preparation_nanos: u64,
     pub search_nanos: u64,
 }
 
 impl ConstructionCounters {
+    /// The steps of the constructor so far: cells allocated and lane transitions evaluated.
+    pub fn steps(&self) -> usize {
+        self.states
+            .saturating_add(self.transitions)
+            .saturating_add(self.tie_work)
+    }
+
     pub fn add(&mut self, other: &Self) {
         #[cfg(feature = "benchmark-timings")]
         {
@@ -64,6 +78,8 @@ impl ConstructionCounters {
         self.failed_searches += other.failed_searches;
         self.states += other.states;
         self.transitions += other.transitions;
+        self.tie_work += other.tie_work;
+        self.exhausted |= other.exhausted;
         self.preparation_nanos = self
             .preparation_nanos
             .saturating_add(other.preparation_nanos);
@@ -115,6 +131,9 @@ impl AbstractCompletionTimes {
 pub struct SearchCounters {
     /// A* expansions: heap pops whose state was current (stale pops are not counted).
     pub expansions: usize,
+    /// Provisional (ADR 0037, work budget): when set, the searches of the router stop (find no way) once `router_steps()`
+    /// passes it. Deterministic: steps, not time. Not merged by `add`.
+    pub step_limit: Option<usize>,
     /// Completed searches (one per routed edge per round), including searches that found no path.
     pub searches: usize,
     /// The largest number of expansions one search needed.
@@ -201,6 +220,20 @@ pub struct SearchCounters {
     /// Full routing passes deferred until after their preparation's already-known channel widening.
     pub deferred_routing_passes: usize,
     pub construction: ConstructionCounters,
+}
+
+impl SearchCounters {
+    /// The router's steps so far: A* expansions, grid pops of the legacy repair and candidates of its track search.
+    pub fn router_steps(&self) -> usize {
+        self.expansions
+            .saturating_add(self.legacy_grid_pops)
+            .saturating_add(self.legacy_candidates)
+    }
+
+    /// Whether the router's steps passed `step_limit` (never when none is set).
+    pub fn over_limit(&self) -> bool {
+        self.step_limit.is_some_and(|l| self.router_steps() > l)
+    }
 }
 
 /// Which routes a later congestion round re-routes. `Shared` (the default) re-routes only routes that share a segment.
@@ -994,6 +1027,9 @@ fn shortest_search(
             continue;
         }
         counters.expansions += 1;
+        if counters.over_limit() {
+            break;
+        }
         if counters.expansions % STOP_CHECK_EXPANSIONS == 0 && stop() {
             return Err(Stopped);
         }

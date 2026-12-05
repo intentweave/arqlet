@@ -32,7 +32,9 @@ fn reason(s: &Snapshot) -> (&'static str, String) {
         .find(|d| d.starts_with("Local toggle declined: "))
     {
         let text = d.trim_start_matches("Local toggle declined: ");
-        let category = if text.contains("had to be repaired") {
+        let category = if text.starts_with("work budget") {
+            "work budget (deterministic step limit)"
+        } else if text.contains("had to be repaired") {
             "more than a quarter of the routes repaired"
         } else if text.contains("share a line against") {
             "route pairs share a line (gate)"
@@ -351,6 +353,7 @@ fn main() {
                     "{}",
                     json!({"view": name, "variant": variant, "config": config_name, "container": c, "kind": kind, "round": round,
                            "depth": chain.len(), "othersOpen": others_open, "status": status, "reason": why,
+                           "localDiag": a.layout_diagnostics.iter().find(|d| d.starts_with("Local toggle")).cloned(),
                            "msOn": (ms_on * 100.).round() / 100., "msOff": (ms_off * 100.).round() / 100.,
                            "crossingsOn": qa.0, "bendsOn": qa.1, "hitsOn": qa.2,
                            "crossingsOff": qb.0, "bendsOff": qb.1, "hitsOff": qb.2,

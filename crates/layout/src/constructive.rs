@@ -137,6 +137,7 @@ pub fn construct_ordered(
         None,
         &[],
         None,
+        None,
     )
 }
 
@@ -273,6 +274,7 @@ pub fn construct_planned_from(
         None,
         &[],
         preparation.filter(|p| p.fits(boxes, ports, spacing)),
+        None,
     )
 }
 
@@ -288,6 +290,7 @@ pub fn construct_planned_subset(
     plans: &LayeredPlans,
     only: &BTreeSet<String>,
     fixed: &[Route],
+    step_limit: Option<usize>,
 ) -> Construction {
     construct_with(
         graph,
@@ -300,6 +303,7 @@ pub fn construct_planned_subset(
         Some(only),
         fixed,
         None,
+        step_limit,
     )
 }
 
@@ -315,8 +319,12 @@ fn construct_with(
     only: Option<&BTreeSet<String>>,
     fixed: &[Route],
     preparation: Option<Preparation>,
+    step_limit: Option<usize>,
 ) -> Construction {
-    let work = RefCell::new(ConstructionCounters::default());
+    let work = RefCell::new(ConstructionCounters {
+        step_limit,
+        ..ConstructionCounters::default()
+    });
     let parents = parents_of(graph);
     let containers = containers_of(graph);
     let assigned: Vec<Segment> = fixed.iter().flat_map(|r| segments_of(&r.points)).collect();
@@ -2761,9 +2769,25 @@ fn search_on(
     track: f64,
     work: &RefCell<ConstructionCounters>,
 ) -> Option<Vec<(f64, f64)>> {
+    // Work budget (provisional, `localToggle`): a search that would take the constructor's steps over the limit is not run.
+    {
+        let estimate = xs.len().saturating_mul(ys.len() + 2);
+        let mut w = work.borrow_mut();
+        if w.step_limit
+            .is_some_and(|l| w.steps().saturating_add(estimate) > l)
+        {
+            w.exhausted = true;
+            return None;
+        }
+    }
     let started = crate::stage_timer_start();
     let mut counted = ConstructionCounters::default();
     counted.searches = 1;
+    {
+        // The search stops by itself (finds no way) when it takes the constructor over its limit.
+        let w = work.borrow();
+        counted.step_limit = w.step_limit.map(|l| l.saturating_sub(w.steps()));
+    }
     let result = search_on_counted(lookup, vertical, from, to, xs, ys, track, &mut counted);
     counted.failed_searches = usize::from(result.is_none());
     counted.search_nanos = crate::elapsed_nanos(started);
@@ -2911,6 +2935,10 @@ fn search_on_counted(
             xs[0] - from.0 + between(&lane_crossings[start_lane], from.0, xs[0]);
     }
     for k in 0..n {
+        if work.step_limit.is_some_and(|l| work.steps() > l) {
+            work.exhausted = true;
+            return None;
+        }
         for j in 0..m {
             if arrive[k][j] < inf {
                 depart[k][j] = arrive[k][j];
@@ -3112,9 +3140,11 @@ fn change_lanes_sweep(
             if !piece[j - 1] {
                 set.clear();
             }
+            work.tie_work += set.len();
             from_below[j] = pick(&set, j);
         }
         if arrive[j] < inf {
+            work.tie_work += set.len();
             push(&mut set, arrive[j] - ys[j] - CROSS * low[j] as f64, j);
         }
     }
@@ -3125,9 +3155,11 @@ fn change_lanes_sweep(
             if !piece[j] {
                 set.clear();
             }
+            work.tie_work += set.len();
             from_above[j] = pick(&set, j);
         }
         if arrive[j] < inf {
+            work.tie_work += set.len();
             push(&mut set, arrive[j] + ys[j] + CROSS * high[j] as f64, j);
         }
     }

@@ -2807,6 +2807,9 @@ fn search_turns(
             break;
         }
         counters.legacy_grid_pops += 1;
+        if counters.over_limit() {
+            break;
+        }
         if cost != costs[state] {
             continue;
         }
@@ -2949,6 +2952,9 @@ fn search_grid(
             break;
         }
         counters.legacy_grid_pops += 1;
+        if counters.over_limit() {
+            break;
+        }
         if cost != costs[i] {
             continue;
         }

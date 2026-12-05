@@ -5209,6 +5209,7 @@ fn local_routes(
             plans,
             &affected,
             &fixed,
+            None,
         );
         search.construction.add(&built.work);
         // A delegated edge whose port slot the construction moved starts from the new slot.
@@ -6096,8 +6097,8 @@ fn compute_once(
                                 )));
                             }
                             snapshot.layout_diagnostics.push(format!(
-                            "Local toggle: {} of {} routes carried along, {} constructed, {} repaired",
-                            counts.carried, counts.routes, counts.constructed, counts.repaired
+                            "Local toggle: {} of {} routes carried along, {} constructed, {} repaired, {} of {} steps",
+                            counts.carried, counts.routes, counts.constructed, counts.repaired, counts.steps, counts.budget
                         ));
                             if widen_attempt > 0 {
                                 snapshot
