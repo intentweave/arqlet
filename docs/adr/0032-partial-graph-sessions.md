@@ -1,7 +1,7 @@
 # ADR 0032: Partial-graph sessions: scope, frontier, block loading, completeness
 
 Date: 2026-11-30.
-Status: proposed; direction agreed, building deferred (see the owner's position below). Provisional; nothing here is built. Issue #326 (milestone 0.14). Builds on
+Status: proposed; direction agreed, building deferred (see the owner's position below; changed by the addendum of 2026-12-05: partial graphs are a goal, planned from 0.16). Provisional; nothing here is built. Issue #326 (milestone 0.14). Builds on
 [ADR 0031](0031-in-memory-graph-for-views.md) (the session as a cache per source; section 8 left "a partly loaded structure"
 open), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (primary store, change stream, S2 recovery, the demand
 protocol addendum), [ADR 0019](0019-engine-interface.md) (columnar data path, interned ids; decision 4 and the #262
@@ -415,3 +415,84 @@ under `benchmarks/` with a results file (machine, build, seed, options, load rec
 11. **Replica semantics.** May a browser replica demand a block from its primary (a new transport message), or only from the
     host? Interacts with the split deployment mode and ADR 0023 replicas.
 12. **Do hosts need this at all?** The gate (section 7) may say no. The first deliverable is the benchmark, not the feature.
+
+## Addendum (2026-12-05): open ends, loading a reachable context, and the storage adapter
+
+Status: proposed. This addendum records decisions only; nothing here is built. The layout and scene parts are planned for
+0.16. The owner's position of 2026-11-30 changes in one point. Partial graphs are now a goal, not only a last resort: a
+session holds a **reachable context** of a graph of any size, as much as the memory budget allows, and the rest stays in the
+persistent store. The rules of this ADR still hold: never answer silently from an incomplete graph, one source revision per
+session, and demands in the envelope of the property protocol.
+
+### A1. Three kinds of open end (#447)
+
+An edge end can be open in three ways. They differ in what is known, so they are drawn differently:
+
+| Case | What is known | Who decides | Drawn as (0.16) |
+|---|---|---|---|
+| **Not loaded**: the end exists in the store but lies outside the scope | id, label, kind, parent chain | the store, through `loadScope` / block loading (section 3) | a **stub**: a full node, greyed out, at its place in the hierarchy, offering "load" (a demand or `reveal`) |
+| **Unresolved**: the edge names an id that the store does not have | the id only | the store: an id that is neither a member nor reported as existing outside the scope | a **short stub segment with a thick end point** at a port of the known end, in flow direction, with the id as label or tooltip; no node |
+| **No target**: the edge has no `target` | nothing | the import (`target: None` in the canonical graph) | as unresolved, without an id |
+
+- **Why two drawings.** A greyed node needs a place in the hierarchy, and only a stub has one. Placing a node without a
+  parent would invent structure. An open end costs the layout one short segment at a port; it shows where the edge leaves
+  and keeps its logical direction.
+- **Aggregation.** Many open ends at one node become one stub segment with a count, in the way lifted edges are counted.
+  Many stubs inside one outside container become one aggregated edge to that container (section 2, unchanged).
+- **The sentence "Unresolved edges are excluded before selection" becomes an option.** The default stays as now, so default
+  answers and fingerprints are unchanged. The option name is decided when it is built. With the option set:
+  - the view projection keeps unresolved edges as open ends;
+  - selection counts them in the edge budget of their known end;
+  - the scene carries them as their own element kind.
+
+  The canonical graph is unchanged in both cases (`target: Option<String>`; the full export keeps every edge).
+- **An open end can close.** If a later revision or a block load brings the missing node, the open end becomes an ordinary
+  edge through the patch path, with a new revision; nothing changes silently. A stub that is loaded becomes a member in the
+  same way.
+- **Queries.** An open end is not a node, so `MATCH (a)-[r]->(b)` does not return it, as today. Counts that must include open
+  ends say so: they are separate counters next to `stubs`, as section 4 does for stubs. Whether there is a query spelling for
+  open ends (for example a function on `r`) is open.
+
+### A2. Loading a reachable context (#448, #326)
+
+The scope kinds of section 1 (`subtree`, `labels`, `neighbourhood` by hops, `query`) are how a context is loaded. Two
+additions:
+
+- **Expansion.** A session can grow its scope step by step: load the stubs of a frontier, or `k` more hops from a node, or the
+  result of a new query added to the current members. Each expansion is one demand round and gives one new revision of the
+  session. Eviction (section 5) can turn far members back into stubs when the budget is reached. The pinned part is what open
+  views show and their ancestors (open question 9). This is how a graph without a size limit can be explored: the session
+  always holds a connected, reachable part of it.
+- **From a snapshot.** A scoped session's snapshot carries its scope, its frontier (stubs, open ends, boundary counts) and the
+  source revision. Restoring it gives the same session without asking the store, provided the revision still matches;
+  otherwise the snapshot is refused or caught up, as other snapshots are. A browser replica can therefore receive a scoped
+  context from the backend (the split mode) and expand it through the backend.
+
+### A3. The storage adapter
+
+Today's adapter is the `GraphSource` of `examples/graph-store` (`latestRevision`, `loadRevision`, `loadProperties`; types in
+`packages/engine-client/source-cache.d.ts`). It covers a complete structure with properties loaded on demand. Partial graphs
+and write-through need more. They need one host-side adapter contract for the persistent store, used for both read-through
+and write-through. The core stays free of I/O: the engine names what it needs (demands) and what changed (changes), and
+the adapter talks to the store.
+
+This is decided in its own ADR, to be written (#446). Its contract grows from `GraphSource` by:
+
+- **Reads:**
+  - `loadScope` (members, stubs, open ends, boundary counts at a revision);
+  - `loadBlocks` (frontier expansion, section 3);
+  - `loadProperties` (as today).
+- **Writes:** `commit(change, expectedRevision)`, which writes one `change` (a patch plus a payload, as `queryWrite` with
+  `apply: false` answers it) in the store's own transaction and returns the new revision. A refusal leaves the session
+  untouched.
+- **Changes from outside:** `changesSince(revision)` or a subscription, which become patches through `diff` or the change log.
+- **Reference adapters:** the file adapter (tests and examples), PostgreSQL / Apache AGE (#282), and an in-memory adapter for
+  property tests.
+
+## Open questions of this addendum
+
+1. The option name and its levels, for example one level for open ends only and one that also draws stubs.
+2. How open ends are placed in the layout: always on the side of the flow direction, or on the side facing the outside
+   container of the missing id when the id's parent is known.
+3. The order of work: the adapter ADR first, then open ends in layout and scene, then expansion. Or open ends first, because
+   they need no store changes.
