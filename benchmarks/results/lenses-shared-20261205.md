@@ -18,3 +18,24 @@ Provisional; single runs, not a claim for other hardware or graphs. Synthetic da
 | 500k | 530 MB | 592.6 MB (112%) | 1570.9 MB (296%) | 592.6 / 478.1 / 500.2 MB | 41.5 / 132.4 / 81.4 s |
 
 An open lens view that has not laid out holds 0 MB. Each laid-out lens view costs about as much as the source, at both sizes (the 100k lines reproduce `lenses-as-views-20261204.md`).
+
+## 2. The hierarchy shares the graph (this branch, step 2)
+
+What a laid-out lens view held before, and what it holds now (live heap, per view, after its first overview; same driver, data and options):
+
+| nodes | source | + 1 lens view | + 3 lens views | per lens view (containers / hashed / blocks) | before: + 3 lens views |
+|---|---|---|---|---|---|
+| 100k | 108.1 MB | 39.7 MB (37% of the source) | 110.5 MB (102%) | 39.7 / 30.3 / 40.4 MB | 316.4 MB |
+| 500k | 530 MB | 194.7 MB (37%) | 533.2 MB (101%) | 194.7 / 141.7 / 196.7 MB | 1570.9 MB |
+
+An extra lens view now costs about a third of the source (it cost the whole source), and three together about one source (they cost three). First overview times (100k: 7.6 / 17.0 / 16.2 s against 7.7 / 17.5 / 15.7 s; 500k: 43.8 / 146.8 / 88.1 s against 41.5 / 132.4 / 81.4 s) are within the noise of the load: no change is claimed either way.
+The peak while the first overview is built is unchanged (the hierarchy is made on the graph with its groups, and the copy of the nodes is dropped afterwards).
+
+Where the memory went (one lens view of 20k nodes: 18.9 MB counted before, 6.9 MB after):
+
+1. **The hierarchy key held the lens's groups**, as a JSON value, twice (the session's key and the last layout's): the largest part. Now they are kept as a digest (length and 64-bit hash of their text); an older snapshot's key is read in the same form.
+2. **The graph with its groups** (a copy of every node: id, kind, label, parent) is gone; the view keeps the groups, the references and, as positions in the source graph's edge list, the resolved edges (4 bytes each).
+3. **The ids of the hierarchy** name the source's nodes by index (they were a second copy of every id).
+4. **The places** (`x`, `y`, `r` of the last layout) are kept as numbers (8 bytes) and not as a JSON value (32 bytes a number).
+
+What is left per view: the hierarchy (parents, children, edges and links as index lists), the places, the last drawing as text (8 to 11 MB at 100k, 43 to 62 MB at 500k: kept for the snapshot) and the groups.

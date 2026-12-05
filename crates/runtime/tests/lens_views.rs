@@ -121,6 +121,76 @@ fn three_lens_views_open_at_once_answer_what_sessions_answer() {
     assert_ne!(a["overview"]["ids"], b["overview"]["ids"]);
 }
 
+/// The graph with what the shared hierarchy reads by index: a node of shape
+/// `busLine` with edges, and edge weights.
+fn graph_with_extras() -> Value {
+    let mut graph = graph();
+    graph["nodes"].as_array_mut().unwrap().push(
+        json!({"id": "bus", "kind": "bus", "label": "bus", "parentId": null, "shape": "busLine"}),
+    );
+    let edges = graph["edges"].as_array_mut().unwrap();
+    for (i, to) in ["n3", "n9", "n20"].iter().enumerate() {
+        edges.push(json!({"id": format!("bus{i}"), "kind": "tap", "source": "bus", "target": to}));
+    }
+    edges
+        .push(json!({"id": "heavy", "kind": "call", "source": "n2", "target": "n11", "weight": 4}));
+    graph
+}
+
+#[test]
+fn three_lens_views_that_share_the_graph_answer_what_sessions_answer_with_edge_data() {
+    let store = SharedViewStore::default();
+    let request = json!({"graph": graph_with_extras(), "lenses": lenses()});
+    let answer = parse(&store.open_source(&request.to_string()));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let source = answer["source"].as_u64().unwrap();
+    let names = ["folders", "modules", "deep"];
+    let views: Vec<u64> = names
+        .iter()
+        .map(|n| open_lens(&store, source, json!({"lens": n})).0)
+        .collect();
+    let mut sessions: Vec<OverviewSession> =
+        names.iter().map(|_| OverviewSession::default()).collect();
+    let flags = json!({"edgeData": true, "edgeIds": true, "containerStats": true, "shownBy": true});
+    for round in 0..3 {
+        for i in [1usize, 2, 0] {
+            let mut extra = flags.clone();
+            match round {
+                0 => {}
+                1 => extra["start"] = json!({"settle": 20}),
+                _ => extra["focus"] = json!(format!("n{}", i + 3)),
+            }
+            let got = run(&store, views[i], overview_request(extra.clone()));
+            assert_eq!(got["ok"], true, "{got}");
+            let mut want_request = overview_request(extra);
+            want_request["lens"] = json!(names[i]);
+            want_request["lenses"] = lenses();
+            if round == 0 {
+                want_request["graph"] = graph_with_extras();
+            }
+            let want = sessions[i].run(&want_request, 1);
+            assert_eq!(bare(got), want, "round {round}, lens {}", names[i]);
+        }
+    }
+    // The edges a view lists are the resolved ones, by id, as the session lists them.
+    let a = run(
+        &store,
+        views[0],
+        overview_request(json!({"edgeIds": true, "start": {}})),
+    );
+    let ids: Vec<&str> = a["overview"]["edgeIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"heavy"), "{ids:?}");
+    assert!(
+        !a["overview"]["busLines"].as_array().unwrap().is_empty(),
+        "{a}"
+    );
+}
+
 #[test]
 fn the_lenses_share_the_graph_and_an_extra_view_costs_little() {
     let store = SharedViewStore::default();
