@@ -120,7 +120,7 @@ fn hard(s: &Snapshot) -> usize {
     arqlet_layout::hard_violations(&m, s.options.required_clearance.is_some())
 }
 
-fn hard_parts(s: &Snapshot) -> [usize; 5] {
+fn hard_parts(s: &Snapshot) -> [usize; 6] {
     let m = arqlet_layout::published_metrics(s).expect("metrics");
     [
         m.sibling_overlaps,
@@ -128,6 +128,11 @@ fn hard_parts(s: &Snapshot) -> [usize; 5] {
         m.line_node_hits,
         m.container_traversals,
         m.shared_line_pairs,
+        if s.options.required_clearance.is_some() {
+            m.hug_pairs
+        } else {
+            0
+        },
     ]
 }
 
@@ -305,6 +310,7 @@ fn main() {
             } else {
                 "collapse"
             };
+            let hard_before = hard(&on);
             let (a, b) = (toggle(&on, c), toggle(&off, c));
             let (Ok((a, ms_on)), Ok((b, ms_off))) = (a, b) else {
                 println!(
@@ -328,7 +334,7 @@ fn main() {
                            "crossEdges": cross, "edges": edges, "visible": a.boxes.len(),
                            "missingOn": completeness(&a).0, "wrongDirOn": completeness(&a).1,
                            "missingOff": completeness(&b).0, "wrongDirOff": completeness(&b).1,
-                           "hardOn": hard(&a), "hardOff": hard(&b),
+                           "hardOn": hard(&a), "hardOff": hard(&b), "hardBefore": hard_before,
                            "hardPartsOn": hard_parts(&a), "hardPartsOff": hard_parts(&b),
                            "sharedLenOn": arqlet_layout::published_metrics(&a).unwrap().shared_line_length,
                            "sharedLenOff": arqlet_layout::published_metrics(&b).unwrap().shared_line_length})

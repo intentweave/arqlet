@@ -1,7 +1,7 @@
 # ADR 0037: `localToggle` as the default for expand and collapse, and the lifting rule
 
-Status: proposed (2026-12-04, second measurement the same day). The quality gate still fails, so the default is not switched; this is a recommendation with the
-measurement, and the conditions under which the switch should be made. Provisional throughout.
+Status: proposed (2026-12-04, third measurement the same day). The shared-line gate now holds (no toggle adds a pair that the drawing before or the fresh layout lacks), but the local share of the large
+views with everything open is 65 %, below the condition of 90 %, so the default is not switched; this is a recommendation with the measurement, and the conditions under which the switch should be made. Provisional throughout.
 
 ## Context
 
@@ -54,6 +54,15 @@ Result: G4 0 of 57 (large, before 55 of 78), 37 of 466 (medium, before 261 of 49
 58 to 81 % (large), 88 to 96 % (medium); median toggle 3.2 to 3.5 times faster (medium), 2.3 times (large, two scenarios). **G4 is not
 at 0 and the large views are below 90 % local: the default stays.** Open: two new routes whose port slots moved end on one line (jog at
 the end of one route over the last run of the other), the cause of most remaining declines at 24k.
+
+## Third measurement (the router's routes step aside)
+
+Cause of the declines that were left: the routes that stayed on a shared line were not built by the construction (`TrackTaken`: the channel next to the port has no free track) but drawn by the router, which knows no other route.
+`local_toggle.rs` now moves the segments of one route of such a pair aside by whole tracks (the segment, the corner next to it, or a jog around the shared stretch), under the checks of ends, area box, boxes, hug margin, nodes hit
+and no new shared line; the default import and the full layout are untouched. Result (`local-toggle-default-20261204.md`, third section): G1 to G3 0; G4 net-new 0 (17 of 482 medium toggles are above the fresh layout, all pairs
+inherited from the drawing before; the 2k import has 22 shared pairs of its own); local share large 93.8 % (collapsed), 90.6 % (top level open), 65.0 % (everything open, 20 toggles; five of the seven declines are routes the router could not
+lead around a box), medium 94 to 97 %; median toggle 2.4 to 2.8 times faster in the large views (collapsed, top level open), 3.2 to 3.4 times in the medium views, no gain with everything open at 12k and 24k. **Not switched**:
+the large views with everything open are below 90 %. Open: the router's routes through boxes (a local toggle cannot widen a channel), and shared pairs the drawing before already had.
 
 ## Decision (proposed)
 

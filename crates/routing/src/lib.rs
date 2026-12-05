@@ -2205,54 +2205,72 @@ pub fn repair_subset_counted(
         .collect()
 }
 
-/// How many routes run into a node that they may not pass through, by the obstacle rules of the repair (ancestors of the ends
-/// are traversable, the ends themselves are obstacles). The check that a local repair did not leave the drawing worse.
 pub fn routes_hitting_nodes(
     graph: &Graph,
     rects: &BTreeMap<String, Rect>,
     routes: &[Route],
     params: Params,
 ) -> usize {
-    let edges: BTreeMap<_, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
-    let info = parent_map(graph);
-    // An obstacle is its node's box grown by the clearance: a node whose grown box does not meet the route's box cannot be
-    // hit, and for most nodes of a large view that decides without building the obstacle or the set of ancestors.
-    let grow = params.clearance.max(0.);
-    routes
-        .iter()
-        .filter(|route| route.bundle_of.is_none())
-        .filter(|route| {
-            let Some(edge) = edges.get(route.id.as_str()) else {
-                return false;
-            };
-            let bounds = route_bounds(route);
-            let near: Vec<(&String, &Rect)> = rects
-                .iter()
-                .filter(|(_, r)| {
-                    !apart(
-                        &bounds,
-                        &[
-                            r.x - grow,
-                            r.y - grow,
-                            r.x + r.width + grow,
-                            r.y + r.height + grow,
-                        ],
-                    )
-                })
-                .collect();
-            if near.is_empty() {
-                return false;
-            }
-            let skip = excluded_with(&info, edge);
-            near.into_iter()
-                .filter(|(id, _)| {
-                    !skip.contains(*id) || *id == &edge.source || edge.target.as_ref() == Some(*id)
-                })
-                .any(|(id, r)| {
-                    hits_outline(route, &obstacle(id, r, shape_in(&info, id), edge, params))
-                })
-        })
-        .count()
+    let counter = NodeHitCounter::new(graph, rects, params);
+    routes.iter().filter(|route| counter.hits(route)).count()
+}
+
+/// Provisional: `routes_hitting_nodes` for single routes, with the edge map and the parent map built once.
+pub struct NodeHitCounter<'a> {
+    edges: BTreeMap<&'a str, &'a Edge>,
+    info: NodeInfo<'a>,
+    rects: &'a BTreeMap<String, Rect>,
+    params: Params,
+}
+
+impl<'a> NodeHitCounter<'a> {
+    pub fn new(graph: &'a Graph, rects: &'a BTreeMap<String, Rect>, params: Params) -> Self {
+        Self {
+            edges: graph.edges.iter().map(|e| (e.id.as_str(), e)).collect(),
+            info: parent_map(graph),
+            rects,
+            params,
+        }
+    }
+
+    /// Whether the route (not a bundle's) hits a node it must not.
+    pub fn hits(&self, route: &Route) -> bool {
+        if route.bundle_of.is_some() {
+            return false;
+        }
+        let Some(edge) = self.edges.get(route.id.as_str()) else {
+            return false;
+        };
+        let (info, params) = (&self.info, self.params);
+        // An obstacle is its node's box grown by the clearance: a node whose grown box does not meet the route's box cannot be
+        // hit, and for most nodes of a large view that decides without building the obstacle or the set of ancestors.
+        let grow = params.clearance.max(0.);
+        let bounds = route_bounds(route);
+        let near: Vec<(&String, &Rect)> = self
+            .rects
+            .iter()
+            .filter(|(_, r)| {
+                !apart(
+                    &bounds,
+                    &[
+                        r.x - grow,
+                        r.y - grow,
+                        r.x + r.width + grow,
+                        r.y + r.height + grow,
+                    ],
+                )
+            })
+            .collect();
+        if near.is_empty() {
+            return false;
+        }
+        let skip = excluded_with(info, edge);
+        near.into_iter()
+            .filter(|(id, _)| {
+                !skip.contains(*id) || *id == &edge.source || edge.target.as_ref() == Some(*id)
+            })
+            .any(|(id, r)| hits_outline(route, &obstacle(id, r, shape_in(info, id), edge, params)))
+    }
 }
 
 fn repair_raw(
