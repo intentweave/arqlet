@@ -224,11 +224,72 @@ pub(crate) fn compute(
     }
 }
 
+/// Puts the nodes of every group in the order of the group, in the places of the rank they already occupy: the other nodes of
+/// the rank (dummies of long edges) stay where they are. A group's node that is in another rank than the group's first
+/// present one is left alone.
+pub(crate) fn follow_given(levels: &mut Levels, given: &[Vec<String>]) {
+    for group in given {
+        for ids in levels.values_mut() {
+            follow_group(ids, group);
+        }
+    }
+}
+
+/// The nodes of `group` that are in `ids` take the places they occupy among themselves in the order of the group.
+pub(crate) fn follow_group<S: AsRef<str> + Clone>(ids: &mut [S], group: &[String]) {
+    let at: BTreeMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_ref(), i))
+        .collect();
+    let present: Vec<usize> = group
+        .iter()
+        .filter_map(|g| at.get(g.as_str()).copied())
+        .collect();
+    if present.len() < 2 {
+        return;
+    }
+    let mut slots = present.clone();
+    slots.sort_unstable();
+    let order: Vec<S> = present.iter().map(|&i| ids[i].clone()).collect();
+    for (slot, id) in slots.into_iter().zip(order) {
+        ids[slot] = id;
+    }
+}
+
+/// `follow_group` for every group in turn.
+pub(crate) fn follow_groups<S: AsRef<str> + Clone>(ids: &mut [S], groups: &[Vec<String>]) {
+    for group in groups {
+        follow_group(ids, group);
+    }
+}
+
 /// Puts every hinted node right after its sibling, or first, in its rank: the order a user chose wins over the one the
 /// ordering found, after all of the ordering. A hint whose sibling is in another rank, or not in this area, has no effect.
 fn follow_hints(levels: &mut Levels, hints: &BTreeMap<String, OrderHint>) {
+    // A hint that names a hinted sibling is applied after that one's, so that a chain (b after a, c after b) holds whatever
+    // the ids sort like; the others keep the order of their ids.
+    let mut applied: Vec<(&String, &OrderHint)> = Vec::with_capacity(hints.len());
+    {
+        let mut rest: Vec<(&String, &OrderHint)> = hints.iter().collect();
+        while !rest.is_empty() {
+            let waiting: BTreeSet<&str> = rest.iter().map(|(n, _)| n.as_str()).collect();
+            let (ready, later): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(node, hint)| {
+                hint.after
+                    .as_deref()
+                    .is_none_or(|a| a == node.as_str() || !waiting.contains(a))
+            });
+            if ready.is_empty() {
+                // A cycle of hints: the ids' order.
+                applied.extend(later);
+                break;
+            }
+            applied.extend(ready);
+            rest = later;
+        }
+    }
     for ids in levels.values_mut() {
-        for (node, hint) in hints {
+        for &(node, hint) in &applied {
             let Some(from) = ids.iter().position(|id| id == node) else {
                 continue;
             };
@@ -455,5 +516,45 @@ mod tests {
             reuses > 0,
             "fixtures must exercise exact reuse across coordinate passes"
         );
+    }
+
+    #[test]
+    fn a_chain_of_hints_holds_whatever_the_ids_sort_like() {
+        // b first, a after b, c after a: applied in the ids' order (a, b, c) this would end with a before b.
+        let mut levels: Levels = [(0, vec!["a".into(), "b".into(), "c".into()])]
+            .into_iter()
+            .collect();
+        let hints = BTreeMap::from([
+            ("b".to_string(), OrderHint { after: None }),
+            (
+                "a".to_string(),
+                OrderHint {
+                    after: Some("b".into()),
+                },
+            ),
+            (
+                "c".to_string(),
+                OrderHint {
+                    after: Some("a".into()),
+                },
+            ),
+        ]);
+        follow_hints(&mut levels, &hints);
+        let order: Vec<&str> = levels[&0].iter().map(|i| i.as_str()).collect();
+        assert_eq!(order, ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn a_given_group_keeps_the_places_of_the_others() {
+        // The group (d, b) swaps b and d; the dummy x between them stays where it is.
+        let mut levels: Levels = [(0, vec!["b".into(), "x".into(), "d".into(), "y".into()])]
+            .into_iter()
+            .collect();
+        follow_given(
+            &mut levels,
+            &[vec!["d".into(), "b".into(), "absent".into()]],
+        );
+        let order: Vec<&str> = levels[&0].iter().map(|i| i.as_str()).collect();
+        assert_eq!(order, ["d", "x", "b", "y"]);
     }
 }

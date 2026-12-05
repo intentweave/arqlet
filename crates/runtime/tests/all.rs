@@ -8,6 +8,8 @@ mod abstract_pipeline;
 mod bookmark;
 #[path = "bounded_import.rs"]
 mod bounded_import;
+#[path = "bundled_edges.rs"]
+mod bundled_edges;
 #[path = "bus_line.rs"]
 mod bus_line;
 #[path = "cancel_overhead_bench.rs"]
@@ -92,6 +94,8 @@ mod isolated_grid_from;
 mod lanes;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "lens_views.rs"]
+mod lens_views;
 #[path = "level_budget.rs"]
 mod level_budget;
 #[path = "local_edit_large.rs"]
@@ -178,6 +182,8 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
+#[path = "separate_containers.rs"]
+mod separate_containers;
 #[path = "session_store.rs"]
 mod session_store;
 #[path = "shape_change.rs"]

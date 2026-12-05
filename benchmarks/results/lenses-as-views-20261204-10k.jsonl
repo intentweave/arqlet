@@ -1,0 +1,18 @@
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"source","heapMB":10.2,"ms":100.5}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"lens view","lens":"containers","views":1,"openMs":2.9,"openHeapMB":0,"firstOverviewMs":669,"heapAfterOverviewMB":11.1,"drawingBytes":897811,"totalHeapMB":11.1}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"lens view","lens":"hashed","views":2,"openMs":2.4,"openHeapMB":0,"firstOverviewMs":881.8,"heapAfterOverviewMB":9.2,"drawingBytes":700256,"totalHeapMB":20.3}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"lens view","lens":"blocks","views":3,"openMs":1.8,"openHeapMB":0,"firstOverviewMs":1419.1,"heapAfterOverviewMB":9.3,"drawingBytes":947848,"totalHeapMB":29.6}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"switch to an open lens view (exportLens, kept drawing)","lens":"containers","ms":31.1,"ok":true,"snapshotBytes":2201587}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"switch to an open lens view (exportLens, kept drawing)","lens":"hashed","ms":26.8,"ok":true,"snapshotBytes":1463274}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"switch to an open lens view (exportLens, kept drawing)","lens":"blocks","ms":27.3,"ok":true,"snapshotBytes":1567291}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"session: first overview with its graph","lens":"containers","ms":754.4,"heapMB":21}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"session: switch lens (new overview)","lens":"hashed","ms":1479.4,"ok":true}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"session: switch lens (new overview)","lens":"blocks","ms":2542.7,"ok":true}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"session: switch lens (new overview)","lens":"containers","ms":1604.5,"ok":true}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"session: heap with the last lens","heapMB":21}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"export lean","ms":48,"bytes":2201587,"graphBytes":2511518}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"import lean (same revision)","ms":56}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"export again","ms":48.8,"identical":true}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"export full set (graph, lenses, all lens views)","ms":216.1,"bytes":8577296,"views":3}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"open source from the full set","ms":312.1,"views":3,"heapMB":22.9}
+{"graph":"synthetic-10k-seed13","nodes":10000,"edges":29095,"what":"catch-up of a lens view after a write (overview with carry)","ms":80.7,"ok":true}

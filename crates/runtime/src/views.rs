@@ -71,9 +71,11 @@
 //!
 //! **Not here** (see ADR 0033): the canonical descriptor and `viewKey` (#367, `ViewState` is the struct it serializes), leases
 //! (#368), reads that go to the source without a view, and the session expressed as a source plus a view.
+mod lens;
 use crate::engine_session::EngineSession;
 use crate::query::QueryCache;
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
+use lens::LensDrawing;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -320,6 +322,12 @@ pub struct Source {
     selections: std::sync::Mutex<
         std::collections::HashMap<(u64, usize), std::collections::BTreeSet<String>>,
     >,
+    /// Provisional (#430): the named lenses of the data set (canonical definitions), which `openView({lens})` opens views on.
+    lenses: std::collections::BTreeMap<String, Arc<Value>>,
+    /// Provisional (#430): the digest of the graph the source was opened with, the name of its lineage across revisions.
+    origin: String,
+    /// The digest of the whole graph and the `graph_version` it was made for.
+    digest: std::sync::Mutex<Option<(u64, String)>>,
 }
 
 impl Source {
@@ -333,6 +341,10 @@ impl Source {
             id: Option<String>,
             #[serde(rename = "sharedStaging")]
             shared_staging: Option<bool>,
+            lenses: Option<Value>,
+            /// The revision and origin of a source restored from a full snapshot (#430); a fresh source has none.
+            revision: Option<u64>,
+            origin: Option<String>,
         }
         let open: Open = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let graph = open.graph.ok_or("openSource needs `graph`")?;
@@ -357,10 +369,10 @@ impl Source {
         owner.forget_pending_changes();
         owner.warm_reads();
         owner.record_staging();
-        let source = Source {
+        let mut source = Source {
             id: open.id,
             owner,
-            revision: 1,
+            revision: open.revision.filter(|r| *r >= 1).unwrap_or(1),
             tiny: None,
             history: Default::default(),
             history_bytes: 0,
@@ -368,9 +380,18 @@ impl Source {
             shared_staging: open.shared_staging.unwrap_or(true),
             staging_keep_nodes: STAGING_KEEP_NODES,
             selections: Default::default(),
+            lenses: Default::default(),
+            origin: String::new(),
+            digest: Default::default(),
         };
-        let mut source = source;
         source.refresh_tiny(true);
+        source.origin = match open.origin {
+            Some(origin) => origin,
+            None => source.digest(),
+        };
+        if let Some(lenses) = open.lenses.filter(|l| !l.is_null()) {
+            source.set_lenses(&lenses)?;
+        }
         let answer = source.describe();
         Ok((source, answer))
     }
@@ -426,7 +447,14 @@ impl Source {
 
     /// The source's weight in heap bytes (graph, content, query structures, once for all its views).
     pub fn heap_estimate(&self) -> usize {
-        self.owner.heap_estimate() + self.history_bytes + self.staging_bytes()
+        self.owner.heap_estimate()
+            + self.history_bytes
+            + self.staging_bytes()
+            + self
+                .lenses
+                .values()
+                .map(|l| crate::memory::value(l))
+                .sum::<usize>()
     }
 
     /// Whether `op` is a write the source takes.
@@ -435,7 +463,7 @@ impl Source {
             crate::protocol::peek_field(input, "op")
                 .as_ref()
                 .and_then(Value::as_str),
-            Some("patch" | "payload" | "change" | "diff" | "queryWrite")
+            Some("patch" | "payload" | "change" | "diff" | "queryWrite" | "lenses")
         )
     }
 
@@ -447,11 +475,21 @@ impl Source {
             .as_ref()
             .and_then(Value::as_str)
             .map(str::to_string);
+        if op.as_deref() == Some("lenses") {
+            // Provisional (#430): the registry changes no revision and no graph; a view keeps the lens it was opened with.
+            return match serde_json::from_str::<Value>(input)
+                .map_err(|e| e.to_string())
+                .and_then(|v| self.set_lenses(v.get("lenses").unwrap_or(&Value::Null)))
+            {
+                Ok(answer) => answer.to_string(),
+                Err(error) => json!({"ok": false, "error": error}).to_string(),
+            };
+        }
         if !matches!(
             op.as_deref(),
             Some("patch" | "payload" | "change" | "diff" | "queryWrite")
         ) {
-            return json!({"ok": false, "error": "A source takes patch, payload, change, diff and queryWrite; views take the rest"})
+            return json!({"ok": false, "error": "A source takes patch, payload, change, diff, queryWrite and lenses; views take the rest"})
                 .to_string();
         }
         // The writer's own counters are hidden: a host's expected values of a drawing mean nothing to the source. The source's
@@ -722,6 +760,12 @@ pub struct ViewState {
     pub catch_up: CatchUp,
     /// Provisional (#366): when the view lays out after a write (`layoutOn`); part of the descriptor when not the default.
     pub layout_on: LayoutOn,
+    /// Provisional (#430): a lens view: the key of the lens definition it was opened with (`lens` is the name).
+    pub lens_key: Option<String>,
+    /// Provisional (#430): the lens definition of a lens view, copied from the source's registry at its opening.
+    pub lens_def: Option<Arc<Value>>,
+    /// Provisional (#430): the last `overview` request of a lens view (without graph, lens, places or per-answer flags).
+    pub overview: Option<Value>,
 }
 
 /// One view of a source. Provisional.
@@ -742,6 +786,8 @@ pub struct View {
     /// Provisional (#366): the measure of the drawing the last catch-up by patch took (so that the next one does not measure it
     /// again); unknown (`None`) after a redraw and after an edit.
     mark: Option<crate::patch::QualityMark>,
+    /// Provisional (#430): what a lens view holds beside its state (`lens_key` is set); `None` for a layered view.
+    lens: Option<LensDrawing>,
 }
 
 /// Provisional (#368): the edits as the descriptor lists them, reduced to the state they reach: a `toggle` of a node right after
@@ -831,6 +877,14 @@ impl View {
     /// Opens a view of `source`: `{"limit": n, "options"?: {...}}` as `import` takes them. Answers as an `import` does, plus
     /// `sourceRevision` and `viewKey`.
     pub fn open(source: &Source, request: &Value) -> Result<(View, Value), String> {
+        if request.get("lens").is_some_and(Value::is_string) {
+            return Self::open_lens(source, request).map_err(|a| {
+                a["error"]
+                    .as_str()
+                    .unwrap_or("The lens view is refused")
+                    .to_string()
+            });
+        }
         let limit = request["limit"].as_u64().ok_or("Missing limit")?;
         let options = request.get("options").filter(|o| !o.is_null()).cloned();
         let with_scene = request["scene"].as_bool() != Some(false);
@@ -921,6 +975,7 @@ impl View {
             key: String::new(),
             patched: 0,
             mark: None,
+            lens: None,
         };
         view.refresh_key(source);
         answer["viewKey"] = json!(view.key);
@@ -932,6 +987,14 @@ impl View {
     /// answer to give.
     pub fn open_from(source: &Source, request: &Value) -> Result<(View, Value), Value> {
         let failed = |error: String| json!({"ok": false, "error": error});
+        if request.get("snapshot").is_some_and(|s| !s.is_null()) {
+            return Self::open_snapshot(source, request);
+        }
+        if request.get("lens").is_some_and(Value::is_string)
+            && request.get("descriptor").is_none_or(Value::is_null)
+        {
+            return Self::open_lens(source, request);
+        }
         let Some(descriptor) = request.get("descriptor").filter(|d| !d.is_null()) else {
             return Self::open(source, request).map_err(failed);
         };
@@ -953,7 +1016,12 @@ impl View {
         }
         let state = Self::state_of(source, descriptor)?;
         let with_scene = request["scene"].as_bool() != Some(false);
-        let (view, answer) = Self::start(source, state, with_scene).map_err(failed)?;
+        let (view, answer) = if state.lens_key.is_some() {
+            let overview = state.overview.clone();
+            Self::start_lens(source, state, overview).map_err(failed)?
+        } else {
+            Self::start(source, state, with_scene).map_err(failed)?
+        };
         if let Some(key) = request.get("viewKey").and_then(Value::as_str) {
             if key != view.key {
                 return Err(failed(format!(
@@ -971,7 +1039,7 @@ impl View {
         let map = descriptor
             .as_object()
             .ok_or_else(|| failed("A descriptor must be an object".into()))?;
-        const KNOWN: [&str; 12] = [
+        const KNOWN: [&str; 14] = [
             "descriptorVersion",
             "source",
             "sourceRevision",
@@ -984,6 +1052,8 @@ impl View {
             "dropped",
             "catchUp",
             "layoutOn",
+            "lensKey",
+            "overview",
         ];
         if let Some(extra) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(failed(format!("Unknown descriptor field `{extra}`")));
@@ -1017,6 +1087,16 @@ impl View {
                 source.revision
             )));
         }
+        // Provisional (#430): a descriptor that names a lens by key describes a lens view.
+        if let Some((name, key, definition)) = Self::lens_of_descriptor(source, map)? {
+            return Self::state_of_lens(
+                map,
+                name.as_str().unwrap_or_default(),
+                &key,
+                definition,
+                revision,
+            );
+        }
         let list = |name: &str| -> Result<Vec<Value>, Value> {
             match map.get(name) {
                 None => Ok(Vec::new()),
@@ -1048,6 +1128,9 @@ impl View {
                 None => LayoutOn::Request,
                 Some(value) => LayoutOn::parse(value).map_err(failed)?,
             },
+            lens_key: None,
+            lens_def: None,
+            overview: None,
         })
     }
 
@@ -1061,7 +1144,10 @@ impl View {
             map.insert("source".into(), json!(id));
         }
         map.insert("sourceRevision".into(), json!(self.state.source_revision));
-        map.insert("limit".into(), json!(self.state.limit));
+        if !self.is_lens_view() {
+            map.insert("limit".into(), json!(self.state.limit));
+        }
+        self.lens_descriptor(&mut map);
         // The options that differ from the defaults: what `LayoutOptions` serializes (it leaves its defaults out).
         if let Some(options) = self
             .state
@@ -1171,6 +1257,9 @@ impl View {
 
     /// The view's weight in heap bytes: its drawing, its edits and what its cache holds that the source does not.
     pub fn heap_estimate(&self, source: &Source) -> usize {
+        if self.is_lens_view() {
+            return self.lens_heap(source);
+        }
         let graph = source.owner.snapshot_ref().and_then(|s| s.whole_arc());
         self.session.heap_estimate_beside(graph)
             + self
@@ -1219,6 +1308,7 @@ impl View {
             key: self.key.clone(),
             patched: self.patched,
             mark: None,
+            lens: None,
         })
     }
 
@@ -1514,6 +1604,10 @@ impl View {
             return json!({"ok": false, "sourceRevision": source.revision,
                 "error": format!("`{op}` {why}")})
             .to_string();
+        }
+        // Provisional (#430): a lens view answers its lens's overview; the layered operations are not its own.
+        if self.is_lens_view() {
+            return self.run_lens(source, &v, &op);
         }
         // Provisional (#366): a request may take the old drawing of a view that is behind instead of waiting for its layout.
         let if_behind_answers = match v.get("ifBehind").filter(|x| !x.is_null()) {

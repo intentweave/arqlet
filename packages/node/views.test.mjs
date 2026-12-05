@@ -213,3 +213,46 @@ test('layout on demand: layoutOn, ifBehind and the shared staging (#366)', {skip
   assert.equal(answer.caughtUp.sharedStagings, 0);
   await unshared.close();
 });
+
+// Provisional (#430): lenses as views over one source, a snapshot per lens view.
+const lensGroups = mod => Object.fromEntries(Array.from({length: 60}, (_, i) => [`f${i}`, [`g${i % mod}`]]));
+const lenses = {by3: {groups: lensGroups(3)}, by5: {groups: lensGroups(5), options: {compressGroups: true}}};
+const overviewRequest = (extra = {}) => ({options: {communities: 0}, ...extra});
+
+test('lens views over one source answer what sessions with the lens answer, and snapshots round-trip', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const g = graph(60);
+  const source = await engine.openSource(g, {id: 'g', lenses});
+  const a = await source.openView({lens: 'by3'});
+  const b = await source.openView({lens: 'by5', overview: overviewRequest()});
+  for (const [view, lens] of [[a, 'by3'], [b, 'by5']]) {
+    const session = await engine.openSession();
+    const want = await session.run({op: 'overview', graph: g, lens, lenses, ...overviewRequest()});
+    const got = await view.overview(overviewRequest());
+    assert.deepEqual(plain(got), want, lens);
+  }
+  assert.deepEqual(b.opened.overview, (await b.overview(overviewRequest())).overview);
+  // A snapshot names the source and restores byte for byte; another source refuses it.
+  const exported = await a.exportLens();
+  assert.equal(exported.ok, true);
+  assert.equal(exported.snapshot.source.id, 'g');
+  assert.equal(exported.snapshot.source.graph, undefined);
+  await a.close();
+  const restored = await source.openView({snapshot: exported.snapshot});
+  assert.deepEqual((await restored.exportLens()).snapshot, exported.snapshot);
+  const other = await engine.openSource(g, {id: 'other', lenses});
+  await assert.rejects(other.openView({snapshot: exported.snapshot}), /names source/);
+  // A write leaves the lens views behind; the next overview catches up.
+  await source.write({op: 'patch', patch: {nodes: [{id: 'fresh', kind: 'file', label: 'fresh', parentId: 'd1'}], edges: [{id: 'fe', kind: 'calls', source: 'f2', target: 'fresh'}]}});
+  assert.equal((await restored.exportLens()).ok, false);
+  const caught = await restored.overview(overviewRequest({start: {carry: true}}));
+  assert.equal(caught.ok, true);
+  assert.ok(caught.overview.ids.includes('fresh'));
+  // The full set opens a source of its own (a host without the shared source).
+  await b.overview(overviewRequest({start: {carry: true}}));
+  const set = await source.exportLenses({full: true});
+  assert.equal(set.ok, true, JSON.stringify(set));
+  const browser = await engine.openSource(null, {lensSet: set.snapshot});
+  assert.equal(browser.views.length, 2);
+  assert.deepEqual((await browser.exportLenses({full: true})).snapshot, set.snapshot);
+});

@@ -21,6 +21,7 @@ mod local_toggle;
 mod ports;
 mod range_tree;
 pub mod ranking;
+pub mod separate;
 pub mod structure;
 mod styles;
 use arqlet_model::*;
@@ -121,6 +122,8 @@ struct Run<'a> {
     /// narrow, so that the routing of the same drawing starts from it. The next `route_all` takes it, whichever engine it
     /// uses; the construction checks that boxes and ports are those it was computed on.
     prepared: Option<constructive::Preparation>,
+    /// Provisional (`separateContainers`): stop after the hierarchical sweep with the plans of that order (`ordered_plans`).
+    plans_only: bool,
     #[cfg(test)]
     disable_phase_reuse: bool,
     #[cfg(test)]
@@ -325,6 +328,7 @@ impl<'a> Run<'a> {
             capacity_seeds: Vec::new(),
             pins: Default::default(),
             prepared: None,
+            plans_only: false,
             #[cfg(test)]
             disable_phase_reuse: false,
             #[cfg(test)]
@@ -533,6 +537,31 @@ fn compute_counted_unclocked(
     options: &LayoutOptions,
     compared: bool,
 ) -> Result<(Snapshot, SearchCounters), String> {
+    // Provisional (ADR 0038, `separateContainers`): an import lays out every container on its own (here one after the other;
+    // the runtime runs the containers of a level concurrently). What it does not support is laid out as a whole.
+    if options.separate_containers {
+        let reason = if previous.is_some() {
+            Err("continues an earlier drawing".to_string())
+        } else {
+            separate::compute_serial(graph, options).map(|(snapshot, _)| snapshot)
+        };
+        match reason {
+            Ok(snapshot) => return Ok((snapshot, SearchCounters::default())),
+            Err(reason) => {
+                let plain = LayoutOptions {
+                    separate_containers: false,
+                    ..options.clone()
+                };
+                let (mut snapshot, stages) =
+                    compute_counted_unclocked(graph, previous, dirty, &plain, compared)?;
+                snapshot.options.separate_containers = true;
+                snapshot
+                    .layout_diagnostics
+                    .push(separate::fallback_message(&reason));
+                return Ok((snapshot, stages));
+            }
+        }
+    }
     // Provisional (ADR 0022 M3b, `holdMemberships`): a complete layout tries to hold the soft groups; one that continues
     // an earlier drawing starts from the held places.
     if holding::applies(graph, options) {
@@ -1494,7 +1523,9 @@ fn compute_mode_plain(
         match compute_requested(graph, previous, dirty, optimize, options, run) {
             // A declined local toggle is the runtime's to answer (it lays the view out as before), not a reason to leave
             // single pass.
-            Err(Abort::Failed(reason)) if reason.starts_with(LOCAL_TOGGLE_DECLINED) => {
+            Err(Abort::Failed(reason))
+                if reason.starts_with(LOCAL_TOGGLE_DECLINED) || reason == PLANS_ONLY =>
+            {
                 return Err(Abort::Failed(reason))
             }
             Err(Abort::Failed(reason)) => {
@@ -3849,6 +3880,19 @@ pub fn layered_plans(graph: &Graph, options: &LayoutOptions) -> layered_plan::La
     }
 }
 
+const PLANS_ONLY: &str = "internal: plans only";
+
+/// Provisional (`separateContainers`, ADR 0038): the plans of all layered areas after the order-only placement and the
+/// hierarchical sweep (ranks, chains, border and side nodes, order; no coordinates), without the placement, the growth and the
+/// routing that follow. `None` when the layout does not reach the sweep (the views the option does not apply to).
+pub fn ordered_plans(graph: &Graph, options: &LayoutOptions) -> Option<layered_plan::LayeredPlans> {
+    let mut run = Run::new(&|| false);
+    run.plans_only = true;
+    let all: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+    let _ = compute_mode(graph, None, &all, 0, options, &mut run);
+    (!run.plans.is_empty()).then_some(run.plans)
+}
+
 /// Provisional (experimental layered construction): the routes the construction builds for a drawing, from the ports the
 /// layout resolves for it (not from the published ports, which take the ends of the finished routes).
 pub fn layered_constructed_routes(
@@ -5610,6 +5654,9 @@ fn compute_once(
                     0
                 },
             );
+            if run.plans_only {
+                return Err(Abort::Failed(PLANS_ONLY.into()));
+            }
             let hierarchy_improved = after < before;
             if hierarchy_improved {
                 // Single pass keeps the border ranks the sweep agreed across container borders; the placement improves only
@@ -5638,6 +5685,14 @@ fn compute_once(
                 for (area, ranks) in earlier_ranks {
                     if let Some(plan) = run.plans.get_mut(&area) {
                         plan.ranks = ranks;
+                    }
+                }
+            }
+            // `separateContainers`: the order of the global plan (children, dummies and border nodes of the area's ranks).
+            if !options.given_order.is_empty() {
+                for plan in run.plans.values_mut() {
+                    for ids in plan.ranks.iter_mut() {
+                        placement_order::follow_groups(ids, &options.given_order);
                     }
                 }
             }
@@ -5790,7 +5845,13 @@ fn compute_once(
         // changed lane on both sides of the border (`border_alignment`).
         // One pass: repeating it until nothing moves saved 102 more bends on the uniform views but drew 97 more crossings and
         // delegated 4 more edges (`benchmarks/results/single-pass-bends-20261107.md`).
-        border_alignment::align_borders(graph, &boxes, &mut run.plans, options.track_spacing);
+        border_alignment::align_borders(
+            graph,
+            &boxes,
+            &mut run.plans,
+            options.track_spacing,
+            options.inside_borders,
+        );
     }
     run.search.placement_nanos = run
         .search
@@ -6718,6 +6779,7 @@ fn placed_snapshot(
         full_graph: previous.and_then(|s| s.full_graph.clone()),
         view_limit: previous.and_then(|s| s.view_limit),
         structure: None,
+        separate_cache: None,
         source_digest: None,
     }
 }
@@ -8257,6 +8319,9 @@ fn place(
             plans.get(parent.unwrap_or("<root>")),
             &options.order_hints,
         );
+        if !options.given_order.is_empty() {
+            placement_order::follow_given(&mut levels, &options.given_order);
+        }
         counters.reused_orderings += usize::from(reused);
         counters.ordering_passes += usize::from(!reused);
         // Side nodes stand on their side of the area: the entering ones first across the flow, the leaving ones last. Within
@@ -11095,13 +11160,20 @@ fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
             }
         }
     }
-    let drawn: Vec<Route> = routes
-        .iter()
-        .filter(|r| r.bundle_of.is_none())
-        .cloned()
-        .collect();
+    // The routes as they are when none is a bundle's (the usual case): no copy of every route.
+    let selected: Vec<Route>;
+    let drawn: &[Route] = if routes.iter().all(|r| r.bundle_of.is_none()) {
+        &routes
+    } else {
+        selected = routes
+            .iter()
+            .filter(|r| r.bundle_of.is_none())
+            .cloned()
+            .collect();
+        &selected
+    };
     snapshot.boundary_crossings =
-        ports::boundaries(&snapshot.graph, &snapshot.boxes, &drawn, &BTreeSet::new());
+        ports::boundaries(&snapshot.graph, &snapshot.boxes, drawn, &BTreeSet::new());
     snapshot.resolved_ports = resolved;
     snapshot.routes = routes;
 }

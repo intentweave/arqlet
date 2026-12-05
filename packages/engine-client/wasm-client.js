@@ -80,28 +80,41 @@ export async function createEngine(bytes,{onPublish}={}) {
   // Provisional (ADR 0033 step 2, #366): one source and its views in this module. The source holds the graph, its read
   // structures and the content once; each view holds only its own drawing. Synchronous, on the calling thread.
   if(api.lw_source_open){
-    run.openSource=(graph,{id:sourceId,sharedStaging}={})=>{
-      const opened=exchange({graph,...(sourceId===undefined?{}:{id:sourceId}),...(sharedStaging===false?{sharedStaging}:{})},(ptr,len)=>api.lw_source_open(ptr,len));
+    run.openSource=(graph,{id:sourceId,sharedStaging,lenses,lensSet}={})=>{
+      const opened=exchange({...(graph===undefined||graph===null?{}:{graph}),...(sourceId===undefined?{}:{id:sourceId}),...(sharedStaging===false?{sharedStaging}:{}),...(lenses?{lenses}:{}),...(lensSet?{lensSet}:{})},(ptr,len)=>api.lw_source_open(ptr,len));
       if(!opened.ok) throw Error(opened.error);
-      const {source:id,...info}=opened;
+      const {source:id,views:restored,...info}=opened;
+      const makeView=(viewId,state)=>{
+        const viewRun=request=>exchange(request,(ptr,len)=>api.lw_view_run(viewId,ptr,len));
+        return {
+          id:viewId,sourceId:id,opened:state,
+          run:viewRun,
+          descriptor:(record={})=>viewRun({op:'descriptor',...record}),
+          // Provisional (#430): a lens view's overview and snapshot.
+          overview:(request={})=>viewRun({op:'overview',...request}),
+          exportLens:({full}={})=>viewRun({op:'exportLens',...(full?{full:true}:{})}),
+          close:()=>Boolean(api.lw_view_close(viewId)),
+        };
+      };
       return {
         id,info,
+        // The lens views of a source opened from a `lensSet` (provisional, #430), in the set's order.
+        views:(restored??[]).map(({view,...state})=>makeView(view,state)),
         write:request=>exchange(request,(ptr,len)=>api.lw_source_run(id,ptr,len)),
         read:request=>exchange(request,(ptr,len)=>api.lw_source_read(id,ptr,len)),
-        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection,catchUp,layoutOn}={})=>{
+        // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
+        setLenses:lensesToSet=>exchange({op:'lenses',lenses:lensesToSet},(ptr,len)=>api.lw_source_run(id,ptr,len)),
+        exportLenses:({full}={})=>exchange({op:'exportLenses',...(full?{full:true}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
+        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection,catchUp,layoutOn,overview,snapshot}={})=>{
           const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
-            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
+            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{}),
+            ...(overview?{overview}:{}),...(snapshot?{snapshot}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
           if(!answer.ok){
             if(answer.unknown==='view'||answer.stale) return answer;
             throw Error(answer.error);
           }
           const {view:viewId,...state}=answer;
-          return {
-            id:viewId,sourceId:id,opened:state,
-            run:request=>exchange(request,(ptr,len)=>api.lw_view_run(viewId,ptr,len)),
-            descriptor:(record={})=>exchange({op:'descriptor',...record},(ptr,len)=>api.lw_view_run(viewId,ptr,len)),
-            close:()=>Boolean(api.lw_view_close(viewId)),
-          };
+          return makeView(viewId,state);
         },
         // Provisional (ADR 0033 step 4, #368): one request on the view cache of this source; `now` is the host's time (ms).
         cache:request=>exchange({now:Date.now(),...request},(ptr,len)=>api.lw_cache_run(id,ptr,len)),

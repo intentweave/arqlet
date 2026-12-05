@@ -14,6 +14,31 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   New public items (provisional): `arqlet_query::write` (`Change`, `WritePlan`, `build_change`, `DEFAULT_MAX_WRITES`), `arqlet_query_cypher::{lower_write, run_write}`, `arqlet_query_model::change_to_json`,
   `arqlet_query_json::{write, write_indexed, ...}`, `arqlet_runtime::query::{write_on, write_cached, write_response}`, the `Request::QueryWrite` variant. No default output changes.
 
+- **`separateContainers`: every container laid out on its own, bottom-up and in parallel (ADR 0038, proposed; provisional, opt-in, default unchanged).** New options, all omitted at their defaults: `separateContainers`
+  (an import lays out each container from its children with one port per edge across the border, the containers of a level as independent jobs on `parallel_map`, serial on WASM; the drawing is identical for any thread
+  count), `crossingEdges` (`lifted`, `individual`, `bundled`, `auto`; unset: as before) with `bundleFrom` (default 4), and `carryToggle` (with `localToggle` and `bundled`/`auto`, a container whose only change is one child's size
+  is pushed, not laid out again). Layered views of one axis only; everything else (mixed axes, buses, pins, ports, rows, labels, lifted edges, memberships, a patch) lays out as a whole with a line in `layoutDiagnostics`.
+  Measured (`benchmarks/results/separate-containers-20261203.md`, Apple M3, shared and loaded, minimum of runs, synthetic package/dir/file/symbol graphs of 3k to 24k nodes and the 15 views): `individual` against the default has bends +3 %
+  and crossings +2 % to +7 % with dependencies between packages (round 5; +11 % crossings at 3k on the random form), 0 line-node hits, complete edges, identical for 1 and 8 threads, but 1 to 26 route pairs share a line
+  segment (0 at 3k); `bundled` is 3.9x to 4.0x faster than the whole layout on 8 threads with dependencies (2.5x to 2.9x with random edges) with bends +53 % to +64 %, so it does not pass the quality gate; with `localToggle` 744 of 744 toggles
+  were local, and `carryToggle` took a toggle at 12k from 93 ms to 29 ms (collapsed; the carried drawing is gated by quality, not by bytes). Not a factor ten, not an idle-machine result, one synthetic form. The layout of hints now applies a chain
+  of `after` hints in chain order (before: in the order of the ids; no default view has hints). Default fingerprints (15 views, release, threads 1 and 4): identical to `fingerprints-20261202-default-0.13.0.jsonl`; `tools/platform-parity.mjs` has two
+  `separateContainers` imports (native equals WASM).
+
+- **Several lenses of one graph open at once as views over a source, a snapshot per lens view (#430, #366 step 3; provisional, opt-in).** A source holds named lenses
+  (`openSource(graph, {lenses})`, `source.setLenses({name: lens | null})`, ADR 0034) and `source.openView({lens: name, overview?})` opens one lens view per lens: a view whose drawing is that lens's overview on the source's whole
+  graph, sharing the graph with the source and every other view (the overview session holds the source's `Arc`, no copy). `view.overview(request)` answers, byte for byte, what a session given the same graph, `lenses` and `lens`
+  answers to the same requests (plus `sourceRevision`); opening another lens lays out only that view, and the open views each keep their own drawing, so there is no switch to pay for (a session pays a new overview).
+  `view.exportLens()` is a lean snapshot that names the source (`id`, `origin`: the digest of the graph it was opened with, `digest`, `revision`) and holds the descriptor, the lens definition, the overview's state and the drawing;
+  `source.openView({snapshot})` restores exactly what was exported (not a drawing made again from the descriptor: a snapshot carries the drawing, the descriptor a fresh one), on a source of the same revision; a snapshot of an older revision
+  is restored behind and catches up (the next `overview` carries the new graph, from the places with `start: {carry: true}`); a snapshot ahead of the source, of another id or origin, of the same revision but another graph, or whose
+  lens name has another definition here is refused with the reason, never silently. `source.exportLenses({full: true})` and `engine.openSource(null, {lensSet})` carry the graph for a host without a shared source (the split deployment); the layered
+  session snapshot (`export`, `load`) is unchanged. A write leaves lens views behind; `layoutOn: 'write'` lays them out after the write. The descriptor of a lens view has `lens`, `lensKey` and `overview` and no `limit`. A lens view has no
+  layered drawing (`scene`, `toggle`, a view's `query` are refused with that reason). Through `@arqlet/node`, the WASM engine and its worker (typed in `wasm-client.d.ts`); no new FFI function and no contract type changed. Defaults, default answers and fingerprints are unchanged.
+  Measured (synthetic, a heavily loaded M3, `benchmarks/results/lenses-as-views-20261204.md`): at 100k nodes an idle lens view holds nothing, a laid-out one 97 to 119 MB (the hierarchy is a copy of the graph with groups: the extra lens view costs about the source, a session
+  234 MB), the first overview of a lens view is what a session pays (6.7 to 15 s), the lean snapshot is 16 to 25 MB (exported in 0.3 to 0.4 s, imported in 0.5 s), the full set of three views 94 MB (3.2 s to open). Not built: a per-lens cache keyed by the source revision (#376), the focus and cut depth as view state
+  (#356), `query`, `details` and `find` on a lens view, a hierarchy that shares the graph.
+
 - **`localToggle`: carried and new routes no longer share lines (ADR 0037, second measurement; provisional).** A local toggle checks the routes of the areas it moved for shared line segments and builds the
   routes that share one again around the others; what it cannot separate declines. The cause was a push map that is not one to one (carried routes onto each other) and a repair that knows no other route.
   Views below `liftEdgesFrom` liftable edges (edges between non-siblings; every resolved edge in a view that derives its groups,

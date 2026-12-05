@@ -112,3 +112,10 @@ The packages' source cache (`packages/engine-client/source-cache.js`) is a clien
 - Not done: a view behind a write could take the new graph without a layout and answer the projection-dependent reads from it (a "staged but not drawn" state of a view that is not a first layout); the layout of a view
   in a background worker while the host draws the old scene exists only as the two calls above (`ifBehind: "answer"`, then `layout`), not as a scheduler.
   Measurement: `benchmarks/results/view-layout-on-demand-20261204.md`.
+
+## Lens views (#430, provisional)
+
+A view may be a *lens view*: `openView({lens})` on a lens the source holds, whose drawing is that lens's overview ([ADR 0034](0034-overview-lenses.md), section 7). It is the
+view descriptor's `lens` field applied (a string, with `lensKey` and the last `overview` request in the descriptor), shares the graph with the source and every other view, and exports and
+imports as a lean snapshot that names the source (`id`, `origin`, `digest`, `revision`); the full set (`exportLenses({full: true})`, `openSource({lensSet})`) carries the graph for hosts
+without a shared source. Code: `crates/runtime/src/views/lens.rs`, `shared_views/lenses.rs`; tests `crates/runtime/tests/lens_views.rs`.

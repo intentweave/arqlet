@@ -82,27 +82,38 @@ export function workerRun(worker, {onPublication} = {}) {
   };
   // Provisional (ADR 0033 step 2, #366): a source and its views kept in the worker (see `createEngine`'s `openSource`; here every
   // call is asynchronous). The views share the source's graph and read structures inside the worker's module.
-  run.openSource = async (graph, {id: sourceId, sharedStaging} = {}) => {
-    const opened = await post({source: 'open', graph, ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {})});
+  run.openSource = async (graph, {id: sourceId, sharedStaging, lenses, lensSet} = {}) => {
+    const opened = await post({source: 'open', ...(graph === undefined || graph === null ? {} : {graph}), ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {}),
+      ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {})});
     if (!opened.ok) throw Error(opened.error);
-    const {source: id, ok, ...info} = opened;
+    const {source: id, ok, views: restored, ...info} = opened;
+    const makeView = (viewId, state) => ({
+      id: viewId, sourceId: id, opened: state,
+      run: (request, init) => post({view: viewId, request}, init),
+      descriptor: (record = {}) => post({view: viewId, request: {op: 'descriptor', ...record}}),
+      // Provisional (#430): a lens view's overview and snapshot.
+      overview: (request = {}, init) => post({view: viewId, request: {op: 'overview', ...request}}, init),
+      exportLens: ({full} = {}, init) => post({view: viewId, request: {op: 'exportLens', ...(full ? {full: true} : {})}}, init),
+      close: () => post({view: viewId, close: true}),
+    });
     return {
       id, info,
+      // The lens views of a source opened from a `lensSet` (provisional, #430), in the set's order.
+      views: (restored ?? []).map(({view, ...state}) => makeView(view, state)),
       write: (request, options) => post({source: id, request}, options),
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn} = {}) => {
+      // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
+      setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
+      exportLenses: ({full} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {})}}),
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
-          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {})}});
+          ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
+          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {})}});
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;
           throw Error(answer.error);
         }
         const {view: viewId, ...state} = answer;
-        return {
-          id: viewId, sourceId: id, opened: state,
-          run: (request, init) => post({view: viewId, request}, init),
-          descriptor: (record = {}) => post({view: viewId, request: {op: 'descriptor', ...record}}),
-          close: () => post({view: viewId, close: true}),
-        };
+        return makeView(viewId, state);
       },
       cache: request => post({source: id, cache: request}),
       close: () => post({source: id, close: true}),

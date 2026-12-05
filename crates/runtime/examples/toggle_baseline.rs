@@ -35,6 +35,12 @@ fn synthetic(n: usize) -> Value {
     let per = 1 + dirs * (1 + files * (1 + syms));
     let pkgs = (n / per).max(2);
     let mut rng = Rng(1);
+    // Round 3: `SYNTH_DEPS=4` sends the edges across packages along 4 fixed dependencies of the package (as `separate_containers`
+    // `synthetic-dep`): the same graph as there. Unset: a random leaf anywhere (the form of the earlier measurements).
+    let dependencies: usize = std::env::var("SYNTH_DEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut nodes = vec![];
     let mut leaves: Vec<(usize, String)> = vec![];
     let node = |id: &str, kind: &str, parent: Option<&str>| {
@@ -61,6 +67,19 @@ fn synthetic(n: usize) -> Value {
             }
         }
     }
+    let per_pkg = dirs * files * syms;
+    let depends: Vec<Vec<usize>> = (0..pkgs)
+        .map(|p| {
+            let mut v: Vec<usize> = vec![];
+            while v.len() < dependencies.min(pkgs - 1) {
+                let q = rng.next(pkgs);
+                if q != p && !v.contains(&q) {
+                    v.push(q);
+                }
+            }
+            v
+        })
+        .collect();
     let mut edges = vec![];
     let total = leaves.len() * 3 / 2;
     for i in 0..total {
@@ -71,6 +90,9 @@ fn synthetic(n: usize) -> Value {
             a / syms * syms + rng.next(syms)
         } else if roll < 85 {
             p * dirs * files * syms + rng.next(dirs * files * syms)
+        } else if dependencies > 0 {
+            let q = depends[p][rng.next(depends[p].len())];
+            q * per_pkg + rng.next(per_pkg)
         } else {
             rng.next(leaves.len())
         };

@@ -104,13 +104,13 @@ fn sorted(mut shift: Shift) -> Shift {
     shift
 }
 
-fn near(a: &Point, b: &Point) -> bool {
+pub(crate) fn near(a: &Point, b: &Point) -> bool {
     (a.x - b.x).abs() < EPS && (a.y - b.y).abs() < EPS
 }
 
 /// The route's start moved to `q`: the first stub keeps its direction and the bend after it follows. `false` when the route
 /// has no bend to take the jog (a straight line), or the stub would turn round.
-fn attach(points: &mut [Point], q: &Point) -> bool {
+pub(crate) fn attach(points: &mut [Point], q: &Point) -> bool {
     if near(&points[0], q) {
         return true;
     }
@@ -139,7 +139,7 @@ fn attach(points: &mut [Point], q: &Point) -> bool {
 }
 
 /// `attach` for the end of the route.
-fn attach_end(points: &mut [Point], q: &Point) -> bool {
+pub(crate) fn attach_end(points: &mut [Point], q: &Point) -> bool {
     let mut reversed: Vec<Point> = points.iter().rev().cloned().collect();
     let done = attach(&mut reversed, q);
     for (slot, p) in points.iter_mut().zip(reversed.into_iter().rev()) {

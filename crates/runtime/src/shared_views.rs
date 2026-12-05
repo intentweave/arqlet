@@ -21,6 +21,7 @@
 //!
 //! The store holds no thread, clock or I/O: the host decides which thread runs a request.
 mod cache;
+mod lenses;
 pub mod ops;
 
 use crate::views::{LayoutOn, Source, View};
@@ -47,6 +48,8 @@ struct ViewEntry {
     active: usize,
     /// Provisional (#366): when the view lays out after a write; `Write` views are caught up by the write.
     layout_on: LayoutOn,
+    /// Provisional (#430): a lens view (its drawing is a lens's overview).
+    lens: bool,
     /// Provisional (#368): held by the view cache for any client with this key (read-only; an edit goes to a copy).
     shared: bool,
     /// Provisional (#368): the lease that keeps this private view: `(token, ttl, expires)`, in the host's time unit.
@@ -150,6 +153,11 @@ impl SharedViewStore {
 
     /// Opens a source on a graph (`{"graph": {...}}`); answers `{ok, source, sourceRevision, nodes, edges}`.
     pub fn open_source(&self, request: &str) -> String {
+        if request.contains("\"lensSet\"") {
+            if let Some(answer) = self.open_lens_set(request) {
+                return answer;
+            }
+        }
         let opened = guarded(|| Source::open(request));
         let (source, answer) = match opened {
             None => return failed("source"),
@@ -253,6 +261,7 @@ impl SharedViewStore {
                         key: view.view_key().to_string(),
                         revision: view.source_revision(),
                         layout_on: view.state().layout_on,
+                        lens: view.is_lens_view(),
                         view: Arc::new(RwLock::new(view)),
                         bytes,
                         used,
@@ -364,6 +373,14 @@ impl SharedViewStore {
 
     /// A write to source `id` (`Source::write`): publishes the next revision. Answers what the source answers.
     pub fn source_run(&self, id: u64, request: &str) -> String {
+        if request.contains("\"exportLenses\"")
+            && crate::protocol::peek_field(request, "op")
+                .as_ref()
+                .and_then(Value::as_str)
+                == Some("exportLenses")
+        {
+            return self.export_lens_set(id, request);
+        }
         let src = {
             let mut book = self.book();
             let used = book.tick();

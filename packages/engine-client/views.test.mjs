@@ -131,6 +131,39 @@ test('sources and views work through the worker protocol', {skip}, async () => {
   assert.equal((await view.close()).ok, true);
   assert.equal((await view.run({op: 'scene'})).ok, false);
   assert.equal((await source.close()).ok, true);
+  // Lens views through the worker (#430): the same answers as the module's own, and a full set opened in the worker.
+  const lensed = await run.openSource(g, {id: 'g', lenses});
+  const lensView = await lensed.openView({lens: 'by3'});
+  const directLens = engine.openSource(g, {id: 'g', lenses}).openView({lens: 'by3'});
+  assert.deepEqual(await lensView.overview(overviewRequest()), directLens.overview(overviewRequest()));
+  const set = await lensed.exportLenses({full: true});
+  assert.equal(set.ok, true, JSON.stringify(set));
+  const opened = await run.openSource(null, {lensSet: set.snapshot});
+  assert.equal(opened.views.length, 1);
+  assert.deepEqual((await opened.exportLenses({full: true})).snapshot, set.snapshot);
+});
+
+const lenses = {by3: {groups: Object.fromEntries(Array.from({length: 60}, (_, i) => [`f${i}`, [`g${i % 3}`]]))}};
+const overviewRequest = (extra = {}) => ({options: {communities: 0}, ...extra});
+
+test('WASM lens views answer what sessions with the lens answer; a snapshot restores and a full set reopens (#430)', {skip}, () => {
+  const g = graph(60);
+  const source = engine.openSource(g, {id: 'g', lenses});
+  const view = source.openView({lens: 'by3'});
+  const session = engine.openSession();
+  const want = session.run({op: 'overview', graph: g, lens: 'by3', lenses, ...overviewRequest()});
+  assert.deepEqual(plain(view.overview(overviewRequest())), want);
+  const exported = view.exportLens();
+  assert.equal(exported.ok, true);
+  view.close();
+  const restored = source.openView({snapshot: exported.snapshot});
+  assert.deepEqual(restored.exportLens().snapshot, exported.snapshot);
+  const other = engine.openSource(g, {id: 'other', lenses});
+  assert.throws(() => other.openView({snapshot: exported.snapshot}), /names source/);
+  const set = source.exportLenses({full: true});
+  const browser = engine.openSource(null, {lensSet: set.snapshot});
+  assert.equal(browser.views.length, 1);
+  assert.deepEqual(browser.exportLenses({full: true}).snapshot, set.snapshot);
 });
 
 test('a WASM source answers a query without a view (#366)', {skip}, () => {
