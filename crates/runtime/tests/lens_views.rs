@@ -243,7 +243,7 @@ fn a_lens_view_answers_nothing_it_has_no_drawing_for() {
     let store = SharedViewStore::default();
     let source = open_source(&store, json!({}));
     let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
-    for op in ["scene", "toggle", "query"] {
+    for op in ["scene", "toggle"] {
         let r = run(&store, view, json!({"op": op}));
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains("lens view"), "{r}");
@@ -367,6 +367,187 @@ fn write(store: &SharedViewStore, source: u64, patch: Value) -> Value {
 fn add_node_patch(id: &str, to: &str) -> Value {
     json!({"nodes": [{"id": id, "kind": "fn", "label": id, "parentId": null}],
         "edges": [{"id": format!("e-{id}"), "kind": "call", "source": id, "target": to}]})
+}
+
+#[test]
+fn find_and_details_of_a_lens_view_are_in_the_lenss_terms() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    // Before an overview there are no groups to answer with.
+    let early = run(&store, view, json!({"op": "find", "query": "n1"}));
+    assert_eq!(early["ok"], false, "{early}");
+    assert!(
+        early["error"].as_str().unwrap().contains("overview"),
+        "{early}"
+    );
+    let drawn = run(&store, view, overview_request(json!({})));
+    let ids: Vec<String> = serde_json::from_value(drawn["overview"]["ids"].clone()).unwrap();
+    let group = |name: &str| ids.iter().find(|i| i.ends_with(name)).unwrap().clone();
+
+    // find: nodes by label or id, ranked as the layered find ranks, the lens's groups as containers.
+    let found = run(&store, view, json!({"op": "find", "query": "n13"}));
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["total"], 1, "{found}");
+    let m = &found["matches"][0];
+    assert_eq!(
+        (m["id"].as_str(), m["kind"].as_str()),
+        (Some("n13"), Some("fn"))
+    );
+    assert_eq!(
+        m["parents"],
+        json!([group("dir1")]),
+        "n13 is in dir1 (13 % 4)"
+    );
+    assert_eq!(m["shownAs"], "n13");
+    assert_eq!(found["sourceRevision"], 1, "{found}");
+    // The groups are found too: their ids are the clusters' ids.
+    let groups = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "dir", "nodeKinds": ["group"]}),
+    );
+    assert_eq!(groups["total"], 4, "{groups}");
+    assert_eq!(groups["matches"][0]["kind"], "group");
+    assert_eq!(groups["matches"][0]["parents"], json!([]));
+    // limit, and a budget that runs out is refused as in the layered find.
+    let limited = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "n", "limit": 3}),
+    );
+    assert_eq!(
+        (
+            limited["matches"].as_array().unwrap().len(),
+            limited["total"].as_u64()
+        ),
+        (3, Some(36))
+    );
+    let over = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "n", "maxSteps": 5}),
+    );
+    assert_eq!(over["ok"], false, "{over}");
+    let partial = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "n", "maxSteps": 5, "overBudget": "answer"}),
+    );
+    assert_eq!(partial["truncated"], true, "{partial}");
+    assert_eq!(run(&store, view, json!({"op": "find"}))["ok"], false);
+
+    // details of a node, of a group, of an edge.
+    let node = run(&store, view, json!({"op": "details", "nodeId": "n5"}));
+    assert_eq!(node["ok"], true, "{node}");
+    let n = &node["node"];
+    assert_eq!(n["parents"], json!([group("dir1")]), "{node}");
+    assert_eq!(
+        (n["shownAs"].as_str(), n["collapsed"].as_bool()),
+        (Some("n5"), Some(false))
+    );
+    assert_eq!(
+        (n["children"].as_u64(), n["descendants"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(
+        (n["incoming"].as_u64(), n["outgoing"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert!(n["bounds"]["width"].as_f64().unwrap() > 0.0, "{node}");
+    let dir = run(
+        &store,
+        view,
+        json!({"op": "details", "nodeId": group("dir1")}),
+    );
+    let d = &dir["node"];
+    assert_eq!(
+        (
+            d["kind"].as_str(),
+            d["children"].as_u64(),
+            d["descendants"].as_u64()
+        ),
+        (Some("group"), Some(9), Some(9)),
+        "{dir}"
+    );
+    assert_eq!(
+        (d["incoming"].as_u64(), d["outgoing"].as_u64()),
+        (Some(0), Some(0))
+    );
+    let edge = run(&store, view, json!({"op": "details", "edgeId": "par1"}));
+    assert_eq!(edge["edge"]["source"], "n1", "{edge}");
+    assert_eq!(edge["edge"]["route"], Value::Null);
+    for bad in [
+        json!({"nodeId": "nope"}),
+        json!({"edgeId": "nope"}),
+        json!({}),
+        json!({"nodeId": "n1", "edgeId": "e1"}),
+    ] {
+        let mut request = json!({"op": "details"});
+        for (k, v) in bad.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        assert_eq!(run(&store, view, request)["ok"], false);
+    }
+    // Other lenses answer in their own terms.
+    let (other, _) = open_lens(&store, source, json!({"lens": "modules"}));
+    run(&store, other, overview_request(json!({})));
+    let m = run(
+        &store,
+        other,
+        json!({"op": "find", "query": "mod 1", "nodeKinds": ["group"]}),
+    );
+    assert_eq!(m["total"], 1, "{m}");
+}
+
+#[test]
+fn reads_of_a_lens_view_after_a_write_say_what_they_need() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    run(&store, view, overview_request(json!({})));
+    let patched = write(&store, source, add_node_patch("late", "n0"));
+    assert_eq!(patched["ok"], true, "{patched}");
+    // The overview is of the older graph: a read that is in its terms is refused until the next overview carries the new graph.
+    let refused = run(&store, view, json!({"op": "find", "query": "late"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("overview"),
+        "{refused}"
+    );
+    run(
+        &store,
+        view,
+        overview_request(json!({"start": {"carry": true}})),
+    );
+    let found = run(&store, view, json!({"op": "find", "query": "late"}));
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["sourceRevision"], 2, "{found}");
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn a_query_of_a_lens_view_is_answered_by_the_source() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    let ask = json!({"op": "query", "query": "MATCH (n:fn) RETURN count(n)"});
+    let through_view = run(&store, view, ask.clone());
+    assert_eq!(through_view["ok"], true, "{through_view}");
+    assert_eq!(through_view["rows"], json!([[36]]), "{through_view}");
+    assert_eq!(through_view["answeredBy"], "source");
+    assert_eq!(through_view["sourceRevision"], 1);
+    let direct = parse(&store.source_read(source, &ask.to_string()));
+    assert_eq!(direct["rows"], through_view["rows"]);
+    // A view that is behind says so, and the answer reads the source's new graph.
+    write(&store, source, add_node_patch("late", "n0"));
+    let behind = run(&store, view, ask);
+    assert_eq!(behind["rows"], json!([[37]]), "{behind}");
+    assert_eq!(
+        (behind["behind"].as_bool(), behind["viewRevision"].as_u64()),
+        (Some(true), Some(1))
+    );
+    assert_eq!(behind["sourceRevision"], 2);
 }
 
 #[test]

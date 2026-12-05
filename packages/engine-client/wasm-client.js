@@ -93,6 +93,10 @@ export async function createEngine(bytes,{onPublish}={}) {
           // Provisional (#430): a lens view's overview and snapshot.
           overview:(request={})=>viewRun({op:'overview',...request}),
           exportLens:({full}={})=>viewRun({op:'exportLens',...(full?{full:true}:{})}),
+          // Provisional (#376): find, details (in the lens's terms) and query (answered by the source) on a lens view.
+          find:(request)=>viewRun({op:'find',...request}),
+          details:(request)=>viewRun({op:'details',...request}),
+          query:(request)=>viewRun({op:'query',...request}),
           close:()=>Boolean(api.lw_view_close(viewId)),
         };
       };

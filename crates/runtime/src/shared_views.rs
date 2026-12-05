@@ -540,6 +540,22 @@ impl SharedViewStore {
             (|| -> Option<(String, Option<usize>, Option<usize>, Option<(String, u64)>)> {
                 // Provisional (#366): under `layoutOn: "draw"` a `query` to a view that is behind is answered by the source (it needs
                 // no drawing), and says so; the view stays as it is.
+                // Provisional (#376): a lens view has no layered drawing to answer a `query` from; the query reads the whole graph, so
+                // the source answers it, at the source's revision, and says so (and says when the view is behind).
+                let lens_query = {
+                    let (v, s) = (view.read().ok()?, src.read().ok()?);
+                    (v.is_lens_view() && Source::is_read(request))
+                        .then(|| v.is_stale(&s).then(|| v.source_revision()))
+                };
+                if let Some(behind) = lens_query {
+                    let (answer, weight) = Self::read_source(&src, request);
+                    let mut answer = with_raw(answer, "answeredBy", "\"source\"");
+                    if let Some(view_revision) = behind {
+                        answer = with_raw(answer, "behind", "true");
+                        answer = with_field(answer, "viewRevision", view_revision);
+                    }
+                    return Some((answer, None, weight, None));
+                }
                 let behind = {
                     let (v, s) = (view.read().ok()?, src.read().ok()?);
                     v.answers_from_source(&s, request)

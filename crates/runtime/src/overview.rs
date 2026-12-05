@@ -6,12 +6,15 @@ use arqlet_layout::overview::{
     Previous,
 };
 use arqlet_model::{
-    validate, ConfigSet, Graph, OverBudget, Overview, OverviewConfig, OverviewContainerStats,
-    OverviewContinuation, OverviewFill, OverviewIntent, OverviewMovement, OverviewPlace,
-    OverviewPositions, OverviewRepresentation, OverviewStats, OverviewWork,
+    validate, ConfigSet, DetailsAnswer, EdgeDetails, FindAnswer, FindMatch, Graph, NodeDetails,
+    OverBudget, Overview, OverviewConfig, OverviewContainerStats, OverviewContinuation,
+    OverviewFill, OverviewIntent, OverviewMovement, OverviewPlace, OverviewPositions,
+    OverviewRepresentation, OverviewStats, OverviewWork,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod reads;
 
 /// The largest graph the operation accepts (nodes). A guard against unbounded requests, not a measured limit.
 pub const MAX_OVERVIEW_NODES: usize = 1_000_000;

@@ -321,13 +321,15 @@ impl View {
             "overview",
             "overviewTrace",
             "overviewNeighbourhood",
+            "details",
+            "find",
             "descriptor",
             "memory",
             "exportLens",
         ];
         if !allowed.contains(&op) {
             return error(format!(
-                "`{op}` needs a layered drawing, which a lens view does not have (it draws its lens's overview): open a view with a `limit`, or ask the source (`sourceRead`)"
+                "`{op}` needs a layered drawing, which a lens view does not have (it draws its lens's overview): open a view with a `limit` (a `query` of a lens view is answered by the source: `sourceRead`)"
             ));
         }
         let stale = self.is_stale(source);
@@ -353,10 +355,16 @@ impl View {
             .is_some_and(|l| l.needs_graph || l.graph_sent != source.graph_version);
         let outcome: Result<String, String> = match op {
             "overview" => Ok(self.overview(source, v)),
-            "overviewTrace" | "overviewNeighbourhood" if pending_graph => Err(format!(
+            "overviewTrace" | "overviewNeighbourhood" | "details" | "find" if pending_graph => Err(format!(
                 "The view's overview is of an older graph than the source's: send an `overview` request first (it carries the new graph); `{op}` reads the graph of the last one"
             )),
             "overviewTrace" | "overviewNeighbourhood" => Ok(self.session.run(&v.to_string())),
+            // Provisional (#376): in the lens's terms (`overview::reads`): the items of the lens, its groups as containers.
+            "details" | "find" => Ok(self
+                .session
+                .lens_read(op, v, source.content())
+                .unwrap_or_else(|e| json!({"ok": false, "error": e}))
+                .to_string()),
             "memory" => Ok(self.memory(source)),
             "exportLens" => self.export_lens(source, v),
             _ if v.get("lens").is_some() || v.get("lenses").is_some() => Err(

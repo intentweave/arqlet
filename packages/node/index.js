@@ -220,6 +220,10 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
         overview: (request = {}, init) => viewRun({op: 'overview', ...request}, init),
         /** Provisional (#430): a lens view's snapshot, `{ok, snapshot}`; `{full: true}` includes the source's graph and lenses. */
         exportLens: ({full} = {}, init) => viewRun({op: 'exportLens', ...(full ? {full: true} : {})}, init),
+        /** Provisional (#376): `find`, `details` and `query` on a lens view: in the lens's terms (find, details) or answered by the source (query). */
+        find: (request, init) => viewRun({op: 'find', ...request}, init),
+        details: (request, init) => viewRun({op: 'details', ...request}, init),
+        query: (request, init) => viewRun({op: 'query', ...request}, init),
         close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
       };
     };

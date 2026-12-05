@@ -94,6 +94,10 @@ export function workerRun(worker, {onPublication} = {}) {
       // Provisional (#430): a lens view's overview and snapshot.
       overview: (request = {}, init) => post({view: viewId, request: {op: 'overview', ...request}}, init),
       exportLens: ({full} = {}, init) => post({view: viewId, request: {op: 'exportLens', ...(full ? {full: true} : {})}}, init),
+      // Provisional (#376): `find`, `details` (in the lens's terms) and `query` (answered by the source) on a lens view.
+      find: (request, init) => post({view: viewId, request: {op: 'find', ...request}}, init),
+      details: (request, init) => post({view: viewId, request: {op: 'details', ...request}}, init),
+      query: (request, init) => post({view: viewId, request: {op: 'query', ...request}}, init),
       close: () => post({view: viewId, close: true}),
     });
     return {

@@ -1,3 +1,4 @@
+import type {DetailsAnswer, FindAnswer} from '@arqlet/contracts';
 /** A request to the engine's dispatcher: an operation name and its fields (see the repository's docs). Provisional. */
 export interface EngineRequest {
   op: string;
@@ -297,6 +298,24 @@ export interface EngineView<M extends CallMode = 'sync'> {
   overview(request?: Record<string, unknown>, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   /** Provisional (#430), lens views: `{ok, snapshot}`, the view's lean snapshot (`full: true`: with the source's graph and lenses). A view that is behind its source is refused: lay it out first. */
   exportLens(options?: {full?: boolean}, init?: {signal?: AbortSignal}): Answer<M, {ok: boolean; snapshot?: LensViewSnapshot; full?: boolean; error?: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#376), lens views: `find` in the lens's terms. The request is that of the layered `find` (`query`, `key`, `limit`, `nodeKinds`,
+   * `maxSteps`, `overBudget`); it searches every item of the lens's overview (the source's nodes, the lens's groups with their ids as the
+   * clusters' ids, references, communities); `parents` are the lens's groups outermost first and `shownAs` the item itself. The view must have
+   * laid out (`overview`) on the source's current graph; else the answer says so.
+   */
+  find(request: {query: string; key?: string; limit?: number; nodeKinds?: string[]; maxSteps?: number; overBudget?: 'answer'; [field: string]: unknown}, init?: {signal?: AbortSignal}): Answer<M, ({ok: true; sourceRevision?: number} & FindAnswer) | {ok: false; error: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#376), lens views: `details` in the lens's terms: `nodeId` (a node of the source or a group of the lens: `parents`, `children` and
+   * `descendants` in the lens's hierarchy, `bounds` of its disc in the overview, `incoming` and `outgoing` edges of the source at the item, the
+   * properties from the content) or `edgeId` (an edge of the source; `route` is null). Same condition as `find`.
+   */
+  details(request: {nodeId?: string; edgeId?: string; maxSteps?: number; overBudget?: 'answer'; [field: string]: unknown}, init?: {signal?: AbortSignal}): Answer<M, ({ok: true; sourceRevision?: number} & DetailsAnswer) | {ok: false; error: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#376), lens views: a `query` (Cypher, behind the `query` feature) of the whole graph, answered by the source at its revision
+   * (`answeredBy: 'source'`; `behind: true` and `viewRevision` when the view is behind the source: the answer reads the source's new graph).
+   */
+  query(request: {query: string; [field: string]: unknown}, init?: {signal?: AbortSignal}): Answer<M, EngineResponse & {answeredBy?: 'source'; behind?: true; viewRevision?: number; sourceRevision?: number}>;
   /** Closes the view; the source stays. */
   /**
    * Provisional (ADR 0033 step 4, #368): one request on the view cache of this source. The cache keeps views by (source revision,

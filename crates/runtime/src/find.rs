@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many matches `find` lists unless the request says otherwise (`limit`).
-const DEFAULT_LIMIT: usize = 20;
+pub(crate) const DEFAULT_LIMIT: usize = 20;
 
 pub fn find_response(v: &Value) -> Value {
     match find_answer(v).and_then(|answer| answered(&answer)) {
@@ -165,7 +165,7 @@ pub fn find_answer(v: &Value) -> Result<FindAnswer, String> {
 }
 
 /// How well `text` (lower case) matches `query` (lower case): 0 equal, 1 prefix, 2 at a word start, 3 anywhere.
-fn rank(text: &str, query: &str) -> Option<u8> {
+pub(crate) fn rank(text: &str, query: &str) -> Option<u8> {
     if text == query {
         return Some(0);
     }
@@ -194,7 +194,7 @@ pub fn find_answer_on(snapshot: &Snapshot, v: &Value) -> Result<FindAnswer, Stri
 
 /// The text a property value is searched as: a string as it is, a number or a boolean as JSON writes it; lists, maps and
 /// null are not searched.
-fn searchable(value: &Value) -> Option<String> {
+pub(crate) fn searchable(value: &Value) -> Option<String> {
     match value {
         Value::String(s) => Some(s.to_lowercase()),
         Value::Number(n) => Some(n.to_string()),

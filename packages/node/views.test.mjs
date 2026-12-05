@@ -256,3 +256,35 @@ test('lens views over one source answer what sessions with the lens answer, and 
   assert.equal(browser.views.length, 2);
   assert.deepEqual((await browser.exportLenses({full: true})).snapshot, set.snapshot);
 });
+
+// Provisional (#376): find and details of a lens view are in the lens's terms; a query is answered by the source.
+test('a lens view answers find and details in the lens terms and a query through the source (#376)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60), {id: 'g', lenses});
+  const view = await source.openView({lens: 'by3'});
+  const early = await view.find({query: 'file-4'});
+  assert.equal(early.ok, false);
+  assert.match(early.error, /overview/);
+  await view.overview(overviewRequest());
+  const found = await view.find({query: 'file-4.rs'});
+  assert.equal(found.ok, true, JSON.stringify(found));
+  assert.deepEqual(found.matches.map(m => m.id), ['f4']);
+  assert.equal(found.matches[0].parents.length, 2, 'the source container d4, then the lens group in it');
+  assert.equal(found.matches[0].shownAs, 'f4');
+  const groups = await view.find({query: 'g', nodeKinds: ['group']});
+  assert.equal(groups.total, 6, 'f(i) is in container i % 6 and group i % 3: six groups');
+  const details = await view.details({nodeId: 'f4'});
+  assert.equal(details.ok, true, JSON.stringify(details));
+  assert.deepEqual(details.node.parents, found.matches[0].parents);
+  const group = await view.details({nodeId: groups.matches[0].id});
+  assert.equal(group.node.kind, 'group');
+  assert.equal(group.node.children, 10);
+  const edge = await view.details({edgeId: 'e4'});
+  assert.equal(edge.edge.source, 'f4');
+  assert.equal((await view.details({nodeId: 'nope'})).ok, false);
+  const q = await view.query({query: 'MATCH (n:file) RETURN count(n) AS c'});
+  if (!q.ok && /nsupported|not built|feature|unknown/i.test(q.error ?? '')) return; // engine without the query feature
+  assert.equal(q.ok, true, JSON.stringify(q));
+  assert.equal(q.answeredBy, 'source');
+  assert.equal(q.rows[0][0], 60);
+});
