@@ -5,6 +5,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Scene aggregates and child counts: no ordered set of every source parent (#262, step 3, second part).** `build_scene` looks the scene's own ids up among the source's parents (runs of one parent are
+  skipped) instead of collecting all of them into a sorted set, and `count_children` counts runs of one parent before touching its ordered map. Same answers; no API change. Measured at 100k, 500k and 1M nodes with the baseline and the profile of what is left
+  (the layout's own maps first): `benchmarks/results/interned-ids-20261205.md`; the minima are 0 to 10 % lower at 500k and 1M, the medians are drowned by the load, so no speedup is claimed.
+
 - **`localToggle`: routes the router drew step aside where they share a line (ADR 0037, third measurement; provisional).** The routes left to the router when a channel has no free track (it knows no other route) are
   moved by whole tracks (segment, corner or jog) when they share a line with another route; no new shared line, hug, node hit or box traversal is accepted. No change to the default import or the full layout. Measured
   (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): no toggle adds a shared pair that the drawing before or the fresh layout lacks; local share 94 to 97 % (2k to 3k), 65 to 94 % (12k, 24k; everything open 65 %), so
