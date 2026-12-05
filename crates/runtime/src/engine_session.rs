@@ -506,6 +506,11 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#356): the places of the last overview, to carry into another view (`overview::carry_nodes`).
+    pub(crate) fn overview_carry_nodes(&self) -> Result<Value, String> {
+        self.overview.carry_nodes()
+    }
+
     pub(crate) fn overview_state(&self) -> Option<Value> {
         self.overview.export_state()
     }

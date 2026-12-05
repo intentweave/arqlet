@@ -109,6 +109,13 @@ export interface OpenLensViewOptions {
   layoutOn?: 'request' | 'write' | 'draw';
   /** The host's selection (any JSON); part of the descriptor. */
   selection?: unknown;
+  /**
+   * Provisional (#356): the id of another lens view of the same source that has laid out. The new view continues from that view's places
+   * (as `start: {carry: true}` does across a lens switch of a session), so `overview: {focus: nodeId}` keeps that node where it stood
+   * (`overview.focusHeld`). Refused with the reason when the view is unknown, of another source, not a lens view, has no overview, or
+   * when `overview.start` is given too. The view it came from is not changed.
+   */
+  carryFrom?: number;
 }
 
 /** Provisional (#430): a lens view's snapshot (`view.exportLens()`): its state and drawing, naming the source instead of copying the graph. */
@@ -227,6 +234,9 @@ export interface ViewDescriptor {
   /** Provisional (#430): a lens view: the key of the lens's definition (`lens` is its name), and its last `overview` request. */
   lensKey?: string;
   overview?: Record<string, unknown>;
+  /** Provisional (#356), lens views: the node the view looks at (the last `focus` of an `overview` request; `null` clears it) and the cut depth (the last `depth`; the groups below it fold into their ancestor, never deeper than the lens's own cut). Kept per view, not in `overview`. */
+  focus?: string;
+  depth?: number;
   /** The layout options that differ from the defaults. */
   options?: Record<string, unknown>;
   /** `'defer'`: the view is drawn on demand. */
@@ -294,6 +304,8 @@ export interface EngineView<M extends CallMode = 'sync'> {
    * Provisional (#430), lens views: the overview of the view's lens on the source's graph. The request is that of a session that has the
    * lens (`options`, `intent`, `focus`, `start`, `columns`, ...) without `graph`, `lens` and `lenses`; the answer is, byte for byte, that
    * session's, plus `sourceRevision`. Opening another lens view lays out only that view; this one keeps its own drawing and places.
+   * Provisional (#356): `focus` (a node id; `null` clears) and `depth` (levels; `null` clears) are state of the view: the last one given is kept
+   * in its descriptor, `focus` anchors the request that gives it, and `depth` cuts every request after it.
    */
   overview(request?: Record<string, unknown>, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   /** Provisional (#430), lens views: `{ok, snapshot}`, the view's lean snapshot (`full: true`: with the source's graph and lenses). A view that is behind its source is refused: lay it out first. */

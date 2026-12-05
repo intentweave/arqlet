@@ -187,6 +187,15 @@ impl SharedViewStore {
     /// Opens a view on source `source` (`{"limit": n, "options"?: {...}}`); answers as an `import` does, plus `view` and
     /// `sourceRevision`.
     pub fn open_view(&self, source: u64, request: &str) -> String {
+        // Provisional (#356): `carryFrom: <view>` opens a lens view that continues from the places of another lens view of the same
+        // source, as a session continues across a switch (`start: {carry: true}`): the new view's `overview` request gets that
+        // view's places as its `start.nodes`, so a `focus` in it keeps its node's place.
+        if crate::protocol::peek_field(request, "carryFrom").is_some_and(|c| !c.is_null()) {
+            return match self.carried_request(source, request) {
+                Ok(carried) => self.open_view(source, &carried),
+                Err(answer) => answer,
+            };
+        }
         // Provisional (#367): `{viewKey}` without a descriptor is a request for a view the store may hold.
         if crate::protocol::peek_field(request, "viewKey").is_some() {
             if let Ok(v) = serde_json::from_str::<Value>(request) {
@@ -475,6 +484,43 @@ impl SharedViewStore {
             }
             Err(_) => (failed("source"), None),
         }
+    }
+
+    /// `request` of `open_view` with `carryFrom` replaced by the places of that view (see `open_view`).
+    fn carried_request(&self, source: u64, request: &str) -> Result<String, String> {
+        let refuse = |text: &str| json!({"ok": false, "error": text}).to_string();
+        let mut v: Value = serde_json::from_str(request).map_err(|e| refuse(&e.to_string()))?;
+        let from = v
+            .as_object_mut()
+            .and_then(|m| m.remove("carryFrom"))
+            .and_then(|c| c.as_u64())
+            .ok_or_else(|| refuse("carryFrom must be the id of a lens view"))?;
+        if v.get("lens").is_none_or(Value::is_null) {
+            return Err(refuse("carryFrom opens a lens view: it needs a lens"));
+        }
+        if v["overview"].get("start").is_some_and(|s| !s.is_null()) {
+            return Err(refuse(
+                "carryFrom and start in the overview both say where the view starts: give one",
+            ));
+        }
+        let view = {
+            let book = self.book();
+            match book.views.get(&from) {
+                Some(entry) if entry.source == source => Arc::clone(&entry.view),
+                Some(_) => return Err(refuse("carryFrom names a view of another source")),
+                None => return Err(unknown("view")),
+            }
+        };
+        let places = view
+            .read()
+            .map_err(|_| failed("view"))?
+            .lens_places()
+            .map_err(|e| refuse(&e))?;
+        if !v["overview"].is_object() {
+            v["overview"] = json!({});
+        }
+        v["overview"]["start"] = json!({"carry": true, "nodes": places});
+        Ok(v.to_string())
     }
 
     /// Provisional (#366): a `query` on source `id` itself, without a view (`Source::read`). Any number run at once while the

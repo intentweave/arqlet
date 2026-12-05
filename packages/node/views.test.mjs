@@ -288,3 +288,30 @@ test('a lens view answers find and details in the lens terms and a query through
   assert.equal(q.answeredBy, 'source');
   assert.equal(q.rows[0][0], 60);
 });
+
+// Provisional (#356): a lens view opened with a focus from another view keeps the node's place; focus and depth are the view's state.
+test('a lens view opened from another keeps the focus node where it stood; focus and depth stay with the view (#356)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60), {id: 'g', lenses});
+  const from = await source.openView({lens: 'by3'});
+  const first = await from.overview(overviewRequest());
+  const at = (overview, id) => { const i = overview.ids.indexOf(id); return [overview.x[i], overview.y[i]]; };
+  const to = await source.openView({lens: 'by5', carryFrom: from.id, overview: overviewRequest({focus: 'f7'})});
+  // The same switch in a session (the next lens with a focus, continued from the last overview): the same answer; the focus is held, or
+  // the answer says how far it moved (here the containers of the new lens differ, so the engine reports a displacement).
+  const session = await engine.openSession();
+  await session.run({op: 'overview', graph: graph(60), lens: 'by3', lenses, ...overviewRequest()});
+  const want = await session.run({op: 'overview', lens: 'by5', lenses, ...overviewRequest({focus: 'f7'})});
+  assert.deepEqual(to.opened.overview, want.overview);
+  const {focusHeld, focusDisplacement} = to.opened.overview;
+  assert.ok(focusHeld === true ? at(to.opened.overview, 'f7').every((x, k) => x === at(first.overview, 'f7')[k]) : focusDisplacement > 0);
+  assert.equal((await source.openView({lens: 'by5', carryFrom: 9999})).unknown, 'view', 'an unknown view is answered, as for a descriptor');
+  await assert.rejects(source.openView({lens: 'by5', carryFrom: from.id, overview: {start: {settle: 2}}}), /give one/);
+  const d = (await to.descriptor()).descriptor;
+  assert.equal(d.focus, 'f7', 'the focus the view was opened with is its own');
+  await to.overview(overviewRequest({focus: 'f9', depth: 0}));
+  const kept = (await to.descriptor()).descriptor;
+  assert.equal(kept.focus, 'f9');
+  assert.equal(kept.depth, 0);
+  assert.equal(kept.overview.focus, undefined);
+});

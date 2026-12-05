@@ -1758,6 +1758,13 @@ impl OverviewSession {
         Ok(())
     }
 
+    /// Provisional (#356): the places by id of the last overview with each node's parent, as `start: {carry: true}` continues from them
+    /// (the `start.nodes` of a request); an error before the first overview.
+    pub(crate) fn carry_nodes(&self) -> Result<Value, String> {
+        self.places_to_carry(&json!({"start": {"carry": true}}), false)?
+            .ok_or_else(|| "No overview to continue from".into())
+    }
+
     /// The places by id of the last overview, with each node's parent, for a request whose `start` gives no positions and
     /// asks to `carry` (#239), or comes with a new graph (#241: a session given another graph with `start: {}` continues
     /// from its own last places by id, as the graph may differ from the one those places belong to); `None` for any other

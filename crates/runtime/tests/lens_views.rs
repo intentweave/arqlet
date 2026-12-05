@@ -814,3 +814,151 @@ fn registering_lenses_is_checked_and_changes_no_revision() {
         "a refused set registers nothing"
     );
 }
+
+/// The place of a node in an overview answer.
+fn place_of(overview: &Value, id: &str) -> (f64, f64) {
+    let at = overview["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|i| i == id)
+        .unwrap();
+    (
+        overview["x"][at].as_f64().unwrap(),
+        overview["y"][at].as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn a_lens_view_opened_with_a_focus_from_another_view_keeps_the_nodes_place() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (from, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    let first = run(&store, from, overview_request(json!({})));
+    let before = place_of(&first["overview"], "n5");
+    // The same switch in a session: the next lens with a focus, continued from the last overview.
+    let mut session = OverviewSession::default();
+    session_answer(&mut session, "folders", true, json!({}));
+    let want = session_answer(&mut session, "modules", false, json!({"focus": "n5"}));
+    // The same in a view: another lens view opened from the first one's places.
+    let (to, answer) = open_lens(
+        &store,
+        source,
+        json!({"lens": "modules", "carryFrom": from, "overview": overview_request(json!({"focus": "n5"}))}),
+    );
+    assert_eq!(answer["overview"]["focusHeld"], true, "{answer}");
+    assert_eq!(place_of(&answer["overview"], "n5"), before);
+    assert_eq!(bare(answer.clone())["overview"], want["overview"]);
+    // The view it came from is as it was.
+    let again = run(&store, from, overview_request(json!({"start": {}})));
+    assert_eq!(place_of(&again["overview"], "n5"), before);
+    assert!(to != from);
+    // Refused with the reason: no overview yet, another source, not a lens view, a start of its own, no lens.
+    let (idle, _) = open_lens(&store, source, json!({"lens": "deep"}));
+    let other = open_source(&store, json!({"id": "other"}));
+    let plain = parse(&store.open_view(other, r#"{"limit": 10}"#));
+    for (request, word) in [
+        (json!({"lens": "modules", "carryFrom": idle}), "no overview"),
+        (
+            json!({"lens": "modules", "carryFrom": from + 1000}),
+            "unknown",
+        ),
+        (
+            json!({"lens": "modules", "carryFrom": plain["view"]}),
+            "another source",
+        ),
+        (
+            json!({"lens": "modules", "carryFrom": from, "overview": {"start": {"settle": 3}}}),
+            "give one",
+        ),
+        (json!({"carryFrom": from}), "needs a lens"),
+    ] {
+        let r = parse(&store.open_view(source, &request.to_string()));
+        assert_eq!(r["ok"], false, "{request}: {r}");
+        assert!(
+            r.to_string().to_lowercase().contains(word),
+            "{request}: {r}"
+        );
+    }
+}
+
+#[test]
+fn a_lens_view_keeps_its_focus_and_cut_depth_as_its_own_state() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"id": "g"}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "deep"}));
+    // `deep` is two levels with a cut of 1 in its own definition; a view's depth only cuts further (0: no groups).
+    let full = run(&store, view, overview_request(json!({})));
+    let groups = |answer: &Value| {
+        answer["overview"]["kind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|k| {
+                k.as_u64()
+                    == answer["overview"]["kinds"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .position(|n| n == "group")
+                        .map(|p| p as u64)
+            })
+            .count()
+    };
+    assert!(groups(&full) > 0);
+    let cut = run(&store, view, overview_request(json!({"depth": 0})));
+    assert_eq!(cut["ok"], true, "{cut}");
+    assert_eq!(groups(&cut), 0, "{cut}");
+    // Kept: the next request without a depth is cut too, and the descriptor says so.
+    let next = run(
+        &store,
+        view,
+        overview_request(json!({"start": {"settle": 5}})),
+    );
+    assert_eq!(groups(&next), 0);
+    let d = run(&store, view, json!({"op": "descriptor"}));
+    assert_eq!(d["descriptor"]["depth"], 0, "{d}");
+    // A focus is state too: given once, it stays in the descriptor (not only in the last request), and anchors the request that gives it.
+    let focused = run(
+        &store,
+        view,
+        overview_request(json!({"depth": null, "focus": "n4"})),
+    );
+    assert_eq!(focused["ok"], true, "{focused}");
+    assert_eq!(focused["overview"]["focusHeld"], true, "{focused}");
+    assert!(groups(&focused) > 0);
+    let later = run(
+        &store,
+        view,
+        overview_request(json!({"start": {"settle": 5}})),
+    );
+    assert_eq!(later["ok"], true, "{later}");
+    let d = run(&store, view, json!({"op": "descriptor"}));
+    assert_eq!(d["descriptor"]["focus"], "n4", "{d}");
+    assert!(d["descriptor"].get("depth").is_none(), "{d}");
+    assert!(d["descriptor"]["overview"].get("focus").is_none(), "{d}");
+    // The descriptor opens the view again with both (a focus has nothing to continue from at a fresh open: it is not applied).
+    run(
+        &store,
+        view,
+        overview_request(json!({"depth": 1, "focus": null})),
+    );
+    let descriptor = run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone();
+    assert_eq!(descriptor["depth"], 1);
+    assert!(descriptor.get("focus").is_none());
+    let (again, answer) = open_lens(&store, source, json!({"descriptor": descriptor}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let d2 = run(&store, again, json!({"op": "descriptor"}));
+    assert_eq!(d2["descriptor"]["depth"], 1, "{d2}");
+    // Refused: a focus or depth that is not one.
+    for bad in [
+        json!({"focus": 3}),
+        json!({"depth": "x"}),
+        json!({"depth": -1}),
+    ] {
+        assert_eq!(run(&store, view, overview_request(bad))["ok"], false);
+    }
+    // A view's snapshot carries them.
+    let exported = run(&store, view, json!({"op": "exportLens"}));
+    assert_eq!(exported["snapshot"]["descriptor"]["depth"], 1, "{exported}");
+}
