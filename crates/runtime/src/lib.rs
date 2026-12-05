@@ -1590,6 +1590,26 @@ fn layout_prepared(
 pub(crate) fn layout_prepared_keeping(
     prepared: PreparedImport,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
+    // Provisional (ADR 0038, `separateContainers`): the containers of a level are laid out concurrently; what the option does
+    // not support goes the usual way below, which says so in the diagnostics.
+    let separate = match &prepared {
+        PreparedImport::Projected {
+            projected, options, ..
+        } if options.separate_containers => Some((projected, options)),
+        PreparedImport::Plain { graph, options, .. } if options.separate_containers => {
+            Some((graph, options))
+        }
+        _ => None,
+    };
+    if let Some((graph, options)) = separate {
+        if let Ok(snapshot) = layout_separate(graph, options, import_threads()) {
+            return Ok(finish_layout(
+                prepared,
+                snapshot,
+                arqlet_layout::SearchCounters::default(),
+            ));
+        }
+    }
     let laid = match &prepared {
         PreparedImport::Projected {
             projected, options, ..
@@ -1999,7 +2019,40 @@ fn relayout_collapsed(
         }
         arqlet_layout::compute(&graph, Some(snapshot), &dirty, options)
     };
-    let mut result = if continued {
+    // Provisional (ADR 0038, round 3): with `separateContainers`, `localToggle` and edges that are not lifted (`crossingEdges`
+    // `individual`, `bundled` or `auto`), the view is laid out container by container and only the containers whose input
+    // changed are laid out again (the opened or closed one, the containers above it, and those with an edge to it that is
+    // not a bundle); the others are taken from the cache the earlier layout left in the snapshot. What the layout does not
+    // support (it says why) is laid out as before.
+    let separated = if options.local_toggle
+        && options.separate_containers
+        && !options.lifts_edges()
+        && !changed.is_empty()
+    {
+        let previous = snapshot.separate_cache.as_deref();
+        match layout_separate_cached(&graph, &options, import_threads(), previous) {
+            Ok((mut laid, stats)) => {
+                laid.layout_diagnostics.push(if previous.is_some() {
+                    format!(
+                        "Local toggle: separate containers, {} of {} containers laid out again, {} taken over, {} carried",
+                        stats.laid_out,
+                        stats.laid_out + stats.reused + stats.carried,
+                        stats.reused,
+                        stats.carried
+                    )
+                } else {
+                    "Local toggle declined: no earlier layout of the containers (the snapshot was loaded or not made with localToggle); laid out whole".to_string()
+                });
+                Some(laid)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let mut result = if let Some(laid) = separated {
+        laid
+    } else if continued {
         let mut with = options.clone();
         with.continue_toggle = true;
         match attempt(&changed, &with) {
@@ -4254,6 +4307,157 @@ fn candidate_ids(jobs: &[Job]) -> Vec<CandidateId> {
         .collect()
 }
 
+static IMPORT_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+static IMPORT_SIMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Round 4 steps switched off for a measurement: bit 0 `insideBorders`, bit 1 `absorbJogs`.
+static IMPORT_ROUND4_OFF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static IMPORT_HYBRID_LEAST: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+static IMPORT_HYBRID_PER_CHILD: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// 0: the layout decides, 1: the proxy plan per level, 2: the global order.
+static IMPORT_PLAN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static SEPARATE_STATS: std::sync::Mutex<Option<arqlet_layout::separate::Stats>> =
+    std::sync::Mutex::new(None);
+
+/// Provisional (ADR 0038, spike): the number of threads an import with `separateContainers` lays out the containers of a
+/// level with (1 by default; capped at `MAX_THREADS`). The answer does not depend on it. A process-wide setting because the
+/// import request carries no thread count yet.
+#[doc(hidden)]
+pub fn set_import_threads(threads: usize) {
+    IMPORT_THREADS.store(
+        threads.clamp(1, MAX_THREADS),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Provisional (ADR 0038, spike): lay the containers out without the layout pipeline (`arqlet_layout::separate::Variant`).
+#[doc(hidden)]
+pub fn set_import_simple(simple: bool) {
+    IMPORT_SIMPLE.store(simple, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Provisional (ADR 0038, round 3, spike): the plan of the ports' order (`arqlet_layout::separate::Variant::global_plan`):
+/// `None` lets the layout decide, `Some(false)` the proxy plan per level, `Some(true)` the global order.
+#[doc(hidden)]
+pub fn set_import_plan(global: Option<bool>) {
+    let value = match global {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    IMPORT_PLAN.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Provisional (ADR 0038, round 4, spike): switch the steps of round 4 off for a measurement
+/// (`arqlet_layout::separate::Variant::plain_borders`, `keep_jogs`).
+#[doc(hidden)]
+pub fn set_import_round4_off(plain_borders: bool, keep_jogs: bool, plain_order: bool) {
+    IMPORT_ROUND4_OFF.store(
+        u8::from(plain_borders) | (u8::from(keep_jogs) << 1) | (u8::from(plain_order) << 2),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Provisional (ADR 0038, spike): the hybrid threshold (`arqlet_layout::separate::Variant::hybrid`); `None` turns it off.
+#[doc(hidden)]
+pub fn set_import_hybrid(hybrid: Option<(usize, usize)>) {
+    let (least, per_child) = hybrid.unwrap_or((usize::MAX, usize::MAX));
+    IMPORT_HYBRID_LEAST.store(least, std::sync::atomic::Ordering::Relaxed);
+    IMPORT_HYBRID_PER_CHILD.store(per_child, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn import_threads() -> usize {
+    IMPORT_THREADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Provisional (ADR 0038, spike): the times of the last layout with `separateContainers` in this process, for drivers.
+#[doc(hidden)]
+pub fn take_separate_stats() -> Option<arqlet_layout::separate::Stats> {
+    SEPARATE_STATS.lock().ok()?.take()
+}
+
+/// Provisional (ADR 0038, round 3, for drivers): the view an import with `limit` and `options` would lay out (selection,
+/// projection), without laying it out.
+pub fn import_view_graph(
+    graph: Graph,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<Graph, String> {
+    Ok(match prepare_import(graph, limit, options)? {
+        PreparedImport::Projected { projected, .. } => projected,
+        PreparedImport::Plain { graph, .. } => graph,
+    })
+}
+
+/// Provisional (ADR 0038, spike): the layout of `graph` with every container on its own
+/// (`arqlet_layout::separate`), the containers of a level on `threads` threads (`parallel_map`, serial on `wasm32`). `Err`
+/// says why the option does not apply; the caller lays out as a whole.
+pub fn layout_separate(
+    graph: &Graph,
+    options: &LayoutOptions,
+    threads: usize,
+) -> Result<Snapshot, String> {
+    layout_separate_cached(graph, options, threads, None).map(|(snapshot, _)| snapshot)
+}
+
+/// Provisional (ADR 0038, round 3): `layout_separate` that continues an earlier layout (`previous`, the
+/// `Snapshot::separate_cache` of it): a container whose input did not change is taken over, not laid out again. The drawing is
+/// the one `layout_separate` makes. Also the statistics of the layout (containers laid out, taken over).
+pub fn layout_separate_cached(
+    graph: &Graph,
+    options: &LayoutOptions,
+    threads: usize,
+    previous: Option<&arqlet_model::SeparateCache>,
+) -> Result<(Snapshot, arqlet_layout::separate::Stats), String> {
+    let variant = {
+        let least = IMPORT_HYBRID_LEAST.load(std::sync::atomic::Ordering::Relaxed);
+        let per_child = IMPORT_HYBRID_PER_CHILD.load(std::sync::atomic::Ordering::Relaxed);
+        arqlet_layout::separate::Variant {
+            simple: IMPORT_SIMPLE.load(std::sync::atomic::Ordering::Relaxed),
+            plain_borders: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 1 != 0,
+            keep_jogs: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 2 != 0,
+            plain_order: IMPORT_ROUND4_OFF.load(std::sync::atomic::Ordering::Relaxed) & 4 != 0,
+            hybrid: (least != usize::MAX).then_some((least, per_child)),
+            global_plan: match IMPORT_PLAN.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => Some(false),
+                2 => Some(true),
+                _ => None,
+            },
+        }
+    };
+    let (snapshot, stats) = arqlet_layout::separate::compute_with_cache(
+        graph,
+        options,
+        &|items, f| parallel_map(items, threads, |c| f(c)),
+        variant,
+        previous,
+    )?;
+    if let Ok(mut last) = SEPARATE_STATS.lock() {
+        *last = Some(stats.clone());
+    }
+    Ok((snapshot, stats))
+}
+
+/// `layout_separate` in a given version of the layout of a container (`arqlet_layout::separate::Variant`).
+pub fn layout_separate_variant(
+    graph: &Graph,
+    options: &LayoutOptions,
+    threads: usize,
+    variant: arqlet_layout::separate::Variant,
+) -> Result<Snapshot, String> {
+    let (snapshot, stats) = arqlet_layout::separate::compute_with_variant(
+        graph,
+        options,
+        &|items, f| parallel_map(items, threads, |c| f(c)),
+        variant,
+    )?;
+    if let Ok(mut last) = SEPARATE_STATS.lock() {
+        *last = Some(stats);
+    }
+    Ok(snapshot)
+}
+
 /// Maps `items` in order. Native builds split the work across scoped threads; WASM runs serially.
 fn parallel_map<T, R, F>(items: &[T], threads: usize, f: F) -> Vec<R>
 where
@@ -5696,6 +5900,7 @@ mod tests {
             full_graph: None,
             view_limit: None,
             structure: None,
+            separate_cache: None,
             source_digest: None,
             geometry_issues: Vec::new(),
             resolved_ports: Vec::new(),

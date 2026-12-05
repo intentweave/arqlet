@@ -187,6 +187,15 @@ impl SharedViewStore {
     /// Opens a view on source `source` (`{"limit": n, "options"?: {...}}`); answers as an `import` does, plus `view` and
     /// `sourceRevision`.
     pub fn open_view(&self, source: u64, request: &str) -> String {
+        // Provisional (#356): `carryFrom: <view>` opens a lens view that continues from the places of another lens view of the same
+        // source, as a session continues across a switch (`start: {carry: true}`): the new view's `overview` request gets that
+        // view's places as its `start.nodes`, so a `focus` in it keeps its node's place.
+        if crate::protocol::peek_field(request, "carryFrom").is_some_and(|c| !c.is_null()) {
+            return match self.carried_request(source, request) {
+                Ok(carried) => self.open_view(source, &carried),
+                Err(answer) => answer,
+            };
+        }
         // Provisional (#367): `{viewKey}` without a descriptor is a request for a view the store may hold.
         if crate::protocol::peek_field(request, "viewKey").is_some() {
             if let Ok(v) = serde_json::from_str::<Value>(request) {
@@ -477,6 +486,43 @@ impl SharedViewStore {
         }
     }
 
+    /// `request` of `open_view` with `carryFrom` replaced by the places of that view (see `open_view`).
+    fn carried_request(&self, source: u64, request: &str) -> Result<String, String> {
+        let refuse = |text: &str| json!({"ok": false, "error": text}).to_string();
+        let mut v: Value = serde_json::from_str(request).map_err(|e| refuse(&e.to_string()))?;
+        let from = v
+            .as_object_mut()
+            .and_then(|m| m.remove("carryFrom"))
+            .and_then(|c| c.as_u64())
+            .ok_or_else(|| refuse("carryFrom must be the id of a lens view"))?;
+        if v.get("lens").is_none_or(Value::is_null) {
+            return Err(refuse("carryFrom opens a lens view: it needs a lens"));
+        }
+        if v["overview"].get("start").is_some_and(|s| !s.is_null()) {
+            return Err(refuse(
+                "carryFrom and start in the overview both say where the view starts: give one",
+            ));
+        }
+        let view = {
+            let book = self.book();
+            match book.views.get(&from) {
+                Some(entry) if entry.source == source => Arc::clone(&entry.view),
+                Some(_) => return Err(refuse("carryFrom names a view of another source")),
+                None => return Err(unknown("view")),
+            }
+        };
+        let places = view
+            .read()
+            .map_err(|_| failed("view"))?
+            .lens_places()
+            .map_err(|e| refuse(&e))?;
+        if !v["overview"].is_object() {
+            v["overview"] = json!({});
+        }
+        v["overview"]["start"] = json!({"carry": true, "nodes": places});
+        Ok(v.to_string())
+    }
+
     /// Provisional (#366): a `query` on source `id` itself, without a view (`Source::read`). Any number run at once while the
     /// source's query store has what they need; the first one after a write builds it exclusively.
     pub fn source_read(&self, id: u64, request: &str) -> String {
@@ -540,6 +586,22 @@ impl SharedViewStore {
             (|| -> Option<(String, Option<usize>, Option<usize>, Option<(String, u64)>)> {
                 // Provisional (#366): under `layoutOn: "draw"` a `query` to a view that is behind is answered by the source (it needs
                 // no drawing), and says so; the view stays as it is.
+                // Provisional (#376): a lens view has no layered drawing to answer a `query` from; the query reads the whole graph, so
+                // the source answers it, at the source's revision, and says so (and says when the view is behind).
+                let lens_query = {
+                    let (v, s) = (view.read().ok()?, src.read().ok()?);
+                    (v.is_lens_view() && Source::is_query(request))
+                        .then(|| v.is_stale(&s).then(|| v.source_revision()))
+                };
+                if let Some(behind) = lens_query {
+                    let (answer, weight) = Self::read_source(&src, request);
+                    let mut answer = with_raw(answer, "answeredBy", "\"source\"");
+                    if let Some(view_revision) = behind {
+                        answer = with_raw(answer, "behind", "true");
+                        answer = with_field(answer, "viewRevision", view_revision);
+                    }
+                    return Some((answer, None, weight, None));
+                }
                 let behind = {
                     let (v, s) = (view.read().ok()?, src.read().ok()?);
                     v.answers_from_source(&s, request)

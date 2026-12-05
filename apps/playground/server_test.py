@@ -164,8 +164,8 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.views({"op":"viewCache","source":source,"cache":{"limit":10,"request":{"op":"rm -rf"}}})[0],400)
         self.assertEqual(self.views({"op":"viewRun","view":"x","request":{"op":"rm -rf"}})[0],400)
         self.assertEqual(self.views({"op":"sourceRun","source":source,"request":{"op":"scene"}})[0],400,"a source takes writes only")
-        for op in ("scene","patch","details","rm -rf"):
-            self.assertEqual(self.views({"op":"sourceRead","source":source,"request":{"op":op}})[0],400,"a source read is a query only: "+op)
+        for op in ("scene","patch","trace","rm -rf"):
+            self.assertEqual(self.views({"op":"sourceRead","source":source,"request":{"op":op}})[0],400,"a source read is a query, neighbourhood, details or find only: "+op)
         self.assertEqual(self.views({"op":"sourceRead","source":"nope","request":{"op":"query","query":"MATCH (n) RETURN n"}})[0],404)
         status,answer=self.views({"op":"sourceRead","source":source,"request":{"op":"query","query":"MATCH (n) RETURN count(n)"}})
         self.assertEqual(status,200,answer)

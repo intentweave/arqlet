@@ -159,6 +159,29 @@ test('a source answers a query without a view (#366)', {skip}, async () => {
   await source.close();
 });
 
+test('a source answers neighbourhood, details and find without a view, in parallel (#402)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(30));
+  const requests = [{op: 'neighbourhood', nodeId: 'f1', hops: 2}, {op: 'details', nodeId: 'f1'}, {op: 'find', query: 'file-1'}];
+  const first = [];
+  for (const request of requests) {
+    const answer = await source.read(request);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(answer.sourceRevision, 1);
+    for (const field of ['shownAs', 'bounds', 'collapsed', 'visible', 'distance', 'route']) assert.equal(JSON.stringify(answer).includes(`"${field}"`), false, `${request.op}: ${field}`);
+    first.push(answer);
+  }
+  const again = await Promise.all(Array.from({length: 6}, (_, i) => source.read(requests[i % 3])));
+  again.forEach((answer, i) => assert.deepEqual(answer, first[i % 3]));
+  assert.equal((await source.read({op: 'find', query: 'file', maxSteps: 3})).ok, false);
+  assert.equal((await source.read({op: 'find', query: 'file', maxSteps: 3, overBudget: 'answer'})).truncated, true);
+  await source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: []}});
+  const found = await source.read({op: 'find', query: 'extra'});
+  assert.equal(found.sourceRevision, 2);
+  assert.equal(found.total, 1);
+  await source.close();
+});
+
 test('a view opened with catchUp: "patch" says what its catch-up did (#366)', {skip}, async () => {
   const engine = loadNativeEngine();
   const source = await engine.openSource(graph(60));
@@ -255,4 +278,63 @@ test('lens views over one source answer what sessions with the lens answer, and 
   const browser = await engine.openSource(null, {lensSet: set.snapshot});
   assert.equal(browser.views.length, 2);
   assert.deepEqual((await browser.exportLenses({full: true})).snapshot, set.snapshot);
+});
+
+// Provisional (#376): find and details of a lens view are in the lens's terms; a query is answered by the source.
+test('a lens view answers find and details in the lens terms and a query through the source (#376)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60), {id: 'g', lenses});
+  const view = await source.openView({lens: 'by3'});
+  const early = await view.find({query: 'file-4'});
+  assert.equal(early.ok, false);
+  assert.match(early.error, /overview/);
+  await view.overview(overviewRequest());
+  const found = await view.find({query: 'file-4.rs'});
+  assert.equal(found.ok, true, JSON.stringify(found));
+  assert.deepEqual(found.matches.map(m => m.id), ['f4']);
+  assert.equal(found.matches[0].parents.length, 2, 'the source container d4, then the lens group in it');
+  assert.equal(found.matches[0].shownAs, 'f4');
+  const groups = await view.find({query: 'g', nodeKinds: ['group']});
+  assert.equal(groups.total, 6, 'f(i) is in container i % 6 and group i % 3: six groups');
+  const details = await view.details({nodeId: 'f4'});
+  assert.equal(details.ok, true, JSON.stringify(details));
+  assert.deepEqual(details.node.parents, found.matches[0].parents);
+  const group = await view.details({nodeId: groups.matches[0].id});
+  assert.equal(group.node.kind, 'group');
+  assert.equal(group.node.children, 10);
+  const edge = await view.details({edgeId: 'e4'});
+  assert.equal(edge.edge.source, 'f4');
+  assert.equal((await view.details({nodeId: 'nope'})).ok, false);
+  const q = await view.query({query: 'MATCH (n:file) RETURN count(n) AS c'});
+  if (!q.ok && /nsupported|not built|feature|unknown/i.test(q.error ?? '')) return; // engine without the query feature
+  assert.equal(q.ok, true, JSON.stringify(q));
+  assert.equal(q.answeredBy, 'source');
+  assert.equal(q.rows[0][0], 60);
+});
+
+// Provisional (#356): a lens view opened with a focus from another view keeps the node's place; focus and depth are the view's state.
+test('a lens view opened from another keeps the focus node where it stood; focus and depth stay with the view (#356)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(60), {id: 'g', lenses});
+  const from = await source.openView({lens: 'by3'});
+  const first = await from.overview(overviewRequest());
+  const at = (overview, id) => { const i = overview.ids.indexOf(id); return [overview.x[i], overview.y[i]]; };
+  const to = await source.openView({lens: 'by5', carryFrom: from.id, overview: overviewRequest({focus: 'f7'})});
+  // The same switch in a session (the next lens with a focus, continued from the last overview): the same answer; the focus is held, or
+  // the answer says how far it moved (here the containers of the new lens differ, so the engine reports a displacement).
+  const session = await engine.openSession();
+  await session.run({op: 'overview', graph: graph(60), lens: 'by3', lenses, ...overviewRequest()});
+  const want = await session.run({op: 'overview', lens: 'by5', lenses, ...overviewRequest({focus: 'f7'})});
+  assert.deepEqual(to.opened.overview, want.overview);
+  const {focusHeld, focusDisplacement} = to.opened.overview;
+  assert.ok(focusHeld === true ? at(to.opened.overview, 'f7').every((x, k) => x === at(first.overview, 'f7')[k]) : focusDisplacement > 0);
+  assert.equal((await source.openView({lens: 'by5', carryFrom: 9999})).unknown, 'view', 'an unknown view is answered, as for a descriptor');
+  await assert.rejects(source.openView({lens: 'by5', carryFrom: from.id, overview: {start: {settle: 2}}}), /give one/);
+  const d = (await to.descriptor()).descriptor;
+  assert.equal(d.focus, 'f7', 'the focus the view was opened with is its own');
+  await to.overview(overviewRequest({focus: 'f9', depth: 0}));
+  const kept = (await to.descriptor()).descriptor;
+  assert.equal(kept.focus, 'f9');
+  assert.equal(kept.depth, 0);
+  assert.equal(kept.overview.focus, undefined);
 });

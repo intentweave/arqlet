@@ -1,0 +1,4 @@
+{"graph":"synthetic-500k","nodes":500000,"edges":1452843,"what":"source","heapMB":530,"ms":10997.5}
+{"graph":"synthetic-500k","nodes":500000,"edges":1452843,"what":"lens view","lens":"containers","views":1,"openMs":163.8,"openHeapMB":0,"firstOverviewMs":41502.1,"heapAfterOverviewMB":592.6,"drawingBytes":57570848,"totalHeapMB":592.6}
+{"graph":"synthetic-500k","nodes":500000,"edges":1452843,"what":"lens view","lens":"hashed","views":2,"openMs":179.5,"openHeapMB":0,"firstOverviewMs":132415,"heapAfterOverviewMB":478.1,"drawingBytes":43151471,"totalHeapMB":1070.7}
+{"graph":"synthetic-500k","nodes":500000,"edges":1452843,"what":"lens view","lens":"blocks","views":3,"openMs":132.8,"openHeapMB":0,"firstOverviewMs":81361,"heapAfterOverviewMB":500.2,"drawingBytes":62447182,"totalHeapMB":1570.9}

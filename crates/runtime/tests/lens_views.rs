@@ -121,6 +121,76 @@ fn three_lens_views_open_at_once_answer_what_sessions_answer() {
     assert_ne!(a["overview"]["ids"], b["overview"]["ids"]);
 }
 
+/// The graph with what the shared hierarchy reads by index: a node of shape
+/// `busLine` with edges, and edge weights.
+fn graph_with_extras() -> Value {
+    let mut graph = graph();
+    graph["nodes"].as_array_mut().unwrap().push(
+        json!({"id": "bus", "kind": "bus", "label": "bus", "parentId": null, "shape": "busLine"}),
+    );
+    let edges = graph["edges"].as_array_mut().unwrap();
+    for (i, to) in ["n3", "n9", "n20"].iter().enumerate() {
+        edges.push(json!({"id": format!("bus{i}"), "kind": "tap", "source": "bus", "target": to}));
+    }
+    edges
+        .push(json!({"id": "heavy", "kind": "call", "source": "n2", "target": "n11", "weight": 4}));
+    graph
+}
+
+#[test]
+fn three_lens_views_that_share_the_graph_answer_what_sessions_answer_with_edge_data() {
+    let store = SharedViewStore::default();
+    let request = json!({"graph": graph_with_extras(), "lenses": lenses()});
+    let answer = parse(&store.open_source(&request.to_string()));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let source = answer["source"].as_u64().unwrap();
+    let names = ["folders", "modules", "deep"];
+    let views: Vec<u64> = names
+        .iter()
+        .map(|n| open_lens(&store, source, json!({"lens": n})).0)
+        .collect();
+    let mut sessions: Vec<OverviewSession> =
+        names.iter().map(|_| OverviewSession::default()).collect();
+    let flags = json!({"edgeData": true, "edgeIds": true, "containerStats": true, "shownBy": true});
+    for round in 0..3 {
+        for i in [1usize, 2, 0] {
+            let mut extra = flags.clone();
+            match round {
+                0 => {}
+                1 => extra["start"] = json!({"settle": 20}),
+                _ => extra["focus"] = json!(format!("n{}", i + 3)),
+            }
+            let got = run(&store, views[i], overview_request(extra.clone()));
+            assert_eq!(got["ok"], true, "{got}");
+            let mut want_request = overview_request(extra);
+            want_request["lens"] = json!(names[i]);
+            want_request["lenses"] = lenses();
+            if round == 0 {
+                want_request["graph"] = graph_with_extras();
+            }
+            let want = sessions[i].run(&want_request, 1);
+            assert_eq!(bare(got), want, "round {round}, lens {}", names[i]);
+        }
+    }
+    // The edges a view lists are the resolved ones, by id, as the session lists them.
+    let a = run(
+        &store,
+        views[0],
+        overview_request(json!({"edgeIds": true, "start": {}})),
+    );
+    let ids: Vec<&str> = a["overview"]["edgeIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"heavy"), "{ids:?}");
+    assert!(
+        !a["overview"]["busLines"].as_array().unwrap().is_empty(),
+        "{a}"
+    );
+}
+
 #[test]
 fn the_lenses_share_the_graph_and_an_extra_view_costs_little() {
     let store = SharedViewStore::default();
@@ -173,7 +243,7 @@ fn a_lens_view_answers_nothing_it_has_no_drawing_for() {
     let store = SharedViewStore::default();
     let source = open_source(&store, json!({}));
     let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
-    for op in ["scene", "toggle", "query"] {
+    for op in ["scene", "toggle"] {
         let r = run(&store, view, json!({"op": op}));
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains("lens view"), "{r}");
@@ -297,6 +367,187 @@ fn write(store: &SharedViewStore, source: u64, patch: Value) -> Value {
 fn add_node_patch(id: &str, to: &str) -> Value {
     json!({"nodes": [{"id": id, "kind": "fn", "label": id, "parentId": null}],
         "edges": [{"id": format!("e-{id}"), "kind": "call", "source": id, "target": to}]})
+}
+
+#[test]
+fn find_and_details_of_a_lens_view_are_in_the_lenss_terms() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    // Before an overview there are no groups to answer with.
+    let early = run(&store, view, json!({"op": "find", "query": "n1"}));
+    assert_eq!(early["ok"], false, "{early}");
+    assert!(
+        early["error"].as_str().unwrap().contains("overview"),
+        "{early}"
+    );
+    let drawn = run(&store, view, overview_request(json!({})));
+    let ids: Vec<String> = serde_json::from_value(drawn["overview"]["ids"].clone()).unwrap();
+    let group = |name: &str| ids.iter().find(|i| i.ends_with(name)).unwrap().clone();
+
+    // find: nodes by label or id, ranked as the layered find ranks, the lens's groups as containers.
+    let found = run(&store, view, json!({"op": "find", "query": "n13"}));
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["total"], 1, "{found}");
+    let m = &found["matches"][0];
+    assert_eq!(
+        (m["id"].as_str(), m["kind"].as_str()),
+        (Some("n13"), Some("fn"))
+    );
+    assert_eq!(
+        m["parents"],
+        json!([group("dir1")]),
+        "n13 is in dir1 (13 % 4)"
+    );
+    assert_eq!(m["shownAs"], "n13");
+    assert_eq!(found["sourceRevision"], 1, "{found}");
+    // The groups are found too: their ids are the clusters' ids.
+    let groups = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "dir", "nodeKinds": ["group"]}),
+    );
+    assert_eq!(groups["total"], 4, "{groups}");
+    assert_eq!(groups["matches"][0]["kind"], "group");
+    assert_eq!(groups["matches"][0]["parents"], json!([]));
+    // limit, and a budget that runs out is refused as in the layered find.
+    let limited = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "n", "limit": 3}),
+    );
+    assert_eq!(
+        (
+            limited["matches"].as_array().unwrap().len(),
+            limited["total"].as_u64()
+        ),
+        (3, Some(36))
+    );
+    let over = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "n", "maxSteps": 5}),
+    );
+    assert_eq!(over["ok"], false, "{over}");
+    let partial = run(
+        &store,
+        view,
+        json!({"op": "find", "query": "n", "maxSteps": 5, "overBudget": "answer"}),
+    );
+    assert_eq!(partial["truncated"], true, "{partial}");
+    assert_eq!(run(&store, view, json!({"op": "find"}))["ok"], false);
+
+    // details of a node, of a group, of an edge.
+    let node = run(&store, view, json!({"op": "details", "nodeId": "n5"}));
+    assert_eq!(node["ok"], true, "{node}");
+    let n = &node["node"];
+    assert_eq!(n["parents"], json!([group("dir1")]), "{node}");
+    assert_eq!(
+        (n["shownAs"].as_str(), n["collapsed"].as_bool()),
+        (Some("n5"), Some(false))
+    );
+    assert_eq!(
+        (n["children"].as_u64(), n["descendants"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(
+        (n["incoming"].as_u64(), n["outgoing"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert!(n["bounds"]["width"].as_f64().unwrap() > 0.0, "{node}");
+    let dir = run(
+        &store,
+        view,
+        json!({"op": "details", "nodeId": group("dir1")}),
+    );
+    let d = &dir["node"];
+    assert_eq!(
+        (
+            d["kind"].as_str(),
+            d["children"].as_u64(),
+            d["descendants"].as_u64()
+        ),
+        (Some("group"), Some(9), Some(9)),
+        "{dir}"
+    );
+    assert_eq!(
+        (d["incoming"].as_u64(), d["outgoing"].as_u64()),
+        (Some(0), Some(0))
+    );
+    let edge = run(&store, view, json!({"op": "details", "edgeId": "par1"}));
+    assert_eq!(edge["edge"]["source"], "n1", "{edge}");
+    assert_eq!(edge["edge"]["route"], Value::Null);
+    for bad in [
+        json!({"nodeId": "nope"}),
+        json!({"edgeId": "nope"}),
+        json!({}),
+        json!({"nodeId": "n1", "edgeId": "e1"}),
+    ] {
+        let mut request = json!({"op": "details"});
+        for (k, v) in bad.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        assert_eq!(run(&store, view, request)["ok"], false);
+    }
+    // Other lenses answer in their own terms.
+    let (other, _) = open_lens(&store, source, json!({"lens": "modules"}));
+    run(&store, other, overview_request(json!({})));
+    let m = run(
+        &store,
+        other,
+        json!({"op": "find", "query": "mod 1", "nodeKinds": ["group"]}),
+    );
+    assert_eq!(m["total"], 1, "{m}");
+}
+
+#[test]
+fn reads_of_a_lens_view_after_a_write_say_what_they_need() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    run(&store, view, overview_request(json!({})));
+    let patched = write(&store, source, add_node_patch("late", "n0"));
+    assert_eq!(patched["ok"], true, "{patched}");
+    // The overview is of the older graph: a read that is in its terms is refused until the next overview carries the new graph.
+    let refused = run(&store, view, json!({"op": "find", "query": "late"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("overview"),
+        "{refused}"
+    );
+    run(
+        &store,
+        view,
+        overview_request(json!({"start": {"carry": true}})),
+    );
+    let found = run(&store, view, json!({"op": "find", "query": "late"}));
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["sourceRevision"], 2, "{found}");
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn a_query_of_a_lens_view_is_answered_by_the_source() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    let ask = json!({"op": "query", "query": "MATCH (n:fn) RETURN count(n)"});
+    let through_view = run(&store, view, ask.clone());
+    assert_eq!(through_view["ok"], true, "{through_view}");
+    assert_eq!(through_view["rows"], json!([[36]]), "{through_view}");
+    assert_eq!(through_view["answeredBy"], "source");
+    assert_eq!(through_view["sourceRevision"], 1);
+    let direct = parse(&store.source_read(source, &ask.to_string()));
+    assert_eq!(direct["rows"], through_view["rows"]);
+    // A view that is behind says so, and the answer reads the source's new graph.
+    write(&store, source, add_node_patch("late", "n0"));
+    let behind = run(&store, view, ask);
+    assert_eq!(behind["rows"], json!([[37]]), "{behind}");
+    assert_eq!(
+        (behind["behind"].as_bool(), behind["viewRevision"].as_u64()),
+        (Some(true), Some(1))
+    );
+    assert_eq!(behind["sourceRevision"], 2);
 }
 
 #[test]
@@ -562,4 +813,168 @@ fn registering_lenses_is_checked_and_changes_no_revision() {
         ok["lenses"].get("y").is_none(),
         "a refused set registers nothing"
     );
+}
+
+/// The place of a node in an overview answer.
+fn place_of(overview: &Value, id: &str) -> (f64, f64) {
+    let at = overview["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|i| i == id)
+        .unwrap();
+    (
+        overview["x"][at].as_f64().unwrap(),
+        overview["y"][at].as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn a_lens_view_opened_with_a_focus_from_another_view_keeps_the_nodes_place() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let (from, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    let first = run(&store, from, overview_request(json!({})));
+    let before = place_of(&first["overview"], "n5");
+    // The same switch in a session: the next lens with a focus, continued from the last overview.
+    let mut session = OverviewSession::default();
+    session_answer(&mut session, "folders", true, json!({}));
+    let want = session_answer(&mut session, "modules", false, json!({"focus": "n5"}));
+    // The same in a view: another lens view opened from the first one's places.
+    let (to, answer) = open_lens(
+        &store,
+        source,
+        json!({"lens": "modules", "carryFrom": from, "overview": overview_request(json!({"focus": "n5"}))}),
+    );
+    assert_eq!(answer["overview"]["focusHeld"], true, "{answer}");
+    assert_eq!(place_of(&answer["overview"], "n5"), before);
+    assert_eq!(bare(answer.clone())["overview"], want["overview"]);
+    // The view it came from is as it was.
+    let again = run(&store, from, overview_request(json!({"start": {}})));
+    assert_eq!(place_of(&again["overview"], "n5"), before);
+    assert!(to != from);
+    // Refused with the reason: no overview yet, another source, not a lens view, a start of its own, no lens.
+    let (idle, _) = open_lens(&store, source, json!({"lens": "deep"}));
+    let other = open_source(&store, json!({"id": "other"}));
+    let plain = parse(&store.open_view(other, r#"{"limit": 10}"#));
+    for (request, word) in [
+        (json!({"lens": "modules", "carryFrom": idle}), "no overview"),
+        (
+            json!({"lens": "modules", "carryFrom": from + 1000}),
+            "unknown",
+        ),
+        (
+            json!({"lens": "modules", "carryFrom": plain["view"]}),
+            "another source",
+        ),
+        (
+            json!({"lens": "modules", "carryFrom": from, "overview": {"start": {"settle": 3}}}),
+            "give one",
+        ),
+        (json!({"carryFrom": from}), "needs a lens"),
+    ] {
+        let r = parse(&store.open_view(source, &request.to_string()));
+        assert_eq!(r["ok"], false, "{request}: {r}");
+        assert!(
+            r.to_string().to_lowercase().contains(word),
+            "{request}: {r}"
+        );
+    }
+}
+
+#[test]
+fn a_lens_view_keeps_its_focus_and_cut_depth_as_its_own_state() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"id": "g"}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "deep"}));
+    // `deep` is two levels with a cut of 1 in its own definition; a view's depth only cuts further (0: no groups).
+    let full = run(&store, view, overview_request(json!({})));
+    let groups = |answer: &Value| {
+        answer["overview"]["kind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|k| {
+                k.as_u64()
+                    == answer["overview"]["kinds"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .position(|n| n == "group")
+                        .map(|p| p as u64)
+            })
+            .count()
+    };
+    assert!(groups(&full) > 0);
+    let cut = run(&store, view, overview_request(json!({"depth": 0})));
+    assert_eq!(cut["ok"], true, "{cut}");
+    assert_eq!(groups(&cut), 0, "{cut}");
+    // Kept: the next request without a depth is cut too, and the descriptor says so.
+    let next = run(
+        &store,
+        view,
+        overview_request(json!({"start": {"settle": 5}})),
+    );
+    assert_eq!(groups(&next), 0);
+    let d = run(&store, view, json!({"op": "descriptor"}));
+    assert_eq!(d["descriptor"]["depth"], 0, "{d}");
+    // A focus is state too: given once, it stays in the descriptor (not only in the last request), and anchors the request that gives it.
+    let focused = run(
+        &store,
+        view,
+        overview_request(json!({"depth": null, "focus": "n4"})),
+    );
+    assert_eq!(focused["ok"], true, "{focused}");
+    assert_eq!(focused["overview"]["focusHeld"], true, "{focused}");
+    assert!(groups(&focused) > 0);
+    let later = run(
+        &store,
+        view,
+        overview_request(json!({"start": {"settle": 5}})),
+    );
+    assert_eq!(later["ok"], true, "{later}");
+    let d = run(&store, view, json!({"op": "descriptor"}));
+    assert_eq!(d["descriptor"]["focus"], "n4", "{d}");
+    assert!(d["descriptor"].get("depth").is_none(), "{d}");
+    assert!(d["descriptor"]["overview"].get("focus").is_none(), "{d}");
+    // The descriptor opens the view again with both (a focus has nothing to continue from at a fresh open: it is not applied).
+    run(
+        &store,
+        view,
+        overview_request(json!({"depth": 1, "focus": null})),
+    );
+    let descriptor = run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone();
+    assert_eq!(descriptor["depth"], 1);
+    assert!(descriptor.get("focus").is_none());
+    let (again, answer) = open_lens(&store, source, json!({"descriptor": descriptor}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let d2 = run(&store, again, json!({"op": "descriptor"}));
+    assert_eq!(d2["descriptor"]["depth"], 1, "{d2}");
+    // Refused: a focus or depth that is not one.
+    for bad in [
+        json!({"focus": 3}),
+        json!({"depth": "x"}),
+        json!({"depth": -1}),
+    ] {
+        assert_eq!(run(&store, view, overview_request(bad))["ok"], false);
+    }
+    // A view's snapshot carries them.
+    let exported = run(&store, view, json!({"op": "exportLens"}));
+    assert_eq!(exported["snapshot"]["descriptor"]["depth"], 1, "{exported}");
+}
+
+/// A lens descriptor takes `focus` (and `depth`) as its own state: opened again, the view keeps the focus (#442 review).
+#[test]
+fn a_lens_descriptor_with_a_focus_opens() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"id": "g"}));
+    let (view, _) = open_lens(&store, source, json!({"lens": "folders"}));
+    // A focus continues from the view's last overview: one comes first.
+    run(&store, view, overview_request(json!({})));
+    let focused = run(&store, view, overview_request(json!({"focus": "n4"})));
+    assert_eq!(focused["ok"], true, "{focused}");
+    let descriptor = run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone();
+    assert_eq!(descriptor["focus"], "n4", "{descriptor}");
+    let (_, answer) = open_lens(&store, source, json!({"descriptor": descriptor}));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
 }

@@ -1,3 +1,4 @@
+import type {DetailsAnswer, FindAnswer} from '@arqlet/contracts';
 /** A request to the engine's dispatcher: an operation name and its fields (see the repository's docs). Provisional. */
 export interface EngineRequest {
   op: string;
@@ -94,7 +95,7 @@ export interface OpenSourceOptions {
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
-import type {LensDefinition} from '@arqlet/contracts';
+import type {EdgeDetails, FindMatch, LensDefinition, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
 export type {LensDefinition};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
@@ -108,6 +109,13 @@ export interface OpenLensViewOptions {
   layoutOn?: 'request' | 'write' | 'draw';
   /** The host's selection (any JSON); part of the descriptor. */
   selection?: unknown;
+  /**
+   * Provisional (#356): the id of another lens view of the same source that has laid out. The new view continues from that view's places
+   * (as `start: {carry: true}` does across a lens switch of a session), so `overview: {focus: nodeId}` keeps that node where it stood
+   * (`overview.focusHeld`). Refused with the reason when the view is unknown, of another source, not a lens view, has no overview, or
+   * when `overview.start` is given too. The view it came from is not changed.
+   */
+  carryFrom?: number;
 }
 
 /** Provisional (#430): a lens view's snapshot (`view.exportLens()`): its state and drawing, naming the source instead of copying the graph. */
@@ -226,6 +234,9 @@ export interface ViewDescriptor {
   /** Provisional (#430): a lens view: the key of the lens's definition (`lens` is its name), and its last `overview` request. */
   lensKey?: string;
   overview?: Record<string, unknown>;
+  /** Provisional (#356), lens views: the node the view looks at (the last `focus` of an `overview` request; `null` clears it) and the cut depth (the last `depth`; the groups below it fold into their ancestor, never deeper than the lens's own cut). Kept per view, not in `overview`. */
+  focus?: string;
+  depth?: number;
   /** The layout options that differ from the defaults. */
   options?: Record<string, unknown>;
   /** `'defer'`: the view is drawn on demand. */
@@ -293,10 +304,30 @@ export interface EngineView<M extends CallMode = 'sync'> {
    * Provisional (#430), lens views: the overview of the view's lens on the source's graph. The request is that of a session that has the
    * lens (`options`, `intent`, `focus`, `start`, `columns`, ...) without `graph`, `lens` and `lenses`; the answer is, byte for byte, that
    * session's, plus `sourceRevision`. Opening another lens view lays out only that view; this one keeps its own drawing and places.
+   * Provisional (#356): `focus` (a node id; `null` clears) and `depth` (levels; `null` clears) are state of the view: the last one given is kept
+   * in its descriptor, `focus` anchors the request that gives it, and `depth` cuts every request after it.
    */
   overview(request?: Record<string, unknown>, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   /** Provisional (#430), lens views: `{ok, snapshot}`, the view's lean snapshot (`full: true`: with the source's graph and lenses). A view that is behind its source is refused: lay it out first. */
   exportLens(options?: {full?: boolean}, init?: {signal?: AbortSignal}): Answer<M, {ok: boolean; snapshot?: LensViewSnapshot; full?: boolean; error?: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#376), lens views: `find` in the lens's terms. The request is that of the layered `find` (`query`, `key`, `limit`, `nodeKinds`,
+   * `maxSteps`, `overBudget`); it searches every item of the lens's overview (the source's nodes, the lens's groups with their ids as the
+   * clusters' ids, references, communities); `parents` are the lens's groups outermost first and `shownAs` the item itself. The view must have
+   * laid out (`overview`) on the source's current graph; else the answer says so.
+   */
+  find(request: {query: string; key?: string; limit?: number; nodeKinds?: string[]; maxSteps?: number; overBudget?: 'answer'; [field: string]: unknown}, init?: {signal?: AbortSignal}): Answer<M, ({ok: true; sourceRevision?: number} & FindAnswer) | {ok: false; error: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#376), lens views: `details` in the lens's terms: `nodeId` (a node of the source or a group of the lens: `parents`, `children` and
+   * `descendants` in the lens's hierarchy, `bounds` of its disc in the overview, `incoming` and `outgoing` edges of the source at the item, the
+   * properties from the content) or `edgeId` (an edge of the source; `route` is null). Same condition as `find`.
+   */
+  details(request: {nodeId?: string; edgeId?: string; maxSteps?: number; overBudget?: 'answer'; [field: string]: unknown}, init?: {signal?: AbortSignal}): Answer<M, ({ok: true; sourceRevision?: number} & DetailsAnswer) | {ok: false; error: string; sourceRevision?: number}>;
+  /**
+   * Provisional (#376), lens views: a `query` (Cypher, behind the `query` feature) of the whole graph, answered by the source at its revision
+   * (`answeredBy: 'source'`; `behind: true` and `viewRevision` when the view is behind the source: the answer reads the source's new graph).
+   */
+  query(request: {query: string; [field: string]: unknown}, init?: {signal?: AbortSignal}): Answer<M, EngineResponse & {answeredBy?: 'source'; behind?: true; viewRevision?: number; sourceRevision?: number}>;
   /** Closes the view; the source stays. */
   /**
    * Provisional (ADR 0033 step 4, #368): one request on the view cache of this source. The cache keeps views by (source revision,
@@ -362,6 +393,24 @@ export interface CacheStats {
  * Provisional (ADR 0033 step 2, #366): a source with views. The session API stays as it was: a session is a source and one view.
  * Closing the source closes its views.
  */
+/**
+ * Provisional (#402): what `source.read` answers for `neighbourhood`, `details` and `find`: the answer of a view without the fields
+ * that describe a drawing, which a source has none of. `SourceNeighbourhoodAnswer` has no `visible` and `distance`;
+ * `SourceDetailsAnswer`'s node has no `shownAs`, `bounds` and `collapsed`, its edge no `route`, and there is no drawn `route`;
+ * `SourceFindAnswer`'s matches have no `shownAs`. The answer carries `sourceRevision`, the revision of the source it read.
+ */
+export type SourceNeighbourhoodAnswer = Omit<NeighbourhoodAnswer, 'visible' | 'distance'>;
+export type SourceDetailsAnswer = Omit<DetailsAnswer, 'node' | 'edge' | 'route'> & {
+  node?: Omit<NodeDetails, 'shownAs' | 'bounds' | 'collapsed'>;
+  edge?: Omit<EdgeDetails, 'route'>;
+};
+export type SourceFindAnswer = Omit<FindAnswer, 'matches'> & {matches: Array<Omit<FindMatch, 'shownAs'>>};
+/**
+ * `{ok: true, sourceRevision, ...answer}`, or the engine's error (`{ok: false, error}`; `unknown: 'source'` for a source that is gone; `cancelled: true`).
+ * `maxStepsCapped` (256 000 000) is present only when the request's `maxSteps` was above the cap and was lowered to it.
+ */
+export type SourceReadAnswer<A> = ({ok: true; sourceRevision: number; maxStepsCapped?: number} & A) | {ok: false; error: string; maxStepsCapped?: number; [field: string]: unknown};
+
 export interface EngineSource<M extends CallMode = 'sync'> {
   readonly id: number;
   readonly info: SourceInfo;
@@ -372,9 +421,16 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    */
   write(request: EngineRequest, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   /**
-   * Provisional (#366): a `query` answered by the source itself over the whole graph and its content, without a view (nothing is
-   * opened or drawn; the answer carries `sourceRevision`). Other reads belong to a view and are refused.
+   * Provisional (#366, #402): a `query`, `neighbourhood`, `details` or `find` answered by the source itself on the whole graph and its
+   * content, without a view (nothing is opened or drawn; the answer carries `sourceRevision`). Other reads belong to a view and are
+   * refused. The answers of the three structure reads have no drawn state: see `SourceNeighbourhoodAnswer`, `SourceDetailsAnswer`,
+   * `SourceFindAnswer`. `neighbourhood`, `details` and `find` run under a work budget (`maxSteps`, default 16 000 000, at most
+   * 256 000 000; `overBudget: 'answer'` for the part the budget allowed, with `truncated`); a `find` with `key` and no `maxSteps`
+   * is answered from the property index.
    */
+  read(request: EngineRequest & {op: 'neighbourhood'}, init?: {signal?: AbortSignal}): Answer<M, SourceReadAnswer<SourceNeighbourhoodAnswer>>;
+  read(request: EngineRequest & {op: 'details'}, init?: {signal?: AbortSignal}): Answer<M, SourceReadAnswer<SourceDetailsAnswer>>;
+  read(request: EngineRequest & {op: 'find'}, init?: {signal?: AbortSignal}): Answer<M, SourceReadAnswer<SourceFindAnswer>>;
   read(request: EngineRequest & {op: 'query'}, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   openView(options: OpenViewOptions): Answer<M, EngineView<M>>;
   /**

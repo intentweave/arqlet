@@ -8,6 +8,8 @@ mod abstract_pipeline;
 mod bookmark;
 #[path = "bounded_import.rs"]
 mod bounded_import;
+#[path = "bundled_edges.rs"]
+mod bundled_edges;
 #[path = "bus_line.rs"]
 mod bus_line;
 #[path = "cancel_overhead_bench.rs"]
@@ -18,6 +20,8 @@ mod change_log;
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
 mod circle_containers;
+#[path = "columnar_payload_bench.rs"]
+mod columnar_payload_bench;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
@@ -36,6 +40,10 @@ mod curation_labels;
 mod curation_locks;
 #[path = "curation_reroute.rs"]
 mod curation_reroute;
+#[path = "cypher_writes.rs"]
+mod cypher_writes;
+#[path = "cypher_writes_bench.rs"]
+mod cypher_writes_bench;
 #[path = "deferred_layout.rs"]
 mod deferred_layout;
 #[path = "demand.rs"]
@@ -176,6 +184,8 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
+#[path = "separate_containers.rs"]
+mod separate_containers;
 #[path = "session_store.rs"]
 mod session_store;
 #[path = "shape_change.rs"]
@@ -190,6 +200,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_reads.rs"]
+mod source_reads;
 #[path = "sparse_stress.rs"]
 mod sparse_stress;
 #[path = "stable_order.rs"]

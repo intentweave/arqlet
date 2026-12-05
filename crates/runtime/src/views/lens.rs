@@ -67,8 +67,10 @@ const OPEN_KEYS: [&str; 7] = [
 
 /// What the request of an overview holds of the view's state: not the graph, the lens, the threads or the places (the places are the
 /// drawing's), nor what only concerns one answer.
-const NOT_STATE: [&str; 12] = [
+const NOT_STATE: [&str; 14] = [
     "op",
+    "focus",
+    "depth",
     "graph",
     "lens",
     "lenses",
@@ -173,6 +175,17 @@ impl View {
     /// Whether this is a lens view.
     pub fn is_lens_view(&self) -> bool {
         self.state.lens_key.is_some()
+    }
+
+    /// Provisional (#356): the places of this lens view's last overview by id, to carry into another lens view of the source
+    /// (`openView({carryFrom})`). An error for a view that is not a lens view or has not laid out.
+    pub fn lens_places(&self) -> Result<Value, String> {
+        if !self.is_lens_view() {
+            return Err("carryFrom names a view that is not a lens view".into());
+        }
+        self.session.overview_carry_nodes().map_err(|_| {
+            "carryFrom names a lens view that has no overview yet: lay it out first".to_string()
+        })
     }
 
     /// Opens a lens view from the request `{lens: name, overview?, catchUp?, layoutOn?, selection?}`.
@@ -290,6 +303,12 @@ impl View {
         if let Some(overview) = &self.state.overview {
             map.insert("overview".into(), overview.clone());
         }
+        if let Some(focus) = &self.state.focus {
+            map.insert("focus".into(), json!(focus));
+        }
+        if let Some(depth) = self.state.depth {
+            map.insert("depth".into(), json!(depth));
+        }
     }
 
     /// The weight of what a lens view holds beside the source's graph.
@@ -321,13 +340,15 @@ impl View {
             "overview",
             "overviewTrace",
             "overviewNeighbourhood",
+            "details",
+            "find",
             "descriptor",
             "memory",
             "exportLens",
         ];
         if !allowed.contains(&op) {
             return error(format!(
-                "`{op}` needs a layered drawing, which a lens view does not have (it draws its lens's overview): open a view with a `limit`, or ask the source (`sourceRead`)"
+                "`{op}` needs a layered drawing, which a lens view does not have (it draws its lens's overview): open a view with a `limit` (a `query` of a lens view is answered by the source: `sourceRead`)"
             ));
         }
         let stale = self.is_stale(source);
@@ -353,10 +374,16 @@ impl View {
             .is_some_and(|l| l.needs_graph || l.graph_sent != source.graph_version);
         let outcome: Result<String, String> = match op {
             "overview" => Ok(self.overview(source, v)),
-            "overviewTrace" | "overviewNeighbourhood" if pending_graph => Err(format!(
+            "overviewTrace" | "overviewNeighbourhood" | "details" | "find" if pending_graph => Err(format!(
                 "The view's overview is of an older graph than the source's: send an `overview` request first (it carries the new graph); `{op}` reads the graph of the last one"
             )),
             "overviewTrace" | "overviewNeighbourhood" => Ok(self.session.run(&v.to_string())),
+            // Provisional (#376): in the lens's terms (`overview::reads`): the items of the lens, its groups as containers.
+            "details" | "find" => Ok(self
+                .session
+                .lens_read(op, v, source.content())
+                .unwrap_or_else(|e| json!({"ok": false, "error": e}))
+                .to_string()),
             "memory" => Ok(self.memory(source)),
             "exportLens" => self.export_lens(source, v),
             _ if v.get("lens").is_some() || v.get("lenses").is_some() => Err(
@@ -410,12 +437,42 @@ impl View {
             ))
             .to_string();
         }
+        // Provisional (#356): `focus` and `depth` are state of the view: the last one given (`null` clears it) is kept, not only as a field
+        // of the last request. `focus` anchors the request that gives it; `depth` cuts every request after it as well.
+        let focus = match map.get("focus") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(f)) => Some(Some(f.clone())),
+            Some(_) => return failed("`focus` must be a node id (or null)").to_string(),
+        };
+        let depth = match map.get("depth") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(d) => match d.as_u64() {
+                Some(d) => Some(Some(d)),
+                None => {
+                    return failed("`depth` must be a number of levels >= 0 (or null)").to_string()
+                }
+            },
+        };
+        let cut = depth.unwrap_or(self.state.depth);
         let name = self.state.lens.clone().unwrap_or(Value::Null);
         let mut full = request.clone();
         full["op"] = json!("overview");
         full["lens"] = name.clone();
-        full["lenses"] =
-            json!({ name.as_str().unwrap_or_default(): self.state.lens_def.as_deref() });
+        if let Some(map) = full.as_object_mut() {
+            map.remove("depth");
+            if map.get("focus").is_some_and(Value::is_null) {
+                map.remove("focus");
+            }
+        }
+        let mut definition = self.state.lens_def.as_deref().cloned();
+        if let (Some(cut), Some(definition)) = (cut, definition.as_mut()) {
+            // The smaller of the lens's own cut and the view's.
+            let own = definition["depth"].as_u64().unwrap_or(u64::MAX);
+            definition["depth"] = json!(own.min(cut));
+        }
+        full["lenses"] = json!({ name.as_str().unwrap_or_default(): definition });
         let lens = self.lens.as_mut().expect("a lens view has its drawing");
         let sent = lens.graph_sent == source.graph_version && !lens.needs_graph;
         let graph = (!sent).then(|| source.graph());
@@ -434,6 +491,12 @@ impl View {
         {
             lens.graph_sent = source.graph_version;
             lens.needs_graph = false;
+            if let Some(focus) = focus {
+                self.state.focus = focus;
+            }
+            if let Some(depth) = depth {
+                self.state.depth = depth;
+            }
             let whole = map.get("columns") != Some(&json!(true))
                 && (map.get("positionsOnly") != Some(&json!(true))
                     || serde_json::from_str::<WholeProbe>(overview.get())
@@ -712,7 +775,9 @@ impl View {
         definition: Arc<Value>,
         revision: u64,
     ) -> Result<ViewState, Value> {
-        const KNOWN: [&str; 9] = [
+        const KNOWN: [&str; 11] = [
+            "focus",
+            "depth",
             "descriptorVersion",
             "source",
             "sourceRevision",
@@ -739,6 +804,17 @@ impl View {
             lens_key: Some(key.to_string()),
             lens_def: Some(definition),
             overview: map.get("overview").filter(|o| !o.is_null()).cloned(),
+            focus: match map.get("focus").filter(|o| !o.is_null()) {
+                None => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(_) => return Err(failed("A descriptor's focus must be a node id")),
+            },
+            depth: match map.get("depth").filter(|o| !o.is_null()) {
+                None => None,
+                Some(d) => Some(d.as_u64().ok_or_else(|| {
+                    failed("A descriptor's depth must be a number of levels >= 0")
+                })?),
+            },
             selection: map.get("selection").filter(|o| !o.is_null()).cloned(),
             catch_up: match map.get("catchUp") {
                 None => CatchUp::Redraw,

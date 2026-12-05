@@ -782,6 +782,22 @@ never reads content, so it changes no drawing. The query layer of ADR 0021 will 
 key in `payload`, `change` or `diff` is refused with an error that names the key and lists all five (the request changes
 nothing). Pick another name (`owner`, `title`, `parent`). The same list applies to the `content` of `query`.
 
+**Bulk loads: the columnar `set` (#342, provisional).** For a whole-graph property load, each side of `set` may be given as
+columns instead of one object per id: `session.payload({set: {nodes: {ids: ['a', 'b'], columns: {status: [1, null], name:
+['x', 'y']}}}})`, or `columnarSet(rows)` (from `@arqlet/engine-client/session.js` and `arqlet`) to build it from the object
+form's rows. Every column has one value per id, in the order of `ids`. **`null` means no value for that id**: the key is left
+alone there (it is not stored as `null`, and a column that is `null` everywhere makes no key); an id with no value in any
+column gets no properties, as `{}` gets none. To store an explicit `null`, use the object form. A side whose `ids` is a list
+is the columnar form; the object form's values are objects, so a node that is named `ids` is no confusion. A column with
+another length than `ids`, a non-list `ids` or column, ids that are not strings, other members than `ids` and `columns`, and
+a reserved key (named with the first id) are refused, nothing applied. Ids that repeat apply in order. It is checked, applied,
+counted, answered and logged as the object form is (same `contentRevision`, answer and `content` afterwards for the same
+data; tested over generated requests in both forms), as one change with `unset`, `clear`, `dropKeys` and `loaded`; `change`
+takes it in its `payload`, and the change log keeps the form it was given (a replica replays either). There is no columnar
+`unset` (an `unset` side whose id is named `ids` would be ambiguous); use `dropKeys` for whole keys. A whole-graph load of five
+properties is about half the text and a third of the engine's time of the object form
+([measured](../benchmarks/results/columnar-payload-20261205.md)).
+
 ### Querying the current view in the browser (provisional)
 
 `session.query(text, {view: true})` runs an openCypher query (ADR 0021) over the session's source graph and its content
@@ -810,6 +826,25 @@ A query sees the source graph the engine kept (for a bounded import the selectio
 ships the notices of the query module in `THIRD_PARTY_NOTICES-query.md` (the parser `decypher` and its dependencies). Sizes of
 both modules: `benchmarks/results/engine-query-wasm-20261128.md`. For queries without a layout, `@arqlet/query` is much
 smaller but holds its own graph and does not map hits onto a view.
+
+#### Writing with Cypher (provisional, ADR 0039)
+
+The same module has `session.queryWrite(text, init)`: `CREATE`, `SET n.key = value` and `DELETE`/`DETACH DELETE` describe one
+change. A host that keeps its own database commits the change first and applies it after, with the token it read at:
+
+```js
+const described = await session.queryWrite("MATCH (a {id: 'a'}) CREATE (:symbol {id: $id, label: 'New', parentId: 'root'})-[:calls]->(a)", {params: {id: dbKey}});
+// described.applied === false; described.change is {patch, payload}; described.counters are Cypher's; described.sequence is the token.
+await db.commit(described.change);                       // the host's own step; a failure leaves the session as it was
+await session.change({...described.change, expectedSequence: described.sequence}); // a stale token is refused, never applied
+// Or, for a host whose database follows the session: one call, one revision, one change-log entry, all or nothing.
+await session.queryWrite(text, {apply: true});
+```
+
+Pass your database key as `id` in `CREATE`; without one the id is `{idPrefix}-n{k}` (`idPrefix` defaults to `w{sequence}`),
+never random. A resident session applies; a plain one only answers the change. On a shared source `queryWrite` is a source
+write (`expectedSourceRevision`); a view refuses it. A query describes at most `maxWrites` elements (10 000 unless raised).
+`MERGE`, `REMOVE`, `FOREACH`, `RETURN` after a write and label forms (`SET n:L`) are refused with their name.
 
 Every change of the source in a resident session, structure (`patch`) or content (`payload`), is a numbered group in the
 session's change log (provisional, ADR 0023 step R2). `session.change({patch, payload})` applies both as one group, all
@@ -1001,8 +1036,10 @@ await source.write({op: 'patch', patch: {changeNodes: [{id: 'f4', label: 'rename
 
 **Several lenses of one graph open at once (provisional, ADR 0034 addendum, #430).** A source holds the named lenses of its data set; each
 `openView({lens: name})` opens a *lens view*: a view whose drawing is the overview of that lens on the source's whole graph. All lens views of a
-source share the graph (the overview session holds the source's `Arc`, no copy); each holds only its cluster hierarchy, the places of its last
-overview and that answer. Opening another lens lays out only that view; there is nothing to switch, the views are all open and each answers from
+source share the graph (the overview session holds the source's `Arc`, no copy); each holds only what its lens adds: the groups (and the references of a
+multiple membership), the cluster hierarchy as index lists over the source's nodes and edges (the nodes' ids, kinds, labels and the resolved edges are the source's, named by index, #376), the places of its last
+overview as numbers and that answer as text. A laid-out lens view costs about a third of the source (100k nodes: 30 to 40 MB beside 108 MB; 500k: 142 to 197 MB beside 530 MB;
+`benchmarks/results/lenses-shared-20261205.md`), where it cost the whole source before. Opening another lens lays out only that view; there is nothing to switch, the views are all open and each answers from
 its own state.
 
 ```js
@@ -1016,8 +1053,22 @@ await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // co
 
 - A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
-  `overviewNeighbourhood`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle`, a view's `query` and the like are refused with
-  that reason (a `query` of the whole graph is `source.read`). `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+  `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with
+  that reason. `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+- **Reads on a lens view (provisional, #376).** `view.find({query, key?, limit?, nodeKinds?, maxSteps?, overBudget?})` and `view.details({nodeId | edgeId, ...})` have the request and
+  the answer (`FindAnswer`, `DetailsAnswer` of `@arqlet/contracts`) of the layered reads, in the lens's terms, from the view's last overview and the source's graph and content: every item of the lens is
+  a match (the source's nodes with their ids, labels and kinds; the lens's groups, whose ids are the clusters' ids, kind `group`; references, kind `reference`; communities the overview added, kind `community`);
+  `parents` are the lens's containers above the item, outermost first (the groups, in the source's own containers if the node has one); `shownAs` is the item itself (every item is a disc of the overview);
+  in `details`, `children` and `descendants` count in the lens's hierarchy, `incoming` and `outgoing` count the source's edges at the item itself (none for a group), `bounds` is the disc's square in the overview's
+  coordinates, `collapsed` is false, `route` is null and `edgeId` names an edge of the source. A lens view that has not laid out, or whose overview is of an older graph than the source's, refuses both with
+  the reason (send an `overview` request first). `view.query({query})` is a read of the whole graph, so the **source** answers it at its revision (`answeredBy: 'source'`; under a write the answer
+  reads the new graph and says `behind: true` and `viewRevision`; the same as `source.read`, with the cargo feature `query`). Through `viewRun` the ops are `find`, `details` and `query`.
+- **Focus and cut depth are the view's own state (provisional, #356).** An `overview` request's `focus` (a node id) and `depth` (levels; the groups below it fold into their ancestor, never deeper than the lens's own `depth`) are
+  kept by the view: the last one given is in its descriptor and snapshot as `focus` and `depth` (not in `overview`, which holds the rest of the last request); `null` clears either. `focus` anchors the request that gives it; `depth` cuts every
+  later request too. `openView({lens, carryFrom: viewId, overview: {focus: nodeId}})` opens a lens view that continues from the places of another lens view of the source (as `start: {carry: true}` does when a
+  session switches lens), so the focus node keeps its place: the answer is, byte for byte, that of a session switching with `focus` (it is held, `focusHeld`, or the answer says how far it moved, `focusDisplacement`: a
+  lens that gives the node other containers moves it). The view it came from is not changed. Refused with the reason: an unknown view, another source, not a lens view, a view without an overview, or a `start` in the
+  `overview` as well.
 - The descriptor of a lens view names the lens (`lens`, `lensKey`: the content address of its definition) and holds its last overview request
   (`overview`); it has no `limit`. `openView({descriptor})` opens it again and lays out a *fresh* drawing; a lens registered under that name with another
   definition is refused (the key differs). Only a string `lens` at `openView` is applied; any other `lens` value stays what the host keeps (#367).
@@ -1093,8 +1144,18 @@ await source.cache({leaseToken: leased.lease.token, request});                  
 
 - `source.read({op: 'query', query})` (`sourceRead` as a request; `SharedViewStore::source_read`) answers a Cypher `query` over the
   source's whole graph and content without opening or drawing a view; the answer names `sourceRevision`. Reads run together, a
-  write publishes the next revision before the next read. Only `query` is a source read; `neighbourhood`, `details` and `find` use a
-  view's selection and stay with views. The operation exists where the engine was built with the `query` feature.
+  write publishes the next revision before the next read. The operation exists where the engine was built with the `query` feature.
+- `source.read` also answers `neighbourhood`, `details` and `find` on the whole graph (#402, provisional; native, WASM, worker, the
+  backend's `sourceRead`; with the same request fields as on a view). The answers are those of a view without what describes a
+  drawing: no `shownAs`, `bounds`, `collapsed`, `route` (of a node, an edge or a drawn line), and for `neighbourhood` no `visible` and
+  `distance`; ids, kinds, labels, parents, children, descendants, incoming and outgoing counts, properties (and `contentRevision`) are there.
+  Every answer names `sourceRevision`. A source read never lays anything out and takes no write lock: reads run together. Their work
+  is bounded: without `maxSteps` a read runs under 16 000 000 steps, a larger `maxSteps` is lowered to 256 000 000 (the answer then
+  carries `maxStepsCapped: 256000000`, and only then), and over the budget the read fails (or with `overBudget: "answer"` answers what
+  the budget allowed with `truncated: true`); a `find` with `key` and no `maxSteps` is answered from the property index, and one the
+  index cannot answer (properties loaded on demand, or a graph whose reads do not apply) runs under the default budget. Unresolved edges are not in the source's graph (excluded when it is opened), so they
+  are not edges to ask about. `trace` and the other reads still belong to a view. In TypeScript the answers are `SourceNeighbourhoodAnswer`,
+  `SourceDetailsAnswer` and `SourceFindAnswer` (the generated contract types without those fields).
 - `cache.view(sourceId, {controller})` in `@arqlet/engine-client` (the source cache that keeps one session per source next to
   your database) gives a `{controller, session, refresh(), release()}`: a view controller on the source's cache entry. The entry is
   pinned until `release()`; the controller's calls on the session take the source's lock one by one and never refresh by
@@ -1150,8 +1211,10 @@ least a structural floor for reading the request and handling the whole source g
 nothing; the same request gives the same answer. It does not validate the request: a stale revision or an unknown node
 is estimated all the same, and the operation refuses it afterwards.
 
-**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261201.md), model 2; one Apple M3,
-reference datasets and generated graphs up to 114k nodes):
+**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261201.md), model 3; one Apple M3,
+reference datasets and generated graphs up to 114k nodes; the `content` part of a `change`'s payload was recalibrated for the columnar
+store in model 3, [results](../benchmarks/results/content-estimate-20261205.md): 1.17 to 4.2 times the counted heap of the content,
+before 5.3 to 19.2):
 
 - On every calibration row the estimate came out at or above the measured peak (natively the counted heap, in WASM
   the linear memory a fresh worker grew to). That includes a margin of 1.15.

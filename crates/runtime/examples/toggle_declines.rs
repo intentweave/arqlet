@@ -7,7 +7,10 @@
 //!   cargo run --release -p arqlet-runtime --example toggle_declines -- NAME GRAPH.json|synthetic:N VARIANT MAX [ONLY_KIND]
 //!
 //! VARIANT: `collapsed` (levelOfDetail depth 0), `open1` (depth 1: the top level open), `open-all` (depth 99: everything
-//! open); each with the suffix `-cross` the edges are not lifted (edges between containers stay real edges).
+//! open); each with the suffix `-cross` the edges are not lifted (edges between containers stay real edges); with the suffix
+//! `-individual`, `-bundled` or `-auto` (round 3, ADR 0038) the view is laid out with `separateContainers` and that
+//! `crossingEdges`, and a toggle counts as local when the containers are laid out again selectively (`Local toggle:`).
+//! `synthetic-dep:N` is the synthetic graph with the edges across packages along 4 dependencies of each package.
 use arqlet_model::{Graph, LayoutOptions, LevelOfDetail, Snapshot};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -17,6 +20,18 @@ fn toggle(s: &Snapshot, id: &str) -> Result<(Snapshot, f64), String> {
     let t = Instant::now();
     let r = arqlet_runtime::toggle_container(s, s.revision, s.layout_version, id)?;
     Ok((r, t.elapsed().as_secs_f64() * 1000.))
+}
+
+/// The phases of the separate layout a toggle just made (needs `--features benchmark-timings`), in milliseconds.
+fn phases() -> Value {
+    let ns = |n: u64| (n as f64 / 1e4).round() / 100.;
+    match arqlet_runtime::take_separate_stats() {
+        Some(st) => json!({
+            "prepare": ns(st.prepare_nanos), "plan": ns(st.plan_nanos),
+            "levels": st.level_nanos.iter().map(|n| ns(*n)).collect::<Vec<_>>(), "assemble": ns(st.assemble_nanos),
+        }),
+        None => Value::Null,
+    }
 }
 
 fn reason(s: &Snapshot) -> (&'static str, String) {
@@ -63,6 +78,27 @@ fn reason(s: &Snapshot) -> (&'static str, String) {
     ("not-attempted", String::new())
 }
 
+/// The containers a toggle with `separateContainers` laid out again, took over and carried (from its diagnostic).
+fn taken(s: &Snapshot) -> (usize, usize, usize) {
+    let Some(d) = s
+        .layout_diagnostics
+        .iter()
+        .find(|d| d.starts_with("Local toggle: separate containers, "))
+    else {
+        return (0, 0, 0);
+    };
+    let n: Vec<usize> = d
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    // "N of M containers laid out again, K taken over, C carried"
+    (
+        n.first().copied().unwrap_or(0),
+        n.get(2).copied().unwrap_or(0),
+        n.get(3).copied().unwrap_or(0),
+    )
+}
+
 fn metrics(s: &Snapshot) -> (usize, usize, usize) {
     let m = arqlet_layout::published_metrics(s).expect("metrics");
     (m.crossings, m.bends, m.line_node_hits)
@@ -95,9 +131,13 @@ fn main() {
     let (name, source, variant) = (&args[0], &args[1], &args[2]);
     let max: usize = args[3].parse().unwrap();
     let only = args.get(4).cloned();
-    let doc: Value = match source.strip_prefix("synthetic:") {
-        Some(n) => synthetic(n.parse().unwrap()),
-        None => serde_json::from_str(&std::fs::read_to_string(source).unwrap()).unwrap(),
+    let doc: Value = if let Some(n) = source.strip_prefix("synthetic-dep:") {
+        std::env::set_var("SYNTH_DEPS", "4");
+        synthetic(n.parse().unwrap())
+    } else if let Some(n) = source.strip_prefix("synthetic:") {
+        synthetic(n.parse().unwrap())
+    } else {
+        serde_json::from_str(&std::fs::read_to_string(source).unwrap()).unwrap()
     };
     let graph: Graph = match serde_json::from_value(doc) {
         Ok(g) => g,
@@ -109,6 +149,9 @@ fn main() {
             return;
         }
     };
+    // Round 4: the suffix `-carry` turns `carryToggle` on for the continued layout (the full layout it is compared with is unchanged).
+    let carry = variant.ends_with("-carry");
+    let variant = &variant.trim_end_matches("-carry").to_string();
     let depth = match variant.as_str() {
         "collapsed" => 0,
         v if v.starts_with("open-all") => 99,
@@ -124,8 +167,19 @@ fn main() {
     if variant.ends_with("-cross") {
         options.lift_edges = Some(arqlet_model::LiftEdges::Off);
     }
+    for (suffix, mode) in [
+        ("-individual", arqlet_model::CrossingEdges::Individual),
+        ("-bundled", arqlet_model::CrossingEdges::Bundled),
+        ("-auto", arqlet_model::CrossingEdges::Auto),
+    ] {
+        if variant.ends_with(suffix) {
+            options.separate_containers = true;
+            options.crossing_edges = Some(mode);
+        }
+    }
     let on_options = LayoutOptions {
         local_toggle: true,
+        carry_toggle: carry,
         ..options.clone()
     };
     let parent: BTreeMap<&str, &str> = graph
@@ -161,6 +215,15 @@ fn main() {
             return;
         }
     };
+    if std::env::var("TOGGLE_DIAG").is_ok() {
+        for d in s_on
+            .layout_diagnostics
+            .iter()
+            .filter(|d| d.starts_with("separateContainers") || d.starts_with("Local toggle"))
+        {
+            eprintln!("IMPORT DIAGNOSTIC: {d}");
+        }
+    }
     println!(
         "{}",
         json!({"view": name, "variant": variant, "summary": true, "nodes": graph.nodes.len(), "containers": containers.len(),
@@ -209,7 +272,9 @@ fn main() {
             } else {
                 "collapse"
             };
-            let (a, b) = (toggle(&on, c), toggle(&off, c));
+            let a = toggle(&on, c);
+            let phases_on = phases();
+            let b = toggle(&off, c);
             let (Ok((a, ms_on)), Ok((b, ms_off))) = (a, b) else {
                 println!(
                     "{}",
@@ -229,7 +294,8 @@ fn main() {
                            "crossingsOn": qa.0, "bendsOn": qa.1, "hitsOn": qa.2,
                            "crossingsOff": qb.0, "bendsOff": qb.1, "hitsOff": qb.2,
                            "geometryIssuesOn": a.geometry_issues.len(), "geometryIssuesOff": b.geometry_issues.len(),
-                           "crossEdges": cross, "edges": edges, "visible": a.boxes.len()})
+                           "crossEdges": cross, "edges": edges, "visible": a.boxes.len(),
+                           "containersLaidOut": taken(&a).0, "containersTakenOver": taken(&a).1, "containersCarried": taken(&a).2, "phasesMs": phases_on})
                 );
             }
             on = a;
@@ -255,6 +321,10 @@ fn synthetic(n: usize) -> Value {
     let per = 1 + dirs * (1 + files * (1 + syms));
     let pkgs = (n / per).max(2);
     let mut rng = Rng(1);
+    let dependencies: usize = std::env::var("SYNTH_DEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut nodes = vec![];
     let mut leaves: Vec<(usize, String)> = vec![];
     let node = |id: &str, kind: &str, parent: Option<&str>| {
@@ -281,6 +351,19 @@ fn synthetic(n: usize) -> Value {
             }
         }
     }
+    let per_pkg = dirs * files * syms;
+    let depends: Vec<Vec<usize>> = (0..pkgs)
+        .map(|p| {
+            let mut v: Vec<usize> = vec![];
+            while v.len() < dependencies.min(pkgs - 1) {
+                let q = rng.next(pkgs);
+                if q != p && !v.contains(&q) {
+                    v.push(q);
+                }
+            }
+            v
+        })
+        .collect();
     let mut edges = vec![];
     let total = leaves.len() * 3 / 2;
     for i in 0..total {
@@ -291,6 +374,9 @@ fn synthetic(n: usize) -> Value {
             a / syms * syms + rng.next(syms)
         } else if roll < 85 {
             p * dirs * files * syms + rng.next(dirs * files * syms)
+        } else if dependencies > 0 {
+            let q = depends[p][rng.next(depends[p].len())];
+            q * per_pkg + rng.next(per_pkg)
         } else {
             rng.next(leaves.len())
         };

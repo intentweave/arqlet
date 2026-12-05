@@ -849,6 +849,13 @@ pub struct Snapshot {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub structure: Option<std::sync::Arc<ViewStructure>>,
+    /// Provisional (ADR 0038, round 3): what a layout with `separateContainers` and `localToggle` made of every container
+    /// (its size, boxes and the pieces of its routes, with a signature of what it was made from), so that a `toggle` lays out
+    /// again only the containers whose input changed. Never serialized: a loaded snapshot has none, and the toggle lays the
+    /// view out whole.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub separate_cache: Option<std::sync::Arc<SeparateCache>>,
     #[serde(default)]
     pub geometry_issues: Vec<GeometryIssue>,
     #[serde(default)]
@@ -2229,6 +2236,9 @@ impl LayoutOptions {
     /// Whether edges are lifted to their outermost differing containers (`lift_edges`): as set, else in views that start
     /// abstract (`levelOfDetail`, `communities`).
     pub fn lifts_edges(&self) -> bool {
+        if let Some(mode) = self.crossing_edges {
+            return mode == CrossingEdges::Lifted;
+        }
         match self.lift_edges {
             Some(LiftEdges::On) => true,
             Some(LiftEdges::Off) => false,
@@ -2924,6 +2934,13 @@ pub struct LayoutOptions {
     /// the root and the root are placed again. Without `stableOrder` it does nothing. Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed_blocks: bool,
+    /// Provisional (ADR 0038, spike): lay out every container on its own. An edge that crosses a container border is split at
+    /// the border (one port per edge); each container is laid out from its own children with its border ports as fixed
+    /// boundary nodes, bottom-up, independent containers of one level in parallel; the level above places the container as a
+    /// block with its ports. Falls back to the whole layout, with a diagnostic, for what it does not support (mixed axes, buses,
+    /// pins, ports, strategies other than layered, edges at containers). Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separate_containers: bool,
     /// Provisional (ADR 0037): `toggle` in a view that lifts its edges (`levelOfDetail`, `communities`) continues the earlier
     /// drawing instead of laying the view out again: the opened container is laid out on its own, the areas above it
     /// grow and push their neighbours, and only the routes at the container and those a push stretches are routed again.
@@ -2931,6 +2948,14 @@ pub struct LayoutOptions {
     /// `Local toggle:`). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle: bool,
+    /// Provisional (ADR 0038, round 4): with `separateContainers`, `localToggle` and `crossingEdges` `bundled` or `auto`, a toggle
+    /// carries a container whose edges and ports are those of the earlier layout and only a child changed its size or its ports
+    /// (the containers above the toggled one): the boxes right of and below the child move on by its growth (a closed child
+    /// lets them close up when nothing overlaps), the routes follow by the same map of the plane, the ends at the child are moved
+    /// to its new ports; the container is laid out again when that leaves a route through a box or an end not at its port. The
+    /// drawing is then not the one a layout of the new view draws (its quality is gated, not its bytes). Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub carry_toggle: bool,
     /// Provisional (ADR 0037, gate G4): with `localToggle`, a toggle is also declined when its result has more route pairs that
     /// share a line segment than the drawing before (the carried and the new routes are not given tracks together, so a new
     /// route can run over a carried one). Without it nothing is checked for. Omitted when off.
@@ -3068,6 +3093,34 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "boolean | \"auto\""))]
     pub lift_edges: Option<LiftEdges>,
+    /// Internal, never serialized (ADR 0038, round 4): set by `separateContainers` for the layout of one container, whose far
+    /// ends stand in as nodes outside it: a border node then takes the lane of its inside neighbour only (the lane of the
+    /// stand-in outside means nothing).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub inside_borders: bool,
+    /// Internal, never serialized (ADR 0038, round 5): set by `separateContainers` for the layout of one container: groups of
+    /// nodes (the ranks of the container's area in the global plan, children, dummies and border nodes; the far ends
+    /// outside) whose order across the flow the ordering and the hierarchical sweep keep, whatever else stands between them.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub given_order: Vec<Vec<String>>,
+    /// Provisional (ADR 0038, round 3): how the edges between nodes of different containers are drawn. `lifted`: as `liftEdges`
+    /// (one aggregated edge per pair of the outermost differing containers, the individual edges invisible); `individual`: every
+    /// edge routed on its own at every level; `bundled`: one trunk per pair of containers at the level where the ends part,
+    /// and inside each container every edge from a shared border port of its bundle to its own node (the whole edge is
+    /// inner piece, trunk, inner piece, in logical direction); `auto`: `bundled` for a pair of containers with at least
+    /// `bundleFrom` edges, `individual` below (a number of the graph and the view state, never of the zoom). `bundled` and
+    /// `auto` act in `separateContainers` layouts (elsewhere they draw every edge on its own). When set, it replaces `liftEdges`
+    /// and the default of views that start abstract. Unset (the default, omitted): as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub crossing_edges: Option<CrossingEdges>,
+    /// Provisional (ADR 0038, round 3): the number of edges from which `crossingEdges: auto` bundles the edges of a pair of
+    /// containers (unset: `DEFAULT_BUNDLE_FROM`). Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub bundle_from: Option<usize>,
     /// Provisional: the threshold of `liftEdges: "auto"`: the number of edges between nodes that are not siblings (not the
     /// same parent) in the source graph from which the import lifts them. `None`: `DEFAULT_LIFT_EDGES_FROM`. Omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3563,7 +3616,11 @@ impl Default for LayoutOptions {
             incremental_patch: false,
             stable_order: false,
             fixed_blocks: false,
+            separate_containers: false,
+            inside_borders: false,
+            given_order: Vec::new(),
             local_toggle: false,
+            carry_toggle: false,
             local_toggle_strict: false,
             local_toggle_widen: false,
             continue_patch: false,
@@ -3588,6 +3645,8 @@ impl Default for LayoutOptions {
             groups: BTreeMap::new(),
             level_of_detail: None,
             lift_edges: None,
+            crossing_edges: None,
+            bundle_from: None,
             lift_edges_from: None,
             hidden: Hidden::default(),
             community_hubs: CommunityHubs::default(),
@@ -3790,6 +3849,48 @@ impl BusStyle {
         *self == BusStyle::Bar
     }
 }
+
+/// Provisional (ADR 0038, round 3): the results of the containers of a `separateContainers` layout, by container id
+/// (`Snapshot::separate_cache`). The pieces of routes and ports are named by what they are (the edge, or the bundle and the
+/// child inside the container), so that they stay valid when the view's edges are numbered again.
+#[derive(Clone, Debug, Default)]
+pub struct SeparateCache {
+    pub containers: BTreeMap<String, CachedContainer>,
+}
+
+/// One container of a `SeparateCache`.
+#[derive(Clone, Debug, Default)]
+pub struct CachedContainer {
+    /// A hash of everything the container's layout was made from (its children, their results, its edges and ports).
+    pub signature: u64,
+    pub size: (f64, f64),
+    pub boxes: BTreeMap<String, Rect>,
+    pub routes: BTreeMap<String, Vec<Point>>,
+    pub ports: BTreeMap<String, (PortSide, f64)>,
+    pub notes: Vec<String>,
+    /// A hash of what the layout is made of apart from the sizes of the children and the places of their ports (round 4): equal
+    /// when only those changed, so that the container can be carried (pushed) instead of laid out again. 0: unknown.
+    pub structure: u64,
+    /// The ports of the children the layout used: id, node, side and place along the side (a fraction).
+    pub child_ports: Vec<(String, String, PortSide, f64)>,
+    /// The geometry issues of the container's own children (their boxes in its frame): the layout's geometry check is the union of
+    /// these over the containers (round 4).
+    pub geometry: Vec<GeometryIssue>,
+}
+
+/// Provisional (ADR 0038, round 3): how edges across containers are drawn (`LayoutOptions::crossing_edges`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum CrossingEdges {
+    Lifted,
+    Bundled,
+    Individual,
+    Auto,
+}
+
+/// Provisional: the pair size from which `crossingEdges: auto` bundles (`LayoutOptions::bundle_from` overrides it).
+pub const DEFAULT_BUNDLE_FROM: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

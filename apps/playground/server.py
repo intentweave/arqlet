@@ -45,7 +45,7 @@ def local_index(root):
                       "source": "local examples folder", "overview": bool(meta.get("overview")) and "nodes" in graph})
     return index
 # Every operation handled by the Rust dispatcher; the backend adds no graph semantics.
-OPERATIONS = {"import", "add", "toggle", "reveal", "filter", "patch", "trace", "neighbourhood", "details", "find", "digest", "compactBookmark", "readBookmark", "peek", "query", "payload", "diff", "change", "changesSince", "layout", "layoutMode", "content", "memory", "release", "direction", "refine", "structuredRefine", "configure", "optionDefaults", "measure", "shape", "scene", "move", "strategy", "routing", "metrics", "routeConflicts", "componentRefine", "containerRefine", "elkLayout", "overview", "overviewTrace", "overviewNeighbourhood", "refineProgressive", "intent", "restore", "port", "settle", "pin", "referenceCreate", "referenceRefresh", "referenceReroute", "referenceValidate", "referenceCanonical", "referenceSvg", "referenceFromSvg", "referenceReproduce", "referenceRepair", "communities"}
+OPERATIONS = {"import", "add", "toggle", "reveal", "filter", "patch", "trace", "neighbourhood", "details", "find", "digest", "compactBookmark", "readBookmark", "peek", "query", "queryWrite", "payload", "diff", "change", "changesSince", "layout", "layoutMode", "content", "memory", "release", "direction", "refine", "structuredRefine", "configure", "optionDefaults", "measure", "shape", "scene", "move", "strategy", "routing", "metrics", "routeConflicts", "componentRefine", "containerRefine", "elkLayout", "overview", "overviewTrace", "overviewNeighbourhood", "refineProgressive", "intent", "restore", "port", "settle", "pin", "referenceCreate", "referenceRefresh", "referenceReroute", "referenceValidate", "referenceCanonical", "referenceSvg", "referenceFromSvg", "referenceReproduce", "referenceRepair", "communities"}
 MAX_BODY = 64_000_000
 # Operations a session runs on its own view (besides OPERATIONS): start it from a snapshot, hand its snapshot out.
 SESSION_OPERATIONS = {"load", "export"}
@@ -177,7 +177,7 @@ class SessionHost:
         if op == "sourceRun":
             return inner(body.get("request"), {"patch", "payload", "change", "diff"})
         if op == "sourceRead":
-            return inner(body.get("request"), {"query"})
+            return inner(body.get("request"), {"query", "neighbourhood", "details", "find"})
         if op == "viewRun":
             return inner(body.get("request"), OPERATIONS | SESSION_OPERATIONS)
         if op == "openView" and not isinstance(body.get("request"), dict):

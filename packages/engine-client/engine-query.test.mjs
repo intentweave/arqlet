@@ -90,3 +90,40 @@ test('the query module answers through the worker, which loads the module named 
   assert.deepEqual(Object.keys(hits.shown.edges).sort(), [...hits.edges].sort());
   assert.deepEqual(fetched, [String(queryWasmUrl)], 'the worker fetched the query module and no other');
 });
+
+test('queryWrite (ADR 0039): the default engine refuses it; the query module answers the change and, with apply, applies it as one change', {skip: !hasQuery}, async () => {
+  if (hasDefault) {
+    const unbuilt = createSession(await loadEngine());
+    await unbuilt.import(graph);
+    assert.equal((await unbuilt.queryWrite('CREATE (:symbol {id: "z"})')).ok, false);
+  }
+  const run = await loadEngine({query: true});
+  const session = createSession(run, {resident: true});
+  assert.equal((await session.import(graph)).ok, true);
+  const text = "MATCH (a {id: 'a'}) CREATE (n:symbol {id: 'z', label: 'Z', parentId: 'root', owner: 'js'})-[:calls {id: 'za'}]->(a) SET a.rank = 1";
+  const described = await session.queryWrite(text);
+  assert.equal(described.ok, true, described.error);
+  assert.equal(described.applied, false);
+  assert.deepEqual(described.counters, {nodesCreated: 1, relationshipsCreated: 1, propertiesSet: 1, nodesDeleted: 0, relationshipsDeleted: 0});
+  assert.equal(described.change.patch.nodes[0].id, 'z');
+  assert.equal((await session.query("MATCH (n {id: 'z'}) RETURN n.id")).rows.length, 0, 'nothing applied yet');
+  // The host applies the change it was given, with the token it read at.
+  const applied = await session.change({...described.change, expectedSequence: described.sequence});
+  assert.equal(applied.ok, true, applied.error);
+  assert.equal((await session.change({...described.change, expectedSequence: described.sequence})).ok, false, 'a stale token is refused');
+  // The same query with apply, on another session: the same state, one change.
+  const other = createSession(run, {resident: true});
+  await other.import(graph);
+  const direct = await other.queryWrite(text, {apply: true, expectedSequence: described.sequence});
+  assert.equal(direct.ok, true, direct.error);
+  assert.equal(direct.applied, true);
+  assert.equal(direct.snapshot.revision, applied.snapshot.revision);
+  const read = s => s.query('MATCH (n) RETURN n.id, n.owner, n.rank ORDER BY n.id').then(a => a.rows);
+  assert.deepEqual(await read(other), await read(session));
+  assert.equal((await other.changesSince(0)).changes.length, 1);
+  // A plain (not resident) session only answers the change.
+  const plain = createSession(run, {resident: false});
+  await plain.import(graph);
+  assert.equal((await plain.queryWrite(text)).applied, false);
+  assert.equal((await plain.queryWrite(text, {apply: true})).ok, false);
+});

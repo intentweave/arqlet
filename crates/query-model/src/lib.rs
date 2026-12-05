@@ -1278,6 +1278,222 @@ impl GraphStore for ModelStore<'_> {
     }
 }
 
+/// A query value as JSON (the inverse of [`value_of`] for what a payload can hold); a node, relationship or path is refused.
+pub fn json_of(value: &Value) -> Result<serde_json::Value, String> {
+    use serde_json::Value as J;
+    Ok(match value {
+        Value::Null => J::Null,
+        Value::Bool(b) => J::Bool(*b),
+        Value::Int(i) => J::from(*i),
+        Value::Float(f) => J::Number(
+            serde_json::Number::from_f64(*f)
+                .ok_or("a float that is not finite has no JSON form")?,
+        ),
+        Value::String(s) => J::String(s.clone()),
+        Value::List(items) => J::Array(items.iter().map(json_of).collect::<Result<_, _>>()?),
+        Value::Map(entries) => J::Object(
+            entries
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), json_of(v)?)))
+                .collect::<Result<_, String>>()?,
+        ),
+        other => return Err(format!("a {} cannot be stored as a property", other.kind())),
+    })
+}
+
+/// Provisional (ADR 0039, step 1): a [`Change`](arqlet_query::write::Change) as the request parts `change` of the
+/// engine takes: `{patch, payload}`, each left out when empty. Nothing here applies it. The order inside each list is the
+/// change's (the query's).
+///
+/// `SET n.label`, `SET n.parentId` and `SET n.kind` are fields of the model and go to `changeNodes`; any other key is
+/// payload (`unset` for a `null`). An edge's `weight` goes to `changeEdges`. Properties of created elements go to the
+/// payload beside the patch that adds them (`change` applies the patch first).
+pub fn change_to_json(change: &arqlet_query::write::Change) -> Result<serde_json::Value, String> {
+    use arqlet_query::write::Element;
+    use serde_json::{json, Map, Value as J};
+    type Fields<'a> = BTreeMap<&'a str, Map<String, J>>;
+    let mut patch = Map::new();
+    let (mut set_nodes, mut set_edges): (Fields, Fields) = (BTreeMap::new(), BTreeMap::new());
+    let mut unset_nodes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut unset_edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // A node the query creates: `SET` of its fields (`label`, `kind`, `parentId`) belongs in the node that the patch adds, as
+    // `changeNodes` is applied before the additions (and names nodes that exist).
+    let created: BTreeMap<&str, usize> = change
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(at, n)| (n.id.as_str(), at))
+        .collect();
+    let mut new_nodes: Vec<J> = Vec::new();
+    if !change.nodes.is_empty() {
+        let nodes = &mut new_nodes;
+        for n in &change.nodes {
+            let mut node = json!({"id": n.id, "kind": n.kind,
+                "label": n.label.clone().unwrap_or_else(|| n.id.clone())});
+            if let Some(p) = &n.parent_id {
+                node["parentId"] = json!(p);
+            }
+            nodes.push(node);
+            if !n.props.is_empty() {
+                let entry = set_nodes.entry(n.id.as_str()).or_default();
+                for (k, v) in &n.props {
+                    entry.insert(k.clone(), json_of(v)?);
+                }
+            }
+        }
+    }
+    if !change.edges.is_empty() {
+        let mut edges = Vec::new();
+        for e in &change.edges {
+            let mut edge =
+                json!({"id": e.id, "kind": e.kind, "source": e.source, "target": e.target});
+            if let Some(w) = e.weight {
+                edge["weight"] = json!(w);
+            }
+            edges.push(edge);
+            if !e.props.is_empty() {
+                let entry = set_edges.entry(e.id.as_str()).or_default();
+                for (k, v) in &e.props {
+                    entry.insert(k.clone(), json_of(v)?);
+                }
+            }
+        }
+        patch.insert("edges".into(), J::Array(edges));
+    }
+    // One entry per element in `changeNodes`/`changeEdges` (the patch refuses a duplicate): a later set of the same field
+    // wins, as it does when a query sets a property twice.
+    let (mut node_changes, mut edge_changes): (Fields, Fields) = (BTreeMap::new(), BTreeMap::new());
+    for s in &change.sets {
+        let (id, key) = (s.id.as_str(), s.key.as_str());
+        let made = (s.element == Element::Node)
+            .then(|| created.get(id).copied())
+            .flatten();
+        match (s.element, key) {
+            (Element::Node, "label" | "kind" | "parentId") if made.is_some() => {
+                let node = &mut new_nodes[made.unwrap_or_default()];
+                let v = json_of(&s.value)?;
+                match (key, v) {
+                    ("parentId", J::Null) => {
+                        node.as_object_mut().map(|o| o.remove("parentId"));
+                    }
+                    ("parentId", v @ J::String(_)) | ("label" | "kind", v @ J::String(_)) => {
+                        node[key] = v;
+                    }
+                    ("parentId", _) => return Err("`parentId` must be a string or null".into()),
+                    _ => return Err(format!("`{key}` must be a string")),
+                }
+            }
+            (Element::Node, "label" | "kind") => {
+                let J::String(text) = json_of(&s.value)? else {
+                    return Err(format!("`{key}` must be a string"));
+                };
+                node_changes
+                    .entry(id)
+                    .or_default()
+                    .insert(key.into(), J::String(text));
+            }
+            (Element::Node, "parentId") => {
+                let v = json_of(&s.value)?;
+                if !(v.is_null() || v.is_string()) {
+                    return Err("`parentId` must be a string or null".into());
+                }
+                node_changes
+                    .entry(id)
+                    .or_default()
+                    .insert("parentId".into(), v);
+            }
+            (Element::Edge, "weight") => {
+                edge_changes
+                    .entry(id)
+                    .or_default()
+                    .insert("weight".into(), json_of(&s.value)?);
+            }
+            _ => {
+                let (set, unset) = if s.element == Element::Node {
+                    (&mut set_nodes, &mut unset_nodes)
+                } else {
+                    (&mut set_edges, &mut unset_edges)
+                };
+                if s.value.is_null() {
+                    if let Some(entry) = set.get_mut(id) {
+                        entry.remove(key);
+                    }
+                    unset.entry(id).or_default().push(key);
+                } else {
+                    unset
+                        .entry(id)
+                        .and_modify(|keys| keys.retain(|k| *k != key));
+                    set.entry(id)
+                        .or_default()
+                        .insert(key.into(), json_of(&s.value)?);
+                }
+            }
+        }
+    }
+    if !new_nodes.is_empty() {
+        patch.insert("nodes".into(), J::Array(new_nodes));
+    }
+    let list = |m: Fields| -> Vec<J> {
+        m.into_iter()
+            .map(|(id, mut f)| {
+                f.insert("id".into(), json!(id));
+                J::Object(f)
+            })
+            .collect()
+    };
+    if !node_changes.is_empty() {
+        patch.insert("changeNodes".into(), J::Array(list(node_changes)));
+    }
+    if !edge_changes.is_empty() {
+        patch.insert("changeEdges".into(), J::Array(list(edge_changes)));
+    }
+    if !change.delete_nodes.is_empty() {
+        patch.insert("removeNodes".into(), json!(change.delete_nodes));
+    }
+    if !change.delete_edges.is_empty() {
+        patch.insert("removeEdges".into(), json!(change.delete_edges));
+    }
+    let table = |m: Fields| -> Map<String, J> {
+        m.into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.to_string(), J::Object(v)))
+            .collect()
+    };
+    let mut payload = Map::new();
+    let mut set = Map::new();
+    for (name, m) in [("nodes", set_nodes), ("edges", set_edges)] {
+        let t = table(m);
+        if !t.is_empty() {
+            set.insert(name.into(), J::Object(t));
+        }
+    }
+    if !set.is_empty() {
+        payload.insert("set".into(), J::Object(set));
+    }
+    let mut unset = Map::new();
+    for (name, m) in [("nodes", unset_nodes), ("edges", unset_edges)] {
+        let t: Map<String, J> = m
+            .into_iter()
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(k, keys)| (k.to_string(), json!(keys)))
+            .collect();
+        if !t.is_empty() {
+            unset.insert(name.into(), J::Object(t));
+        }
+    }
+    if !unset.is_empty() {
+        payload.insert("unset".into(), J::Object(unset));
+    }
+    let mut out = Map::new();
+    if !patch.is_empty() {
+        out.insert("patch".into(), J::Object(patch));
+    }
+    if !payload.is_empty() {
+        out.insert("payload".into(), J::Object(payload));
+    }
+    Ok(J::Object(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

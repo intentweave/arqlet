@@ -178,3 +178,78 @@ test('a WASM source answers a query without a view (#366)', {skip}, () => {
   assert.deepEqual(source.openView({limit: 100}).run(q).rows, answer.rows);
   source.close();
 });
+
+// #402: the three structure reads on a source, directly and through the worker protocol; no drawn state; the same as a view's answer otherwise.
+const structure = [{op: 'neighbourhood', nodeId: 'f1', hops: 2}, {op: 'details', nodeId: 'f1'}, {op: 'find', query: 'file-1'}];
+const undrawn = answer => {
+  const {sourceRevision, visible, distance, route, ...rest} = answer;
+  if (rest.node) { const {shownAs, bounds, collapsed, ...node} = rest.node; rest.node = node; }
+  if (rest.matches) rest.matches = rest.matches.map(({shownAs, ...m}) => m);
+  return rest;
+};
+
+test('a WASM source answers neighbourhood, details and find without a view (#402)', {skip}, () => {
+  const source = engine.openSource(graph(30));
+  const view = source.openView({limit: 100});
+  for (const request of structure) {
+    const answer = source.read(request);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(answer.sourceRevision, 1);
+    for (const field of ['shownAs', 'bounds', 'collapsed', 'visible', 'distance', 'route']) assert.equal(JSON.stringify(answer).includes(`"${field}"`), false, `${request.op}: ${field}`);
+    const {sourceRevision, caughtUp, layoutState, laidOut, ...viewed} = view.run(request);
+    assert.deepEqual(answer, {...undrawn(viewed), sourceRevision: 1}, request.op);
+  }
+  const budget = source.read({op: 'find', query: 'file', maxSteps: 3, overBudget: 'answer'});
+  assert.equal(budget.truncated, true);
+  assert.equal(source.read({op: 'find', query: 'file', maxSteps: 3}).ok, false);
+  assert.equal(source.read({op: 'trace', from: 'f1', to: 'f2'}).ok, false);
+  source.close();
+});
+
+test('a worker source answers neighbourhood, details and find without a view (#402)', {skip}, async () => {
+  const listeners = [];
+  const fakeSelf = {
+    location: {href: 'http://localhost/worker.js?wasm=http://localhost/arqlet.wasm'},
+    postMessage: data => queueMicrotask(() => listeners.forEach(l => l({data}))),
+    onmessage: null,
+  };
+  globalThis.self = fakeSelf;
+  globalThis.fetch = async () => ({ok: true, arrayBuffer: async () => bytes});
+  await import('./worker.js?source-reads-test');
+  const worker = {
+    postMessage: data => fakeSelf.onmessage({data: structuredClone(data)}),
+    addEventListener: (type, listener) => listeners.push(listener),
+  };
+  const run = workerRun(worker);
+  const g = graph(30);
+  const source = await run.openSource(g);
+  const direct = engine.openSource(g);
+  for (const request of structure) assert.deepEqual(await source.read(request), direct.read(request), request.op);
+  assert.equal((await source.read({op: 'scene'})).ok, false);
+  await source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: []}});
+  const found = await source.read({op: 'find', query: 'extra'});
+  assert.equal(found.sourceRevision, 2);
+  assert.equal(found.total, 1);
+  await source.close();
+});
+
+test('WASM lens views answer find and details in the lens terms (#376)', {skip}, () => {
+  const source = engine.openSource(graph(60), {id: 'g', lenses});
+  const view = source.openView({lens: 'by3'});
+  assert.equal(view.find({query: 'file-4'}).ok, false, 'no overview yet');
+  view.overview(overviewRequest());
+  const found = view.find({query: 'file-4.rs'});
+  assert.equal(found.ok, true, JSON.stringify(found));
+  assert.deepEqual(found.matches.map(m => m.id), ['f4']);
+  assert.equal(found.matches[0].parents.length, 2, 'the source container d4, then the lens group in it');
+  const groups = view.find({query: 'g', nodeKinds: ['group']});
+  assert.equal(groups.total, 6, 'f(i) is in container i % 6 and group i % 3: six groups');
+  const group = view.details({nodeId: groups.matches[0].id});
+  assert.equal(group.node.kind, 'group');
+  assert.equal(group.node.children, 10);
+  assert.deepEqual(view.details({nodeId: 'f4'}).node.parents, found.matches[0].parents);
+  assert.equal(view.details({edgeId: 'e4'}).edge.source, 'f4');
+  const q = view.query({query: 'MATCH (n:file) RETURN count(n) AS c'});
+  if (!q.ok && /nsupported|not built|feature|unknown/i.test(q.error ?? '')) return; // engine without the query feature
+  assert.equal(q.answeredBy, 'source');
+});

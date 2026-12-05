@@ -394,6 +394,21 @@ def shapes(native, wasm):
                   f"{floored[len(floored) // 2]:.2f} max {floored[-1]:.2f}", flush=True)
 
 
+def content(path, before):
+    """fit.py content ROWS.jsonl [BEFORE]: `CONTENT_PER_PAYLOAD_BYTE` (estimate.rs) from the rows of
+    `benchmarks/session-memory/src/bin/content-memory.rs` (its `ROW` lines): the counted heap of the content per byte of the
+    payload's JSON text. The constant is the highest ratio over the rows, rounded up to 0.5, so that with MARGIN the estimate
+    is at or above every row (as the layout classes are). Prints each row's ratio and the estimate over the measurement
+    for BEFORE (the constant in estimate.rs now) and for the fitted one (#344)."""
+    data = [json.loads(line) for line in open(path) if line.strip()]
+    ratios = [r["countedBytes"] / r["payloadBytes"] for r in data]
+    fitted = -(-max(ratios) * 2 // 1) / 2
+    print(f"{'nodes':>8} {'schema':<10} {'order':<12} {'counted/payload':>16} {'estimate/counted before':>24} {'after':>7}")
+    for r, ratio in zip(data, ratios):
+        print(f"{r['nodes']:>8} {r['schema']:<10} {r['order']:<12} {ratio:>16.2f} {MARGIN * before / ratio:>24.2f} {MARGIN * fitted / ratio:>7.2f}")
+    print(f"\nhighest ratio {max(ratios):.3f}, lowest {min(ratios):.3f}; CONTENT_PER_PAYLOAD_BYTE = {fitted} (was {before})")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "shapes":
         shapes(sys.argv[2], sys.argv[3])
@@ -414,6 +429,9 @@ if __name__ == "__main__":
             if hold:
                 held = fit_floors(path, conservative(fit_classes(path, lay_held, exclude=hold)), exclude=hold)
                 report(path, lay_held, held, f"{name}: fitted without {', '.join(hold)}, measured on them", only=hold)
+        sys.exit(0)
+    if sys.argv[1] == "content":
+        content(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 16.0)
         sys.exit(0)
     cmd, path = sys.argv[1], sys.argv[2]
     if cmd == "fit":

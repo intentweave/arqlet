@@ -94,6 +94,10 @@ export function workerRun(worker, {onPublication} = {}) {
       // Provisional (#430): a lens view's overview and snapshot.
       overview: (request = {}, init) => post({view: viewId, request: {op: 'overview', ...request}}, init),
       exportLens: ({full} = {}, init) => post({view: viewId, request: {op: 'exportLens', ...(full ? {full: true} : {})}}, init),
+      // Provisional (#376): `find`, `details` (in the lens's terms) and `query` (answered by the source) on a lens view.
+      find: (request, init) => post({view: viewId, request: {op: 'find', ...request}}, init),
+      details: (request, init) => post({view: viewId, request: {op: 'details', ...request}}, init),
+      query: (request, init) => post({view: viewId, request: {op: 'query', ...request}}, init),
       close: () => post({view: viewId, close: true}),
     });
     return {
@@ -101,13 +105,15 @@ export function workerRun(worker, {onPublication} = {}) {
       // The lens views of a source opened from a `lensSet` (provisional, #430), in the set's order.
       views: (restored ?? []).map(({view, ...state}) => makeView(view, state)),
       write: (request, options) => post({source: id, request}, options),
+      // Provisional (#366, #402): `query`, `neighbourhood`, `details` and `find` on the whole graph, without a view.
+      read: (request, options) => post({source: id, read: request}, options),
       // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
       setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
       exportLenses: ({full} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {})}}),
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot, carryFrom} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
           ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
-          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {})}});
+          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {}), ...(carryFrom === undefined ? {} : {carryFrom})}});
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;
           throw Error(answer.error);
@@ -199,7 +205,7 @@ const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
-const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load']);
+const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
 // A rough size of a journal entry: graphs and snapshots by their counts, the rest by their text.
 function weigh(request) {
   let bytes = 0;
@@ -208,6 +214,29 @@ function weigh(request) {
     else bytes += JSON.stringify(value)?.length ?? 0;
   }
   return bytes;
+}
+
+/**
+ * Provisional (#342): the columnar form of one side of a `payload` `set` from rows (`{id: {key: value}}`, the object form):
+ * `{ids, columns: {key: [value per id, null where the id has none]}}`. `null` in a column means no value; a row that holds an
+ * explicit `null` keeps no value for that key (use the object form to store a null). Same content as the object form.
+ */
+export function columnarSet(rows) {
+  const ids = Object.keys(rows);
+  // No prototype: a key such as `__proto__` is an ordinary column, never a write to `Object.prototype`.
+  const columns = Object.create(null);
+  ids.forEach((id, i) => {
+    const row = rows[id] ?? {};
+    // As the object form: a row maps keys to values (a string or a list would spread into index columns).
+    if (typeof row !== 'object' || Array.isArray(row)) throw new TypeError(`columnarSet: the row of ${id} must map keys to values`);
+    for (const [key, value] of Object.entries(row)) {
+      if (value === null || value === undefined) continue;
+      // JSON writes NaN and Infinity as null: the object form would store a null, a column would leave the key out.
+      if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError(`columnarSet: ${key} of ${id} is not a finite number`);
+      (columns[key] ??= new Array(ids.length).fill(null))[i] = value;
+    }
+  });
+  return {ids, columns};
 }
 
 export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false} = {}) {
@@ -280,6 +309,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     }
     // A diff that only completed the payload marks (`changed`) changed the session without a new revision.
     if (op === 'diff' && !(request.apply && (answer.applied || answer.changed))) return;
+    // A `queryWrite` that was not applied (`apply: false`, or nothing to change) is a read.
+    if (op === 'queryWrite' && answer.applied !== true) return;
     if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
     if (op === 'import') {
       rec.graph = keepSource ? request.graph : null;
@@ -463,6 +494,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
       ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {}),
+      // Provisional (ADR 0039): the change a `queryWrite` describes, its counters and what it removes.
+      ...(answer.change !== undefined ? {change: answer.change, counters: answer.counters, removed: answer.removed, applied: answer.applied} : {}),
       // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
       ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {})};
   };
@@ -734,6 +767,24 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     payload(change = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'payload needs a resident session'});
       return enqueue(() => call({op: 'payload', ...change}));
+    },
+
+    /**
+     * Provisional (ADR 0039, step 1; needs an engine built with the cargo feature `query`): a write query (`CREATE`, `SET`,
+     * `DELETE`/`DETACH DELETE`; `MERGE`, `REMOVE`, `FOREACH`, `RETURN` after a write and the rest are refused with their name)
+     * as one change: `{ok, applied, change: {patch?, payload?}, counters, removed, sequence, ...}`. Without `apply: true` nothing
+     * changes: the host commits `change` to its database and applies it with `change({...answer.change, expectedSequence:
+     * answer.sequence})`; a stale sequence is refused. With `apply: true` the change is applied in the same call (one revision,
+     * one change-log entry, all or nothing). See {@link QueryWriteInit}. A session that is not resident only answers the change.
+     */
+    queryWrite(text, {params, apply, expectedSequence, idPrefix, maxSteps, maxRows, maxWrites, layout, signal} = {}) {
+      return enqueue(async () => {
+        if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        return call({op: 'queryWrite', snapshot, query: text, ...(params ? {params} : {}), ...(apply ? {apply: true} : {}),
+          ...(expectedSequence !== undefined ? {expectedSequence} : {}), ...(idPrefix !== undefined ? {idPrefix} : {}),
+          ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
+          ...(maxWrites !== undefined ? {maxWrites} : {}), ...(layout ? {layout} : {})}, {signal});
+      });
     },
 
     /**

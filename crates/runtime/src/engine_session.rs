@@ -492,6 +492,25 @@ impl EngineSession {
         answer
     }
 
+    /// Provisional (#376): `find` or `details` of a lens view, in the lens's terms (`overview::reads`), from the overview's hierarchy and
+    /// the source's `content`.
+    pub(crate) fn lens_read(
+        &self,
+        op: &str,
+        request: &Value,
+        content: &crate::content::Content,
+    ) -> Result<Value, String> {
+        match op {
+            "find" => self.overview.lens_find(request, content),
+            _ => self.overview.lens_details(request, content),
+        }
+    }
+
+    /// Provisional (#356): the places of the last overview, to carry into another view (`overview::carry_nodes`).
+    pub(crate) fn overview_carry_nodes(&self) -> Result<Value, String> {
+        self.overview.carry_nodes()
+    }
+
     pub(crate) fn overview_state(&self) -> Option<Value> {
         self.overview.export_state()
     }
@@ -518,6 +537,16 @@ impl EngineSession {
             return crate::timed(|| self.run_text(input, true));
         }
         self.run_text(input, false)
+    }
+
+    /// Provisional (#443): whether a `find` by key answers from the property index of the query store (no scan, so no work
+    /// budget is needed): the graph's reads apply and the properties are not loaded on demand (`key_order` gives none then).
+    pub(crate) fn key_index_applies(&self) -> bool {
+        self.content.loaded.is_none()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(crate::trace::reads_apply)
     }
 
     /// Provisional (#353): whether `input` is a request `run_shared` may answer (a short `query`, `neighbourhood`, `details` or
@@ -1281,6 +1310,8 @@ impl EngineSession {
                 crate::find::find_cached(snapshot, v, &self.content, &mut self.query_cache)
             }
             Some("peek") => crate::peek::peek_on(self.current()?, v),
+            // Provisional (ADR 0039, step 1): a write query as one change (patch and payload), applied with `apply: true`.
+            Some("queryWrite") => self.query_write(v, with_scene),
             // Provisional (ADR 0021, M5b): a query over the source graph and the session's content.
             Some("query") => {
                 let snapshot = self
@@ -2154,6 +2185,77 @@ impl EngineSession {
         Ok(answer)
     }
 
+    /// Provisional (ADR 0039, step 1): `queryWrite`. The query is run on the revision the session holds (all its reads see the
+    /// state before the query) and answers the `change` it describes with its counters and the token it was read at
+    /// (`sequence`, the change log's). Without `apply: true` that is all: nothing changes. With `apply: true` the change is
+    /// applied by `change` in the same exclusive call (one revision, one log group, all or nothing). `expectedSequence`,
+    /// `expectedRevision`, `expectedLayoutVersion` and `expectedContentRevision` are checked first, for both.
+    fn query_write(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        let apply = match v.get("apply") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("queryWrite apply must be true or false".into()),
+        };
+        if v.get("view").is_some_and(|x| !x.is_null()) {
+            return Err("queryWrite has no `view`: it answers a change, not rows".into());
+        }
+        let wants_defer = self.wants_defer(v)?;
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .ok_or("The session has no view yet: import or load one first.")?;
+        let sequence = self.log.sequence;
+        crate::diff::check_expected(v, snapshot, Some(sequence), Some(self.content.revision))?;
+        // The ids a query leaves unnamed are a function of what the session read (ADR 0039, section 3).
+        let mut request = v.clone();
+        if request.get("idPrefix").is_none_or(Value::is_null) {
+            request["idPrefix"] = json!(format!("w{sequence}"));
+        }
+        let mut answer = crate::query::write_cached(
+            snapshot,
+            Some(&self.content),
+            &mut self.query_cache,
+            &request,
+        )?;
+        if answer["ok"] != json!(true) {
+            return Ok(answer);
+        }
+        let (revision, layout_version, content_revision) = (
+            snapshot.revision,
+            snapshot.layout_version,
+            self.content.revision,
+        );
+        let change = answer["change"].clone();
+        let empty = change.as_object().is_none_or(|c| c.is_empty());
+        if !apply || empty {
+            answer["applied"] = json!(false);
+            answer["revision"] = json!(revision);
+            answer["layoutVersion"] = json!(layout_version);
+            answer["contentRevision"] = json!(content_revision);
+            answer["sequence"] = json!(sequence);
+            return Ok(answer);
+        }
+        let mut group = json!({"expectedSequence": sequence});
+        for part in ["patch", "payload"] {
+            if let Some(p) = change.get(part) {
+                group[part] = p.clone();
+            }
+        }
+        if wants_defer {
+            group["layout"] = json!("defer");
+        }
+        let applied = self.change(&group, with_scene)?;
+        answer["applied"] = json!(true);
+        if let (Some(map), Value::Object(done)) = (answer.as_object_mut(), applied) {
+            for (key, value) in done {
+                if key != "ok" {
+                    map.insert(key, value);
+                }
+            }
+        }
+        Ok(answer)
+    }
+
     /// `change`: a `patch` and a `payload` applied as one group (`expectedSequence` refuses a stale one). If either part
     /// is refused, the snapshot and the content stay as they were.
     fn change(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
@@ -2323,7 +2425,11 @@ impl EngineSession {
 /// (also inside `change` and an applied `diff`) carries the index over, and `payload` changes only the content, whose
 /// revision the query checks. Anything else drops it.
 fn keeps_query_index(op: Option<&str>) -> bool {
-    reads_only(op) || matches!(op, Some("patch" | "change" | "diff" | "payload"))
+    reads_only(op)
+        || matches!(
+            op,
+            Some("patch" | "change" | "diff" | "payload" | "queryWrite")
+        )
 }
 
 /// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
