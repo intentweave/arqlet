@@ -240,3 +240,5 @@ share per-side spacing. Initial routing supports both forward and reverse
 doglegs. Regression tests cover all four directions under LR/TB/hybrid, endpoint
 rectangle avoidance and approach direction before/after refinement. Explicit
 ports remain authoritative; this is not a global joint port/routing search.
+
+Competitive analysis (issue #450, desk research, not measured; oracle design and preliminary build, buy or adapt per area): [competitive-analysis.md](competitive-analysis.md).
