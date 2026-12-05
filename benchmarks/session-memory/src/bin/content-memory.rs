@@ -113,11 +113,14 @@ fn main() {
     }
     let mut rng = 304u64;
     let base = LIVE.load(Relaxed);
+    // The JSON text of the payloads as a `change` carries them (`{"set": {"nodes": {...}}}`): what the estimate sizes by (#344).
+    let mut payload_bytes = 0usize;
     for chunk in order.chunks(10_000) {
         let table: Map<String, Value> = chunk
             .iter()
             .map(|&i| (format!("n{i}"), properties(i, i % KINDS, schema, &mut rng)))
             .collect();
+        payload_bytes += json!({"set": {"nodes": &table}}).to_string().len();
         let request = json!({"op": "payload", "set": {"nodes": table}, "scene": false});
         let a = s.run_value(&request);
         assert_eq!(a["ok"], true, "{a}");
@@ -138,5 +141,12 @@ fn main() {
         kept as f64 / 1e6,
         log as f64 / n as f64,
         m["parts"]["content"].as_u64().unwrap_or(0) as f64 / n as f64
+    );
+    // One row for `fit.py content`: the counted heap of the content against the payload's JSON text.
+    println!(
+        "ROW {}",
+        json!({"nodes": n, "schema": schema, "order": if blocks { "blocks" } else { "interleaved" },
+            "countedBytes": kept, "payloadBytes": payload_bytes,
+            "sessionEstimateBytes": m["parts"]["content"].as_u64().unwrap_or(0)})
     );
 }
