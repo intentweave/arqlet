@@ -6097,7 +6097,13 @@ fn compute_once(
                         .saturating_add(elapsed_nanos(started));
                     match local {
                         Ok((mut snapshot, counts)) => {
-                            if counts.repaired * 4 > counts.routes.max(8) {
+                            // A patch (`localPatch`) is judged against the routes of the areas it touched, a toggle against the view.
+                            let scale = if options.continue_local_patch {
+                                counts.area_routes
+                            } else {
+                                counts.routes
+                            };
+                            if counts.repaired * 4 > scale.max(8) {
                                 return Err(Abort::Failed(format!(
                                     "{LOCAL_TOGGLE_DECLINED}{} of {} routes had to be repaired",
                                     counts.repaired, counts.routes

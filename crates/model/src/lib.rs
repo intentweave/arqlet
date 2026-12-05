@@ -2967,6 +2967,14 @@ pub struct LayoutOptions {
     /// and the toggle is tried again (at most three times). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle_widen: bool,
+    /// Provisional (ADR 0040, #431): a `patch` (and `change`, `diff` with `apply`) in a view that lifts its edges continues the
+    /// earlier drawing: a patch that changes no geometry (labels and kinds of nodes) keeps the drawing as it is, and one that
+    /// adds or removes nodes or edges lays out only the areas it touches, lets the areas above grow and push, carries the
+    /// other routes along and builds the routes at the change (the machinery of `localToggle`, gates G1 to G5 of ADR 0037).
+    /// It declines to the layout of today, with a diagnostic `Local patch declined: ...`, when it cannot. Separate from
+    /// `incrementalPatch`, which it does not read. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_patch: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -2978,6 +2986,12 @@ pub struct LayoutOptions {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub continue_toggle: bool,
+    /// Internal, never serialized: set by the runtime, together with `continue_toggle`, for the one layout of a patch under
+    /// `localPatch` (ADR 0040). It makes the local layout judge itself as a patch: the shared-line gate G4 is checked again over the
+    /// touched areas after the last nudge, and the share of routes the repair may draw is measured against the touched areas. A toggle never sets it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub continue_local_patch: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -3623,8 +3637,10 @@ impl Default for LayoutOptions {
             carry_toggle: false,
             local_toggle_strict: false,
             local_toggle_widen: false,
+            local_patch: false,
             continue_patch: false,
             continue_toggle: false,
+            continue_local_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,

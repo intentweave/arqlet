@@ -5,6 +5,30 @@
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
 mod incremental;
+mod local;
+pub use local::LOCAL_PATCH_DECLINED;
+
+/// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
+/// (`arqlet_model::clock`; without one nothing is recorded). A measurement aid: nothing reads it back into the result.
+pub mod phases {
+    use std::cell::RefCell;
+    thread_local! {
+        static LOG: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+    }
+    /// Runs `f` and records its time under `name` (nested phases are recorded too, inner ones first).
+    pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+        let start = arqlet_model::clock::now();
+        let out = f();
+        if let (Some(a), Some(b)) = (start, arqlet_model::clock::now()) {
+            LOG.with(|l| l.borrow_mut().push((name, b - a)));
+        }
+        out
+    }
+    /// The phases recorded on this thread since the last call, in the order they ended.
+    pub fn take() -> Vec<(&'static str, f64)> {
+        LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+}
 
 use crate::{abstracts, project_view_on, view_options, View};
 use arqlet_model::ids::IdIndex;
@@ -92,6 +116,7 @@ fn memberships_move_nothing(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
 pub(crate) fn needs_no_layout(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     patch.is_empty()
         || patch.omitted_only()
+        || property_only_applies(snapshot, patch)
         || (snapshot.full_graph.is_none() && memberships_move_nothing(snapshot, patch))
 }
 
@@ -208,7 +233,11 @@ fn patch_with(
             .ok_or("Layout version overflow")?;
         return Ok(result);
     }
-    let staged = stage_with(snapshot, patch, incremental)?;
+    // Provisional (`localPatch`, #431, ADR 0040 step 1): a patch that changes no geometry keeps the drawing.
+    if property_only_applies(snapshot, patch) {
+        return property_only(snapshot, patch, incremental);
+    }
+    let staged = phases::time("stage", || stage_with(snapshot, patch, incremental))?;
     let mut delta = EdgeDelta::default();
     delta.record(
         &staged.edges_dropped,
@@ -233,6 +262,196 @@ fn patch_with(
             patch_omitted: patch.omitted_unresolved_edges,
         },
     )
+}
+
+/// The diagnostic of a patch that kept the drawing (`localPatch`, property only).
+pub const LOCAL_PATCH_PROPERTY_ONLY: &str =
+    "Local patch: no geometry change (properties only), the drawing is kept";
+
+/// Provisional (`localPatch`, #431, ADR 0040 step 1): whether `patch` changes no geometry of the view the snapshot shows: it only
+/// changes the `label` or `kind` of nodes (by `changeNodes`), the nodes are plain rectangles, no option reads the kind (a
+/// filter, communities, groups, rests, the level of detail's kinds), and the view does not size a box from its label. Then
+/// the boxes and routes stay as they are.
+pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    let o = &snapshot.options;
+    if !o.local_patch
+        || snapshot.full_graph.is_some()
+        || snapshot.schema_version != 1
+        || snapshot.engine_version != arqlet_model::ENGINE_VERSION
+        || patch.change_nodes.is_empty()
+        || !(patch.nodes.is_empty()
+            && patch.edges.is_empty()
+            && patch.remove_nodes.is_empty()
+            && patch.remove_edges.is_empty()
+            && patch.change_edges.is_empty()
+            && patch.memberships.is_none()
+            && patch.remove_memberships.is_empty())
+        || o.communities > 0
+        || !o.groups.is_empty()
+        || !o.partial.is_empty()
+        || !o.hidden.is_empty()
+        || o.visible_node_budget > 0
+        || !o.node_rows.is_empty()
+    {
+        return false;
+    }
+    // Only label and kind change, and a kind change touches none of the kinds the view derives from.
+    let special = |kind: &str| {
+        kind == arqlet_layout::communities::COMMUNITY_KIND
+            || kind == arqlet_layout::communities::GROUP_KIND
+            || kind == arqlet_layout::communities::REST_KIND
+            || o.level_of_detail
+                .as_ref()
+                .is_some_and(|l| l.kinds.iter().any(|k| k == kind))
+    };
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    for c in &patch.change_nodes {
+        if c.shape.is_some()
+            || c.parent_id.is_some()
+            || c.label.is_none() && c.kind.is_none()
+            || c.kind.as_deref().is_some_and(special)
+        {
+            return false;
+        }
+        ids.insert(c.id.as_str());
+    }
+    // A box the consumer sized from the label (`nodeSizes`, `collapsedSizes`), and labels measured for edges or ports named after
+    // the node, are geometry: they are measured again for a new label.
+    let sized = |id: &str| {
+        o.node_sizes.contains_key(id)
+            || o.collapsed_sizes.contains_key(id)
+            || o.edge_labels
+                .keys()
+                .chain(o.port_labels.keys())
+                .any(|k| k == id || k.starts_with(&format!("{id}:")))
+    };
+    if ids.iter().any(|id| sized(id)) {
+        return false;
+    }
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let mut found = 0;
+    for n in source.nodes.iter() {
+        if ids.contains(n.id.as_str()) {
+            found += 1;
+            if n.shape != NodeShape::default() || special(&n.kind) {
+                return false;
+            }
+        }
+    }
+    // A node the source does not have is the whole path's to refuse (with the reason).
+    found == ids.len()
+}
+
+/// Provisional (`localPatch`, #431, ADR 0040 step 2): the drawing of the patched view `projected` continued from the one `before`
+/// holds, or why not (the caller lays the view out as without the option, and says so). The areas the patch touched
+/// (`local::touched_areas`) are laid out again, the areas above them grow and push, the other routes are carried along and the
+/// routes at the change are built: the machinery of `localToggle`, with its gates (no more geometry issues, routes through
+/// nodes or shared lines than before, every route at its ports) and the share of routes the construction may not draw by the
+/// repair measured against the touched areas.
+fn local_patch_layout(
+    before: &Snapshot,
+    projected: &Graph,
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
+    if !options.lifts_edges() {
+        return Err("the view does not lift its edges".into());
+    }
+    if !abstracts(options) {
+        return Err("the view does not abstract".into());
+    }
+    let touched = local::touched_areas(before, projected, options)?;
+    let kept_options = options.clone();
+    let dirty = match touched {
+        local::Touched::Unchanged => {
+            // Nothing the view shows changed: the drawing is the one before, with the view's new properties.
+            let mut kept = before.clone();
+            kept.graph = projected.clone();
+            kept.options = kept_options;
+            kept.layout_diagnostics.clear();
+            kept.layout_diagnostics
+                .push("Local patch: the view did not change, the drawing is kept".into());
+            // The routes of a lifted edge weigh the edges they stand for: the weights of the new view.
+            arqlet_layout::apply_aggregate_weights(&mut kept);
+            return Ok(kept);
+        }
+        local::Touched::Areas(dirty) => dirty,
+    };
+    let mut with = options.clone();
+    with.continue_toggle = true;
+    with.continue_local_patch = true;
+    with.local_toggle_widen = true;
+    let mut laid = match arqlet_layout::compute(projected, Some(before), &dirty, &with) {
+        Ok(laid) => laid,
+        Err(e) => {
+            return Err(e
+                .strip_prefix(arqlet_layout::LOCAL_TOGGLE_DECLINED)
+                .unwrap_or(&e)
+                .to_string())
+        }
+    };
+    if let Some(d) = laid
+        .layout_diagnostics
+        .iter()
+        .find(|d| d.starts_with(arqlet_layout::LOCAL_TOGGLE_DECLINED))
+    {
+        return Err(d
+            .trim_start_matches(arqlet_layout::LOCAL_TOGGLE_DECLINED)
+            .to_string());
+    }
+    for d in laid.layout_diagnostics.iter_mut() {
+        if let Some(rest) = d.strip_prefix("Local toggle") {
+            *d = format!("Local patch{rest}");
+        }
+    }
+    laid.options = kept_options;
+    Ok(laid)
+}
+
+/// The result of a patch that `property_only_applies` to: the source graph patched (validated as always), the view's nodes with
+/// the new labels and kinds, everything else (boxes, routes, plans, options) as it was. The revision and the layout version
+/// advance as for every accepted patch (stale requests stay refused), and the diagnostic says that nothing was laid out.
+fn property_only(
+    snapshot: &Snapshot,
+    patch: &GraphPatch,
+    incremental: bool,
+) -> Result<Snapshot, String> {
+    let staged = stage_with(snapshot, patch, incremental)?;
+    let mut result = snapshot.clone();
+    // Changes to the same node apply in the order of the list.
+    let mut laters: BTreeMap<&str, Vec<&arqlet_model::NodeChange>> = BTreeMap::new();
+    for c in &patch.change_nodes {
+        laters.entry(c.id.as_str()).or_default().push(c);
+    }
+    for n in result.graph.nodes.iter_mut() {
+        if let Some(list) = laters.get(n.id.as_str()) {
+            for c in list {
+                if let Some(label) = &c.label {
+                    n.label = label.clone();
+                }
+                if let Some(kind) = &c.kind {
+                    n.kind = kind.clone();
+                }
+            }
+        }
+    }
+    result.source_graph = Some(staged.source);
+    result.structure = staged.structure.as_ref().map(trusted);
+    result.omitted_unresolved_edges = patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
+    result.revision = snapshot.revision + 1;
+    result.base_revision = Some(snapshot.revision);
+    result.layout_version = snapshot
+        .layout_version
+        .checked_add(1)
+        .ok_or("Layout version overflow")?;
+    // The other diagnostics describe the drawing (single pass, abstract routing, blocks), which is the one kept: they stay true.
+    // What a former local patch said about its own layout does not.
+    result
+        .layout_diagnostics
+        .retain(|d| !d.starts_with("Local patch"));
+    result
+        .layout_diagnostics
+        .push(LOCAL_PATCH_PROPERTY_ONLY.to_string());
+    Ok(result)
 }
 
 /// What the source graph became under one patch, before any layout (provisional, #294: a session that defers the layout
@@ -423,8 +642,10 @@ fn stage_with(
     // The incremental path (#260): the snapshot's structure, updated by the patch. A case it does not cover, and every
     // refusal, takes the whole-graph path below, which says why.
     let fast = if incremental {
-        incremental::base_of(snapshot)
-            .and_then(|base| incremental::apply(snapshot, &base, patch).ok().flatten())
+        phases::time("stage.incremental", || {
+            incremental::base_of(snapshot)
+                .and_then(|base| incremental::apply(snapshot, &base, patch).ok().flatten())
+        })
     } else {
         None
     };
@@ -437,7 +658,8 @@ fn stage_with(
             done.edges_dropped,
         ),
         None => {
-            let (graph, omitted, removed, dropped) = patched_whole(snapshot, patch)?;
+            let (graph, omitted, removed, dropped) =
+                phases::time("stage.whole", || patched_whole(snapshot, patch))?;
             (Arc::new(graph), omitted, removed, None, dropped)
         }
     };
@@ -568,8 +790,9 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
     }
     // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
-    let (structured, kept, validated) =
-        crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)?;
+    let (structured, kept, validated) = phases::time("structure", || {
+        crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)
+    })?;
     let index = kept
         .as_ref()
         .filter(|_| validated)
@@ -602,16 +825,20 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         collapsed,
         projected,
         weights,
-    } = project_view_on(
-        structured.clone(),
-        index.as_deref(),
-        &collapsed,
-        &options,
-        abstracts(&options),
-    )?;
+    } = phases::time("project", || {
+        project_view_on(
+            structured.clone(),
+            index.as_deref(),
+            &collapsed,
+            &options,
+            abstracts(&options),
+        )
+    })?;
     drop(structured);
     let layout_options = if abstracts(&options) {
-        view_options(&view, &collapsed, &options, &weights)
+        phases::time("view_options", || {
+            view_options(&view, &collapsed, &options, &weights)
+        })
     } else {
         options
     };
@@ -626,7 +853,19 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
     // Provisional (`incrementalPatch`, #257, ADR 0029 B): a view that does not abstract keeps what the patch does not touch;
     // a large patch, or a local result that fails the cheap checks, takes the path below (and says so).
     let mut note = None;
-    let local_layout = if layout_options.incremental_patch && !abstracts(&layout_options) {
+    // Provisional (`localPatch`, #431, ADR 0040 step 2): a view that lifts its edges continues the earlier drawing.
+    let mut local_patch: Option<Snapshot> = None;
+    if layout_options.local_patch {
+        match phases::time("local", || {
+            local_patch_layout(snapshot, &projected, &layout_options)
+        }) {
+            Ok(done) => local_patch = Some(done),
+            Err(reason) => note = Some(format!("{LOCAL_PATCH_DECLINED}{reason}")),
+        }
+    }
+    let local_layout = if local_patch.is_some() {
+        local_patch
+    } else if layout_options.incremental_patch && !abstracts(&layout_options) {
         let continuing = LayoutOptions {
             continue_patch: true,
             ..layout_options.clone()
@@ -653,7 +892,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             }
         }
     } else {
-        if layout_options.incremental_patch {
+        if layout_options.incremental_patch && note.is_none() {
             note = Some(format!("{INCREMENTAL_FULL}: the view abstracts"));
         }
         None
@@ -667,7 +906,9 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             ..layout_options.clone()
         };
         let mut full = if abstracts(&layout_options) || has_buses(&projected) {
-            arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)?
+            phases::time("layout", || {
+                arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)
+            })?
         } else {
             let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
             let mut full = arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?;

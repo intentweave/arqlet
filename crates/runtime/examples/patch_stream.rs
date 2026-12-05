@@ -12,7 +12,7 @@
 //! `collapsed`, `open1`, `open-all` (`levelOfDetail` depth 0, 1, 99: the abstracting views whose edges are lifted).
 //! CONFIGS (comma list, default `default,opts`): `default` (nothing set: the patch lays the view out again from the earlier
 //! places), `opts` (`incrementalPatch`, `stableOrder` and `fixedBlocks`: every patch path that exists today), `local` (`opts`
-//! plus `localToggle`, which a patch does not read today; a control).
+//! plus `localToggle`, which a patch does not read today; a control), `lp` (`localPatch`, ADR 0040, nothing else).
 //! KINDS (comma list, default all): add_node, remove_node, add_edge, add_edge_across, remove_edge, property, reparent, and for
 //! a bounded import outside_node, outside_edge (a write the view does not project).
 //!
@@ -132,6 +132,10 @@ fn options_of(variant: &str, config: &str) -> LayoutOptions {
         ..LayoutOptions::default()
     };
     match config {
+        // `localPatch` alone (ADR 0040): the patch continues the earlier drawing where it can.
+        "lp" => {
+            o.local_patch = true;
+        }
         "opts" | "local" => {
             o.incremental_patch = true;
             o.stable_order = true;
@@ -156,7 +160,7 @@ struct Visible {
     hidden_leaves: Vec<String>,
 }
 
-fn visible(s: &Snapshot) -> Visible {
+fn visible(s: &Snapshot, source_level: bool) -> Visible {
     let source: &Graph = s
         .full_graph
         .as_deref()
@@ -167,9 +171,10 @@ fn visible(s: &Snapshot) -> Visible {
         .iter()
         .filter_map(|n| n.parent_id.as_deref())
         .collect();
-    let in_view: BTreeSet<&str> = s.graph.nodes.iter().map(|n| n.id.as_str()).collect();
-    let view_parents: BTreeSet<&str> = s
-        .graph
+    // An abstracting view shows collapsed containers: its writes are named in the source (its leaves and containers).
+    let shown: &Graph = if source_level { source } else { &s.graph };
+    let in_view: BTreeSet<&str> = shown.nodes.iter().map(|n| n.id.as_str()).collect();
+    let view_parents: BTreeSet<&str> = shown
         .nodes
         .iter()
         .filter_map(|n| n.parent_id.as_deref())
@@ -182,7 +187,7 @@ fn visible(s: &Snapshot) -> Visible {
         hidden_containers: vec![],
         hidden_leaves: vec![],
     };
-    for n in &s.graph.nodes {
+    for n in &shown.nodes {
         v.parent.insert(n.id.clone(), n.parent_id.clone());
         if !has_child.contains(n.id.as_str()) {
             v.leaves.push(n.id.clone());
@@ -329,6 +334,13 @@ fn change(
 }
 
 fn notes(s: &Snapshot) -> (String, String) {
+    if let Some(d) = s
+        .layout_diagnostics
+        .iter()
+        .find(|d| d.starts_with("Local patch"))
+    {
+        return (d.clone(), String::new());
+    }
     let pick = |prefix: &str| {
         s.layout_diagnostics
             .iter()
@@ -344,7 +356,10 @@ fn round(x: f64) -> f64 {
 }
 
 fn main() {
-    arqlet_model::clock::install(|| 0.);
+    // A real clock: the patch records its phases (`patch::phases`) only with one installed.
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now);
+    arqlet_model::clock::install(|| START.get().unwrap().elapsed().as_secs_f64() * 1000.);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 4 {
         eprintln!(
@@ -379,17 +394,19 @@ fn main() {
         let s = arqlet_runtime::import_graph_with(graph.clone(), 10_000, &options_of(variant, c))
             .expect("import");
         let ms = t.elapsed().as_secs_f64() * 1000.;
-        let m = metrics(&s);
+        let phases_only = std::env::var_os("PHASES_ONLY").is_some();
+        let m = if phases_only { (0, 0, 0) } else { metrics(&s) };
         println!(
             "{}",
             json!({"view": name, "variant": variant, "config": c, "summary": true, "sourceNodes": graph.nodes.len(),
                    "sourceEdges": graph.edges.len(), "visible": s.boxes.len(), "viewEdges": s.graph.edges.len(),
                    "bounded": s.full_graph.is_some(), "importMs": round(ms), "crossings": m.0, "bends": m.1, "hits": m.2,
-                   "hard": hard(&s)})
+                   "hard": if phases_only { 0 } else { hard(&s) }})
         );
         bases.push((c.clone(), s));
     }
-    let vis = visible(&bases[0].1);
+    let source_level = variant != "plain";
+    let vis = visible(&bases[0].1, source_level);
     for kind in &kinds {
         let mut rng = Rng(7);
         for sample in 0..samples {
@@ -403,6 +420,7 @@ fn main() {
             let mut fresh_of: Option<(Snapshot, f64)> = None;
             let mut rows: Vec<Value> = vec![];
             for (config, base) in &bases {
+                let _ = arqlet_runtime::patch::phases::take();
                 let t = Instant::now();
                 let r = arqlet_runtime::patch::patch_snapshot(
                     base,
@@ -411,6 +429,7 @@ fn main() {
                     &patch,
                 );
                 let ms = t.elapsed().as_secs_f64() * 1000.;
+                let phases = arqlet_runtime::patch::phases::take();
                 let r = match r {
                     Ok(r) => r,
                     Err(e) => {
@@ -418,6 +437,13 @@ fn main() {
                         continue;
                     }
                 };
+                if std::env::var_os("PHASES_ONLY").is_some() {
+                    // #456: the phase breakdown only (no fresh layout, no quality metrics: at 100k they cost minutes).
+                    rows.push(json!({"view": name, "variant": variant, "kind": kind, "sample": sample, "config": config,
+                        "ms": round(ms), "phases": phases.iter().map(|(n, t)| json!([n, round(*t)])).collect::<Vec<_>>(),
+                        "incremental": notes(&r).0, "boxesAfter": r.boxes.len(), "viewEdges": r.graph.edges.len()}));
+                    continue;
+                }
                 // The fresh layout of the same patched view (the first configuration's graph and options, no earlier drawing).
                 if fresh_of.is_none() {
                     let mut o = r.options.clone();
@@ -439,7 +465,7 @@ fn main() {
                 let (missing, wrong) = completeness(&r);
                 rows.push(json!({
                     "view": name, "variant": variant, "kind": kind, "sample": sample, "config": config,
-                    "ms": round(ms), "freshMs": round(*fresh_ms),
+                    "ms": round(ms), "phases": phases.iter().map(|(n, t)| json!([n, round(*t)])).collect::<Vec<_>>(), "freshMs": round(*fresh_ms),
                     "incremental": inc, "blocks": blocks,
                     "crossings": qa.0, "bends": qa.1, "hits": qa.2, "hard": hard(&r), "shared": shared(&r),
                     "geometryIssues": r.geometry_issues.len(), "missing": missing, "wrongDirection": wrong,

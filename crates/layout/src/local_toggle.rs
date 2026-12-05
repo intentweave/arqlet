@@ -18,6 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// What a local completion did, for the diagnostics and the gate.
 pub(crate) struct Counts {
     pub routes: usize,
+    /// The routes of the areas the change touched (an area with a new, changed or removed route, or laid out again): the size
+    /// of the work a patch is judged against (`localPatch`, ADR 0040).
+    pub area_routes: usize,
     pub carried: usize,
     pub constructed: usize,
     pub repaired: usize,
@@ -235,11 +238,30 @@ pub(crate) fn attach_end(points: &mut [Point], q: &Point) -> bool {
 /// The nodes whose ports have to be resolved again: new ones, ones whose box changed its size, and ones whose edges changed
 /// (the opened container and its children). The graph of those, their neighbours and the containers above them, with the edges
 /// at them: resolving its ports gives the ports of the changed nodes without resolving the rest of a large view.
+/// The areas (a container's children, `None` for the root) that were laid out again, not pushed: one holds a node the earlier
+/// drawing did not have (the children of an opened container, a node a patch added) or one that came from another container.
+/// Their boxes are not the earlier ones moved by a push, so nothing of them is carried along.
+fn rebuilt_areas<'a>(graph: &'a Graph, previous: &Snapshot) -> BTreeSet<Option<&'a str>> {
+    let before: BTreeMap<&str, Option<&str>> = previous
+        .graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .filter(|n| before.get(n.id.as_str()) != Some(&n.parent_id.as_deref()))
+        .map(|n| n.parent_id.as_deref())
+        .collect()
+}
+
 pub(crate) fn changed_nodes(
     graph: &Graph,
     previous: &Snapshot,
     boxes: &BTreeMap<String, Rect>,
 ) -> BTreeSet<String> {
+    let rebuilt = rebuilt_areas(graph, previous);
     let ends = |g: &Graph| {
         let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
         for e in g.edges.iter() {
@@ -268,7 +290,10 @@ pub(crate) fn changed_nodes(
                 }
                 _ => false,
             };
-            !same_box || was.get(&n.id) != is.get(&n.id)
+            !same_box
+                || was.get(&n.id) != is.get(&n.id)
+                // The ports of the children of an area laid out again are resolved again (the plan's sides may differ).
+                || rebuilt.contains(&n.parent_id.as_deref())
         })
         .map(|n| n.id.clone())
         .collect()
@@ -495,6 +520,7 @@ fn complete_within(
         .iter()
         .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
         .collect();
+    let rebuilt = rebuilt_areas(graph, previous);
     let ports_in = kept_ports(graph, previous, &input.resolved_ports, changed, &old, &new)?;
     let ends = ports::PortEnds::new(&ports_in);
     let margin = crate::NODE_MARGIN;
@@ -513,6 +539,9 @@ fn complete_within(
             }
             let route = before.get(edge.id.as_str())?;
             let area = parent_of.get(edge.source.as_str()).copied().flatten();
+            if rebuilt.contains(&area) {
+                return None;
+            }
             let points: Vec<Point> = match shifts.get(&area) {
                 Some(shift) if !shift.is_identity() => {
                     // The bends between the end stubs (which are attached to the ports anyway) must not lie where the map folds.
@@ -617,6 +646,16 @@ fn complete_within(
         }
     }
     let carried = kept.len();
+    // The size of the work: the routes of every area with a route to build, and of the areas laid out again.
+    let area_routes = {
+        let mut areas: BTreeSet<Option<&str>> = rebuilt.clone();
+        areas.extend(
+            affected
+                .iter()
+                .filter_map(|id| edge_area.get(id.as_str()).copied()),
+        );
+        edge_area.values().filter(|a| areas.contains(a)).count()
+    };
     // The work budget: relative to the routes of the touched areas (moved, or with a route to draw).
     let mut budget = {
         let areas: BTreeSet<Option<&str>> = moved
@@ -996,6 +1035,35 @@ fn complete_within(
                 }
             }
         }
+        // G4 for a patch, once more over the same routes after the last nudge (the cost is that of these areas, not of the view:
+        // the whole-drawing metric of `localToggleStrict` costs seconds at 100k).
+        if options.continue_local_patch {
+            let now = pairs_of(&routes);
+            if !now.is_empty() {
+                let before: Vec<&Route> = previous
+                    .routes
+                    .iter()
+                    .filter(|r| {
+                        edge_area
+                            .get(r.id.as_str())
+                            .is_some_and(|a| touched.contains(a))
+                    })
+                    .collect();
+                let had: BTreeSet<(String, String)> = shared_pairs(&before)
+                    .into_iter()
+                    .map(|(a, b)| {
+                        let (a, b) = (&before[a].id, &before[b].id);
+                        (a.min(b).clone(), a.max(b).clone())
+                    })
+                    .collect();
+                let new_pairs = now.iter().filter(|p| !had.contains(*p)).count();
+                if new_pairs > 0 {
+                    return Err(format!(
+                        "{new_pairs} route pairs share a line that the drawing before did not have"
+                    ));
+                }
+            }
+        }
     }
     // Gate: a new or changed route runs through no box of its area (the boxes of its siblings, containers with everything in
     // them, and the boxes of its own ends but along the border): only these routes, against the boxes of their area.
@@ -1072,16 +1140,18 @@ fn complete_within(
     }
     // With `localToggleStrict`: not more routes that share a line segment than the drawing before (ADR 0037 gate G4: the carried and the new routes
     // are not given tracks together, so a new route can run over a carried one; a full layout does not).
-    if let (true, Ok(now), Ok(before)) = (
-        options.local_toggle_strict,
-        crate::published_metrics(&drawing),
-        crate::published_metrics(previous),
-    ) {
-        if now.shared_line_pairs > before.shared_line_pairs {
-            return Err(format!(
-                "{} route pairs share a line against {} before",
-                now.shared_line_pairs, before.shared_line_pairs
-            ));
+    // (The two metrics are measured only then: a tuple of the three would measure them whatever the option says.)
+    if options.local_toggle_strict {
+        if let (Ok(now), Ok(before)) = (
+            crate::published_metrics(&drawing),
+            crate::published_metrics(previous),
+        ) {
+            if now.shared_line_pairs > before.shared_line_pairs {
+                return Err(format!(
+                    "{} route pairs share a line against {} before",
+                    now.shared_line_pairs, before.shared_line_pairs
+                ));
+            }
         }
     }
     crate::labels::decorate(&mut drawing);
@@ -1089,6 +1159,7 @@ fn complete_within(
         drawing,
         Counts {
             routes: routed,
+            area_routes,
             carried,
             constructed,
             repaired,
