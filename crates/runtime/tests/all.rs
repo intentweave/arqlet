@@ -20,6 +20,8 @@ mod change_log;
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
 mod circle_containers;
+#[path = "columnar_payload_bench.rs"]
+mod columnar_payload_bench;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]

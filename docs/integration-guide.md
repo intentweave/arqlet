@@ -782,6 +782,22 @@ never reads content, so it changes no drawing. The query layer of ADR 0021 will 
 key in `payload`, `change` or `diff` is refused with an error that names the key and lists all five (the request changes
 nothing). Pick another name (`owner`, `title`, `parent`). The same list applies to the `content` of `query`.
 
+**Bulk loads: the columnar `set` (#342, provisional).** For a whole-graph property load, each side of `set` may be given as
+columns instead of one object per id: `session.payload({set: {nodes: {ids: ['a', 'b'], columns: {status: [1, null], name:
+['x', 'y']}}}})`, or `columnarSet(rows)` (from `@arqlet/engine-client/session.js` and `arqlet`) to build it from the object
+form's rows. Every column has one value per id, in the order of `ids`. **`null` means no value for that id**: the key is left
+alone there (it is not stored as `null`, and a column that is `null` everywhere makes no key); an id with no value in any
+column gets no properties, as `{}` gets none. To store an explicit `null`, use the object form. A side whose `ids` is a list
+is the columnar form; the object form's values are objects, so a node that is named `ids` is no confusion. A column with
+another length than `ids`, a non-list `ids` or column, ids that are not strings, other members than `ids` and `columns`, and
+a reserved key (named with the first id) are refused, nothing applied. Ids that repeat apply in order. It is checked, applied,
+counted, answered and logged as the object form is (same `contentRevision`, answer and `content` afterwards for the same
+data; tested over generated requests in both forms), as one change with `unset`, `clear`, `dropKeys` and `loaded`; `change`
+takes it in its `payload`, and the change log keeps the form it was given (a replica replays either). There is no columnar
+`unset` (an `unset` side whose id is named `ids` would be ambiguous); use `dropKeys` for whole keys. A whole-graph load of five
+properties is about half the text and a third of the engine's time of the object form
+([measured](../benchmarks/results/columnar-payload-20261205.md)).
+
 ### Querying the current view in the browser (provisional)
 
 `session.query(text, {view: true})` runs an openCypher query (ADR 0021) over the session's source graph and its content

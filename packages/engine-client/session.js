@@ -214,6 +214,23 @@ function weigh(request) {
   return bytes;
 }
 
+/**
+ * Provisional (#342): the columnar form of one side of a `payload` `set` from rows (`{id: {key: value}}`, the object form):
+ * `{ids, columns: {key: [value per id, null where the id has none]}}`. `null` in a column means no value; a row that holds an
+ * explicit `null` keeps no value for that key (use the object form to store a null). Same content as the object form.
+ */
+export function columnarSet(rows) {
+  const ids = Object.keys(rows);
+  const columns = {};
+  ids.forEach((id, i) => {
+    for (const [key, value] of Object.entries(rows[id] ?? {})) {
+      if (value === null || value === undefined) continue;
+      (columns[key] ??= new Array(ids.length).fill(null))[i] = value;
+    }
+  });
+  return {ids, columns};
+}
+
 export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false} = {}) {
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;

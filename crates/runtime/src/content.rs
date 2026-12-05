@@ -334,6 +334,86 @@ impl Loaded {
     }
 }
 
+/// Provisional (#342): one side of a `payload` `set`, in either form. The object form maps ids to properties; the columnar
+/// form is `{ids: [id, ...], columns: {key: [value, ...]}}` with one value per id in every column, `null` meaning *no value
+/// for this id* (the key is left alone there, as if the id's object did not name it). An object whose `ids` is a list is the
+/// columnar form (the object form's values are objects, so a node that is named `ids` is no confusion).
+enum SetPart<'a> {
+    Rows(&'a Map<String, Value>),
+    Columns {
+        ids: Vec<&'a str>,
+        columns: Option<&'a Map<String, Value>>,
+    },
+}
+
+impl<'a> SetPart<'a> {
+    fn read(set: &'a Value, part: &str) -> Result<SetPart<'a>, String> {
+        let object = set
+            .as_object()
+            .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
+        let Some(ids) = object.get("ids").and_then(Value::as_array) else {
+            return Ok(SetPart::Rows(object));
+        };
+        if let Some(other) = object.keys().find(|k| *k != "ids" && *k != "columns") {
+            return Err(format!(
+                "payload set.{part}: a columnar set has only ids and columns, not {other}"
+            ));
+        }
+        let ids = ids
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<&str>>>()
+            .ok_or_else(|| format!("payload set.{part}.ids must be a list of ids"))?;
+        let columns = match object.get("columns").filter(|c| !c.is_null()) {
+            None => None,
+            Some(c) => Some(c.as_object().ok_or_else(|| {
+                format!("payload set.{part}.columns must map keys to lists of values")
+            })?),
+        };
+        for (key, values) in columns.into_iter().flatten() {
+            let values = values.as_array().ok_or_else(|| {
+                format!("payload set.{part}.columns.{key} must be a list of values")
+            })?;
+            if values.len() != ids.len() {
+                return Err(format!(
+                    "payload set.{part}.columns.{key} has {} values for {} ids",
+                    values.len(),
+                    ids.len()
+                ));
+            }
+        }
+        Ok(SetPart::Columns { ids, columns })
+    }
+
+    /// The refusal of a reserved key (the same text as the object form's), without applying anything.
+    fn check(&self, part: &str) -> Result<(), String> {
+        match self {
+            SetPart::Rows(set) => {
+                for (id, properties) in *set {
+                    let properties = properties.as_object().ok_or_else(|| {
+                        format!("payload set.{part}.{id} must map keys to values")
+                    })?;
+                    for key in properties.keys() {
+                        if VIRTUAL_KEYS.contains(&key.as_str()) {
+                            return Err(reserved_key_error(key, id));
+                        }
+                    }
+                }
+            }
+            SetPart::Columns { ids, columns } => {
+                if let Some(first) = ids.first() {
+                    for key in columns.into_iter().flat_map(|c| c.keys()) {
+                        if VIRTUAL_KEYS.contains(&key.as_str()) {
+                            return Err(reserved_key_error(key, first));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What `apply` has to do before it may change anything.
 enum Check {
     /// Nothing in the request can fail any more: it may be applied in place.
@@ -463,19 +543,7 @@ impl Content {
         }
         for part in ["nodes", "edges"] {
             if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
-                let set = set
-                    .as_object()
-                    .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
-                for (id, properties) in set {
-                    let properties = properties.as_object().ok_or_else(|| {
-                        format!("payload set.{part}.{id} must map keys to values")
-                    })?;
-                    for key in properties.keys() {
-                        if VIRTUAL_KEYS.contains(&key.as_str()) {
-                            return Err(reserved_key_error(key, id));
-                        }
-                    }
-                }
+                SetPart::read(set, part)?.check(part)?;
             }
             if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
                 let unset = unset
@@ -580,20 +648,28 @@ impl Content {
             ("edges", false, &mut self.edges),
         ] {
             if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
-                let set = set
-                    .as_object()
-                    .ok_or_else(|| format!("payload set.{part} must map ids to properties"))?;
-                for (id, properties) in set {
-                    let properties = properties.as_object().ok_or_else(|| {
-                        format!("payload set.{part}.{id} must map keys to values")
-                    })?;
-                    for key in properties.keys() {
-                        if VIRTUAL_KEYS.contains(&key.as_str()) {
-                            return Err(reserved_key_error(key, id));
+                let set = SetPart::read(set, part)?;
+                set.check(part)?;
+                match set {
+                    SetPart::Rows(set) => {
+                        for (id, properties) in set {
+                            // Shapes and keys were looked at by `check`; an object here only.
+                            if let Some(properties) = properties.as_object() {
+                                changed |=
+                                    Arc::make_mut(side).set(id, properties, &mut |id, alive| {
+                                        note(nodes, id, alive)
+                                    });
+                            }
                         }
                     }
-                    changed |= Arc::make_mut(side)
-                        .set(id, properties, &mut |id, alive| note(nodes, id, alive));
+                    SetPart::Columns { ids, columns } => {
+                        if let Some(columns) = columns {
+                            changed |=
+                                Arc::make_mut(side).set_columns(&ids, columns, &mut |id, alive| {
+                                    note(nodes, id, alive)
+                                });
+                        }
+                    }
                 }
             }
             if let Some(unset) = v.get("unset").and_then(|s| s.get(part)) {
