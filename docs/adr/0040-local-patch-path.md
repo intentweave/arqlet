@@ -1,0 +1,229 @@
+# ADR 0040: A local patch path for layered views: re-lay out only the containers a write touches
+
+Date: 2026-12-05.
+Status: proposed (design and measured baseline only; nothing is built, no default or option exists yet). Provisional throughout.
+Issues: [#431](https://github.com/intentweave/arqlet/issues/431) and [#257](https://github.com/intentweave/arqlet/issues/257), one topic since
+2026-12-05 (milestone 0.14): a local patch path for visible changes, needed for read-through (changes to the source inside the visible view,
+arriving as `patch`, `payload` or `change` from a database or a change stream). Starts after #440 (channel widening in `localToggle`).
+
+Related: [ADR 0012](0012-local-edits.md) (local edits), [ADR 0029](0029-patch-into-bus-views.md) (patch; option B `incrementalPatch`),
+[ADR 0035](0035-border-contracts-incremental-layout.md) (border contracts; `stableOrder`, `fixedBlocks`; the `localToggle` addendum),
+[ADR 0037](0037-local-toggle-default.md) (gates G1 to G5, shared lines, lifting rule), [ADR 0033](0033-shared-source-many-views.md) and its addenda
+(views over a source, `catchUp: "patch"`, #366), [ADR 0038](0038-separate-containers.md) (per-container layout spike). Baseline:
+[local-patch-baseline-20261205.md](../../benchmarks/results/local-patch-baseline-20261205.md); driver
+`crates/runtime/examples/patch_stream.rs`.
+
+## Context
+
+A write that reaches the visible view lays the view out again. Every path that exists today does that, for layered views:
+
+- the default `patch` places every node again from the earlier places (a warm full layout) and routes everything;
+- `incrementalPatch` (ADR 0029 B) declines for every view with a layered area, root included: `incrementalPatch: full layout: the area <root>
+  is layered; an import is cheaper there` (`incremental_patch`, `crates/runtime/src/patch.rs`), and for every abstracting view before that
+  (`the view abstracts`);
+- `stableOrder` plus `fixedBlocks` (ADR 0035) keep the plan and the placement of untouched containers but still run the completion
+  (plan, growth, construction, finalization) over the whole view, so the time is that of an import or more.
+
+`localToggle` (ADR 0035 addendum, ADR 0037) shows the other way for expand and collapse: continue the earlier drawing, lay out the one
+changed area, let the areas above grow and push, carry the routes along the push, build only the routes the change touches, decline with a
+reason when it cannot. It needs lifted edges (every edge joins two siblings), because only then is an area self-contained. A patch has the
+same shape as a toggle (a container's content changes, its box may change size, the areas above absorb the size change) but adds three
+things a toggle does not have: the change is arbitrary (a node in the middle of a rank, an edge between two siblings, a node that moves
+between containers), edges across containers are ordinary in views that do not lift, and the content of the changed container is mostly
+*the same* as before (a toggle lays out new content).
+
+#257 (route reuse) failed on the global coupling of the joint track assignment, which is the reason for the border contract: reuse is
+sound only where a block's boundary is a contract that the change does not alter.
+
+## Measurement baseline
+
+See the results file for machine, revision, build and load. The shape of the result (numbers there):
+
+Synthetic nested graphs of 2.1k to 23.8k nodes (the 11.8k and 23.8k views are bounded imports of 10 000 nodes) and a 100k source, nine
+kinds of small write, today's patch with and without `incrementalPatch` + `stableOrder` + `fixedBlocks`, against a fresh layout of the same
+patched view (shared, loaded machine; single runs; indicative):
+
+- No write is local. The default patch is a warm full layout: 0.82 to 0.87 of a fresh layout's time, 99 to 100 % of the untouched boxes
+  move (a property-only change included). Absolute 0.5 s at 2.1k, 4.6 to 10.5 s at 11.8k, 6.2 to 13.3 s at 23.8k.
+- `incrementalPatch` declines in 71 of 71 plain writes (`the area <root> is layered`) and in 43 of 43 writes of abstracting views (`the view
+  abstracts`). With `stableOrder` + `fixedBlocks` the time is 1.2 to 1.8 times a fresh layout (blocks in placement, whole-view routing).
+- Quality is not the problem: crossings 0.975 to 1.017 and bends 0.97 to 1.003 of a fresh layout, 0 line-node hits, 0 missing or
+  misdirected routes. Stability and cost are; and shared lines: 14 of 142 plain rows have more hard violations (shared line
+  segments) than the fresh layout, because a warm patch inherits them. The gate G4 of this ADR therefore compares with the fresh layout
+  *and* the drawing before.
+- A write the view does not project costs as much as one inside through the direct `patch` (5 to 12 s at 12k to 24k); only the
+  views layer (#433) skips it. With a uniformly random write 15 to 49 % fall outside the bounded 12k and 24k views, about 90 % at a 100k
+  source with a 10k view (arithmetic).
+- Abstracting views with a small visible part (`open1`) are cheap (16 ms at 2.8k); the 100k source takes 55 s for one patch, the
+  same as a fresh layout of its view, so projection and layout of the abstract view dominate there, not placement.
+
+Details and the per-kind tables: [local-patch-baseline-20261205.md](../../benchmarks/results/local-patch-baseline-20261205.md).
+
+## Decision (proposed)
+
+### 1. A new unit of work: the touched area, not the touched container
+
+A patch is read as a set of *touched areas* (an area is a container's children, or the root), found on the graph difference before any
+plan exists (as `fixed_block_dirty` does for blocks):
+
+| change | touched area(s) |
+|---|---|
+| node added, removed, resized (label of a circle, shape) | the area that holds it (and its former one) |
+| node moved to another parent | its former and its new area |
+| edge added, removed, re-ended between siblings | the area both ends are children of |
+| edge added, removed, re-ended across containers, not lifted | every area on the path from one end up to the lowest common ancestor and down to the other (each gains or loses a border port); **declines in the first version** |
+| edge added, removed, re-ended across containers, lifted | the lowest common ancestor's area (the lifted edge joins two siblings there); the lifting already exists |
+| property only (label, kind), no size or edge change | none: the routes and boxes stay, the scene takes the new properties; **no layout at all** if the node's box does not change |
+
+Everything not in a touched area, below it, is a *block* (a rigid box with its inner drawing, ADR 0035); everything above is pushed. The
+unit is the whole touched area (all of its children's boxes and routes may change), not one box, because a layered area is ranked as a
+whole; the saving comes from the area being small next to the view (a file of 8 symbols in a view of 10 000) and from nothing outside it being
+laid out or routed again.
+
+### 2. What is kept fixed
+
+- The boxes and inner drawings of every block (translated, never recomputed: exact differences of the same `f64`, as in ADR 0035).
+- The border contract of every container on the path above a touched area: port sides, order and lanes at its border for edges that
+  cross it and did not change. A touched area keeps the contract of its own border (the edges that cross it stay as they were; the
+  ports on its border move with the border and are re-attached with the existing jog, `attach`).
+- Routes of every other area: carried along the push of the areas above (`Shift` map of `local_toggle.rs`, which is already a
+  property of a push, not of a toggle).
+- The abstract plan of every untouched area (`placementPlans`, written with `stableOrder`/`fixedBlocks`, or kept by the session).
+
+What is laid out again: the touched area's plan (ranks and order, warm from the earlier plan: `stableOrder`'s order warm start applied
+to one area, new elements after their predecessors), its placement (children's boxes in the area's frame), its routes (all edges of the
+area, built from the plan's sections around the carried routes at the border, the existing `build_subset`; repaired only as the last
+resort), and the size of the container, which `push_grown` carries upward.
+
+A touched area is not laid out when a cheaper step suffices (an order of increasing cost, each a deterministic function of the
+change): (a) no geometry change (property), (b) a new node placed in a free slot next to the siblings it links to (`free_place`, from
+ADR 0029 B) and only its edges built, when the area's size does not grow, (c) the area re-planned and re-placed.
+
+### 3. When it declines to the full layout, and what it says
+
+Always as a diagnostic `Local patch declined: REASON` (as `Local toggle declined:`), the runtime then lays the view out as it does today and
+the result says so; never a silent partial result. Reasons, each countable by the driver:
+
+1. the touched area is the root and holds more than a share of the view's nodes (cost model below), or the touched areas hold more than
+   half of it (the 20 % and half rules of ADR 0029 B kept);
+2. an edge across containers in a view that does not lift (first version);
+3. pins, bundles, buses, hubs, straight edges, explicit ports, `fixedBlocks` state missing, a touched area without a plan (the list of
+   `local_toggle::applies`; buses stay ADR 0029 C);
+4. a new container with content (as today), or a node that changes parent into a container that has no plan;
+5. after the local layout, a gate fails (below): geometry issues, an edge without a route or not at its ports, a line-node hit, a new
+   shared line the drawing before and the fresh area did not have, more than a quarter of the area's routes repaired;
+6. the router finds no route in a closed channel: widen it (the channel widening of #440, below), else decline `no route`.
+
+Cost model for 1 (to be fitted by the measurement plan, not by intuition): decline when the routes of the touched area plus the routes
+cut by the push exceed a quarter of the view's routes, the localToggle rule (`counts.repaired * 4 > counts.routes`), because a local path
+that rebuilds a large part of the view costs about an import and is worse than the warm full layout in quality (ADR 0029 measured 5 to 14
+times).
+
+### 4. Option, defaults, determinism
+
+`LayoutOptions::localPatch` (provisional, default false, omitted when off, so default output and the 15 reference fingerprints
+`fingerprints-20261202-default-0.13.0.jsonl` stay byte-identical; `localPatch: false` is the default and need not be serialized). It acts on
+`patch` only (and `change`/`diff` with `apply` and the view catch-up `catchUp: "patch"`, which call `patch_snapshot`), through an internal,
+unserialized `continue_local` (the runtime sets it for the one layout, as `continue_patch` and `continue_toggle` are set); other
+operations never read it. It composes with `stableOrder` and `fixedBlocks` rather than replacing them: the plan of the untouched areas
+comes from the placement state they write, and with `localPatch` the snapshot carries that state (`placementBoxes`, `placementPlans`) by
+default for the views where it is on. Pure function of snapshot, patch and options; one view is laid out serially, so any `threads` gives
+the same output; `PortableMath` for trigonometry, `u64` for hashes; patch chains are added to `tools/platform-parity.mjs`. Revisions and the
+stale rules of `patch_snapshot` are unchanged (result is revision + 1, `baseRevision`, layout version + 1).
+
+### 5. Quality gates (fixed before building; measured with the driver of this ADR)
+
+As ADR 0037, against a fresh layout of the same patched view, per local patch (G1 to G4) and per class (G5):
+
+- G1 line-node hits not above the fresh layout; G2 geometry issues not above it (sibling overlaps included); G3 every edge has a route
+  with its ends at its source and target, in logical direction (cycles, self-loops and parallel edges in the sample); G4 hard violations of
+  the published metric (`hard_violations`, shared line segments included) not above the fresh layout, and **no new shared line** against
+  the drawing before; G5 crossings and bends over all local patches of a class at most 1.05 of the fresh layout (bends before length,
+  never traded for area).
+- Time: median local patch at most a third of the fresh layout of the same view (ADR 0029's gate), per size class, with a results file
+  naming machine, build, revision, load and seed.
+- Displacement (reported, not gated, as ADR 0035): the share of untouched boxes that move. The baseline shows today's patch moves almost
+  all of them, so any local path is an improvement there; the rule is "untouched blocks do not move relative to their container".
+
+## What of `local_toggle.rs` it reuses and what must be generalised
+
+Read-only survey (the file is being changed on branch `local-toggle-widen`; this list names functions, which #440 may reshape):
+
+Reused as they are (they carry no toggle assumption):
+
+- `Shift`, `samples_of`, `sorted`: the push as a map of the plane and the carried-route rule (`attach`, `attach_end`, orthogonality and
+  box-clearance check, fold detection).
+- `shared_pairs` and the G4 loop in `complete` (carried and new routes of touched areas share no new line), `nudge_apart` (aside by whole
+  tracks), `check_ends` and `runs_through` (end and box checks), `trimmed`.
+- `build_subset` (routes of chosen edges from the plan's sections around fixed routes) and `repair_subset_counted` as the last resort.
+- `changed_nodes`, `reduced_graph`, `kept_ports`: the ports of unchanged boxes move with the box, the changed ones are resolved on a
+  reduced graph.
+
+Needs generalising:
+
+1. `applies` is a toggle precondition ("every edge joins two siblings"); for a patch it becomes a per-touched-area test (the area is
+   self-contained *after* the lifting rule, or its crossing edges are unchanged contracts). It also forbids `fixed_blocks`, which the patch
+   path needs (the placement state); the two must be made compatible (the local path reads `placementBoxes`/`placementPlans`, never the grown
+   boxes).
+2. `complete` is entered once per layout with `changed` = nodes whose box or edges changed; it assumes the change is the opened
+   container and its children. A patch has several touched areas at different depths and an *unchanged* size most of the time
+   (the shift is then the identity and all routes are carried).
+3. The ports of an area's *changed* nodes are resolved without lanes from plans (`lanes.retain` in `compute`'s toggle branch: border nodes of containers take no lane,
+   ports are spread along the side). For a patch inside a block-like container whose crossing edges are unchanged the *earlier* lanes are the
+   contract and must be kept, not respread: needs a variant of `kept_ports` that keeps ports of a touched container's border edges.
+4. `Counts`/diagnostics and the `LOCAL_TOGGLE_DECLINED` prefix: a second prefix and the same decline plumbing in `compute_counted` (the
+   quality check that takes the complete layout when the local result runs more routes through nodes is shared and already handles
+   `continue_patch`).
+5. `push_grown` is shared with `incrementalPatch`; its `close_up` rule is toggle-specific, the patch needs it for removed nodes
+   (a removed node frees a slot; the area may shrink) with the same overlap check.
+6. The channel widening of #440 (router finds no route: widen the channel) is needed more by a patch than by a toggle: the added node and
+   its edges land in channels sized for the earlier content. The patch path should call the same widening and, like it, widen only channels
+   in the touched area; the widening must not shift carried routes outside the area (it is another push map).
+7. Edges across containers (not lifted): new. Out of the first version; the path forward is the lifting of ADR 0037 applied per area on the
+   way (each area on the path sees a lifted edge to its child), with border ports taken from the plan.
+
+New code: the touched-area analysis on the graph difference (generalising `fixed_block_dirty`), the per-area warm re-plan (the order
+warm start of `stableOrder` limited to one area, `AreaPlan` re-derived for one area), the decline plumbing in the runtime and the option.
+
+## Measurement plan
+
+1. Gate by gate with the driver `patch_stream` (this ADR's baseline is its first run): add `local` rows next to `default` and `opts`; the
+   same seeds and views, so the rows pair.
+2. Views: synthetic nested graphs (2.1k, 2.8k, 11.8k, 23.8k, and the 100k source with a bounded 10k view), `plain` and `open1`/`open-all`
+   (lifted); the benchmark fingerprint views for the small cases; a real export kept outside the repository for the owner's use.
+3. Kinds: the nine of the driver; plus chains of 10 and 100 writes (drift of quality), batches of 5 and 50 writes in one patch (what the
+   deferred layout, #294, coalesces), and the three deployment modes through `dispatch`.
+4. Acceptance: G1 to G5 and the time gate above per class; the local share (share of patches that do not decline) per class with the
+   reasons; declines are findings, not failures, until the share is below the target set by the owner (ADR 0037 used 90 %).
+5. Idle machine for the time numbers (the baseline was taken under load, see the results file).
+
+## Consequences
+
+- No code, option or default changes with this ADR. The baseline driver is an example (`crates/runtime/examples/patch_stream.rs`) and
+  a results file.
+- Build order after #440 merges: (1) property-only patch without layout (no geometry change; independent of everything else, easy win),
+  (2) touched-area analysis and decline reasons only, measuring the local share without a local layout, (3) single-area patches between
+  siblings with a free slot or the area re-planned, (4) removal and reparent, (5) edges across containers.
+
+## Open questions for the owner
+
+1. **Which views matter first.** The measured views split in two: plain layered views with edges across containers (the border contract
+   problem, 5 to 13 s at 12k to 24k, where a local path pays) and abstracting views with lifted edges (the `localToggle` case; small
+   when the visible part is small, an abstract projection cost at 100k). Is the first target the plain bounded view, or the lifted view
+   that the read-through customer uses? The design covers lifted views first (it reuses `local_toggle` as is) and plain views with
+   sibling-only edits second.
+2. **Edges across containers in plain views.** Declined in the first version (tier 2). How common are they in real change streams?
+   If most writes add edges across containers, the first version declines most of the time and tier 2 is the real work.
+3. **The cost rule.** A quarter of the routes (as `localToggle`) or a different share per area size; the root area of a large view holds
+   all cross-package edges and will often exceed it.
+4. **Property-only and no-geometry writes** (label, kind): a separate, independent step with its own gate (the scene must take the new
+   properties without layout). Do it first, outside the option? It changes no default output geometry, but it changes revision and
+   layout-version semantics for such a patch (today they advance with a new layout).
+5. **Option name and its relation to `incrementalPatch`.** `localPatch` as proposed, or extend `incrementalPatch` (whose layered decline it
+   would replace)? The ADR keeps both so that `incrementalPatch` stays exactly as measured in ADR 0029.
+6. **Placement state.** `placementBoxes` and `placementPlans` double the payload of a snapshot (ADR 0035). Acceptable for views that get patched
+   (read-through), not for one-shot imports: written only with the option on, or recomputed for the touched area from the grown boxes?
+7. **100k source.** The patch path at a 100k source costs 55 s today whatever the layout does (staging, structure and projection
+   of the whole source plus the abstract projection). Is that in scope here, or does the incremental structure at that size
+   (ADR 0029, "Not covered") need its own issue first? One data point only; no bounded plain 100k run.
+8. **Timing.** All baseline times were taken on a loaded machine; acceptance numbers must come from an idle one. Who runs them?
