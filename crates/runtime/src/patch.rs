@@ -363,7 +363,6 @@ fn local_patch_layout(
     };
     let mut with = options.clone();
     with.continue_toggle = true;
-    with.local_toggle_strict = true;
     with.local_toggle_widen = true;
     let mut laid = match arqlet_layout::compute(projected, Some(before), &dirty, &with) {
         Ok(laid) => laid,

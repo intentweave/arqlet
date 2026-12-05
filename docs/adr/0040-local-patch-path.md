@@ -1,7 +1,7 @@
 # ADR 0040: A local patch path for layered views: re-lay out only the containers a write touches
 
 Date: 2026-12-05.
-Status: proposed (design and measured baseline only; nothing is built, no default or option exists yet). Provisional throughout.
+Status: proposed; steps 1 and 2 are built behind `localPatch` (off; see *Implementation status* at the end). Provisional throughout.
 Issues: [#431](https://github.com/intentweave/arqlet/issues/431) and [#257](https://github.com/intentweave/arqlet/issues/257), one topic since
 2026-12-05 (milestone 0.14): a local patch path for visible changes, needed for read-through (changes to the source inside the visible view,
 arriving as `patch`, `payload` or `change` from a database or a change stream). Starts after #440 (channel widening in `localToggle`).
@@ -227,3 +227,34 @@ warm start of `stableOrder` limited to one area, `AreaPlan` re-derived for one a
    of the whole source plus the abstract projection). Is that in scope here, or does the incremental structure at that size
    (ADR 0029, "Not covered") need its own issue first? One data point only; no bounded plain 100k run.
 8. **Timing.** All baseline times were taken on a loaded machine; acceptance numbers must come from an idle one. Who runs them?
+
+## Implementation status (2026-12-05, steps 1 and 2 of the build order)
+
+Built behind `LayoutOptions::localPatch` (provisional, off, omitted when off; separate from `incrementalPatch`, as decided by the owner),
+`crates/runtime/src/patch.rs` and `patch/local.rs`, tests `crates/runtime/tests/local_patch.rs`:
+
+1. **Property-only patch without layout** (`property_only_applies`, `property_only`): a patch of `changeNodes` that only sets `label` or
+   `kind` of plain rectangular nodes, in a view with no filter, communities, groups, rests, node budget or rows, and with no kind the view
+   derives containers from, keeps boxes, routes and plans and takes the new properties (diagnostic `Local patch: no geometry change
+   (properties only), the drawing is kept`). **Revision and layout version both advance** as for every accepted patch (the stale rules are
+   unchanged; the precedent is the membership-only patch); a consumer that wants to know that the geometry is the same reads the diagnostic.
+   A session that defers layouts answers it at once (`needs_no_layout`). An edge kind or weight change is not covered (a lifted edge may
+   stand for it).
+2. **Local layout of a patch in a view that lifts its edges** (`local_patch_layout`): the view the patch leaves (`projected`) is compared
+   with the view the drawing shows (`touched_areas`): nodes and edges added, removed or re-ended, boxes whose size source changed. The
+   *touched areas* are the containers that hold a change and the containers above them; the root is always laid out and is not named. The
+   set is the `dirty` input of `arqlet_layout::compute`, run with `continue_toggle` and `localToggleWiden` (the machinery of `localToggle`:
+   areas laid out again or pushed, routes carried by `Shift`, routes at the change built from the plans, gates G1 to G3 and G4 over the
+   touched and moved areas, the work budget of #457). `local_toggle::complete` learned the *rebuilt* areas (an area with a node the
+   drawing did not have or one that came from another container: its boxes are placed again, not pushed, so none of its routes is carried,
+   and its children's ports are resolved again); toggles are unaffected (their new children have no earlier routes).
+   `Touched::Unchanged` (a write below a collapsed container that changes no node, edge or size of the view, or joins containers that are
+   joined already) keeps the drawing. The decline threshold is relative to the touched area: the repair share is judged against the routes
+   of the areas touched (`Counts::area_routes`), not those of the view. Declines (`Local patch declined: REASON`, then the layout of
+   today, byte for byte): the view does not lift its edges or abstract, a node moved to another container, a closed container got content,
+   and every reason `localToggle` declines with (gates, work budget, routes repaired).
+   Edges across containers in a view that does not lift stay declined (the view does not lift its edges).
+
+Not built: reparent as a local path (declined), edges across containers in plain views, local routing of a changed `weight`, chains of
+patches with drift measurements, the three deployment modes through `dispatch` (the operation goes through `patch_snapshot`, so it runs
+in all three). Measurements: [local-patch-lp-20261205.md](../../benchmarks/results/local-patch-lp-20261205.md).
