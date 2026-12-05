@@ -31,6 +31,11 @@ pub(crate) const WIDEN_ATTEMPTS: usize = 3;
 /// Up to this many edges of a toggle, besides the new ones, are built from the plans' sections instead of repaired.
 const CONSTRUCT_AT_MOST: usize = 24;
 
+/// With `localToggleWiden`: at most this many routes that run through a box are built again from the plans (and the toggle is
+/// tried again after widening only for so few): the construction around the carried routes costs seconds to minutes per
+/// long route in a large view (12k: 33 routes took more than 20 minutes), more than the full layout.
+const REBUILD_AT_MOST: usize = 12;
+
 /// The shift of a coordinate by a push: the samples (old coordinate, shift of that edge), sorted.
 #[derive(Default)]
 struct Shift {
@@ -527,7 +532,7 @@ pub(crate) fn complete(
         // carried route failed goes to the repair (the sections' tracks are taken by the routes kept around it).
         // Few such edges are built too (their search costs little and draws fewer crossings than the repair); many are not
         // (each search around the kept routes costs about 1 ms, benchmarks/results/toggle-local-20261203.md).
-        let few = options.local_toggle_widen || affected.len() <= CONSTRUCT_AT_MOST;
+        let few = affected.len() <= CONSTRUCT_AT_MOST;
         let brand_new: BTreeSet<String> = affected
             .iter()
             .filter(|id| few || !before.contains_key(id.as_str()))
@@ -640,7 +645,7 @@ pub(crate) fn complete(
             })
             .map(|r| r.id.clone())
             .collect();
-        if !through.is_empty() {
+        if !through.is_empty() && through.len() <= REBUILD_AT_MOST {
             let fixed: Vec<Route> = routes
                 .iter()
                 .filter(|r| !through.contains(&r.id))
@@ -855,19 +860,23 @@ pub(crate) fn complete(
     let edge_of: BTreeMap<&str, &arqlet_model::Edge> =
         graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut through: Option<String> = None;
+    let mut through_ids: Vec<String> = Vec::new();
     for route in routes.iter().filter(|r| fresh_ids.contains(&r.id)) {
         let Some(edge) = edge_of.get(route.id.as_str()) else {
             continue;
         };
         let area = parent_of.get(edge.source.as_str()).copied().flatten();
         if let Some(id) = runs_through(route, siblings.get(&area).map(|v| &v[..]).unwrap_or(&[])) {
-            hint.push(route.id.clone());
+            through_ids.push(route.id.clone());
             through.get_or_insert_with(|| {
                 format!("the new route of {} runs through the box of {id}", route.id)
             });
         }
     }
     if let Some(reason) = through {
+        if through_ids.len() <= REBUILD_AT_MOST {
+            hint.extend(through_ids);
+        }
         return Err(reason);
     }
     let ends_now = ports::PortEnds::new(&ports_now);

@@ -698,3 +698,43 @@ Errors / timeouts: 0
 ## Review fix of `nudge_apart` (PR #438), re-run
 
 The nudge now edits a copy of the mover and writes it back only on success (a failed nudge no longer leaves jogs behind), jogs need fewer overlaps with the other route like the segment moves, the checks run cheapest first and a candidate meets only the routes whose bounds meet its own, and the hit counter (`arqlet_routing::NodeHitCounter`) builds its edge and parent maps once. Re-run on the same machine (Apple M3, release, `lift`, medium views and synthetic-12k, load averages 29 / 31 on the shared machine, single measurements): local shares unchanged in every scenario (medium 95.8 / 97.0 / 94.0 %, 12k 100 / 90 / 58.3 %), G4 net-new 0 (17 of the medium toggles above the fresh layout, all inherited), medians of the local time within noise of the run above (medium collapsed 2.13 against 2.18 ms, 12k collapsed 143.2 against 143.5 ms, 12k open-all 2665 against 2615 ms). No change of the numbers above.
+
+# Fourth measurement: `localToggleWiden` (branch `local-toggle-widen`, 2026-12-05)
+
+Apple M3 (8 cores), Darwin 25.0.0, rustc 1.99.0, release build of `toggle_default` on top of #438 (be9e0ce). The machine was shared and heavily loaded (load averages 29 to 90 at the start, two or three sweeps running at once), every time is a single measurement; compare
+the two configurations inside one table, not across runs. Configurations: `lift` (the baseline, `localToggle` with the review fix) and `widen-lift` (the same with `localToggleWiden`). Driver, views, scenarios as before; new harness knobs `TOGGLE_OFFSET=n`
+(another sample of the same view: the sample is every step-th container from n) and `TOGGLE_CONTAINERS=a,b`. Sample: synthetic-12k open-all, three samples (offsets 1, 2, 3; 20 containers each, collapse and expand: 120 toggles; the first containers p0 and p25 are not in it), synthetic-24k open-all offset 1
+(10 containers asked, 12 toggles ran before the sweep was stopped), the medium views with the usual 30 containers per scenario. Rows are kept outside the repository.
+
+## What the declines were (cause found, again different from the guess)
+
+The 12k declines "a new route runs through a box" are not channels without room. The routes that run through boxes are 3-segment routes (stub, one long run, one vertical, one long run) over 100 to 250 thousand units, across dozens of boxes: the router
+(`repair_subset_counted`) found no way for them (it gave up on long routes among 11 000 carried routes) and left the seed, and the toggle took more than 20 routes at once to the router (`CONSTRUCT_AT_MOST`: more than 24 affected routes are not constructed). Widening the gaps of the failing
+routes' areas (a track for every failing route at every gap that touches the span of its ends, three attempts, the areas above grown and the neighbours pushed on) changed nothing for them (the same 61 routes failed after two attempts, 12 and 60 units wider per gap); the width was not what they lacked.
+What helps is building the routes that run through a box from the plans' sections around the other routes after the router (as the construction does for the few brand-new ones): 77 of 77 and 3 of 3 routes in the two p0 toggles. The widening is kept as the retry for the few routes that
+still run through a box, behind the same option; in this sample it was not what turned a decline into a local toggle (the retry rarely fires: the remaining declines are the cases below).
+
+## Result
+
+| sample | config | toggles | local | G4 net-new | crossings on/fresh med / max | bends on/fresh med / max | on/off time med / p95 / max |
+|---|---|---|---|---|---|---|---|
+| 12k open-all, 3 samples | lift | 120 | 106 (88.3 %) | 0 | 1.000 / 1.013 | 1.000 / 1.008 | 0.77 / 1.48 / 12.8 |
+| 12k open-all, 3 samples | widen-lift | 120 | 111 (92.5 %) | 0 | 1.000 / 1.013 | 1.000 / 1.008 | 0.83 / 1.85 / 12.8 |
+| 24k open-all, offset 1 | lift / widen-lift | 11 / 12 | 10 (91 %) / 11 (92 %) | 0 | - | - | the one decline is p0d0 collapse in both: "could not separate", 2 110 s before the decline |
+| medium (2k to 3k), 9 scenarios | lift | 52 to 58 each | 90.4 to 98.3 % | 0 | | | |
+| medium (2k to 3k), 9 scenarios | widen-lift | 52 to 58 each | 90.4 to 98.3 %; synthetic-3k open-all 91.4 -> 96.6 %, layerweave-code open-all 94.2 -> 96.2 % | 0 | | | medians as before |
+
+Declines that remain at 12k (9 of 120, all also declined by the baseline): 4 times "runs through a box" with more than 12 such routes (p32d4 collapse, p38 collapse, p38d0 collapse, p47d1f3 expand, p47d1f1 expand: the construction of that many long routes around 11 000
+carried routes costs more than the full layout, see below), 3 times "could not separate" (p47d1f1 collapse, p26d0f1 expand, p20d4f4 collapse: the nudge cannot separate a pair; widening does not apply and is not tried), once "more geometry issues than before".
+
+## Cost found (not fixed)
+
+- The first version of the retry (no limit on the routes to build again, all affected routes constructed) reached 95.0 % (114 of 120) but with outliers: p38 collapse 1 094 s (baseline: declined after 16 s), p38d0 collapse 378 s (8 s), p20d4f4 collapse 312 s (94 s). Building more than a dozen long
+  routes among the carried ones costs seconds to minutes each. The version measured above builds at most 12 routes again (`REBUILD_AT_MOST`) and constructs as before (`CONSTRUCT_AT_MOST`); the share is 92.5 %, the time distribution is the baseline's (p95 1.85 against 1.48, same maximum 12.8).
+- Some collapses are slow with and without the option: p47d1f1 collapse 1 000 to 1 290 s and p20d4f4 collapse 94 to 113 s at 12k (declined after that), p0d0 collapse in synthetic-24k 2 110 s (declined). They are the construction or the router around the carried routes, not the nudge or the widening. A deterministic work budget in the construction
+  (a decline when it is exceeded) would turn these into the full layout's 3 to 6 s; not done (the construction has no budget; a wall clock would make the result depend on the machine).
+
+## Verdict (fourth measurement)
+
+12k open-all: 92.5 % local over 120 toggles in three samples (baseline 88.3 %), above the ADR's 90 %; 24k: 91 to 92 % of 12 toggles (too few to say more); G4 net-new 0, crossings and bends unchanged. The condition holds for the samples measured, not for every container: the largest containers (p0, p25 and
+the like) still decline or take minutes, with or without the option. The default is not switched; the option is off.

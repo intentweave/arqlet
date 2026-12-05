@@ -250,11 +250,20 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    // `TOGGLE_CONTAINERS=a,b` measures only these containers (of the sample's step: set `max` high enough).
+    let only_containers: Option<Vec<String>> = std::env::var("TOGGLE_CONTAINERS")
+        .ok()
+        .map(|v| v.split(',').map(str::to_string).collect());
     let sample: Vec<&str> = containers
         .iter()
         .copied()
         .skip(offset)
         .step_by(step)
+        .filter(|c| {
+            only_containers
+                .as_ref()
+                .is_none_or(|o| o.iter().any(|x| x == c))
+        })
         .collect();
     let t_import = Instant::now();
     let imported = arqlet_runtime::import_graph_with(graph.clone(), 10_000, &on_options);
