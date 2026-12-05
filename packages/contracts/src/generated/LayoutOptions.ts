@@ -329,6 +329,15 @@ localToggleStrict?: boolean,
  */
 localToggleWiden?: boolean,
 /**
+ * Provisional (ADR 0040, #431): a `patch` (and `change`, `diff` with `apply`) in a view that lifts its edges continues the
+ * earlier drawing: a patch that changes no geometry (labels and kinds of nodes) keeps the drawing as it is, and one that
+ * adds or removes nodes or edges lays out only the areas it touches, lets the areas above grow and push, carries the
+ * other routes along and builds the routes at the change (the machinery of `localToggle`, gates G1 to G5 of ADR 0037).
+ * It declines to the layout of today, with a diagnostic `Local patch declined: ...`, when it cannot. Separate from
+ * `incrementalPatch`, which it does not read. Omitted when off.
+ */
+localPatch?: boolean,
+/**
  * Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
  * hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
  * to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place

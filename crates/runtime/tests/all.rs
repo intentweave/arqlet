@@ -102,6 +102,8 @@ mod lens_views;
 mod level_budget;
 #[path = "local_edit_large.rs"]
 mod local_edit_large;
+#[path = "local_patch.rs"]
+mod local_patch;
 #[path = "local_toggle.rs"]
 mod local_toggle;
 #[path = "membership_hulls.rs"]

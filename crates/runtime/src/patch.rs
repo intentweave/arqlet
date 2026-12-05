@@ -114,6 +114,7 @@ fn memberships_move_nothing(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
 pub(crate) fn needs_no_layout(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     patch.is_empty()
         || patch.omitted_only()
+        || property_only_applies(snapshot, patch)
         || (snapshot.full_graph.is_none() && memberships_move_nothing(snapshot, patch))
 }
 
@@ -230,6 +231,10 @@ fn patch_with(
             .ok_or("Layout version overflow")?;
         return Ok(result);
     }
+    // Provisional (`localPatch`, #431, ADR 0040 step 1): a patch that changes no geometry keeps the drawing.
+    if property_only_applies(snapshot, patch) {
+        return property_only(snapshot, patch, incremental);
+    }
     let staged = phases::time("stage", || stage_with(snapshot, patch, incremental))?;
     let mut delta = EdgeDelta::default();
     delta.record(
@@ -255,6 +260,116 @@ fn patch_with(
             patch_omitted: patch.omitted_unresolved_edges,
         },
     )
+}
+
+/// The diagnostic of a patch that kept the drawing (`localPatch`, property only).
+pub const LOCAL_PATCH_PROPERTY_ONLY: &str =
+    "Local patch: no geometry change (properties only), the drawing is kept";
+
+/// Provisional (`localPatch`, #431, ADR 0040 step 1): whether `patch` changes no geometry of the view the snapshot shows: it only
+/// changes the `label` or `kind` of nodes (by `changeNodes`), the nodes are plain rectangles, no option reads the kind (a
+/// filter, communities, groups, rests, the level of detail's kinds), and the view does not size a box from its label. Then
+/// the boxes and routes stay as they are.
+pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    let o = &snapshot.options;
+    if !o.local_patch
+        || snapshot.full_graph.is_some()
+        || snapshot.schema_version != 1
+        || snapshot.engine_version != arqlet_model::ENGINE_VERSION
+        || patch.change_nodes.is_empty()
+        || !(patch.nodes.is_empty()
+            && patch.edges.is_empty()
+            && patch.remove_nodes.is_empty()
+            && patch.remove_edges.is_empty()
+            && patch.change_edges.is_empty()
+            && patch.memberships.is_none()
+            && patch.remove_memberships.is_empty())
+        || o.communities > 0
+        || !o.groups.is_empty()
+        || !o.partial.is_empty()
+        || !o.hidden.is_empty()
+        || o.visible_node_budget > 0
+        || !o.node_rows.is_empty()
+    {
+        return false;
+    }
+    // Only label and kind change, and a kind change touches none of the kinds the view derives from.
+    let special = |kind: &str| {
+        kind == arqlet_layout::communities::COMMUNITY_KIND
+            || kind == arqlet_layout::communities::GROUP_KIND
+            || kind == arqlet_layout::communities::REST_KIND
+            || o.level_of_detail
+                .as_ref()
+                .is_some_and(|l| l.kinds.iter().any(|k| k == kind))
+    };
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    for c in &patch.change_nodes {
+        if c.shape.is_some()
+            || c.parent_id.is_some()
+            || c.label.is_none() && c.kind.is_none()
+            || c.kind.as_deref().is_some_and(special)
+        {
+            return false;
+        }
+        ids.insert(c.id.as_str());
+    }
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let mut found = 0;
+    for n in source.nodes.iter() {
+        if ids.contains(n.id.as_str()) {
+            found += 1;
+            if n.shape != NodeShape::default() || special(&n.kind) {
+                return false;
+            }
+        }
+    }
+    // A node the source does not have is the whole path's to refuse (with the reason).
+    found == ids.len()
+}
+
+/// The result of a patch that `property_only_applies` to: the source graph patched (validated as always), the view's nodes with
+/// the new labels and kinds, everything else (boxes, routes, plans, options) as it was. The revision and the layout version
+/// advance as for every accepted patch (stale requests stay refused), and the diagnostic says that nothing was laid out.
+fn property_only(
+    snapshot: &Snapshot,
+    patch: &GraphPatch,
+    incremental: bool,
+) -> Result<Snapshot, String> {
+    let staged = stage_with(snapshot, patch, incremental)?;
+    let mut result = snapshot.clone();
+    // Changes to the same node apply in the order of the list.
+    let mut laters: BTreeMap<&str, Vec<&arqlet_model::NodeChange>> = BTreeMap::new();
+    for c in &patch.change_nodes {
+        laters.entry(c.id.as_str()).or_default().push(c);
+    }
+    for n in result.graph.nodes.iter_mut() {
+        if let Some(list) = laters.get(n.id.as_str()) {
+            for c in list {
+                if let Some(label) = &c.label {
+                    n.label = label.clone();
+                }
+                if let Some(kind) = &c.kind {
+                    n.kind = kind.clone();
+                }
+            }
+        }
+    }
+    result.source_graph = Some(staged.source);
+    result.structure = staged.structure.as_ref().map(trusted);
+    result.omitted_unresolved_edges = patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
+    result.revision = snapshot.revision + 1;
+    result.base_revision = Some(snapshot.revision);
+    result.layout_version = snapshot
+        .layout_version
+        .checked_add(1)
+        .ok_or("Layout version overflow")?;
+    result
+        .layout_diagnostics
+        .retain(|d| !d.starts_with("Local patch"));
+    result
+        .layout_diagnostics
+        .push(LOCAL_PATCH_PROPERTY_ONLY.to_string());
+    Ok(result)
 }
 
 /// What the source graph became under one patch, before any layout (provisional, #294: a session that defers the layout

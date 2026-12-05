@@ -2967,6 +2967,14 @@ pub struct LayoutOptions {
     /// and the toggle is tried again (at most three times). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle_widen: bool,
+    /// Provisional (ADR 0040, #431): a `patch` (and `change`, `diff` with `apply`) in a view that lifts its edges continues the
+    /// earlier drawing: a patch that changes no geometry (labels and kinds of nodes) keeps the drawing as it is, and one that
+    /// adds or removes nodes or edges lays out only the areas it touches, lets the areas above grow and push, carries the
+    /// other routes along and builds the routes at the change (the machinery of `localToggle`, gates G1 to G5 of ADR 0037).
+    /// It declines to the layout of today, with a diagnostic `Local patch declined: ...`, when it cannot. Separate from
+    /// `incrementalPatch`, which it does not read. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_patch: bool,
     /// Internal, never serialized: set by the runtime for the one layout of an incremental patch (the `patch` operation under
     /// `incrementalPatch`), so that the layout continues the earlier drawing as ADR 0029 B describes. Other operations leave
     /// it off, whatever `incrementalPatch` says.
@@ -3623,6 +3631,7 @@ impl Default for LayoutOptions {
             carry_toggle: false,
             local_toggle_strict: false,
             local_toggle_widen: false,
+            local_patch: false,
             continue_patch: false,
             continue_toggle: false,
             pins_in_single_pass: false,
