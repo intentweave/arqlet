@@ -1,0 +1,18 @@
+start 2026-12-05T13:21:19Z 14:21  up 10 days, 14:22, 4 users, load averages: 7,27 6,76 6,68
+s3k plain start 13:21:19 load averages: 7,27 6,76 6,68
+s3k plain end rc=0 13:23:31 load averages: 4,29 5,85 6,33
+s3k open1 start 13:23:31 load averages: 4,29 5,85 6,33
+s3k open1 end rc=0 13:23:31 load averages: 4,29 5,85 6,33
+s3k open-all start 13:23:31 load averages: 4,29 5,85 6,33
+s3k open-all end rc=0 13:24:02 load averages: 3,84 5,60 6,22
+s12k open1 start 13:24:02 load averages: 3,84 5,60 6,22
+s12k open1 end rc=0 13:24:28 load averages: 4,05 5,50 6,16
+s24k open1 start 13:24:28 load averages: 4,05 5,50 6,16
+s24k open1 end rc=0 13:27:33 load averages: 4,13 4,53 5,60
+s100k open1 start 13:27:33 load averages: 4,13 4,53 5,60
+s100k open1 end rc=124 13:47:34 load averages: 20,03 12,15 8,72
+s12k plain start 13:47:34 load averages: 20,03 12,15 8,72
+s12k plain end rc=0 14:10:47 load averages: 6,71 9,51 10,02
+s24k plain start 14:10:47 load averages: 6,71 9,51 10,02
+s24k plain end rc=0 14:37:07 load averages: 8,35 10,11 9,95
+done 2026-12-05T14:37:07Z
