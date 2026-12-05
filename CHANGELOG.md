@@ -14,6 +14,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   New public items (provisional): `arqlet_query::write` (`Change`, `WritePlan`, `build_change`, `DEFAULT_MAX_WRITES`), `arqlet_query_cypher::{lower_write, run_write}`, `arqlet_query_model::change_to_json`,
   `arqlet_query_json::{write, write_indexed, ...}`, `arqlet_runtime::query::{write_on, write_cached, write_response}`, the `Request::QueryWrite` variant. No default output changes.
 
+- **`localToggle`: routes the router drew step aside where they share a line (ADR 0037, third measurement; provisional).** The routes left to the router when a channel has no free track (it knows no other route) are
+  moved by whole tracks (segment, corner or jog) when they share a line with another route; no new shared line, hug, node hit or box traversal is accepted. No change to the default import or the full layout. Measured
+  (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): no toggle adds a shared pair that the drawing before or the fresh layout lacks; local share 94 to 97 % (2k to 3k), 65 to 94 % (12k, 24k; everything open 65 %), so
+  `localToggle` stays off.
+
 - **`separateContainers`: every container laid out on its own, bottom-up and in parallel (ADR 0038, proposed; provisional, opt-in, default unchanged).** New options, all omitted at their defaults: `separateContainers`
   (an import lays out each container from its children with one port per edge across the border, the containers of a level as independent jobs on `parallel_map`, serial on WASM; the drawing is identical for any thread
   count), `crossingEdges` (`lifted`, `individual`, `bundled`, `auto`; unset: as before) with `bundleFrom` (default 4), and `carryToggle` (with `localToggle` and `bundled`/`auto`, a container whose only change is one child's size
