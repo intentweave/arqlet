@@ -912,7 +912,61 @@ pub fn query_on(
     content: Option<&Content>,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v)
+    answer_on(snapshot, content, None, None, v, false)
+}
+
+/// Provisional (ADR 0039, step 1): the change a write query describes on a snapshot the caller holds, with its content; nothing
+/// is applied. The answer is `arqlet_query_json::write`'s, with the payload's `unset` for the content of every removed element.
+#[cfg(feature = "query")]
+pub fn write_on(
+    snapshot: &Snapshot,
+    content: Option<&Content>,
+    v: &Value,
+) -> Result<Value, String> {
+    answer_on(snapshot, content, None, None, v, true)
+}
+
+/// [`write_on`] for a session: the store's index is the one the session keeps (#318).
+#[cfg(feature = "query")]
+pub fn write_cached(
+    snapshot: &Snapshot,
+    content: Option<&Content>,
+    cache: &mut QueryCache,
+    v: &Value,
+) -> Result<Value, String> {
+    answer_on(snapshot, content, Some(cache), None, v, true)
+}
+
+/// Provisional (ADR 0039, step 1): a stateless request that carries its snapshot (and content): the change, never applied.
+pub fn write_response(v: &Value) -> Value {
+    let result = serde_json::from_value::<Snapshot>(v["snapshot"].clone())
+        .map_err(|e| e.to_string())
+        .and_then(|snapshot| {
+            let content = match v.get("content") {
+                None | Some(Value::Null) => None,
+                Some(c) => Some(content_of(c)?),
+            };
+            if v.get("apply").is_some_and(|a| a.as_bool() != Some(false)) {
+                return Err("queryWrite without a session cannot apply: it answers the change; apply it with `change` on a session".into());
+            }
+            write_on(&snapshot, content.as_ref(), v)
+        });
+    result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+}
+
+#[cfg(not(feature = "query"))]
+pub fn write_on(_: &Snapshot, _: Option<&Content>, _: &Value) -> Result<Value, String> {
+    Err("queryWrite is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
+}
+
+#[cfg(not(feature = "query"))]
+pub fn write_cached(
+    _: &Snapshot,
+    _: Option<&Content>,
+    _: &mut QueryCache,
+    _: &Value,
+) -> Result<Value, String> {
+    Err("queryWrite is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
 }
 
 /// `query_on` for a session: the store's index is kept in `cache` and reused while the session does not clear it (#318).
@@ -923,7 +977,7 @@ pub fn query_cached(
     cache: &mut QueryCache,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, Some(cache), None, v)
+    answer_on(snapshot, content, Some(cache), None, v, false)
 }
 
 /// Provisional (#353): `query_cached` on a cache several reads share; `None` when the cache would first have to change (the index,
@@ -936,7 +990,7 @@ pub fn query_shared(
     cache: &QueryCache,
     v: &Value,
 ) -> Option<Result<Value, String>> {
-    match answer_on(snapshot, content, None, Some(cache), v) {
+    match answer_on(snapshot, content, None, Some(cache), v, false) {
         Err(e) if e == NEEDS_EXCLUSIVE => None,
         other => Some(other),
     }
@@ -963,6 +1017,7 @@ fn answer_on(
     cache: Option<&mut QueryCache>,
     shared: Option<&QueryCache>,
     v: &Value,
+    write: bool,
 ) -> Result<Value, String> {
     use crate::content::{Cell as Stored, Kind};
     use arqlet_model::Graph;
@@ -1261,7 +1316,16 @@ fn answer_on(
     let outcome = match cache {
         None => match shared {
             None => {
-                arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
+                if write {
+                    written(arqlet_query_json::write_stoppable(
+                        graph,
+                        &plain,
+                        v,
+                        Some(crate::guard::stopped),
+                    ))?
+                } else {
+                    arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
+                }
             }
             Some(cache) => {
                 let revision = content.map_or(0, |c| c.revision);
@@ -1284,14 +1348,25 @@ fn answer_on(
                     rows: kept.rows.as_deref(),
                     orders: RefCell::new(kept.orders.clone()),
                 };
-                let result = arqlet_query_json::run_indexed_stoppable(
-                    graph,
-                    &kept.index,
-                    kept.ignored,
-                    &source,
-                    v,
-                    Some(crate::guard::stopped),
-                );
+                let result = if write {
+                    written(arqlet_query_json::write_indexed_stoppable(
+                        graph,
+                        &kept.index,
+                        kept.ignored,
+                        &source,
+                        v,
+                        Some(crate::guard::stopped),
+                    ))
+                } else {
+                    arqlet_query_json::run_indexed_stoppable(
+                        graph,
+                        &kept.index,
+                        kept.ignored,
+                        &source,
+                        v,
+                        Some(crate::guard::stopped),
+                    )
+                };
                 // An index the query built for itself would be lost with this run: the exclusive way builds and keeps it.
                 let after = source.orders.into_inner();
                 let same = after.len() == kept.orders.len()
@@ -1346,14 +1421,25 @@ fn answer_on(
                 rows: kept.rows.as_deref(),
                 orders: RefCell::new(std::mem::take(&mut kept.orders)),
             };
-            let result = arqlet_query_json::run_indexed_stoppable(
-                graph,
-                &kept.index,
-                kept.ignored,
-                &source,
-                v,
-                Some(crate::guard::stopped),
-            );
+            let result = if write {
+                written(arqlet_query_json::write_indexed_stoppable(
+                    graph,
+                    &kept.index,
+                    kept.ignored,
+                    &source,
+                    v,
+                    Some(crate::guard::stopped),
+                ))
+            } else {
+                arqlet_query_json::run_indexed_stoppable(
+                    graph,
+                    &kept.index,
+                    kept.ignored,
+                    &source,
+                    v,
+                    Some(crate::guard::stopped),
+                )
+            };
             let orders = source.orders.into_inner();
             kept.orders = orders;
             result?
@@ -1370,6 +1456,14 @@ fn answer_on(
     if skipped.get() > 0 {
         answer["skippedValues"] = json!(skipped.get());
     }
+    if write {
+        // The content of what the change removes goes with it, in the same change: the store cannot list an element's keys,
+        // the content can. (A removed id that is created again later must not inherit it, ADR 0039 section 4.)
+        if let Some(c) = content {
+            forget_removed(c, &mut answer);
+        }
+        return Ok(answer);
+    }
     if v.get("view").and_then(Value::as_bool) == Some(true) {
         let navigable = crate::trace::navigable(snapshot);
         let map = crate::trace::ViewMap::new(snapshot, navigable.as_ref())?;
@@ -1383,4 +1477,65 @@ fn answer_on(
         answer["shown"] = json!({ "nodes": shown_nodes, "edges": shown_edges });
     }
     Ok(answer)
+}
+
+/// A write's answer as the outcome the read path handles (it names no nodes or edges).
+#[cfg(feature = "query")]
+fn written(answer: Result<Value, String>) -> Result<arqlet_query_json::Outcome, String> {
+    answer.map(|answer| arqlet_query_json::Outcome {
+        answer,
+        nodes: Vec::new(),
+        edges: Vec::new(),
+    })
+}
+
+/// Adds to the change's payload an `unset` of every key the content holds for the elements the change removes.
+#[cfg(feature = "query")]
+fn forget_removed(content: &Content, answer: &mut Value) {
+    let mut unset = serde_json::Map::new();
+    for (part, nodes) in [("nodes", true), ("edges", false)] {
+        let ids = answer["removed"][part]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut table = serde_json::Map::new();
+        for id in ids.iter().filter_map(Value::as_str) {
+            let row = if nodes {
+                content.node(id)
+            } else {
+                content.edge(id)
+            };
+            if let Some(row) = row.filter(|r| !r.is_empty()) {
+                table.insert(id.to_string(), json!(row.keys().collect::<Vec<_>>()));
+            }
+        }
+        if !table.is_empty() {
+            unset.insert(part.to_string(), Value::Object(table));
+        }
+    }
+    if unset.is_empty() {
+        return;
+    }
+    let change = &mut answer["change"];
+    if !change.is_object() {
+        *change = json!({});
+    }
+    let payload = &mut change["payload"];
+    if !payload.is_object() {
+        *payload = json!({});
+    }
+    let existing = &mut payload["unset"];
+    if !existing.is_object() {
+        *existing = json!({});
+    }
+    for (part, table) in unset {
+        if !existing[part.as_str()].is_object() {
+            existing[part.as_str()] = json!({});
+        }
+        if let Value::Object(rows) = table {
+            for (id, keys) in rows {
+                existing[part.as_str()][id.as_str()] = keys;
+            }
+        }
+    }
 }

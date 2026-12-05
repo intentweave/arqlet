@@ -203,6 +203,12 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (ADR 0039, step 1): a write query as a change (patch and payload), never applied without a session; cargo
+    /// feature `query`.
+    QueryWrite {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// A look into a collapsed container without opening it (read only, provisional).
     Peek {
         #[serde(flatten)]
@@ -896,6 +902,7 @@ impl Request {
             Some("readBookmark") => return Ok(Request::ReadBookmark { body: body() }),
             Some("peek") => return Ok(Request::Peek { body: body() }),
             Some("query") => return Ok(Request::Query { body: body() }),
+            Some("queryWrite") => return Ok(Request::QueryWrite { body: body() }),
             Some("diff") => {
                 refuse_deferral(v, "diff")?;
                 return Ok(Request::Diff { body: body() });
@@ -1480,6 +1487,9 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         Request::Query { body } => {
             Response::Encoded(crate::query::query_response(&with_op("query", body)).to_string())
         }
+        Request::QueryWrite { body } => Response::Encoded(
+            crate::query::write_response(&with_op("queryWrite", body)).to_string(),
+        ),
         Request::Peek { body } => {
             Response::Encoded(crate::peek::peek_response(&with_op("peek", body)).to_string())
         }

@@ -1301,7 +1301,7 @@ pub fn json_of(value: &Value) -> Result<serde_json::Value, String> {
     })
 }
 
-/// Provisional, spike (ADR 0039 draft): a [`Change`](arqlet_query::write::Change) as the request parts `change` of the
+/// Provisional (ADR 0039, step 1): a [`Change`](arqlet_query::write::Change) as the request parts `change` of the
 /// engine takes: `{patch, payload}`, each left out when empty. Nothing here applies it. The order inside each list is the
 /// change's (the query's).
 ///
@@ -1337,7 +1337,12 @@ pub fn change_to_json(change: &arqlet_query::write::Change) -> Result<serde_json
     if !change.edges.is_empty() {
         let mut edges = Vec::new();
         for e in &change.edges {
-            edges.push(json!({"id": e.id, "kind": e.kind, "source": e.source, "target": e.target}));
+            let mut edge =
+                json!({"id": e.id, "kind": e.kind, "source": e.source, "target": e.target});
+            if let Some(w) = e.weight {
+                edge["weight"] = json!(w);
+            }
+            edges.push(edge);
             if !e.props.is_empty() {
                 let entry = set_edges.entry(e.id.as_str()).or_default();
                 for (k, v) in &e.props {

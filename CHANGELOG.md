@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Cypher writes, step 1: the operation `queryWrite` (ADR 0039, proposed; provisional; #357).** With the runtime's cargo feature `query` (the engine
+  build that has `query`): `CREATE` of nodes and relationships, `SET n.key = value` and `DELETE`/`DETACH DELETE` become one change (`patch` and `payload`), answered with Cypher's counters. Without `apply`
+  nothing changes: the host commits the change and applies it with `change` and `expectedSequence` (on a shared source `expectedSourceRevision`); a stale token is refused. With
+  `apply: true` the change is applied in the same call, as one revision and one change-log entry, all or nothing. Created ids are the pattern's `id`, else `{idPrefix}-n{k}` and `-e{k}` (`idPrefix` defaults to
+  `w{sequence}`); the content of deleted elements goes in the same change; `maxWrites` (default 10 000, not measured) bounds a query. `MERGE`, `REMOVE`, `FOREACH`, writes inside `CALL`, `UNION`, `LOAD CSV`, `WITH`
+  or `RETURN` after a write, `SET n:Label` and several labels are refused by name. `session.queryWrite(text, init)` in `@arqlet/engine-client`. Not in the query-only module and `@arqlet/query`.
+  New public items (provisional): `arqlet_query::write` (`Change`, `WritePlan`, `build_change`, `DEFAULT_MAX_WRITES`), `arqlet_query_cypher::{lower_write, run_write}`, `arqlet_query_model::change_to_json`,
+  `arqlet_query_json::{write, write_indexed, ...}`, `arqlet_runtime::query::{write_on, write_cached, write_response}`, the `Request::QueryWrite` variant. No default output changes.
+
 - **`localToggle`: carried and new routes no longer share lines (ADR 0037, second measurement; provisional).** A local toggle checks the routes of the areas it moved for shared line segments and builds the
   routes that share one again around the others; what it cannot separate declines. The cause was a push map that is not one to one (carried routes onto each other) and a repair that knows no other route.
   Views below `liftEdgesFrom` liftable edges (edges between non-siblings; every resolved edge in a view that derives its groups,

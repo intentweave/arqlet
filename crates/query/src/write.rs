@@ -1,4 +1,4 @@
-//! Provisional, spike (ADR 0039 draft): Cypher writes as a description of a change, never as a mutation of the store.
+//! Provisional (ADR 0039, step 1 built): Cypher writes as a description of a change, never as a mutation of the store.
 //!
 //! A write query is lowered into a [`WritePlan`]: a read plan (the `MATCH ... WHERE` part, run by the ordinary executor,
 //! which hands over the values every write needs as columns of its rows) and the write steps, in the order written.
@@ -79,6 +79,8 @@ pub struct NewEdge {
     pub kind: String,
     pub source: String,
     pub target: String,
+    /// The edge's `weight` field (how many edges it stands for), when the pattern gives one.
+    pub weight: Option<u32>,
     pub props: BTreeMap<String, Value>,
 }
 
@@ -118,8 +120,16 @@ pub struct Change {
     pub delete_nodes: Vec<String>,
     /// Ids of the edges named by `DELETE` that no deleted node takes with it, sorted, each once.
     pub delete_edges: Vec<String>,
+    /// Every node the change removes, the subtrees of `delete_nodes` included, sorted. The engine drops the content of these.
+    pub removed_nodes: Vec<String>,
+    /// Every edge the change removes (`delete_edges` and the edges of the removed nodes), sorted.
+    pub removed_edges: Vec<String>,
     pub counters: Counters,
 }
+
+/// Provisional (ADR 0039, step 1): the default of the most elements (created, set and removed) one write query may describe. Not
+/// measured: a conservative choice, raised per request (`maxWrites`).
+pub const DEFAULT_MAX_WRITES: usize = 10_000;
 
 /// The id of a node or edge for the change: a string `id` of the store.
 fn node_id(store: &dyn GraphStore, node: NodeId) -> Result<String, QueryError> {
@@ -143,11 +153,13 @@ type Split = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<u32>,
     BTreeMap<String, Value>,
 );
 
 fn split_keys(props: Vec<(String, Value)>, with_parent: bool) -> Result<Split, QueryError> {
-    let (mut id, mut label, mut parent, mut rest) = (None, None, None, BTreeMap::new());
+    let (mut id, mut label, mut parent, mut weight, mut rest) =
+        (None, None, None, None, BTreeMap::new());
     for (key, value) in props {
         let text = |what: &str, v: Value| match v {
             Value::String(s) => Ok(s),
@@ -157,9 +169,32 @@ fn split_keys(props: Vec<(String, Value)>, with_parent: bool) -> Result<Split, Q
             ))),
         };
         match key.as_str() {
+            // A null names nothing, as in Cypher (`CREATE ({k: null})` stores nothing).
+            "id" | "label" | "parentId" if value.is_null() => {}
             "id" => id = Some(text("id", value)?),
             "label" => label = Some(text("label", value)?),
             "parentId" if with_parent => parent = Some(text("parentId", value)?),
+            "parentId" => {
+                return Err(QueryError::unsupported(
+                    "`parentId` is a field of nodes (containment), not of relationships",
+                ))
+            }
+            "weight" if !with_parent => {
+                weight = match value {
+                    Value::Int(w) if (1..=i64::from(u32::MAX)).contains(&w) => Some(w as u32),
+                    Value::Null => None,
+                    _ => {
+                        return Err(QueryError::runtime(
+                            "`weight` must be a whole number from 1 to 4294967295",
+                        ))
+                    }
+                }
+            }
+            "weight" => {
+                return Err(QueryError::unsupported(
+                    "`weight` is a field of relationships, not of nodes",
+                ))
+            }
             "kind" => {
                 return Err(QueryError::unsupported(
                     "`kind` is the label of the node: write it as the label, `(:Kind {..})`, not as a property",
@@ -173,7 +208,7 @@ fn split_keys(props: Vec<(String, Value)>, with_parent: bool) -> Result<Split, Q
             }
         }
     }
-    Ok((id, label, parent, rest))
+    Ok((id, label, parent, weight, rest))
 }
 
 /// Runs the read plan of `plan` over `store` and builds the change (see the module). `id_prefix` names the created
@@ -184,6 +219,7 @@ pub fn build_change(
     params: &BTreeMap<String, Value>,
     limits: Limits,
     id_prefix: &str,
+    max_writes: usize,
 ) -> Result<Change, QueryError> {
     let rows = execute(&plan.read, store, params, limits)?.rows;
     let mut change = Change::default();
@@ -194,6 +230,11 @@ pub fn build_change(
     let (mut next_node, mut next_edge) = (0usize, 0usize);
     // Per row: the id of each node the row's CREATE steps made (indexed by the n-th CreateNode step).
     for row in &rows {
+        if change.nodes.len() + change.edges.len() + change.sets.len() > max_writes {
+            return Err(QueryError::limit(format!(
+                "the query describes more than {max_writes} writes (maxWrites)"
+            )));
+        }
         let mut made: Vec<String> = Vec::new();
         let props_of = |cols: &[(String, usize)]| -> Vec<(String, Value)> {
             cols.iter()
@@ -203,7 +244,7 @@ pub fn build_change(
         for step in &plan.steps {
             match step {
                 WriteStep::CreateNode { label, props } => {
-                    let (id, text, parent, rest) = split_keys(props_of(props), true)?;
+                    let (id, text, parent, _, rest) = split_keys(props_of(props), true)?;
                     let id = id.unwrap_or_else(|| {
                         next_node += 1;
                         format!("{id_prefix}-n{}", next_node - 1)
@@ -244,7 +285,7 @@ pub fn build_change(
                             },
                         }
                     };
-                    let (id, _, _, rest) = split_keys(props_of(props), false)?;
+                    let (id, _, _, weight, rest) = split_keys(props_of(props), false)?;
                     let id = id.unwrap_or_else(|| {
                         next_edge += 1;
                         format!("{id_prefix}-e{}", next_edge - 1)
@@ -260,6 +301,7 @@ pub fn build_change(
                         kind: kind.clone(),
                         source: end(from)?,
                         target: end(to)?,
+                        weight,
                         props: rest,
                     });
                 }
@@ -314,6 +356,28 @@ pub fn build_change(
         }
     }
     resolve_deletes(store, &mut change, deleted_nodes, deleted_edges, &detached)?;
+    // A property set on an element the same query removes leaves nothing behind (Cypher counted it; the engine must not keep
+    // a content row for an id that is gone).
+    if !change.removed_nodes.is_empty() || !change.removed_edges.is_empty() {
+        let (nodes, edges): (BTreeSet<&String>, BTreeSet<&String>) = (
+            change.removed_nodes.iter().collect(),
+            change.removed_edges.iter().collect(),
+        );
+        change.sets.retain(|s| match s.element {
+            Element::Node => !nodes.contains(&s.id),
+            Element::Edge => !edges.contains(&s.id),
+        });
+    }
+    let writes = change.nodes.len()
+        + change.edges.len()
+        + change.sets.len()
+        + change.removed_nodes.len()
+        + change.removed_edges.len();
+    if writes > max_writes {
+        return Err(QueryError::limit(format!(
+            "the query describes {writes} writes; the limit is {max_writes} (maxWrites)"
+        )));
+    }
     Ok(change)
 }
 
@@ -421,6 +485,19 @@ fn resolve_deletes(
     change.counters.nodes_deleted = gone.len() as u64;
     change.counters.relationships_deleted =
         (taken.len() + explicit.iter().filter(|e| !taken.contains(*e)).count()) as u64;
+    change.removed_nodes = gone
+        .iter()
+        .map(|n| node_id(store, NodeId(*n)))
+        .collect::<Result<BTreeSet<_>, _>>()?
+        .into_iter()
+        .collect();
+    change.removed_edges = taken
+        .iter()
+        .chain(explicit.iter())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     change.delete_edges = explicit
         .into_iter()
         .filter(|e| !taken.contains(e))

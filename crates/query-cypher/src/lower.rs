@@ -1259,7 +1259,7 @@ fn scalar(name: &str) -> Option<Function> {
     })
 }
 
-/// Provisional, spike (ADR 0039 draft): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
+/// Provisional (ADR 0039, step 1): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
 /// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v` and `DELETE`/`DETACH DELETE`
 /// follow, no `WITH` or `RETURN` after a write, one query part. Everything else is refused by name.
 pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
@@ -1270,6 +1270,11 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         ));
     };
     let ops = &part.operations;
+    if ops.iter().any(|o| matches!(o, Operation::Union(_))) {
+        return Err(QueryError::unsupported(
+            "UNION is not supported in a write query (a branch of a UNION cannot write)",
+        ));
+    }
     let is_write = |o: &Operation| {
         matches!(
             o,
@@ -1350,8 +1355,16 @@ pub fn run_write(
     params: &BTreeMap<String, Value>,
     limits: arqlet_query::Limits,
     id_prefix: &str,
+    max_writes: usize,
 ) -> Result<arqlet_query::write::Change, QueryError> {
-    arqlet_query::write::build_change(&lower_write(query)?, store, params, limits, id_prefix)
+    arqlet_query::write::build_change(
+        &lower_write(query)?,
+        store,
+        params,
+        limits,
+        id_prefix,
+        max_writes,
+    )
 }
 
 #[derive(Default)]

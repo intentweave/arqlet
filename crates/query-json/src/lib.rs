@@ -71,13 +71,25 @@ pub fn run_stoppable(
     run_with(ModelStore::new(graph, payload), graph, payload, v, stop)
 }
 
-/// Provisional, spike (ADR 0039 draft): a write query answered as a change, never applied: `{ok: true, applied: false,
-/// change: {patch?, payload?}, counters: {...}}`. Request: `query`, optional `params`, `maxSteps`, `maxRows`, and `idPrefix`
-/// (default `w`: the host passes `w{source revision}` so that created ids are a function of revision, query and parameters).
-/// The store is only read; the host commits the change to its database, then applies it with `change` and the revision it
-/// read at.
+/// Provisional (ADR 0039, step 1): a write query answered as a change, never applied: `{ok: true, applied: false,
+/// change: {patch?, payload?}, counters: {...}, removed: {nodes, edges}}`. Request: `query`, optional `params`, `maxSteps`,
+/// `maxRows`, `maxWrites` (default [`arqlet_query::write::DEFAULT_MAX_WRITES`]) and `idPrefix` (default `w`: the host passes
+/// one that is a function of the revision it read, so that created ids are a function of revision, query and parameters).
+/// `removed` lists every node and edge the change takes away (the subtrees and edges of deleted nodes included), so that a host
+/// that holds content can drop it in the same change. The store is only read; the host commits the change to its database, then
+/// applies it with `change` and the token it read at. A payload that loads on demand is refused: a write needs complete content.
 pub fn write(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Value, String> {
-    write_with(&ModelStore::new(graph, payload), v)
+    write_stoppable(graph, payload, v, None)
+}
+
+/// [`write`] that asks `stop` (see [`run_stoppable`]).
+pub fn write_stoppable(
+    graph: &Graph,
+    payload: &dyn PayloadSource,
+    v: &Value,
+    stop: Option<Stop>,
+) -> Result<Value, String> {
+    write_with(&ModelStore::new(graph, payload), payload, v, stop)
 }
 
 /// [`write`] over an index the host kept for the graph (see [`run_indexed`]): no index is built for the call.
@@ -88,31 +100,82 @@ pub fn write_indexed(
     payload: &dyn PayloadSource,
     v: &Value,
 ) -> Result<Value, String> {
-    write_with(&ModelStore::with_index(graph, index, payload, ignored), v)
+    write_indexed_stoppable(graph, index, ignored, payload, v, None)
 }
 
-fn write_with(store: &ModelStore, v: &Value) -> Result<Value, String> {
+/// [`write_indexed`] that asks `stop`.
+pub fn write_indexed_stoppable(
+    graph: &Graph,
+    index: &ModelIndex,
+    ignored: usize,
+    payload: &dyn PayloadSource,
+    v: &Value,
+    stop: Option<Stop>,
+) -> Result<Value, String> {
+    write_with(
+        &ModelStore::with_index(graph, index, payload, ignored),
+        payload,
+        v,
+        stop,
+    )
+}
+
+fn write_with(
+    store: &ModelStore,
+    payload: &dyn PayloadSource,
+    v: &Value,
+    stop: Option<Stop>,
+) -> Result<Value, String> {
+    if payload.on_demand() {
+        return Err(
+            "query unsupported: a write needs the content complete, and this one loads on demand"
+                .into(),
+        );
+    }
     let text = v["query"]
         .as_str()
         .ok_or("A write request needs the query text in `query`")?;
     let mut params = BTreeMap::new();
-    if let Some(Value::Object(map)) = v.get("params") {
-        for (name, value) in map {
-            params.insert(
-                name.clone(),
-                value_of(value).map_err(|e| format!("query parameter ${name}: {e}"))?,
-            );
+    match v.get("params") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (name, value) in map {
+                params.insert(
+                    name.clone(),
+                    value_of(value).map_err(|e| format!("query parameter ${name}: {e}"))?,
+                );
+            }
         }
+        Some(_) => return Err("query `params` must be an object of values".into()),
     }
-    let mut limits = Limits::default();
-    if let Some(n) = v.get("maxSteps").and_then(Value::as_u64) {
+    let mut limits = Limits {
+        stop,
+        ..Limits::default()
+    };
+    let limit = |key: &str| -> Result<Option<u64>, String> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(n) => n
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| format!("query {key} must be a whole number")),
+        }
+    };
+    if let Some(n) = limit("maxSteps")? {
         limits.max_steps = n;
     }
-    if let Some(n) = v.get("maxRows").and_then(Value::as_u64) {
+    if let Some(n) = limit("maxRows")? {
         limits.max_rows = n.min(usize::MAX as u64) as usize;
     }
-    let prefix = v.get("idPrefix").and_then(Value::as_str).unwrap_or("w");
-    let change = arqlet_query_cypher::run_write(text, store, &params, limits, prefix)
+    let max_writes = limit("maxWrites")?.map_or(arqlet_query::write::DEFAULT_MAX_WRITES, |n| {
+        n.min(usize::MAX as u64) as usize
+    });
+    let prefix = match v.get("idPrefix") {
+        None | Some(Value::Null) => "w",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err("query idPrefix must be a string".into()),
+    };
+    let change = arqlet_query_cypher::run_write(text, store, &params, limits, prefix, max_writes)
         .map_err(|e| format!("query {}: {}", e.class.as_str(), e.message))?;
     let c = change.counters;
     Ok(json!({
@@ -122,6 +185,7 @@ fn write_with(store: &ModelStore, v: &Value) -> Result<Value, String> {
         "counters": {"nodesCreated": c.nodes_created, "relationshipsCreated": c.relationships_created,
             "propertiesSet": c.properties_set, "nodesDeleted": c.nodes_deleted,
             "relationshipsDeleted": c.relationships_deleted},
+        "removed": {"nodes": change.removed_nodes, "edges": change.removed_edges},
     }))
 }
 

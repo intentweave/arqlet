@@ -1,8 +1,10 @@
 # ADR 0039: Cypher writes as one change, for in-memory write-through
 
 Date: 2026-12-04.
-Status: proposed. A design spike (branch `spike-cypher-writes`): a thin prototype and a measurement exist, nothing is wired into
-`dispatch`, nothing is user-visible. Addendum to [ADR 0021](0021-cypher-query-layer.md) (the query layer is read-only; this decides
+Status: proposed, step 1 built (issue #357, milestone 0.14): the operation `queryWrite` exists in `dispatch` (session, shared
+source, stateless answer-only) behind the runtime's cargo feature `query`, with CREATE, SET and DELETE; section "Step 1 as built"
+below lists what it does and the choices made where this ADR left a decision open. Steps 2 and later (MERGE, REMOVE, `RETURN` after
+writes, the overlay store, labels as sets) are not built. Started as a design spike (branch `spike-cypher-writes`). Addendum to [ADR 0021](0021-cypher-query-layer.md) (the query layer is read-only; this decides
 what its writes are) and a client of [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (change log, `change`, W1),
 [ADR 0031](0031-in-memory-graph-for-views.md) and [ADR 0033](0033-shared-source-many-views.md) with its addenda (shared source,
 views, concurrent reads), [ADR 0034](0034-overview-lenses.md) (lenses). Issues: #288, #357 (the two overlap: #357 is the
@@ -218,7 +220,7 @@ checks it on fixed cases (`create_a_node_and_a_relationship_equals_the_hand_writ
 
 ## What the prototype covers (and does not)
 
-Covers: `CREATE` of nodes (label, `id`, `label`, `parentId`, any other properties) and single-hop relationships (type, direction,
+Covers (the spike's part of step 1; see "Step 1 as built" for what was added): `CREATE` of nodes (label, `id`, `label`, `parentId`, any other properties) and single-hop relationships (type, direction,
 `id`, properties, ends bound by an earlier `MATCH` or created in the same clause), `SET n.key = value` (fields and content, `null`
 unsets), `DELETE`/`DETACH DELETE` with Cypher's rule and the subtree and edge cascade counted, parameters, `UNWIND` before the writes,
 counters, deterministic ids by `idPrefix`, atomic failure, the change as `{patch, payload}`, and tests that applying it with the
@@ -226,8 +228,63 @@ engine's `change` gives the graph and content of an equivalent hand-written patc
 cover: `MERGE`, `REMOVE`, labels, `RETURN` after writes, the overlay store, the operation in `dispatch`, limits per query, payload
 cleanup for deleted elements, the wiring to the session's kept index, the TypeScript contract, the Python oracle.
 
+## Step 1 as built (issue #357)
+
+*Operation.* `queryWrite` (decision B of section 1): a session op and a source op, a stateless `dispatch` request (with `snapshot`,
+optional `content`) answers the change and refuses `apply: true`. Behind the cargo feature `query` of `arqlet-runtime` (without it
+the request is refused with that reason). `Source::write` takes it; a view refuses it ("belongs to the source"). `@arqlet/engine-client`
+has `session.queryWrite(text, init)` (hand-written `.d.ts`, `QueryWriteInit`, `QueryWriteAnswer`). `@arqlet/node` and the WASM worker
+carry it unchanged (they pass any `dispatch` operation). The query-only module and `@arqlet/query` do not expose it (see below).
+
+*Request:* `query`, `params`, `maxSteps`, `maxRows`, `maxWrites`, `idPrefix`, `apply` (default false), `expectedSequence`,
+`expectedRevision`, `expectedLayoutVersion`, `expectedContentRevision` (a session; all checked, for `apply: false` too), `layout`
+(`defer`, as for `patch`); on a source `expectedSourceRevision`. `view` is refused. *Answer:* `{ok, applied, change: {patch?, payload?},
+counters, removed: {nodes, edges}, revision, layoutVersion, contentRevision, sequence}`; applied, the fields of `change` (the new
+revision, layout version, `sequence` of the log entry, `scene` unless `scene: false`); on a source also `sourceRevision` and
+`graphChanged`. A query whose change is empty (nothing matched) is not applied even with `apply: true`: no revision, no log entry.
+
+*One change.* The change is applied by the engine's own `change` in the same exclusive call (`apply: true`) or later by the host
+(`change` with `expectedSequence`, or `expectedSourceRevision` on a source): one revision, one log group, all of it or nothing
+(tested: a change the engine refuses leaves the snapshot, the content and the log as they were). Tests:
+`crates/runtime/tests/cypher_writes.rs` (`--features query`) compare the resulting graph and content, through a reader's queries,
+with the same change written by hand as `change`, over graphs with cycles, a self-loop and parallel edges, and
+`packages/engine-client/engine-query.test.mjs` runs it in the WASM module.
+
+*Choices where the ADR was open (conservative option taken):*
+
+- **Default `idPrefix`** is `w{sequence}`, the change log's sequence the query read at (recommended above). On a source the log
+  is the source's writer session's, which is a function of the source's history.
+- **`maxWrites`** defaults to 10 000 elements (created, set and removed, a deleted subtree counted whole), raised per request. Not
+  measured: small on purpose, because a bigger change than the log takes (16 MB) makes replicas resync. It is an error of class
+  `limit`, raised before any change is returned.
+- **Token.** On a session `expectedSequence` (a `SET` does not move the revision); on a source `expectedSourceRevision`. Both are
+  checked for `apply: false` as well, so a host that read at an old token learns it before it commits.
+- **`apply: false` runs exclusively**, not under the read lock: on a session it is not answered by `run_shared`, on a source it
+  goes through `Source::write` (no revision is published). Section 6's read-lock path is a later optimisation; the answers are
+  the same.
+- **Deleted content.** A deleted element's content is removed in the same change by `payload.unset` of the keys the content holds
+  (the runtime reads them from its `Content`; no new payload operation, so `forget` of the prerequisites table is not needed
+  here). It covers the whole cascade (`removed` lists the subtree and every edge that goes). A `SET` on an element the same query
+  removes is counted (as Cypher counts it) and leaves nothing. A host that applies the change later gets the cleanup inside it.
+  Where no content is at hand (the stateless answer without `content`, a query-only module) the change carries none.
+- **Fields.** `weight` (a whole number from 1 to 4294967295) in a relationship's `CREATE` is its field; on a node, and `parentId`
+  on a relationship, are refused. `null` for `id`, `label`, `parentId` names nothing (`parentId: null`: top level). A node
+  without a label gets the kind `node`, without a `label` property the label is its id.
+- **Content that loads on demand** (`payload.loaded`) is refused: a write needs the content complete.
+- **Refused by name** (tests): MERGE, REMOVE, FOREACH, `SET n = {..}`, `SET n += {..}`, `SET n:L`, several labels, a path variable,
+  several types or no direction or a variable length in `CREATE`, writes inside `CALL`, `UNION`, `LOAD CSV`, `WITH` or
+  `RETURN` after a write (and so any read that sees the query's own writes), `DELETE` of an expression or of an element the query
+  creates, `SET n.id`, `CREATE` of an existing id.
+
+*Not built in step 1:* a shared (read-lock) path for `apply: false`; `queryWrite` in `arqlet-query-wasm` and `@arqlet/query` (the
+change needs the content's keys for deletes, which that module's payload does not give; the `arqlet_query_json::write` function exists
+for it); the estimate class of `queryWrite` (`estimate` does not know it); property tests (#385) and the Python oracle's write cases
+(the sketch `examples/cypher/writes-sketch.jsonl` stays a Rust-checked sketch); cross-platform parity case in
+`tools/platform-parity.mjs` (the answer is built from `BTreeMap`/`BTreeSet` order and `u64`-safe counters, WASM and native give
+the same bytes in the tests that run both, but the parity script has no write case yet).
+
 ## Not decided here
 
-The default `idPrefix` (sequence is recommended); the default of `max_writes`; whether `apply: true` also logs the Cypher text
+The measured default of `maxWrites` (step 1 takes 10 000, unmeasured); whether `apply: true` also logs the Cypher text
 (the change log holds the change, not the text; auditing is the host's); transactions across queries, persistence and concurrent
 writers (out of scope, as in #288).

@@ -1,5 +1,6 @@
-//! Spike (ADR 0039 draft): Cypher writes answered as a change (`arqlet_query_json::write`, `apply: false` semantics: the store
-//! is only read), and the change applied through the existing `change` op gives the graph a hand-written patch gives.
+//! ADR 0039, step 1: the operation `queryWrite`. A write query answers a change (`apply: false`: the store is only read), and
+//! the change applied through the existing `change` op, or by `apply: true` in the same call, gives the graph a hand-written
+//! patch gives: one revision, one change-log group, all or nothing.
 #![cfg(feature = "query")]
 use arqlet_model::Graph;
 use arqlet_query_model::Payload;
@@ -38,11 +39,20 @@ fn session() -> EngineSession {
     s
 }
 
-/// The change a write query describes over the fixture (the store is only read).
+/// The answer of `queryWrite` in `s`, or its error.
+fn write_in(s: &mut EngineSession, mut request: Value) -> Result<Value, String> {
+    request["op"] = json!("queryWrite");
+    request["scene"] = json!(false);
+    let a = s.run_value(&request);
+    match a["ok"] == true {
+        true => Ok(a),
+        false => Err(a["error"].as_str().unwrap_or("?").to_string()),
+    }
+}
+
+/// The change a write query describes over the fixture (`apply: false`: nothing is applied).
 fn write(query: &str, prefix: &str) -> Result<Value, String> {
-    let g: Graph = serde_json::from_value(graph()).unwrap();
-    let payload = Payload::from_json(&content()).unwrap();
-    arqlet_query_json::write(&g, &payload, &json!({"query": query, "idPrefix": prefix}))
+    write_in(&mut session(), json!({"query": query, "idPrefix": prefix}))
 }
 
 fn apply(s: &mut EngineSession, change: &Value) -> Value {
@@ -260,14 +270,430 @@ fn the_sketched_oracle_cases_agree_with_the_prototype_on_counters_and_errors() {
 }
 
 #[test]
-fn deleted_content_stays_behind_and_a_recreated_id_inherits_it() {
-    // Known gap of step 1 (ADR 0039 draft, "Prerequisites"): the store cannot list a node's keys, so the change does not
-    // clean the content of a deleted node. A new node with the same id sees the old properties. A payload `forget` is needed.
+fn deleted_content_is_cleaned_in_the_same_change_and_a_recreated_id_starts_empty() {
     let mut s = session();
-    let del = write("MATCH (n {id: 'p0/f0'}) DETACH DELETE n", "w1").unwrap();
-    assert_eq!(apply(&mut s, &del["change"])["ok"], true);
-    let create = json!({"patch": {"nodes": [{"id": "p0/f0", "kind": "fn", "label": "again", "parentId": "p0"}]}});
+    // p1 holds f1 and f2 with content; its subtree and the edge par1 (content `since`) go with it.
+    let del = write_in(
+        &mut s,
+        json!({"query": "MATCH (n {id: 'p1'}) SET n.late = 1 DETACH DELETE n", "apply": true}),
+    )
+    .unwrap();
+    assert_eq!(del["applied"], true);
+    assert_eq!(del["counters"]["nodesDeleted"], 5);
+    // The set on a node the same query removes was counted (as Cypher does) and leaves nothing behind.
+    assert_eq!(del["counters"]["propertiesSet"], 1);
+    let c = s.run_value(&json!({"op": "content"}));
+    assert_eq!(c["ok"], true, "{c}");
+    let text = c.to_string();
+    for gone in ["p1/f1", "p1/f2", "par1", "\"late\"", "bob"] {
+        assert!(!text.contains(gone), "{gone} stays in the content: {text}");
+    }
+    assert!(text.contains("p0/f0"), "{text}");
+    // The same id again starts with nothing.
+    let create = json!({"patch": {"nodes": [{"id": "p1/f1", "kind": "fn", "label": "again"}]}});
     assert_eq!(apply(&mut s, &create)["ok"], true);
-    let a = s.run_value(&json!({"op": "query", "query": "MATCH (n {id: 'p0/f0'}) RETURN n.owner"}));
-    assert_eq!(a["rows"], json!([["ann"]]), "{a}");
+    let a = s.run_value(
+        &json!({"op": "query", "query": "MATCH (n {id: 'p1/f1'}) RETURN n.owner, n.loc"}),
+    );
+    assert_eq!(a["rows"], json!([[null, null]]), "{a}");
+    // `apply: false` carries the cleanup in its change, for a host that applies it later.
+    let mut t = session();
+    let a = write_in(
+        &mut t,
+        json!({"query": "MATCH (n {id: 'p0/f0'}) DETACH DELETE n"}),
+    )
+    .unwrap();
+    assert_eq!(
+        a["change"]["payload"]["unset"]["nodes"],
+        json!({"p0/f0": ["owner"]}),
+        "{a}"
+    );
+}
+
+#[test]
+fn apply_true_is_one_change_one_revision_one_log_group() {
+    let mut s = session();
+    let seq = s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"]
+        .as_u64()
+        .unwrap();
+    let revision = s.run_value(&json!({"op": "change", "scene": false,
+        "payload": {"set": {"nodes": {"p0/f0": {"touched": true}}}}}))["revision"]
+        .clone();
+    let seq = seq + 1;
+    let a = write_in(
+        &mut s,
+        json!({"apply": true, "expectedSequence": seq, "query":
+            "MATCH (a {id: 'p0/f1'}) \
+             CREATE (n:fn {id: 'new1', label: 'New', parentId: 'p0', owner: 'cy'})-[:calls {id: 'enew', weight: 3}]->(a) \
+             SET a.rank = 1"}),
+    )
+    .unwrap();
+    assert_eq!(a["applied"], true, "{a}");
+    assert_eq!(
+        a["revision"].as_u64().unwrap(),
+        revision.as_u64().unwrap() + 1
+    );
+    assert_eq!(a["sequence"].as_u64().unwrap(), seq + 1);
+    assert_eq!(a["counters"]["nodesCreated"], 1);
+    assert_eq!(a["counters"]["relationshipsCreated"], 1);
+    assert_eq!(a["counters"]["propertiesSet"], 1);
+    let log = s.run_value(&json!({"op": "changesSince", "sequence": seq}));
+    let groups = log["changes"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{log}");
+    assert!(groups[0].get("patch").is_some() && groups[0].get("payload").is_some());
+    // Equal to the hand-written change.
+    let mut by_hand = session();
+    by_hand.run_value(&json!({"op": "change", "scene": false,
+        "payload": {"set": {"nodes": {"p0/f0": {"touched": true}}}}}));
+    let h = by_hand.run_value(&json!({"op": "change", "scene": false,
+        "patch": {"nodes": [{"id": "new1", "kind": "fn", "label": "New", "parentId": "p0"}],
+                  "edges": [{"id": "enew", "kind": "calls", "source": "new1", "target": "p0/f1", "weight": 3}]},
+        "payload": {"set": {"nodes": {"new1": {"owner": "cy"}, "p0/f1": {"rank": 1}}}}}));
+    assert_eq!(h["ok"], true, "{h}");
+    assert_eq!(state(&mut s), state(&mut by_hand));
+    let w = s.run_value(
+        &json!({"op": "query", "query": "MATCH ()-[r {id: 'enew'}]->() RETURN r.weight"}),
+    );
+    assert_eq!(w["rows"], json!([[3]]), "{w}");
+}
+
+#[test]
+fn apply_true_is_atomic_when_the_engine_refuses_the_change() {
+    let mut s = session();
+    let before = state(&mut s);
+    let seq = s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"].clone();
+    let e = write_in(
+        &mut s,
+        json!({"apply": true, "query":
+            "CREATE (:fn {id: 'ok1', owner: 'x'}), (:fn {id: 'bad', parentId: 'nowhere', owner: 'x'})"}),
+    )
+    .unwrap_err();
+    assert!(!e.is_empty());
+    assert_eq!(state(&mut s), before);
+    assert_eq!(
+        s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"],
+        seq
+    );
+    let a =
+        s.run_value(&json!({"op": "query", "query": "MATCH (n) WHERE n.owner = 'x' RETURN n.id"}));
+    assert_eq!(a["rows"], json!([]), "{a}");
+}
+
+#[test]
+fn the_token_is_the_sequence_and_a_stale_one_is_refused_never_applied() {
+    let mut s = session();
+    let described = write_in(
+        &mut s,
+        json!({"query": "CREATE (:fn {id: 'z', label: 'Z'})"}),
+    )
+    .unwrap();
+    assert_eq!(described["applied"], false);
+    let token = described["sequence"].as_u64().unwrap();
+    // Another writer (a content-only change moves the sequence, not the revision).
+    let other = s.run_value(&json!({"op": "payload", "set": {"nodes": {"p0/f0": {"x": 1}}}}));
+    assert_eq!(other["ok"], true, "{other}");
+    let before = state(&mut s);
+    // Both ways to apply with the old token are refused.
+    let mut late = json!({"op": "change", "scene": false, "expectedSequence": token});
+    late["patch"] = described["change"]["patch"].clone();
+    let refused = s.run_value(&late);
+    assert!(
+        refused["error"].as_str().unwrap().contains("Stale"),
+        "{refused}"
+    );
+    let e = write_in(
+        &mut s,
+        json!({"apply": true, "expectedSequence": token, "query": "CREATE (:fn {id: 'z'})"}),
+    )
+    .unwrap_err();
+    assert!(e.contains("Stale"), "{e}");
+    let e = write_in(
+        &mut s,
+        json!({"expectedRevision": 99, "query": "CREATE (:fn {id: 'z'})"}),
+    )
+    .unwrap_err();
+    assert!(e.contains("Stale"), "{e}");
+    assert_eq!(state(&mut s), before);
+    // The current token applies.
+    let now = s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"].clone();
+    late["expectedSequence"] = now;
+    assert_eq!(s.run_value(&late)["ok"], true);
+}
+
+#[test]
+fn cycles_self_loops_and_parallel_edges_keep_their_direction() {
+    let mut s = session();
+    let a = write_in(
+        &mut s,
+        json!({"apply": true, "query":
+            "MATCH (a {id: 'p0/f3'}), (b {id: 'p0/f0'}) \
+             CREATE (a)-[:calls {id: 'back'}]->(b), (a)-[:calls {id: 'loop2'}]->(a), \
+                    (b)-[:calls {id: 'dup1'}]->(a), (b)-[:calls {id: 'dup2'}]->(a)"}),
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["relationshipsCreated"], 4);
+    let rows = |s: &mut EngineSession, id: &str| {
+        s.run_value(&json!({"op": "query", "query":
+            format!("MATCH (a)-[r {{id: '{id}'}}]->(b) RETURN a.id, b.id")}))["rows"]
+            .clone()
+    };
+    assert_eq!(rows(&mut s, "back"), json!([["p0/f3", "p0/f0"]]));
+    assert_eq!(rows(&mut s, "loop2"), json!([["p0/f3", "p0/f3"]]));
+    assert_eq!(rows(&mut s, "dup1"), json!([["p0/f0", "p0/f3"]]));
+    assert_eq!(rows(&mut s, "dup2"), json!([["p0/f0", "p0/f3"]]));
+    // Deleting one of two parallel edges and a self-loop leaves the rest.
+    let d = write_in(
+        &mut s,
+        json!({"apply": true, "query": "MATCH ()-[r]->() WHERE r.id IN ['dup1', 'loop'] DELETE r"}),
+    )
+    .unwrap();
+    assert_eq!(d["counters"]["relationshipsDeleted"], 2);
+    assert_eq!(rows(&mut s, "dup1"), json!([]));
+    assert_eq!(rows(&mut s, "dup2"), json!([["p0/f0", "p0/f3"]]));
+    assert_eq!(rows(&mut s, "loop"), json!([]));
+    // Deleting the node that has the self-loop takes it along; the counters count it once.
+    let d = write_in(
+        &mut s,
+        json!({"apply": true, "query": "MATCH (n {id: 'p0/f3'}) DETACH DELETE n"}),
+    )
+    .unwrap();
+    assert_eq!(d["counters"]["nodesDeleted"], 1);
+    assert_eq!(rows(&mut s, "loop2"), json!([]));
+    assert_eq!(rows(&mut s, "back"), json!([]));
+}
+
+#[test]
+fn created_ids_default_to_the_sequence_and_are_the_same_in_every_session() {
+    let q = json!({"query": "UNWIND [1, 2] AS i CREATE (:fn {label: 'x'})-[:calls]->(:fn)"});
+    let a = write_in(&mut session(), q.clone()).unwrap();
+    let b = write_in(&mut session(), q.clone()).unwrap();
+    assert_eq!(a, b);
+    let seq = a["sequence"].as_u64().unwrap();
+    let nodes: Vec<&str> = a["change"]["patch"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        nodes,
+        [
+            format!("w{seq}-n0"),
+            format!("w{seq}-n1"),
+            format!("w{seq}-n2"),
+            format!("w{seq}-n3")
+        ]
+    );
+    let edges: Vec<&str> = a["change"]["patch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(edges, [format!("w{seq}-e0"), format!("w{seq}-e1")]);
+    // Applying the answer's change and running the query again at the new sequence gives other ids, never a clash.
+    let mut s = session();
+    write_in(
+        &mut s,
+        json!({"query": "UNWIND [1, 2] AS i CREATE (:fn {label: 'x'})", "apply": true}),
+    )
+    .unwrap();
+    write_in(
+        &mut s,
+        json!({"query": "UNWIND [1, 2] AS i CREATE (:fn {label: 'x'})", "apply": true}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_query_that_describes_too_many_writes_is_refused_before_any_change() {
+    let mut s = session();
+    let q = "UNWIND [1, 2, 3, 4, 5, 6] AS i CREATE (:fn {label: 'x'})";
+    let e = write_in(&mut s, json!({"query": q, "maxWrites": 5})).unwrap_err();
+    assert!(
+        e.contains("maxWrites") && e.starts_with("query limit"),
+        "{e}"
+    );
+    assert!(write_in(&mut s, json!({"query": q, "maxWrites": 6})).is_ok());
+    // A cascading delete counts what goes.
+    let e = write_in(
+        &mut s,
+        json!({"query": "MATCH (n {id: 'p0'}) DETACH DELETE n", "maxWrites": 3}),
+    )
+    .unwrap_err();
+    assert!(e.contains("maxWrites"), "{e}");
+}
+
+#[test]
+fn fields_null_and_what_the_request_may_not_say() {
+    // `parentId: null` creates at the top level; `weight` is an edge field; a node cannot have a weight.
+    let a = write(
+        "MATCH (a {id: 'p0'}) CREATE (:fn {id: 'top', parentId: null}), (a)-[:calls {id: 'ew', weight: 2}]->(a)",
+        "w1",
+    )
+    .unwrap();
+    assert!(a["change"]["patch"]["nodes"][0].get("parentId").is_none());
+    assert_eq!(a["change"]["patch"]["edges"][0]["weight"], 2);
+    for (q, word) in [
+        ("CREATE (:fn {id: 'x', weight: 2})", "weight"),
+        (
+            "MATCH (a {id: 'p0'}) CREATE (a)-[:calls {weight: 0}]->(a)",
+            "weight",
+        ),
+        (
+            "MATCH (a {id: 'p0'}) CREATE (a)-[:calls {parentId: 'p0'}]->(a)",
+            "parentId",
+        ),
+        ("CREATE (:fn {id: 5})", "string"),
+    ] {
+        let e = write(q, "w1").unwrap_err();
+        assert!(e.contains(word), "{q}: {e}");
+    }
+    let mut s = session();
+    let e = write_in(&mut s, json!({"query": "CREATE (:fn)", "apply": "yes"})).unwrap_err();
+    assert!(e.contains("apply"), "{e}");
+    let e = write_in(&mut s, json!({"query": "CREATE (:fn)", "view": true})).unwrap_err();
+    assert!(e.contains("view"), "{e}");
+    let e = write_in(&mut s, json!({"query": "CREATE (:fn)", "idPrefix": 3})).unwrap_err();
+    assert!(e.contains("idPrefix"), "{e}");
+}
+
+#[test]
+fn a_write_that_matches_nothing_applies_nothing_and_moves_nothing() {
+    let mut s = session();
+    let before = s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"].clone();
+    let a = write_in(
+        &mut s,
+        json!({"apply": true, "query": "MATCH (n {id: 'nobody'}) SET n.x = 1"}),
+    )
+    .unwrap();
+    assert_eq!(a["applied"], false, "{a}");
+    assert_eq!(a["counters"]["propertiesSet"], 0);
+    assert_eq!(a["sequence"], before);
+}
+
+#[test]
+fn stateless_dispatch_answers_the_change_and_cannot_apply() {
+    let mut s = session();
+    let snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    let request = json!({"op": "queryWrite", "query": "MATCH (n {id: 'p0/f0'}) SET n.rank = 4",
+        "snapshot": snapshot, "content": content()});
+    let a: Value = serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap();
+    assert_eq!(a["ok"], true, "{a}");
+    let in_session = write_in(
+        &mut s,
+        json!({"query": "MATCH (n {id: 'p0/f0'}) SET n.rank = 4"}),
+    )
+    .unwrap();
+    assert_eq!(a["change"], in_session["change"]);
+    assert_eq!(a["counters"], in_session["counters"]);
+    let mut apply = request.clone();
+    apply["apply"] = json!(true);
+    let r: Value = serde_json::from_str(&arqlet_runtime::dispatch(&apply.to_string())).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("session"), "{r}");
+}
+
+#[test]
+fn a_shared_source_takes_it_as_a_write_and_views_refuse_it() {
+    use arqlet_runtime::shared_views::SharedViewStore;
+    let store = SharedViewStore::default();
+    let parse = |t: String| -> Value { serde_json::from_str(&t).unwrap() };
+    let opened = parse(store.open_source(&json!({"graph": graph()}).to_string()));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let source = opened["source"].as_u64().unwrap();
+    let view = parse(store.open_view(source, &json!({"limit": 1000}).to_string()));
+    let view = view["view"].as_u64().unwrap();
+    let run = |request: Value| parse(store.source_run(source, &request.to_string()));
+    // Described only: no revision published.
+    let a = run(json!({"op": "queryWrite", "query": "CREATE (:fn {id: 'z', label: 'Z'})"}));
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a["applied"], false);
+    assert_eq!(a["sourceRevision"], 1);
+    assert_eq!(a["graphChanged"], false);
+    // Applied: the next source revision.
+    let a = run(
+        json!({"op": "queryWrite", "apply": true, "expectedSourceRevision": 1,
+        "query": "CREATE (:fn {id: 'z', label: 'Z'})"}),
+    );
+    assert_eq!(a["applied"], true, "{a}");
+    assert_eq!(a["sourceRevision"], 2);
+    assert_eq!(a["graphChanged"], true);
+    // A stale token is refused, never applied.
+    let a = run(
+        json!({"op": "queryWrite", "apply": true, "expectedSourceRevision": 1,
+        "query": "CREATE (:fn {id: 'y'})"}),
+    );
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(a["error"].as_str().unwrap().contains("Stale"), "{a}");
+    // Content only: the revision moves, the graph does not.
+    let a = run(
+        json!({"op": "queryWrite", "apply": true, "query": "MATCH (n {id: 'p0/f0'}) SET n.rank = 2"}),
+    );
+    assert_eq!(a["sourceRevision"], 3, "{a}");
+    assert_eq!(a["graphChanged"], false);
+    // A view belongs to the source's writes.
+    let v = parse(store.view_run(
+        view,
+        &json!({"op": "queryWrite", "query": "CREATE (:fn)"}).to_string(),
+    ));
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("source"), "{v}");
+    // The source reads what it wrote.
+    let r = parse(store.source_read(
+        source,
+        &json!({"op": "query", "query": "MATCH (n {id: 'z'}) RETURN n.label"}).to_string(),
+    ));
+    assert_eq!(r["rows"], json!([["Z"]]), "{r}");
+}
+
+#[test]
+fn everything_else_the_guard_cannot_run_is_refused_with_its_name_and_nothing_is_applied() {
+    let mut s = session();
+    let before = state(&mut s);
+    for (q, word) in [
+        ("FOREACH (x IN [1] | CREATE (:fn {id: 'f'}))", "FOREACH"),
+        (
+            "LOAD CSV FROM 'file:///x.csv' AS r CREATE (:fn {id: r[0]})",
+            "LOAD CSV",
+        ),
+        (
+            "CREATE (:fn {id: 'a'}) UNION CREATE (:fn {id: 'b'})",
+            "UNION",
+        ),
+        (
+            "CALL db.labels() YIELD label CREATE (:fn {id: label})",
+            "CALL",
+        ),
+        ("MATCH (n {id: 'p0'}) DELETE n.owner", "variable"),
+        (
+            "CREATE p = (:fn {id: 'a'})-[:calls]->(:fn {id: 'b'})",
+            "path",
+        ),
+        (
+            "MATCH (a {id: 'p0'}) CREATE (a)-[:calls|uses]->(a)",
+            "one type",
+        ),
+        ("MATCH (a {id: 'p0'}) CREATE (a)-[:calls]-(a)", "direction"),
+        (
+            "MATCH (a {id: 'p0'}) CREATE (a)-[:calls*2]->(a)",
+            "variable-length",
+        ),
+        // A read after a write, or a write after one that reads what the first made: step 1 has one part.
+        (
+            "CREATE (n:fn {id: 'x'}) WITH n MATCH (m) SET m.k = 1",
+            "WITH",
+        ),
+        (
+            "MATCH (n {id: 'p0'}) SET n.k = 1 WITH n MATCH (m) RETURN m",
+            "WITH",
+        ),
+        ("MATCH (n) REMOVE n:Extra", "REMOVE"),
+        ("MATCH (n {id: 'p0'}) SET n = {a: 1}", "SET n = "),
+        ("MATCH (n) RETURN n", "no CREATE"),
+    ] {
+        let e = write_in(&mut s, json!({"query": q, "apply": true})).unwrap_err();
+        assert!(e.contains(word), "{q}: {e}");
+    }
+    assert_eq!(state(&mut s), before);
 }
