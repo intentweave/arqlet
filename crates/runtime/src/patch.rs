@@ -6,6 +6,28 @@
 //! requests are refused.
 mod incremental;
 
+/// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
+/// (`arqlet_model::clock`; without one nothing is recorded). A measurement aid: nothing reads it back into the result.
+pub mod phases {
+    use std::cell::RefCell;
+    thread_local! {
+        static LOG: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+    }
+    /// Runs `f` and records its time under `name` (nested phases are recorded too, inner ones first).
+    pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+        let start = arqlet_model::clock::now();
+        let out = f();
+        if let (Some(a), Some(b)) = (start, arqlet_model::clock::now()) {
+            LOG.with(|l| l.borrow_mut().push((name, b - a)));
+        }
+        out
+    }
+    /// The phases recorded on this thread since the last call, in the order they ended.
+    pub fn take() -> Vec<(&'static str, f64)> {
+        LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+}
+
 use crate::{abstracts, project_view_on, view_options, View};
 use arqlet_model::ids::IdIndex;
 use arqlet_model::{
@@ -208,7 +230,7 @@ fn patch_with(
             .ok_or("Layout version overflow")?;
         return Ok(result);
     }
-    let staged = stage_with(snapshot, patch, incremental)?;
+    let staged = phases::time("stage", || stage_with(snapshot, patch, incremental))?;
     let mut delta = EdgeDelta::default();
     delta.record(
         &staged.edges_dropped,
@@ -423,8 +445,10 @@ fn stage_with(
     // The incremental path (#260): the snapshot's structure, updated by the patch. A case it does not cover, and every
     // refusal, takes the whole-graph path below, which says why.
     let fast = if incremental {
-        incremental::base_of(snapshot)
-            .and_then(|base| incremental::apply(snapshot, &base, patch).ok().flatten())
+        phases::time("stage.incremental", || {
+            incremental::base_of(snapshot)
+                .and_then(|base| incremental::apply(snapshot, &base, patch).ok().flatten())
+        })
     } else {
         None
     };
@@ -437,7 +461,8 @@ fn stage_with(
             done.edges_dropped,
         ),
         None => {
-            let (graph, omitted, removed, dropped) = patched_whole(snapshot, patch)?;
+            let (graph, omitted, removed, dropped) =
+                phases::time("stage.whole", || patched_whole(snapshot, patch))?;
             (Arc::new(graph), omitted, removed, None, dropped)
         }
     };
@@ -568,8 +593,9 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
     }
     // The view's structure (communities, groups, rests) of the new source: once, for the containers that stay collapsed and
     // for the projection below, and kept with the result for the next view. The incremental path made it already.
-    let (structured, kept, validated) =
-        crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)?;
+    let (structured, kept, validated) = phases::time("structure", || {
+        crate::structure_of_parts(Some(&source), &snapshot.graph, structure.as_ref(), &options)
+    })?;
     let index = kept
         .as_ref()
         .filter(|_| validated)
@@ -602,16 +628,20 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         collapsed,
         projected,
         weights,
-    } = project_view_on(
-        structured.clone(),
-        index.as_deref(),
-        &collapsed,
-        &options,
-        abstracts(&options),
-    )?;
+    } = phases::time("project", || {
+        project_view_on(
+            structured.clone(),
+            index.as_deref(),
+            &collapsed,
+            &options,
+            abstracts(&options),
+        )
+    })?;
     drop(structured);
     let layout_options = if abstracts(&options) {
-        view_options(&view, &collapsed, &options, &weights)
+        phases::time("view_options", || {
+            view_options(&view, &collapsed, &options, &weights)
+        })
     } else {
         options
     };
@@ -667,7 +697,9 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
             ..layout_options.clone()
         };
         let mut full = if abstracts(&layout_options) || has_buses(&projected) {
-            arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)?
+            phases::time("layout", || {
+                arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)
+            })?
         } else {
             let dirty: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
             let mut full = arqlet_layout::compute(&projected, Some(snapshot), &dirty, &plain)?;
