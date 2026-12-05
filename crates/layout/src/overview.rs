@@ -411,11 +411,94 @@ pub enum Container {
     Node(usize),
 }
 
+/// Provisional (#376): the ids of a hierarchy's nodes in index order. The first ones may be those of a graph that is held
+/// elsewhere (`share`: the source's `Arc<Graph>`), which are then named by index instead of copied; the rest (groups,
+/// references and clusters a lens or the overview added) are the hierarchy's own.
+#[derive(Clone, Debug, Default)]
+pub struct Ids {
+    head: Option<std::sync::Arc<Graph>>,
+    tail: Vec<String>,
+}
+
+impl Ids {
+    fn head_len(&self) -> usize {
+        self.head.as_ref().map_or(0, |g| g.nodes.len())
+    }
+
+    pub fn len(&self) -> usize {
+        self.head_len() + self.tail.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, i: usize) -> Option<&String> {
+        match &self.head {
+            Some(g) if i < g.nodes.len() => Some(&g.nodes[i].id),
+            _ => self.tail.get(i - self.head_len()),
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &String> + '_ {
+        self.head
+            .iter()
+            .flat_map(|g| g.nodes.iter().map(|n| &n.id))
+            .chain(self.tail.iter())
+    }
+
+    /// The ids as a list (a copy).
+    pub fn to_vec(&self) -> Vec<String> {
+        self.iter().cloned().collect()
+    }
+
+    /// The ids of `graph`'s nodes, named by index instead of held, when the first ids are exactly those (else unchanged).
+    /// Returns whether they were shared.
+    pub fn share(&mut self, graph: &std::sync::Arc<Graph>) -> bool {
+        let n = graph.nodes.len();
+        if self.head.is_some()
+            || self.tail.len() < n
+            || !graph.nodes.iter().zip(&self.tail).all(|(a, b)| a.id == *b)
+        {
+            return false;
+        }
+        self.tail.drain(..n);
+        self.tail.shrink_to_fit();
+        self.head = Some(graph.clone());
+        true
+    }
+
+    /// The heap the ids hold themselves (the shared graph's is its own).
+    pub fn heap_bytes(&self) -> usize {
+        self.tail.capacity() * std::mem::size_of::<String>()
+            + self.tail.iter().map(|s| s.capacity()).sum::<usize>()
+    }
+}
+
+impl From<Vec<String>> for Ids {
+    fn from(tail: Vec<String>) -> Self {
+        Ids { head: None, tail }
+    }
+}
+
+impl std::ops::Index<usize> for Ids {
+    type Output = String;
+    fn index(&self, i: usize) -> &String {
+        self.get(i).expect("index out of range")
+    }
+}
+
+impl PartialEq for Ids {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().zip(other.iter()).all(|(a, b)| a == b)
+    }
+}
+
 /// The containment hierarchy of a graph, with its edges aggregated per container.
 #[derive(Clone, Debug)]
 pub struct Hierarchy {
     /// Node ids in input order; every index below refers to this order.
-    pub ids: Vec<String>,
+    pub ids: Ids,
     pub parent: Vec<Option<usize>>,
     /// The children of every node, and of the root, in input order.
     pub children: Vec<Vec<usize>>,
@@ -471,11 +554,22 @@ fn ends_of(index: &arqlet_model::ids::IdIndex<'_>, e: &Edge) -> Option<(usize, u
 /// Provisional: the edges behind `Hierarchy::edges` of `hierarchy(graph)` (and of the hierarchies made from it, which
 /// keep them), in the same order.
 pub fn resolved_edges(graph: &Graph) -> Vec<&Edge> {
+    resolved_edge_positions(graph)
+        .into_iter()
+        .map(|i| &graph.edges[i])
+        .collect()
+}
+
+/// Provisional (#376): the positions in `graph.edges` of `resolved_edges(graph)`, for a holder that keeps the positions and
+/// reads the edges from the graph it shares (a lens view).
+pub fn resolved_edge_positions(graph: &Graph) -> Vec<usize> {
     let index = index_of(graph);
     graph
         .edges
         .iter()
-        .filter(|e| ends_of(&index, e).is_some())
+        .enumerate()
+        .filter(|(_, e)| ends_of(&index, e).is_some())
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -492,7 +586,7 @@ pub fn hierarchy(graph: &Graph) -> Hierarchy {
         .iter()
         .filter_map(|e| Some((ends_of(&index, e)?, e.count() as f64)))
         .unzip();
-    let ids = graph.nodes.iter().map(|node| node.id.clone()).collect();
+    let ids: Vec<String> = graph.nodes.iter().map(|node| node.id.clone()).collect();
     build(ids, parent, edges, weights, graph.nodes.len())
 }
 
@@ -553,7 +647,7 @@ fn build(
         .map(|m| m.into_iter().map(|((a, b), w)| (a, b, w)).collect())
         .collect();
     Hierarchy {
-        ids,
+        ids: ids.into(),
         parent,
         children,
         roots,
@@ -643,9 +737,9 @@ fn with_communities_where(
         return Ok(h);
     }
     let n = h.ids.len();
-    let mut ids = h.ids.clone();
+    let mut ids = h.ids.to_vec();
     let mut parent = h.parent.clone();
-    let taken: std::collections::BTreeSet<String> = h.ids.iter().cloned().collect();
+    let taken: std::collections::BTreeSet<String> = h.ids.to_vec().into_iter().collect();
     let containers: Vec<Container> = (0..n)
         .filter(|&i| h.children[i].len() > threshold)
         .map(Container::Node)
@@ -751,9 +845,9 @@ fn with_satellites_where(
     }
     let n = h.ids.len();
     let outward = outward_edges(&h);
-    let mut ids = h.ids.clone();
+    let mut ids = h.ids.to_vec();
     let mut parent = h.parent.clone();
-    let taken: std::collections::BTreeSet<String> = h.ids.iter().cloned().collect();
+    let taken: std::collections::BTreeSet<String> = h.ids.to_vec().into_iter().collect();
     let containers: Vec<Container> = (0..n)
         .filter(|&i| h.children[i].len() > 2)
         .map(Container::Node)
@@ -3041,25 +3135,20 @@ mod tests {
     }
 }
 
-/// Provisional: the line of every node of shape `busLine` (`graph.nodes[i]` is node `i`) in a laid-out overview, from the
+/// Provisional: the line of every node of shape `busLine` (`bus[i]`: node `i` is one) in a laid-out overview, from the
 /// resolved `edges` (index pairs), the clusters (`parent`) and the centres `x`, `y`: the line runs across x or across y,
 /// whichever the bus's members in its own cluster (the nodes at the other end of its edges, other buses left out) spread
 /// more along, through their centroid, from the first to the last one's projection; every member taps it at its projection, clamped to the line
 /// (a member in another cluster at the line's nearest point). A bus with fewer than two members in its cluster gets a
 /// line of `2 * half` across its own centre. Pure and deterministic (no roots or trigonometry: the line is axis-parallel).
 pub fn bus_lines(
-    graph: &Graph,
+    bus: Vec<bool>,
     parent: &[Option<usize>],
     edges: &[(usize, usize)],
     x: &[f64],
     y: &[f64],
     half: f64,
 ) -> Vec<arqlet_model::OverviewBusLine> {
-    let bus: Vec<bool> = graph
-        .nodes
-        .iter()
-        .map(|n| n.shape == arqlet_model::NodeShape::BusLine)
-        .collect();
     if !bus.iter().any(|&b| b) {
         return Vec::new();
     }

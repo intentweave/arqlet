@@ -232,3 +232,24 @@ test('a worker source answers neighbourhood, details and find without a view (#4
   assert.equal(found.total, 1);
   await source.close();
 });
+
+test('WASM lens views answer find and details in the lens terms (#376)', {skip}, () => {
+  const source = engine.openSource(graph(60), {id: 'g', lenses});
+  const view = source.openView({lens: 'by3'});
+  assert.equal(view.find({query: 'file-4'}).ok, false, 'no overview yet');
+  view.overview(overviewRequest());
+  const found = view.find({query: 'file-4.rs'});
+  assert.equal(found.ok, true, JSON.stringify(found));
+  assert.deepEqual(found.matches.map(m => m.id), ['f4']);
+  assert.equal(found.matches[0].parents.length, 2, 'the source container d4, then the lens group in it');
+  const groups = view.find({query: 'g', nodeKinds: ['group']});
+  assert.equal(groups.total, 6, 'f(i) is in container i % 6 and group i % 3: six groups');
+  const group = view.details({nodeId: groups.matches[0].id});
+  assert.equal(group.node.kind, 'group');
+  assert.equal(group.node.children, 10);
+  assert.deepEqual(view.details({nodeId: 'f4'}).node.parents, found.matches[0].parents);
+  assert.equal(view.details({edgeId: 'e4'}).edge.source, 'f4');
+  const q = view.query({query: 'MATCH (n:file) RETURN count(n) AS c'});
+  if (!q.ok && /nsupported|not built|feature|unknown/i.test(q.error ?? '')) return; // engine without the query feature
+  assert.equal(q.answeredBy, 'source');
+});

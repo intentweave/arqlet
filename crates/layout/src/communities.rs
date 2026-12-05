@@ -598,7 +598,7 @@ pub fn with_community_containers_cow<'a>(
     for (i, node) in out.nodes.iter_mut().enumerate() {
         node.parent_id = h.parent[i].map(|p| h.ids[p].clone());
     }
-    let cluster_ids: Vec<&str> = h.ids[h.real..].iter().map(String::as_str).collect();
+    let cluster_ids: Vec<&str> = h.ids.iter().skip(h.real).map(String::as_str).collect();
     let labels = community_cluster_labels(h.real, &h.parent, &degree, &cluster_ids, &|b| {
         let node = &graph.nodes[b];
         if node.label.is_empty() {

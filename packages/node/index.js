@@ -220,6 +220,10 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
         overview: (request = {}, init) => viewRun({op: 'overview', ...request}, init),
         /** Provisional (#430): a lens view's snapshot, `{ok, snapshot}`; `{full: true}` includes the source's graph and lenses. */
         exportLens: ({full} = {}, init) => viewRun({op: 'exportLens', ...(full ? {full: true} : {})}, init),
+        /** Provisional (#376): `find`, `details` and `query` on a lens view: in the lens's terms (find, details) or answered by the source (query). */
+        find: (request, init) => viewRun({op: 'find', ...request}, init),
+        details: (request, init) => viewRun({op: 'details', ...request}, init),
+        query: (request, init) => viewRun({op: 'query', ...request}, init),
         close: () => schedule(false, () => ({ok: engine.closeView(viewId)})),
       };
     };
@@ -238,10 +242,10 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       // Provisional (#367): `{descriptor}` opens the view a descriptor describes, `{viewKey}` alone the view the engine holds under
       // that key. A miss (`unknown`) or a stale descriptor (`stale`) is not thrown: `openView` answers it (`{ok: false, ...}`).
       // Provisional (#430): `{lens: name}` (a registered lens, with `overview` laid out at once) opens a lens view; `{snapshot}` one a snapshot holds.
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot, carryFrom} = {}) => {
         const request = {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
           ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
-          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {})};
+          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {}), ...(carryFrom === undefined ? {} : {carryFrom})};
         const answer = JSON.parse(await engine.openView(id, JSON.stringify(request)));
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;

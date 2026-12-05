@@ -93,6 +93,10 @@ export async function createEngine(bytes,{onPublish}={}) {
           // Provisional (#430): a lens view's overview and snapshot.
           overview:(request={})=>viewRun({op:'overview',...request}),
           exportLens:({full}={})=>viewRun({op:'exportLens',...(full?{full:true}:{})}),
+          // Provisional (#376): find, details (in the lens's terms) and query (answered by the source) on a lens view.
+          find:(request)=>viewRun({op:'find',...request}),
+          details:(request)=>viewRun({op:'details',...request}),
+          query:(request)=>viewRun({op:'query',...request}),
           close:()=>Boolean(api.lw_view_close(viewId)),
         };
       };
@@ -105,10 +109,10 @@ export async function createEngine(bytes,{onPublish}={}) {
         // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
         setLenses:lensesToSet=>exchange({op:'lenses',lenses:lensesToSet},(ptr,len)=>api.lw_source_run(id,ptr,len)),
         exportLenses:({full}={})=>exchange({op:'exportLenses',...(full?{full:true}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
-        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection,catchUp,layoutOn,overview,snapshot}={})=>{
+        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection,catchUp,layoutOn,overview,snapshot,carryFrom}={})=>{
           const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
             ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{}),
-            ...(overview?{overview}:{}),...(snapshot?{snapshot}:{})},(ptr,len)=>api.lw_view_open(id,ptr,len));
+            ...(overview?{overview}:{}),...(snapshot?{snapshot}:{}),...(carryFrom===undefined?{}:{carryFrom})},(ptr,len)=>api.lw_view_open(id,ptr,len));
           if(!answer.ok){
             if(answer.unknown==='view'||answer.stale) return answer;
             throw Error(answer.error);

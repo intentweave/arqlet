@@ -160,7 +160,11 @@ Section 5 said that many views of one source may use different lenses at the sam
   when the view opens (as an `Arc` of the registry's, not a copy), so registering another definition under a name leaves open views as they are; a descriptor names the lens by
   `lensKey` (the content address of its canonical definition) and is refused for another definition.
 - **A lens view** is `openView({lens: name, overview?})`: a view of the source whose drawing is that lens's overview. It shares the graph (`OverviewSession` holds the source's `Arc<Graph>`
-  and does not copy it; `run_arc`), the read structures and the content with every other view. It holds the cluster hierarchy, the places of the last overview and that answer as text.
+  and does not copy it; `run_arc`), the read structures and the content with every other view. It holds what its lens adds to them (#376): the groups and references as nodes after the source's, the hierarchy (parents, children, the
+  links per container, the resolved edges as index pairs) whose ids name the source's nodes by index (`Ids`: the graph's `Arc` and the view's own tail), the positions of the resolved edges in the source's edge list (`Grouped::Shared`; the nodes' kinds, labels and
+  shapes and the edges' ids and kinds are read from the source's graph), the places of the last overview as numbers and that answer as text. The hierarchy key holds a digest of the groups, not the groups. It is built on the graph with its groups
+  (a transient copy that is dropped after the build: the peak is as before) and a hierarchy that does not start with the graph's nodes (a graph whose buses were expanded) keeps its copy. Measured: a laid-out lens view costs about a third of the source
+  (100k nodes: 30 to 40 MB, was 97 to 119 MB; 500k: 142 to 197 MB, was 478 to 593 MB; `benchmarks/results/lenses-shared-20261205.md`).
   Its `overview` is, byte for byte, the answer of a session given the same graph, `lenses` and `lens` and the same requests (tests `lens_views::`); the lens and the graph are the view's and
   the source's and are refused in the request. A lens view has no layered drawing and says so for the operations that need one. Opening another lens lays out only that view; the views
   are all open, so there is no switch to pay for. A session that shows one lens at a time pays a new overview per switch (`benchmarks/results/lenses-as-views-20261204.md`).
@@ -170,6 +174,13 @@ Section 5 said that many views of one source may use different lenses at the sam
   origin or id, or a lens name with another definition is refused with the reason. **Patched or fresh:** the descriptor describes a fresh drawing, a snapshot carries the drawing itself, and what an
   import restores is what was exported; the next request continues from the restored places. The full form (`exportLenses({full: true})`, `openSource({lensSet})`) adds the graph for a host without a
   shared source and refuses a graph that is not the one its digest names.
+- **Reads (#376).** `find` and `details` of a lens view are answered in the lens's terms (`FindAnswer`, `DetailsAnswer`), from the hierarchy of its last overview, the source's graph and the content: the items are the source's nodes, the lens's groups (their ids
+  are the clusters' ids), references and communities; `parents` are the lens's containers, `shownAs` is the item itself, `children`/`descendants` count in the lens's hierarchy, `incoming`/`outgoing` are the source's edges at the item, `bounds` is its
+  disc, `route` is null. Before an overview, or while the overview is of an older graph, they are refused with the reason. A `query` is a read of the whole graph and is answered by the source at its revision (`answeredBy: "source"`,
+  `behind` and `viewRevision` when the view is behind), as `sourceRead` answers it. `scene`, `toggle` and the other operations that need a layered drawing keep their refusal.
+- **Focus and depth (#356).** `focus` and `depth` of an `overview` request are state of the view (the last one given, `null` clears), part of the descriptor and the snapshot, and no longer fields of the kept request (a descriptor that held a focus could not
+  be opened again). `depth` cuts every later request (the smaller of the view's and the lens's own cut); `focus` anchors the request that gives it. `openView({lens, carryFrom, overview: {focus}})` opens a view that continues from another lens view's places as a
+  session's `start: {carry: true}` does, with the answer of that session byte for byte.
 - **Writes.** A write leaves a lens view behind (`caughtUp`); the next `overview` carries the new graph as a session given a new graph does (fresh without `start`, from the places with
   `start: {carry: true}`); the answers that read the old graph are refused until then; `layoutOn: "write"` lays the view out right after the write from its last request. There is no per-lens cache keyed by
   the source revision: the host's copy of the drawing is the cache, and the question belongs with #376.
@@ -179,8 +190,7 @@ Section 5 said that many views of one source may use different lenses at the sam
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
 - Built (step 1): `lenses`, `lens`, switching in a session and without one, `start.carry` across a switch as today
   (unchanged: it keeps what it kept), typed in `@arqlet/contracts` and `session.d.ts`.
-- Built (#430): lenses at the source, lens views, a snapshot per lens view, the lens set (section 7).
+- Built (#430): lenses at the source, lens views, a snapshot per lens view, the lens set (section 7). Built (#376, #356): the shared hierarchy, reads on a lens view, focus and depth per view, `carryFrom` (section 7).
 - Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) reference edges for multiple membership (not built); (c) a per-lens cache keyed by the source revision (#376; a session's switch back is
-  measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) the focus and cut depth as view state of a lens view (#356: `focus` is a request field today, and a lens view keeps it in
-  its last overview request); (e) `query`, `details` and `find` on a lens view (they need a layered drawing today).
+  measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) built (#356, section 7): focus and depth are view state, `carryFrom` continues from another view; (e) built (#376, section 7): `find`, `details` and `query` on a lens view. Still open: multiple membership as reference edges with an explicit primary marker (#376 item 1), the drawing text a lens view keeps for its snapshot (8 to 62 MB, the largest part of what remains), a hierarchy that is not built on a copy of the graph with its groups even transiently.
 - No performance claim is made.
