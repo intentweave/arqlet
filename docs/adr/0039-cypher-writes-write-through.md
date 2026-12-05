@@ -276,6 +276,17 @@ with the same change written by hand as `change`, over graphs with cycles, a sel
   `RETURN` after a write (and so any read that sees the query's own writes), `DELETE` of an expression or of an element the query
   creates, `SET n.id`, `CREATE` of an existing id.
 
+- **The answer is a change the model accepts.** Before it answers (`apply: true` or `false`, a session, a source or a stateless
+  request), the runtime judges the change's `patch` against the whole graph (`patch::check_patch`, the whole-graph path of `patch`
+  without a layout) and its `payload` (`Content::validate_payload`), so `apply: false` never answers what `apply: true` refuses
+  (an existing relationship id, an unknown or deleted parent, a containment cycle, a model key as content, an end that is
+  deleted), with the same reason. What only a layout can refuse is not known before it runs. A `SET` of `label`, `kind` or
+  `parentId` on a node the same query creates is folded into the node the patch adds (`changeNodes` names nodes that exist).
+
+*Known limits of step 1 (kept on purpose):* `DELETE r, a` without `DETACH` is refused when `a` still has `r` (conservative: Cypher
+accepts it when `r` goes in the same query); `idPrefix` defaults to `w{sequence}`, so a session restarted from a log or snapshot
+that resets the sequence can give the default ids of an earlier query again (a clash is refused, never applied: pass `idPrefix`).
+
 *Not built in step 1:* a shared (read-lock) path for `apply: false`; `queryWrite` in `arqlet-query-wasm` and `@arqlet/query` (the
 change needs the content's keys for deletes, which that module's payload does not give; the `arqlet_query_json::write` function exists
 for it); the estimate class of `queryWrite` (`estimate` does not know it); property tests (#385) and the Python oracle's write cases

@@ -226,7 +226,9 @@ pub fn build_change(
     let mut deleted_nodes: BTreeSet<String> = BTreeSet::new();
     let mut deleted_edges: BTreeSet<String> = BTreeSet::new();
     let mut detached: BTreeSet<String> = BTreeSet::new();
-    let mut created_ids: BTreeSet<String> = BTreeSet::new();
+    // Nodes and relationships are separate namespaces: a node and a relationship may share an id.
+    let mut created_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut created_edges: BTreeSet<String> = BTreeSet::new();
     let (mut next_node, mut next_edge) = (0usize, 0usize);
     // Per row: the id of each node the row's CREATE steps made (indexed by the n-th CreateNode step).
     for row in &rows {
@@ -249,7 +251,12 @@ pub fn build_change(
                         next_node += 1;
                         format!("{id_prefix}-n{}", next_node - 1)
                     });
-                    if !created_ids.insert(id.clone()) || exists_node(store, &id) {
+                    if !created_nodes.insert(id.clone()) {
+                        return Err(QueryError::runtime(format!(
+                            "CREATE of the node id {id} would create it more than once (an explicit id is created once per row, and once per CREATE in the query)"
+                        )));
+                    }
+                    if exists_node(store, &id) {
                         return Err(QueryError::runtime(format!(
                             "CREATE of a node whose id exists already: {id} (use MERGE once it is supported)"
                         )));
@@ -290,9 +297,9 @@ pub fn build_change(
                         next_edge += 1;
                         format!("{id_prefix}-e{}", next_edge - 1)
                     });
-                    if !created_ids.insert(id.clone()) {
+                    if !created_edges.insert(id.clone()) {
                         return Err(QueryError::runtime(format!(
-                            "CREATE of a relationship whose id is used twice in the query: {id}"
+                            "CREATE of the relationship id {id} would create it more than once (an explicit id is created once per row, and once per CREATE in the query)"
                         )));
                     }
                     change.counters.relationships_created += 1;
@@ -467,10 +474,18 @@ fn resolve_deletes(
         }
     }
     let mut explicit: BTreeSet<String> = BTreeSet::new();
+    let known_edges: BTreeSet<String> = if edges.is_empty() {
+        BTreeSet::new()
+    } else {
+        (0..store.edge_count() as u32)
+            .filter_map(|e| match store.edge_property(EdgeId(e), "id") {
+                Value::String(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    };
     for id in edges {
-        let known = (0..store.edge_count() as u32)
-            .any(|e| matches!(store.edge_property(EdgeId(e), "id"), Value::String(s) if s == id));
-        if !known {
+        if !known_edges.contains(&id) {
             return Err(QueryError::runtime(format!(
                 "DELETE of an unknown relationship: {id}"
             )));

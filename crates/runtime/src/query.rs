@@ -946,7 +946,9 @@ pub fn write_response(v: &Value) -> Value {
                 None | Some(Value::Null) => None,
                 Some(c) => Some(content_of(c)?),
             };
-            if v.get("apply").is_some_and(|a| a.as_bool() != Some(false)) {
+            if v.get("apply")
+                .is_some_and(|a| !a.is_null() && a.as_bool() != Some(false))
+            {
                 return Err("queryWrite without a session cannot apply: it answers the change; apply it with `change` on a session".into());
             }
             write_on(&snapshot, content.as_ref(), v)
@@ -1461,6 +1463,16 @@ fn answer_on(
         // the content can. (A removed id that is created again later must not inherit it, ADR 0039 section 4.)
         if let Some(c) = content {
             forget_removed(c, &mut answer);
+        }
+        // The change is judged against the model before it is answered, whether it is applied or not: an answer is a change
+        // that `patch` and `payload` accept (the reasons are theirs).
+        if let Some(patch) = answer["change"].get("patch").filter(|p| !p.is_null()) {
+            let patch: arqlet_model::GraphPatch =
+                serde_json::from_value(patch.clone()).map_err(|e| e.to_string())?;
+            crate::patch::check_patch(snapshot, &patch)?;
+        }
+        if let Some(payload) = answer["change"].get("payload").filter(|p| !p.is_null()) {
+            Content::validate_payload(payload)?;
         }
         return Ok(answer);
     }

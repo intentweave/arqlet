@@ -1316,8 +1316,17 @@ pub fn change_to_json(change: &arqlet_query::write::Change) -> Result<serde_json
     let (mut set_nodes, mut set_edges): (Fields, Fields) = (BTreeMap::new(), BTreeMap::new());
     let mut unset_nodes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut unset_edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // A node the query creates: `SET` of its fields (`label`, `kind`, `parentId`) belongs in the node that the patch adds, as
+    // `changeNodes` is applied before the additions (and names nodes that exist).
+    let created: BTreeMap<&str, usize> = change
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(at, n)| (n.id.as_str(), at))
+        .collect();
+    let mut new_nodes: Vec<J> = Vec::new();
     if !change.nodes.is_empty() {
-        let mut nodes = Vec::new();
+        let nodes = &mut new_nodes;
         for n in &change.nodes {
             let mut node = json!({"id": n.id, "kind": n.kind,
                 "label": n.label.clone().unwrap_or_else(|| n.id.clone())});
@@ -1332,7 +1341,6 @@ pub fn change_to_json(change: &arqlet_query::write::Change) -> Result<serde_json
                 }
             }
         }
-        patch.insert("nodes".into(), J::Array(nodes));
     }
     if !change.edges.is_empty() {
         let mut edges = Vec::new();
@@ -1357,7 +1365,24 @@ pub fn change_to_json(change: &arqlet_query::write::Change) -> Result<serde_json
     let (mut node_changes, mut edge_changes): (Fields, Fields) = (BTreeMap::new(), BTreeMap::new());
     for s in &change.sets {
         let (id, key) = (s.id.as_str(), s.key.as_str());
+        let made = (s.element == Element::Node)
+            .then(|| created.get(id).copied())
+            .flatten();
         match (s.element, key) {
+            (Element::Node, "label" | "kind" | "parentId") if made.is_some() => {
+                let node = &mut new_nodes[made.unwrap_or_default()];
+                let v = json_of(&s.value)?;
+                match (key, v) {
+                    ("parentId", J::Null) => {
+                        node.as_object_mut().map(|o| o.remove("parentId"));
+                    }
+                    ("parentId", v @ J::String(_)) | ("label" | "kind", v @ J::String(_)) => {
+                        node[key] = v;
+                    }
+                    ("parentId", _) => return Err("`parentId` must be a string or null".into()),
+                    _ => return Err(format!("`{key}` must be a string")),
+                }
+            }
             (Element::Node, "label" | "kind") => {
                 let J::String(text) = json_of(&s.value)? else {
                     return Err(format!("`{key}` must be a string"));
@@ -1404,6 +1429,9 @@ pub fn change_to_json(change: &arqlet_query::write::Change) -> Result<serde_json
                 }
             }
         }
+    }
+    if !new_nodes.is_empty() {
+        patch.insert("nodes".into(), J::Array(new_nodes));
     }
     let list = |m: Fields| -> Vec<J> {
         m.into_iter()

@@ -226,7 +226,108 @@ fn an_existing_id_is_an_error_not_a_merge_and_the_whole_query_fails() {
     let e = write("CREATE (:fn {id: 'ok1'}), (:fn {id: 'p0'})", "w1").unwrap_err();
     assert!(e.contains("exists already"), "{e}");
     let e = write("CREATE (:fn {id: 'a'}), (:fn {id: 'a'})", "w1").unwrap_err();
-    assert!(e.contains("exists already"), "{e}");
+    assert!(e.contains("more than once"), "{e}");
+    // An explicit id with several rows would be created once per row: refused, and not as if MERGE were the remedy.
+    let e = write("UNWIND [1, 2] AS i CREATE (:fn {id: 'a'})", "w1").unwrap_err();
+    assert!(e.contains("once per row") && !e.contains("MERGE"), "{e}");
+}
+
+#[test]
+fn nodes_and_relationships_are_separate_id_namespaces() {
+    let a = write(
+        "MATCH (a {id: 'p0'}) CREATE (n:fn {id: 'same'})-[:calls {id: 'same'}]->(a)",
+        "w1",
+    )
+    .unwrap();
+    let mut s = session();
+    assert_eq!(apply(&mut s, &a["change"])["ok"], true);
+}
+
+#[test]
+fn a_set_on_a_created_element_is_a_field_of_the_new_node() {
+    for apply_it in [false, true] {
+        let mut s = session();
+        let a = write_in(
+            &mut s,
+            json!({"query": "CREATE (n:A {id: 'z'}) SET n.label = 'x', n.kind = 'K', n.parentId = 'p0', n.owner = 'cy'",
+                "apply": apply_it, "idPrefix": "w1"}),
+        )
+        .unwrap();
+        let node = &a["change"]["patch"]["nodes"][0];
+        assert_eq!(
+            (
+                node["label"].as_str(),
+                node["kind"].as_str(),
+                node["parentId"].as_str()
+            ),
+            (Some("x"), Some("K"), Some("p0")),
+            "{a}"
+        );
+        assert!(a["change"]["patch"].get("changeNodes").is_none(), "{a}");
+        if !apply_it {
+            assert_eq!(apply(&mut s, &a["change"])["ok"], true);
+        }
+        let rows = s.run_value(&json!({"op": "query",
+            "query": "MATCH (n {id: 'z'}) RETURN n.label, n.kind, n.parentId, n.owner"}));
+        assert_eq!(rows["rows"], json!([["x", "K", "p0", "cy"]]), "{rows}");
+    }
+}
+
+/// `apply: false` answers no change that `apply: true` refuses: the same reason, and nothing changes.
+fn refused_alike(query: &str, word: &str) {
+    let mut s = session();
+    let before = (
+        state(&mut s),
+        s.run_value(&json!({"op": "summary", "scene": false})),
+    );
+    let mut errors = Vec::new();
+    for apply_it in [false, true] {
+        let e = write_in(
+            &mut s,
+            json!({"query": query, "apply": apply_it, "idPrefix": "w1"}),
+        )
+        .unwrap_err();
+        assert!(e.contains(word), "{query}: {e}");
+        errors.push(e);
+    }
+    assert_eq!(errors[0], errors[1], "{query}");
+    assert_eq!(
+        (
+            state(&mut s),
+            s.run_value(&json!({"op": "summary", "scene": false}))
+        ),
+        before,
+        "{query}"
+    );
+}
+
+#[test]
+fn a_change_the_model_refuses_is_refused_by_apply_false_too() {
+    // An edge id the store has.
+    refused_alike(
+        "MATCH (a {id: 'p0'}), (b {id: 'p1'}) CREATE (a)-[:calls {id: 'par1'}]->(b)",
+        "par1",
+    );
+    // A parent that does not exist.
+    refused_alike("CREATE (:A {id: 'z', parentId: 'nowhere'})", "nowhere");
+    // A parent the same query deletes.
+    refused_alike(
+        "MATCH (p {id: 'p2/f3'}) CREATE (:A {id: 'z', parentId: 'p2/f3'}) DETACH DELETE p",
+        "p2/f3",
+    );
+    // A containment cycle.
+    refused_alike(
+        "MATCH (a {id: 'p0'}), (b {id: 'p0/f1'}) SET a.parentId = b.id",
+        "ycle",
+    );
+    // A model key on a relationship is a field, not content.
+    refused_alike("MATCH ()-[r {id: 'par1'}]->() SET r.label = 'x'", "label");
+    refused_alike("MATCH ()-[r {id: 'par1'}]->() SET r.kind = 'x'", "kind");
+    // An edge at a node the query deletes.
+    refused_alike(
+        "MATCH (a {id: 'p2/f3'}), (b {id: 'p0'}) CREATE (a)-[:calls {id: 'ez'}]->(b) DETACH DELETE a",
+        "Missing source: ez",
+    );
 }
 
 #[test]
@@ -503,6 +604,19 @@ fn created_ids_default_to_the_sequence_and_are_the_same_in_every_session() {
         json!({"query": "UNWIND [1, 2] AS i CREATE (:fn {label: 'x'})", "apply": true}),
     )
     .unwrap();
+}
+
+#[test]
+fn a_null_apply_is_false_without_a_session_too() {
+    let mut s = session();
+    let snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    for apply in [json!(null), json!(false)] {
+        let a = arqlet_runtime::query::write_response(
+            &json!({"op": "queryWrite", "snapshot": snapshot,
+            "query": "CREATE (:fn {id: 'z'})", "apply": apply}),
+        );
+        assert_eq!(a["ok"], true, "{a}");
+    }
 }
 
 #[test]
