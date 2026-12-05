@@ -492,6 +492,25 @@ impl EngineSession {
         answer
     }
 
+    /// Provisional (#376): `find` or `details` of a lens view, in the lens's terms (`overview::reads`), from the overview's hierarchy and
+    /// the source's `content`.
+    pub(crate) fn lens_read(
+        &self,
+        op: &str,
+        request: &Value,
+        content: &crate::content::Content,
+    ) -> Result<Value, String> {
+        match op {
+            "find" => self.overview.lens_find(request, content),
+            _ => self.overview.lens_details(request, content),
+        }
+    }
+
+    /// Provisional (#356): the places of the last overview, to carry into another view (`overview::carry_nodes`).
+    pub(crate) fn overview_carry_nodes(&self) -> Result<Value, String> {
+        self.overview.carry_nodes()
+    }
+
     pub(crate) fn overview_state(&self) -> Option<Value> {
         self.overview.export_state()
     }

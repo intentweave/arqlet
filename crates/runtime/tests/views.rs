@@ -1132,3 +1132,32 @@ fn a_view_rebuilt_from_a_descriptor_after_a_catch_up_with_dropped_edits_answers_
         );
     }
 }
+
+/// `focus` and `depth` are fields of a lens descriptor only: a layered descriptor that carries one is refused with the
+/// unknown-field error (#442 review), and changes nothing in the store.
+#[test]
+fn a_layered_descriptor_refuses_focus_and_depth() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &graph(6, 20));
+    let (view, _) = open_view(&store, source, 12, None);
+    let d = parse(&store.view_run(view, &json!({"op": "descriptor"}).to_string()));
+    let descriptor = d["descriptor"].clone();
+    assert!(
+        descriptor.get("focus").is_none() && descriptor.get("depth").is_none(),
+        "{d}"
+    );
+    for (field, value) in [("focus", json!("f1")), ("depth", json!(1))] {
+        let mut bad = descriptor.clone();
+        bad[field] = value;
+        let answer = parse(&store.open_view(source, &json!({"descriptor": bad}).to_string()));
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!(format!("Unknown descriptor field `{field}`")),
+            "{answer}"
+        );
+    }
+    // The plain descriptor still opens.
+    let (_, answer) = open_view(&store, source, 12, None);
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+}

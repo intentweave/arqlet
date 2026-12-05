@@ -119,6 +119,25 @@ pub fn graph_beside(g: &Graph, other: Option<&Graph>) -> usize {
     nodes + edges + ports + edge_ports + buses + memberships
 }
 
+/// The heap of an overview's cluster hierarchy (ids, parents, children, edges, weights, links).
+pub fn hierarchy(h: &arqlet_layout::overview::Hierarchy) -> usize {
+    h.ids.heap_bytes()
+        + h.parent.capacity() * size_of::<Option<usize>>()
+        + h.children.capacity() * size_of::<Vec<usize>>()
+        + h.children
+            .iter()
+            .map(|c| c.capacity() * size_of::<usize>())
+            .sum::<usize>()
+        + h.roots.capacity() * size_of::<usize>()
+        + h.edges.capacity() * size_of::<(usize, usize)>()
+        + h.weights.capacity() * size_of::<f64>()
+        + h.links.capacity() * size_of::<Vec<(usize, usize, f64)>>()
+        + h.links
+            .iter()
+            .map(|l| l.capacity() * size_of::<(usize, usize, f64)>())
+            .sum::<usize>()
+}
+
 /// The heap of a graph's index: the id map (each id copied once more, unless the index keeps the graph instead: then the
 /// table of node positions) and the per-node and per-edge vectors.
 pub fn index(i: &GraphIndex) -> usize {

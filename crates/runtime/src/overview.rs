@@ -6,12 +6,15 @@ use arqlet_layout::overview::{
     Previous,
 };
 use arqlet_model::{
-    validate, ConfigSet, Graph, OverBudget, Overview, OverviewConfig, OverviewContainerStats,
-    OverviewContinuation, OverviewFill, OverviewIntent, OverviewMovement, OverviewPlace,
-    OverviewPositions, OverviewRepresentation, OverviewStats, OverviewWork,
+    validate, ConfigSet, DetailsAnswer, EdgeDetails, FindAnswer, FindMatch, Graph, NodeDetails,
+    OverBudget, Overview, OverviewConfig, OverviewContainerStats, OverviewContinuation,
+    OverviewFill, OverviewIntent, OverviewMovement, OverviewPlace, OverviewPositions,
+    OverviewRepresentation, OverviewStats, OverviewWork,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod reads;
 
 /// The largest graph the operation accepts (nodes). A guard against unbounded requests, not a measured limit.
 pub const MAX_OVERVIEW_NODES: usize = 1_000_000;
@@ -684,10 +687,11 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         }
         None => v,
     };
+    refuse_string_groups(v)?;
     let options = options_of(v)?;
     let work = work_of(v)?;
     let mut budget = budget_of(work);
-    let (graph, h, from_places) = hierarchy_of(&graph, v, &options, &mut budget)?;
+    let (graph, h, from_places) = hierarchy_of(&graph, None, v, &options, &mut budget)?;
     lay_out(
         &graph,
         &h,
@@ -820,6 +824,134 @@ pub(crate) fn check_lens(name: &str, definition: &Value) -> Result<(), String> {
     resolve_lens(&json!({"lens": name, "lenses": lenses}), None).map(|_| ())
 }
 
+/// Provisional (#376): the places (`x`, `y`, `r`, as answered) of an overview's last layout, as numbers (a JSON value of them costs
+/// about 32 bytes a number).
+#[derive(Default, PartialEq)]
+struct Places {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    r: Vec<f64>,
+}
+
+impl Places {
+    fn json(&self) -> Value {
+        json!({"x": self.x, "y": self.y, "r": self.r})
+    }
+
+    fn column(&self, key: &str) -> Value {
+        match key {
+            "x" => json!(self.x),
+            "y" => json!(self.y),
+            _ => json!(self.r),
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        (self.x.capacity() + self.y.capacity() + self.r.capacity()) * std::mem::size_of::<f64>()
+    }
+}
+
+/// Provisional (#376): the graph with the groups a hierarchy was made on, as far as the overview reads it afterwards (the nodes' kind,
+/// label and shape, the resolved edges, the number of edges). `Shared` is what a session keeps when the hierarchy's first nodes are
+/// those of the graph it holds: the groups and references the lens added and the positions of the resolved edges, and no copy of the
+/// graph's nodes or edges; `Owned` is the whole graph with its groups (a one-off request, a graph whose buses were expanded).
+pub(crate) enum Grouped {
+    Owned(Graph),
+    Shared {
+        base: std::sync::Arc<Graph>,
+        /// The nodes after those of `base`: references and groups.
+        tail: Vec<arqlet_model::Node>,
+        /// The positions in `base.edges` of the resolved edges (`Hierarchy::edges`, in order).
+        resolved: Vec<u32>,
+    },
+}
+
+impl Grouped {
+    fn nodes(&self) -> impl Iterator<Item = &arqlet_model::Node> + '_ {
+        let (head, tail): (&[arqlet_model::Node], &[arqlet_model::Node]) = match self {
+            Grouped::Owned(g) => (&g.nodes, &[]),
+            Grouped::Shared { base, tail, .. } => (&base.nodes, tail),
+        };
+        head.iter().chain(tail.iter())
+    }
+
+    fn edge_count(&self) -> usize {
+        match self {
+            Grouped::Owned(g) => g.edges.len(),
+            Grouped::Shared { base, .. } => base.edges.len(),
+        }
+    }
+
+    fn resolved_edges(&self) -> Vec<&arqlet_model::Edge> {
+        match self {
+            Grouped::Owned(g) => overview::resolved_edges(g),
+            Grouped::Shared { base, resolved, .. } => {
+                resolved.iter().map(|&i| &base.edges[i as usize]).collect()
+            }
+        }
+    }
+
+    fn bus_flags(&self) -> Vec<bool> {
+        self.nodes()
+            .map(|n| n.shape == arqlet_model::NodeShape::BusLine)
+            .collect()
+    }
+
+    /// The heap held beyond the shared graph.
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Grouped::Owned(g) => crate::memory::graph(g),
+            Grouped::Shared { tail, resolved, .. } => {
+                tail.capacity() * std::mem::size_of::<arqlet_model::Node>()
+                    + tail
+                        .iter()
+                        .map(|n| {
+                            n.id.capacity()
+                                + n.kind.capacity()
+                                + n.label.capacity()
+                                + n.parent_id.as_ref().map_or(0, |p| p.capacity())
+                        })
+                        .sum::<usize>()
+                    + resolved.capacity() * std::mem::size_of::<u32>()
+            }
+        }
+    }
+
+    /// The groups of `graph` (made on `base`) kept beside `base` instead of as a copy, and the hierarchy's ids named by index, when
+    /// the first nodes of both are `base`'s; unchanged otherwise.
+    fn sharing(
+        graph: Graph,
+        h: &mut overview::Hierarchy,
+        base: Option<&std::sync::Arc<Graph>>,
+    ) -> Grouped {
+        let Some(base) = base else {
+            return Grouped::Owned(graph);
+        };
+        let n = base.nodes.len();
+        let same = graph.nodes.len() >= n
+            && graph.edges.len() == base.edges.len()
+            && graph.ports.is_empty()
+            && graph.nodes.iter().zip(&base.nodes).all(|(a, b)| {
+                a.id == b.id && a.kind == b.kind && a.label == b.label && a.shape == b.shape
+            });
+        if !same || !h.ids.share(base) {
+            return Grouped::Owned(graph);
+        }
+        let resolved = overview::resolved_edge_positions(&graph)
+            .into_iter()
+            .map(|i| i as u32)
+            .collect();
+        let mut tail = graph.nodes;
+        tail.drain(..n);
+        tail.shrink_to_fit();
+        Grouped::Shared {
+            base: base.clone(),
+            tail,
+            resolved,
+        }
+    }
+}
+
 /// The graph of a request, checked.
 pub(crate) fn graph_of(v: &Value) -> Result<Graph, String> {
     // Read from the value in place: a clone of it first would hold the graph's JSON twice (#263).
@@ -866,26 +998,61 @@ fn without_graph(v: &Value) -> Value {
 
 /// The options the cluster hierarchy depends on (and nothing else): a session lays out again on the hierarchy it has
 /// while they stay the same.
+/// The groups, which are most of a lens's weight, are kept as their digest (length and hash of their text): a key that held them
+/// would hold a copy of them beside the lens's own, twice (the session's key and the last layout's).
 fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     json!({
         "communities": options.communities,
         "communityAlgorithm": options.detection.algorithm,
         "communityResolution": options.detection.resolution,
         "satellites": options.satellites,
-        "groups": v["options"].get("groups"),
+        "groups": v["options"].get("groups").map(groups_digest),
         "compressGroups": v["options"].get("compressGroups"),
         "hubs": v["options"].get("hubs"),
     })
+}
+
+/// Provisional (#376): a request's `groups` must be the object the data gives, never a string: a string is the digest form
+/// `groups_digest` makes internally, and a request that passed it through would match a hierarchy by digest unchecked.
+fn refuse_string_groups(v: &Value) -> Result<(), String> {
+    match v["options"].get("groups") {
+        Some(Value::String(_)) => Err("Overview option groups must be an object mapping node ids to a path (or to a list of paths); a string is refused".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Provisional (#376): the digest of a groups value, as a string `g:<length>:<hash>` of its text.
+fn groups_digest(groups: &Value) -> Value {
+    match groups {
+        Value::String(s) if s.starts_with("g:") => groups.clone(),
+        _ => {
+            let text = groups.to_string();
+            json!(format!(
+                "g:{}:{:016x}",
+                text.len(),
+                arqlet_model::ids::hash_id(&text)
+            ))
+        }
+    }
+}
+
+/// A hierarchy key as an older snapshot wrote it (with the groups in it) in the form `hierarchy_key` makes.
+fn compact_key(mut key: Value) -> Value {
+    if let Some(groups) = key.get_mut("groups").filter(|g| !g.is_null()) {
+        *groups = groups_digest(groups);
+    }
+    key
 }
 
 /// The graph with the groups the data gives, and its cluster hierarchy: with `start.nodes`, the clusters of those
 /// places continue (`clusters_by_id`). Louvain runs within `budget` (#211).
 fn hierarchy_of(
     graph: &Graph,
+    shared: Option<&std::sync::Arc<Graph>>,
     v: &Value,
     options: &OverviewOptions,
     budget: &mut Budget,
-) -> Result<(Graph, overview::Hierarchy, Option<FromPlaces>), String> {
+) -> Result<(Grouped, overview::Hierarchy, Option<FromPlaces>), String> {
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
@@ -960,7 +1127,9 @@ fn hierarchy_of(
             options.satellites,
             budget,
         )?;
-        return Ok((graph, h, Some((places, kept, given))));
+        let mut h = h;
+        let grouped = Grouped::sharing(graph, &mut h, shared);
+        return Ok((grouped, h, Some((places, kept, given))));
     }
     let h = overview::with_satellites(
         overview::with_communities_within(
@@ -972,14 +1141,16 @@ fn hierarchy_of(
         )?,
         options.satellites,
     )?;
-    Ok((graph, h, None))
+    let mut h = h;
+    let grouped = Grouped::sharing(graph, &mut h, shared);
+    Ok((grouped, h, None))
 }
 
 /// Lays out a hierarchy (of `graph`, with its groups) as the request `v` says (options, hints, representation). With a
 /// work budget (#211; its request and the budget the clustering left), the containers are arranged within it and the
 /// answer reports the work.
 fn lay_out(
-    graph: &Graph,
+    graph: &Grouped,
     h: &overview::Hierarchy,
     from_places: Option<&FromPlaces>,
     v: &Value,
@@ -1011,11 +1182,7 @@ fn lay_out(
     let mut options = options.clone();
     if rows_wanted {
         options.rows.clear();
-        let bus: Vec<bool> = graph
-            .nodes
-            .iter()
-            .map(|n| n.shape == arqlet_model::NodeShape::BusLine)
-            .collect();
+        let bus = graph.bus_flags();
         let is_bus = |i: usize| bus.get(i).copied().unwrap_or(false);
         for &(a, b) in &h.edges {
             if is_bus(a) && !is_bus(b) {
@@ -1132,8 +1299,7 @@ fn lay_out(
     let mut kind_index: BTreeMap<&str, u32> = BTreeMap::new();
     // Clusters the overview added are of kind `community`.
     let kind: Vec<u32> = graph
-        .nodes
-        .iter()
+        .nodes()
         .map(|node| node.kind.as_str())
         .chain(std::iter::repeat_n("community", h.ids.len() - h.real))
         .map(|k| {
@@ -1144,11 +1310,11 @@ fn lay_out(
         })
         .collect();
     let representation = representation_of(v, h, &kinds)?;
-    let labels: Vec<&str> = graph.nodes.iter().map(|n| n.label.as_str()).collect();
+    let labels: Vec<&str> = graph.nodes().map(|n| n.label.as_str()).collect();
     // Kinds as a table in order of first use, as for nodes; weights only when an edge counts more than once.
     let (mut edge_kinds, mut edge_kind, mut edge_weight) = (None, None, None);
     if edge_data {
-        let resolved = overview::resolved_edges(graph);
+        let resolved = graph.resolved_edges();
         let mut table: Vec<String> = Vec::new();
         let mut at: BTreeMap<&str, u32> = BTreeMap::new();
         edge_kind = Some(
@@ -1170,7 +1336,8 @@ fn lay_out(
     }
     // `edgeIds` (#241): the resolved edges' ids, indexed as `edges`.
     let edge_ids = flag_of(v, "edgeIds")?.then(|| {
-        overview::resolved_edges(graph)
+        graph
+            .resolved_edges()
             .iter()
             .map(|e| e.id.clone())
             .collect::<Vec<String>>()
@@ -1207,7 +1374,7 @@ fn lay_out(
     let mut overview = Overview {
         schema_version: 1,
         representation,
-        ids: h.ids.clone(),
+        ids: h.ids.to_vec(),
         // Each node's label, so that a viewer names nodes as the data does; the clusters the overview added are named
         // after their most connected member (`cluster_labels`).
         labels: labels
@@ -1222,16 +1389,23 @@ fn lay_out(
         root_radius,
         kinds: kinds.iter().map(|k| k.to_string()).collect(),
         kind,
-        bus_lines: overview::bus_lines(graph, &h.parent, &h.edges, &o.x, &o.y, options.node_radius)
-            .into_iter()
-            .map(|mut l| {
-                for v in [&mut l.x1, &mut l.y1, &mut l.x2, &mut l.y2] {
-                    *v = round(*v);
-                }
-                l.feet.iter_mut().for_each(|v| *v = round(*v));
-                l
-            })
-            .collect(),
+        bus_lines: overview::bus_lines(
+            graph.bus_flags(),
+            &h.parent,
+            &h.edges,
+            &o.x,
+            &o.y,
+            options.node_radius,
+        )
+        .into_iter()
+        .map(|mut l| {
+            for v in [&mut l.x1, &mut l.y1, &mut l.x2, &mut l.y2] {
+                *v = round(*v);
+            }
+            l.feet.iter_mut().for_each(|v| *v = round(*v));
+            l
+        })
+        .collect(),
         edges,
         links,
         stats: OverviewStats {
@@ -1240,7 +1414,7 @@ fn lay_out(
             communities: count(h.ids.len() - h.real),
             levels: count(levels.len()),
             edges: count(h.edges.len()),
-            unresolved_edges: count(graph.edges.len() - h.edges.len()),
+            unresolved_edges: count(graph.edge_count() - h.edges.len()),
             overlaps: count(o.overlaps),
         },
         edge_kinds,
@@ -1435,20 +1609,20 @@ pub struct OverviewSession {
     graph: Option<std::sync::Arc<Graph>>,
     /// The options the hierarchy depends on, the graph with its groups, the hierarchy, and whether its clusters are
     /// those of places by id (`start.nodes`) instead of the graph's own.
-    hierarchy: Option<(Value, Graph, overview::Hierarchy, bool)>,
+    hierarchy: Option<(Value, Grouped, overview::Hierarchy, bool)>,
     /// The clustering work of that hierarchy (#211), charged again when a request with a work budget reuses it, and
     /// whether its clustering was complete (a hierarchy with containers the budget left unsplit is not reused).
     clustering: (u64, bool),
     /// The cluster options and the positions (`x`, `y`, `r`, as answered) of the last layout, and whether it was
     /// answered with the edges' data and with the containers' stats (`edgeData`, `containerStats`).
-    last: Option<(Value, Value, (bool, bool, bool, bool))>,
+    last: Option<(Value, Places, (bool, bool, bool, bool))>,
     /// The numbers of the last answer to a request with `columns: true`; dropped by the next request.
     columns: Option<crate::columns::OverviewColumns>,
     /// Provisional (ADR 0034): the lenses (name → `groups`) the last request that gave `lenses` registered.
     lenses: Option<Value>,
     /// Provisional (#430): the ids and parents of the clusters a restored session continues from while it has built no
     /// hierarchy yet (`restore`); `places_to_carry` reads them as it reads the hierarchy's. Dropped when a hierarchy is built.
-    restored: Option<(Vec<String>, Vec<Option<usize>>)>,
+    restored: Option<(overview::Ids, Vec<Option<usize>>)>,
 }
 
 impl OverviewSession {
@@ -1464,13 +1638,14 @@ impl OverviewSession {
             .as_ref()
             .filter(|g| !shared.is_some_and(|s| std::sync::Arc::ptr_eq(s, g)))
             .map_or(0, |g| crate::memory::graph(g))
-            + self.hierarchy.as_ref().map_or(0, |(options, graph, ..)| {
-                crate::memory::value(options) + crate::memory::graph(graph)
+            + self.hierarchy.as_ref().map_or(0, |(options, graph, h, _)| {
+                crate::memory::value(options) + graph.heap_bytes() + crate::memory::hierarchy(h)
             })
             + self.lenses.as_ref().map_or(0, crate::memory::value)
-            + self.last.as_ref().map_or(0, |(a, b, _)| {
-                crate::memory::value(a) + crate::memory::value(b)
-            })
+            + self
+                .last
+                .as_ref()
+                .map_or(0, |(a, b, _)| crate::memory::value(a) + b.heap_bytes())
     }
 
     /// Whether the session has a graph for an overview.
@@ -1514,6 +1689,9 @@ impl OverviewSession {
         graph: Option<std::sync::Arc<Graph>>,
         threads: usize,
     ) -> Value {
+        if let Err(e) = refuse_string_groups(v) {
+            return json!({"ok": false, "error": e});
+        }
         self.columns = None;
         let columnar = v["columns"].as_bool() == Some(true);
         match self.overview(v, graph, threads) {
@@ -1544,14 +1722,14 @@ impl OverviewSession {
     /// (indices). `None` before the first overview.
     pub fn export_state(&self) -> Option<Value> {
         let (key, last, flags) = self.last.as_ref()?;
-        let (ids, parents): (&Vec<String>, &Vec<Option<usize>>) =
+        let (ids, parents): (&overview::Ids, &Vec<Option<usize>>) =
             match (&self.hierarchy, &self.restored) {
                 (Some((_, _, h, _)), _) => (&h.ids, &h.parent),
                 (None, Some((ids, parents))) => (ids, parents),
                 (None, None) => return None,
             };
-        Some(json!({"key": key, "last": last,
-            "flags": [flags.0, flags.1, flags.2, flags.3], "ids": ids, "parents": parents}))
+        Some(json!({"key": key, "last": last.json(),
+            "flags": [flags.0, flags.1, flags.2, flags.3], "ids": ids.to_vec(), "parents": parents}))
     }
 
     /// Provisional (#430): the session of `export_state` again on `graph` (the graph the state was made on; the caller checks it).
@@ -1565,29 +1743,39 @@ impl OverviewSession {
         let ids: Vec<String> = serde_json::from_value(state["ids"].clone()).map_err(|_| bad())?;
         let parents: Vec<Option<usize>> =
             serde_json::from_value(state["parents"].clone()).map_err(|_| bad())?;
-        let last = state["last"].clone();
+        let given = &state["last"];
         // A snapshot comes from a host: every parent must name another cluster and every place must be a number, or
         // a later request that carries the places would index past the clusters.
-        let sized = |k: &str| {
-            last[k]
-                .as_array()
-                .is_some_and(|a| a.len() == ids.len() && a.iter().all(Value::is_number))
+        let column = |k: &str| -> Option<Vec<f64>> {
+            let a = given[k].as_array().filter(|a| a.len() == ids.len())?;
+            a.iter().map(Value::as_f64).collect()
         };
+        let (x, y, r) = (column("x"), column("y"), column("r"));
         let parents_valid = parents
             .iter()
             .enumerate()
             .all(|(i, p)| p.is_none_or(|p| p < ids.len() && p != i));
-        if parents.len() != ids.len() || !parents_valid || !(sized("x") && sized("y") && sized("r"))
-        {
+        let (Some(x), Some(y), Some(r)) = (x, y, r) else {
+            return Err(bad());
+        };
+        if parents.len() != ids.len() || !parents_valid {
             return Err(bad());
         }
+        let last = Places { x, y, r };
         self.graph = Some(graph);
         self.hierarchy = None;
         self.clustering = (0, false);
         self.columns = None;
-        self.last = Some((state["key"].clone(), last, flags));
-        self.restored = Some((ids, parents));
+        self.last = Some((compact_key(state["key"].clone()), last, flags));
+        self.restored = Some((ids.into(), parents));
         Ok(())
+    }
+
+    /// Provisional (#356): the places by id of the last overview with each node's parent, as `start: {carry: true}` continues from them
+    /// (the `start.nodes` of a request); an error before the first overview.
+    pub(crate) fn carry_nodes(&self) -> Result<Value, String> {
+        self.places_to_carry(&json!({"start": {"carry": true}}), false)?
+            .ok_or_else(|| "No overview to continue from".into())
     }
 
     /// The places by id of the last overview, with each node's parent, for a request whose `start` gives no positions and
@@ -1614,7 +1802,7 @@ impl OverviewSession {
             .iter()
             .enumerate()
             .map(|(i, id)| {
-                let mut place = json!({"x": last["x"][i], "y": last["y"][i], "r": last["r"][i]});
+                let mut place = json!({"x": last.x[i], "y": last.y[i], "r": last.r[i]});
                 if let Some(p) = parent[i] {
                     place["parent"] = json!(ids[p]);
                 }
@@ -1657,6 +1845,8 @@ impl OverviewSession {
             }
             (None, registered) => (v, registered),
         };
+        // Also the groups a lens gives: checked before the session's hierarchy key is computed from them.
+        refuse_string_groups(v)?;
         // A focus continues from the last overview by id, as `start: {carry: true}` (ADR 0034).
         let focused;
         let v = if focus_of(v)?.is_some() && v.get("start").is_none() {
@@ -1701,7 +1891,7 @@ impl OverviewSession {
             budget.accept("clustering", clustered);
             None
         } else {
-            Some(hierarchy_of(graph, v, &options, &mut budget)?)
+            Some(hierarchy_of(graph, Some(graph), v, &options, &mut budget)?)
         };
         let clustering = (budget.clustering, !budget.exhausted);
         let (grouped, h, from_places) = match (&built, &self.hierarchy) {
@@ -1727,7 +1917,7 @@ impl OverviewSession {
                         }
                     };
                 for key in ["x", "y", "r"] {
-                    start.insert(key.into(), last[key].clone());
+                    start.insert(key.into(), last.column(key));
                 }
             }
         }
@@ -1761,7 +1951,11 @@ impl OverviewSession {
         // Accepted: keep what the next request builds on.
         let last = (
             key.clone(),
-            json!({"x": overview.x, "y": overview.y, "r": overview.r}),
+            Places {
+                x: overview.x.clone(),
+                y: overview.y.clone(),
+                r: overview.r.clone(),
+            },
             edge_data,
         );
         if let Some((g, h, from_places)) = built {
@@ -1777,5 +1971,93 @@ impl OverviewSession {
         }
         self.last = Some(last);
         Ok((overview, same_clusters))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session keeps the groups beside the graph it holds and names the graph's nodes by index (#376): no copy of the nodes.
+    #[test]
+    fn a_session_with_groups_keeps_no_copy_of_the_graphs_nodes() {
+        let nodes: Vec<Value> = (0..30)
+            .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+            .collect();
+        let edges: Vec<Value> = (0..30)
+            .map(|i| json!({"id": format!("e{i}"), "kind": "call", "source": format!("n{i}"), "target": format!("n{}", (i * 7 + 1) % 30)}))
+            .collect();
+        let groups: serde_json::Map<String, Value> = (0..30)
+            .map(|i| (format!("n{i}"), json!([format!("g{}", i % 3)])))
+            .collect();
+        let mut session = OverviewSession::default();
+        let answer = session.run(
+            &json!({"graph": {"nodes": nodes, "edges": edges}, "options": {"communities": 0, "groups": groups}}),
+            1,
+        );
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        let (_, grouped, h, _) = session.hierarchy.as_ref().unwrap();
+        match grouped {
+            Grouped::Shared { tail, resolved, .. } => {
+                assert_eq!((tail.len(), resolved.len()), (3, 30));
+            }
+            Grouped::Owned(_) => panic!("the hierarchy copied the graph"),
+        }
+        // Its ids: the graph's by index, the three groups its own.
+        assert_eq!(h.ids.len(), 33);
+        assert!(h.ids.heap_bytes() < 33 * 24, "{}", h.ids.heap_bytes());
+        assert_eq!(h.ids[5], "n5");
+    }
+
+    /// A request whose `groups` is a string (a digest, `g:<len>:<hash>`, or any other text) is refused, and the session keeps
+    /// what it had: the hierarchy key is not computed from it, so no hierarchy is reused by digest (#442 review).
+    #[test]
+    fn an_overview_request_with_string_groups_is_refused_and_changes_nothing() {
+        let nodes: Vec<Value> = (0..12)
+            .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+            .collect();
+        let edges: Vec<Value> = (0..12)
+            .map(|i| json!({"id": format!("e{i}"), "kind": "call", "source": format!("n{i}"), "target": format!("n{}", (i + 1) % 12)}))
+            .collect();
+        let groups: serde_json::Map<String, Value> = (0..12)
+            .map(|i| (format!("n{i}"), json!([format!("g{}", i % 2)])))
+            .collect();
+        let graph = json!({"nodes": nodes, "edges": edges});
+        let mut session = OverviewSession::default();
+        let first = session.run(
+            &json!({"graph": graph, "options": {"communities": 0, "groups": groups}}),
+            1,
+        );
+        assert_eq!(first["ok"], json!(true), "{first}");
+        let before = session.export_state();
+        let digest = groups_digest(&json!(groups));
+        for given in [digest, json!("g:3:0000000000000000"), json!("text")] {
+            let answer = session.run(
+                &json!({"options": {"communities": 0, "groups": given}, "start": {"carry": true}}),
+                1,
+            );
+            assert_eq!(answer["ok"], json!(false), "{answer}");
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("groups must be an object"),
+                "{answer}"
+            );
+            assert_eq!(session.export_state(), before);
+        }
+        // The same refusal for the stateless operation.
+        let stateless = overview_response(
+            &json!({"graph": {"nodes": [], "edges": []}, "options": {"groups": "g:0:0"}}),
+            1,
+        );
+        assert_eq!(stateless["ok"], json!(false), "{stateless}");
+        assert!(
+            stateless["error"]
+                .as_str()
+                .unwrap()
+                .contains("groups must be an object"),
+            "{stateless}"
+        );
     }
 }

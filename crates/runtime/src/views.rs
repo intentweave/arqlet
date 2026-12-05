@@ -766,6 +766,12 @@ pub struct ViewState {
     pub lens_def: Option<Arc<Value>>,
     /// Provisional (#430): the last `overview` request of a lens view (without graph, lens, places or per-answer flags).
     pub overview: Option<Value>,
+    /// Provisional (#356): the node a lens view looks at: the last `focus` an `overview` request gave it (`null` clears it). Kept
+    /// per view, not as a field of the last request; part of the descriptor.
+    pub focus: Option<String>,
+    /// Provisional (#356): the cut depth of a lens view: the last `depth` an `overview` request gave it (`null` clears it); the groups
+    /// below it fold into their ancestor, as the lens's own `depth` does (the smaller of the two cuts). Part of the descriptor.
+    pub depth: Option<u64>,
 }
 
 /// One view of a source. Provisional.
@@ -1039,6 +1045,9 @@ impl View {
         let map = descriptor
             .as_object()
             .ok_or_else(|| failed("A descriptor must be an object".into()))?;
+        // `focus` and `depth` are fields of a lens descriptor only (its state_of_lens); a layered one refuses them.
+        let lens_descriptor = map.get("lensKey").and_then(Value::as_str).is_some()
+            && map.get("lens").and_then(Value::as_str).is_some();
         const KNOWN: [&str; 14] = [
             "descriptorVersion",
             "source",
@@ -1055,7 +1064,10 @@ impl View {
             "lensKey",
             "overview",
         ];
-        if let Some(extra) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        if let Some(extra) = map.keys().find(|k| {
+            !KNOWN.contains(&k.as_str())
+                && !(lens_descriptor && matches!(k.as_str(), "focus" | "depth"))
+        }) {
             return Err(failed(format!("Unknown descriptor field `{extra}`")));
         }
         if map.get("descriptorVersion") != Some(&json!(DESCRIPTOR_VERSION)) {
@@ -1131,6 +1143,8 @@ impl View {
             lens_key: None,
             lens_def: None,
             overview: None,
+            focus: None,
+            depth: None,
         })
     }
 

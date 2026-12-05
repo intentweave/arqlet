@@ -94,6 +94,10 @@ export function workerRun(worker, {onPublication} = {}) {
       // Provisional (#430): a lens view's overview and snapshot.
       overview: (request = {}, init) => post({view: viewId, request: {op: 'overview', ...request}}, init),
       exportLens: ({full} = {}, init) => post({view: viewId, request: {op: 'exportLens', ...(full ? {full: true} : {})}}, init),
+      // Provisional (#376): `find`, `details` (in the lens's terms) and `query` (answered by the source) on a lens view.
+      find: (request, init) => post({view: viewId, request: {op: 'find', ...request}}, init),
+      details: (request, init) => post({view: viewId, request: {op: 'details', ...request}}, init),
+      query: (request, init) => post({view: viewId, request: {op: 'query', ...request}}, init),
       close: () => post({view: viewId, close: true}),
     });
     return {
@@ -104,10 +108,10 @@ export function workerRun(worker, {onPublication} = {}) {
       // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
       setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
       exportLenses: ({full} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {})}}),
-      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot} = {}) => {
+      openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, selection, catchUp, layoutOn, overview, snapshot, carryFrom} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
           ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
-          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {})}});
+          ...(overview ? {overview} : {}), ...(snapshot ? {snapshot} : {}), ...(carryFrom === undefined ? {} : {carryFrom})}});
         if (!answer.ok) {
           if (answer.unknown === 'view' || answer.stale) return answer;
           throw Error(answer.error);

@@ -3,7 +3,7 @@
 // lay out, switch, export and import them, against a session that holds the lens.
 //
 //   node packages/node/build.mjs --profile fast
-//   UV_THREADPOOL_SIZE=16 node benchmarks/lenses-as-views.mjs --graph benchmarks/datasets/synthetic-100k.json > results.jsonl
+//   UV_THREADPOOL_SIZE=16 node benchmarks/lenses-as-views.mjs --graph benchmarks/datasets/synthetic-100k.json [--memory-only] > results.jsonl
 //
 // The graph is read from a `generate.py` dataset and flattened: its leaves (`n*`) without containers, edges between them only
 // (unresolved edges and edges to containers are left out). Three lenses group the leaves three ways (by the dataset's own
@@ -70,6 +70,10 @@ for (const name of names) {
   line({what: 'lens view', lens: name, views: views.length, openMs: opened, openHeapMB: mb(openHeap),
     firstOverviewMs: laid, heapAfterOverviewMB: mb((heap = await live()) - idle), drawingBytes: size(answer.overview), totalHeapMB: mb(heap - afterSource)});
 }
+
+// `--memory-only` stops here (the source and the lens views' memory and first overviews; for graphs of 500k and more, where the
+// rest takes long).
+if (args.includes('--memory-only')) process.exit(0);
 
 // Switching: the host keeps the drawings it was given, so a switch between open lens views costs it nothing; asking the engine for the
 // kept drawing of an open view is `exportLens`. A session holding one lens pays an overview to show another.

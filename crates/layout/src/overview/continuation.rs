@@ -172,8 +172,9 @@ fn was<'a>(
 
 /// The index of every node of the graph by id.
 fn nodes_of(h: &Hierarchy) -> BTreeMap<&str, usize> {
-    h.ids[..h.real]
+    h.ids
         .iter()
+        .take(h.real)
         .enumerate()
         .map(|(i, id)| (id.as_str(), i))
         .collect()
@@ -513,7 +514,7 @@ pub fn clusters_by_id_within(
 
     // The hierarchy with the clusters kept after the graph's nodes.
     let mut at = vec![None; old.len()];
-    let mut ids = base.ids.clone();
+    let mut ids = base.ids.to_vec();
     for c in (0..old.len()).filter(|&c| alive[c]) {
         at[c] = Some(ids.len());
         ids.push(old[c].0.to_string());
