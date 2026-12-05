@@ -37,14 +37,14 @@ pub struct ConstructionCounters {
     pub searches: usize,
     pub failed_searches: usize,
     /// Corridor/lane cells allocated (n * m), not heap pops or A* expansions.
-    pub states: usize,
+    pub states: u64,
     /// Clear lane-to-lane transitions evaluated inside corridor columns.
-    pub transitions: usize,
+    pub transitions: u64,
     /// Candidates the lane sweep kept and looked at again (ties within a relative 1e-9): counted for the work budget only.
-    pub tie_work: usize,
+    pub tie_work: u64,
     /// Provisional (ADR 0037, work budget): when set, a search whose cells (`states`) would bring `states + transitions` of
     /// these counters over the limit is not run (it finds no way) and `exhausted` is set. Deterministic: steps, not time.
-    pub step_limit: Option<usize>,
+    pub step_limit: Option<u64>,
     /// A search was refused for the limit above.
     pub exhausted: bool,
     /// Native benchmark times; preparation includes section planning; search is constructor-internal only.
@@ -54,7 +54,7 @@ pub struct ConstructionCounters {
 
 impl ConstructionCounters {
     /// The steps of the constructor so far: cells allocated and lane transitions evaluated.
-    pub fn steps(&self) -> usize {
+    pub fn steps(&self) -> u64 {
         self.states
             .saturating_add(self.transitions)
             .saturating_add(self.tie_work)
@@ -130,10 +130,10 @@ impl AbstractCompletionTimes {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchCounters {
     /// A* expansions: heap pops whose state was current (stale pops are not counted).
-    pub expansions: usize,
+    pub expansions: u64,
     /// Provisional (ADR 0037, work budget): when set, the searches of the router stop (find no way) once `router_steps()`
     /// passes it. Deterministic: steps, not time. Not merged by `add`.
-    pub step_limit: Option<usize>,
+    pub step_limit: Option<u64>,
     /// Completed searches (one per routed edge per round), including searches that found no path.
     pub searches: usize,
     /// The largest number of expansions one search needed.
@@ -141,10 +141,10 @@ pub struct SearchCounters {
     /// Legacy track search: candidate routes evaluated (`best_route`), each one a full scan of the obstacles and of the
     /// routes placed before it, plus the early-exit comparisons. Counts evaluations, not A* expansions: the two are
     /// not comparable costs.
-    pub legacy_candidates: usize,
+    pub legacy_candidates: u64,
     /// Legacy repair: heap pops of the grid search (`grid_route`), including pops of entries superseded later. Counts
     /// grid steps of this router only.
-    pub legacy_grid_pops: usize,
+    pub legacy_grid_pops: u64,
     /// The grid pops of the legacy repair by route (keyed by the route's id), so that the work can be attributed to edges.
     pub legacy_grid_pops_by_route: std::collections::BTreeMap<String, usize>,
     /// Local repair of a drawing that continues an earlier one: routes that were reused as they were, and routes that were
@@ -224,7 +224,7 @@ pub struct SearchCounters {
 
 impl SearchCounters {
     /// The router's steps so far: A* expansions, grid pops of the legacy repair and candidates of its track search.
-    pub fn router_steps(&self) -> usize {
+    pub fn router_steps(&self) -> u64 {
         self.expansions
             .saturating_add(self.legacy_grid_pops)
             .saturating_add(self.legacy_candidates)
@@ -982,7 +982,9 @@ fn shortest_with_scratch(
         stop,
     )?;
     counters.searches += 1;
-    counters.largest_search = counters.largest_search.max(counters.expansions - before);
+    counters.largest_search = counters
+        .largest_search
+        .max((counters.expansions - before) as usize);
     Ok(path)
 }
 
@@ -1030,7 +1032,7 @@ fn shortest_search(
         if counters.over_limit() {
             break;
         }
-        if counters.expansions % STOP_CHECK_EXPANSIONS == 0 && stop() {
+        if counters.expansions % STOP_CHECK_EXPANSIONS as u64 == 0 && stop() {
             return Err(Stopped);
         }
         let (node, dir) = (s / 5, s % 5);

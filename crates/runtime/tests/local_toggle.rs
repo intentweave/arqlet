@@ -165,6 +165,47 @@ fn expand_and_collapse_continue_the_drawing() {
     }
 }
 
+/// The steps of "Local toggle: ... N of M steps".
+fn steps_of(note: &str) -> (u64, u64) {
+    let tail = note.rsplit(", ").next().unwrap();
+    let mut it = tail.split_whitespace();
+    let used = it.next().unwrap().parse().unwrap();
+    let total = it.nth(1).unwrap().parse().unwrap();
+    (used, total)
+}
+
+/// The work budget (ADR 0037): a total of 0 or 1 steps declines with "work budget" and the toggle is laid out in full; the
+/// default budget continues the drawing, and the steps taken are the same in every run.
+#[test]
+fn a_toggle_over_its_work_budget_declines_and_the_steps_are_deterministic() {
+    let s = import(json!({"localToggle": true}));
+    // "p1" takes a few thousand steps in its construction (a toggle that takes none cannot pass a total of 0).
+    let first = toggled(&s, "p1");
+    let second = toggled(&s, "p1");
+    let note = diagnostic(&first, "Local toggle:").expect("continued within the default budget");
+    assert_eq!(Some(note.clone()), diagnostic(&second, "Local toggle:"));
+    let (used, total) = steps_of(&note);
+    assert!(used > 1 && used <= total, "{note}");
+    for limit in [0u64, 1, used - 1] {
+        arqlet_layout::set_local_toggle_budget_total(Some(limit));
+        let a = toggled(&s, "p1");
+        arqlet_layout::set_local_toggle_budget_total(None);
+        let note = diagnostic(&a, "Local toggle declined: ")
+            .unwrap_or_else(|| panic!("declined: {}", a["layoutDiagnostics"]));
+        assert!(
+            note.starts_with("Local toggle declined: work budget"),
+            "{note}"
+        );
+        assert!(diagnostic(&a, "Local toggle:").is_none());
+        assert_valid(&a);
+    }
+    // The budget of exactly the steps taken is enough.
+    arqlet_layout::set_local_toggle_budget_total(Some(used));
+    let exact = toggled(&s, "p1");
+    arqlet_layout::set_local_toggle_budget_total(None);
+    assert!(diagnostic(&exact, "Local toggle:").is_some());
+}
+
 #[test]
 fn deterministic_and_stale_requests_refused() {
     let s = import(json!({"localToggle": true}));

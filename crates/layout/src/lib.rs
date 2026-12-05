@@ -18,6 +18,13 @@ mod labels;
 mod lanes;
 pub mod layered_plan;
 mod local_toggle;
+
+/// Test hook (hidden, provisional): fixes the total of the `localToggle` work budget for the completions on the calling
+/// thread (`None` restores the formula). Not part of the API.
+#[doc(hidden)]
+pub fn set_local_toggle_budget_total(total: Option<u64>) {
+    local_toggle::set_total_override(total);
+}
 mod ports;
 mod range_tree;
 pub mod ranking;

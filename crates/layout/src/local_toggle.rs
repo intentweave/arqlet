@@ -22,28 +22,39 @@ pub(crate) struct Counts {
     pub constructed: usize,
     pub repaired: usize,
     /// The steps the completion took (router, construction, nudges) and the budget it had.
-    pub steps: usize,
-    pub budget: usize,
+    pub steps: u64,
+    pub budget: u64,
 }
 
 /// Provisional (ADR 0037, work budget): the steps a completion may take, relative to the touched areas: `BUDGET_BASE` and
 /// `BUDGET_PER_ROUTE` for every route of an area that was moved or has a route to draw. A step is a heap pop or candidate of the
-/// router, a cell or a lane transition of the construction, and, for the nudge, a route of the touched areas per call. The
+/// router, a cell, a lane transition or a tie candidate looked at again in the lane sweep of the construction, and, for the nudge, a route of the touched areas per call. The
 /// count is of work, not of time: the same input declines at the same point on every machine and for any thread count. A
 /// completion over its budget declines with "work budget" and the toggle is laid out in full.
-pub(crate) const BUDGET_BASE: usize = 600_000_000;
-pub(crate) const BUDGET_PER_ROUTE: usize = 50_000;
+pub(crate) const BUDGET_BASE: u64 = 600_000_000;
+pub(crate) const BUDGET_PER_ROUTE: u64 = 50_000;
+
+thread_local! {
+    /// Test hook (`set_total_override`): the total of the next completions of this thread, in place of the formula.
+    static TOTAL_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets (or, with `None`, clears) the budget total of the completions on this thread. For tests only (hidden, provisional):
+/// the real total follows from the touched routes.
+pub(crate) fn set_total_override(total: Option<u64>) {
+    TOTAL_OVERRIDE.with(|c| c.set(total));
+}
 
 /// The steps taken since the completion began, against its budget.
 struct Budget {
-    total: usize,
-    router_base: usize,
-    construction_base: usize,
-    nudges: usize,
+    total: u64,
+    router_base: u64,
+    construction_base: u64,
+    nudges: u64,
 }
 
 impl Budget {
-    fn new(total: usize, search: &arqlet_routing::channel::SearchCounters) -> Self {
+    fn new(total: u64, search: &arqlet_routing::channel::SearchCounters) -> Self {
         Budget {
             total,
             router_base: search.router_steps(),
@@ -52,7 +63,7 @@ impl Budget {
         }
     }
 
-    fn used(&self, search: &arqlet_routing::channel::SearchCounters) -> usize {
+    fn used(&self, search: &arqlet_routing::channel::SearchCounters) -> u64 {
         search
             .router_steps()
             .saturating_sub(self.router_base)
@@ -65,7 +76,7 @@ impl Budget {
             .saturating_add(self.nudges)
     }
 
-    fn remaining(&self, search: &arqlet_routing::channel::SearchCounters) -> usize {
+    fn remaining(&self, search: &arqlet_routing::channel::SearchCounters) -> u64 {
         self.total.saturating_sub(self.used(search))
     }
 
@@ -619,7 +630,12 @@ fn complete_within(
             .collect();
         let touched_routes = edge_area.values().filter(|a| areas.contains(*a)).count();
         Budget::new(
-            BUDGET_BASE.saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes)),
+            TOTAL_OVERRIDE
+                .with(std::cell::Cell::get)
+                .unwrap_or_else(|| {
+                    BUDGET_BASE
+                        .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+                }),
             search,
         )
     };
@@ -868,7 +884,8 @@ fn complete_within(
                     };
                     // The later route moves; the earlier one when the later one cannot.
                     for (mover, other) in [(ib, ia), (ia, ib)] {
-                        budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1));
+                        budget.nudges =
+                            budget.nudges.saturating_add(in_touched.len().max(1) as u64);
                         budget.check(search)?;
                         let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                         let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
@@ -956,7 +973,7 @@ fn complete_within(
                 continue;
             };
             for (mover, other) in [(ib, ia), (ia, ib)] {
-                budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1));
+                budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1) as u64);
                 budget.check(search)?;
                 let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
                 let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);

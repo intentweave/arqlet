@@ -187,11 +187,11 @@ impl WorkCounters {
 
     /// Adds the channel router's search work of one routing call.
     pub(crate) fn absorb_search(&mut self, search: &arqlet_layout::SearchCounters) {
-        self.astar_expansions += search.expansions;
+        self.astar_expansions += usize::try_from(search.expansions).unwrap_or(usize::MAX);
         self.astar_searches += search.searches;
         self.largest_astar_search = self.largest_astar_search.max(search.largest_search);
-        self.legacy_candidates += search.legacy_candidates;
-        self.legacy_grid_pops += search.legacy_grid_pops;
+        self.legacy_candidates += usize::try_from(search.legacy_candidates).unwrap_or(usize::MAX);
+        self.legacy_grid_pops += usize::try_from(search.legacy_grid_pops).unwrap_or(usize::MAX);
         for (route, pops) in &search.legacy_grid_pops_by_route {
             *self
                 .legacy_grid_pops_by_route
