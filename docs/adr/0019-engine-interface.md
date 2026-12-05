@@ -270,6 +270,13 @@ maps are a separate job (its keys are per-view and small).
    fails, or lists that share a prefix.)
 4. The layout's string maps, by their own measurement.
 
+Measured again 2026-12-05 at 100k, 500k and 1M ([interned-ids-20261205.md](../../benchmarks/results/interned-ids-20261205.md)): the
+source graph's string keys are about 10 % of the import and 8 % of a toggle, reveal or patch at 1M (all in `scene_of`, which the
+second part of step 3 trims: a lookup of the scene's ids among the source's parents instead of a sorted set of all of them, and
+runs of equal parents in `count_children`). The layout of the bounded view is 65 to 90 % of those operations and grows with the
+source graph (0.44, 0.78, 1.26 s at 100k, 500k, 1M), so the next job is the layout's own maps and the reason for that growth, then
+the patch's clones and drops.
+
 ### Requirements from the owner: the table must not block these (none is built here)
 
 The session is meant to become an in-memory graph for views: one source per session, one writer, changes as patches,

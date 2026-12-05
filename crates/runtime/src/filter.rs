@@ -79,11 +79,25 @@ fn count_children(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> 
             &built
         }
     };
+    // Nodes of one parent usually follow each other (a 1M-node view is the source graph): count each run
+    // and insert it once, so the ordered map is touched per run, not per node. The counts are the same.
     let mut children: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut run: Option<(&str, usize)> = None;
     for n in &view.nodes {
-        if let Some(p) = n.parent_id.as_deref() {
-            *children.entry(p).or_default() += 1;
+        let Some(p) = n.parent_id.as_deref() else {
+            continue;
+        };
+        match &mut run {
+            Some((q, count)) if *q == p => *count += 1,
+            _ => {
+                if let Some((q, count)) = run.replace((p, 1)) {
+                    *children.entry(q).or_default() += count;
+                }
+            }
         }
+    }
+    if let Some((q, count)) = run {
+        *children.entry(q).or_default() += count;
     }
     let rest_of = |id: &str| format!("{}{id}", arqlet_layout::communities::REST_PREFIX);
     // The rests, each inside the container it belongs to.

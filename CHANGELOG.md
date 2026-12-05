@@ -5,6 +5,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Scene aggregates and child counts: no ordered set of every source parent (#262, step 3, second part).** `build_scene` looks the scene's own ids up among the source's parents (runs of one parent are
+  skipped) instead of collecting all of them into a sorted set, and `count_children` counts runs of one parent before touching its ordered map. Same answers; no API change. Measured at 100k, 500k and 1M nodes with the baseline and the profile of what is left
+  (the layout's own maps first): `benchmarks/results/interned-ids-20261205.md`; the minima are 0 to 10 % lower at 500k and 1M, the medians are drowned by the load, so no speedup is claimed.
+
 - **Cypher writes, step 1: the operation `queryWrite` (ADR 0039, proposed; provisional; #357).** With the runtime's cargo feature `query` (the engine
   build that has `query`): `CREATE` of nodes and relationships, `SET n.key = value` and `DELETE`/`DETACH DELETE` become one change (`patch` and `payload`), answered with Cypher's counters. Without `apply`
   nothing changes: the host commits the change and applies it with `change` and `expectedSequence` (on a shared source `expectedSourceRevision`); a stale token is refused. With
