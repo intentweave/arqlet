@@ -17,6 +17,7 @@ export * from './ConfigSet';
 export * from './ContainerSizing';
 export * from './Contour';
 export * from './CorridorGap';
+export * from './CrossingEdges';
 export * from './CuratedScene';
 export * from './DetailsAnswer';
 export * from './Edge';

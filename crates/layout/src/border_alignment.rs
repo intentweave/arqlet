@@ -30,6 +30,7 @@ pub(crate) fn align_borders(
     boxes: &BTreeMap<String, Rect>,
     plans: &mut LayeredPlans,
     track: f64,
+    inside_only: bool,
 ) -> usize {
     let parent: BTreeMap<&str, &str> = graph
         .nodes
@@ -90,11 +91,21 @@ pub(crate) fn align_borders(
                     plan, area, element, edge, boxes, plans, &parent, &ends, vertical,
                 )
             };
+            let inside_lane = neighbour(inner, border, edge, !entering, &parent, &ends, &container)
+                .and_then(|n| lane(inner, &container, &n));
+            if inside_only {
+                // The outside is a stand-in (`separateContainers`): follow the inside neighbour.
+                if let Some(inside) = inside_lane {
+                    if (inside - here).abs() > SAME_LANE {
+                        targets.push((border.clone(), inside - origin - size / 2.));
+                    }
+                }
+                continue;
+            }
             let (Some(outside), Some(inside)) = (
                 neighbour(outer, &container, edge, entering, &parent, &ends, area)
                     .and_then(|n| lane(outer, area, &n)),
-                neighbour(inner, border, edge, !entering, &parent, &ends, &container)
-                    .and_then(|n| lane(inner, &container, &n)),
+                inside_lane,
             ) else {
                 continue;
             };
@@ -335,7 +346,7 @@ mod tests {
     #[test]
     fn a_border_node_takes_the_outside_lane_when_both_sides_change_lane() {
         let (graph, boxes, mut plans) = case(false);
-        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6.), 1);
+        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6., false), 1);
         // The outside lane 120, in the frame of `c` (from 50), less half the node.
         assert_eq!(plans["c"].dummies["in-e"].x, 67.);
     }
@@ -344,7 +355,15 @@ mod tests {
     fn a_border_node_keeps_its_place_when_its_rank_has_no_room() {
         let (graph, boxes, mut plans) = case(true);
         // `in-f` at 70 leaves `in-e` room up to 64: neither lane fits, and `in-f` has no chain inside.
-        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6.), 0);
+        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6., false), 0);
         assert_eq!(plans["c"].dummies["in-e"].x, 20.);
+    }
+
+    #[test]
+    fn with_a_stand_in_outside_a_border_node_follows_its_inside_neighbour_only() {
+        let (graph, boxes, mut plans) = case(false);
+        assert_eq!(align_borders(&graph, &boxes, &mut plans, 6., true), 1);
+        // The inside lane 170, in the frame of `c` (from 50), less half the node.
+        assert_eq!(plans["c"].dummies["in-e"].x, 117.);
     }
 }
