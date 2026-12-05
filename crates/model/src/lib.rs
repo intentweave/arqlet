@@ -2986,6 +2986,12 @@ pub struct LayoutOptions {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub continue_toggle: bool,
+    /// Internal, never serialized: set by the runtime, together with `continue_toggle`, for the one layout of a patch under
+    /// `localPatch` (ADR 0040). It makes the local layout judge itself as a patch: the shared-line gate G4 is checked again over the
+    /// touched areas after the last nudge, and the share of routes the repair may draw is measured against the touched areas. A toggle never sets it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub continue_local_patch: bool,
     /// Experimental (ADR 0016, amendment *Pins in single pass*, steps P1 and P2): under single pass, and in the
     /// hierarchical pipeline it falls back to, a pinned node (leaf or container) of an area that flows left to right or top
     /// to bottom is a constraint of the arrangement: the pin chooses its rank and its order there and holds its place
@@ -3634,6 +3640,7 @@ impl Default for LayoutOptions {
             local_patch: false,
             continue_patch: false,
             continue_toggle: false,
+            continue_local_patch: false,
             pins_in_single_pass: false,
             vpsc_overlap_removal: false,
             directed_repair: false,

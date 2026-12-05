@@ -82,3 +82,16 @@ view without a new route about 1 s, and a write that needs new routes in the roo
 
 The 15 default views of `fingerprints-20261202-default-0.13.0.jsonl` at threads 1 and 4 (`bench`, release): `fingerprint_compare.py`
 says `identical` for all 15 (`summary: identical 15`).
+
+## Review fixes (G4 enforced, 2026-12-05)
+
+A patch's local layout now checks gate G4 itself (an internal option set only by the patch call, `continue_local_patch`; toggles
+and `localToggleStrict` are unchanged). It is not the whole-drawing metric (that costs 48 s at 100k, see above): the routes of the
+touched areas are compared with the drawing before once more after the last nudge. Release build, `patch_stream`, machine loaded
+(load average about 8, so times are noisy; one run each of 3 repetitions):
+
+- 2.8k open-all: add_node/add_edge about 160 ms against about 400 ms for the default path, remove_node/remove_edge 100 to 140 ms
+  against 390 to 450 ms. 12k open1: remove_node 35 ms, reparent 65 ms, against about 650 ms. 100k open1: remove_node 1.2 s,
+  writes the view does not show 75 to 90 ms.
+- The 15 default fingerprints: 14 identical; layerweave-code reports `input changed` because the dataset file in the checkout was
+  regenerated since (the known drift); the same code path compared identical earlier today on the restored file.

@@ -1035,6 +1035,35 @@ fn complete_within(
                 }
             }
         }
+        // G4 for a patch, once more over the same routes after the last nudge (the cost is that of these areas, not of the view:
+        // the whole-drawing metric of `localToggleStrict` costs seconds at 100k).
+        if options.continue_local_patch {
+            let now = pairs_of(&routes);
+            if !now.is_empty() {
+                let before: Vec<&Route> = previous
+                    .routes
+                    .iter()
+                    .filter(|r| {
+                        edge_area
+                            .get(r.id.as_str())
+                            .is_some_and(|a| touched.contains(a))
+                    })
+                    .collect();
+                let had: BTreeSet<(String, String)> = shared_pairs(&before)
+                    .into_iter()
+                    .map(|(a, b)| {
+                        let (a, b) = (&before[a].id, &before[b].id);
+                        (a.min(b).clone(), a.max(b).clone())
+                    })
+                    .collect();
+                let new_pairs = now.iter().filter(|p| !had.contains(*p)).count();
+                if new_pairs > 0 {
+                    return Err(format!(
+                        "{new_pairs} route pairs share a line that the drawing before did not have"
+                    ));
+                }
+            }
+        }
     }
     // Gate: a new or changed route runs through no box of its area (the boxes of its siblings, containers with everything in
     // them, and the boxes of its own ends but along the border): only these routes, against the boxes of their area.

@@ -315,6 +315,19 @@ pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> 
         }
         ids.insert(c.id.as_str());
     }
+    // A box the consumer sized from the label (`nodeSizes`, `collapsedSizes`), and labels measured for edges or ports named after
+    // the node, are geometry: they are measured again for a new label.
+    let sized = |id: &str| {
+        o.node_sizes.contains_key(id)
+            || o.collapsed_sizes.contains_key(id)
+            || o.edge_labels
+                .keys()
+                .chain(o.port_labels.keys())
+                .any(|k| k == id || k.starts_with(&format!("{id}:")))
+    };
+    if ids.iter().any(|id| sized(id)) {
+        return false;
+    }
     let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let mut found = 0;
     for n in source.nodes.iter() {
@@ -357,12 +370,15 @@ fn local_patch_layout(
             kept.layout_diagnostics.clear();
             kept.layout_diagnostics
                 .push("Local patch: the view did not change, the drawing is kept".into());
+            // The routes of a lifted edge weigh the edges they stand for: the weights of the new view.
+            arqlet_layout::apply_aggregate_weights(&mut kept);
             return Ok(kept);
         }
         local::Touched::Areas(dirty) => dirty,
     };
     let mut with = options.clone();
     with.continue_toggle = true;
+    with.continue_local_patch = true;
     with.local_toggle_widen = true;
     let mut laid = match arqlet_layout::compute(projected, Some(before), &dirty, &with) {
         Ok(laid) => laid,
@@ -427,6 +443,8 @@ fn property_only(
         .layout_version
         .checked_add(1)
         .ok_or("Layout version overflow")?;
+    // The other diagnostics describe the drawing (single pass, abstract routing, blocks), which is the one kept: they stay true.
+    // What a former local patch said about its own layout does not.
     result
         .layout_diagnostics
         .retain(|d| !d.starts_with("Local patch"));

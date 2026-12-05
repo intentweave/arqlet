@@ -6098,7 +6098,7 @@ fn compute_once(
                     match local {
                         Ok((mut snapshot, counts)) => {
                             // A patch (`localPatch`) is judged against the routes of the areas it touched, a toggle against the view.
-                            let scale = if options.local_patch {
+                            let scale = if options.continue_local_patch {
                                 counts.area_routes
                             } else {
                                 counts.routes
