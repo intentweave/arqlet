@@ -94,7 +94,7 @@ export interface OpenSourceOptions {
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
-import type {LensDefinition} from '@arqlet/contracts';
+import type {DetailsAnswer, EdgeDetails, FindAnswer, FindMatch, LensDefinition, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
 export type {LensDefinition};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
@@ -362,6 +362,21 @@ export interface CacheStats {
  * Provisional (ADR 0033 step 2, #366): a source with views. The session API stays as it was: a session is a source and one view.
  * Closing the source closes its views.
  */
+/**
+ * Provisional (#402): what `source.read` answers for `neighbourhood`, `details` and `find`: the answer of a view without the fields
+ * that describe a drawing, which a source has none of. `SourceNeighbourhoodAnswer` has no `visible` and `distance`;
+ * `SourceDetailsAnswer`'s node has no `shownAs`, `bounds` and `collapsed`, its edge no `route`, and there is no drawn `route`;
+ * `SourceFindAnswer`'s matches have no `shownAs`. The answer carries `sourceRevision`, the revision of the source it read.
+ */
+export type SourceNeighbourhoodAnswer = Omit<NeighbourhoodAnswer, 'visible' | 'distance'>;
+export type SourceDetailsAnswer = Omit<DetailsAnswer, 'node' | 'edge' | 'route'> & {
+  node?: Omit<NodeDetails, 'shownAs' | 'bounds' | 'collapsed'>;
+  edge?: Omit<EdgeDetails, 'route'>;
+};
+export type SourceFindAnswer = Omit<FindAnswer, 'matches'> & {matches: Array<Omit<FindMatch, 'shownAs'>>};
+/** `{ok: true, sourceRevision, ...answer}`, or the engine's error (`{ok: false, error}`; `unknown: 'source'` for a source that is gone; `cancelled: true`). */
+export type SourceReadAnswer<A> = ({ok: true; sourceRevision: number} & A) | {ok: false; error: string; [field: string]: unknown};
+
 export interface EngineSource<M extends CallMode = 'sync'> {
   readonly id: number;
   readonly info: SourceInfo;
@@ -372,9 +387,16 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    */
   write(request: EngineRequest, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   /**
-   * Provisional (#366): a `query` answered by the source itself over the whole graph and its content, without a view (nothing is
-   * opened or drawn; the answer carries `sourceRevision`). Other reads belong to a view and are refused.
+   * Provisional (#366, #402): a `query`, `neighbourhood`, `details` or `find` answered by the source itself on the whole graph and its
+   * content, without a view (nothing is opened or drawn; the answer carries `sourceRevision`). Other reads belong to a view and are
+   * refused. The answers of the three structure reads have no drawn state: see `SourceNeighbourhoodAnswer`, `SourceDetailsAnswer`,
+   * `SourceFindAnswer`. `neighbourhood`, `details` and `find` run under a work budget (`maxSteps`, default 16 000 000, at most
+   * 256 000 000; `overBudget: 'answer'` for the part the budget allowed, with `truncated`); a `find` with `key` and no `maxSteps`
+   * is answered from the property index.
    */
+  read(request: EngineRequest & {op: 'neighbourhood'}, init?: {signal?: AbortSignal}): Answer<M, SourceReadAnswer<SourceNeighbourhoodAnswer>>;
+  read(request: EngineRequest & {op: 'details'}, init?: {signal?: AbortSignal}): Answer<M, SourceReadAnswer<SourceDetailsAnswer>>;
+  read(request: EngineRequest & {op: 'find'}, init?: {signal?: AbortSignal}): Answer<M, SourceReadAnswer<SourceFindAnswer>>;
   read(request: EngineRequest & {op: 'query'}, init?: {signal?: AbortSignal}): Answer<M, EngineResponse>;
   openView(options: OpenViewOptions): Answer<M, EngineView<M>>;
   /**

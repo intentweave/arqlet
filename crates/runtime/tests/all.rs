@@ -218,6 +218,8 @@ mod view_cache;
 mod view_catchup;
 #[path = "view_layout_on_demand.rs"]
 mod view_layout_on_demand;
+#[path = "source_reads.rs"]
+mod source_reads;
 #[path = "view_ops.rs"]
 mod view_ops;
 #[path = "view_props.rs"]

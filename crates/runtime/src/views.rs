@@ -79,6 +79,11 @@ use lens::LensDrawing;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// Provisional (#402): the work budget of a `neighbourhood`, `details` or `find` the source answers when the request names no
+/// `maxSteps` (steps as `ReadBudget` counts them: edge ends, nodes looked at). A graph of a million nodes fits.
+pub const SOURCE_READ_STEPS: u64 = 16_000_000;
+/// Provisional (#402): the most a request may ask for (`maxSteps` above it is lowered to it).
+pub const SOURCE_READ_STEPS_MAX: u64 = 256_000_000;
 /// Provisional (#366): the patch-or-redraw rule's numbers. A view behind by more writes than this, or patched this many
 /// revisions since it was drawn, is drawn again; a patch that changes more than `1/PATCH_SHARE` of the view's nodes and edges
 /// (and more than `PATCH_MIN_ITEMS` of them) too.
@@ -683,13 +688,110 @@ impl Source {
         self.owner.adopt_reads(cache);
     }
 
-    /// Provisional (#366): whether `input` is a read the source answers itself, without a view: a `query` over the whole graph
-    /// and its content (no view limit, no `shownAs`).
+    /// Provisional (#366, #402): whether `input` is a read the source answers itself, without a view: a `query` over the whole
+    /// graph and its content (no view limit, no `shownAs`), or `neighbourhood`, `details` and `find` on the whole graph
+    /// ([`SOURCE_READ_STEPS`], `source_answer`).
     pub fn is_read(input: &str) -> bool {
+        matches!(
+            crate::protocol::peek_field(input, "op")
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("query" | "neighbourhood" | "details" | "find")
+        )
+    }
+
+    /// Whether `input` is a `query` (which a view that is behind hands to the source under `layoutOn: "draw"`).
+    pub fn is_query(input: &str) -> bool {
         crate::protocol::peek_field(input, "op")
             .as_ref()
             .and_then(Value::as_str)
             == Some("query")
+    }
+
+    /// Provisional (#402): the request as the owner session runs it. `neighbourhood`, `details` and `find` get the work budget of
+    /// a source read when they name none (`maxSteps`), and never more than [`SOURCE_READ_STEPS_MAX`]: a read on a graph of a
+    /// million nodes cannot run unbounded. A `find` with `key` and no `maxSteps` goes through the property index (one build per
+    /// revision, then a lookup), which a budget would replace by a scan, so it keeps none. A `query` has its own limits.
+    fn owner_request(input: &str) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        let op = crate::protocol::peek_field(input, "op");
+        if !matches!(
+            op.as_ref().and_then(Value::as_str),
+            Some("neighbourhood" | "details" | "find")
+        ) {
+            return Cow::Borrowed(input);
+        }
+        let Ok(Value::Object(mut v)) = serde_json::from_str::<Value>(input) else {
+            return Cow::Borrowed(input);
+        };
+        match v.get("maxSteps") {
+            None | Some(Value::Null) => {
+                if v.get("key").is_some_and(|k| !k.is_null()) {
+                    return Cow::Borrowed(input);
+                }
+                v.insert("maxSteps".into(), json!(SOURCE_READ_STEPS));
+            }
+            Some(n) if n.as_u64().is_some_and(|n| n > SOURCE_READ_STEPS_MAX) => {
+                v.insert("maxSteps".into(), json!(SOURCE_READ_STEPS_MAX));
+            }
+            Some(_) => return Cow::Borrowed(input),
+        }
+        Cow::Owned(Value::Object(v).to_string())
+    }
+
+    /// Provisional (#402): the owner session's answer to a `neighbourhood`, `details` or `find` as a source gives it: the fields
+    /// that describe a drawing (a view's selection and its boxes and routes) are left out, because a source draws nothing:
+    /// `shownAs`, `bounds`, `collapsed` and `route` of a node or edge, the drawn line `route` of `details`, `visible` and
+    /// `distance` of `neighbourhood`, and the `laidOut` and `layoutState` of the owner's own empty drawing.
+    fn source_answer(answer: String, op: &str) -> String {
+        let Ok(Value::Object(mut v)) = serde_json::from_str::<Value>(&answer) else {
+            return answer;
+        };
+        if v.get("ok") != Some(&json!(true)) {
+            return answer;
+        }
+        let strip = |o: &mut Value, fields: &[&str]| {
+            if let Some(o) = o.as_object_mut() {
+                for f in fields {
+                    o.remove(*f);
+                }
+            }
+        };
+        // What the owner session adds when its empty drawing is made on the first read is a drawing's state too.
+        v.remove("laidOut");
+        v.remove("layoutState");
+        match op {
+            "neighbourhood" => {
+                v.remove("visible");
+                v.remove("distance");
+            }
+            "details" => {
+                v.remove("route");
+                if let Some(n) = v.get_mut("node") {
+                    strip(n, &["shownAs", "bounds", "collapsed"]);
+                }
+                if let Some(e) = v.get_mut("edge") {
+                    strip(e, &["route"]);
+                }
+            }
+            _ => {
+                if let Some(Value::Array(matches)) = v.get_mut("matches") {
+                    for m in matches {
+                        strip(m, &["shownAs"]);
+                    }
+                }
+            }
+        }
+        Value::Object(v).to_string()
+    }
+
+    fn answered_by_source(&self, input: &str, answer: String) -> String {
+        let op = crate::protocol::peek_field(input, "op");
+        let answer = match op.as_ref().and_then(Value::as_str) {
+            Some(op @ ("neighbourhood" | "details" | "find")) => Self::source_answer(answer, op),
+            _ => answer,
+        };
+        with_field(answer, "sourceRevision", &self.revision.to_string())
     }
 
     /// Provisional (#366): a read of the source with it held shared, any number at once; the text `read` gives. `None` when the
@@ -698,34 +800,31 @@ impl Source {
         if !Self::is_read(input) {
             return None;
         }
-        let answer = self.owner.run_shared(input)?;
-        Some(with_field(
-            answer,
-            "sourceRevision",
-            &self.revision.to_string(),
-        ))
+        let answer = self.owner.run_shared(&Self::owner_request(input))?;
+        Some(self.answered_by_source(input, answer))
     }
 
     /// Provisional (#408): builds what `read_shared` of this request finds missing (see `EngineSession::prepare_read`), so that
     /// the source is held exclusively for the builds and not for the read.
     pub fn prepare_read(&mut self, input: &str) {
         if Self::is_read(input) {
-            self.owner.prepare_read(input);
+            self.owner.prepare_read(&Self::owner_request(input));
         }
     }
 
-    /// Provisional (#366): `query` on the whole graph, answered by the source (no view is opened or drawn). Answers as JSON text
-    /// with `sourceRevision`; the structures it builds stay for the next read.
+    /// Provisional (#366, #402): a read on the whole graph, answered by the source (no view is opened or drawn): `query`,
+    /// `neighbourhood`, `details`, `find`. Answers as JSON text with `sourceRevision`; the structures it builds stay for the
+    /// next read.
     pub fn read(&mut self, input: &str) -> String {
         if !Self::is_read(input) {
-            return json!({"ok": false, "error": "A source answers query without a view; the other reads belong to a view"})
+            return json!({"ok": false, "error": "A source answers query, neighbourhood, details and find without a view; the other reads belong to a view"})
                 .to_string();
         }
         if let Some(answer) = self.read_shared(input) {
             return answer;
         }
-        let answer = self.owner.run(input);
-        with_field(answer, "sourceRevision", &self.revision.to_string())
+        let answer = self.owner.run(&Self::owner_request(input));
+        self.answered_by_source(input, answer)
     }
 
     /// The content (shared by every view's reads).
@@ -1725,7 +1824,7 @@ impl View {
     pub fn answers_from_source(&self, source: &Source, input: &str) -> bool {
         self.state.layout_on == LayoutOn::Draw
             && self.is_stale(source)
-            && Source::is_read(input)
+            && Source::is_query(input)
             && crate::protocol::peek_field(input, "ifBehind").is_none_or(|v| v.is_null())
     }
 
