@@ -654,7 +654,8 @@ fn edit_sizes(
         }
         "patch" | "change" => {
             if let Some(payload) = &request.payload {
-                sizes.payload = serde_json::to_string(payload).map_or(0, |t| t.len());
+                sizes.payload =
+                    serde_json::to_string(payload).map_or(0, |t| t.len() + columnar_extra(payload));
             }
             if let Some(patch) = &request.patch {
                 sizes.view_nodes += patch.nodes.len();
@@ -699,4 +700,29 @@ fn patched(options: &LayoutOptions, patch: &Value) -> Option<LayoutOptions> {
         merged[key] = value.clone();
     }
     serde_json::from_value(merged).ok()
+}
+
+/// Provisional (#342): what the object form of a columnar `set` would add to its text (the keys repeated for every value, and a
+/// pair of braces per id), so that the calibration per byte of payload text holds for both forms.
+fn columnar_extra(payload: &Value) -> usize {
+    let mut extra = 0;
+    for part in ["nodes", "edges"] {
+        let Some(side) = payload.get("set").and_then(|s| s.get(part)) else {
+            continue;
+        };
+        let (Some(ids), Some(columns)) = (
+            side.get("ids").and_then(Value::as_array),
+            side.get("columns").and_then(Value::as_object),
+        ) else {
+            continue;
+        };
+        extra += ids.len() * 2;
+        for (key, values) in columns {
+            let given = values
+                .as_array()
+                .map_or(0, |v| v.iter().filter(|x| !x.is_null()).count());
+            extra += given * (key.len() + 4);
+        }
+    }
+    extra
 }

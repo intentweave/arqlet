@@ -562,3 +562,28 @@ machine): selective queries demand 1 cell, a kind-wide query one column, the who
 limit, and the watched run costs nothing measurable beyond noise when nothing is missing. The plan-named keys are searched for
 missing elements one pass per key, only when something is being demanded. A `diff` whose `payload` has only `nodes` or only
 `edges` ends the mode for both.
+
+## Addendum (2026-12-05): the columnar form of `payload` `set` (#342, provisional)
+
+A `payload` that loads the properties of a whole graph as one JSON object per id repeats every key per element and builds a
+generic object per element before the values reach the column store of #304. Each side of `set` may now be
+`{ids: [...], columns: {key: [value per id]}}`. Decisions:
+
+- **`null` is no value, not a value.** A column holds `null` where the id has none: the key is left alone for that id (the
+  object form omits the key). An explicit `null` is only expressible in the object form. The alternative (a separate presence
+  list, so that `null` stays a value) would double the shape for a case the loads this serves (values of a typed column,
+  absent where the source had none) do not have. An id without any value gets no row, as `{}` gets none.
+- **Detected by `ids` being a list**; the object form's values are objects, so no existing request changes meaning (before,
+  such a request was refused).
+- **Same validation, one place.** Shapes, lengths and reserved keys are checked in `Content::check` before anything is
+  applied; a reserved key is named with the first id (the object form names the id it was found on). The answer, revision,
+  counts of unknown ids and `unset`/`clear`/`dropKeys`/`loaded` semantics are those of the object form; the test
+  `content_columns::the_columnar_form_of_set_gives_the_object_forms_answers_and_content` compares answers, `content`, `details`
+  and `find` over seeded random requests, ids in either order.
+- **The change log keeps the form it was given** (the group's payload is moved, not rewritten), and a replica applies it
+  through the same `Content::apply`. `diff` and `queryWrite` still produce the object form.
+- **Applied column by column** (`Side::set_columns`): a key's column is looked up once, no map per id. No typed or borrowed
+  parse: the request is still read as a JSON value first, and that already costs less than the object form's (measured in
+  `benchmarks/results/columnar-payload-20261205.md`).
+- **No columnar `unset`**: `unset: {nodes: {ids: [...]}}` is a valid object form (the id `ids`), so a list there cannot tell
+  the forms apart without a marker; `dropKeys` covers the bulk case. Binary encodings (ADR 0019 step 5) stay open.

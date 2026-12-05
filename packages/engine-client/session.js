@@ -216,6 +216,29 @@ function weigh(request) {
   return bytes;
 }
 
+/**
+ * Provisional (#342): the columnar form of one side of a `payload` `set` from rows (`{id: {key: value}}`, the object form):
+ * `{ids, columns: {key: [value per id, null where the id has none]}}`. `null` in a column means no value; a row that holds an
+ * explicit `null` keeps no value for that key (use the object form to store a null). Same content as the object form.
+ */
+export function columnarSet(rows) {
+  const ids = Object.keys(rows);
+  // No prototype: a key such as `__proto__` is an ordinary column, never a write to `Object.prototype`.
+  const columns = Object.create(null);
+  ids.forEach((id, i) => {
+    const row = rows[id] ?? {};
+    // As the object form: a row maps keys to values (a string or a list would spread into index columns).
+    if (typeof row !== 'object' || Array.isArray(row)) throw new TypeError(`columnarSet: the row of ${id} must map keys to values`);
+    for (const [key, value] of Object.entries(row)) {
+      if (value === null || value === undefined) continue;
+      // JSON writes NaN and Infinity as null: the object form would store a null, a column would leave the key out.
+      if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError(`columnarSet: ${key} of ${id} is not a finite number`);
+      (columns[key] ??= new Array(ids.length).fill(null))[i] = value;
+    }
+  });
+  return {ids, columns};
+}
+
 export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false} = {}) {
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;

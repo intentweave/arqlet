@@ -622,6 +622,59 @@ impl Side {
         changed
     }
 
+    /// Provisional (#342): `payload`'s columnar `set`: `columns[key][i]` is the value of `key` on `ids[i]`, `null` meaning none
+    /// (the key is left alone). The caller has checked that every column has one value per id and no key is reserved. An id
+    /// without any value gets no row, as an empty map gets none. Ids that repeat apply in order (a later value of a key
+    /// replaces an earlier one). Whether anything changed. Works column by column: each key's column is found once, and no
+    /// map is made per id.
+    pub fn set_columns(
+        &mut self,
+        ids: &[&str],
+        columns: &Map<String, Value>,
+        lives: &mut dyn FnMut(&str, bool),
+    ) -> bool {
+        let lists: Vec<(&str, &[Value])> = columns
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str(), v.as_array()?.as_slice())))
+            .collect();
+        let mut has = vec![false; ids.len()];
+        for (_, values) in &lists {
+            for (i, value) in values.iter().enumerate() {
+                has[i] |= !value.is_null();
+            }
+        }
+        let mut rows = vec![usize::MAX; ids.len()];
+        for (i, id) in ids.iter().enumerate() {
+            if has[i] {
+                let row = self.row_or_create(id);
+                if !self.alive[row] {
+                    lives(id, true);
+                }
+                self.revive(row);
+                rows[i] = row;
+            }
+        }
+        let mut changed = false;
+        for (key, values) in lists {
+            if values.iter().all(Value::is_null) {
+                continue;
+            }
+            let col = self.cols.entry(key.to_string()).or_insert_with(Column::new);
+            for (i, value) in values.iter().enumerate() {
+                if value.is_null() {
+                    continue;
+                }
+                let row = rows[i];
+                let was = col.is_present(row);
+                changed |= col.set(row, value);
+                if !was {
+                    self.keys[row] += 1;
+                }
+            }
+        }
+        changed
+    }
+
     /// `payload`'s `unset` of keys of one id; the id has no row any more when none is left (also when none was there to
     /// remove, as a map that is empty is not kept). Whether a key was removed.
     pub fn unset(&mut self, id: &str, keys: &[&str], lives: &mut dyn FnMut(&str, bool)) -> bool {

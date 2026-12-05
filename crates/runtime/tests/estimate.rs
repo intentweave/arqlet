@@ -248,3 +248,36 @@ fn a_payloads_content_is_estimated_near_what_the_session_keeps() {
         "estimated {estimated} against the {kept} the session keeps"
     );
 }
+
+/// #342: a columnar `set` is estimated as the object form of the same data (the calibration is per byte of object-form text).
+#[test]
+fn a_columnar_payload_is_estimated_as_the_object_form() {
+    let n = 2000;
+    let table: serde_json::Map<String, Value> = (0..n)
+        .map(|i| {
+            (
+                format!("n{i}"),
+                json!({"name": format!("name{i}"), "uid": i, "loc": i * 7 % 5000, "owner": format!("owner{}", i % 100)}),
+            )
+        })
+        .collect();
+    let ids: Vec<String> = (0..n).map(|i| format!("n{i}")).collect();
+    let column =
+        |key: &str| -> Vec<Value> { ids.iter().map(|id| table[id][key].clone()).collect() };
+    let columns = json!({"name": column("name"), "uid": column("uid"), "loc": column("loc"), "owner": column("owner")});
+    let object = json!({"set": {"nodes": table}});
+    let columnar = json!({"set": {"nodes": {"ids": ids, "columns": columns}}});
+    let mut session = EngineSession::new();
+    ok(
+        session.run_value(&json!({"op": "import", "scene": false, "limit": 100,
+        "graph": {"nodes": [{"id": "n0", "kind": "fn", "label": "n0"}], "edges": []}})),
+    );
+    let mut content = |payload: &Value| {
+        let e = ok(session.run_value(
+            &json!({"op": "estimate", "request": {"op": "change", "payload": payload}}),
+        ));
+        e["estimate"]["parts"]["content"].as_u64().unwrap() as f64
+    };
+    let (a, b) = (content(&object), content(&columnar));
+    assert!((a - b).abs() <= 0.10 * a, "object {a} against columnar {b}");
+}

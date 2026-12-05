@@ -52,6 +52,24 @@ export interface ImportCounts {
   edges: number;
 }
 
+/** The object form of one side of `set`: ids to properties. */
+export type PayloadRows = Record<string, Record<string, unknown>>;
+
+/**
+ * Provisional (#342): the columnar form of one side of `set`, for large loads: one column per key with one value per id (in
+ * the order of `ids`), `null` meaning no value for that id (the key is left alone there; to store a null use the object form).
+ * An id with no value in any column gets no properties. Checked, applied, logged and answered as the object form (same
+ * content, `contentRevision` and errors); a column must have as many values as `ids`, and an object with a list `ids` is this
+ * form (a node named `ids` in the object form holds an object, so there is no confusion). Not for `unset`.
+ */
+export interface ColumnarSet {
+  ids: string[];
+  columns?: Record<string, unknown[]>;
+}
+
+/** Provisional (#342): rows (`{id: {key: value}}`) as a `ColumnarSet`; null and undefined values are left out. Throws a `TypeError` for a row that is not an object and for a number that is not finite (JSON would write it as null). */
+export function columnarSet(rows: PayloadRows): ColumnarSet;
+
 /**
  * Provisional (ADR 0023, R1): one change of a session's content. Values are JSON; an integer stays an integer.
  *
@@ -60,7 +78,8 @@ export interface ImportCounts {
  * rather than silently overridden. Use another name (`owner`, `title`, `parent`, ...).
  */
 export interface PayloadChange {
-  set?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
+  /** Per side, the properties as rows (`{id: {key: value}}`) or, provisional (#342), as columns (`ColumnarSet`). */
+  set?: {nodes?: PayloadRows | ColumnarSet; edges?: PayloadRows | ColumnarSet};
   unset?: {nodes?: Record<string, string[]>; edges?: Record<string, string[]>};
   clear?: boolean;
   expectedContentRevision?: number;

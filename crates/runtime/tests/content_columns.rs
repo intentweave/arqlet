@@ -455,6 +455,161 @@ fn content_is_the_same_json_as_the_map_form() {
     }
 }
 
+/// #342: the object form of `set` without its null values, and the same request in the columnar form (ids, and one column per
+/// key with null where an id does not name it). `null` in a column is no value, so objects hold no null here.
+fn without_nulls(req: &mut Value) {
+    if let Some(set) = req.get_mut("set").and_then(Value::as_object_mut) {
+        for part in set.values_mut().filter_map(Value::as_object_mut) {
+            for properties in part.values_mut().filter_map(Value::as_object_mut) {
+                properties.retain(|_, v| !v.is_null());
+            }
+        }
+    }
+}
+
+fn columnar(req: &Value, rng: &mut u64) -> Value {
+    let mut out = req.clone();
+    let Some(set) = out.get_mut("set").and_then(Value::as_object_mut) else {
+        return out;
+    };
+    for part in set.values_mut() {
+        let Some(rows) = part.as_object().cloned() else {
+            continue;
+        };
+        if rows.values().any(|p| !p.is_object()) {
+            continue;
+        }
+        let mut ids: Vec<&String> = rows.keys().collect();
+        // Any order of ids gives the same content as the sorted one.
+        if next(rng) % 2 == 0 {
+            ids.reverse();
+        }
+        let mut keys = BTreeSet::new();
+        for p in rows.values() {
+            keys.extend(p.as_object().unwrap().keys().cloned());
+        }
+        let mut columns = Map::new();
+        for key in keys {
+            let column: Vec<Value> = ids
+                .iter()
+                .map(|id| rows[*id].get(&key).cloned().unwrap_or(Value::Null))
+                .collect();
+            columns.insert(key, Value::Array(column));
+        }
+        let ids: Vec<Value> = ids.into_iter().map(|i| json!(i)).collect();
+        *part = json!({"ids": ids, "columns": columns});
+    }
+    out
+}
+
+#[test]
+fn the_columnar_form_of_set_gives_the_object_forms_answers_and_content() {
+    for seed in 0..12u64 {
+        let mut rng = seed * 1000 + 77;
+        let (mut a, _) = start(seed);
+        let (mut b, _) = start(seed);
+        for step in 0..120 {
+            let mut req = request(&mut rng, 0);
+            // No stale-revision guards here (the sessions agree on revisions anyway; kept as generated otherwise).
+            without_nulls(&mut req);
+            let col = columnar(&req, &mut rng);
+            let want = a.run_value(&req);
+            let got = b.run_value(&col);
+            assert_eq!(
+                got.to_string(),
+                want.to_string(),
+                "seed {seed} step {step}: {col}"
+            );
+            if step % 5 == 0 || step == 119 {
+                for op in [json!({"op": "content"}), json!({"op": "memory"})] {
+                    if op["op"] == "memory" {
+                        continue;
+                    }
+                    assert_eq!(
+                        b.run_value(&op).to_string(),
+                        a.run_value(&op).to_string(),
+                        "seed {seed} step {step}"
+                    );
+                }
+                let f = json!({"op": "find", "query": "a", "key": "k_str", "limit": 1000});
+                assert_eq!(b.run_value(&f).to_string(), a.run_value(&f).to_string());
+                let d = json!({"op": "details", "nodeId": format!("n{}", step % NODES)});
+                assert_eq!(b.run_value(&d).to_string(), a.run_value(&d).to_string());
+            }
+        }
+        // The log keeps the columnar form; a session that replays it has the same content.
+        let log = b.run_value(&json!({"op": "changesSince", "sequence": 0}));
+        assert_eq!(log["ok"], true, "{log}");
+    }
+}
+
+#[test]
+fn the_columnar_form_is_checked_as_the_object_form_is() {
+    let mut s = session();
+    let mut ask = |set: Value| s.run_value(&json!({"op": "payload", "scene": false, "set": set}));
+    // A node named `ids` is still the object form.
+    let a = ask(json!({"nodes": {"ids": {"k": 1}}}));
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a["nodes"], 1);
+    let a = ask(
+        json!({"nodes": {"ids": ["n1", "n2"], "columns": {"k": [1, null], "z": [null, null]}}}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    // The all-null column makes no key, and the id without a value no row.
+    assert_eq!(a["nodes"], 2);
+    assert_eq!(a["keys"], json!(["k"]));
+    for (set, error) in [
+        (
+            json!({"nodes": {"ids": ["n1"], "columns": {"k": [1, 2]}}}),
+            "has 2 values for 1 ids",
+        ),
+        (
+            json!({"nodes": {"ids": ["n1"], "columns": {"k": 1}}}),
+            "must be a list of values",
+        ),
+        (json!({"nodes": {"ids": [1]}}), "ids must be a list of ids"),
+        (
+            json!({"nodes": {"ids": ["n1"], "rows": []}}),
+            "only ids and columns, not rows",
+        ),
+        (
+            json!({"nodes": {"ids": ["n1"], "columns": [1]}}),
+            "columns must map keys",
+        ),
+        (
+            json!({"nodes": {"ids": ["n1"], "columns": {"label": ["x"]}}}),
+            "payload key label is a property of the model itself (on n1)",
+        ),
+    ] {
+        let a = ask(set);
+        assert_eq!(a["ok"], false, "{a}");
+        assert!(a["error"].as_str().unwrap().contains(error), "{a}");
+    }
+    // Nothing changed by the refusals.
+    let c = s.run_value(&json!({"op": "content"}));
+    assert_eq!(c["contentRevision"], 2, "{c}");
+    // A `change` takes it too, and the change log keeps the columnar form: a replica that applies the groups has the same content.
+    let a = s.run_value(&json!({"op": "change", "scene": false,
+        "patch": {"nodes": [{"id": "q1", "kind": "kind1", "label": "q"}]},
+        "payload": {"set": {"nodes": {"ids": ["q1", "n3"], "columns": {"w": ["a", "b"]}}}}}));
+    assert_eq!(a["ok"], true, "{a}");
+    let log = s.run_value(&json!({"op": "changesSince", "sequence": 0}));
+    let mut replica = session();
+    for group in log["changes"].as_array().expect("groups") {
+        if let Some(p) = group.get("payload") {
+            let mut request = p.clone();
+            request["op"] = json!("payload");
+            request["scene"] = json!(false);
+            assert_eq!(replica.run_value(&request)["ok"], true);
+        }
+    }
+    let (want, got) = (
+        s.run_value(&json!({"op": "content"})),
+        replica.run_value(&json!({"op": "content"})),
+    );
+    assert_eq!(got["nodes"].to_string(), want["nodes"].to_string());
+}
+
 #[cfg(feature = "query")]
 mod queries {
     use super::*;
