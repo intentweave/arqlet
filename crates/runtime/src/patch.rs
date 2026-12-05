@@ -721,11 +721,31 @@ fn patched_whole(
     snapshot: &Snapshot,
     patch: &GraphPatch,
 ) -> Result<(Graph, usize, BTreeSet<String>, Vec<String>), String> {
-    let mut graph = snapshot
-        .source_graph
+    patched_whole_of(
+        snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph),
+        snapshot.omitted_unresolved_edges,
+        patch,
+    )
+}
+
+/// Provisional (ADR 0039): the refusals of the whole-graph path for `patch` on the snapshot's source graph (the whole graph of
+/// a bounded view), without a layout and without keeping the result. The reason is the one `patch` gives. Only the graph is
+/// judged: what a layout or a deferral may still refuse is not known before it runs.
+pub fn check_patch(snapshot: &Snapshot, patch: &GraphPatch) -> Result<(), String> {
+    let base = snapshot
+        .full_graph
         .as_deref()
-        .unwrap_or(&snapshot.graph)
-        .clone();
+        .or(snapshot.source_graph.as_deref())
+        .unwrap_or(&snapshot.graph);
+    patched_whole_of(base, snapshot.omitted_unresolved_edges, patch).map(|_| ())
+}
+
+fn patched_whole_of(
+    base: &Graph,
+    omitted_before: usize,
+    patch: &GraphPatch,
+) -> Result<(Graph, usize, BTreeSet<String>, Vec<String>), String> {
+    let mut graph = base.clone();
     // Changes in place (#292) come first: removals then see the tree and the ends as changed.
     apply_changes(&mut graph, patch)?;
     // Removals: the named nodes with everything below them, the edges at them, and the named edges. The sets of ids a
@@ -789,7 +809,7 @@ fn patched_whole(
     };
     // Additions: new ids only; an edge without a target is left out, as at an import. The ids that exist are looked for
     // by the patch's own ids (the first of them in the patch's order is the one named), not by a copy of every id.
-    let mut omitted = snapshot.omitted_unresolved_edges;
+    let mut omitted = omitted_before;
     if !patch.nodes.is_empty() {
         let mut first: BTreeMap<&str, usize> = BTreeMap::new();
         for (at, node) in patch.nodes.iter().enumerate() {

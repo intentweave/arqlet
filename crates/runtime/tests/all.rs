@@ -38,6 +38,10 @@ mod curation_labels;
 mod curation_locks;
 #[path = "curation_reroute.rs"]
 mod curation_reroute;
+#[path = "cypher_writes.rs"]
+mod cypher_writes;
+#[path = "cypher_writes_bench.rs"]
+mod cypher_writes_bench;
 #[path = "deferred_layout.rs"]
 mod deferred_layout;
 #[path = "demand.rs"]

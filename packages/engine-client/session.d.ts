@@ -283,6 +283,41 @@ export interface QueryInit {
   round?: number;
 }
 
+/** Provisional (ADR 0039, step 1): what `queryWrite` is given besides its text. */
+export interface QueryWriteInit {
+  /** Cancels the call, see {@link BudgetInit}. */
+  signal?: AbortSignal;
+  /** The values of the `$name` parameters. */
+  params?: Record<string, unknown>;
+  /** Apply the change in the same call (resident sessions only). Default false: only the change is answered. */
+  apply?: boolean;
+  /** The change log's sequence the host read at; a stale one is refused, for the answer and for `apply`. */
+  expectedSequence?: number;
+  /** Ids of created elements without an `id` of their own are `{idPrefix}-n{k}` and `{idPrefix}-e{k}`; default `w{sequence}`. */
+  idPrefix?: string;
+  /** Execution limits of the read part, and the most elements (created, set, removed) the query may describe (default 10000). */
+  maxSteps?: number;
+  maxRows?: number;
+  maxWrites?: number;
+  /** `'defer'` applies the patch and leaves the layout pending, as for `patch`. */
+  layout?: 'defer' | 'now';
+}
+
+/** Provisional (ADR 0039, step 1): what `queryWrite` answers. */
+export interface QueryWriteAnswer extends SessionResult {
+  /** The change the query describes, in the parts `change` takes; absent parts are empty. */
+  change?: ChangeGroup;
+  /** Cypher's counters. A property set counts every assignment, also one that leaves the value as it was. */
+  counters?: {nodesCreated: number; relationshipsCreated: number; propertiesSet: number; nodesDeleted: number; relationshipsDeleted: number};
+  /** Every node and edge the change removes (the subtrees and edges of deleted nodes included). */
+  removed?: {nodes: string[]; edges: string[]};
+  /** Whether the change was applied (a query that changes nothing is not). */
+  applied?: boolean;
+  /** The change log's sequence: the token the change was read at, or, when applied, the new entry's. */
+  sequence?: number;
+  contentRevision?: number;
+}
+
 /**
  * A value in a row of a query answer: a JSON value or a list. Every object is tagged: a node is `{node: id}`, an edge
  * `{edge: id}`, a map `{map: {key: value}}`.
@@ -421,6 +456,12 @@ export interface Session {
    * engine built with the cargo feature `query`; otherwise `{ok: false, error}` says so. See {@link QueryAnswer}.
    */
   query(text: string, init?: QueryInit): Promise<DemandReadAnswer<QueryAnswer>>;
+  /**
+   * Provisional (ADR 0039, step 1): a write query (`CREATE`, `SET`, `DELETE`/`DETACH DELETE`) as one change. Needs an engine
+   * built with the cargo feature `query`. Without `init.apply` nothing changes: apply the answer's `change` later with
+   * `change` and `expectedSequence: answer.sequence` (a stale one is refused). See {@link QueryWriteAnswer}.
+   */
+  queryWrite(text: string, init?: QueryWriteInit): Promise<QueryWriteAnswer>;
   /**
    * Provisional (ADR 0023, R1): sets, unsets or clears properties in the session's content (beside the snapshot, never in
    * it). Needs a resident session.

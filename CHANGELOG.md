@@ -9,6 +9,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   skipped) instead of collecting all of them into a sorted set, and `count_children` counts runs of one parent before touching its ordered map. Same answers; no API change. Measured at 100k, 500k and 1M nodes with the baseline and the profile of what is left
   (the layout's own maps first): `benchmarks/results/interned-ids-20261205.md`; the minima are 0 to 10 % lower at 500k and 1M, the medians are drowned by the load, so no speedup is claimed.
 
+- **Cypher writes, step 1: the operation `queryWrite` (ADR 0039, proposed; provisional; #357).** With the runtime's cargo feature `query` (the engine
+  build that has `query`): `CREATE` of nodes and relationships, `SET n.key = value` and `DELETE`/`DETACH DELETE` become one change (`patch` and `payload`), answered with Cypher's counters. Without `apply`
+  nothing changes: the host commits the change and applies it with `change` and `expectedSequence` (on a shared source `expectedSourceRevision`); a stale token is refused. With
+  `apply: true` the change is applied in the same call, as one revision and one change-log entry, all or nothing. Created ids are the pattern's `id`, else `{idPrefix}-n{k}` and `-e{k}` (`idPrefix` defaults to
+  `w{sequence}`); the content of deleted elements goes in the same change; `maxWrites` (default 10 000, not measured) bounds a query. `MERGE`, `REMOVE`, `FOREACH`, writes inside `CALL`, `UNION`, `LOAD CSV`, `WITH`
+  or `RETURN` after a write, `SET n:Label` and several labels are refused by name. `session.queryWrite(text, init)` in `@arqlet/engine-client`. Not in the query-only module and `@arqlet/query`.
+  New public items (provisional): `arqlet_query::write` (`Change`, `WritePlan`, `build_change`, `DEFAULT_MAX_WRITES`), `arqlet_query_cypher::{lower_write, run_write}`, `arqlet_query_model::change_to_json`,
+  `arqlet_query_json::{write, write_indexed, ...}`, `arqlet_runtime::query::{write_on, write_cached, write_response}`, the `Request::QueryWrite` variant. No default output changes.
+
 - **`localToggle`: routes the router drew step aside where they share a line (ADR 0037, third measurement; provisional).** The routes left to the router when a channel has no free track (it knows no other route) are
   moved by whole tracks (segment, corner or jog) when they share a line with another route; no new shared line, hug, node hit or box traversal is accepted. No change to the default import or the full layout. Measured
   (`benchmarks/results/local-toggle-default-20261204.md`, loaded M3): no toggle adds a shared pair that the drawing before or the fresh layout lacks; local share 94 to 97 % (2k to 3k), 65 to 94 % (12k, 24k; everything open 65 %), so

@@ -811,6 +811,25 @@ ships the notices of the query module in `THIRD_PARTY_NOTICES-query.md` (the par
 both modules: `benchmarks/results/engine-query-wasm-20261128.md`. For queries without a layout, `@arqlet/query` is much
 smaller but holds its own graph and does not map hits onto a view.
 
+#### Writing with Cypher (provisional, ADR 0039)
+
+The same module has `session.queryWrite(text, init)`: `CREATE`, `SET n.key = value` and `DELETE`/`DETACH DELETE` describe one
+change. A host that keeps its own database commits the change first and applies it after, with the token it read at:
+
+```js
+const described = await session.queryWrite("MATCH (a {id: 'a'}) CREATE (:symbol {id: $id, label: 'New', parentId: 'root'})-[:calls]->(a)", {params: {id: dbKey}});
+// described.applied === false; described.change is {patch, payload}; described.counters are Cypher's; described.sequence is the token.
+await db.commit(described.change);                       // the host's own step; a failure leaves the session as it was
+await session.change({...described.change, expectedSequence: described.sequence}); // a stale token is refused, never applied
+// Or, for a host whose database follows the session: one call, one revision, one change-log entry, all or nothing.
+await session.queryWrite(text, {apply: true});
+```
+
+Pass your database key as `id` in `CREATE`; without one the id is `{idPrefix}-n{k}` (`idPrefix` defaults to `w{sequence}`),
+never random. A resident session applies; a plain one only answers the change. On a shared source `queryWrite` is a source
+write (`expectedSourceRevision`); a view refuses it. A query describes at most `maxWrites` elements (10 000 unless raised).
+`MERGE`, `REMOVE`, `FOREACH`, `RETURN` after a write and label forms (`SET n:L`) are refused with their name.
+
 Every change of the source in a resident session, structure (`patch`) or content (`payload`), is a numbered group in the
 session's change log (provisional, ADR 0023 step R2). `session.change({patch, payload})` applies both as one group, all
 or nothing; `session.changesSince(n)` answers the groups after `n` (or `resync` when they are gone), so a second session
