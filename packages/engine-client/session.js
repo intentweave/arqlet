@@ -105,6 +105,8 @@ export function workerRun(worker, {onPublication} = {}) {
       // The lens views of a source opened from a `lensSet` (provisional, #430), in the set's order.
       views: (restored ?? []).map(({view, ...state}) => makeView(view, state)),
       write: (request, options) => post({source: id, request}, options),
+      // Provisional (#366, #402): `query`, `neighbourhood`, `details` and `find` on the whole graph, without a view.
+      read: (request, options) => post({source: id, read: request}, options),
       // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
       setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
       exportLenses: ({full} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {})}}),

@@ -38,11 +38,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The version of the model and its coefficients; a recalibration changes it.
-pub const MODEL_VERSION: u32 = 2;
+pub const MODEL_VERSION: u32 = 3;
 
-/// The heap a session keeps per byte of a payload's JSON text, for a `change`: about 750 B per node with a few properties
-/// against about 50 B of JSON (`benchmarks/results/content-memory-20261122.md`); not calibrated with `change` itself.
-const CONTENT_PER_PAYLOAD_BYTE: f64 = 16.0;
+/// The heap a session keeps per byte of a payload's JSON text, for a `change`, in the columnar form of the content store (#304).
+/// Fitted (`fit.py content`, #344) as the highest counted-heap-to-JSON ratio over 12 rows (10k, 100k and 1M nodes; 5 and 20 keys
+/// the same on every node, and 10 kinds with keys of their own, kinds taking turns or one after another): 0.96 to 3.46, so with
+/// `MARGIN` the estimate is at or above every row (1.17 to 4.2 times the counted heap; the old 16.0 of the map form was 5.3 to
+/// 19.2 times). `benchmarks/results/content-estimate-20261205.md`.
+const CONTENT_PER_PAYLOAD_BYTE: f64 = 3.5;
 
 /// The margin on everything but the request text: the coefficients reach the calibration rows exactly, a request of
 /// another shape may need more (`benchmarks/results/memory-estimate-20261201.md`, the graphs left out of a fit).
@@ -651,7 +654,8 @@ fn edit_sizes(
         }
         "patch" | "change" => {
             if let Some(payload) = &request.payload {
-                sizes.payload = serde_json::to_string(payload).map_or(0, |t| t.len());
+                sizes.payload =
+                    serde_json::to_string(payload).map_or(0, |t| t.len() + columnar_extra(payload));
             }
             if let Some(patch) = &request.patch {
                 sizes.view_nodes += patch.nodes.len();
@@ -696,4 +700,29 @@ fn patched(options: &LayoutOptions, patch: &Value) -> Option<LayoutOptions> {
         merged[key] = value.clone();
     }
     serde_json::from_value(merged).ok()
+}
+
+/// Provisional (#342): what the object form of a columnar `set` would add to its text (the keys repeated for every value, and a
+/// pair of braces per id), so that the calibration per byte of payload text holds for both forms.
+fn columnar_extra(payload: &Value) -> usize {
+    let mut extra = 0;
+    for part in ["nodes", "edges"] {
+        let Some(side) = payload.get("set").and_then(|s| s.get(part)) else {
+            continue;
+        };
+        let (Some(ids), Some(columns)) = (
+            side.get("ids").and_then(Value::as_array),
+            side.get("columns").and_then(Value::as_object),
+        ) else {
+            continue;
+        };
+        extra += ids.len() * 2;
+        for (key, values) in columns {
+            let given = values
+                .as_array()
+                .map_or(0, |v| v.iter().filter(|x| !x.is_null()).count());
+            extra += given * (key.len() + 4);
+        }
+    }
+    extra
 }

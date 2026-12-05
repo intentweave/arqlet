@@ -159,6 +159,29 @@ test('a source answers a query without a view (#366)', {skip}, async () => {
   await source.close();
 });
 
+test('a source answers neighbourhood, details and find without a view, in parallel (#402)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(30));
+  const requests = [{op: 'neighbourhood', nodeId: 'f1', hops: 2}, {op: 'details', nodeId: 'f1'}, {op: 'find', query: 'file-1'}];
+  const first = [];
+  for (const request of requests) {
+    const answer = await source.read(request);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(answer.sourceRevision, 1);
+    for (const field of ['shownAs', 'bounds', 'collapsed', 'visible', 'distance', 'route']) assert.equal(JSON.stringify(answer).includes(`"${field}"`), false, `${request.op}: ${field}`);
+    first.push(answer);
+  }
+  const again = await Promise.all(Array.from({length: 6}, (_, i) => source.read(requests[i % 3])));
+  again.forEach((answer, i) => assert.deepEqual(answer, first[i % 3]));
+  assert.equal((await source.read({op: 'find', query: 'file', maxSteps: 3})).ok, false);
+  assert.equal((await source.read({op: 'find', query: 'file', maxSteps: 3, overBudget: 'answer'})).truncated, true);
+  await source.write({op: 'patch', patch: {nodes: [{id: 'extra', kind: 'file', label: 'Extra', parentId: 'd1'}], edges: []}});
+  const found = await source.read({op: 'find', query: 'extra'});
+  assert.equal(found.sourceRevision, 2);
+  assert.equal(found.total, 1);
+  await source.close();
+});
+
 test('a view opened with catchUp: "patch" says what its catch-up did (#366)', {skip}, async () => {
   const engine = loadNativeEngine();
   const source = await engine.openSource(graph(60));

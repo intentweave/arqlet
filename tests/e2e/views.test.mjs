@@ -46,6 +46,17 @@ test('several views on one source with writes in between', {skip, timeout: 600_0
               const answer = await view.run({op: 'details', nodeId: random.pick(model.modules())});
               assert.equal(answer.sourceRevision, revision, `view ${v} answers at source revision ${answer.sourceRevision}, the source is at ${revision}`);
             }
+            // #402: the source answers details and neighbourhood on the whole graph without a view, at its own revision: what a view
+            // answers, without the drawn state.
+            const probe = random.pick(model.modules());
+            const read = ok(await source.read({op: 'details', nodeId: probe}), `step ${i}: source details`);
+            assert.equal(read.sourceRevision, revision, `step ${i}: a source read names the source's revision`);
+            const viewed = await views[0].run({op: 'details', nodeId: probe});
+            const {shownAs, bounds, collapsed, ...facts} = viewed.node;
+            assert.deepEqual(read.node, facts, `step ${i}: source details of ${probe} differ from a view's`);
+            const around = ok(await source.read({op: 'neighbourhood', nodeId: probe, hops: 2}), `step ${i}: source neighbourhood`);
+            const aroundView = await views[0].run({op: 'neighbourhood', nodeId: probe, hops: 2});
+            for (const field of ['nodes', 'edges', 'hops']) assert.deepEqual(around[field], aroundView[field], `step ${i}: source neighbourhood ${field} of ${probe}`);
             per.slice(1).forEach((answers, v) => items.forEach((item, j) => assert.ok(same(per[0][j], answers[j]), `after write ${i}: view ${v + 1} differs from view 0 on ${item.name}`)));
           }
           // A twin: a fresh session on the final graph answers as every view does.

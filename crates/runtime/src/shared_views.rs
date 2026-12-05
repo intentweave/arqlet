@@ -590,7 +590,7 @@ impl SharedViewStore {
                 // the source answers it, at the source's revision, and says so (and says when the view is behind).
                 let lens_query = {
                     let (v, s) = (view.read().ok()?, src.read().ok()?);
-                    (v.is_lens_view() && Source::is_read(request))
+                    (v.is_lens_view() && Source::is_query(request))
                         .then(|| v.is_stale(&s).then(|| v.source_revision()))
                 };
                 if let Some(behind) = lens_query {

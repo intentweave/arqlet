@@ -63,7 +63,7 @@ nodes, and calls per second with K views against K sessions. See there for machi
 - The session as a source plus one view (one implementation of the two parts; today the writer is a session and a view's drawing
   is a session without content).
 - Catch-up by applying the patch to the view's projection and drawing instead of drawing again.
-- Reads that need no view: `query` is answered by the source directly (built: `Source::read`, `sourceRead`, `source.read`; the whole graph and the content, `sourceRevision` in the answer). Traversals and `find` without `shownAs` still need a view.
+- Reads that need no view: `query`, `neighbourhood`, `details` and `find` are answered by the source directly (built: `Source::read`, `sourceRead`, `source.read`; the whole graph and the content, `sourceRevision` in the answer; #402, see "Structure reads without a view"). `trace` still needs a view.
 - The client side (#381, built): `cache.view(sourceId)` in `@arqlet/engine-client` drives a view controller from a source-cache entry (pinned, per-call lock, `refresh()`).
 - Several revisions kept for views that still name an old one (a view now always catches up to the current revision).
 - `ViewState` is the struct #367 serializes (limit, options, edits, lens, selection, dropped); pinned positions and measured sizes are part of the
@@ -119,3 +119,23 @@ A view may be a *lens view*: `openView({lens})` on a lens the source holds, whos
 view descriptor's `lens` field applied (a string, with `lensKey` and the last `overview` request in the descriptor), shares the graph with the source and every other view, and exports and
 imports as a lean snapshot that names the source (`id`, `origin`, `digest`, `revision`); the full set (`exportLenses({full: true})`, `openSource({lensSet})`) carries the graph for hosts
 without a shared source. Code: `crates/runtime/src/views/lens.rs`, `shared_views/lenses.rs`; tests `crates/runtime/tests/lens_views.rs`.
+
+## Structure reads without a view (#402, provisional)
+
+`sourceRead` answers `neighbourhood`, `details` and `find` besides `query` (`Source::read`, `read_shared`; `crates/runtime/src/views.rs`). The source's own session
+(the writer, an empty view of limit 1) runs them through the machinery of every session read (`run_shared` under the source's read lock, the
+exclusive build first when the query store lacks something, #353, #408), so the answers are those of a view on the same graph, byte for byte, and
+reads of one revision run together. What a source adds and removes:
+
+- **Kept:** ids, kinds, labels, `parents` (the containers above, outermost first), `children` and `descendants`, `incoming` and `outgoing` counts of the source graph (a
+  self-loop counts in both, parallel edges each), edge `source`, `target` and `kind`, properties and `contentRevision`, `hops`, `nodes` and `edges` of a neighbourhood, `total` and `value` of a `find`,
+  `truncated`. `sourceRevision` is added (the revision the read was admitted at; a read never answers an older one silently, and never catches a view up).
+- **Left out, not null-filled** (the answer is edited after the session made it): `shownAs`, `bounds`, `collapsed` of a node; `route` of an edge and the drawn-line `route` of `details`; `visible` and `distance` of
+  `neighbourhood`; the `laidOut` and `layoutState` the owner's first read adds. The generated contract types require these fields, so the hand-written `Source*Answer` types in
+  `@arqlet/engine-client/wasm-client.d.ts` are `Omit` of the generated types (no duplicate export of the contract types).
+- **Unresolved edges** are not in the source's graph (they are excluded when it is opened, as for every view), so they are neither walked nor askable; cycles, self-loops and parallel edges work as in a view.
+- **Bound.** A request without `maxSteps` runs under `SOURCE_READ_STEPS` (16 000 000: edge ends of a neighbourhood, nodes looked at by a `find`, nodes below and edges of a line for `details`); a larger `maxSteps` is lowered to
+  `SOURCE_READ_STEPS_MAX` (256 000 000). Over the budget the read fails with the budget in the message, or with `overBudget: "answer"` answers what it allowed with `truncated: true`, the same for a given budget as for views. A `find` with `key` and no `maxSteps` keeps no
+  budget: it uses the property index (a budget makes it a scan), whose cost is one build per revision. The numbers are not measured against a 1M-node graph; they bound the work, they do not predict it.
+- **Concurrency and modes.** Read lock only (no write lock; a first read after a write builds exclusively, as `query` does). Wired through `@arqlet/node` (`source.read`), the WASM client, the worker client (`read` message, new) and the playground backend's allowlist (`/api/views`, `sourceRead`).
+- Not done: `trace` without a view; the budget is not measured at 1M.

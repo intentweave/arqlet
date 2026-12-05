@@ -16,7 +16,7 @@ const sessions=new Map();
 let nextSession=0;
 // Provisional (ADR 0033 step 2, #366): sources and their views kept in this worker, by handle (the module's own).
 // `{requestId, source: 'open', graph}` answers the source's info with `source: id`; `{requestId, source: id, request}` writes
-// to it; `{requestId, source: id, openView: {limit, options}}` opens a view (`view: id` in the answer);
+// to it; `{requestId, source: id, read: request}` reads the whole graph (`query`, `neighbourhood`, `details`, `find`, #402); `{requestId, source: id, openView: {limit, options}}` opens a view (`view: id` in the answer);
 // `{requestId, view: id, request}` runs a request in it; `{requestId, view: id, close: true}` and
 // `{requestId, source: id, close: true}` end them.
 const sources=new Map(),views=new Map();
@@ -49,6 +49,7 @@ self.onmessage=async({data})=>{
     self.postMessage({requestId:data.requestId,...view.opened,ok:true,view:id});return;
    }
    if(data.cache){const result=source.cache(data.cache);self.postMessage({requestId:data.requestId,...result});return;}
+   if(data.read){running=data.requestId;const result=source.read(data.read);running=null;self.postMessage({requestId:data.requestId,...result});return;}
    running=data.requestId;const result=source.write(data.request);running=null;
    self.postMessage({requestId:data.requestId,...result});return;
   }

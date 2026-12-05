@@ -539,6 +539,16 @@ impl EngineSession {
         self.run_text(input, false)
     }
 
+    /// Provisional (#443): whether a `find` by key answers from the property index of the query store (no scan, so no work
+    /// budget is needed): the graph's reads apply and the properties are not loaded on demand (`key_order` gives none then).
+    pub(crate) fn key_index_applies(&self) -> bool {
+        self.content.loaded.is_none()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(crate::trace::reads_apply)
+    }
+
     /// Provisional (#353): whether `input` is a request `run_shared` may answer (a short `query`, `neighbourhood`, `details` or
     /// `find`, without `timings`). A host that holds the session shared tries this first.
     pub fn is_shared_read(input: &str) -> bool {

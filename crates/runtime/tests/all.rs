@@ -200,6 +200,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_reads.rs"]
+mod source_reads;
 #[path = "sparse_stress.rs"]
 mod sparse_stress;
 #[path = "stable_order.rs"]

@@ -1144,8 +1144,18 @@ await source.cache({leaseToken: leased.lease.token, request});                  
 
 - `source.read({op: 'query', query})` (`sourceRead` as a request; `SharedViewStore::source_read`) answers a Cypher `query` over the
   source's whole graph and content without opening or drawing a view; the answer names `sourceRevision`. Reads run together, a
-  write publishes the next revision before the next read. Only `query` is a source read; `neighbourhood`, `details` and `find` use a
-  view's selection and stay with views. The operation exists where the engine was built with the `query` feature.
+  write publishes the next revision before the next read. The operation exists where the engine was built with the `query` feature.
+- `source.read` also answers `neighbourhood`, `details` and `find` on the whole graph (#402, provisional; native, WASM, worker, the
+  backend's `sourceRead`; with the same request fields as on a view). The answers are those of a view without what describes a
+  drawing: no `shownAs`, `bounds`, `collapsed`, `route` (of a node, an edge or a drawn line), and for `neighbourhood` no `visible` and
+  `distance`; ids, kinds, labels, parents, children, descendants, incoming and outgoing counts, properties (and `contentRevision`) are there.
+  Every answer names `sourceRevision`. A source read never lays anything out and takes no write lock: reads run together. Their work
+  is bounded: without `maxSteps` a read runs under 16 000 000 steps, a larger `maxSteps` is lowered to 256 000 000 (the answer then
+  carries `maxStepsCapped: 256000000`, and only then), and over the budget the read fails (or with `overBudget: "answer"` answers what
+  the budget allowed with `truncated: true`); a `find` with `key` and no `maxSteps` is answered from the property index, and one the
+  index cannot answer (properties loaded on demand, or a graph whose reads do not apply) runs under the default budget. Unresolved edges are not in the source's graph (excluded when it is opened), so they
+  are not edges to ask about. `trace` and the other reads still belong to a view. In TypeScript the answers are `SourceNeighbourhoodAnswer`,
+  `SourceDetailsAnswer` and `SourceFindAnswer` (the generated contract types without those fields).
 - `cache.view(sourceId, {controller})` in `@arqlet/engine-client` (the source cache that keeps one session per source next to
   your database) gives a `{controller, session, refresh(), release()}`: a view controller on the source's cache entry. The entry is
   pinned until `release()`; the controller's calls on the session take the source's lock one by one and never refresh by
@@ -1201,8 +1211,10 @@ least a structural floor for reading the request and handling the whole source g
 nothing; the same request gives the same answer. It does not validate the request: a stale revision or an unknown node
 is estimated all the same, and the operation refuses it afterwards.
 
-**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261201.md), model 2; one Apple M3,
-reference datasets and generated graphs up to 114k nodes):
+**A calibrated estimate, not a guarantee** ([results](../benchmarks/results/memory-estimate-20261201.md), model 3; one Apple M3,
+reference datasets and generated graphs up to 114k nodes; the `content` part of a `change`'s payload was recalibrated for the columnar
+store in model 3, [results](../benchmarks/results/content-estimate-20261205.md): 1.17 to 4.2 times the counted heap of the content,
+before 5.3 to 19.2):
 
 - On every calibration row the estimate came out at or above the measured peak (natively the counted heap, in WASM
   the linear memory a fresh worker grew to). That includes a margin of 1.15.

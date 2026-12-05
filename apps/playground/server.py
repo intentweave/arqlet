@@ -177,7 +177,7 @@ class SessionHost:
         if op == "sourceRun":
             return inner(body.get("request"), {"patch", "payload", "change", "diff"})
         if op == "sourceRead":
-            return inner(body.get("request"), {"query"})
+            return inner(body.get("request"), {"query", "neighbourhood", "details", "find"})
         if op == "viewRun":
             return inner(body.get("request"), OPERATIONS | SESSION_OPERATIONS)
         if op == "openView" and not isinstance(body.get("request"), dict):
