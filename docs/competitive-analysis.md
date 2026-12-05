@@ -12,6 +12,9 @@ Source marking. `[S]` means the page was returned by a search in this pass and t
 neither is given, the statement is about Arqlet itself and comes from this repository. Cells marked `?` are unknown.
 Vendors' licence and pricing pages change; the licence of a pinned version is what counts, and the oracle step records it.
 
+Second pass (same date): two candidates added (cosmos.gl / Cosmograph, section 4.6; LadybugDB, section 5.7) and a new
+section 10 on semantic search and unstructured data. Gap list (section 6) and build, buy or adapt table (section 9) updated.
+
 Scope of "Arqlet" below: what `docs/specification.md` section 8, the README's "Status and limits" and the ADRs say is built
 (provisional): incremental layered layout (`localToggle`, `incrementalPatch`, both with limits), nested hierarchy, lifted and
 bundled edges, ports, orthogonal routing, overview (nested discs) and lenses (ADR 0034), the three deployment modes, WASM,
@@ -42,6 +45,16 @@ operation-specific (for example first-view layout at 100k to 1M source nodes wit
 5. **Rendering at 100k+ is where products invest and we have the least**: the vendors claim WebGL at 100k items, GPU layout,
    and level-of-detail switching between WebGL and SVG. We have a WebGL cluster overview and SVG scene viewers, and no measured
    large-scene frame budget.
+6. **(Second pass) cosmos.gl is the first candidate that could be a part rather than a competitor**: MIT, GPU force layout
+   and rendering in one npm package, takes typed arrays (our columnar data path), claims over one million nodes and links
+   (vendor claim). It is a force layout without hierarchy, so it fits the overview and embedding-map role, not the layered
+   views. The Cosmograph application and library around it are CC-BY-NC-4.0 (commercial licence needed), so only cosmos.gl
+   itself is usable (4.6).
+7. **(Second pass) LadybugDB confirms the Kuzu line continues under a new name** (MIT, Rust and Node bindings, Cypher,
+   disk-based HNSW vector index, full-text search, WASM listed), which makes it the strongest embedded store candidate for
+   an adapter and for the semantic-search work, but its maturity, governance and WASM package are unverified (5.7).
+8. **(Second pass) Semantic search is a different kind of gap**: the stores have HNSW indexes whose results are approximate
+   and order-dependent, so the real design problem is determinism and the exactness contract, not the index (section 10).
 
 ## 2. Candidates and feature matrix
 
@@ -70,6 +83,7 @@ Legend: **y** yes, **p** partial or with caveats, **n** no, **?** unknown. The l
 | Neo4j NVL / Bloom | p | p | ? | n | n | p (Bloom perspectives [R]) | y | n | y (Neo4j only) | 4.3 |
 | sigma.js + graphology | p (FA2 worker) | n | n | n | n | n | y | n | n | 4.4 |
 | Gephi | p (desktop) | n | n | n | n | p (filters, partition) | p (Gephi Lite, web) | n | n | 4.5 |
+| cosmos.gl (engine of Cosmograph) | p (continuous simulation, positions can be set) | n | n | n | n | n | y (WebGL 2) / n | n | n | 4.6 |
 
 ### 2.3 Embedded and in-memory stores
 
@@ -77,6 +91,7 @@ Legend: **y** yes, **p** partial or with caveats, **n** no, **?** unknown. The l
 |---|---|---|---|---|---|---|---|
 | Arqlet query layer | openCypher subset (read) | `queryWrite` step 1 (CREATE, SET, DELETE) | y (in the engine) | y | n (write-through to host) | MIT OR Apache-2.0 | |
 | Kuzu | Cypher | y [R] | y [R] | ? | y [R] | MIT [R]; repo archived | 5.1 |
+| LadybugDB (`lbug`) | Cypher | y [R] | y [S] | listed as a feature, no package seen [S] | y (columnar disk storage [S]) | MIT [S] | 5.7 |
 | Memgraph | Cypher | y | n (server) | n | y | BSL (community), enterprise licence | 5.2 |
 | FalkorDB | Cypher (openCypher) [R] | y [R] | n (Redis module [R]) | n | y [R] | SSPLv1 | 5.3 |
 | Neo4j embedded | Cypher | y | y (JVM) | n | y | GPLv3 (community) | 5.4 |
@@ -222,6 +237,39 @@ engine's own model. That says what was found in public docs, not that none exist
 - Desktop: CDDL 1.0 and GPLv3 dual-licensed; Gephi Lite (web) GPLv3 [S: [gephi.org legal](https://gephi.org/legal/faq), [GitHub](https://github.com/gephi/gephi)]. Force layouts (ForceAtlas2, Yifan Hu, OpenOrd [R]).
   Not embeddable in a closed product; useful as the common reference for large-graph overview layouts.
 
+### 4.6 Cosmograph and cosmos.gl
+
+- **What it is.** cosmos.gl is a "GPU-accelerated force graph layout and rendering" engine; Cosmograph is the toolset and web
+  application built on it for exploring networks and embeddings [S: [repository](https://github.com/cosmograph-org/cosmos),
+  [OpenJS post](https://openjsf.org/blog/introducing-cosmos-gl)]. It joined the OpenJS Foundation as an incubating project
+  (post of 2025-05-14); created by Nikita Rokotyan, maintained by him and Olya Stukova [S]. Current major version 3.0.
+- **Algorithm.** Layout and drawing run in fragment and vertex shaders, so positions stay in GPU memory; configurable forces:
+  friction, gravity, repulsion, collision, point clustering; a spatial-hash collision force avoids O(n^2) cost according to
+  one secondary source [S]. The sources do not say how the many-body repulsion is approximated (a Barnes-Hut tree, a grid, or
+  all pairs on the GPU); this is unknown from this pass and matters for the claimed scale [R: reading the source would tell].
+  WebGL 2 through luma.gl, no WebGPU mentioned; a known issue is that a recent iOS dropped the `EXT_float_blend` extension
+  that the many-body force needs [S].
+- **Embeddability.** npm package `@cosmos.gl/graph`; the data are `Float32Array`s (`setPointPositions`, `setLinks`),
+  `render()`, `start`, `stop`, `pause`; `findPointsInRect`, `getSampledLinks`; luma.gl is a peer dependency so it can share a
+  GPU device with deck.gl [S: repository]. Typed arrays in and out fit our columnar data path (ADR 0019 step 4).
+- **Licence.** cosmos.gl: MIT (README and npm) [S]. The Cosmograph library and application: CC-BY-NC-4.0, free for
+  non-commercial use only; the terms of service prohibit commercial use without a licence from the vendor; Pro, Team and
+  Enterprise tiers exist, Enterprise with on-premise installation [S: [licensing](https://cosmograph.app/licensing/),
+  [pricing](https://cosmograph.app/pricing/)]. Some mirrors of older code show CC-BY-NC for the engine too [S]; pin a version
+  and read its LICENSE before use. Pricing amounts were not captured.
+- **Performance (vendor claims, not measured).** "Scalable and performant visualization of over one million nodes and links"
+  (OpenJS post, no hardware or method) and "hundreds of thousands of points and links on modern hardware" (README) [S]. The
+  two statements differ by an order of magnitude and neither has a stated setup; they are not comparable with our numbers.
+- **What it lacks.** Hierarchy, containers, ports, routing, lifted edges, any stable incremental behaviour beyond continuing
+  the simulation, and a store or query layer. It is a force layout and a renderer.
+- **Relevance.** (1) **Renderer or overview layout for 100k to 1M nodes**: the only free, permissive, GPU-based candidate found
+  so far, with a typed-array API. It would draw our overview scenes or an embedding map (positions given from a host
+  projection, links from the graph) and can run the force step itself for organic regions. (2) It does not replace our nested
+  overview (containment and community discs), which has hierarchy and revision semantics; it would be an optional renderer
+  behind the scene contract, as sigma.js and G6 already are in section 9. (3) Its simulation is not deterministic across GPUs
+  (floating-point GPU math) [R], so it cannot be the layout whose result enters a revisioned answer; as a renderer of our
+  positions it is fine. (4) It targets WebGL 2 in the browser only: no native, no backend mode.
+
 ## 5. Stores in detail
 
 ### 5.1 Kuzu
@@ -229,8 +277,9 @@ engine's own model. That says what was found in public docs, not that none exist
 - Embedded property-graph database with Cypher, columnar storage [R]. The repository was **archived on 2025-10-10**; Apple
   acquired the company (confirmed in an EU filing, reported by the University of Waterloo in February 2026); the last release
   0.11.3 stays installable; community forks include RyuGraph [S: [The Register](https://www.theregister.com/2025/10/14/kuzudb_abandoned/), [Waterloo](https://uwaterloo.ca/computer-science/news/waterloo-based-graph-database-start-up-kuzu-acquired-apple), [ryugraph](https://github.com/predictable-labs/ryugraph)].
-  A forum claim that the project continues as "LadybugDB" is unconfirmed [S]. MIT [R]. Risk: upstream is gone, a fork
-  would be a dependency we must trust.
+  A forum claim that the project continues as "LadybugDB" was unconfirmed in the first pass; the second pass confirms that
+  LadybugDB's README says "formerly known as Kuzu" (5.7). MIT [R]. Risk: upstream is gone, a fork would be a dependency we
+  must trust.
 
 ### 5.2 Memgraph
 
@@ -264,6 +313,29 @@ engine's own model. That says what was found in public docs, not that none exist
   be opted into from DuckDB 2.0; research origin (CWI, VLDB 2023) [S: [community extension](https://duckdb.org/community_extensions/extensions/duckpgq.html), [DuckDB guide](https://duckdb.org/docs/1.4/guides/sql_features/graph_queries.html), [VLDB paper](https://www.vldb.org/pvldb/vol16/p4034-wolde.pdf)].
   Relevant as an analytical backing store (columnar, in-process), not for Cypher.
 
+### 5.7 LadybugDB (`lbug`)
+
+- **Relation to Kuzu.** The README says "The database was formerly known as Kuzu" and links the Kuzu repository
+  [S: [LadybugDB README](https://github.com/LadybugDB/ladybug)]. Whether the maintainers are the original team is not stated
+  there; RyuGraph is a separate fork of Kuzu [S: [ryugraph](https://github.com/predictable-labs/ryugraph)]. Treat it as a
+  community continuation until its governance is checked [R].
+- **Features** [S: README]. Embedded, serverless property graph database; Cypher; columnar disk-based storage with CSR
+  adjacency indexes; vectorised, factorised query processor; multi-core parallelism; serializable ACID transactions; "local
+  storage and object storage"; native vector index and full-text search (no details on the page).
+- **Vector search** [S: [docs](https://docs.ladybugdb.com/extensions/vector)]: disk-based HNSW over 32 and 64 bit float
+  arrays, `CREATE_VECTOR_INDEX`, `QUERY_VECTOR_INDEX`, `DROP_VECTOR_INDEX`, metric and tuning parameters. Used by a
+  LlamaIndex graph store package [S: [PyPI](https://pypi.org/project/llama-index-graph-stores-ladybug/)].
+- **Bindings** [S]: Rust (`lbug` crate, versions up to 0.19.x on docs.rs), Node.js (`@ladybugdb/core`), Python, Go, Swift,
+  Java, .NET, C and C++, a CLI; WebAssembly is listed as a feature, but no separate package or Rust-to-WASM build was found.
+- **Maturity.** About 2k stars, 182 forks and 7,129 commits on the main branch at the time of the page capture; 157 open
+  issues [S]. Version numbers 0.x. No independent benchmarks or reviews were found; no release cadence was verified.
+- **Licence.** MIT [S]. A C++ core built by CMake behind a Rust crate: linking it into the engine would add a C++ build and
+  break the pure-Rust core and the WASM rule; as a host-side adapter or an oracle it does not.
+- **Relevance.** (1) **Backing store** behind the adapter of ADR 0032 and #446: Cypher, columnar storage and CSR match our
+  model best of the stores found, and the vector index serves section 10. (2) **Oracle** for the Cypher layer alongside Grafeo
+  (a second independent Cypher implementation; its dialect differences from openCypher are unchecked [R]). (3) Not a
+  replacement for our read layer, which runs in place on the model. The oracle step should add it next to Kuzu 0.11.3 (8.1).
+
 ## 6. Gap list
 
 Ranked by relevance to an incremental, hierarchical, read-through visualization of graphs from 100k to 1M+ nodes with
@@ -293,6 +365,15 @@ evidence, not features.
    code; no comparison on the same inputs against ELK's `INCLUDE_CHILDREN` on large nests exists beyond the 150-node harness.
 8. **GPU and WASM-threads acceleration.** G6 and NVL use GPU; we are CPU and serial on WASM by rule. Only worth it after a
    measured need (CLAUDE.md: no thread-pool crate without a measured need).
+
+Added in the second pass:
+
+9. **Semantic search and unstructured data.** All graph stores found with a vector index (Ladybug, Neo4j, Memgraph, FalkorDB,
+   Grafeo, DuckDB `vss`) and the GraphRAG frameworks combine vectors with traversal; we have a Cypher layer with a planned
+   brute-force similarity function (ADR 0021) and nothing else. Gap 3 and gap 1 change as follows: cosmos.gl (MIT) is a
+   concrete, permissively licensed route to GPU overview rendering and embedding maps (4.6), so "build a GPU renderer"
+   is no longer the only option; its scale claims are unmeasured. Gap 4 changes: LadybugDB (5.7) is a better first adapter
+   target than a Kuzu fork, and is now the main store for the backing-store measurement. See section 10.
 
 No gap found in: ports, three deployment modes, revisions and stale rejection, lenses as several views of one source, Cypher
 read and write-through inside the engine (no competitor found offering all of these together).
@@ -338,7 +419,8 @@ numbers are never stated without a results file.
 | yFiles for HTML | only with an evaluation licence | 60-day evaluation [S]; read the evaluation terms first for limits on publishing results; never commit the library or its output beyond metrics | proprietary; keep out of the repository |
 | KeyLines, ReGraph, Ogma, Tom Sawyer | only with an evaluation licence | same rule; run only if the first measurements of free candidates leave a question these would answer | proprietary; same terms check |
 | Neo4j NVL | no for layout | licence file to be read; GPU layout needs a browser run | custom licence |
-| Stores: Grafeo, Kuzu 0.11.3 (and a fork), DuckDB + DuckPGQ | yes | pinned versions, loaded from the same graphs; Cypher cases from `examples/cypher/` (the supported ones the ratchet runs) plus traversal shapes of `benchmarks/` | Apache-2.0, MIT [R], DuckPGQ licence to be read |
+| cosmos.gl | yes (browser) | pinned npm `@cosmos.gl/graph` (MIT), render and layout frame budget at 100k and 1M with the same graphs; read the LICENSE of the pinned version; the Cosmograph app and library are CC-BY-NC and are not used | MIT (engine only) |
+| Stores: Grafeo, Kuzu 0.11.3, LadybugDB (`lbug`, pinned release), DuckDB + DuckPGQ | yes | pinned versions, loaded from the same graphs; Cypher cases from `examples/cypher/` (the supported ones the ratchet runs) plus traversal shapes of `benchmarks/` | Apache-2.0, MIT [R], DuckPGQ licence to be read |
 | Stores: Memgraph, FalkorDB, Neo4j Community | yes, as servers in containers | evaluation only; read licence terms on use | BSL, SSPL, GPLv3: not dependencies |
 
 ### 8.2 Inputs
@@ -391,24 +473,192 @@ Run on an idle machine (`benchmarks/README.md`); any failure or timeout is a fin
 | Layout (layered, nested, ports) | **Keep building**, keep ELK and elk-rs as reference and as an optional adapter (`elkLayout` exists). **Buy** is only yFiles, and only if the stability measurement shows a large gap; **adapt** candidates are limited by licence: ELK (EPL, port the ideas not the code) and MSAGL (MIT, .NET). OGDF is GPL, so it is a reference only. | Our crossings trail ELK by about 20 % (`docs/comparison.md`); yFiles' stable incremental behaviour is unmeasured by us; a vendor engine would break WASM, three-mode and determinism rules (cross-platform parity). |
 | Routing | **Keep building**; study libavoid-style incremental routing over a shared obstacle index and the HOLA papers; no library found that fits WASM, determinism and our constraints. | Routing is the largest measured cost in patches; libavoid is LGPL [R], so reading it is allowed but copying is not without the notice process. |
 | Visualization and renderer | **Adapt or reuse as host renderer**: keep our scene as the contract and allow sigma.js or G6 as optional renderers for overview scenes; do not depend on KeyLines, ReGraph, Ogma or NVL (closed or tied to a database). | Large-scene frame budget unmeasured; dual renderers double the test surface; yFiles/KeyLines would be a full replacement, not a part. |
-| Query store | **Keep our read layer** (it runs in place on the model); consider **Grafeo** (Apache-2.0, Rust, WASM) as an optional backing store or oracle; Kuzu (or a fork) as a second candidate despite its upstream state; DuckPGQ only as an analytical store. Do not take Memgraph, FalkorDB or Neo4j as dependencies (BSL, SSPL, GPL). | Grafeo is young and self-benchmarked; Kuzu's upstream is archived; a second Cypher semantics increases the oracle burden; ADR 0021's guard and limits must still apply. |
+| Query store | **Keep our read layer** (it runs in place on the model); consider **LadybugDB** (MIT, the Kuzu line under a new name, Cypher, columnar storage, vector index) as the first optional backing store behind the adapter, and as a second oracle, once its maturity is checked; **Grafeo** (Apache-2.0, Rust, WASM) as oracle or backing store; Kuzu 0.11.3 only as a measured reference; DuckPGQ only as an analytical store. Do not take Memgraph, FalkorDB or Neo4j as dependencies (BSL, SSPL, GPL). | Grafeo is young and self-benchmarked; Kuzu's upstream is archived; a second Cypher semantics increases the oracle burden; ADR 0021's guard and limits must still apply. |
 | Persistence and adapters | **Build** the adapter seam (write-through, ADR 0039) so that any store can sit behind it; the store choice is then a plug-in decision. | No competitor offers our change-stream protocol, so there is nothing to buy; an adapter per store is a cost; ADR 0023 and 0032 remain the design. |
-| Overview at 1M | **Build on known algorithms** (multilevel force, community containment); evaluate G6's WASM and graphology FA2 as references for time and quality. | Quality of overview layouts is subjective; needs a metric. |
+| Overview at 1M | **Build on known algorithms** (multilevel force, community containment); evaluate G6's WASM and graphology FA2 as references for time and quality. **Adapt cosmos.gl** (MIT) as an optional GPU renderer and as the force layout for embedding maps and organic overview regions, not as the layout of record (GPU float math is not bit-reproducible [R]). | Quality of overview layouts is subjective; needs a metric. cosmos.gl's scale claims are unmeasured, its many-body method is unknown, WebGL 2 only; Cosmograph proper is non-commercial. |
+| Semantic search and unstructured data | See 10.6: **build** exact similarity and the hybrid spelling in the Cypher layer, **adapt** host-side indexes (Ladybug, Grafeo, pgvector, usearch), embeddings and extraction stay outside the core. | Determinism of approximate indexes; an ADR is needed (10.7). |
 
 Cross-cutting: licences are the main filter. Copyleft or source-available (OGDF GPL, Neo4j Community GPL, Gephi GPL, Memgraph
 BSL, FalkorDB SSPL) rule out linking into a published MIT OR Apache-2.0 core; commercial SDKs rule out the WASM and
-self-hosted modes by their terms (to be confirmed with each vendor). That leaves ELK-family reference, MSAGL, Grafeo, and
-Kuzu forks as the only plausible parts.
+self-hosted modes by their terms (to be confirmed with each vendor). That leaves ELK-family reference, MSAGL, Grafeo,
+LadybugDB (and Kuzu forks), and cosmos.gl (renderer only) as the plausible parts.
 
-## 10. Follow-ups proposed
+## 10. Semantic search and semantic graphs (unstructured data)
+
+Second pass, 2026-12-05. **Desk research, not measured**, same legend as above. The owner's next large step after structured
+graphs is to support unstructured data (text, documents) as well. Nothing here is built or decided. ADR 0021 point 7 says
+that search and similarity are not decided there, that a brute-force similarity function over property vectors comes first,
+that embeddings are inputs and not computed in the engine, and that no standard for semantic search in Cypher, GQL or
+SQL/PGQ existed on 2026-11-21. This section builds on that.
+
+### 10.1 Vector search inside graph stores
+
+| Store | Vector index | Query form | Hybrid with traversal | Licence | Embedded / WASM | Notes |
+|---|---|---|---|---|---|---|
+| Ladybug (lbug) | disk-based HNSW over float arrays; `CREATE_VECTOR_INDEX`, `QUERY_VECTOR_INDEX`, `DROP_VECTOR_INDEX`; parameters `mu`, `ml`, `efc`, metric, `efs` at query time [S: [docs](https://docs.ladybugdb.com/extensions/vector)] | table function inside Cypher | yes, vector hits feed a `MATCH` [S: [article](https://ai.plainenglish.io/vector-search-in-ladybugdb-to-power-up-rag-46ccaf5df4fa)] | MIT [S] | y / WASM listed as a feature, no package seen [S] | native full-text search listed [S: [README](https://github.com/LadybugDB/ladybug)] |
+| Neo4j | HNSW (Lucene based [R]); `db.index.vector.queryNodes` and, from 2026.01, the Cypher `SEARCH` clause with `SCORE AS`; the Cypher 25 page marks `SEARCH` as a preview feature [S: [SEARCH clause](https://neo4j.com/docs/cypher-manual/current/clauses/search/)] | procedure or clause; `WHERE` inside `SEARCH` is restricted, an outer `WHERE` filters afterwards [S] | yes | GPLv3 community, commercial enterprise (5.4) | JVM only | the most developed syntax; a reference for the shape of our own spelling |
+| Memgraph | vector index built on USearch, cosine, L2, inner product; "production-ready since 3.2" (vendor) [S: [Memgraph](https://memgraph.com/vector-search)] | procedure [R] | yes | BSL (5.2) | server | the memory saving of 85 % is a vendor claim |
+| FalkorDB | HNSW, cosine or Euclidean, 1 to 4096 dimensions, results approximate by the docs' own words [S: [docs](https://docs.falkordb.com/cypher/indexing/vector-index)] | Cypher procedure [R] | yes | SSPLv1 (5.3) | server | |
+| Grafeo | HNSW "with tunable recall", vectors as a first-class type, `ai` feature flag for vector, text and hybrid search [S: [README](https://github.com/GrafeoDB/grafeo)]; a LlamaIndex property graph store exists [S: [PyPI](https://pypi.org/project/grafeo-llamaindex/)] | `CALL grafeo.search.*` | yes | Apache-2.0 | y / npm WASM | the 2026-11-21 spike found `CALL grafeo.search.*` unavailable on a store of our own (ADR 0021): it needs the built-in store |
+| DuckDB `vss` | HNSW over fixed-size arrays; **experimental**; persistence behind a flag, no WAL recovery for the index, whole index rewritten at each checkpoint, deletes only marked [S: [vss docs](https://duckdb.org/docs/current/core_extensions/vss)] | SQL | joins; DuckPGQ for paths | extension licence to be read; DuckDB MIT [R] | y / a WASM build of DuckDB exists [R], extension support ? | the docs advise against production use |
+| PostgreSQL + pgvector (+ Apache AGE, #282) | HNSW and IVFFlat [R] | SQL | joins; AGE for Cypher | PostgreSQL licence, Apache-2.0 (AGE) [R] | server | the reference adapter path of ADR 0032 addendum A3 |
+
+Reading: every store found with a vector index uses **HNSW**, and those whose docs say it call the result approximate. None
+offers an index we could run inside the core under our determinism rules. They are candidates for the host-side adapter
+(10.5) or an oracle for the recall of whatever we build.
+
+### 10.2 Embedded vector stores and libraries
+
+| Candidate | What | Algorithm | Licence | WASM / browser | Notes |
+|---|---|---|---|---|---|
+| sqlite-vec | SQLite extension | brute force over stored vectors [R] | MIT OR Apache-2.0 [S: [Mozilla Builders](https://builders.mozilla.org/project/sqlite-vec/)] | yes, runs in the browser [S: [README](https://github.com/asg017/sqlite-vec)] | exact search, so reproducible by construction; cost grows with rows times dimensions |
+| usearch | C++ HNSW library with Rust, JS and other bindings [R] | HNSW, quantisation [R] | Apache-2.0 [R] | JS binding, WASM ? | the engine inside Memgraph's index [S] |
+| hnswlib | C++ header-only HNSW | HNSW | Apache-2.0 [S, secondary: [comparison](https://aloa.co/ai/comparisons/vector-database-comparison/best-embedded-vector-databases)] | no official build [R]; Rust ports exist [R] | insertion order matters for recall (10.5) |
+| LanceDB | embedded columnar vector database (Lance format) | IVF-PQ and HNSW variants [R] | Apache-2.0 [S, secondary, same comparison] | Rust, Node, Python [S]; browser ? | columnar like our content store; an adapter candidate, not a core dependency |
+| DuckDB `vss`, Ladybug, Grafeo | see 10.1 | HNSW | see 10.1 | see 10.1 | |
+
+None of these runs in our core without a dependency we do not have today (the core uses `serde`, `serde_json`, `libm`).
+Exact search over the columnar content store needs none.
+
+### 10.3 Hybrid search: vector, full text and traversal
+
+- **Shapes found.** (a) *Seed then expand*: a vector or text search returns seed nodes, a traversal expands them (Neo4j
+  `SEARCH` then `MATCH`, Ladybug, Memgraph). (b) *Fuse rankings*: vector and full-text rankings combined, usually by
+  reciprocal rank fusion [R] or a weighted sum. (c) *Filter then rank*: a structural or property filter first, similarity over
+  the survivors; the restricted `WHERE` inside Neo4j's `SEARCH` is a form of this [S].
+- **What Cypher stores lack.** No standard exists (ADR 0021 point 7); Neo4j's `SEARCH` is vendor syntax in preview [S]. No
+  store seen offers a fused ranking with a stated tie-break as a primitive.
+- **For us** shape (a) is expressible as soon as a similarity step yields node ids with a score: the rest is `MATCH`, the
+  demand protocol and lenses.
+
+### 10.4 GraphRAG-style approaches
+
+| Approach | Index time | Query time | Graph role | Licence |
+|---|---|---|---|---|
+| Microsoft GraphRAG | text units; an LLM extracts entities and relationships (claims optional); hierarchical community detection (Leiden per one source, Louvain per another: sources conflict); an LLM writes a **report per community**, upper levels summarise child reports [S: [dataflow](https://microsoft.github.io/graphrag/index/default_dataflow)] | *global* search over community reports (themes); *local* search: similar entities, then connected entities, relationships, community reports and source chunks [S] | the graph is the index; communities are the unit of summary | MIT [R] |
+| LightRAG | entity and relation extraction into a graph; vector indexes of entities and relations [R] | dual-level retrieval: low level for specific entities and relations, high level for themes [S: [paper](https://arxiv.org/abs/2410.05779)] | graph plus vectors, no community reports [R] | MIT or Apache-2.0, sources conflict [S]; read the LICENSE file |
+| Neo4j GraphRAG for Python | extraction pipeline into Neo4j; Microsoft's output can be loaded into Neo4j and queried with local and global retrievers [S: [Neo4j blog](https://neo4j.com/blog/developer/microsoft-graphrag-neo4j/)] | vector, vector-plus-Cypher (hit then traversal) and hybrid (vector plus full text) retrievers [R] | the store holds chunks, entities, relations, vectors | Apache-2.0 [R] |
+| LlamaIndex `PropertyGraphIndex` | extractors (a schema-guided LLM path extractor, chunk-entity links) into a property graph store, in memory unless a backend is given [S: [Neo4j blog](https://neo4j.com/blog/developer/property-graph-index-llamaindex)] | vector, text-to-Cypher and custom retrievers [R] | pluggable store; Ladybug and Grafeo adapters exist [S] | MIT [R] |
+
+Common structure: **chunks** (text with provenance), **entities and relations** extracted by an LLM at index time, a **graph**
+with **embeddings** on chunks and entities, and **communities** with **summaries**. At query time: vector hit, graph
+expansion, community or chunk context for the model. For a visualisation engine the useful artefacts are the graph itself
+(entities, relations, the mention edges back to chunks) and the community hierarchy, which maps onto our containers. The LLM
+calls (extraction, summaries) are index-time, host-side, non-deterministic and costly; none belongs in the core.
+
+### 10.5 What it would mean for Arqlet
+
+**Data model.**
+- A document or chunk is a **node** (kind `chunk` or `document`), so provenance is an edge and layout, lenses and overview
+  treat it like any node. Its **text** is payload (a property column, loaded on demand, never read by layout, as content is
+  today, ADR 0023 R1). Large texts can stay in the store and be demanded by `details`.
+- **Embeddings are columns** of the columnar content store (#304, #342): one fixed-dimension `f32` (or quantised `i8`)
+  column per embedding space, with model id and dimension in the column's metadata. Typed pages of 1024 rows already exist;
+  a column of fixed-size arrays needs a new page type. Never in the snapshot, never read by layout.
+- **Provenance edges** (`chunk` mentions `entity`, `chunk` part of `document`) are ordinary edges in the canonical graph, with
+  the extraction run (model, prompt version) as a property. **Structural edges and similarity edges differ**: a similarity edge
+  is derived, depends on a model and a threshold, and must not enter the canonical graph by default. It lives in a lens as a
+  derived layer, marked as such.
+
+**Query (Cypher layer).**
+- First step, as ADR 0021 point 7 says: a **function** (for example `vector.similarity(n.emb, $q)`) over property vectors,
+  exact, brute force, in the executor, its work (rows times dimension) counted against the existing limits. No index, no new
+  clause.
+- Second step: a `Search` operator (the plan IR has a place) with a spelling chosen in an ADR: a `CALL` procedure (Ladybug,
+  older Neo4j form), which fits the guard and lowering over decypher's HIR, or the Neo4j `SEARCH` clause, which decypher
+  would first have to parse. A procedure is the cheaper start.
+- **Hybrid ranking** with budgets: `k` and a work budget are mandatory, the fusion rule explicit (reciprocal rank fusion with
+  a fixed constant, or a weighted sum), the tie-break the node id, as ADR 0021 point 6 requires for result order. Scores of
+  different embedding spaces are never mixed implicitly. Full text is a separate question (an inverted index in the core is
+  new surface); host side first.
+
+**Layout and visualisation.**
+- **Semantic neighbourhoods as lenses** (ADR 0034): a lens selected by "the `k` nearest to this node or query" plus a bounded
+  structural expansion. The view stays bounded; the lens has its own snapshot and revision.
+- **Similarity against structural edges**: a second edge class (own style and weight, not part of the layering, otherwise the
+  ranks collapse), shown only in a semantic lens.
+- **Clustering by embedding as an overview**: the overview already takes `groups` and communities; embedding clusters (a
+  clustering over a kNN graph or k-means with fixed seeds) are another partition, and `carry` (#239) handles the switch. A
+  2-D projection (UMAP, t-SNE) is a host job; Cosmograph's embedding use case shows the pattern (4.6).
+- **Layout never reads embeddings**, which keeps the default fingerprints.
+
+**Partial graphs (ADR 0032).** "Load the reachable and the semantically near context" is a new scope kind beside `subtree`,
+`labels`, `neighbourhood` and `query`: `similar` (seed, `k`, embedding space, store revision). Candidates come from the store's
+index on the host side; the session receives ids, scores and the revision, loads those members and their frontier, and shows
+the rest as stubs and open ends (addendum A1). Eviction works as for other scopes. The answer must say it is partial and by
+which scope, as ADR 0032 requires: a similarity answer from a loaded part is never presented as the answer over the whole
+graph.
+
+**Storage adapter (#446).** Reads gain `searchSimilar(space, vector | nodeId, k, filter, revision)` returning `(id, score)`
+at one source revision; embeddings load like properties (a column through `loadProperties`) or are computed by the host and
+written back through `commit`. **The core never calls a model and never touches the network.** The query vector for a
+free-text question is computed by the host and passed in the request as numbers. Reference adapters: the file adapter
+(exact, in the host), later PostgreSQL with pgvector; Ladybug or Grafeo as candidates for a store with its own index.
+
+**Determinism and WASM.** ANN results depend on insertion order, level assignment and scheduling. One study finds recall
+changing with insertion order [S: [arXiv 2405.17813](https://arxiv.org/abs/2405.17813)]; another that hnswlib inserts in the
+caller's order and permuting it moved accuracy by about 2 points on one dataset [S: [arXiv 2611.03927](https://arxiv.org/pdf/2611.03927)];
+a Rust crate describes a graph that is a pure function of records and insertion order, with hash-derived levels, and warns
+that scores differ in the last bit across CPU families because SIMD summation order differs [S: [feox-ann](https://docs.rs/crate/feox-ann/0.1.0)].
+These are preprints and a README, unreplicated here. Proposed rules, to be decided in an ADR:
+1. **The reference is exact search in the core** over the columnar vectors: a fixed summation order (a scalar loop, or a fixed
+   lane layout identical in WASM SIMD and native), or integer dot products over `i8` vectors (bit-identical everywhere),
+   ties broken by id, work counted. It answers in the core and in tests, and is the oracle for any index.
+2. **An ANN index is a host-side candidate generator.** It returns candidate ids; the core **re-ranks them exactly** and
+   reports `exact: false`, the candidate source and the revision. The answer is reproducible given the candidate list, which is
+   part of the request or its recorded provenance. Recall against exact search is measured per index, never assumed.
+3. A request for `exact: true` over a size the budget does not allow is refused with the work needed, not answered from an
+   index.
+4. Identical results for any `threads` value (CLAUDE.md): the scan is split into fixed blocks merged in block order.
+5. An embedding column carries model id and content revision; a query vector of another model is refused.
+
+**Licences.** Permissive options for the host side: MIT (Ladybug, sqlite-vec with Apache-2.0, LlamaIndex [R]), Apache-2.0
+(Grafeo, usearch [R], hnswlib, LanceDB, Neo4j GraphRAG package [R]). Not usable as dependencies: Neo4j Community (GPLv3),
+Memgraph (BSL), FalkorDB (SSPL). Embedding models and extraction LLMs are the host's concern and carry their own terms; the
+engine ships none.
+
+### 10.6 Preliminary build, buy or adapt per part
+
+**Preliminary; no measurement backs these.**
+
+| Part | Position | Notes |
+|---|---|---|
+| Exact similarity in the core | **Build** (small): a function over columnar vectors, fixed order, counted work | needs a page type for fixed-size arrays; the brute-force limit is a number to measure (for example 100k rows at 384 and 1536 dimensions) |
+| ANN index | **Adapt** at the host: Ladybug, Grafeo, pgvector or usearch behind the adapter; build HNSW in the core only if exact search fails a measured budget | recall and update cost per store to be measured; an index in the core must satisfy the rules above |
+| Embedding computation | **Host only, never in the core**; choose per deployment | the engine records model id and dimension |
+| Extraction (text to entities and relations) | **Adapt**: run an existing pipeline (GraphRAG, LightRAG, LlamaIndex, Neo4j GraphRAG) outside the engine and import its output through the existing import | the engine receives chunks, entities, relations and communities as nodes, edges and `groups`; no LLM in the repository |
+| Hybrid query | **Build** the syntax and fusion rule in the Cypher layer (ADR needed); Neo4j `SEARCH` and Ladybug's procedures as references | full text host side first |
+| Visualisation of semantic data | **Build** lenses and the derived similarity layer; **adapt** cosmos.gl (MIT) as an optional renderer for a 2-D embedding map | 4.6 |
+
+### 10.7 Questions for an ADR
+
+1. Is a chunk a node (proposed) or payload of a node? Which node and edge model holds provenance and the extraction run, and
+   which of it is canonical?
+2. Column type for embeddings: `f32` or quantised `i8`; one column per space; where the model id lives; dimension limits.
+3. Spelling of the search step: function only, `CALL` procedure, or a `SEARCH` clause (front-end change); how `k`, work
+   budget, `exact` and candidate source appear in the answer.
+4. Fusion rule and tie-breaks for hybrid ranking; whether full text lives in the core at all.
+5. The exactness contract: exact in the core, candidates from the host, re-ranked in the core; what the answer says when a
+   candidate list is stale against the revision.
+6. Similarity edges: a derived layer in a lens only, or stored too? How thresholds and models are recorded.
+7. The `similar` scope kind of ADR 0032 and the adapter call `searchSimilar` of #446: one source revision, what a partial
+   answer must state.
+8. Which host-side store is the first reference (Ladybug, Grafeo, pgvector), after the recall and latency measurements of #452.
+9. What the demo ships: a fixture with precomputed embeddings, no model in the repository.
+10. Privacy: embeddings of private text can leak it; where they may be stored and sent (split mode sends columns to a browser).
+
+## 11. Follow-ups proposed
 
 Not filed. Candidates for issues once the oracle exists: stability metric and chain driver in `benchmarks/eval`; Graphviz,
 MSAGL and OGDF adapters; store latency harness; render frame-budget harness; ADR on an optional backing store; ADR on an
-optional external renderer for overview scenes.
+optional external renderer for overview scenes (cosmos.gl a candidate); ADR on semantic search and unstructured data
+(10.7); recall and latency of host-side vector indexes (Ladybug, Grafeo, pgvector, usearch) against an exact reference.
 
 ## Sources not verified in this pass
 
-Statements marked `[R]` above, the licences of Cytoscape.js, G6, sigma.js, graphology and Kuzu, DuckPGQ's licence, the
+Statements marked `[R]` above, the licences of LightRAG, GraphRAG, usearch, hnswlib and LanceDB (several known only from
+secondary pages), LadybugDB's governance, release cadence and WASM package, cosmos.gl's many-body method, the licences of
+Cytoscape.js, G6, sigma.js, graphology and Kuzu, DuckPGQ's licence, the
 presence of WASM builds for dot, and the exact algorithms inside yFiles, KeyLines, ReGraph, Ogma and Tom Sawyer, need a primary
 source before they are cited elsewhere. Vendor claims in section 4 are quotes of what the vendors say and are not
 reproduced here.
