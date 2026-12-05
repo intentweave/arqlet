@@ -384,11 +384,22 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         .filter_map(|n| n.parent_id.as_deref())
         .collect();
     let source = snapshot.source_graph.as_deref().unwrap_or(graph);
-    let aggregates: BTreeSet<&str> = source
-        .nodes
-        .iter()
-        .filter_map(|n| n.parent_id.as_deref())
-        .collect();
+    // Which nodes of the scene have children in the source: only these ids are asked, so the source's parent
+    // ids (one per node, in runs of the same parent) are looked up among the scene's ids, not collected.
+    let aggregates: BTreeSet<&str> = {
+        let mut found = BTreeSet::new();
+        let mut last: Option<&str> = None;
+        for p in source.nodes.iter().filter_map(|n| n.parent_id.as_deref()) {
+            if last == Some(p) {
+                continue;
+            }
+            last = Some(p);
+            if by_id.contains_key(p) {
+                found.insert(p);
+            }
+        }
+        found
+    };
     let closed: BTreeSet<&str> = snapshot.collapsed_ids.iter().map(String::as_str).collect();
     let invalid: BTreeSet<&str> = snapshot
         .geometry_issues
@@ -1772,6 +1783,54 @@ mod tests {
         assert_eq!(scene.bounds.y, -90.);
         assert_eq!(scene.revision, 3);
         assert_eq!(scene.layout_version, 5);
+    }
+
+    #[test]
+    fn aggregates_are_the_scene_nodes_with_children_in_the_source() {
+        // The source has the parents interleaved (g, h, g, h, hidden), a self-loop and a parallel edge; the view
+        // shows g, h and other, and `hidden` (a parent of the source only) is not in the scene.
+        let source = json!({
+            "nodes": [
+                {"id": "g", "kind": "container", "label": "g", "parentId": null},
+                {"id": "h", "kind": "container", "label": "h", "parentId": null},
+                {"id": "other", "kind": "symbol", "label": "o", "parentId": null},
+                {"id": "g1", "kind": "symbol", "label": "g1", "parentId": "g"},
+                {"id": "h1", "kind": "symbol", "label": "h1", "parentId": "h"},
+                {"id": "g2", "kind": "symbol", "label": "g2", "parentId": "g"},
+                {"id": "h2", "kind": "symbol", "label": "h2", "parentId": "h"},
+                {"id": "hidden", "kind": "container", "label": "x", "parentId": "g"},
+                {"id": "x1", "kind": "symbol", "label": "x1", "parentId": "hidden"}
+            ],
+            "edges": [
+                {"id": "e", "kind": "calls", "source": "g1", "target": "other"},
+                {"id": "e2", "kind": "calls", "source": "g1", "target": "other"},
+                {"id": "loop", "kind": "calls", "source": "h1", "target": "h1"}
+            ]
+        });
+        let mut s = snapshot(json!({
+            "graph": {
+                "nodes": [
+                    {"id": "g", "kind": "container", "label": "g", "parentId": null},
+                    {"id": "h", "kind": "container", "label": "h", "parentId": null},
+                    {"id": "other", "kind": "symbol", "label": "o", "parentId": null}
+                ],
+                "edges": []
+            },
+            "boxes": {
+                "g": {"x": 0, "y": 0, "width": 50, "height": 50},
+                "h": {"x": 100, "y": 0, "width": 50, "height": 50},
+                "other": {"x": 200, "y": 0, "width": 50, "height": 50}
+            },
+            "routes": []
+        }));
+        s.source_graph = Some(std::sync::Arc::new(serde_json::from_value(source).unwrap()));
+        let scene = build_scene(&s).unwrap();
+        let flags: Vec<(&str, bool)> = scene
+            .nodes
+            .iter()
+            .map(|n| (n.node.id.as_str(), n.aggregate))
+            .collect();
+        assert_eq!(flags, [("g", true), ("h", true), ("other", false)]);
     }
 
     #[test]
