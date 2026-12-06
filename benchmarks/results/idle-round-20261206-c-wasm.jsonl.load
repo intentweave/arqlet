@@ -1,0 +1,12 @@
+{"mark":"box-0e-2592","load":"3,53 4,44 3,52"}
+{"end":"box-0e-2592","load":"3,53 4,44 3,52"}
+{"mark":"B-boxes498-natural","load":"3,53 4,44 3,52"}
+{"end":"B-boxes498-natural","load":"3,13 4,27 3,48"}
+{"mark":"A-open1-first3000","load":"3,13 4,27 3,48"}
+{"end":"A-open1-first3000","load":"3,29 4,24 3,49"}
+{"mark":"B-boxes1002-natural","load":"3,29 4,24 3,49"}
+{"end":"B-boxes1002-natural","load":"3,77 4,17 3,52"}
+{"mark":"C-code100k-nodes1000","load":"3,77 4,17 3,52"}
+{"end":"C-code100k-nodes1000","load":"3,72 4,15 3,52"}
+{"mark":"C-code100k-nodes3000-edges24000","load":"3,72 4,15 3,52"}
+{"end":"C-code100k-nodes3000-edges24000","load":"4,06 4,21 3,55"}
