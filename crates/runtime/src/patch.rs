@@ -392,6 +392,12 @@ fn local_patch_layout(
     {
         return Err("pins, bundles, buses, hubs or straight edges".into());
     }
+    // A hub that the patch creates: with `hubRefs` set and no hub in the drawing, a new edge can take a node over the threshold,
+    // and the layout would turn the hub's edges in untouched areas into references without laying those areas out again.
+    if options.hub_refs.is_some() && !arqlet_layout::hub_ids(projected, options.hub_refs).is_empty()
+    {
+        return Err("the patch creates a hub (hubRefs)".into());
+    }
     let mut with = options.clone();
     with.continue_toggle = true;
     with.continue_local_patch = true;

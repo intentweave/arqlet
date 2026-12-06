@@ -620,6 +620,31 @@ fn compute_counted_unclocked(
     compute_counted_buses(graph, previous, dirty, options, compared)
 }
 
+/// Provisional (`hubRefs`, #431): the ids of the hubs `hub_refs` would take out of `graph` with the threshold `min` (the same
+/// rule: nodes with at least `min` edges between two distinct visible nodes). Empty without the option.
+pub fn hub_ids(graph: &Graph, min: Option<usize>) -> BTreeSet<String> {
+    let Some(min) = min.filter(|&m| m >= 1) else {
+        return BTreeSet::new();
+    };
+    let present: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut degree: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in &graph.edges {
+        let Some(t) = e.target.as_deref() else {
+            continue;
+        };
+        if e.source == t || !present.contains(e.source.as_str()) || !present.contains(t) {
+            continue;
+        }
+        *degree.entry(e.source.as_str()).or_default() += 1;
+        *degree.entry(t).or_default() += 1;
+    }
+    degree
+        .into_iter()
+        .filter(|&(_, d)| d >= min)
+        .map(|(id, _)| id.to_string())
+        .collect()
+}
+
 /// Provisional (`hubRefs`): the view without the edges of its hubs (nodes with at least `min` edges between two distinct
 /// visible nodes), and those edges as references, each at its end that is not a hub (the source when both are). `None`
 /// without the option or without a hub.

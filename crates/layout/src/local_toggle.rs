@@ -39,9 +39,11 @@ pub(crate) const BUDGET_PER_ROUTE: u64 = 50_000;
 
 /// Provisional (ADR 0040, #431): the budget of a patch (`continue_local_patch`) is smaller. It starts lower
 /// (`PATCH_BUDGET_BASE`, the per-route share stays) and is capped at a quarter of the estimated cost of laying the whole view out
-/// (`arqlet_model::detail::estimate_us` of its boxes and routes, times `PATCH_STEPS_PER_US`), so that a patch that declines costs
-/// at most about a quarter of the full layout it is declined to; never below `PATCH_BUDGET_FLOOR`, so that a small view can still
-/// build a few routes. All integers, so the same on every platform. `PATCH_STEPS_PER_US` is the steps a microsecond of the
+/// (`arqlet_model::detail::estimate_us` of its boxes and routes, times `PATCH_STEPS_PER_US`), so that one attempt of a patch that
+/// declines costs at most about a quarter of the full layout it is declined to. Two things loosen that bound: the floor
+/// `PATCH_BUDGET_FLOOR` (2 million steps, about 20 ms) is above a quarter of the estimate for views of a few dozen boxes, so that
+/// a small view can still build a few routes, and `localToggleWiden` tries again up to `WIDEN_ATTEMPTS` times, each with a
+/// budget of its own, so the worst case is `1 + WIDEN_ATTEMPTS` times the bound. All integers, so the same on every platform. `PATCH_STEPS_PER_US` is the steps a microsecond of the
 /// estimate stands for: a step took 7 to 9 ns on the reference host (an Apple M3, `benchmarks/results/local-patch-lp-20261205.md`),
 /// 100 per microsecond is the cautious end.
 pub(crate) const PATCH_BUDGET_BASE: u64 = 20_000_000;
@@ -2337,6 +2339,57 @@ mod tests {
         assert!((boxes["h"].x - 346.).abs() < EPS, "{}", boxes["h"].x);
         assert!((boxes["e"].x - 368.).abs() < EPS, "{}", boxes["e"].x);
         assert!((boxes["b_out"].width - 448.).abs() < EPS);
+    }
+
+    fn pts(v: &[(f64, f64)]) -> Vec<Point> {
+        v.iter().map(|&(x, y)| Point { x, y }).collect()
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    /// A route within the clearance of a foreign box hugs it; one beyond the clearance does not.
+    #[test]
+    fn a_route_within_the_clearance_of_a_foreign_box_hugs_it() {
+        let b = rect(100., 100., 50., 50.);
+        let route = |y: f64| pts(&[(0., y), (300., y)]);
+        assert!(hugs(&route(95.), &b, 6., false));
+        assert!(!hugs(&route(160.), &b, 6., false));
+        assert!(!hugs(&route(93.), &b, 6., false));
+        assert!(!hugs(&route(200.), &b, 6., false));
+        // Through the box counts too (the gate for hits is a separate one).
+        assert!(hugs(&route(120.), &b, 6., false));
+    }
+
+    /// An own end is left out for the stub that leaves its port (the first and last `clearance` of the route), but not beyond.
+    #[test]
+    fn an_own_end_is_exempt_only_for_its_stub() {
+        let b = rect(100., 100., 50., 50.);
+        // Leaves the right side of the box at y 125, 12 long (6 of stub, then 6 clear of the inflated box), goes up and away.
+        let leaving = pts(&[(150., 125.), (162., 125.), (162., 20.), (400., 20.)]);
+        assert!(!hugs(&leaving, &b, 6., true));
+        // Runs along the box's border at 3 beyond the stub: a hug.
+        let along = pts(&[(150., 125.), (153., 125.), (153., 200.), (400., 200.)]);
+        assert!(hugs(&along, &b, 6., true));
+        // The same shape as a foreign box's route hugs from its first point.
+        assert!(hugs(&leaving, &b, 6., false));
+    }
+
+    /// A route shorter than twice the clearance is all stub for an own box: nothing is left to hug with, and nothing panics.
+    #[test]
+    fn a_route_shorter_than_two_clearances_is_all_stub() {
+        let b = rect(100., 100., 50., 50.);
+        let short = pts(&[(150., 125.), (155., 125.)]);
+        assert!(!hugs(&short, &b, 6., true));
+        let degenerate = pts(&[(150., 125.), (150., 125.)]);
+        assert!(!hugs(&degenerate, &b, 6., true));
+        assert!(!hugs(&[], &b, 6., true));
     }
 
     /// The budget of a patch is the smaller of its own formula and a quarter of the view's estimated layout cost, never below the

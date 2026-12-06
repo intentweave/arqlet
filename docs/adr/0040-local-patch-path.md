@@ -282,7 +282,8 @@ Branch `local-patch-431c`, tests `crates/runtime/tests/local_patch.rs`, results
    Local `hubRefs` would be the next step if that matters.
 2. **A smaller work budget.** `local_toggle::patch_budget`: 20 million steps plus 50 000 per route of the touched areas, at most a
    quarter of the estimated layout cost of the view (`detail::estimate_us(boxes, routes) / 4`, 100 steps per microsecond; a
-   step took 3.4 to 8 ns on the reference host), at least 2 million. Integers only, the same everywhere. Toggles keep 600 million
+   step took 3.4 to 8 ns on the reference host) per attempt, at least 2 million (so for views of a few dozen boxes the floor is
+   above a quarter of the estimate, and a retry after widening has a budget of its own: up to four attempts). Integers only, the same everywhere. Toggles keep 600 million
    plus 50 000. At the 100k source (`open1`, 17.7k routes in the touched root area) the budget is 904 million steps instead of 1 485
    million; a patch that declines for it spent 3.1 to 7.1 s in the local attempt against 83 to 96 s for the full layout after it (7 %
    or less of the layout it falls back to; the premise that the budget cost as much as the layout did not hold on this machine).
