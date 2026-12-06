@@ -136,3 +136,106 @@ fn a_dense_view_is_prepared_once_for_every_division_it_has() {
     grouped["groups"] = json!({"p000": ["G"], "p001": ["G"], "p002": ["G"]});
     both(&graph, 10_000, &grouped);
 }
+
+/// Where the guard turns the skip off the search is the linear search itself: the same answer and as many candidates.
+fn guarded(graph: &Value, limit: usize, options: &Value) {
+    let (fast, linear) = both(graph, limit, options);
+    assert_eq!(fast, linear, "a skip where the guard forbids it: {options}");
+}
+
+/// Three levels (package, directory, file), the directories of unequal width.
+fn three_levels(packages: usize, seed: u64) -> Value {
+    let mut rng = Rng(seed);
+    let (mut nodes, mut files) = (Vec::new(), Vec::new());
+    for p in 0..packages {
+        let pid = format!("p{p:03}");
+        nodes.push(json!({"id": pid, "kind": "package", "label": pid}));
+        for d in 0..2 + rng.next(10) {
+            let did = format!("{pid}d{d}");
+            nodes.push(json!({"id": did, "kind": "dir", "label": did, "parentId": pid}));
+            for f in 0..2 + rng.next(30) {
+                let id = format!("{did}f{f:02}");
+                nodes.push(json!({"id": id, "kind": "file", "label": id, "parentId": did}));
+                files.push(id);
+            }
+        }
+    }
+    let mut edges = Vec::new();
+    for i in 0..files.len() * 3 {
+        let (a, b) = (rng.next(files.len()), rng.next(files.len()));
+        edges.push(
+            json!({"id": format!("e{i}"), "kind": "calls", "source": files[a], "target": files[b]}),
+        );
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+#[test]
+fn the_guard_turns_the_skip_off_for_groups_partial_priority_and_a_bounded_selection() {
+    let mut graph = flat(120, 6, 21);
+    graph["memberships"] = json!({"dimensions": [{"id": "team", "groups": [
+        {"id": "a", "members": ["p000", "p001", "p002", "p003"]}, {"id": "b", "members": ["p004", "p005"]}]}]});
+    for base in [auto(1), bind(30)] {
+        let with = |key: &str, value: Value| {
+            let mut o = base.clone();
+            o[key] = value;
+            o
+        };
+        guarded(
+            &graph,
+            10_000,
+            &with("groups", json!({"p000": ["G"], "p001": ["G"]})),
+        );
+        guarded(&graph, 10_000, &with("partial", json!({"p000": ["p001"]})));
+        guarded(
+            &graph,
+            10_000,
+            &with(
+                "groupingPriority",
+                json!([{"by": "team"}, {"by": "parent"}]),
+            ),
+        );
+        // A limit under the boxes of every candidate's view: the selection drops nodes in each (limit 3); a limit that drops
+        // them in some only (20) gives the linear search's answer, so a candidate is never skipped on counts alone.
+        guarded(&graph, 3, &base);
+        both(&graph, 20, &base);
+    }
+}
+
+#[test]
+fn compaction_hubs_algorithm_levels_and_threads_give_the_linear_searchs_answer() {
+    let uneven_graph = uneven(30, 77);
+    let deep = three_levels(12, 78);
+    for graph in [&uneven_graph, &deep] {
+        for base in [auto(1), bind(40)] {
+            let with = |key: &str, value: Value| {
+                let mut o = base.clone();
+                o[key] = value;
+                o
+            };
+            both(graph, 10_000, &base);
+            both(
+                graph,
+                10_000,
+                &with("hidden", json!({"nodeKinds": ["file"], "compact": true})),
+            );
+            both(graph, 10_000, &with("communityHubs", json!({"top": 0.1})));
+            both(graph, 10_000, &with("communityAlgorithm", json!("leiden")));
+        }
+    }
+    // The chosen view refines identically for one and four threads.
+    let snapshot: Value = serde_json::from_str(&answer(&deep, 10_000, &auto(30))).unwrap();
+    let snapshot = snapshot["snapshot"].clone();
+    let refine = |threads: u32| -> Value {
+        serde_json::from_str(&dispatch(
+            &json!({"op": "refine", "snapshot": snapshot, "threads": threads,
+                "expectedRevision": snapshot["revision"],
+                "expectedLayoutVersion": snapshot["layoutVersion"].as_u64().unwrap_or(0)})
+            .to_string(),
+        ))
+        .unwrap()
+    };
+    let (one, four) = (refine(1), refine(4));
+    assert_eq!(one["ok"], json!(true), "{}", one["error"]);
+    assert_eq!(one["snapshot"], four["snapshot"]);
+}

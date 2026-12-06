@@ -34,8 +34,8 @@ is small anyway (3 of 11 at 500k, 4 of 10 at 100k), and each is needed to measur
 | 1M (1 sample) | auto | 8,176 (7,569) | 14,325 (11,279) | 1 |
 | 1M (1 sample) | bind | 6,391 (5,962) | 8,909 (7,737) | 1 |
 
-The rows with the same number of candidates (`bind` everywhere, `auto` at 1M) run the same code, so their differences are the
-noise of the load (the 100k `bind` after is 1.9 times the before). The quiet-machine figure of the same `auto` run at 500k was 12.6 s
+**The machine was loaded (load 12 to 34), so no time difference between rows with the same candidates is shown; those are unproven noise.** The rows with the same number of candidates (`bind` everywhere, `auto` at 1M) run the same code, so their differences are probably
+noise of the load (not tested) (the 100k `bind` after is 1.9 times the before). The quiet-machine figure of the same `auto` run at 500k was 12.6 s
 (`detail-tiers-20261206.md`), and 14.1 s here for the fastest sample before (CPU 13.9 s) against 4.0 s after. Chosen views are
 identical (boxes, routes, crossings, bends and the `detail` report equal in every pair of rows; 100k: 221 boxes, 913 routes,
 16 communities, 46 hub stubs; 500k: 656 boxes, 902 routes, 7 communities, 57 hub stubs).

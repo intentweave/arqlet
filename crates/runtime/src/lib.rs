@@ -1048,7 +1048,12 @@ fn prepare_selection_searching(
     for n in &graph_in.nodes {
         *children.entry(n.parent_id.as_deref()).or_default() += 1;
     }
-    let widest = children.values().copied().max().unwrap_or(0);
+    // The child counts of the containers, sorted, so that the containers over a threshold are counted by a search; the map
+    // (keyed by ids) is not kept through the candidates.
+    let mut counts: Vec<usize> = children.values().copied().collect();
+    drop(children);
+    counts.sort_unstable();
+    let widest = counts.last().copied().unwrap_or(0);
     // Provisional (#460): how many containers a threshold divides. Louvain finds the clusters of a container whatever the
     // threshold (`with_communities_within` reads the hierarchy of the graph, not of the clusters it adds), so the structure of
     // a threshold is a function of the set of containers with more than that many children, and these sets are nested: two
@@ -1058,7 +1063,7 @@ fn prepare_selection_searching(
         && base.partial.is_empty()
         && arqlet_model::grouping::is_default(&base.grouping_priority)
         && !linear_search();
-    let divided = |threshold: usize| children.values().filter(|&&c| c > threshold).count();
+    let divided = |threshold: usize| counts.len() - counts.partition_point(|&c| c <= threshold);
     let first = candidate(None);
     let by_nodes = first.communities;
     let mut thresholds = vec![None];
