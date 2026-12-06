@@ -140,6 +140,15 @@ fn options_of(variant: &str, config: &str) -> LayoutOptions {
                 ..LevelOfDetail::default()
             });
         }
+        // `bind`: the first view within `nodes: 1000, edges: 3000`, the flat level divided where the edges bind (#460).
+        "bind" => {
+            o.level_of_detail = Some(LevelOfDetail {
+                nodes: Some(1000),
+                edges: Some(3000),
+                edges_bind_communities: true,
+                ..LevelOfDetail::default()
+            });
+        }
         "comm" => {
             o.level_of_detail = Some(LevelOfDetail {
                 depth: Some(1),
