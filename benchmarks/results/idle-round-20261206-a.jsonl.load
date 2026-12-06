@@ -1,0 +1,21 @@
+{"load_start":"1,81 6,05 7,94"}
+{"mark":"synthetic-12k collapsed off0","load":"1,81 6,05 7,94"}
+{"mark":"synthetic-12k collapsed off1","load":"2,42 5,12 7,34"}
+{"mark":"synthetic-12k collapsed off2","load":"2,35 4,22 6,69"}
+{"mark":"synthetic-12k open1 off0","load":"2,53 3,67 6,15"}
+{"mark":"synthetic-12k open1 off1","load":"2,56 3,28 5,63"}
+{"mark":"synthetic-12k open1 off2","load":"34,29 12,36 8,66"}
+{"mark":"synthetic-12k open-all off0","load":"5,99 8,80 7,75"}
+{"mark":"synthetic-12k open-all off1 max40","load":"1,79 2,43 4,18"}
+{"mark":"synthetic-24k open-all off1 max15","load":"2,41 2,42 3,03"}
+{"mark":"synthetic-24k open-all off2 max15","load":"3,53 3,99 3,78"}
+{"mark":"layerweave-code collapsed off0 max30","load":"4,31 3,51 3,51"}
+{"mark":"synthetic-2k collapsed off0 max30","load":"4,31 3,51 3,51"}
+{"mark":"synthetic-3k collapsed off0 max30","load":"4,13 3,48 3,50"}
+{"mark":"layerweave-code open1 off0 max30","load":"4,13 3,48 3,50"}
+{"mark":"synthetic-2k open1 off0 max30","load":"4,04 3,47 3,50"}
+{"mark":"synthetic-3k open1 off0 max30","load":"4,11 3,50 3,50"}
+{"mark":"layerweave-code open-all off0 max30","load":"4,11 3,50 3,50"}
+{"mark":"synthetic-2k open-all off0 max30","load":"2,74 3,18 3,37"}
+{"mark":"synthetic-3k open-all off0 max30","load":"3,20 3,24 3,39"}
+{"load_end":"3,22 3,24 3,38"}
