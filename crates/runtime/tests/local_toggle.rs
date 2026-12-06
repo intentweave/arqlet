@@ -921,26 +921,37 @@ fn local_toggle_with_auto_always_tries() {
     assert_eq!(a["options"], both["options"]);
 }
 
-#[test]
-fn auto_does_nothing_where_the_local_path_does_not_apply() {
+/// (`bundling: complete` is skipped by the same condition; its full layout of this view takes tens of minutes in a debug build, so it has no test.)
+/// Inside the window, with `extra` the local path does not apply (or is declined anyway): the toggle is the default's.
+fn auto_skips_with(extra: Value) {
     let graph = wide_graph();
-    // Edges not lifted, fewer edges between non-siblings than `liftEdgesFrom`, hub references, bundling, pins:
-    // inside the window, the toggle is the default's.
-    for extra in [
-        json!({"liftEdges": false}),
-        json!({"liftEdgesFrom": 100000}),
-        json!({"hubRefs": 3}),
-        json!({"bundling": "complete"}),
-        json!({"pins": {"p0": {"x": 10.0, "y": 10.0}}}),
-    ] {
-        let mut with = extra.clone();
-        with["localToggleAuto"] = json!(true);
-        let a = start(&graph, 1, with);
-        let p = start(&graph, 1, extra.clone());
-        let (a, p) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
-        assert_eq!(without_options(&a), without_options(&p), "{extra}");
-        assert!(diagnostic(&a, "Local toggle").is_none(), "{extra}");
-    }
+    let mut with = extra.clone();
+    with["localToggleAuto"] = json!(true);
+    let a = start(&graph, 1, with);
+    let p = start(&graph, 1, extra.clone());
+    let (a, p) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
+    assert_eq!(without_options(&a), without_options(&p), "{extra}");
+    assert!(diagnostic(&a, "Local toggle").is_none(), "{extra}");
+}
+
+#[test]
+fn auto_skips_when_edges_are_not_lifted() {
+    auto_skips_with(json!({"liftEdges": false}));
+}
+
+#[test]
+fn auto_skips_below_lift_edges_from() {
+    auto_skips_with(json!({"liftEdgesFrom": 100000}));
+}
+
+#[test]
+fn auto_skips_with_hub_refs() {
+    auto_skips_with(json!({"hubRefs": 3}));
+}
+
+#[test]
+fn auto_skips_with_pins() {
+    auto_skips_with(json!({"pins": {"p0": {"x": 10.0, "y": 10.0}}}));
 }
 
 #[test]

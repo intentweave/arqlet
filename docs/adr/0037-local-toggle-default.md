@@ -75,7 +75,7 @@ Provisional option `localToggleAuto` (off, omitted when off; `crates/model/src/d
 new view alone, the toggle tries the local path (as `localToggle` + `localToggleWiden`) when the estimated full layout (`estimate_us` of its boxes and routes) is
 **200 ms to 2.2 s**, in a view that lifts its edges with at least `liftEdgesFrom` edges between non-siblings. Elsewhere the toggle is the full layout of today, byte
 for byte; where it tries, the output is that of `localToggle` + `localToggleWiden`; the snapshot keeps the options as asked. Deterministic (integers in), the same for
-any thread count and platform. Thresholds and evidence: `benchmarks/results/local-toggle-auto-20261206.md`.
+any thread count and platform. The rule keeps its own copy of the estimate (30 µs per box + R^1.81, the constants the window was measured with), so a recalibration of `estimate_us` (#468) does not move it; the window edges are pinned in microseconds by a test. The attempt is also skipped where the local path declines anyway (`hubRefs`, `bundling`, `pins`, `fixedBlocks`). Thresholds and evidence: `benchmarks/results/local-toggle-auto-20261206.md`.
 
 - Below 200 ms the full layout is cheap (the views of layerweave-code and synthetic-2k/3k collapsed and one level open: 5 to 73 ms), the local toggle saves 1 to 60 ms and
   the first measurement found bends 1.11 of the fresh layout in such views.
