@@ -223,8 +223,8 @@ fn compaction_hubs_algorithm_levels_and_threads_give_the_linear_searchs_answer()
             both(graph, 10_000, &with("communityAlgorithm", json!("leiden")));
         }
     }
-    // The chosen view refines identically for one and four threads.
-    let snapshot: Value = serde_json::from_str(&answer(&deep, 10_000, &auto(30))).unwrap();
+    // The chosen view refines identically for one and four threads (target 20 ms: with the estimate of 2026-12-06 the 30 ms view is over the refinement size limit).
+    let snapshot: Value = serde_json::from_str(&answer(&deep, 10_000, &auto(20))).unwrap();
     let snapshot = snapshot["snapshot"].clone();
     let refine = |threads: u32| -> Value {
         serde_json::from_str(&dispatch(

@@ -56,6 +56,8 @@ mod details;
 mod directed_repair;
 #[path = "directions_first.rs"]
 mod directions_first;
+#[path = "division_clusters.rs"]
+mod division_clusters;
 #[path = "drag_region.rs"]
 mod drag_region;
 #[path = "edge_weights.rs"]
