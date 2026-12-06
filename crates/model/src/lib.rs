@@ -2502,6 +2502,27 @@ pub struct ViewStructure {
     /// With `partial` not empty: the structure without it (same source and key), kept across reveals so that a change of
     /// `partial` derives a view from it and does not structure the source graph again.
     pub base: Option<std::sync::Arc<ViewStructure>>,
+    /// Provisional (#249): what a patch that edits the structure in place keeps beside it (`PatchCache`), made by the first such
+    /// patch and carried over the ones that follow. `None` when not made; never for another source than `source`.
+    pub cache: Option<std::sync::Arc<PatchCache>>,
+}
+
+/// Provisional (#249): the state of a structure that a small patch updates where it is, so that it costs what it changes: the
+/// edge ids by position, the number of children of every node as the source has them (communities not counted: the test
+/// whether a container is divided), the edges at every node by weight, and for every community the nodes below it and the best
+/// connected of them (what its label is made of). Derived from the source and the view; made in one pass over them.
+#[derive(Debug, Clone, Default)]
+pub struct PatchCache {
+    pub edge_table: Option<ids::Table>,
+    /// The children of each source node, and of the top level (`root_children`).
+    pub children: Vec<u32>,
+    pub root_children: u32,
+    /// The edges at each source node by weight (a self-loop once).
+    pub degree: Vec<usize>,
+    /// For each community (by its position among the view's communities): the source nodes below it, and the best connected of
+    /// them (the first of the best).
+    pub below: Vec<usize>,
+    pub best: Vec<Option<usize>>,
 }
 
 /// The `liftEdges` setting (provisional): `true` and `false` set it, `"auto"` lets the import decide from the graph (the number

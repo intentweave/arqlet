@@ -4,6 +4,9 @@
 //! out from scratch, so the drawing is the one a fresh import of the changed graph gets with the same view; other views
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
+mod fast;
+#[cfg(test)]
+mod fast_tests;
 mod incremental;
 mod local;
 pub use local::LOCAL_PATCH_DECLINED;
@@ -14,6 +17,7 @@ pub mod phases {
     use std::cell::RefCell;
     thread_local! {
         static LOG: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+        static MARK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
     /// Runs `f` and records its time under `name` (nested phases are recorded too, inner ones first).
     pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
@@ -24,8 +28,20 @@ pub mod phases {
         }
         out
     }
+    /// Records the time since the last `lap` (or `time`-less start: the first lap of a run only sets the mark), for a stretch of
+    /// code that cannot be wrapped in a closure.
+    pub fn lap(name: &'static str) {
+        if let Some(now) = arqlet_model::clock::now() {
+            MARK.with(|m| {
+                if let Some(before) = m.replace(Some(now)) {
+                    LOG.with(|l| l.borrow_mut().push((name, now - before)));
+                }
+            });
+        }
+    }
     /// The phases recorded on this thread since the last call, in the order they ended.
     pub fn take() -> Vec<(&'static str, f64)> {
+        MARK.with(|m| m.set(None));
         LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
     }
 }
@@ -51,6 +67,95 @@ pub fn patch_snapshot(
         patch,
         true,
     )
+}
+
+/// Provisional (#249): `patch_snapshot` on a snapshot the caller owns and does not need after a patch that is accepted. A small
+/// write (new nodes and edges, `changeNodes` of kind, label and shape, in a view without communities) edits the snapshot's source
+/// graph and structure where they are instead of copying them, so it costs what it changes; the answer is the one
+/// `patch_snapshot` gives. The snapshot is left as it was when the patch is refused; after an accepted one it has given up its
+/// source graph and structure to the answer.
+pub fn patch_snapshot_in_place(
+    snapshot: &mut Snapshot,
+    expected_revision: u64,
+    expected_layout_version: u64,
+    patch: &GraphPatch,
+) -> Result<Snapshot, String> {
+    let current = snapshot.schema_version == 1
+        && snapshot.engine_version == arqlet_model::ENGINE_VERSION
+        && snapshot.revision == expected_revision
+        && snapshot.layout_version == expected_layout_version;
+    if !current
+        || patch.is_empty()
+        || patch.omitted_only()
+        || property_only_applies(snapshot, patch)
+        || !fast::detachable(snapshot, patch)
+    {
+        return patch_with(
+            snapshot,
+            expected_revision,
+            expected_layout_version,
+            patch,
+            true,
+        );
+    }
+    let detached = fast::Detached::take(snapshot);
+    let omitted_before = snapshot.omitted_unresolved_edges;
+    let communities = snapshot.options.communities;
+    let done = match phases::time("stage", || {
+        phases::time("stage.in_place", || {
+            detached.apply(patch, communities, omitted_before)
+        })
+    }) {
+        Ok(done) => done,
+        Err(detached) => {
+            detached.attach(snapshot);
+            return patch_with(
+                snapshot,
+                expected_revision,
+                expected_layout_version,
+                patch,
+                true,
+            );
+        }
+    };
+    let mut delta = EdgeDelta::default();
+    let added: Vec<String> = patch
+        .edges
+        .iter()
+        .filter(|e| e.target.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    delta.record(&[], &added, &[]);
+    let counts = EdgeCounts {
+        changed: delta.changed(),
+        // The edges before: the list less what the patch added.
+        before: done.source.edges.len() - added.len(),
+    };
+    let (source, structure) = (done.source.clone(), done.structure.clone());
+    #[cfg(test)]
+    fast::TAKEN.with(|t| t.set(t.get() + 1));
+    let laid = lay_out(
+        snapshot,
+        Laid {
+            source: done.source,
+            omitted: done.omitted,
+            removed: BTreeSet::new(),
+            structure: Some(done.structure),
+            edges: counts,
+            moved: BTreeSet::new(),
+            revision: snapshot.revision + 1,
+            base_revision: snapshot.revision,
+            patch_omitted: patch.omitted_unresolved_edges,
+        },
+    );
+    if laid.is_err() {
+        // Refused after the graph was edited: taken back, and the snapshot is as it was.
+        if let Some(mut detached) = fast::Detached::recover(structure, source) {
+            detached.undo(done.undo);
+            detached.attach(snapshot);
+        }
+    }
+    laid
 }
 
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the
@@ -87,6 +192,7 @@ fn trusted(structure: &Arc<ViewStructure>) -> Arc<ViewStructure> {
         index: structure.index.clone(),
         partial: structure.partial.clone(),
         base: structure.base.as_ref().map(trusted),
+        cache: structure.cache.clone(),
     })
 }
 

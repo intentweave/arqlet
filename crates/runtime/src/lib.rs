@@ -803,6 +803,7 @@ pub(crate) fn structure_of_parts(
                 }),
                 partial: BTreeMap::new(),
                 base: None,
+                cache: None,
             })
         }
     };
@@ -821,6 +822,7 @@ pub(crate) fn structure_of_parts(
         source_validated: base.source_validated,
         partial: options.partial.clone(),
         base: Some(base.clone()),
+        cache: None,
     });
     let validated = kept.validated;
     Ok((view, Some(kept), validated))
@@ -2189,6 +2191,7 @@ fn finish_layout(
                     source_validated: true,
                     partial: BTreeMap::new(),
                     base: None,
+                    cache: None,
                 })
             });
             snapshot.collapsed_ids = collapsed.into_iter().collect();
@@ -2468,6 +2471,7 @@ fn validated_structure(kept: &std::sync::Arc<ViewStructure>) -> std::sync::Arc<V
         index: kept.index.clone(),
         partial: kept.partial.clone(),
         base: kept.base.as_ref().map(validated_structure),
+        cache: kept.cache.clone(),
     })
 }
 
