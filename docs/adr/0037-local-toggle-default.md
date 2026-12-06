@@ -1,7 +1,6 @@
 # ADR 0037: `localToggle` as the default for expand and collapse, and the lifting rule
 
-Status: proposed (2026-12-04, third measurement the same day; sixth measurement and the rule `localToggleAuto` 2026-12-06, see below). The shared-line gate now holds (no toggle adds a pair that the drawing before or the fresh layout lacks), but the local share of the large
-views with everything open is 65 %, below the condition of 90 %, so the default is not switched; this is a recommendation with the measurement, and the conditions under which the switch should be made. Provisional throughout.
+Status: **accepted** (2026-12-06, owner decision) for `localToggleAuto`, the rule of the sixth measurement below: it is the default for `toggle` and `reveal` in views that lift their edges (`false` opts out). `localToggle` itself (always try) stays off and provisional. History: proposed 2026-12-04 (third measurement the same day: shared-line gate holds, the local share of the large views with everything open 65 %, below the condition of 90 %, so no unconditional default); the rule of 2026-12-06 meets the conditions where it tries. Provisional throughout.
 
 ## Context
 
@@ -92,6 +91,8 @@ Recommendation: `localToggleAuto` can become the default for views that lift the
 in every measured scenario, no scenario worse than today, at least 95 % local where tried), after the owner accepts it; the open items are views estimated between 2.2 and
 2.4 s (not measured) and views of 3 to 8 thousand routes with few boxes at depths between collapsed and open1 (24k open1 was skipped by the rule and not measured). The default switch
 changes no import fingerprint (the option acts on `toggle` only; the 15 default fingerprints were checked: 14 identical, layerweave-code is the known dataset drift).
+
+**Accepted 2026-12-06 (owner).** `localToggleAuto` defaults to `true` (`LayoutOptions::default()`, omitted when `true`; an explicit `false` is serialized and opts out). It acts on `toggle` and `reveal` only: **imports are byte-identical** (the 14 reference fingerprints, layerweave-code the known dataset drift). A snapshot or request without the field now gets `true`, so toggles of restored snapshots may be local where they were full layouts before (output differs in the quality-gated way of `localToggle`, not in bytes). Outside the window (cheap views, dense views with everything open), with `hubRefs`, `bundling`, `pins`, `separateContainers` or edges that are not lifted, a toggle is the full layout as before.
 
 ## Decision (proposed)
 

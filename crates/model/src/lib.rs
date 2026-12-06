@@ -3003,12 +3003,14 @@ pub struct LayoutOptions {
     /// and the toggle is tried again (at most three times). Omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_toggle_widen: bool,
-    /// Provisional (ADR 0037, #440): a rule decides per toggle, before the attempt, whether `localToggle` (with `localToggleWiden`)
-    /// is tried: when the estimated full layout of the new view (`detail::local_toggle_rule`: `estimate_us` of its boxes and
-    /// routes) lies between 200 ms and 2.2 s, in a view that lifts its edges and has at least `liftEdgesFrom` of them. Where the
-    /// rule says no, the toggle is the full layout of today, byte for byte. With `localToggle` set it does nothing (that
-    /// always tries); not with `separateContainers`. Omitted when off.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Provisional (ADR 0037, #440; **on by default** since 2026-12-06, owner decision): a rule decides per toggle, before the
+    /// attempt, whether `localToggle` (with `localToggleWiden`) is tried: when the estimated full layout of the new view
+    /// (`detail::local_toggle_rule`) lies between 200 ms and 2.2 s, in a view that lifts its edges and has at least
+    /// `liftEdgesFrom` of them. Where the rule says no, the toggle is the full layout, byte for byte. With `localToggle`
+    /// set it does nothing (that always tries); not with `separateContainers`. `false` opts out (serialized); the default
+    /// `true` is omitted, so a snapshot or request without the field gets it. It acts on `toggle` and `reveal` only: an import
+    /// is the same with either value.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub local_toggle_auto: bool,
     /// Provisional (ADR 0040, #431): a `patch` (and `change`, `diff` with `apply`) in a view that lifts its edges continues the
     /// earlier drawing: a patch that changes no geometry (labels and kinds of nodes) keeps the drawing as it is, and one that
@@ -3680,7 +3682,7 @@ impl Default for LayoutOptions {
             carry_toggle: false,
             local_toggle_strict: false,
             local_toggle_widen: false,
-            local_toggle_auto: false,
+            local_toggle_auto: true,
             local_patch: false,
             continue_patch: false,
             continue_toggle: false,
