@@ -986,6 +986,28 @@ fn same_partition(a: &Graph, b: &Graph) -> bool {
             .all(|(x, y)| x.id == y.id && x.parent_id == y.parent_id)
 }
 
+thread_local! {
+    static LINEAR_SEARCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PREPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Provisional, for tests (#460): how many candidates the searches of this thread prepared in full, and back to 0.
+#[doc(hidden)]
+pub fn take_prepared_candidates() -> usize {
+    PREPARED.with(|p| p.replace(0))
+}
+
+/// Provisional, for tests (#460): the search over thresholds prepares every candidate and compares after preparing (the
+/// reference the faster search is tested against) while set, for this thread.
+#[doc(hidden)]
+pub fn set_linear_search(on: bool) {
+    LINEAR_SEARCH.with(|l| l.set(on));
+}
+
+fn linear_search() -> bool {
+    LINEAR_SEARCH.with(|l| l.get())
+}
+
 /// Provisional (#460): the import of a view whose `edges` budget binds. `base` are the options as given (single pass applied),
 /// without the communities the `nodes` budget derives and without the lifting resolved; each candidate derives them as an
 /// import does. The candidates are what `nodes` alone gives (or no division), then thresholds of `communities` from just under
@@ -1027,10 +1049,23 @@ fn prepare_selection_searching(
         *children.entry(n.parent_id.as_deref()).or_default() += 1;
     }
     let widest = children.values().copied().max().unwrap_or(0);
-    drop(children);
+    // Provisional (#460): how many containers a threshold divides. Louvain finds the clusters of a container whatever the
+    // threshold (`with_communities_within` reads the hierarchy of the graph, not of the clusters it adds), so the structure of
+    // a threshold is a function of the set of containers with more than that many children, and these sets are nested: two
+    // thresholds divide the same containers exactly when they divide as many. Only where the structure is made from the
+    // graph's own hierarchy (no `groups`, grouping priority or `partial` between it and the communities).
+    let plain = base.groups.is_empty()
+        && base.partial.is_empty()
+        && arqlet_model::grouping::is_default(&base.grouping_priority)
+        && !linear_search();
+    let divided = |threshold: usize| children.values().filter(|&&c| c > threshold).count();
     let first = candidate(None);
     let by_nodes = first.communities;
     let mut thresholds = vec![None];
+    // The containers each threshold divides, by the number of them (`None`: no communities at all, which no other candidate
+    // equals).
+    let mut divides: BTreeMap<Option<usize>, Option<usize>> = BTreeMap::new();
+    divides.insert(None, (by_nodes > 0).then(|| divided(by_nodes)));
     // Options with `communities` of their own are not divided again (the tier `auto` still reaches hub references).
     if widest >= 3 && base.communities == 0 {
         let mut at = if by_nodes > 0 {
@@ -1042,6 +1077,7 @@ fn prepare_selection_searching(
         loop {
             if at != by_nodes {
                 thresholds.push(Some(at));
+                divides.insert(Some(at), Some(divided(at)));
             }
             if at <= 2 {
                 break;
@@ -1070,12 +1106,20 @@ fn prepare_selection_searching(
     // (cost, the prepared import) of the best so far, and the structure of the last candidate prepared.
     let mut best: Option<(u64, PreparedImport)> = None;
     let mut last: Option<std::sync::Arc<Graph>> = None;
+    // What `last` divides, when `last` kept every node of the source (its view is then the structure of the whole graph, which
+    // a candidate dividing the same containers makes again: the old comparison below would skip it after preparing it).
+    let mut last_divides: Option<usize> = None;
     for threshold in thresholds {
+        let now = divides[&threshold];
+        if plain && now.is_some() && now == last_divides {
+            continue;
+        }
         let options = if threshold.is_none() {
             first.clone()
         } else {
             candidate(threshold)
         };
+        PREPARED.with(|p| p.set(p.get() + 1));
         let prepared = prepare_selection(
             graph_in.clone(),
             || found(),
@@ -1085,15 +1129,20 @@ fn prepare_selection_searching(
             &options,
         )?;
         let PreparedImport::Projected {
-            shared, projected, ..
+            shared,
+            projected,
+            bounded,
+            ..
         } = &prepared
         else {
             return Ok(prepared);
         };
+        let kept_all = bounded.is_none();
         if last.as_ref().is_some_and(|l| same_partition(l, shared)) {
             continue;
         }
         last = Some(shared.clone());
+        last_divides = if kept_all { now } else { None };
         let drawn = cost(projected);
         if best.as_ref().is_none_or(|(d, _)| drawn < *d) {
             best = Some((drawn, prepared));
