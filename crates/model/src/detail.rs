@@ -1,0 +1,199 @@
+//! Provisional (#460, step 2): the detail tiers of a large view. The cost estimate the engine makes before a layout, from
+//! what it knows then (the boxes B and the routes R of the candidate view), and the report of what the tier did.
+//!
+//! The estimate is pure: integers in, integer microseconds out, with `libm` through `PortableMath` for the one power, so it is
+//! the same on every platform and never depends on a clock. It estimates the layout time of a **reference host** (an Apple M3,
+//! release build, one thread; `benchmarks/results/detail-tiers-20261206.md`), not of the machine it runs on: a host that is
+//! slower scales the target (`detailTargetMs`), the estimate stays what it is.
+
+use crate::math::PortableMath;
+use serde::{Deserialize, Serialize};
+
+/// The default interactive target, in milliseconds of the reference host (owner, #460).
+pub const DEFAULT_TARGET_MS: u64 = 250;
+/// From this estimate (milliseconds) a UI should warn that a full-detail layout takes long ("about N s").
+pub const WARN_SLOW_MS: u64 = 5_000;
+/// From this estimate (milliseconds) a UI should warn that a full-detail layout takes minutes.
+pub const WARN_MINUTES_MS: u64 = 60_000;
+
+/// Microseconds a box costs (flat views measured 9 to 30 µs a box, dense ones absorb more into the route term).
+pub const BOX_US: u64 = 30;
+/// The exponent of the routes: layout time grows with `R^1.81` on dense views (`dense-view-layout-20261205.md`).
+pub const ROUTE_EXPONENT: f64 = 1.81;
+
+/// The estimated layout time in microseconds of a view with `boxes` boxes and `routes` routes: `30 µs * B + 1 µs * R^1.81`.
+/// Monotone in both, saturating (never overflows, whatever the width of `usize`).
+pub fn estimate_us(boxes: u64, routes: u64) -> u64 {
+    let route_term = (routes as f64).p_powf(ROUTE_EXPONENT);
+    // `as u64` saturates for a float beyond the range.
+    BOX_US
+        .saturating_mul(boxes)
+        .saturating_add(route_term as u64)
+}
+
+/// The most routes a view of `boxes` boxes may draw within `target_us`, or `None` when the boxes alone exceed it.
+pub fn max_routes(boxes: u64, target_us: u64) -> Option<u64> {
+    let left = target_us.checked_sub(BOX_US.saturating_mul(boxes))?;
+    let mut routes = (left as f64).p_powf(1. / ROUTE_EXPONENT) as u64;
+    // The float root can be one off in either direction: settle on the largest `routes` the estimate accepts.
+    while routes > 0 && estimate_us(boxes, routes) > target_us {
+        routes -= 1;
+    }
+    while routes < u64::MAX && estimate_us(boxes, routes + 1) <= target_us {
+        routes += 1;
+    }
+    Some(routes)
+}
+
+/// Provisional (#460): which tier a view is laid out in (`LevelOfDetail::detail`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum DetailTier {
+    /// Coarsen the view until the estimate is within the target (communities, then hub references).
+    Auto,
+    /// No coarsening: the view the other options give, with its estimate reported.
+    Full,
+}
+
+/// Provisional (#460): how long a layout of the estimated time warrants a notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum DetailWarning {
+    /// The estimate is at least `warn_slow_ms`: "about N seconds".
+    Slow,
+    /// The estimate is at least `warn_minutes_ms`: "minutes".
+    Minutes,
+}
+
+/// Provisional (#460, `Snapshot::detail`): what the detail tier did to the first view of an import, so that a UI can say
+/// "3,000 of 21,902 edges drawn" and offer full detail. Every figure is of that first view; later edits keep the report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DetailReport {
+    pub tier: DetailTier,
+    /// The estimated layout time of the view as drawn, in milliseconds of the reference host, rounded up.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub estimate_ms: u64,
+    /// The target the tier aimed at (`detailTargetMs`, default 250).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub target_ms: u64,
+    /// Whether `estimate_ms` is within `target_ms`. Tier `full` may be over it; tier `auto` is, unless no coarsening fits.
+    pub within_target: bool,
+    /// The boxes of the view (leaves and collapsed containers).
+    pub boxes: usize,
+    /// The routes the view draws as lines (one per pair of ends, weights summed).
+    pub drawn_routes: usize,
+    /// The edges of the imported graph that both ends resolve (all of them are drawn, aggregated, inside a box or a stub).
+    pub source_edges: usize,
+    /// The communities the view is divided into.
+    pub communities: usize,
+    /// The edges drawn as stubs to a hub (`Snapshot::hub_refs`) instead of lines. Counted, named and reachable.
+    pub hub_refs: usize,
+    /// Whether the view is coarser than the options alone give (a division or hub references the tier added).
+    pub simplified: bool,
+    /// A notice the estimate warrants (full detail only reaches it): omitted below `warn_slow_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub warning: Option<DetailWarning>,
+    /// The constants of the notices, for a UI to read: `WARN_SLOW_MS` and `WARN_MINUTES_MS`.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub warn_slow_ms: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub warn_minutes_ms: u64,
+}
+
+impl DetailReport {
+    /// The report of a view of `boxes` and `drawn_routes` for a tier aiming at `target_ms`.
+    pub fn new(
+        tier: DetailTier,
+        target_ms: u64,
+        boxes: usize,
+        drawn_routes: usize,
+        source_edges: usize,
+    ) -> Self {
+        let us = estimate_us(boxes as u64, drawn_routes as u64);
+        let estimate_ms = us.div_ceil(1000);
+        DetailReport {
+            tier,
+            estimate_ms,
+            target_ms,
+            within_target: us <= target_ms.saturating_mul(1000),
+            boxes,
+            drawn_routes,
+            source_edges,
+            communities: 0,
+            hub_refs: 0,
+            simplified: false,
+            warning: if estimate_ms >= WARN_MINUTES_MS {
+                Some(DetailWarning::Minutes)
+            } else if estimate_ms >= WARN_SLOW_MS {
+                Some(DetailWarning::Slow)
+            } else {
+                None
+            },
+            warn_slow_ms: WARN_SLOW_MS,
+            warn_minutes_ms: WARN_MINUTES_MS,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_estimate_is_monotone_deterministic_and_saturating() {
+        let mut last = 0;
+        for r in (0..5000).step_by(7) {
+            let t = estimate_us(100, r);
+            assert!(t >= last);
+            last = t;
+            assert_eq!(t, estimate_us(100, r));
+        }
+        let mut last = 0;
+        for b in 0..3000 {
+            let t = estimate_us(b, 500);
+            assert!(t >= last);
+            last = t;
+        }
+        // The widest inputs a 32-bit `usize` and a 64-bit one hold do not overflow.
+        for v in [u32::MAX as u64, u64::MAX] {
+            assert!(estimate_us(v, v) >= estimate_us(1, 1));
+        }
+        assert_eq!(estimate_us(u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(estimate_us(0, 0), 0);
+    }
+
+    #[test]
+    fn the_estimate_matches_measured_points_within_the_known_error() {
+        // (boxes, routes, measured seconds): dense views of dense-view-layout-20261205.md and edges-budget-20261206.md.
+        for (b, r, t) in [
+            (498, 1245, 0.47),
+            (1002, 2505, 1.40),
+            (2592, 21902, 62.7),
+            (432, 17682, 53.6),
+            (97, 514, 0.09),
+        ] {
+            let ratio = estimate_us(b, r) as f64 / 1e6 / t;
+            assert!((0.5..=2.0).contains(&ratio), "{b} {r}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn max_routes_is_the_largest_that_fits() {
+        for boxes in [0, 1, 97, 300, 1000, 8000] {
+            for target in [1_000, 250_000, 5_000_000] {
+                match max_routes(boxes, target) {
+                    Some(r) => {
+                        assert!(estimate_us(boxes, r) <= target);
+                        assert!(estimate_us(boxes, r + 1) > target);
+                    }
+                    None => assert!(BOX_US * boxes > target),
+                }
+            }
+        }
+    }
+}

@@ -359,6 +359,15 @@ fn local_patch_layout(
     if !abstracts(options) {
         return Err("the view does not abstract".into());
     }
+    // Provisional (#460): a patch can change the estimate and so the tier's choice of division, which a continued drawing
+    // would not follow (as for `communities`): the view is laid out in full with the stored choice.
+    if options
+        .level_of_detail
+        .as_ref()
+        .is_some_and(|l| l.detail == Some(arqlet_model::detail::DetailTier::Auto))
+    {
+        return Err("the detail tier decides the division from the patched view".into());
+    }
     let touched = local::touched_areas(before, projected, options)?;
     let kept_options = options.clone();
     let dirty = match touched {

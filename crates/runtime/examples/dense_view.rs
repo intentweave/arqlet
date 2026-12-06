@@ -206,7 +206,8 @@ fn main() {
                        "edges": snap.graph.edges.len(), "edgeWeight": weight, "routes": snap.routes.len(), "bundledRoutes": bundled,
                        "crossings": m.crossings, "bends": m.bends, "lineNodeHits": m.line_node_hits,
                        "sharedLinePairs": m.shared_line_pairs, "width": w.round(), "height": h.round(),
-                       "area": (w * h).round(), "diagnostics": snap.layout_diagnostics.len()})
+                       "area": (w * h).round(), "diagnostics": snap.layout_diagnostics.len(),
+                       "detail": ans["snapshot"]["detail"]})
             );
         }
         _ => {

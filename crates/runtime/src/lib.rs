@@ -837,13 +837,124 @@ fn budget_communities(options: &LayoutOptions) -> Option<LayoutOptions> {
     })
 }
 
-/// Provisional (#460, `LevelOfDetail::edges_bind_communities`): the `edges` budget the import divides a level by, when the
-/// option is on, `edges` is set and the options carry no `communities` of their own.
-fn edges_to_bind(options: &LayoutOptions) -> Option<usize> {
+/// Provisional (#460): what the search over the candidate divisions of a level aims at.
+#[derive(Clone, Copy)]
+enum Goal {
+    /// `edgesBindCommunities`: a first view that draws at most this many routes.
+    Edges(usize),
+    /// The detail tier `auto`: a first view whose estimated layout time is at most this many microseconds.
+    Estimate { target_us: u64 },
+}
+
+/// Provisional (#460, step 2): the tier and target (milliseconds) `levelOfDetail.detail` asks for.
+fn detail_tier(options: &LayoutOptions) -> Option<(arqlet_model::detail::DetailTier, u64)> {
     let level = options.level_of_detail.as_ref()?;
+    let tier = level.detail?;
+    let target = level
+        .detail_target_ms
+        .unwrap_or(arqlet_model::detail::DEFAULT_TARGET_MS)
+        .max(1);
+    Some((tier, target))
+}
+
+/// Provisional (#460, step 2): with the tier `auto`, the budgets the target allows stand where the options give none: the
+/// boxes the target allows on their own and the routes it allows on their own. The first view then opens no container that
+/// the target could not hold, and the search below divides what is left.
+fn detail_options(options: &LayoutOptions) -> Option<LayoutOptions> {
+    let (tier, target) = detail_tier(options)?;
+    if tier != arqlet_model::detail::DetailTier::Auto {
+        return None;
+    }
+    let target_us = target.saturating_mul(1000);
+    let mut out = options.clone();
+    let level = out.level_of_detail.as_mut()?;
+    if level.nodes.is_none() {
+        let boxes = target_us / arqlet_model::detail::BOX_US;
+        level.nodes = Some(usize::try_from(boxes).unwrap_or(usize::MAX).max(1));
+    }
+    if level.edges.is_none() {
+        let routes = arqlet_model::detail::max_routes(1, target_us).unwrap_or(0);
+        level.edges = Some(usize::try_from(routes).unwrap_or(usize::MAX).max(1));
+    }
+    Some(out)
+}
+
+/// Provisional (#460): the goal of the search over divisions: the tier `auto` first, else `edgesBindCommunities` with `edges`;
+/// without `communities` of the options' own either way.
+fn search_goal(options: &LayoutOptions) -> Option<Goal> {
+    let level = options.level_of_detail.as_ref()?;
+    if let Some((arqlet_model::detail::DetailTier::Auto, target)) = detail_tier(options) {
+        return Some(Goal::Estimate {
+            target_us: target.saturating_mul(1000),
+        });
+    }
     (level.edges_bind_communities && options.communities == 0)
         .then_some(level.edges)
         .flatten()
+        .map(Goal::Edges)
+}
+
+/// The boxes a view shows: its leaves and collapsed containers (a container with a child in the view is a frame).
+fn visible_boxes(view: &Graph) -> usize {
+    let parents: BTreeSet<&str> = view
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    view.nodes
+        .iter()
+        .filter(|n| !parents.contains(n.id.as_str()))
+        .count()
+}
+
+/// The edges `hubRefs: min` takes out of a view (`arqlet_layout::hub_refs`): those with an end of at least `min` edges
+/// between two distinct nodes of the view. `degrees` is the sorted list of the degrees (descending) with the edges' ends.
+fn hub_degrees(view: &Graph) -> (BTreeMap<&str, usize>, Vec<(&str, &str)>) {
+    let present: BTreeSet<&str> = view.nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut degree: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut ends = Vec::new();
+    for e in &view.edges {
+        let Some(t) = e.target.as_deref() else {
+            continue;
+        };
+        if e.source == t || !present.contains(e.source.as_str()) || !present.contains(t) {
+            continue;
+        }
+        *degree.entry(e.source.as_str()).or_default() += 1;
+        *degree.entry(t).or_default() += 1;
+        ends.push((e.source.as_str(), t));
+    }
+    (degree, ends)
+}
+
+fn hub_taken(degree: &BTreeMap<&str, usize>, ends: &[(&str, &str)], min: usize) -> usize {
+    let hub = |id: &str| degree.get(id).is_some_and(|&d| d >= min);
+    ends.iter().filter(|(a, b)| hub(a) || hub(b)).count()
+}
+
+/// Provisional (#460): the `hubRefs` threshold that brings a view of `boxes` boxes within `target_us` where aggregation could
+/// not: the largest `min` (the fewest hubs) after which at most the routes the target allows are drawn. `None` when no
+/// threshold does (the boxes alone are over the target, or the loops that stay are too many).
+fn hub_refs_to_fit(view: &Graph, boxes: usize, target_us: u64) -> Option<usize> {
+    let allowed = arqlet_model::detail::max_routes(boxes as u64, target_us)?;
+    let (degree, ends) = hub_degrees(view);
+    let total = view.edges.len();
+    let mut values: Vec<usize> = degree.values().copied().collect();
+    values.sort_unstable();
+    values.dedup();
+    // A smaller `min` takes more edges, so it fits where a larger one may not: the first value that does not fit, by bisection
+    // over the distinct degrees, and the one before it is the answer.
+    let drawn = |min: usize| (total - hub_taken(&degree, &ends, min)) as u64;
+    let (mut lo, mut hi) = (0, values.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if drawn(values[mid]) <= allowed {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.checked_sub(1).map(|i| values[i])
 }
 
 /// Whether two structured views divide their containers the same way (the same nodes with the same parents; the ids of
@@ -878,7 +989,7 @@ fn prepare_selection_searching(
     omitted: usize,
     limit: usize,
     base: &LayoutOptions,
-    budget: usize,
+    goal: Goal,
 ) -> Result<PreparedImport, String> {
     let candidate = |communities: Option<usize>| -> LayoutOptions {
         let derived = match communities {
@@ -901,7 +1012,8 @@ fn prepare_selection_searching(
     let first = candidate(None);
     let by_nodes = first.communities;
     let mut thresholds = vec![None];
-    if widest >= 3 {
+    // Options with `communities` of their own are not divided again (the tier `auto` still reaches hub references).
+    if widest >= 3 && base.communities == 0 {
         let mut at = if by_nodes > 0 {
             by_nodes.min(widest - 1)
         } else {
@@ -918,8 +1030,15 @@ fn prepare_selection_searching(
             at = (at / 2).max(2);
         }
     }
-    // (drawn edges, the prepared import) of the best so far, and the structure of the last candidate prepared.
-    let mut best: Option<(usize, PreparedImport)> = None;
+    // What a candidate costs (the drawn routes, or the estimated microseconds) and what it may cost.
+    let (allowed, cost): (u64, &dyn Fn(&Graph) -> u64) = match goal {
+        Goal::Edges(budget) => (budget as u64, &|view| view.edges.len() as u64),
+        Goal::Estimate { target_us } => (target_us, &|view| {
+            arqlet_model::detail::estimate_us(visible_boxes(view) as u64, view.edges.len() as u64)
+        }),
+    };
+    // (cost, the prepared import) of the best so far, and the structure of the last candidate prepared.
+    let mut best: Option<(u64, PreparedImport)> = None;
     let mut last: Option<std::sync::Arc<Graph>> = None;
     for threshold in thresholds {
         let options = if threshold.is_none() {
@@ -945,15 +1064,26 @@ fn prepare_selection_searching(
             continue;
         }
         last = Some(shared.clone());
-        let drawn = projected.edges.len();
+        let drawn = cost(projected);
         if best.as_ref().is_none_or(|(d, _)| drawn < *d) {
             best = Some((drawn, prepared));
         }
-        if drawn <= budget {
+        if drawn <= allowed {
             break;
         }
     }
-    let (_, mut chosen) = best.expect("the first candidate is prepared");
+    let (best_cost, mut chosen) = best.expect("the first candidate is prepared");
+    // Where aggregation cannot bring the view within the target: the edges of the hubs as stubs (`hubRefs`), counted and named.
+    if let (Goal::Estimate { target_us }, true) = (goal, best_cost > allowed) {
+        if let PreparedImport::Projected {
+            projected, options, ..
+        } = &mut chosen
+        {
+            if options.hub_refs.is_none() {
+                options.hub_refs = hub_refs_to_fit(projected, visible_boxes(projected), target_us);
+            }
+        }
+    }
     if let PreparedImport::Projected { options, key, .. } = &mut chosen {
         if options.communities == 0 && widest >= 3 {
             options.communities = widest;
@@ -1290,6 +1420,8 @@ pub(crate) enum PreparedImport {
         key: String,
         omitted: usize,
         bounded: Option<Bounds>,
+        /// Provisional (#460): what the detail tier did, recorded in the snapshot.
+        detail: Option<arqlet_model::detail::DetailReport>,
     },
     /// The selected graph, laid out as it is.
     Plain {
@@ -1407,7 +1539,9 @@ pub(crate) fn prepare_import(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
-    let bind = edges_to_bind(options);
+    let tiered = detail_options(options);
+    let options = tiered.as_ref().unwrap_or(options);
+    let bind = search_goal(options);
     let base = options;
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
@@ -1422,27 +1556,31 @@ pub(crate) fn prepare_import(
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
     resolved_source(&mut graph);
-    if let Some(budget) = bind {
+    if let Some(goal) = bind {
         // The resolved graph is cloned for every candidate that selects by what it shows.
         let resolved = || Ok(found.clone());
-        return prepare_selection_searching(
+        let mut prepared = prepare_selection_searching(
             std::sync::Arc::new(graph),
             &resolved,
             &select_connected,
             omitted,
             limit,
             base,
-            budget,
-        );
+            goal,
+        )?;
+        record_detail(&mut prepared, base);
+        return Ok(prepared);
     }
-    prepare_selection(
+    let mut prepared = prepare_selection(
         std::sync::Arc::new(graph),
         || Ok(found),
         &select_connected,
         omitted,
         limit,
         options,
-    )
+    )?;
+    record_detail(&mut prepared, options);
+    Ok(prepared)
 }
 
 /// Provisional (ADR 0033 step 2, #366): `prepare_import` for a graph that was prepared before (made a whole graph by an
@@ -1464,7 +1602,9 @@ pub(crate) fn prepare_import_shared(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
-    let bind = edges_to_bind(options);
+    let tiered = detail_options(options);
+    let options = tiered.as_ref().unwrap_or(options);
+    let bind = search_goal(options);
     let base = options;
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
@@ -1473,25 +1613,69 @@ pub(crate) fn prepare_import_shared(
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let again = graph.clone();
-    if let Some(budget) = bind {
-        return prepare_selection_searching(
+    if let Some(goal) = bind {
+        let mut prepared = prepare_selection_searching(
             graph,
             &move || arqlet_model::validate_resolved(&again),
             select,
             omitted,
             limit,
             base,
-            budget,
-        );
+            goal,
+        )?;
+        record_detail(&mut prepared, base);
+        return Ok(prepared);
     }
-    prepare_selection(
+    let mut prepared = prepare_selection(
         graph,
         move || arqlet_model::validate_resolved(&again),
         select,
         omitted,
         limit,
         options,
-    )
+    )?;
+    record_detail(&mut prepared, options);
+    Ok(prepared)
+}
+
+/// Provisional (#460): the report of the detail tier for the view an import prepared (none without the option): the cost
+/// estimate of the first view as it will be drawn, and what the tier did. Every edge is accounted for: the lines drawn are
+/// `drawnRoutes` (aggregated, with weights), `hubRefs` are stubs, and the rest lie inside a box; `sourceEdges` is the sum.
+fn record_detail(prepared: &mut PreparedImport, options: &LayoutOptions) {
+    let Some((tier, target_ms)) = detail_tier(options) else {
+        return;
+    };
+    let PreparedImport::Projected {
+        source,
+        projected,
+        options: chosen,
+        collapsed,
+        detail,
+        ..
+    } = prepared
+    else {
+        return;
+    };
+    let taken = match chosen.hub_refs.filter(|&m| m >= 1) {
+        Some(min) => {
+            let (degree, ends) = hub_degrees(projected);
+            hub_taken(&degree, &ends, min)
+        }
+        None => 0,
+    };
+    let boxes = visible_boxes(projected);
+    let drawn = projected.edges.len() - taken;
+    let source_edges = source.edges.iter().filter(|e| e.target.is_some()).count();
+    let mut report =
+        arqlet_model::detail::DetailReport::new(tier, target_ms, boxes, drawn, source_edges);
+    report.communities = projected
+        .nodes
+        .iter()
+        .filter(|n| n.kind == arqlet_layout::communities::COMMUNITY_KIND)
+        .count();
+    report.hub_refs = taken;
+    report.simplified = drawn < source_edges || taken > 0 || !collapsed.is_empty();
+    *detail = Some(report);
 }
 
 /// The rest of `prepare_import`: selection, structure and projection of the first view, on a prepared graph.
@@ -1726,6 +1910,7 @@ fn prepare_selection(
             key,
             omitted,
             bounded,
+            detail: None,
         });
     }
     // Nothing of the selection's index is used: the graph is the only owner.
@@ -1807,8 +1992,10 @@ fn finish_layout(
             key,
             omitted,
             bounded,
+            detail,
         } => {
             let mut snapshot = snapshot;
+            snapshot.detail = detail;
             drop(projected);
             // The view's lists keep the room the projection grew them to (a third of a 300 000-node graph's edge list
             // for a view of 3 000 edges): trimmed, as the source graph is (#263).
@@ -6076,6 +6263,7 @@ mod tests {
             bus_lines: BTreeMap::new(),
             bus_taps: Default::default(),
             hub_refs: Vec::new(),
+            detail: None,
             gesture: None,
             layered_plans: Default::default(),
             held_groups: Vec::new(),
@@ -9267,5 +9455,49 @@ mod container_sizing_runtime_tests {
         .is_err());
         assert!(configured(&base, serde_json::json!({"containerSizing": {"inner": 7}})).is_err());
         assert_eq!(base.revision, base.revision);
+    }
+}
+
+#[cfg(test)]
+mod detail_tier_tests {
+    use super::*;
+    use arqlet_model::detail::{estimate_us, max_routes};
+
+    fn graph(nodes: usize, edges: &[(usize, usize)]) -> Graph {
+        serde_json::from_value(serde_json::json!({
+            "nodes": (0..nodes).map(|i| serde_json::json!({"id": format!("n{i}"), "kind": "k", "label": "l"})).collect::<Vec<_>>(),
+            "edges": edges.iter().enumerate().map(|(i, (a, b))| serde_json::json!({
+                "id": format!("e{i}"), "kind": "k", "source": format!("n{a}"), "target": format!("n{b}")})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn hub_references_take_the_fewest_hubs_that_fit() {
+        // Three hubs (n0..n2) joined to 60 leaves each, and a chain of 40 plain edges among other nodes.
+        let mut edges = Vec::new();
+        for h in 0..3 {
+            for l in 0..60 {
+                edges.push((h, 10 + h * 60 + l));
+            }
+        }
+        for i in 0..40 {
+            edges.push((300 + i, 301 + i));
+        }
+        let g = graph(400, &edges);
+        let boxes = visible_boxes(&g);
+        assert_eq!(boxes, 400);
+        // A target that allows the chain and a hub or two, but not all 220 edges.
+        let target = estimate_us(boxes as u64, 100);
+        let allowed = max_routes(boxes as u64, target).unwrap() as usize;
+        let min = hub_refs_to_fit(&g, boxes, target).expect("hubs fit");
+        let (degree, ends) = hub_degrees(&g);
+        assert!(g.edges.len() - hub_taken(&degree, &ends, min) <= allowed);
+        // The fewest hubs: the next larger threshold does not fit.
+        if let Some(larger) = degree.values().copied().filter(|&d| d > min).min() {
+            assert!(g.edges.len() - hub_taken(&degree, &ends, larger) > allowed);
+        }
+        // A target the boxes alone exceed cannot be reached by hubs.
+        assert_eq!(hub_refs_to_fit(&g, boxes, 1), None);
     }
 }

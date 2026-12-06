@@ -1,5 +1,6 @@
 //! Portable graph and resumable scene contract for the first prototype.
 pub mod clock;
+pub mod detail;
 pub mod grouping;
 pub mod ids;
 pub mod math;
@@ -693,6 +694,7 @@ impl Snapshot {
     pub fn inherit_bounds(&mut self, from: &Snapshot) {
         self.source_bounded = from.source_bounded;
         self.view_limit = from.view_limit;
+        self.detail = from.detail.clone();
         self.full_graph = from.full_graph.clone();
         if let (Some(full), Some(before), Some(after)) = (
             from.full_graph.as_ref(),
@@ -882,6 +884,11 @@ pub struct Snapshot {
     /// at its other end (`node`) named after the hub. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hub_refs: Vec<HubRef>,
+    /// Provisional (#460): what the detail tier (`LevelOfDetail::detail`) did to the first view of the import, with its cost
+    /// estimate. Omitted without the option. Edits keep it as it was (it describes the first view).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub detail: Option<detail::DetailReport>,
     /// The move gesture in progress or the last one finished, for sequence checks. Omitted when there was none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gesture: Option<Gesture>,
@@ -2568,6 +2575,21 @@ pub struct LevelOfDetail {
     #[serde(default, skip_serializing_if = "is_false")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub edges_bind_communities: bool,
+    /// Provisional (#460 step 2, layered view only): the detail tier. `auto`: before the layout the engine estimates its cost
+    /// from the boxes and routes of the view (`detail::estimate_us`) and coarsens until the estimate is within
+    /// `detailTargetMs`: communities first (the search of `edgesBindCommunities`, measured by the estimate), then hub
+    /// references where aggregation cannot help. Every edge stays counted. `full`: nothing is coarsened beyond the other
+    /// options; the estimate is reported. Either way `Snapshot::detail` says what happened. `None` (the default, omitted):
+    /// no tier, no report. With `auto`, `edgesBindCommunities` is not used and unset `nodes` and `edges` budgets are the
+    /// ones the target allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub detail: Option<detail::DetailTier>,
+    /// Provisional (#460 step 2): the target of the tier `auto`, in milliseconds of the reference host (default 250, the
+    /// interactive tier). `None` (the default, omitted): 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub detail_target_ms: Option<u64>,
 }
 
 impl LevelOfDetail {

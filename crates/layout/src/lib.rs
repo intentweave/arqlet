@@ -6822,6 +6822,7 @@ fn placed_snapshot(
         bus_lines: BTreeMap::new(),
         bus_taps: Default::default(),
         hub_refs: Vec::new(),
+        detail: previous.and_then(|s| s.detail.clone()),
         gesture: None,
         layered_plans: plans
             .iter()
