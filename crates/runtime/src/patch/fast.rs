@@ -63,6 +63,7 @@ pub(crate) struct Done {
     pub structure: Arc<ViewStructure>,
     pub omitted: usize,
     pub undo: Undo,
+    pub delta: super::project_delta::Delta,
 }
 
 /// What a check found out about a patch.
@@ -288,6 +289,7 @@ impl Detached {
             degree: vec![0; real],
             below: vec![0; clusters],
             best: vec![None; clusters],
+            projection: None,
         };
         for i in 0..real {
             match source_parent(&self.parent, real, self.parent[i]) {
@@ -690,12 +692,21 @@ impl Detached {
                 .extended(graph.nodes.len(), real, |p| graph.nodes[p].id.as_str());
         }
         let omitted = omitted_before + omitted_new;
+        let mut changed_view: Vec<usize> = touched.clone();
+        changed_view.extend(changed.iter().copied());
+        let delta = super::project_delta::Delta {
+            first_node: real,
+            nodes: added,
+            first_edge: edges_old,
+            changed: changed_view,
+        };
         let (source, structure) = self.into_structure();
         Ok(Done {
             source,
             structure,
             omitted,
             undo,
+            delta,
         })
     }
 

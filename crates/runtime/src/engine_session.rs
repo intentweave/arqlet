@@ -1625,6 +1625,7 @@ impl EngineSession {
             revision: snapshot.revision,
             base_revision: pending.layout_revision,
             patch_omitted: None,
+            delta: None,
         };
         let result = if bounded.is_some() {
             let selection = match &pending.selection {

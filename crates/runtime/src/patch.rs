@@ -9,6 +9,7 @@ mod fast;
 mod fast_tests;
 mod incremental;
 mod local;
+mod project_delta;
 pub use local::LOCAL_PATCH_DECLINED;
 
 /// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
@@ -134,7 +135,8 @@ pub fn patch_snapshot_in_place(
     let (source, structure) = (done.source.clone(), done.structure.clone());
     #[cfg(test)]
     fast::TAKEN.with(|t| t.set(t.get() + 1));
-    let laid = lay_out(
+    let mut projection = None;
+    let laid = lay_out_with(
         snapshot,
         Laid {
             source: done.source,
@@ -146,7 +148,9 @@ pub fn patch_snapshot_in_place(
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
+            delta: Some(done.delta),
         },
+        &mut projection,
     );
     if laid.is_err() {
         // Refused after the graph was edited: taken back, and the snapshot is as it was.
@@ -154,8 +158,24 @@ pub fn patch_snapshot_in_place(
             detached.undo(done.undo);
             detached.attach(snapshot);
         }
+        return laid;
     }
-    laid
+    // The projection becomes the base of the next patch: kept in the cache of the structure the answer holds, once nothing
+    // else holds it.
+    drop((source, structure));
+    let mut result = laid?;
+    if let Some(projection) = projection {
+        if let Some(cache) = result
+            .structure
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .and_then(|s| s.cache.as_mut())
+            .and_then(Arc::get_mut)
+        {
+            cache.projection = Some(projection);
+        }
+    }
+    Ok(result)
 }
 
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the
@@ -299,6 +319,7 @@ fn patch_with(
                 revision: snapshot.revision + 1,
                 base_revision: snapshot.revision,
                 patch_omitted: patch.omitted_unresolved_edges,
+                delta: None,
             },
         );
     }
@@ -366,6 +387,7 @@ fn patch_with(
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
+            delta: None,
         },
     )
 }
@@ -881,12 +903,23 @@ pub(crate) struct Laid {
     pub revision: u64,
     pub base_revision: u64,
     pub patch_omitted: Option<usize>,
+    /// What a patch applied in place added to the view (#249): the projection is made from the last one and this.
+    pub delta: Option<project_delta::Delta>,
 }
 
 /// The layout of a patched source graph: the view of `laid.source` laid out from the drawing `snapshot` holds (whose own
 /// `source_graph` may be a later one than its drawing: only its view graph, boxes, options and collapsed containers are
 /// read), as one patch lays it out.
 pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, String> {
+    lay_out_with(snapshot, laid, &mut None)
+}
+
+/// `lay_out`, handing back the projection it laid out when the patch was applied in place (the base of the next one).
+fn lay_out_with(
+    snapshot: &Snapshot,
+    laid: Laid,
+    record: &mut Option<arqlet_model::Projection>,
+) -> Result<Snapshot, String> {
     let Laid {
         source,
         omitted,
@@ -897,6 +930,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         revision,
         base_revision,
         patch_omitted,
+        delta,
     } = laid;
     // The view state that names removed nodes forgets them.
     let mut options = snapshot.options.clone();
@@ -954,6 +988,33 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         projected,
         weights,
     } = phases::time("project", || {
+        // #249: a patch applied in place adds to the projection the last one kept.
+        if let (Some(delta), Some(index), Some(base)) = (
+            delta.as_ref(),
+            index.as_deref(),
+            kept.as_ref()
+                .and_then(|k| k.cache.as_ref())
+                .and_then(|c| c.projection.as_ref()),
+        ) {
+            if abstracts(&options) {
+                let set: BTreeSet<String> = collapsed.iter().cloned().collect();
+                if let Some((projected, weights)) = project_delta::project(
+                    &structured,
+                    index,
+                    &set,
+                    options.lifts_edges(),
+                    base,
+                    delta,
+                )? {
+                    return Ok(View {
+                        graph: structured.clone(),
+                        collapsed: set,
+                        projected,
+                        weights,
+                    });
+                }
+            }
+        }
         project_view_on(
             structured.clone(),
             index.as_deref(),
@@ -963,6 +1024,14 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         )
     })?;
     drop(structured);
+    if delta.is_some() && abstracts(&options) {
+        *record = Some(arqlet_model::Projection {
+            projected: projected.clone(),
+            weights: weights.clone(),
+            collapsed: collapsed.clone(),
+            lifted: options.lifts_edges(),
+        });
+    }
     let layout_options = if abstracts(&options) {
         phases::time("view_options", || {
             view_options(&view, &collapsed, &options, &weights)

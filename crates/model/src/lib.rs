@@ -2523,6 +2523,20 @@ pub struct PatchCache {
     /// them (the first of the best).
     pub below: Vec<usize>,
     pub best: Vec<Option<usize>>,
+    /// The projection the last patch that kept this cache laid out: the base of the next one's, which adds what the new edges
+    /// change to it instead of walking every edge of the source.
+    pub projection: Option<Projection>,
+}
+
+/// Provisional (#249): a projection of a view as the layout took it (`View::projected`, its aggregate weights), with what it
+/// was made under.
+#[derive(Debug, Clone)]
+pub struct Projection {
+    pub projected: Graph,
+    pub weights: BTreeMap<String, AggregateWeight>,
+    pub collapsed: std::collections::BTreeSet<String>,
+    /// Whether the edges were lifted.
+    pub lifted: bool,
 }
 
 /// The `liftEdges` setting (provisional): `true` and `false` set it, `"auto"` lets the import decide from the graph (the number
