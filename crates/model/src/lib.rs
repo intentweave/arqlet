@@ -2590,6 +2590,12 @@ pub struct LevelOfDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub detail_target_ms: Option<u64>,
+    /// Provisional (#460): what the tier `auto` chose, written by the engine into the snapshot's options (see
+    /// `detail::DetailChosen`). The options' `communities` and `hubRefs` hold the values; this says they are the tier's, so an
+    /// import with these options decides again with the current `detailTargetMs`. Leave it unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub detail_chosen: Option<detail::DetailChosen>,
 }
 
 impl LevelOfDetail {

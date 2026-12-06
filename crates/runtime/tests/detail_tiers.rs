@@ -71,7 +71,7 @@ fn scene_routes(snapshot: &Value) -> Vec<Value> {
 }
 
 /// Returns (routes drawn, weight of the routes, edges hidden inside a box) and checks that every resolved edge of the source
-/// is a weight of a route or inside a box (a view without hub references).
+/// is a weight of a route, inside a box or a stub of a hub reference.
 fn accounting(graph: &Value, snapshot: &Value) -> (usize, usize, usize) {
     let source: Graph = serde_json::from_value(graph.clone()).unwrap();
     let options: LayoutOptions = serde_json::from_value(snapshot["options"].clone()).unwrap();
@@ -117,9 +117,33 @@ fn accounting(graph: &Value, snapshot: &Value) -> (usize, usize, usize) {
                 + r["backWeight"].as_u64().unwrap_or(0) as usize
         })
         .sum();
-    if snapshot["hubRefs"].as_array().is_none_or(|h| h.is_empty()) {
-        assert_eq!(weight + inside, total, "every edge is counted once");
+    // The edges drawn as stubs to a hub are reachable (named, listed) and keep their logical direction: the stub sits at the end
+    // that is not the hub, outgoing when the edge runs from it. The view's graph no longer holds them; the source does (the
+    // aggregate stands under the id of one of its edges), and `aggregateWeights` says what the aggregate stands for.
+    let by_id: BTreeMap<&str, &arqlet_model::Edge> =
+        source.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut stubs = 0;
+    for stub in snapshot["hubRefs"].as_array().into_iter().flatten() {
+        let id = stub["edge"].as_str().unwrap();
+        let edge = by_id
+            .get(id)
+            .expect("the stub's edge is an edge of the source");
+        let (node, hub) = (
+            stub["node"].as_str().unwrap(),
+            stub["hub"].as_str().unwrap(),
+        );
+        let (a, b) = (unit(&edge.source), unit(edge.target.as_deref().unwrap()));
+        if stub["outgoing"] == json!(true) {
+            assert_eq!((a.as_str(), b.as_str()), (node, hub), "{stub}");
+        } else {
+            assert_eq!((a.as_str(), b.as_str()), (hub, node), "{stub}");
+        }
+        stubs += match snapshot["options"]["aggregateWeights"].get(id) {
+            Some(w) => (w["forward"].as_u64().unwrap() + w["backward"].as_u64().unwrap()) as usize,
+            None => 1,
+        };
     }
+    assert_eq!(weight + inside + stubs, total, "every edge is counted once");
     (routes.len(), weight, inside)
 }
 
@@ -339,4 +363,279 @@ fn a_bounded_import_reports_the_view_it_shows() {
     let d = &answer["snapshot"]["detail"];
     assert!(d["boxes"].as_u64().unwrap() <= 60 + 1, "{d}");
     assert!(d["estimateMs"].as_u64().unwrap() <= 250);
+}
+
+fn nested(packages: usize, files: usize) -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for p in 0..packages {
+        nodes.push(json!({"id": format!("p{p}"), "kind": "package", "label": format!("p{p}")}));
+        for f in 0..files {
+            nodes.push(json!({"id": format!("p{p}f{f}"), "kind": "file", "label": "f", "parentId": format!("p{p}")}));
+        }
+    }
+    for p in 0..packages {
+        for f in 0..files {
+            let q = (p + 1) % packages;
+            // A parallel pair and a loop on each file, one edge across packages.
+            for k in 0..2 {
+                edges.push(json!({"id": format!("a{p}-{f}-{k}"), "kind": "calls", "source": format!("p{p}f{f}"), "target": format!("p{q}f{f}")}));
+            }
+            edges.push(json!({"id": format!("l{p}-{f}"), "kind": "calls", "source": format!("p{p}f{f}"), "target": format!("p{p}f{f}")}));
+        }
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+#[test]
+fn simplified_says_only_what_the_tier_added() {
+    // Parallel edges merge into one route in a lifted view; that is not the tier's doing.
+    let graph = nested(4, 3);
+    for tier in ["full", "auto"] {
+        let snapshot = import(&graph, &options(Some(tier), None));
+        let d = &snapshot["detail"];
+        assert!(within(&snapshot), "{tier}: {d}");
+        assert!(
+            d["drawnRoutes"].as_u64().unwrap() < d["sourceEdges"].as_u64().unwrap(),
+            "{tier}: parallel edges merge: {d}"
+        );
+        assert_eq!(d["simplified"], json!(false), "{tier}: {d}");
+        accounting(&graph, &snapshot);
+        // The options' own depth, kinds and communities are theirs.
+        for own in [json!({"depth": 0}), json!({"kinds": ["package"]})] {
+            let mut opts = options(Some(tier), None);
+            for (k, v) in own.as_object().unwrap() {
+                opts["levelOfDetail"][k] = v.clone();
+            }
+            let snapshot = import(&graph, &opts);
+            assert!(!snapshot["collapsedIds"].as_array().unwrap().is_empty());
+            assert_eq!(
+                snapshot["detail"]["simplified"],
+                json!(false),
+                "{tier} {own}"
+            );
+        }
+    }
+    let flat_graph = flat(150, 14, 3);
+    let mut own = options(Some("auto"), None);
+    own["communities"] = json!(30);
+    let snapshot = import(&flat_graph, &own);
+    assert!(snapshot["detail"]["communities"].as_u64().unwrap() > 0);
+    assert_eq!(snapshot["detail"]["simplified"], json!(false));
+    // A division the tier chose is its own.
+    let dense = import(&flat(150, 14, 3), &options(Some("auto"), None));
+    assert_eq!(dense["detail"]["simplified"], json!(true));
+}
+
+#[test]
+fn a_huge_target_ends_and_keeps_the_whole_view() {
+    let graph = flat(40, 3, 9);
+    for target in [u64::MAX, u64::MAX / 1000, 1u64 << 60] {
+        let snapshot = import(&graph, &options(Some("auto"), Some(target)));
+        let d = &snapshot["detail"];
+        assert!(within(&snapshot), "{d}");
+        assert_eq!(d["targetMs"], json!(target));
+        assert_eq!(d["communities"], json!(0));
+        assert_eq!(d["simplified"], json!(false));
+    }
+}
+
+#[test]
+fn the_tiers_choice_is_kept_beside_the_options_own_and_decided_again_for_a_new_target() {
+    let graph = flat(150, 14, 3);
+    let mut opts = options(Some("auto"), None);
+    opts["levelOfDetail"]["edges"] = json!(5000);
+    let snapshot = import(&graph, &opts);
+    let level = &snapshot["options"]["levelOfDetail"];
+    // The derived budget is not stored; the user's is; the tier's division is recorded as its own.
+    assert_eq!(level["edges"], json!(5000));
+    assert!(level.get("nodes").is_none(), "{level}");
+    let chosen = &level["detailChosen"];
+    assert_eq!(chosen["communities"], snapshot["options"]["communities"]);
+    // The same options again give the same choice (a re-import keeps it by deciding it again).
+    let same = import(&graph, &snapshot["options"]);
+    assert_eq!(same["detail"], snapshot["detail"]);
+    assert_eq!(
+        same["options"]["communities"],
+        snapshot["options"]["communities"]
+    );
+    assert_eq!(
+        same["options"]["levelOfDetail"],
+        snapshot["options"]["levelOfDetail"]
+    );
+    assert_eq!(same["options"]["hubRefs"], snapshot["options"]["hubRefs"]);
+    // A looser target in those options is honoured: the earlier division is not mistaken for the user's.
+    let mut loose = snapshot["options"].clone();
+    loose["levelOfDetail"]["detailTargetMs"] = json!(5000);
+    let again = import(&graph, &loose);
+    assert_eq!(again["detail"]["targetMs"], json!(5000));
+    assert!(
+        again["detail"]["drawnRoutes"].as_u64().unwrap()
+            >= snapshot["detail"]["drawnRoutes"].as_u64().unwrap()
+    );
+    assert!(within(&again));
+    // Edits keep the options, the choice and the report; a restore of the first view does too.
+    let community = snapshot["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "community")
+        .expect("a community")["id"]
+        .clone();
+    let intent: Value = serde_json::from_str(&dispatch(
+        &json!({"op": "intent", "snapshot": snapshot}).to_string(),
+    ))
+    .unwrap();
+    let opened =
+        change(&snapshot, json!({"op": "toggle", "nodeId": community}))["snapshot"].clone();
+    assert_eq!(
+        opened["options"]["levelOfDetail"],
+        snapshot["options"]["levelOfDetail"]
+    );
+    assert_eq!(
+        opened["options"]["communities"],
+        snapshot["options"]["communities"]
+    );
+    assert_eq!(opened["detail"], snapshot["detail"]);
+    let restored = change(
+        &opened,
+        json!({"op": "restore", "intent": intent["intent"]}),
+    )["snapshot"]
+        .clone();
+    assert_eq!(
+        restored["options"]["levelOfDetail"],
+        snapshot["options"]["levelOfDetail"]
+    );
+    assert_eq!(
+        restored["options"]["communities"],
+        snapshot["options"]["communities"]
+    );
+    assert_eq!(restored["detail"], snapshot["detail"]);
+    assert_eq!(restored["collapsedIds"], snapshot["collapsedIds"]);
+}
+
+#[test]
+fn a_view_over_a_shared_source_answers_what_a_session_answers() {
+    use arqlet_runtime::shared_views::SharedViewStore;
+    let graph = flat(100, 8, 17);
+    for limit in [40u64, 500] {
+        let options = options(Some("auto"), Some(120));
+        let store = SharedViewStore::default();
+        let opened: Value =
+            serde_json::from_str(&store.open_source(&json!({"graph": graph}).to_string())).unwrap();
+        let source = opened["source"].as_u64().unwrap();
+        let view: Value = serde_json::from_str(&store.open_view(
+            source,
+            &json!({"limit": limit, "options": options}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(view["ok"], json!(true), "{view}");
+        let mut session = arqlet_runtime::engine_session::EngineSession::new();
+        let imported: Value = serde_json::from_str(
+            &session.run(
+                &json!({"op": "import", "graph": graph, "limit": limit, "options": options})
+                    .to_string(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(imported["ok"], json!(true), "{imported}");
+        let strip = |mut v: Value| {
+            for key in ["sourceRevision", "caughtUp", "view", "viewKey"] {
+                v.as_object_mut().unwrap().remove(key);
+            }
+            v
+        };
+        assert_eq!(
+            strip(view.clone()),
+            strip(imported.clone()),
+            "limit {limit}"
+        );
+        // A session's answer has no snapshot: the report is a field of the answer itself.
+        assert!(imported["detail"].is_object(), "limit {limit}");
+        assert_eq!(imported["detail"]["tier"], json!("auto"));
+    }
+}
+
+#[test]
+fn explicit_communities_hub_references_and_the_bind_option_are_the_options_own() {
+    let graph = flat(150, 14, 3);
+    // Own communities: no search over thresholds; the choice recorded is not the tier's.
+    let mut own = options(Some("auto"), None);
+    own["communities"] = json!(30);
+    let snapshot = import(&graph, &own);
+    assert_eq!(snapshot["options"]["communities"], json!(30));
+    assert!(snapshot["options"]["levelOfDetail"]
+        .get("detailChosen")
+        .is_none_or(|c| c.get("communities").is_none()));
+    accounting(&graph, &snapshot);
+    // Own hub references count in the cost: the stubs are not routes.
+    let mut hubs = options(Some("auto"), None);
+    hubs["hubRefs"] = json!(20);
+    let snapshot = import(&graph, &hubs);
+    let d = &snapshot["detail"];
+    let stubs = snapshot["hubRefs"].as_array().map_or(0, |h| h.len());
+    assert!(stubs > 0);
+    assert_eq!(d["hubRefs"].as_u64().unwrap() as usize, stubs);
+    assert_eq!(
+        snapshot["routes"].as_array().unwrap().len(),
+        d["drawnRoutes"].as_u64().unwrap() as usize
+    );
+    assert_eq!(snapshot["options"]["hubRefs"], json!(20));
+    accounting(&graph, &snapshot);
+    // `edgesBindCommunities` is not used with `auto`.
+    let mut bind = options(Some("auto"), None);
+    bind["levelOfDetail"]["edges"] = json!(60);
+    let without = import(&graph, &bind);
+    bind["levelOfDetail"]["edgesBindCommunities"] = json!(true);
+    let mut with = import(&graph, &bind);
+    with["options"]["levelOfDetail"]
+        .as_object_mut()
+        .unwrap()
+        .remove("edgesBindCommunities");
+    assert_eq!(with, without);
+}
+
+#[test]
+fn hub_stubs_the_tier_adds_are_reachable_and_in_logical_direction() {
+    // A target no division can meet: the edges of the hubs are stubs.
+    let graph = flat(150, 14, 3);
+    let mut found = 0;
+    for target in [2u64, 4, 8, 16] {
+        let snapshot = import(&graph, &options(Some("auto"), Some(target)));
+        let d = &snapshot["detail"];
+        accounting(&graph, &snapshot);
+        if d["hubRefs"].as_u64().unwrap() > 0 {
+            found += 1;
+            assert_eq!(d["simplified"], json!(true));
+            assert!(snapshot["options"]["levelOfDetail"]["detailChosen"]["hubRefs"].is_u64());
+            assert_eq!(
+                snapshot["hubRefs"].as_array().unwrap().len() as u64,
+                d["hubRefs"].as_u64().unwrap()
+            );
+        }
+    }
+    assert!(found >= 1, "some target needs hub references");
+}
+
+#[test]
+fn source_edges_count_the_selection_of_a_bounded_import() {
+    let graph = flat(200, 12, 8);
+    let total = 200 * 12 + 3;
+    let answer: Value = serde_json::from_str(&dispatch(
+        &json!({"op": "import", "graph": graph, "limit": 60, "options": options(Some("full"), None)})
+            .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(answer["ok"], json!(true), "{}", answer["error"]);
+    let snapshot = &answer["snapshot"];
+    assert!(snapshot["sourceBounded"].is_u64(), "the import is bounded");
+    let selected = snapshot["sourceGraph"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| !e["target"].is_null())
+        .count();
+    let d = &snapshot["detail"];
+    assert_eq!(d["sourceEdges"].as_u64().unwrap() as usize, selected);
+    assert!((selected as usize) < total);
 }

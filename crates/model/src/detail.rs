@@ -31,18 +31,42 @@ pub fn estimate_us(boxes: u64, routes: u64) -> u64 {
         .saturating_add(route_term as u64)
 }
 
-/// The most routes a view of `boxes` boxes may draw within `target_us`, or `None` when the boxes alone exceed it.
+/// The largest target (microseconds, about 11 days) a search works with: a larger one is the same unreachable limit, and the
+/// estimate saturates near `u64::MAX`, where "the largest `routes` that fits" has no end.
+pub const MAX_TARGET_US: u64 = 1_000_000_000_000_000;
+
+/// The most routes a view of `boxes` boxes may draw within `target_us` (at most `MAX_TARGET_US`), or `None` when the boxes
+/// alone exceed it.
 pub fn max_routes(boxes: u64, target_us: u64) -> Option<u64> {
+    let target_us = target_us.min(MAX_TARGET_US);
     let left = target_us.checked_sub(BOX_US.saturating_mul(boxes))?;
     let mut routes = (left as f64).p_powf(1. / ROUTE_EXPONENT) as u64;
-    // The float root can be one off in either direction: settle on the largest `routes` the estimate accepts.
+    // The float root can be a little off in either direction: settle on the largest `routes` the estimate accepts. Both loops
+    // end: below the cap the estimate is strictly increasing and far from saturating.
     while routes > 0 && estimate_us(boxes, routes) > target_us {
         routes -= 1;
     }
-    while routes < u64::MAX && estimate_us(boxes, routes + 1) <= target_us {
+    while estimate_us(boxes, routes + 1) <= target_us {
         routes += 1;
     }
     Some(routes)
+}
+
+/// Provisional (#460): the choice the tier `auto` made, stored in the options of the snapshot beside the user's own values,
+/// so that an import with those options (a re-import, a restore, a view of the same source) can tell the tier's `communities`
+/// and `hubRefs` from the user's and decide again when the target changed. Written by the engine; leave it unset.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DetailChosen {
+    /// The `communities` threshold the tier set (the options' `communities` hold it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub communities: Option<usize>,
+    /// The `hubRefs` threshold the tier set (the options' `hubRefs` hold it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub hub_refs: Option<usize>,
 }
 
 /// Provisional (#460): which tier a view is laid out in (`LevelOfDetail::detail`).
@@ -180,6 +204,19 @@ mod tests {
             let ratio = estimate_us(b, r) as f64 / 1e6 / t;
             assert!((0.5..=2.0).contains(&ratio), "{b} {r}: {ratio}");
         }
+    }
+
+    #[test]
+    fn max_routes_ends_for_a_huge_target() {
+        // The estimate saturates near `u64::MAX`; the target is capped well below that.
+        for target in [u64::MAX, u64::MAX - 1, MAX_TARGET_US + 1, MAX_TARGET_US] {
+            let routes = max_routes(1, target).expect("fits");
+            assert!(routes > 1_000_000);
+            assert!(estimate_us(1, routes) <= MAX_TARGET_US);
+            assert!(estimate_us(1, routes + 1) > MAX_TARGET_US);
+        }
+        assert_eq!(max_routes(1, u64::MAX), max_routes(1, MAX_TARGET_US));
+        assert_eq!(max_routes(u64::MAX, u64::MAX), None);
     }
 
     #[test]

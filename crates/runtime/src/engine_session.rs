@@ -905,6 +905,15 @@ impl EngineSession {
         if let (Some(map), Some(Value::Object(extra))) = (answer.as_object_mut(), counts) {
             map.extend(extra);
         }
+        // Provisional (#460): the detail tier's report, as the snapshot of a one-shot import carries it (a session's answer has
+        // no snapshot).
+        let detail = self.snapshot.as_ref().and_then(|s| s.detail.as_ref());
+        if let (Some(map), Some(detail)) = (answer.as_object_mut(), detail) {
+            map.insert(
+                "detail".into(),
+                serde_json::to_value(detail).unwrap_or(Value::Null),
+            );
+        }
     }
 
     /// Runs one request given as a JSON value.

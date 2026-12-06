@@ -857,6 +857,25 @@ fn detail_tier(options: &LayoutOptions) -> Option<(arqlet_model::detail::DetailT
     Some((tier, target))
 }
 
+/// Provisional (#460): options that carry the tier's earlier choice (`detail_chosen`: a snapshot's, a restore, another view of
+/// the source) without it, so that the tier decides again with the current target. The user's own `communities` and `hubRefs`
+/// are not touched: only a value equal to the recorded choice is taken back. `None` when there is nothing to take back.
+fn detail_reset(options: &LayoutOptions) -> Option<LayoutOptions> {
+    let (tier, _) = detail_tier(options)?;
+    let chosen = options.level_of_detail.as_ref()?.detail_chosen.as_ref()?;
+    let mut out = options.clone();
+    if tier == arqlet_model::detail::DetailTier::Auto {
+        if chosen.communities.is_some_and(|c| c == out.communities) {
+            out.communities = 0;
+        }
+        if chosen.hub_refs.is_some() && chosen.hub_refs == out.hub_refs {
+            out.hub_refs = None;
+        }
+    }
+    out.level_of_detail.as_mut()?.detail_chosen = None;
+    Some(out)
+}
+
 /// Provisional (#460, step 2): with the tier `auto`, the budgets the target allows stand where the options give none: the
 /// boxes the target allows on their own and the routes it allows on their own. The first view then opens no container that
 /// the target could not hold, and the search below divides what is left.
@@ -1034,7 +1053,18 @@ fn prepare_selection_searching(
     let (allowed, cost): (u64, &dyn Fn(&Graph) -> u64) = match goal {
         Goal::Edges(budget) => (budget as u64, &|view| view.edges.len() as u64),
         Goal::Estimate { target_us } => (target_us, &|view| {
-            arqlet_model::detail::estimate_us(visible_boxes(view) as u64, view.edges.len() as u64)
+            // The edges of the hubs the options' own `hubRefs` takes out are stubs, not routes.
+            let taken = match base.hub_refs.filter(|&m| m >= 1) {
+                Some(min) => {
+                    let (degree, ends) = hub_degrees(view);
+                    hub_taken(&degree, &ends, min)
+                }
+                None => 0,
+            };
+            arqlet_model::detail::estimate_us(
+                visible_boxes(view) as u64,
+                (view.edges.len() - taken) as u64,
+            )
         }),
     };
     // (cost, the prepared import) of the best so far, and the structure of the last candidate prepared.
@@ -1429,6 +1459,8 @@ pub(crate) enum PreparedImport {
         options: LayoutOptions,
         omitted: usize,
         bounded: Option<Bounds>,
+        /// Provisional (#460): the report of the tier, with the estimate and no search (a view that does not abstract).
+        detail: Option<arqlet_model::detail::DetailReport>,
     },
 }
 
@@ -1539,6 +1571,9 @@ pub(crate) fn prepare_import(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
+    let reset = detail_reset(options);
+    let options = reset.as_ref().unwrap_or(options);
+    let user = options;
     let tiered = detail_options(options);
     let options = tiered.as_ref().unwrap_or(options);
     let bind = search_goal(options);
@@ -1568,7 +1603,7 @@ pub(crate) fn prepare_import(
             base,
             goal,
         )?;
-        record_detail(&mut prepared, base);
+        record_detail(&mut prepared, base, user);
         return Ok(prepared);
     }
     let mut prepared = prepare_selection(
@@ -1579,7 +1614,7 @@ pub(crate) fn prepare_import(
         limit,
         options,
     )?;
-    record_detail(&mut prepared, options);
+    record_detail(&mut prepared, options, user);
     Ok(prepared)
 }
 
@@ -1602,6 +1637,9 @@ pub(crate) fn prepare_import_shared(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
+    let reset = detail_reset(options);
+    let options = reset.as_ref().unwrap_or(options);
+    let user = options;
     let tiered = detail_options(options);
     let options = tiered.as_ref().unwrap_or(options);
     let bind = search_goal(options);
@@ -1623,7 +1661,7 @@ pub(crate) fn prepare_import_shared(
             base,
             goal,
         )?;
-        record_detail(&mut prepared, base);
+        record_detail(&mut prepared, base, user);
         return Ok(prepared);
     }
     let mut prepared = prepare_selection(
@@ -1634,48 +1672,129 @@ pub(crate) fn prepare_import_shared(
         limit,
         options,
     )?;
-    record_detail(&mut prepared, options);
+    record_detail(&mut prepared, options, user);
     Ok(prepared)
 }
 
 /// Provisional (#460): the report of the detail tier for the view an import prepared (none without the option): the cost
 /// estimate of the first view as it will be drawn, and what the tier did. Every edge is accounted for: the lines drawn are
 /// `drawnRoutes` (aggregated, with weights), `hubRefs` are stubs, and the rest lie inside a box; `sourceEdges` is the sum.
-fn record_detail(prepared: &mut PreparedImport, options: &LayoutOptions) {
+/// `sourceEdges` counts the edges of the imported selection (with a `limit` below the node count, `sourceBounded` says the
+/// selection is smaller than the graph). `simplified` is true only for what the tier itself added: communities it chose,
+/// `hubRefs` it set, and, with budgets it derived, containers it collapsed that no `depth` or `kinds` of the options names.
+/// `user` are the options without the tier's earlier choice and without the budgets it derives; with `auto` the chosen
+/// options get the user's budgets back and the tier's choice recorded (`detail_chosen`).
+fn record_detail(prepared: &mut PreparedImport, options: &LayoutOptions, user: &LayoutOptions) {
     let Some((tier, target_ms)) = detail_tier(options) else {
         return;
     };
-    let PreparedImport::Projected {
-        source,
-        projected,
-        options: chosen,
-        collapsed,
-        detail,
-        ..
-    } = prepared
-    else {
-        return;
-    };
-    let taken = match chosen.hub_refs.filter(|&m| m >= 1) {
-        Some(min) => {
-            let (degree, ends) = hub_degrees(projected);
-            hub_taken(&degree, &ends, min)
+    let auto = tier == arqlet_model::detail::DetailTier::Auto;
+    let user_level = user.level_of_detail.as_ref();
+    let hub_taken_in =
+        |view: &Graph, chosen: &LayoutOptions| match chosen.hub_refs.filter(|&m| m >= 1) {
+            Some(min) => {
+                let (degree, ends) = hub_degrees(view);
+                hub_taken(&degree, &ends, min)
+            }
+            None => 0,
+        };
+    match prepared {
+        PreparedImport::Projected {
+            source,
+            shared,
+            index,
+            projected,
+            options: chosen,
+            collapsed,
+            detail,
+            ..
+        } => {
+            let taken = hub_taken_in(projected, chosen);
+            let boxes = visible_boxes(projected);
+            let drawn = projected.edges.len() - taken;
+            let source_edges = source.edges.iter().filter(|e| e.target.is_some()).count();
+            let mut report = arqlet_model::detail::DetailReport::new(
+                tier,
+                target_ms,
+                boxes,
+                drawn,
+                source_edges,
+            );
+            let communities = projected
+                .nodes
+                .iter()
+                .filter(|n| n.kind == arqlet_layout::communities::COMMUNITY_KIND)
+                .count();
+            report.communities = communities;
+            report.hub_refs = taken;
+            let user_nodes = user_level.and_then(|l| l.nodes);
+            let user_edges = user_level.and_then(|l| l.edges);
+            let tier_hub_refs = auto && user.hub_refs.is_none() && chosen.hub_refs.is_some();
+            let tier_communities = auto
+                && communities > 0
+                && user.communities == 0
+                && user_nodes.is_none_or(|n| chosen.communities != n.max(2));
+            // Containers the derived budgets collapsed: none that the options' `depth` or `kinds` name, and no community or
+            // group (those are the options' own, or counted above).
+            let tier_collapse = auto && user_nodes.is_none() && user_edges.is_none() && {
+                let named = |position: usize| {
+                    let kind = shared.nodes[position].kind.as_str();
+                    let mut depth = 0;
+                    let mut at = index.parent[position];
+                    while let Some(p) = at {
+                        depth += 1;
+                        at = index.parent[p];
+                    }
+                    kind == arqlet_layout::communities::COMMUNITY_KIND
+                        || kind == arqlet_layout::communities::GROUP_KIND
+                        || kind == arqlet_layout::communities::REST_KIND
+                        || user_level.is_some_and(|l| {
+                            l.depth.is_some_and(|d| depth >= d) || l.kinds.iter().any(|k| k == kind)
+                        })
+                };
+                collapsed
+                    .iter()
+                    .filter_map(|id| index.node.get(id.as_str()))
+                    .any(|position| !named(position))
+            };
+            report.simplified = (tier_hub_refs && taken > 0) || tier_communities || tier_collapse;
+            *detail = Some(report);
+            if auto {
+                // The budgets the tier derived are not the options' own: the snapshot keeps the user's, and the tier's choice
+                // beside them, so that a later target is honoured.
+                if let Some(level) = chosen.level_of_detail.as_mut() {
+                    level.nodes = user_nodes;
+                    level.edges = user_edges;
+                    let choice = arqlet_model::detail::DetailChosen {
+                        communities: (user.communities == 0 && chosen.communities > 0)
+                            .then_some(chosen.communities),
+                        hub_refs: tier_hub_refs.then_some(chosen.hub_refs).flatten(),
+                    };
+                    level.detail_chosen = (choice != Default::default()).then_some(choice);
+                }
+            }
         }
-        None => 0,
-    };
-    let boxes = visible_boxes(projected);
-    let drawn = projected.edges.len() - taken;
-    let source_edges = source.edges.iter().filter(|e| e.target.is_some()).count();
-    let mut report =
-        arqlet_model::detail::DetailReport::new(tier, target_ms, boxes, drawn, source_edges);
-    report.communities = projected
-        .nodes
-        .iter()
-        .filter(|n| n.kind == arqlet_layout::communities::COMMUNITY_KIND)
-        .count();
-    report.hub_refs = taken;
-    report.simplified = drawn < source_edges || taken > 0 || !collapsed.is_empty();
-    *detail = Some(report);
+        PreparedImport::Plain {
+            graph,
+            options: chosen,
+            detail,
+            ..
+        } => {
+            // A view that does not abstract has no division to search: the estimate and the verdict only.
+            let taken = hub_taken_in(graph, chosen);
+            let routes = graph.edges.iter().filter(|e| e.target.is_some()).count();
+            *detail = Some(arqlet_model::detail::DetailReport::new(
+                tier,
+                target_ms,
+                visible_boxes(graph),
+                routes - taken.min(routes),
+                routes,
+            ));
+            if let Some(report) = detail {
+                report.hub_refs = taken;
+            }
+        }
+    }
 }
 
 /// The rest of `prepare_import`: selection, structure and projection of the first view, on a prepared graph.
@@ -1927,6 +2046,7 @@ fn prepare_selection(
         options: options.clone(),
         omitted,
         bounded,
+        detail: None,
     })
 }
 
@@ -2054,9 +2174,11 @@ fn finish_layout(
             graph,
             omitted,
             bounded,
+            detail,
             ..
         } => {
             let mut snapshot = snapshot;
+            snapshot.detail = detail;
             snapshot.source_graph = Some(graph.into());
             snapshot.omitted_unresolved_edges = omitted;
             if let Some(bounded) = bounded {

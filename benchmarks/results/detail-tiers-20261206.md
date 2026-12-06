@@ -65,3 +65,7 @@ A cheaper search (bisection over thresholds, or counting before preparing) is an
 The option is omitted when off and the snapshot field too (test `the_options_off_leave_the_snapshot_without_a_trace`;
 `full_keeps_the_view_and_reports_the_estimate` shows the tier `full` changes nothing but the report and the option itself).
 Release `bench` with `benchmark-timings`, the 15 views of `fingerprints-20261202-default-0.13.0.jsonl` at threads 1 and 4 (`--limit 100 --reps 1 --threads 1,4`): `fingerprint_compare.py` says `summary: identical 14, input changed 1` (`layerweave-code`, the known dataset drift). Native and WASM answers of an `auto` import (150 packages, 2,100 edges) are byte-identical. The estimate depends only on B and R.
+
+## Re-measure after the review fixes
+
+`auto-100k-v2` (last row of the jsonl): 913 routes, T-hat 235 ms, layout 0.147 s, import wall 1.76 s, 16 communities, 46 stubs: the same view as `auto-100k` (0.146 s, 1.74 s). Fingerprints again 14 of 15 identical (layerweave-code: known dataset drift). The report now counts `boxes` as the view shows them (199 in `detail`; the snapshot has 221 boxes with the frames of open containers).

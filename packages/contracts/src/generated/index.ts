@@ -19,6 +19,7 @@ export * from './Contour';
 export * from './CorridorGap';
 export * from './CrossingEdges';
 export * from './CuratedScene';
+export * from './DetailChosen';
 export * from './DetailReport';
 export * from './DetailTier';
 export * from './DetailWarning';
