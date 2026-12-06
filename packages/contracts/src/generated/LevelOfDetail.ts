@@ -24,4 +24,12 @@ nodes?: number | null,
  * Provisional (layered view only): the most edges the first view draws, counted as the view draws them (one edge for
  * each pair of ends a collapsed container joins, none inside one). See `nodes`.
  */
-edges?: number | null, };
+edges?: number | null,
+/**
+ * Provisional (#460, layered view only): make `edges` bind a flat level. Where the lifted routes of the top level alone
+ * exceed `edges` (nothing can open then), the level is divided into communities, as `nodes` does for a container with
+ * more children than it allows, with the smallest division that brings the first view within `edges` (or the one with
+ * the fewest routes when none does). Only with `edges` set and no `communities` of its own; the snapshot's options keep
+ * the threshold found. Every edge stays drawn in an aggregate with its count. Omitted when off (the default).
+ */
+edgesBindCommunities?: boolean, };

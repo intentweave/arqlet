@@ -404,6 +404,15 @@ fn initially_collapsed_indexed(
     index: &GraphIndex,
     options: &LayoutOptions,
 ) -> BTreeSet<String> {
+    initially_collapsed_counted(view, index, options).0
+}
+
+/// `initially_collapsed_indexed` that also returns the edges the first view draws (only with a budget; else `None`).
+fn initially_collapsed_counted(
+    view: &Graph,
+    index: &GraphIndex,
+    options: &LayoutOptions,
+) -> (BTreeSet<String>, Option<usize>) {
     let depth = |i: usize| {
         let mut d = 0;
         let mut at = index.parent[i];
@@ -429,15 +438,18 @@ fn initially_collapsed_indexed(
         .collect();
     // A budget (`nodes`, `edges`) opens the others level by level while the first view stays within it.
     match &options.level_of_detail {
-        Some(level) if level.budgeted() => budget::level_budget_collapse_indexed(
-            view,
-            index,
-            &named,
-            level.nodes.unwrap_or(usize::MAX),
-            level.edges.unwrap_or(usize::MAX),
-            options.lifts_edges(),
-        ),
-        _ => named,
+        Some(level) if level.budgeted() => {
+            let (collapsed, drawn) = budget::level_budget_collapse_counted(
+                view,
+                index,
+                &named,
+                level.nodes.unwrap_or(usize::MAX),
+                level.edges.unwrap_or(usize::MAX),
+                options.lifts_edges(),
+            );
+            (collapsed, Some(drawn))
+        }
+        _ => (named, None),
     }
 }
 
@@ -823,6 +835,132 @@ fn budget_communities(options: &LayoutOptions) -> Option<LayoutOptions> {
         communities: nodes.max(2),
         ..options.clone()
     })
+}
+
+/// Provisional (#460, `LevelOfDetail::edges_bind_communities`): the `edges` budget the import divides a level by, when the
+/// option is on, `edges` is set and the options carry no `communities` of their own.
+fn edges_to_bind(options: &LayoutOptions) -> Option<usize> {
+    let level = options.level_of_detail.as_ref()?;
+    (level.edges_bind_communities && options.communities == 0)
+        .then_some(level.edges)
+        .flatten()
+}
+
+/// Whether two structured views divide their containers the same way (the same nodes with the same parents; the ids of
+/// communities name the container and the cluster, so equal ids with equal parents are the same partition).
+fn same_partition(a: &Graph, b: &Graph) -> bool {
+    a.nodes.len() == b.nodes.len()
+        && a.nodes
+            .iter()
+            .zip(&b.nodes)
+            .all(|(x, y)| x.id == y.id && x.parent_id == y.parent_id)
+}
+
+/// Provisional (#460): the import of a view whose `edges` budget binds. `base` are the options as given (single pass applied),
+/// without the communities the `nodes` budget derives and without the lifting resolved; each candidate derives them as an
+/// import does. The candidates are what `nodes` alone gives (or no division), then thresholds of `communities` from just under
+/// the widest container, halved down to 2. Each candidate is prepared as the import would prepare it (selection within
+/// `limit`, structure, first view), so the edges counted are those of the first view that is drawn, whatever the limit, the
+/// partition of the selected graph or the containers an edge pulls in. A candidate that divides like the one before is not
+/// prepared again; the first whose view draws at most `budget` edges is the import. When none does, the import is the
+/// candidate with the fewest drawn edges (the earlier, so the larger threshold, among equals): that can be threshold 2, the
+/// finest division, with the view still over the budget, or no division at all. The prepared view of the chosen candidate
+/// is the import's own; nothing is structured again.
+///
+/// A choice of no division stores the widest container's size as `communities` (a threshold that divides nothing now), so that
+/// the snapshot's options stay the choice: an import of a changed graph with them does not search again and a partition does not
+/// change by itself (a container that outgrows the threshold is divided, as for every `communities`).
+#[allow(clippy::too_many_arguments)]
+fn prepare_selection_searching(
+    graph_in: std::sync::Arc<Graph>,
+    found: &dyn Fn() -> Result<arqlet_model::Resolved, String>,
+    select: &dyn Fn(&Graph, usize) -> BTreeSet<String>,
+    omitted: usize,
+    limit: usize,
+    base: &LayoutOptions,
+    budget: usize,
+) -> Result<PreparedImport, String> {
+    let candidate = |communities: Option<usize>| -> LayoutOptions {
+        let derived = match communities {
+            Some(communities) => Some(LayoutOptions {
+                communities,
+                ..base.clone()
+            }),
+            None => budget_communities(base),
+        };
+        let options = derived.as_ref().unwrap_or(base);
+        resolve_lift_edges(&graph_in, options).unwrap_or_else(|| options.clone())
+    };
+    // The most children of any container (the top level too): below that nothing is divided.
+    let mut children: BTreeMap<Option<&str>, usize> = BTreeMap::new();
+    for n in &graph_in.nodes {
+        *children.entry(n.parent_id.as_deref()).or_default() += 1;
+    }
+    let widest = children.values().copied().max().unwrap_or(0);
+    drop(children);
+    let first = candidate(None);
+    let by_nodes = first.communities;
+    let mut thresholds = vec![None];
+    if widest >= 3 {
+        let mut at = if by_nodes > 0 {
+            by_nodes.min(widest - 1)
+        } else {
+            widest - 1
+        }
+        .max(2);
+        loop {
+            if at != by_nodes {
+                thresholds.push(Some(at));
+            }
+            if at <= 2 {
+                break;
+            }
+            at = (at / 2).max(2);
+        }
+    }
+    // (drawn edges, the prepared import) of the best so far, and the structure of the last candidate prepared.
+    let mut best: Option<(usize, PreparedImport)> = None;
+    let mut last: Option<std::sync::Arc<Graph>> = None;
+    for threshold in thresholds {
+        let options = if threshold.is_none() {
+            first.clone()
+        } else {
+            candidate(threshold)
+        };
+        let prepared = prepare_selection(
+            graph_in.clone(),
+            || found(),
+            select,
+            omitted,
+            limit,
+            &options,
+        )?;
+        let PreparedImport::Projected {
+            shared, projected, ..
+        } = &prepared
+        else {
+            return Ok(prepared);
+        };
+        if last.as_ref().is_some_and(|l| same_partition(l, shared)) {
+            continue;
+        }
+        last = Some(shared.clone());
+        let drawn = projected.edges.len();
+        if best.as_ref().is_none_or(|(d, _)| drawn < *d) {
+            best = Some((drawn, prepared));
+        }
+        if drawn <= budget {
+            break;
+        }
+    }
+    let (_, mut chosen) = best.expect("the first candidate is prepared");
+    if let PreparedImport::Projected { options, key, .. } = &mut chosen {
+        if options.communities == 0 && widest >= 3 {
+            options.communities = widest;
+            *key = structure_key(options);
+        }
+    }
+    Ok(chosen)
 }
 
 /// The options of a layout that tries single pass (`LayoutOptions::single_pass_auto`).
@@ -1269,6 +1407,8 @@ pub(crate) fn prepare_import(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
+    let bind = edges_to_bind(options);
+    let base = options;
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
     let lifted = resolve_lift_edges(&graph, options);
@@ -1282,6 +1422,19 @@ pub(crate) fn prepare_import(
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
     resolved_source(&mut graph);
+    if let Some(budget) = bind {
+        // The resolved graph is cloned for every candidate that selects by what it shows.
+        let resolved = || Ok(found.clone());
+        return prepare_selection_searching(
+            std::sync::Arc::new(graph),
+            &resolved,
+            &select_connected,
+            omitted,
+            limit,
+            base,
+            budget,
+        );
+    }
     prepare_selection(
         std::sync::Arc::new(graph),
         || Ok(found),
@@ -1311,6 +1464,8 @@ pub(crate) fn prepare_import_shared(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
+    let bind = edges_to_bind(options);
+    let base = options;
     let budgeted = budget_communities(options);
     let options = budgeted.as_ref().unwrap_or(options);
     let lifted = resolve_lift_edges(&graph, options);
@@ -1318,6 +1473,17 @@ pub(crate) fn prepare_import_shared(
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let again = graph.clone();
+    if let Some(budget) = bind {
+        return prepare_selection_searching(
+            graph,
+            &move || arqlet_model::validate_resolved(&again),
+            select,
+            omitted,
+            limit,
+            base,
+            budget,
+        );
+    }
     prepare_selection(
         graph,
         move || arqlet_model::validate_resolved(&again),

@@ -1084,7 +1084,7 @@ pub struct RouteConflict {
 /// Provisional (#262): what `validate_resolved` found while checking a graph: the table of its node ids (every id is
 /// unique, so the first node of an id is the node), each node's parent and each edge's ends by position (`None`: no target).
 /// A graph's index (`GraphIndex::resolved`) is made of it without looking up an id again.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Resolved {
     pub table: ids::Table,
     pub parent: Vec<Option<usize>>,
@@ -2560,6 +2560,14 @@ pub struct LevelOfDetail {
     /// each pair of ends a collapsed container joins, none inside one). See `nodes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edges: Option<usize>,
+    /// Provisional (#460, layered view only): make `edges` bind a flat level. Where the lifted routes of the top level alone
+    /// exceed `edges` (nothing can open then), the level is divided into communities, as `nodes` does for a container with
+    /// more children than it allows, with the smallest division that brings the first view within `edges` (or the one with
+    /// the fewest routes when none does). Only with `edges` set and no `communities` of its own; the snapshot's options keep
+    /// the threshold found. Every edge stays drawn in an aggregate with its count. Omitted when off (the default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub edges_bind_communities: bool,
 }
 
 impl LevelOfDetail {
