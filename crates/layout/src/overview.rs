@@ -25,6 +25,10 @@ pub use continuation::{carry, clusters_by_id, clusters_by_id_within, continue_by
 pub struct Detection {
     pub algorithm: CommunityAlgorithm,
     pub resolution: f64,
+    /// Provisional (#469): the most links (pairs of members, as an opened cluster would draw them) a cluster may hold. A
+    /// cluster with more is divided again into nested communities, recursively, until each holds at most this many or no
+    /// division helps. `None` (the default): clusters are not divided again.
+    pub max_links: Option<usize>,
 }
 
 impl Default for Detection {
@@ -32,6 +36,7 @@ impl Default for Detection {
         Self {
             algorithm: CommunityAlgorithm::Louvain,
             resolution: 1.,
+            max_links: None,
         }
     }
 }
@@ -1087,59 +1092,7 @@ pub fn container_clusters(
         clusters.push((id, under));
         Ok(clusters.len() - 1)
     };
-    // Clusters per level, top down, so that every cluster's parent exists when it is made.
-    let mut cluster_of: Vec<Vec<Option<usize>>> = Vec::new();
-    let mut sizes: Vec<Vec<usize>> = vec![vec![1; count]];
-    for level in &levels {
-        let n = level.iter().copied().max().map_or(0, |m| m + 1);
-        let mut size = vec![0usize; n];
-        for (c, &up) in level.iter().enumerate() {
-            size[up] += sizes.last().unwrap()[c];
-        }
-        sizes.push(size);
-    }
-    // How many communities of the level below each community holds: a community holding one is no cluster.
-    let mut parts: Vec<Vec<usize>> = Vec::new();
-    for level in &levels {
-        let n = level.iter().copied().max().map_or(0, |m| m + 1);
-        let mut part = vec![0usize; n];
-        for &up in level {
-            part[up] += 1;
-        }
-        parts.push(part);
-    }
-    for (l, part) in parts.iter().enumerate().rev() {
-        let mut made = vec![None; part.len()];
-        for c in 0..part.len() {
-            // A community smaller than `MIN_COMMUNITY` is no cluster (its members join the cluster above); nor one
-            // that only repeats its child.
-            if sizes[l + 1][c] < MIN_COMMUNITY || part[c] < 2 {
-                continue;
-            }
-            let under = match cluster_of.last() {
-                // The cluster of the level above that holds it, else the container.
-                Some(above) => {
-                    let up = levels[l + 1][c];
-                    above[up]
-                }
-                None => None,
-            };
-            // The top level holding everything is the container itself.
-            if l + 1 == levels.len() && part.len() == 1 {
-                continue;
-            }
-            made[c] = Some(add(&format!("{}.{c}", l + 1), under)?);
-        }
-        // A community without a cluster passes its parent down.
-        if let Some(above) = cluster_of.last() {
-            for c in 0..part.len() {
-                if made[c].is_none() {
-                    made[c] = above[levels[l + 1][c]];
-                }
-            }
-        }
-        cluster_of.push(made);
-    }
+    let cluster_of = level_clusters(&levels, count, "", &mut add)?;
     // Members: under their community's cluster at the lowest level, if any; members without links together.
     let lowest = cluster_of.last();
     let mut unlinked = None;
@@ -1165,10 +1118,215 @@ pub fn container_clusters(
             }
         }
     }
-    Ok(ContainerOutcome::Clusters(ContainerClusters {
-        clusters,
-        member,
-    }))
+    let mut made = ContainerClusters { clusters, member };
+    if let Some(max) = detection.max_links {
+        // The clusters too dense to open are divided again (#469); the work is metered as a piece of its own.
+        let mut failed = None;
+        let done = budget.piece("clustering", container, |meter| {
+            match divide_dense(&mut made, name, &links, max, detection, taken, meter) {
+                Ok(done) => done,
+                Err(e) => {
+                    failed = Some(e);
+                    Some(())
+                }
+            }
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if done.is_none() {
+            return Ok(ContainerOutcome::OverBudget);
+        }
+    }
+    Ok(ContainerOutcome::Clusters(made))
+}
+
+/// The clusters of the levels of a clustering of `count` nodes (`levels` as `community_levels` gives them), top down so that
+/// every cluster's parent exists when it is made: `add(label, under)` makes one (labels `<prefix><level>.<community>`) and
+/// the result is, per level from the top down, the cluster of each community (`None`: none of its own, so none above it
+/// either: it belongs to the container). A community smaller than `MIN_COMMUNITY` is no cluster, nor one that only repeats
+/// its child, nor the top level when it holds everything.
+fn level_clusters(
+    levels: &[Vec<usize>],
+    count: usize,
+    prefix: &str,
+    add: &mut dyn FnMut(&str, Option<usize>) -> Result<usize, String>,
+) -> Result<Vec<Vec<Option<usize>>>, String> {
+    let mut cluster_of: Vec<Vec<Option<usize>>> = Vec::new();
+    let mut sizes: Vec<Vec<usize>> = vec![vec![1; count]];
+    for level in levels {
+        let n = level.iter().copied().max().map_or(0, |m| m + 1);
+        let mut size = vec![0usize; n];
+        for (c, &up) in level.iter().enumerate() {
+            size[up] += sizes.last().unwrap()[c];
+        }
+        sizes.push(size);
+    }
+    // How many communities of the level below each community holds: a community holding one is no cluster.
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    for level in levels {
+        let n = level.iter().copied().max().map_or(0, |m| m + 1);
+        let mut part = vec![0usize; n];
+        for &up in level {
+            part[up] += 1;
+        }
+        parts.push(part);
+    }
+    for (l, part) in parts.iter().enumerate().rev() {
+        let mut made = vec![None; part.len()];
+        for c in 0..part.len() {
+            if sizes[l + 1][c] < MIN_COMMUNITY || part[c] < 2 {
+                continue;
+            }
+            let under = match cluster_of.last() {
+                // The cluster of the level above that holds it, else the container.
+                Some(above) => {
+                    let up = levels[l + 1][c];
+                    above[up]
+                }
+                None => None,
+            };
+            // The top level holding everything is the container itself.
+            if l + 1 == levels.len() && part.len() == 1 {
+                continue;
+            }
+            made[c] = Some(add(&format!("{prefix}{}.{c}", l + 1), under)?);
+        }
+        // A community without a cluster passes its parent down.
+        if let Some(above) = cluster_of.last() {
+            for c in 0..part.len() {
+                if made[c].is_none() {
+                    made[c] = above[levels[l + 1][c]];
+                }
+            }
+        }
+        cluster_of.push(made);
+    }
+    Ok(cluster_of)
+}
+
+/// Provisional (#469): divides again the clusters a container got that are too dense to open: a lowest cluster whose members
+/// have more than `max_links` links between them is clustered on those links alone, into clusters nested in it, and so on
+/// for each of those, until every lowest cluster holds at most `max_links` links or no division helps (Louvain finds
+/// no community of `MIN_COMMUNITY` members). `links` are the container's links without its hubs, by local index. Depends on
+/// the container's own members and links, as the clusters above do, so the incremental patch's cache stays exact. Ids are
+/// `community:<name>:<label of the cluster>/<level>.<k>`. `Ok(None)` when the meter stops it.
+fn divide_dense(
+    made: &mut ContainerClusters,
+    name: &str,
+    links: &[(usize, usize, f64)],
+    max_links: usize,
+    detection: &Detection,
+    taken: &dyn Fn(&str) -> bool,
+    meter: &mut dyn Meter,
+) -> Result<Option<()>, String> {
+    let count = made.member.len();
+    let mut has_child = vec![false; made.clusters.len()];
+    for (_, under) in &made.clusters {
+        if let Some(u) = under {
+            has_child[*u] = true;
+        }
+    }
+    // The lowest clusters with their members and the links between them (container-local indices).
+    let mut by_cluster: BTreeMap<usize, (Vec<usize>, Vec<(usize, usize, f64)>)> = BTreeMap::new();
+    for (k, m) in made.member.iter().enumerate() {
+        if let Some(c) = m.filter(|&c| !has_child[c] && !made.clusters[c].0.ends_with(":unlinked"))
+        {
+            by_cluster.entry(c).or_default().0.push(k);
+        }
+    }
+    for &(a, b, w) in links {
+        if let (Some(x), Some(y)) = (made.member[a], made.member[b]) {
+            if x == y {
+                if let Some(entry) = by_cluster.get_mut(&x) {
+                    entry.1.push((a, b, w));
+                }
+            }
+        }
+    }
+    let mut work: Vec<(usize, Vec<usize>, Vec<(usize, usize, f64)>)> = by_cluster
+        .into_iter()
+        .map(|(c, (m, l))| (c, m, l))
+        .collect();
+    let mut next = 0;
+    let mut local = vec![usize::MAX; count];
+    while next < work.len() {
+        let (c, members, induced) = std::mem::take(&mut work[next]);
+        next += 1;
+        if induced.len() <= max_links || members.len() < 2 * MIN_COMMUNITY {
+            continue;
+        }
+        for (i, &k) in members.iter().enumerate() {
+            local[k] = i;
+        }
+        let renumbered: Vec<(usize, usize, f64)> = induced
+            .iter()
+            .map(|&(a, b, w)| (local[a], local[b], w))
+            .collect();
+        for &k in &members {
+            local[k] = usize::MAX;
+        }
+        let Some(levels) = community_levels(members.len(), &renumbered, detection, meter) else {
+            return Ok(None);
+        };
+        let prefix = format!(
+            "{}/",
+            made.clusters[c]
+                .0
+                .strip_prefix(&format!("{COMMUNITY_PREFIX}{name}:"))
+                .unwrap_or(&made.clusters[c].0)
+        );
+        let first_new = made.clusters.len();
+        let cluster_of = {
+            let clusters = &mut made.clusters;
+            let mut add = |label: &str, under: Option<usize>| -> Result<usize, String> {
+                let id = format!("{COMMUNITY_PREFIX}{name}:{label}");
+                if taken(&id) {
+                    return Err(format!(
+                        "A node of the graph has the id of a community: {id}"
+                    ));
+                }
+                clusters.push((id, Some(under.unwrap_or(c))));
+                Ok(clusters.len() - 1)
+            };
+            level_clusters(&levels, members.len(), &prefix, &mut add)?
+        };
+        if made.clusters.len() == first_new {
+            continue;
+        }
+        // The members under the lowest of the new clusters that hold them.
+        if let (Some(lowest), Some(bottom)) = (cluster_of.last(), levels.first()) {
+            for (i, &k) in members.iter().enumerate() {
+                if let Some(cluster) = lowest[bottom[i]] {
+                    made.member[k] = Some(cluster);
+                }
+            }
+        }
+        // The new lowest clusters are divided again if they are still too dense.
+        let mut child = vec![false; made.clusters.len()];
+        for (_, under) in &made.clusters[first_new..] {
+            if let Some(u) = under {
+                child[*u] = true;
+            }
+        }
+        let mut again: BTreeMap<usize, (Vec<usize>, Vec<(usize, usize, f64)>)> = BTreeMap::new();
+        for &k in &members {
+            if let Some(x) = made.member[k].filter(|&x| x >= first_new && !child[x]) {
+                again.entry(x).or_default().0.push(k);
+            }
+        }
+        for &(a, b, w) in &induced {
+            if let (Some(x), Some(y)) = (made.member[a], made.member[b]) {
+                if x == y {
+                    if let Some(entry) = again.get_mut(&x) {
+                        entry.1.push((a, b, w));
+                    }
+                }
+            }
+        }
+        work.extend(again.into_iter().map(|(c, (m, l))| (c, m, l)));
+    }
+    Ok(Some(()))
 }
 
 /// Adds a cluster `community:<container>:<label>` under `under`; refused when the graph has a node of that id.
@@ -2512,6 +2670,93 @@ mod tests {
         g.nodes = nodes;
         g.edges = edges.into();
         g
+    }
+
+    /// A flat container of `n` members with `m` seeded random links (pairs once, smaller first).
+    fn random_links(n: usize, m: usize) -> Vec<(usize, usize, f64)> {
+        let mut state = 7u64;
+        let mut next = |bound: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % bound
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        while seen.len() < m {
+            let (a, b) = (next(n), next(n));
+            if a != b {
+                seen.insert((a.min(b), a.max(b)));
+            }
+        }
+        seen.into_iter().map(|(a, b)| (a, b, 1.)).collect()
+    }
+
+    fn clusters_of(
+        n: usize,
+        links: &[(usize, usize, f64)],
+        max_links: Option<usize>,
+    ) -> ContainerClusters {
+        let ids: Vec<String> = (0..n).map(|k| format!("m{k:03}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let detection = Detection {
+            max_links,
+            ..Detection::default()
+        };
+        match container_clusters(
+            "#",
+            Container::Root,
+            &refs,
+            links.to_vec(),
+            &Hubs::default(),
+            &detection,
+            &|_| false,
+            &mut Budget::unlimited(),
+        )
+        .unwrap()
+        {
+            ContainerOutcome::Clusters(made) => made,
+            _ => panic!("clusters expected"),
+        }
+    }
+
+    #[test]
+    fn dense_clusters_are_divided_again_into_nested_clusters_until_they_fit() {
+        let links = random_links(300, 1800);
+        let flat = clusters_of(300, &links, None);
+        let nested = clusters_of(300, &links, Some(40));
+        // Without the limit the clusters are those of Louvain alone; with it more, nested in them.
+        assert!(flat.clusters.iter().all(|(id, _)| !id.contains('/')));
+        assert!(nested.clusters.len() > flat.clusters.len());
+        assert_eq!(&nested.clusters[..flat.clusters.len()], &flat.clusters[..]);
+        assert!(nested.clusters.iter().any(|(id, _)| id.contains('/')));
+        // Ids are unique, every parent is an earlier cluster, every member keeps a cluster.
+        let ids: std::collections::BTreeSet<&String> =
+            nested.clusters.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids.len(), nested.clusters.len());
+        for (k, (_, under)) in nested.clusters.iter().enumerate() {
+            assert!(under.is_none_or(|u| u < k));
+        }
+        for (k, m) in nested.member.iter().enumerate() {
+            assert_eq!(m.is_some(), flat.member[k].is_some(), "member {k}");
+        }
+        // Each lowest cluster holds at most `max_links` links, or could not be divided further (fewer than two small
+        // communities); with 300 members at 6 links each, 40 is reachable.
+        let mut has_child = vec![false; nested.clusters.len()];
+        for (_, under) in &nested.clusters {
+            if let Some(u) = under {
+                has_child[*u] = true;
+            }
+        }
+        for c in (0..nested.clusters.len()).filter(|&c| !has_child[c]) {
+            let inside = links
+                .iter()
+                .filter(|&&(a, b, _)| nested.member[a] == Some(c) && nested.member[b] == Some(c))
+                .count();
+            assert!(inside <= 40, "cluster {c} holds {inside} links");
+        }
+        // The same twice, and with a limit nothing exceeds, the same as without.
+        assert_eq!(nested, clusters_of(300, &links, Some(40)));
+        assert_eq!(flat, clusters_of(300, &links, Some(links.len())));
     }
 
     /// Top-level nodes and edges given as (source, target), ids e0, e1, ….

@@ -3194,6 +3194,14 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub community_resolution: Option<f64>,
+    /// Provisional (#469): the most links (pairs of members) a cluster `communities` makes may hold; a cluster with more is
+    /// divided again into nested communities, recursively, until each holds at most this many or no division helps (a
+    /// cluster too dense to open within an `edges` budget). Set by the engine from `levelOfDetail.edges` when the search of
+    /// `edgesBindCommunities` or `detail: auto` chooses the division, and kept in the snapshot's options so that the
+    /// structure is derived again the same. Unset (the default, omitted): clusters are not divided again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub community_links: Option<usize>,
     /// The name before engine 0.4 (`initialCollapse`), refused with a message that names the new one.
     #[serde(
         default,
@@ -3704,6 +3712,7 @@ impl Default for LayoutOptions {
             community_hubs: CommunityHubs::default(),
             community_algorithm: CommunityAlgorithm::Louvain,
             community_resolution: None,
+            community_links: None,
             renamed_initial_collapse: (),
             partial: BTreeMap::new(),
             global_layering: false,

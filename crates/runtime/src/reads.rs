@@ -31,8 +31,7 @@ pub(crate) fn structure_is_source(options: &LayoutOptions, tree: &Tree) -> bool 
 /// Whether the options can be read at all: communities need a valid detection (`structured` refuses it first, even where it
 /// divides nothing), and the refusal is the whole-graph path's to give.
 pub(crate) fn options_readable(options: &LayoutOptions) -> bool {
-    options.communities == 0
-        || crate::detection_of(options.community_algorithm, options.community_resolution).is_ok()
+    options.communities == 0 || crate::detection_of(options).is_ok()
 }
 
 pub(crate) use arqlet_query_model::NodeOrder;
