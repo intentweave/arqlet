@@ -70,9 +70,30 @@ pub(crate) fn touched_areas(
             had_children.insert(p);
         }
     }
+    // Containers the view derives (communities, groups, rests) are not the source's: a node's *source* container is the first
+    // ancestor that is none of them. A node that changes only its derived container (it moved between communities) is a change
+    // of the partition; one that changes its source container is a reparent (ADR 0040, step 3).
+    let derived = |kind: &str| {
+        kind == arqlet_layout::communities::COMMUNITY_KIND
+            || kind == arqlet_layout::communities::GROUP_KIND
+            || kind == arqlet_layout::communities::REST_KIND
+    };
+    let source_parent = |nodes: &BTreeMap<&str, &Node>, id: &str| -> Option<String> {
+        let mut at = nodes.get(id).and_then(|n| n.parent_id.as_deref());
+        while let Some(p) = at {
+            match nodes.get(p) {
+                Some(n) if derived(&n.kind) => at = n.parent_id.as_deref(),
+                _ => return Some(p.to_string()),
+            }
+        }
+        None
+    };
     for n in new.nodes.iter() {
         match old_nodes.get(n.id.as_str()) {
             None => {
+                if derived(&n.kind) {
+                    return Err("the partition changed: a community or group appeared".into());
+                }
                 if let Some(p) = n.parent_id.as_deref() {
                     if !had_children.contains(p) && old_nodes.contains_key(p) {
                         return Err("a container that was closed in the drawing got content".into());
@@ -82,7 +103,23 @@ pub(crate) fn touched_areas(
             }
             Some(o) => {
                 if o.parent_id != n.parent_id {
-                    return Err("a node moved to another container".into());
+                    if source_parent(&old_nodes, &n.id) == source_parent(&new_nodes, &n.id) {
+                        return Err(
+                            "the partition changed: a node moved between communities".into()
+                        );
+                    }
+                    // A reparent: the area it left and the area it joined are both laid out again (the joined one rebuilds
+                    // its boxes and routes, the one left is a removal).
+                    if let Some(p) = n.parent_id.as_deref() {
+                        if !had_children.contains(p) && old_nodes.contains_key(p) {
+                            return Err(
+                                "a container that was closed in the drawing got content".into()
+                            );
+                        }
+                    }
+                    touch(o.parent_id.as_deref(), &mut dirty);
+                    touch(n.parent_id.as_deref(), &mut dirty);
+                    continue;
                 }
                 let label_sized =
                     n.shape != arqlet_model::NodeShape::default() && o.label != n.label;
@@ -98,6 +135,9 @@ pub(crate) fn touched_areas(
     }
     for o in old.nodes.iter() {
         if !new_nodes.contains_key(o.id.as_str()) {
+            if derived(&o.kind) {
+                return Err("the partition changed: a community or group went".into());
+            }
             touch(o.parent_id.as_deref(), &mut dirty);
         }
     }
@@ -197,10 +237,38 @@ mod tests {
             touched_areas(&snapshot, &cut, &snapshot.options).unwrap(),
             Touched::Areas(["a", "b"].iter().map(|s| s.to_string()).collect())
         );
-        // A node that moved is not local.
+        // A node that moved touches the area it left and the area it joined.
         let mut moved = old.clone();
         moved.nodes[3].parent_id = Some("a".into());
-        assert!(touched_areas(&snapshot, &moved, &snapshot.options).is_err());
+        assert_eq!(
+            touched_areas(&snapshot, &moved, &snapshot.options).unwrap(),
+            Touched::Areas(["a", "b"].iter().map(|s| s.to_string()).collect())
+        );
+        // One that moved into a container the drawing shows closed is not local.
+        let mut closed = old.clone();
+        closed.nodes[3].parent_id = Some("e".into());
+        assert!(touched_areas(&snapshot, &closed, &snapshot.options).is_err());
+        // One that moved between communities (the same source container) is a change of the partition.
+        let mut community = old.clone();
+        for (id, kind, parent) in [
+            ("k1", "community", "a"),
+            ("k2", "community", "a"),
+            ("x", "k", "k1"),
+            ("y", "k", "k2"),
+        ] {
+            community.nodes.push(Node {
+                id: id.into(),
+                kind: kind.into(),
+                label: id.into(),
+                parent_id: Some(parent.into()),
+                shape: Default::default(),
+            });
+        }
+        let snapshot_c = arqlet_runtime_snapshot(&community);
+        let mut shifted = community.clone();
+        shifted.nodes.last_mut().unwrap().parent_id = Some("k1".into());
+        let reason = touched_areas(&snapshot_c, &shifted, &snapshot_c.options).unwrap_err();
+        assert!(reason.contains("partition"), "{reason}");
     }
 
     fn arqlet_runtime_snapshot(g: &Graph) -> Snapshot {

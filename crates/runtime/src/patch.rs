@@ -359,15 +359,12 @@ fn local_patch_layout(
     if !abstracts(options) {
         return Err("the view does not abstract".into());
     }
-    // Provisional (#460): a patch can change the estimate and so the tier's choice of division, which a continued drawing
-    // would not follow (as for `communities`): the view is laid out in full with the stored choice.
-    if options
-        .level_of_detail
-        .as_ref()
-        .is_some_and(|l| l.detail == Some(arqlet_model::detail::DetailTier::Auto))
-    {
-        return Err("the detail tier decides the division from the patched view".into());
-    }
+    // Provisional (#460, #431): the detail tier and `communities` are no obstacle by themselves. A patch never decides the
+    // division again: the options carry the tier's choice (`communities`, `hubRefs`, `detailChosen`), and the view of the
+    // patched source (`projected`) is the one the default path would lay out, with the partition the structure of the new
+    // source gives (derived for every patch, local or not). The comparison of that view with the drawing names a change of the
+    // partition (a community that appeared or went, a node that moved between communities) and the path declines it
+    // (`local::touched_areas`). `Snapshot::detail` describes the first view of the import and is kept as it is, as for every edit.
     let touched = local::touched_areas(before, projected, options)?;
     let kept_options = options.clone();
     let dirty = match touched {
@@ -385,6 +382,22 @@ fn local_patch_layout(
         }
         local::Touched::Areas(dirty) => dirty,
     };
+    // What the completion declines for whatever the patch is, said before anything is laid out (a write the view does not show keeps the drawing without it): hub references (the
+    // detail tier sets them), straight edges, bus lines, bundles and pins of the drawing (`local_toggle::applies`).
+    if !before.hub_refs.is_empty()
+        || !before.straight_edges.is_empty()
+        || !before.bus_lines.is_empty()
+        || !options.pins.is_empty()
+        || options.bundling != arqlet_model::Bundling::None
+    {
+        return Err("pins, bundles, buses, hubs or straight edges".into());
+    }
+    // A hub that the patch creates: with `hubRefs` set and no hub in the drawing, a new edge can take a node over the threshold,
+    // and the layout would turn the hub's edges in untouched areas into references without laying those areas out again.
+    if options.hub_refs.is_some() && !arqlet_layout::hub_ids(projected, options.hub_refs).is_empty()
+    {
+        return Err("the patch creates a hub (hubRefs)".into());
+    }
     let mut with = options.clone();
     with.continue_toggle = true;
     with.continue_local_patch = true;
@@ -956,6 +969,8 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         .layout_version
         .checked_add(1)
         .ok_or("Layout version overflow")?;
+    // The tier's report describes the first view of the import; edits keep it as it was (#460), as the local path does.
+    result.detail = snapshot.detail.clone();
     result.source_graph = Some(source);
     // The source passed `validate` and the view was projected: the next patch and views build on both.
     result.structure = kept.map(|kept| trusted(&kept));

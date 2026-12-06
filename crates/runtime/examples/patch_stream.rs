@@ -131,6 +131,24 @@ fn options_of(variant: &str, config: &str) -> LayoutOptions {
         }),
         ..LayoutOptions::default()
     };
+    // `auto`: the detail tier decides the division (target 250 ms of the reference host); `comm`: `communities: 200` with the
+    // containers closed below the top (#431 step 1).
+    match variant {
+        "auto" => {
+            o.level_of_detail = Some(LevelOfDetail {
+                detail: Some(arqlet_model::detail::DetailTier::Auto),
+                ..LevelOfDetail::default()
+            });
+        }
+        "comm" => {
+            o.level_of_detail = Some(LevelOfDetail {
+                depth: Some(1),
+                ..LevelOfDetail::default()
+            });
+            o.communities = 200;
+        }
+        _ => {}
+    }
     match config {
         // `localPatch` alone (ADR 0040): the patch continues the earlier drawing where it can.
         "lp" => {

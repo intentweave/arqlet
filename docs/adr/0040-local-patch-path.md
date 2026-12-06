@@ -255,6 +255,46 @@ Built behind `LayoutOptions::localPatch` (provisional, off, omitted when off; se
    and every reason `localToggle` declines with (gates, work budget, routes repaired).
    Edges across containers in a view that does not lift stay declined (the view does not lift its edges).
 
-Not built: reparent as a local path (declined), edges across containers in plain views, local routing of a changed `weight`, chains of
+(Superseded in part by step 3 below: reparent is built.) Not built: edges across containers in plain views, local routing of a changed `weight`, chains of
 patches with drift measurements, the three deployment modes through `dispatch` (the operation goes through `patch_snapshot`, so it runs
 in all three). Measurements: [local-patch-lp-20261205.md](../../benchmarks/results/local-patch-lp-20261205.md).
+
+## Implementation status, step 3 (2026-12-06)
+
+Branch `local-patch-431c`, tests `crates/runtime/tests/local_patch.rs`, results
+[local-patch-lp-20261206.md](../../benchmarks/results/local-patch-lp-20261206.md).
+
+1. **Views with communities and detail tiers.** No decline for `communities > 0` or `levelOfDetail.detail: auto` by itself. A patch
+   never decides the division again: the options of the snapshot carry the tier's choice (`communities`, `hubRefs`, `detailChosen`),
+   and the view of the patched source (`projected`) comes from the structure of the new source, which every patch derives
+   (communities by the incremental structure, #260; at a 100k source the whole patch of a write the view does not show took 28 to
+   38 ms in a `communities: 200` view, so recomputing the partition is no cost of the local path: it is paid by the default path
+   too). The partition check is the comparison of the view the patch leaves with the drawing (`local::touched_areas`, the same
+   comparison that names the touched areas): a community or group that appeared or went, or a node that changed only its derived
+   container (the first ancestor of the source that is no community, group or rest is the same before and after), is a change of
+   the partition and declines with `the partition changed: ...` (the lines of the default path follow, byte for byte). Community
+   containers are areas like any other. The tier's report (`Snapshot::detail`: estimate, drawn routes of the *first* view) is kept
+   as it is by the local path and, since this step, by the default path of a patch (it was dropped there); it is not recomputed:
+   it describes the import, as for every edit. A view whose tier set `hubRefs` (the drawing holds hub stubs) declines for the hubs
+   (`pins, bundles, buses, hubs or straight edges`), now before any layout work and only when the patch changes the view.
+   Finding: at the default target (250 ms) the tier's views are small (221 boxes, 913 routes at a 100k source) and always
+   carry `hubRefs` there, so the local path does not apply to them, and their full layout is already about the target (153 ms).
+   Local `hubRefs` would be the next step if that matters.
+2. **A smaller work budget.** `local_toggle::patch_budget`: 20 million steps plus 50 000 per route of the touched areas, at most a
+   quarter of the estimated layout cost of the view (`detail::estimate_us(boxes, routes) / 4`, 100 steps per microsecond; a
+   step took 3.4 to 8 ns on the reference host) per attempt, at least 2 million (so for views of a few dozen boxes the floor is
+   above a quarter of the estimate, and a retry after widening has a budget of its own: up to four attempts). Integers only, the same everywhere. Toggles keep 600 million
+   plus 50 000. At the 100k source (`open1`, 17.7k routes in the touched root area) the budget is 904 million steps instead of 1 485
+   million; a patch that declines for it spent 3.1 to 7.1 s in the local attempt against 83 to 96 s for the full layout after it (7 %
+   or less of the layout it falls back to; the premise that the budget cost as much as the layout did not hold on this machine).
+   The cap binds for views whose touched areas are large against the view's estimate; for the 100k view it does not bind.
+3. **Reparent.** A node whose source container changed touches the area it left and the area it joined (and the containers above
+   them); the joined area is rebuilt (`rebuilt_areas`: its boxes placed again, none of its routes carried). A closed container
+   that gets content declines as before. In the property test's streams reparents were local in 19 writes (16 at depth 1, 1 with communities, 2 with `auto`), the others declined by a gate or the partition.
+   A reparent at 100k declines for the work budget (a moved leaf re-ends many lifted edges).
+
+Gate added: a new or changed route of a patch keeps `requiredClearance` to the leaf boxes of its area (the published metric's
+`hug_pairs`, a hard violation); the first random reparent stream found a repaired route hugging a box (hard violation 1 against 0).
+
+Not built: edges across containers in plain views, `hubRefs`, a local patch that changes the partition (a reparent between communities
+would use the same machinery), chains with drift measurements.

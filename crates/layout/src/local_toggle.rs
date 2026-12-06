@@ -37,6 +37,40 @@ pub(crate) struct Counts {
 pub(crate) const BUDGET_BASE: u64 = 600_000_000;
 pub(crate) const BUDGET_PER_ROUTE: u64 = 50_000;
 
+/// Provisional (ADR 0040, #431): the budget of a patch (`continue_local_patch`) is smaller. It starts lower
+/// (`PATCH_BUDGET_BASE`, the per-route share stays) and is capped at a quarter of the estimated cost of laying the whole view out
+/// (`arqlet_model::detail::estimate_us` of its boxes and routes, times `PATCH_STEPS_PER_US`), so that one attempt of a patch that
+/// declines costs at most about a quarter of the full layout it is declined to. Two things loosen that bound: the floor
+/// `PATCH_BUDGET_FLOOR` (2 million steps, about 20 ms) is above a quarter of the estimate for views of a few dozen boxes, so that
+/// a small view can still build a few routes, and `localToggleWiden` tries again up to `WIDEN_ATTEMPTS` times, each with a
+/// budget of its own, so the worst case is `1 + WIDEN_ATTEMPTS` times the bound. All integers, so the same on every platform. `PATCH_STEPS_PER_US` is the steps a microsecond of the
+/// estimate stands for: a step took 7 to 9 ns on the reference host (an Apple M3, `benchmarks/results/local-patch-lp-20261205.md`),
+/// 100 per microsecond is the cautious end.
+pub(crate) const PATCH_BUDGET_BASE: u64 = 20_000_000;
+pub(crate) const PATCH_BUDGET_FLOOR: u64 = 2_000_000;
+pub(crate) const PATCH_STEPS_PER_US: u64 = 100;
+
+/// The steps a patch's completion may take: `touched_routes` is the size of the touched areas, `graph` the view.
+pub(crate) fn patch_budget(graph: &Graph, touched_routes: usize) -> u64 {
+    let parents: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let boxes = graph
+        .nodes
+        .iter()
+        .filter(|n| !parents.contains(n.id.as_str()))
+        .count() as u64;
+    let routes = graph.edges.iter().filter(|e| e.target.is_some()).count() as u64;
+    let cap = (arqlet_model::detail::estimate_us(boxes, routes) / 4)
+        .saturating_mul(PATCH_STEPS_PER_US)
+        .max(PATCH_BUDGET_FLOOR);
+    PATCH_BUDGET_BASE
+        .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+        .min(cap)
+}
+
 thread_local! {
     /// Test hook (`set_total_override`): the total of the next completions of this thread, in place of the formula.
     static TOTAL_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -672,8 +706,12 @@ fn complete_within(
             TOTAL_OVERRIDE
                 .with(std::cell::Cell::get)
                 .unwrap_or_else(|| {
-                    BUDGET_BASE
-                        .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+                    if options.continue_local_patch {
+                        patch_budget(graph, touched_routes)
+                    } else {
+                        BUDGET_BASE
+                            .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+                    }
                 }),
             search,
         )
@@ -1088,6 +1126,31 @@ fn complete_within(
             hint.extend(through_ids);
         }
         return Err(reason);
+    }
+    // Gate (a patch, ADR 0040 G4): a required clearance is a hard requirement of the published metric, and a route drawn by the
+    // repair can run along a box closer than that. A new or changed route keeps the clearance to the boxes of its area that are
+    // leaves (the metric's `hug_pairs`); beyond the stub that leaves its port, its own ends count too.
+    if options.continue_local_patch {
+        if let Some(clearance) = options.required_clearance {
+            for route in routes.iter().filter(|r| fresh_ids.contains(&r.id)) {
+                let Some(edge) = edge_of.get(route.id.as_str()) else {
+                    continue;
+                };
+                let area = parent_of.get(edge.source.as_str()).copied().flatten();
+                for (id, r) in siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]) {
+                    if parents.contains(id) {
+                        continue;
+                    }
+                    let own = *id == edge.source || edge.target.as_deref() == Some(*id);
+                    if hugs(&route.points, r, clearance, own) {
+                        return Err(format!(
+                            "the new route of {} runs within the clearance of the box of {id}",
+                            route.id
+                        ));
+                    }
+                }
+            }
+        }
     }
     let ends_now = ports::PortEnds::new(&ports_now);
     for route in &routes {
@@ -1801,6 +1864,40 @@ fn check_ends(
     Ok(())
 }
 
+/// Whether the orthogonal route runs, for more than a rounding, within `clearance` of the box `r` (the length the metric counts as
+/// hugging); for an own end of the route the first and last `clearance` of its length (the stub at the port) are left out.
+fn hugs(points: &[Point], r: &Rect, clearance: f64, own: bool) -> bool {
+    use arqlet_scene::geom;
+    let inflated = geom::Rect {
+        x0: r.x - clearance,
+        y0: r.y - clearance,
+        x1: r.x + r.width + clearance,
+        y1: r.y + r.height + clearance,
+    };
+    let total: f64 = points.windows(2).map(|w| geom::dist(&w[0], &w[1])).sum();
+    let (lo, hi) = if own {
+        (clearance, total - clearance)
+    } else {
+        (0., total)
+    };
+    let mut at = 0.;
+    let mut length = 0.;
+    for w in points.windows(2) {
+        let d = geom::dist(&w[0], &w[1]);
+        let (from, to) = ((lo - at).max(0.), (hi - at).min(d));
+        at += d;
+        if d <= 0. || to <= from {
+            continue;
+        }
+        let point = |t: f64| Point {
+            x: w[0].x + (w[1].x - w[0].x) * t / d,
+            y: w[0].y + (w[1].y - w[0].y) * t / d,
+        };
+        length += geom::clip_length(&point(from), &point(to), &inflated);
+    }
+    length > geom::EPS
+}
+
 /// The box a route runs through (its inside, a touch of the border does not count), among `boxes`; `None` when it runs through
 /// none. The boxes of the route's ends are included: a route may leave its end along the border, not through it.
 fn runs_through<'a>(route: &Route, boxes: &[(&'a str, &Rect)]) -> Option<&'a str> {
@@ -2242,6 +2339,85 @@ mod tests {
         assert!((boxes["h"].x - 346.).abs() < EPS, "{}", boxes["h"].x);
         assert!((boxes["e"].x - 368.).abs() < EPS, "{}", boxes["e"].x);
         assert!((boxes["b_out"].width - 448.).abs() < EPS);
+    }
+
+    fn pts(v: &[(f64, f64)]) -> Vec<Point> {
+        v.iter().map(|&(x, y)| Point { x, y }).collect()
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    /// A route within the clearance of a foreign box hugs it; one beyond the clearance does not.
+    #[test]
+    fn a_route_within_the_clearance_of_a_foreign_box_hugs_it() {
+        let b = rect(100., 100., 50., 50.);
+        let route = |y: f64| pts(&[(0., y), (300., y)]);
+        assert!(hugs(&route(95.), &b, 6., false));
+        assert!(!hugs(&route(160.), &b, 6., false));
+        assert!(!hugs(&route(93.), &b, 6., false));
+        assert!(!hugs(&route(200.), &b, 6., false));
+        // Through the box counts too (the gate for hits is a separate one).
+        assert!(hugs(&route(120.), &b, 6., false));
+    }
+
+    /// An own end is left out for the stub that leaves its port (the first and last `clearance` of the route), but not beyond.
+    #[test]
+    fn an_own_end_is_exempt_only_for_its_stub() {
+        let b = rect(100., 100., 50., 50.);
+        // Leaves the right side of the box at y 125, 12 long (6 of stub, then 6 clear of the inflated box), goes up and away.
+        let leaving = pts(&[(150., 125.), (162., 125.), (162., 20.), (400., 20.)]);
+        assert!(!hugs(&leaving, &b, 6., true));
+        // Runs along the box's border at 3 beyond the stub: a hug.
+        let along = pts(&[(150., 125.), (153., 125.), (153., 200.), (400., 200.)]);
+        assert!(hugs(&along, &b, 6., true));
+        // The same shape as a foreign box's route hugs from its first point.
+        assert!(hugs(&leaving, &b, 6., false));
+    }
+
+    /// A route shorter than twice the clearance is all stub for an own box: nothing is left to hug with, and nothing panics.
+    #[test]
+    fn a_route_shorter_than_two_clearances_is_all_stub() {
+        let b = rect(100., 100., 50., 50.);
+        let short = pts(&[(150., 125.), (155., 125.)]);
+        assert!(!hugs(&short, &b, 6., true));
+        let degenerate = pts(&[(150., 125.), (150., 125.)]);
+        assert!(!hugs(&degenerate, &b, 6., true));
+        assert!(!hugs(&[], &b, 6., true));
+    }
+
+    /// The budget of a patch is the smaller of its own formula and a quarter of the view's estimated layout cost, never below the
+    /// floor, never above what a toggle gets, and grows with the touched routes only up to the cap.
+    #[test]
+    fn a_patch_budget_is_capped_by_the_view() {
+        let g = widen_graph();
+        // A tiny view: the floor.
+        assert_eq!(patch_budget(&g, 0), PATCH_BUDGET_FLOOR);
+        assert_eq!(patch_budget(&g, 1_000_000), PATCH_BUDGET_FLOOR);
+        // A large view: the formula until the cap, and the cap is a quarter of the estimate.
+        let mut nodes = vec![];
+        for i in 0..3000 {
+            nodes.push(serde_json::json!({"id": format!("n{i}"), "kind": "k", "label": "n"}));
+        }
+        let mut edges = vec![];
+        for i in 0..3000 {
+            edges.push(serde_json::json!({"id": format!("e{i}"), "kind": "k",
+                "source": format!("n{i}"), "target": format!("n{}", (i * 7 + 1) % 3000)}));
+        }
+        let big: Graph =
+            serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap();
+        let cap = (arqlet_model::detail::estimate_us(3000, 3000) / 4) * PATCH_STEPS_PER_US;
+        assert!(cap > PATCH_BUDGET_BASE);
+        assert_eq!(patch_budget(&big, 0), PATCH_BUDGET_BASE);
+        assert!(patch_budget(&big, 100) > PATCH_BUDGET_BASE);
+        assert_eq!(patch_budget(&big, 10_000_000), cap);
+        assert!(patch_budget(&big, 10_000_000) < BUDGET_BASE + BUDGET_PER_ROUTE * 10_000_000);
     }
 
     /// The budget counts the steps of the router, the construction and the nudges taken since it began, gives the router what
