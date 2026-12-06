@@ -1,0 +1,6 @@
+{"mark":"synthetic-12k x8/4 base=1200000000 per=100000 containers=list off=0","load":"2,14 4,06 3,84"}
+{"mark":"synthetic-12k x16/4 base=2400000000 per=200000 containers=list off=0","load":"2,05 2,65 3,21"}
+{"mark":"synthetic-12k x32/4 base=4800000000 per=400000 containers=list off=0","load":"2,67 2,44 2,83"}
+{"mark":"synthetic-24k x8/4 base=1200000000 per=100000 containers=list off=0","load":"1,85 2,00 2,41"}
+{"mark":"synthetic-24k x16/4 base=2400000000 per=200000 containers=list off=0","load":"3,62 2,41 2,49"}
+{"mark":"synthetic-24k x32/4 base=4800000000 per=400000 containers=list off=0","load":"1,98 2,16 2,36"}
