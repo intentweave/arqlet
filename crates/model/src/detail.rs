@@ -45,6 +45,19 @@ pub const LOCAL_TOGGLE_MIN_US: u64 = 200_000;
 /// and 0.41 to 0.43 of the full layouts. The edge is thin on both sides: views estimated between 2.2 and 2.4 s were not measured.
 pub const LOCAL_TOGGLE_MAX_US: u64 = 2_200_000;
 
+/// The rule's own copy of the estimate (`30 µs * B + 1 µs * R^1.81`): the window below was measured with these constants
+/// (`local-toggle-auto-20261206.md`), so the rule must not move when `estimate_us` is recalibrated (the detail tiers refit it
+/// on the dense series). A refit of the window is a measurement of its own, not a side effect of the tiers.
+const RULE_BOX_US: u64 = 30;
+const RULE_ROUTE_EXPONENT: f64 = 1.81;
+
+fn rule_estimate_us(boxes: u64, routes: u64) -> u64 {
+    let route_term = (routes as f64).p_powf(RULE_ROUTE_EXPONENT);
+    RULE_BOX_US
+        .saturating_mul(boxes)
+        .saturating_add(route_term as u64)
+}
+
 /// What the rule of `localToggleAuto` decided for one toggle, with the estimate it used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalToggleRule {
@@ -55,11 +68,11 @@ pub struct LocalToggleRule {
 }
 
 /// Provisional (ADR 0037, #440): decides before the attempt whether a toggle into a view of `boxes` boxes and `routes` routes
-/// tries the local path: when the estimated full layout (`estimate_us`) lies in `LOCAL_TOGGLE_MIN_US` to `LOCAL_TOGGLE_MAX_US`
+/// tries the local path: when the estimated full layout (the rule's frozen copy of `estimate_us`) lies in `LOCAL_TOGGLE_MIN_US` to `LOCAL_TOGGLE_MAX_US`
 /// (both inclusive). Pure and integer in, so the same on every platform and for any thread count; a function of the new view
 /// only, never of a clock, the zoom or the viewport.
 pub fn local_toggle_rule(boxes: u64, routes: u64) -> LocalToggleRule {
-    let estimate_us = estimate_us(boxes, routes);
+    let estimate_us = rule_estimate_us(boxes, routes);
     LocalToggleRule {
         attempt: (LOCAL_TOGGLE_MIN_US..=LOCAL_TOGGLE_MAX_US).contains(&estimate_us),
         estimate_us,
@@ -282,7 +295,7 @@ mod tests {
         for (b, r) in tried {
             let rule = local_toggle_rule(b, r);
             assert!(rule.attempt, "{b} boxes, {r} routes: {}", rule.estimate_us);
-            assert_eq!(rule.estimate_us, estimate_us(b, r));
+            assert_eq!(rule.estimate_us, 30 * b + (r as f64).powf(1.81) as u64);
         }
         // Cheap full layouts (small views), then the dense class (3 700 routes, 11 400 routes, 24k open).
         let skipped = [
@@ -308,5 +321,30 @@ mod tests {
         // The edges of the window are inside.
         assert!(local_toggle_rule(0, 0).estimate_us == 0 && !local_toggle_rule(0, 0).attempt);
         assert!(!local_toggle_rule(u64::MAX, u64::MAX).attempt);
+    }
+
+    #[test]
+    fn the_rule_edges_are_pinned_in_microseconds() {
+        // Exact edges of the window (boxes 0 and 60): the last route count inside and the first outside, both edges.
+        for (boxes, last_in, first_out, first_in, last_below) in
+            [(0, 3192, 3193, 849, 848), (60, 3190, 3191, 845, 844)]
+        {
+            assert!(local_toggle_rule(boxes, last_in).attempt);
+            assert!(!local_toggle_rule(boxes, first_out).attempt);
+            assert!(local_toggle_rule(boxes, first_in).attempt);
+            assert!(!local_toggle_rule(boxes, last_below).attempt);
+        }
+        assert_eq!(local_toggle_rule(0, 3192).estimate_us, 2_199_651);
+        assert_eq!(local_toggle_rule(0, 3193).estimate_us, 2_200_898);
+        assert_eq!(local_toggle_rule(0, 848).estimate_us, 199_708);
+        assert_eq!(local_toggle_rule(0, 849).estimate_us, 200_134);
+        // Measured points: in and out (60 boxes, 1050 routes in; layerweave-code open-all out).
+        assert!(local_toggle_rule(60, 1050).attempt);
+        assert!(!local_toggle_rule(2611, 3664).attempt);
+        // Frozen: the rule is not `estimate_us` (which the tiers may refit).
+        assert_eq!(
+            local_toggle_rule(60, 1050).estimate_us,
+            30 * 60 + local_toggle_rule(0, 1050).estimate_us
+        );
     }
 }

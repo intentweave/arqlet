@@ -2462,7 +2462,12 @@ fn local_toggle_auto_attempts(canonical: &Graph, view: &Graph, options: &LayoutO
         || options.local_toggle
         || options.separate_containers
         || !options.lifts_edges()
-        || !abstracts(options)
+        // The local path declines these anyway (`pins, bundles, buses, hubs or straight edges`): not worth the attempt, and
+        // the routes of the estimate would not be the routes drawn (`hubRefs` take stubs out).
+        || options.hub_refs.is_some()
+        || options.bundling != arqlet_model::Bundling::None
+        || !options.pins.is_empty()
+        || options.fixed_blocks
     {
         return false;
     }
