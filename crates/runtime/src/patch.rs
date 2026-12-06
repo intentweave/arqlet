@@ -382,6 +382,16 @@ fn local_patch_layout(
         }
         local::Touched::Areas(dirty) => dirty,
     };
+    // What the completion declines for whatever the patch is, said before anything is laid out (a write the view does not show keeps the drawing without it): hub references (the
+    // detail tier sets them), straight edges, bus lines, bundles and pins of the drawing (`local_toggle::applies`).
+    if !before.hub_refs.is_empty()
+        || !before.straight_edges.is_empty()
+        || !before.bus_lines.is_empty()
+        || !options.pins.is_empty()
+        || options.bundling != arqlet_model::Bundling::None
+    {
+        return Err("pins, bundles, buses, hubs or straight edges".into());
+    }
     let mut with = options.clone();
     with.continue_toggle = true;
     with.continue_local_patch = true;

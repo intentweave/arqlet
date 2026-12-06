@@ -37,6 +37,38 @@ pub(crate) struct Counts {
 pub(crate) const BUDGET_BASE: u64 = 600_000_000;
 pub(crate) const BUDGET_PER_ROUTE: u64 = 50_000;
 
+/// Provisional (ADR 0040, #431): the budget of a patch (`continue_local_patch`) is smaller. It starts lower
+/// (`PATCH_BUDGET_BASE`, the per-route share stays) and is capped at a quarter of the estimated cost of laying the whole view out
+/// (`arqlet_model::detail::estimate_us` of its boxes and routes, times `PATCH_STEPS_PER_US`), so that a patch that declines costs
+/// at most about a quarter of the full layout it is declined to; never below `PATCH_BUDGET_FLOOR`, so that a small view can still
+/// build a few routes. All integers, so the same on every platform. `PATCH_STEPS_PER_US` is the steps a microsecond of the
+/// estimate stands for: a step took 7 to 9 ns on the reference host (an Apple M3, `benchmarks/results/local-patch-lp-20261205.md`),
+/// 100 per microsecond is the cautious end.
+pub(crate) const PATCH_BUDGET_BASE: u64 = 20_000_000;
+pub(crate) const PATCH_BUDGET_FLOOR: u64 = 2_000_000;
+pub(crate) const PATCH_STEPS_PER_US: u64 = 100;
+
+/// The steps a patch's completion may take: `touched_routes` is the size of the touched areas, `graph` the view.
+pub(crate) fn patch_budget(graph: &Graph, touched_routes: usize) -> u64 {
+    let parents: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let boxes = graph
+        .nodes
+        .iter()
+        .filter(|n| !parents.contains(n.id.as_str()))
+        .count() as u64;
+    let routes = graph.edges.iter().filter(|e| e.target.is_some()).count() as u64;
+    let cap = (arqlet_model::detail::estimate_us(boxes, routes) / 4)
+        .saturating_mul(PATCH_STEPS_PER_US)
+        .max(PATCH_BUDGET_FLOOR);
+    PATCH_BUDGET_BASE
+        .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+        .min(cap)
+}
+
 thread_local! {
     /// Test hook (`set_total_override`): the total of the next completions of this thread, in place of the formula.
     static TOTAL_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -672,8 +704,12 @@ fn complete_within(
             TOTAL_OVERRIDE
                 .with(std::cell::Cell::get)
                 .unwrap_or_else(|| {
-                    BUDGET_BASE
-                        .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+                    if options.continue_local_patch {
+                        patch_budget(graph, touched_routes)
+                    } else {
+                        BUDGET_BASE
+                            .saturating_add(BUDGET_PER_ROUTE.saturating_mul(touched_routes as u64))
+                    }
                 }),
             search,
         )
@@ -2301,6 +2337,34 @@ mod tests {
         assert!((boxes["h"].x - 346.).abs() < EPS, "{}", boxes["h"].x);
         assert!((boxes["e"].x - 368.).abs() < EPS, "{}", boxes["e"].x);
         assert!((boxes["b_out"].width - 448.).abs() < EPS);
+    }
+
+    /// The budget of a patch is the smaller of its own formula and a quarter of the view's estimated layout cost, never below the
+    /// floor, never above what a toggle gets, and grows with the touched routes only up to the cap.
+    #[test]
+    fn a_patch_budget_is_capped_by_the_view() {
+        let g = widen_graph();
+        // A tiny view: the floor.
+        assert_eq!(patch_budget(&g, 0), PATCH_BUDGET_FLOOR);
+        assert_eq!(patch_budget(&g, 1_000_000), PATCH_BUDGET_FLOOR);
+        // A large view: the formula until the cap, and the cap is a quarter of the estimate.
+        let mut nodes = vec![];
+        for i in 0..3000 {
+            nodes.push(serde_json::json!({"id": format!("n{i}"), "kind": "k", "label": "n"}));
+        }
+        let mut edges = vec![];
+        for i in 0..3000 {
+            edges.push(serde_json::json!({"id": format!("e{i}"), "kind": "k",
+                "source": format!("n{i}"), "target": format!("n{}", (i * 7 + 1) % 3000)}));
+        }
+        let big: Graph =
+            serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap();
+        let cap = (arqlet_model::detail::estimate_us(3000, 3000) / 4) * PATCH_STEPS_PER_US;
+        assert!(cap > PATCH_BUDGET_BASE);
+        assert_eq!(patch_budget(&big, 0), PATCH_BUDGET_BASE);
+        assert!(patch_budget(&big, 100) > PATCH_BUDGET_BASE);
+        assert_eq!(patch_budget(&big, 10_000_000), cap);
+        assert!(patch_budget(&big, 10_000_000) < BUDGET_BASE + BUDGET_PER_ROUTE * 10_000_000);
     }
 
     /// The budget counts the steps of the router, the construction and the nudges taken since it began, gives the router what
