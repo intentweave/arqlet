@@ -16,15 +16,19 @@ pub const WARN_SLOW_MS: u64 = 5_000;
 /// From this estimate (milliseconds) a UI should warn that a full-detail layout takes minutes.
 pub const WARN_MINUTES_MS: u64 = 60_000;
 
-/// Microseconds a box costs (flat views measured 9 to 30 µs a box, dense ones absorb more into the route term).
-pub const BOX_US: u64 = 30;
+/// Microseconds a box costs: 21 µs, the slope of the box-only series of the idle round (4 views of 498 to 4,986 boxes without
+/// edges, 13 to 23 µs a box; `benchmarks/results/idle-round-20261206.md`, block C). Until 2026-12-06 it was 30.
+pub const BOX_US: u64 = 21;
+/// The coefficient of the route term in thousandths of a microsecond: 0.84 µs, fitted with `BOX_US` and the exponent below on
+/// the 13 dense points of the idle round (relative least squares in log space; was 1.0).
+pub const ROUTE_MILLI_US: f64 = 840.;
 /// The exponent of the routes: layout time grows with `R^1.81` on dense views (`dense-view-layout-20261205.md`).
 pub const ROUTE_EXPONENT: f64 = 1.81;
 
-/// The estimated layout time in microseconds of a view with `boxes` boxes and `routes` routes: `30 µs * B + 1 µs * R^1.81`.
+/// The estimated layout time in microseconds of a view with `boxes` boxes and `routes` routes: `21 µs * B + 0.84 µs * R^1.81`.
 /// Monotone in both, saturating (never overflows, whatever the width of `usize`).
 pub fn estimate_us(boxes: u64, routes: u64) -> u64 {
-    let route_term = (routes as f64).p_powf(ROUTE_EXPONENT);
+    let route_term = (routes as f64).p_powf(ROUTE_EXPONENT) * (ROUTE_MILLI_US / 1000.);
     // `as u64` saturates for a float beyond the range.
     BOX_US
         .saturating_mul(boxes)
@@ -40,7 +44,7 @@ pub const MAX_TARGET_US: u64 = 1_000_000_000_000_000;
 pub fn max_routes(boxes: u64, target_us: u64) -> Option<u64> {
     let target_us = target_us.min(MAX_TARGET_US);
     let left = target_us.checked_sub(BOX_US.saturating_mul(boxes))?;
-    let mut routes = (left as f64).p_powf(1. / ROUTE_EXPONENT) as u64;
+    let mut routes = (left as f64 / (ROUTE_MILLI_US / 1000.)).p_powf(1. / ROUTE_EXPONENT) as u64;
     // The float root can be a little off in either direction: settle on the largest `routes` the estimate accepts. Both loops
     // end: below the cap the estimate is strictly increasing and far from saturating.
     while routes > 0 && estimate_us(boxes, routes) > target_us {
@@ -193,17 +197,51 @@ mod tests {
 
     #[test]
     fn the_estimate_matches_measured_points_within_the_known_error() {
-        // (boxes, routes, measured seconds): dense views of dense-view-layout-20261205.md and edges-budget-20261206.md.
+        // (boxes, routes, measured seconds): the dense points of the idle round (benchmarks/results/idle-round-20261206.md,
+        // block C); the fit's range over them is 0.69 to 1.35 of the measured time, rms of ln 0.198.
         for (b, r, t) in [
-            (498, 1245, 0.47),
-            (1002, 2505, 1.40),
-            (2592, 21902, 62.7),
-            (432, 17682, 53.6),
-            (97, 514, 0.09),
+            (2592, 500, 0.107),
+            (2592, 1000, 0.293),
+            (2592, 3000, 1.277),
+            (2592, 6000, 7.362),
+            (2592, 12000, 19.81),
+            (2592, 21902, 55.022),
+            (498, 1245, 0.456),
+            (498, 3089, 1.889),
+            (1002, 2505, 1.353),
+            (1002, 7460, 8.576),
+            (2592, 6480, 5.368),
+            (4986, 12465, 16.705),
+            (4986, 43671, 304.1),
         ] {
             let ratio = estimate_us(b, r) as f64 / 1e6 / t;
-            assert!((0.5..=2.0).contains(&ratio), "{b} {r}: {ratio}");
+            assert!((0.68..=1.36).contains(&ratio), "{b} {r}: {ratio}");
         }
+        // The box-only series (no routes): 0.93 to 1.62 of the measured time.
+        for (b, t) in [(498, 0.01), (1002, 0.013), (2592, 0.044), (4986, 0.113)] {
+            let ratio = estimate_us(b, 0) as f64 / 1e6 / t;
+            assert!((0.9..=1.65).contains(&ratio), "{b}: {ratio}");
+        }
+        // Structured code-index views stay over-estimated (the safe side): 2.9 to 9.
+        for (b, r, t) in [
+            (1000, 2527, 0.429),
+            (3000, 5275, 0.926),
+            (9000, 12986, 2.617),
+        ] {
+            let ratio = estimate_us(b, r) as f64 / 1e6 / t;
+            assert!(ratio > 2.5, "{b} {r}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn the_constants_are_the_idle_round_fit() {
+        assert_eq!(BOX_US, 21);
+        assert_eq!(ROUTE_MILLI_US, 840.);
+        assert_eq!(ROUTE_EXPONENT, 1.81);
+        assert_eq!(estimate_us(100, 0), 2_100);
+        // 0.84 * 1000^1.81 = 0.84 * 10^5.43, about 224,000 us.
+        let t = estimate_us(0, 1000);
+        assert!((220_000..=229_000).contains(&t), "{t}");
     }
 
     #[test]
