@@ -1089,6 +1089,31 @@ fn complete_within(
         }
         return Err(reason);
     }
+    // Gate (a patch, ADR 0040 G4): a required clearance is a hard requirement of the published metric, and a route drawn by the
+    // repair can run along a box closer than that. A new or changed route keeps the clearance to the boxes of its area that are
+    // leaves (the metric's `hug_pairs`); beyond the stub that leaves its port, its own ends count too.
+    if options.continue_local_patch {
+        if let Some(clearance) = options.required_clearance {
+            for route in routes.iter().filter(|r| fresh_ids.contains(&r.id)) {
+                let Some(edge) = edge_of.get(route.id.as_str()) else {
+                    continue;
+                };
+                let area = parent_of.get(edge.source.as_str()).copied().flatten();
+                for (id, r) in siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]) {
+                    if parents.contains(id) {
+                        continue;
+                    }
+                    let own = *id == edge.source || edge.target.as_deref() == Some(*id);
+                    if hugs(&route.points, r, clearance, own) {
+                        return Err(format!(
+                            "the new route of {} runs within the clearance of the box of {id}",
+                            route.id
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let ends_now = ports::PortEnds::new(&ports_now);
     for route in &routes {
         let (Some(s), Some(t)) = (
@@ -1799,6 +1824,40 @@ fn check_ends(
         }
     }
     Ok(())
+}
+
+/// Whether the orthogonal route runs, for more than a rounding, within `clearance` of the box `r` (the length the metric counts as
+/// hugging); for an own end of the route the first and last `clearance` of its length (the stub at the port) are left out.
+fn hugs(points: &[Point], r: &Rect, clearance: f64, own: bool) -> bool {
+    use arqlet_scene::geom;
+    let inflated = geom::Rect {
+        x0: r.x - clearance,
+        y0: r.y - clearance,
+        x1: r.x + r.width + clearance,
+        y1: r.y + r.height + clearance,
+    };
+    let total: f64 = points.windows(2).map(|w| geom::dist(&w[0], &w[1])).sum();
+    let (lo, hi) = if own {
+        (clearance, total - clearance)
+    } else {
+        (0., total)
+    };
+    let mut at = 0.;
+    let mut length = 0.;
+    for w in points.windows(2) {
+        let d = geom::dist(&w[0], &w[1]);
+        let (from, to) = ((lo - at).max(0.), (hi - at).min(d));
+        at += d;
+        if d <= 0. || to <= from {
+            continue;
+        }
+        let point = |t: f64| Point {
+            x: w[0].x + (w[1].x - w[0].x) * t / d,
+            y: w[0].y + (w[1].y - w[0].y) * t / d,
+        };
+        length += geom::clip_length(&point(from), &point(to), &inflated);
+    }
+    length > geom::EPS
 }
 
 /// The box a route runs through (its inside, a touch of the border does not count), among `boxes`; `None` when it runs through

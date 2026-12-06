@@ -330,15 +330,6 @@ fn a_write_the_view_does_not_show_keeps_the_drawing() {
 #[test]
 fn what_it_cannot_continue_is_declined_with_the_default_result() {
     let s = import(true);
-    // A node that moves to another container: declined, and the drawing is the one the default path makes.
-    let p = patch_of(json!({"changeNodes": [{"id": "p0f0", "parentId": "p1"}]}));
-    let r = apply(&s, &p).unwrap();
-    let reason = declined(&r).expect("declined");
-    assert!(reason.contains("moved to another container"), "{reason}");
-    let off = default_of(&s, &p);
-    assert_eq!(r.boxes, off.boxes);
-    assert_eq!(routes_json(&r), routes_json(&off));
-    assert_eq!(json_of(&r.graph), json_of(&off.graph));
     // A view that does not lift its edges is declined, with the reason.
     let plain = arqlet_runtime::import_graph_with(
         graph(),
@@ -349,12 +340,18 @@ fn what_it_cannot_continue_is_declined_with_the_default_result() {
         },
     )
     .unwrap();
-    let r = apply(&plain, &patch_of(json!({"removeEdges": ["x0"]}))).unwrap();
+    let p = patch_of(json!({"removeEdges": ["x0"]}));
+    let r = apply(&plain, &p).unwrap();
     assert!(
         declined(&r).unwrap().contains("does not lift"),
         "{:?}",
         r.layout_diagnostics
     );
+    let off = default_of(&plain, &p);
+    assert_eq!(r.boxes, off.boxes);
+    assert_eq!(routes_json(&r), routes_json(&off));
+    assert_eq!(json_of(&r.graph), json_of(&off.graph));
+    let _ = &s;
 }
 
 #[test]
@@ -441,7 +438,7 @@ impl Model {
             .cloned()
             .collect();
         let pick = |v: &[String], rng: &mut Rng| v[rng.next(v.len())].clone();
-        match rng.next(8) {
+        match rng.next(10) {
             0 | 1 => {
                 // A node with an edge to a leaf (the container is any, closed or open in the view).
                 let at = pick(&containers, rng);
@@ -481,33 +478,106 @@ impl Model {
                 let id = pick(&leaves, rng);
                 Some(json!({"changeNodes": [{"id": id, "label": format!("l{t}")}]}))
             }
-            _ => {
+            7 => {
                 let id = format!("top{t}");
                 self.parent.insert(id.clone(), None);
                 Some(json!({"nodes": [{"id": id, "kind": "fn", "label": id}]}))
+            }
+            _ => {
+                // A leaf moves to another container (a reparent; a leaf is no ancestor of the container).
+                let id = pick(&leaves, rng);
+                let to = pick(&containers, rng);
+                if self.parent[&id].as_deref() == Some(to.as_str()) {
+                    return None;
+                }
+                self.parent.insert(id.clone(), Some(to.clone()));
+                Some(json!({"changeNodes": [{"id": id, "parentId": to}]}))
             }
         }
     }
 }
 
-/// Provisional property test (style of the routing and view property tests, #385, #423): over random write streams in two views
-/// (packages open; files open) the local result passes the gates against what the default path draws for the same write on
-/// the same drawing, and a patch that declines is that default result, byte for byte.
+/// A reparent (a node that moves to another open container) is a local patch: the area it left and the one it joined are laid
+/// out again, the areas above push.
+#[test]
+fn a_reparent_between_open_containers_is_local() {
+    let s = import(true);
+    let mut local = 0;
+    for f in 0..3 {
+        for p in 0..6 {
+            for q in 0..6 {
+                if p == q {
+                    continue;
+                }
+                let (file, package) = (format!("p{p}f{f}s0"), format!("p{q}"));
+                let p = patch_of(json!({"changeNodes": [{"id": file, "parentId": package}]}));
+                let r = assert_local_or_default(&s, &p, &file);
+                if is_local(&r) {
+                    local += 1;
+                    assert_ne!(r.boxes, s.boxes);
+                }
+            }
+        }
+    }
+    assert!(local > 0, "no reparent was local");
+}
+
+/// What a family of random write streams did.
+#[derive(Default, Debug)]
+struct Stream {
+    local: usize,
+    kept: usize,
+    declined: usize,
+    reparent_local: usize,
+    reasons: std::collections::BTreeMap<String, usize>,
+}
+
+/// The views the streams run in: levels of detail (packages open; files open), communities of the top level with the packages
+/// beside them, and the detail tier `auto` (a target that divides nothing, and one that sets `hubRefs`, which declines).
+fn stream_cases() -> Vec<(String, Graph, LayoutOptions)> {
+    let mut cases = Vec::new();
+    for depth in [1usize, 2] {
+        let mut o = options(true);
+        o.level_of_detail.as_mut().unwrap().depth = Some(depth);
+        cases.push((format!("depth {depth}"), graph(), o));
+    }
+    cases.push((
+        "communities".into(),
+        community_graph(),
+        community_options(false),
+    ));
+    for target in [3u64, 8] {
+        let mut o = community_options(true);
+        o.level_of_detail.as_mut().unwrap().detail_target_ms = Some(target);
+        cases.push((format!("auto {target}"), community_graph(), o));
+    }
+    let mut full = community_options(false);
+    full.level_of_detail.as_mut().unwrap().detail = Some(arqlet_model::detail::DetailTier::Full);
+    cases.push(("full".into(), community_graph(), full));
+    cases
+}
+
+/// Provisional property test (style of the routing and view property tests, #385, #423): over random write streams (a reparent
+/// among them) in the views of `stream_cases` the local result passes the gates against what the default path draws for the
+/// same write on the same drawing, and a patch that declines is that default result, byte for byte. The tier's report of the
+/// first view stays as the default path leaves it.
 #[test]
 fn random_streams_pass_the_gates_or_decline_to_the_default() {
-    let (mut local, mut declined_n, mut kept) = (0, 0, 0);
-    for depth in [1usize, 2] {
+    let mut all = Stream::default();
+    for (name, g, o) in stream_cases() {
+        let mut here = Stream::default();
         for seed in 0..12u64 {
-            let mut options = options(true);
-            options.level_of_detail.as_mut().unwrap().depth = Some(depth);
-            let mut s = arqlet_runtime::import_graph_with(graph(), 1000, &options).unwrap();
-            let mut model = Model::of(&graph());
-            let mut rng = Rng(seed * 7919 + depth as u64);
+            let mut s = arqlet_runtime::import_graph_with(g.clone(), 1000, &o).unwrap();
+            let mut model = Model::of(&g);
+            let mut rng = Rng(seed * 7919 + name.len() as u64);
             for step in 0..8 {
                 let Some(w) = model.write(&mut rng) else {
                     continue;
                 };
-                let what = format!("depth {depth} seed {seed} step {step}: {w}");
+                let what = format!("{name} seed {seed} step {step}: {w}");
+                let reparent = w
+                    .get("changeNodes")
+                    .is_some_and(|c| c[0].get("parentId").is_some());
                 let p = patch_of(w);
                 let r = match apply(&s, &p) {
                     Ok(r) => r,
@@ -523,7 +593,9 @@ fn random_streams_pass_the_gates_or_decline_to_the_default() {
                 let off = default_of(&s, &p);
                 assert_valid(&r, &what);
                 if let Some(reason) = declined(&r) {
-                    declined_n += 1;
+                    here.declined += 1;
+                    let key: String = reason.chars().take_while(|c| !c.is_ascii_digit()).collect();
+                    *here.reasons.entry(key).or_default() += 1;
                     assert_eq!(r.boxes, off.boxes, "{what}: {reason}");
                     assert_eq!(routes_json(&r), routes_json(&off), "{what}: {reason}");
                     assert_eq!(json_of(&r.graph), json_of(&off.graph), "{what}");
@@ -532,11 +604,16 @@ fn random_streams_pass_the_gates_or_decline_to_the_default() {
                         json_of(&off.resolved_ports),
                         "{what}"
                     );
+                    assert_eq!(json_of(&r.detail), json_of(&off.detail), "{what}");
                 } else if local_note(&r).is_some_and(|n| n.contains("did not change")) {
-                    kept += 1;
+                    here.kept += 1;
                     assert_eq!(r.boxes, s.boxes, "{what}");
+                    assert_eq!(json_of(&r.detail), json_of(&s.detail), "{what}");
                 } else if is_local(&r) {
-                    local += 1;
+                    here.local += 1;
+                    here.reparent_local += usize::from(reparent);
+                    // The report describes the first view of the import: as the default path leaves it.
+                    assert_eq!(json_of(&r.detail), json_of(&off.detail), "{what}");
                     // G1, G2, G4 against the fresh layout of the same view (and the drawing before).
                     assert!(
                         hits(&r) <= hits(&off).max(hits(&s)),
@@ -549,17 +626,27 @@ fn random_streams_pass_the_gates_or_decline_to_the_default() {
                     );
                     assert!(
                         hard(&r) <= hard(&off).max(hard(&s)),
-                        "{what}: hard violations"
+                        "{what}: hard violations {} against {} (fresh) and {} (before): {:?} / {:?}",
+                        hard(&r),
+                        hard(&off),
+                        hard(&s),
+                        arqlet_layout::published_metrics(&r).unwrap(),
+                        arqlet_layout::published_metrics(&off).unwrap()
                     );
                 }
                 s = r;
             }
         }
+        eprintln!("{name}: {here:?}");
+        all.local += here.local;
+        all.kept += here.kept;
+        all.declined += here.declined;
+        all.reparent_local += here.reparent_local;
     }
-    // The stream exercises all three outcomes.
-    assert!(local > 20, "local {local}");
-    assert!(kept > 0, "kept {kept}");
-    eprintln!("local {local}, kept {kept}, declined {declined_n}");
+    // The streams exercise all three outcomes, a reparent among the local ones.
+    assert!(all.local > 40, "{all:?}");
+    assert!(all.kept > 0, "{all:?}");
+    assert!(all.reparent_local > 0, "{all:?}");
 }
 
 fn steps_of(note: &str) -> u64 {
@@ -852,4 +939,101 @@ fn several_deferred_patches_are_one_local_layout() {
         .iter()
         .any(|n| n.id == "p1" && n.label == "renamed"));
     assert!(!source.edges.iter().any(|e| e.id == "x0"));
+}
+
+/// Four tight groups of 15 functions at the top level (a ring with chords, one call between neighbouring groups), and three
+/// packages of three files of three functions with calls to the groups: with `communities: 30` the top level is divided into
+/// its communities (the packages stay containers of their own, inside or beside them).
+pub(crate) fn community_graph() -> Graph {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for g in 0..4 {
+        for k in 0..15 {
+            let id = format!("g{g}n{k}");
+            nodes.push(json!({"id": id, "kind": "fn", "label": id}));
+            edges.push(json!({"id": format!("r{g}_{k}"), "kind": "calls", "source": id, "target": format!("g{g}n{}", (k + 1) % 15)}));
+            if k % 3 == 0 {
+                edges.push(json!({"id": format!("c{g}_{k}"), "kind": "calls", "source": id, "target": format!("g{g}n{}", (k + 7) % 15)}));
+            }
+        }
+        edges.push(json!({"id": format!("x{g}"), "kind": "calls", "source": format!("g{g}n4"), "target": format!("g{}n4", (g + 1) % 4)}));
+    }
+    for p in 0..3 {
+        nodes.push(json!({"id": format!("z{p}"), "kind": "package", "label": format!("z{p}")}));
+        for f in 0..3 {
+            let file = format!("z{p}f{f}");
+            nodes.push(
+                json!({"id": file, "kind": "file", "label": file, "parentId": format!("z{p}")}),
+            );
+            for s in 0..3 {
+                nodes.push(json!({"id": format!("{file}s{s}"), "kind": "fn", "label": format!("s{s}"), "parentId": file}));
+                if s > 0 {
+                    edges.push(json!({"id": format!("{file}e{s}"), "kind": "calls", "source": format!("{file}s{}", s - 1), "target": format!("{file}s{s}")}));
+                }
+            }
+        }
+        edges.push(json!({"id": format!("zg{p}"), "kind": "calls", "source": format!("z{p}f0s0"), "target": format!("g{p}n2")}));
+        edges.push(json!({"id": format!("zh{p}"), "kind": "calls", "source": format!("g{p}n9"), "target": format!("z{p}f2s1")}));
+    }
+    serde_json::from_value(json!({"nodes": nodes, "edges": edges})).unwrap()
+}
+
+pub(crate) fn community_options(auto: bool) -> LayoutOptions {
+    let mut o = LayoutOptions {
+        level_of_detail: Some(LevelOfDetail::default()),
+        communities: 30,
+        local_patch: true,
+        lift_edges_from: Some(0),
+        ..LayoutOptions::default()
+    };
+    if auto {
+        o.communities = 0;
+        let l = o.level_of_detail.as_mut().unwrap();
+        l.detail = Some(arqlet_model::detail::DetailTier::Auto);
+        l.detail_target_ms = Some(1);
+    }
+    o
+}
+
+/// Views with communities and with the detail tier `auto` (#460): a write that leaves the community partition as it was is a
+/// local patch (the community containers are areas like any other) and keeps the tier's report of the first view; one that
+/// changes the partition declines with that reason and is the default result.
+#[test]
+fn views_with_communities_and_detail_tiers_continue_when_the_partition_stays() {
+    for (name, o) in [
+        ("communities", community_options(false)),
+        ("auto 8", {
+            let mut o = community_options(true);
+            o.level_of_detail.as_mut().unwrap().detail_target_ms = Some(8);
+            o
+        }),
+    ] {
+        let s = arqlet_runtime::import_graph_with(community_graph(), 1000, &o).unwrap();
+        // A node with two calls into a package: no community changes.
+        let stays = patch_of(
+            json!({"nodes": [{"id": "nn", "kind": "fn", "label": "nn", "parentId": "z0f1"}],
+            "edges": [{"id": "nne", "kind": "calls", "source": "nn", "target": "z1f0s0"}]}),
+        );
+        let r = assert_local_or_default(&s, &stays, name);
+        assert!(!r.layout_diagnostics.is_empty());
+        assert_eq!(
+            json_of(&r.detail),
+            json_of(&s.detail),
+            "{name}: the report is kept"
+        );
+        assert_eq!(
+            json_of(&r.detail),
+            json_of(&default_of(&s, &stays).detail),
+            "{name}"
+        );
+        // A write that moves nodes between communities.
+        if name == "communities" {
+            let moves = patch_of(
+                json!({"edges": [{"id": "ne", "kind": "calls", "source": "g0n0", "target": "g1n4"}]}),
+            );
+            let r = assert_local_or_default(&s, &moves, name);
+            let reason = declined(&r).expect("the partition changed");
+            assert!(reason.contains("partition changed"), "{name}: {reason}");
+        }
+    }
 }

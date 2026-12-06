@@ -359,15 +359,12 @@ fn local_patch_layout(
     if !abstracts(options) {
         return Err("the view does not abstract".into());
     }
-    // Provisional (#460): a patch can change the estimate and so the tier's choice of division, which a continued drawing
-    // would not follow (as for `communities`): the view is laid out in full with the stored choice.
-    if options
-        .level_of_detail
-        .as_ref()
-        .is_some_and(|l| l.detail == Some(arqlet_model::detail::DetailTier::Auto))
-    {
-        return Err("the detail tier decides the division from the patched view".into());
-    }
+    // Provisional (#460, #431): the detail tier and `communities` are no obstacle by themselves. A patch never decides the
+    // division again: the options carry the tier's choice (`communities`, `hubRefs`, `detailChosen`), and the view of the
+    // patched source (`projected`) is the one the default path would lay out, with the partition the structure of the new
+    // source gives (derived for every patch, local or not). The comparison of that view with the drawing names a change of the
+    // partition (a community that appeared or went, a node that moved between communities) and the path declines it
+    // (`local::touched_areas`). `Snapshot::detail` describes the first view of the import and is kept as it is, as for every edit.
     let touched = local::touched_areas(before, projected, options)?;
     let kept_options = options.clone();
     let dirty = match touched {
@@ -956,6 +953,8 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         .layout_version
         .checked_add(1)
         .ok_or("Layout version overflow")?;
+    // The tier's report describes the first view of the import; edits keep it as it was (#460), as the local path does.
+    result.detail = snapshot.detail.clone();
     result.source_graph = Some(source);
     // The source passed `validate` and the view was projected: the next patch and views build on both.
     result.structure = kept.map(|kept| trusted(&kept));
