@@ -76,3 +76,20 @@ halved down to 2, are tried; a threshold that divides nothing new is skipped; th
 threshold among equals) is stored in the snapshot's `communities`. Communities are the existing Louvain containers named by
 their most connected member. Later views keep the stored threshold, and a patch in a view with `communities` is laid out in
 full (`localPatch` declines for `communities`), so a changed partition is never drawn from a stale one.
+
+## Second version: candidates measured on the view they make (review of #462)
+
+The first version searched on the whole graph (`structured` + budget count per threshold) and prepared the import again. The
+second prepares each candidate as the import does (selection within `limit`, structure, first view) and counts the edges of
+that first view; the chosen candidate is the import, nothing is structured again, and a candidate with the partition of the
+one before is skipped. Same machine and build (release, loaded M3, `dense_view lay`; rows `v2-*` in
+[edges-budget-20261206-v2.jsonl](edges-budget-20261206-v2.jsonl)); the view is unchanged:
+
+| label | boxes | routes | layout | import wall (first version) | import wall (second) | crossings |
+|---|---|---|---|---|---|---|
+| bind 100k, `{nodes 1000, edges 3000}` | 559 | 3,000 | 0.62 s | 1.21 s | 1.14 s | 68,997 |
+| bind 500k, same | 434 | 3,000 | 0.89 s | 3.94 s | 3.48 s | 295,423 |
+| no option, `{nodes 300, edges 3000}` 100k | 299 | 2,034 | 0.43 s | | 0.85 s | 53,942 |
+
+The search costs about 0.3 s over the nodes-only import at 100k (the undivided first candidate is prepared once, then the divided one);
+I did not run a nodes-only import at 500k. Times carry the load noise of the machine (2 to 3 times).

@@ -1084,7 +1084,7 @@ pub struct RouteConflict {
 /// Provisional (#262): what `validate_resolved` found while checking a graph: the table of its node ids (every id is
 /// unique, so the first node of an id is the node), each node's parent and each edge's ends by position (`None`: no target).
 /// A graph's index (`GraphIndex::resolved`) is made of it without looking up an id again.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Resolved {
     pub table: ids::Table,
     pub parent: Vec<Option<usize>>,
