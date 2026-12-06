@@ -712,3 +712,344 @@ fn local_toggle_widen_is_omitted_when_off() {
     let off = import(json!({"localToggle": true, "localToggleWiden": false}));
     assert!(off["options"].get("localToggleWiden").is_none());
 }
+
+// `localToggleAuto` (provisional, ADR 0037, #440): the rule of `arqlet_model::detail::local_toggle_rule` decides per toggle.
+
+/// 60 packages of two files of three functions, with calls across the packages: collapsed to the packages it draws about 1 770 lifted
+/// routes (a route a pair) between 60 boxes (estimated full layout about 0.8 s: inside the window of the rule).
+fn wide_graph() -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for p in 0..60 {
+        nodes.push(json!({"id": format!("p{p}"), "kind": "package", "label": format!("p{p}")}));
+        for f in 0..2 {
+            let file = format!("p{p}f{f}");
+            nodes.push(
+                json!({"id": file, "kind": "file", "label": file, "parentId": format!("p{p}")}),
+            );
+            for s in 0..3 {
+                nodes.push(json!({"id": format!("{file}s{s}"), "kind": "fn", "label": format!("s{s}"), "parentId": file}));
+            }
+        }
+    }
+    for p in 0..60usize {
+        for k in 1..60usize {
+            let q = (p + k) % 60;
+            edges.push(json!({"id": format!("c{p}_{k}"), "kind": "calls",
+                "source": format!("p{p}f{}s{}", k % 2, k % 3), "target": format!("p{q}f{}s{}", (k + 1) % 2, (k + 2) % 3)}));
+        }
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+fn start(graph: &Value, threads: u64, options: Value) -> Value {
+    let mut opts = json!({"levelOfDetail": {"depth": 0}});
+    for (k, v) in options.as_object().unwrap() {
+        opts[k] = v.clone();
+    }
+    let r = call(
+        json!({"op": "import", "graph": graph, "limit": 100, "threads": threads, "options": opts}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    r["snapshot"].clone()
+}
+
+/// The snapshot without the options it was asked with, to compare layouts made under different options.
+fn without_options(s: &Value) -> Value {
+    let mut s = s.clone();
+    s.as_object_mut().unwrap().remove("options");
+    s
+}
+
+fn toggled_with(s: &Value, id: &str, threads: u64) -> Value {
+    let r = call(
+        json!({"op": "toggle", "snapshot": s, "nodeId": id, "threads": threads,
+        "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    r["snapshot"].clone()
+}
+
+#[test]
+fn local_toggle_auto_is_omitted_when_off() {
+    let s = import(json!({"localToggle": true}));
+    assert!(s["options"].get("localToggleAuto").is_none());
+    let off = import(json!({"localToggleAuto": false}));
+    assert!(off["options"].get("localToggleAuto").is_none());
+    let on = import(json!({"localToggleAuto": true}));
+    assert_eq!(on["options"]["localToggleAuto"], true);
+}
+
+#[test]
+fn auto_tries_the_local_path_inside_the_window_and_gives_the_output_of_local_toggle() {
+    let graph = wide_graph();
+    let auto = start(&graph, 1, json!({"localToggleAuto": true}));
+    let fixed = start(
+        &graph,
+        1,
+        json!({"localToggle": true, "localToggleWiden": true}),
+    );
+    // The import is the one of today (the option acts on `toggle` only).
+    let plain = start(&graph, 1, json!({}));
+    assert!(rule_of(&plain), "the view must lie inside the window");
+    assert!(
+        (1000..2000).contains(&plain["routes"].as_array().unwrap().len()),
+        "the estimate must lie in the window"
+    );
+    assert_eq!(without_options(&auto), without_options(&plain));
+    let (mut a, mut f) = (auto, fixed);
+    let mut tried = 0;
+    for id in ["p0", "p5", "p0"] {
+        a = toggled_with(&a, id, 1);
+        f = toggled_with(&f, id, 1);
+        assert_eq!(without_options(&a), without_options(&f), "toggle {id}");
+        tried += usize::from(diagnostic(&a, "Local toggle").is_some());
+        // The snapshot keeps the options it was asked with, not those the rule tried it with.
+        assert_eq!(a["options"]["localToggleAuto"], true);
+        assert!(a["options"].get("localToggle").is_none());
+        assert!(a["options"].get("localToggleWiden").is_none());
+    }
+    assert!(tried > 0, "{:?}", a["layoutDiagnostics"]);
+}
+
+#[test]
+fn auto_outside_the_window_is_the_default_layout() {
+    // Small view: the estimated full layout is a few milliseconds.
+    let (mut a, mut p) = (import(json!({"localToggleAuto": true})), import(json!({})));
+    for id in ["p0", "p1", "p0"] {
+        a = toggled(&a, id);
+        p = toggled(&p, id);
+        assert_eq!(without_options(&a), without_options(&p), "toggle {id}");
+        assert!(diagnostic(&a, "Local toggle").is_none());
+    }
+    // Dense view: everything open puts the estimate above the window.
+    let graph = wide_graph();
+    let a = start(
+        &graph,
+        1,
+        json!({"localToggleAuto": true, "levelOfDetail": {"depth": 99}}),
+    );
+    let p = start(&graph, 1, json!({"levelOfDetail": {"depth": 99}}));
+    let a = toggled_with(&a, "p3", 1);
+    let p = toggled_with(&p, "p3", 1);
+    assert!(!rule_of(&a), "the opened view must lie above the window");
+    assert_eq!(without_options(&a), without_options(&p));
+    assert!(diagnostic(&a, "Local toggle").is_none());
+}
+
+#[test]
+fn auto_is_the_same_for_one_and_four_threads() {
+    let graph = wide_graph();
+    let walk = |threads: u64| {
+        let mut s = start(&graph, threads, json!({"localToggleAuto": true}));
+        let mut seen = Vec::new();
+        for id in ["p2", "p9", "p2"] {
+            s = toggled_with(&s, id, threads);
+            seen.push(without_options(&s));
+        }
+        seen
+    };
+    assert_eq!(walk(1), walk(4));
+}
+
+// Review of #470: more paths of `localToggleAuto`.
+
+/// The rule's own verdict for the view a snapshot shows (the drawn routes and the boxes without containers).
+fn rule_of(s: &Value) -> bool {
+    let nodes = s["graph"]["nodes"].as_array().unwrap();
+    let parents: std::collections::BTreeSet<&str> = nodes
+        .iter()
+        .filter_map(|n| n["parentId"].as_str())
+        .collect();
+    let boxes = nodes
+        .iter()
+        .filter(|n| !parents.contains(n["id"].as_str().unwrap()))
+        .count() as u64;
+    let routes = s["graph"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| !e["target"].is_null())
+        .count() as u64;
+    arqlet_model::detail::local_toggle_rule(boxes, routes).attempt
+}
+
+#[test]
+fn the_wide_view_is_inside_the_window() {
+    let s = start(&wide_graph(), 1, json!({"localToggleAuto": true}));
+    assert!(rule_of(&s), "{}", s["routes"].as_array().unwrap().len());
+}
+
+#[test]
+fn an_attempt_that_declines_falls_back_to_the_default_layout_and_keeps_the_options() {
+    let graph = wide_graph();
+    let asked = start(&graph, 1, json!({"localToggleAuto": true}));
+    let plain = start(&graph, 1, json!({}));
+    let mut declined = None;
+    for id in ["p0", "p5", "p17", "p30"] {
+        arqlet_layout::set_local_toggle_budget_total(Some(0));
+        let a = toggled_with(&asked, id, 1);
+        arqlet_layout::set_local_toggle_budget_total(None);
+        if diagnostic(&a, "Local toggle declined: ").is_some() {
+            declined = Some((id, a));
+            break;
+        }
+    }
+    let (id, a) = declined.expect("a toggle over a budget of 0 declines");
+    let p = toggled_with(&plain, id, 1);
+    // The fallback is the full layout of today (its diagnostics carry the decline note).
+    for key in ["boxes", "routes", "graph", "collapsedIds"] {
+        assert_eq!(a[key], p[key], "{key}");
+    }
+    assert_valid(&a);
+    // The options are those asked, not those the rule tried it with.
+    assert_eq!(a["options"], asked["options"]);
+}
+
+#[test]
+fn local_toggle_with_auto_always_tries() {
+    let graph = wide_graph();
+    let both = start(
+        &graph,
+        1,
+        json!({"localToggle": true, "localToggleAuto": true}),
+    );
+    let fixed = start(&graph, 1, json!({"localToggle": true}));
+    let (a, f) = (toggled_with(&both, "p0", 1), toggled_with(&fixed, "p0", 1));
+    assert_eq!(without_options(&a), without_options(&f));
+    assert!(diagnostic(&a, "Local toggle").is_some());
+    assert_eq!(a["options"], both["options"]);
+}
+
+/// (`bundling: complete` is skipped by the same condition; its full layout of this view takes tens of minutes in a debug build, so it has no test.)
+/// Inside the window, with `extra` the local path does not apply (or is declined anyway): the toggle is the default's.
+fn auto_skips_with(extra: Value) {
+    let graph = wide_graph();
+    let mut with = extra.clone();
+    with["localToggleAuto"] = json!(true);
+    let a = start(&graph, 1, with);
+    let p = start(&graph, 1, extra.clone());
+    let (a, p) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
+    assert_eq!(without_options(&a), without_options(&p), "{extra}");
+    assert!(diagnostic(&a, "Local toggle").is_none(), "{extra}");
+}
+
+#[test]
+fn auto_skips_when_edges_are_not_lifted() {
+    auto_skips_with(json!({"liftEdges": false}));
+}
+
+#[test]
+fn auto_skips_below_lift_edges_from() {
+    auto_skips_with(json!({"liftEdgesFrom": 100000}));
+}
+
+#[test]
+fn auto_skips_with_hub_refs() {
+    auto_skips_with(json!({"hubRefs": 3}));
+}
+
+#[test]
+fn auto_skips_with_pins() {
+    auto_skips_with(json!({"pins": {"p0": {"x": 10.0, "y": 10.0}}}));
+}
+
+#[test]
+fn auto_with_separate_containers_is_the_default_layout() {
+    let graph = wide_graph();
+    let extra = json!({"separateContainers": true, "crossingEdges": "individual"});
+    let mut with = extra.clone();
+    with["localToggleAuto"] = json!(true);
+    let (a, p) = (start(&graph, 1, with), start(&graph, 1, extra));
+    let (a, p) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
+    assert_eq!(without_options(&a), without_options(&p));
+    assert!(diagnostic(&a, "Local toggle").is_none());
+}
+
+#[test]
+fn reveal_under_auto_is_the_output_of_the_fixed_options_and_a_snapshot_round_trip_keeps_it() {
+    let graph = wide_graph();
+    let auto = start(&graph, 1, json!({"localToggleAuto": true}));
+    let fixed = start(
+        &graph,
+        1,
+        json!({"localToggle": true, "localToggleWiden": true}),
+    );
+    let reveal = |s: &Value| {
+        let r = call(
+            json!({"op": "reveal", "snapshot": s, "nodeIds": ["p3f0s1"], "partial": false,
+            "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        r["snapshot"].clone()
+    };
+    let (a, f) = (reveal(&auto), reveal(&fixed));
+    assert_eq!(without_options(&a), without_options(&f));
+    assert_eq!(a["options"], auto["options"]);
+    // The snapshot as JSON text and back (what a host stores), then a toggle: the same answer as without the trip.
+    let again: Value = serde_json::from_str(&a.to_string()).unwrap();
+    let (x, y) = (toggled_with(&a, "p9", 1), toggled_with(&again, "p9", 1));
+    assert_eq!(x, y);
+    assert_eq!(x["options"], auto["options"]);
+}
+
+/// `n` packages of two files with one call between every pair of packages (collapsed `n(n-1)/2` routes), and package `p0` with 40
+/// files that call each other pairwise (opening it adds 780 routes).
+fn pairs_graph(n: usize) -> Value {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for p in 0..n {
+        nodes.push(json!({"id": format!("p{p}"), "kind": "package", "label": format!("p{p}")}));
+        let files = if p == 0 { 40 } else { 2 };
+        for f in 0..files {
+            let file = format!("p{p}f{f}");
+            nodes.push(
+                json!({"id": file, "kind": "file", "label": file, "parentId": format!("p{p}")}),
+            );
+            nodes.push(
+                json!({"id": format!("{file}s0"), "kind": "fn", "label": "s0", "parentId": file}),
+            );
+        }
+    }
+    for p in 0..n {
+        for q in p + 1..n {
+            edges.push(json!({"id": format!("c{p}_{q}"), "kind": "calls",
+                "source": format!("p{p}f0s0"), "target": format!("p{q}f0s0")}));
+        }
+    }
+    for a in 0..40 {
+        for b in a + 1..40 {
+            edges.push(json!({"id": format!("in{a}_{b}"), "kind": "calls",
+                "source": format!("p0f{a}s0"), "target": format!("p0f{b}s0")}));
+        }
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+#[test]
+fn a_chain_crossing_the_edge_of_the_window_follows_the_rule_per_toggle() {
+    // 70 packages: collapsed 2 415 routes (estimated 1.4 s, inside); opening p0 adds 780 routes (above 2.2 s).
+    let graph = pairs_graph(70);
+    let auto = start(&graph, 1, json!({"localToggleAuto": true}));
+    let plain = start(&graph, 1, json!({}));
+    assert!(rule_of(&auto));
+    // Expand: the new view is above the window, the toggle is the default's.
+    let (a, p) = (toggled_with(&auto, "p0", 1), toggled_with(&plain, "p0", 1));
+    assert!(
+        !rule_of(&a),
+        "the opened view must lie above the window: {} routes, {} nodes",
+        a["routes"].as_array().unwrap().len(),
+        a["graph"]["nodes"].as_array().unwrap().len()
+    );
+    assert_eq!(without_options(&a), without_options(&p));
+    assert!(diagnostic(&a, "Local toggle").is_none());
+    // Collapse: back inside the window, the toggle tries the local path.
+    let (a2, p2) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
+    assert!(rule_of(&a2));
+    assert!(diagnostic(&a2, "Local toggle").is_some());
+    assert_valid(&a2);
+    assert_eq!(
+        a2["routes"].as_array().unwrap().len(),
+        p2["routes"].as_array().unwrap().len()
+    );
+}

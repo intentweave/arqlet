@@ -12,6 +12,9 @@
 //! (the full shared-line check), `lift` (`localToggle`, `liftEdges: true`), `auto:T` (`localToggle`, `liftEdges: "auto"`,
 //! `liftEdgesFrom: T`), `nolift` (`localToggle`, `liftEdges: false`).
 //!
+//! A `rule-` prefix (`rule-lift`) measures `localToggleAuto` (the rule of ADR 0037, #440) instead of `localToggle`; the diagnostic of a
+//! toggle the rule skipped is absent and the row's status is `not-attempted`.
+//!
 //! VARIANT: `collapsed` (levelOfDetail depth 0), `open1` (depth 1: the top level open), `open-all` (depth 99: everything
 //! open); each with the suffix `-cross` the edges are not lifted (edges between containers stay real edges).
 use arqlet_model::{Graph, LayoutOptions, LevelOfDetail, Snapshot};
@@ -196,7 +199,9 @@ fn main() {
         options.lift_edges = Some(arqlet_model::LiftEdges::Off);
     }
     let mut on_options = LayoutOptions {
-        local_toggle: config != "today",
+        // `rule-` (ADR 0037, #440): `localToggleAuto` instead of `localToggle`, the rule decides per toggle.
+        local_toggle: config != "today" && !config.starts_with("rule-"),
+        local_toggle_auto: config.starts_with("rule-"),
         // The full shared-line check of the result is off by default; `strict-` in front of a configuration turns it on (the
         // local check against new shared lines is part of `localToggle` itself since ADR 0037's second measurement).
         local_toggle_strict: config.starts_with("strict-"),
@@ -208,6 +213,7 @@ fn main() {
     let config = config
         .trim_start_matches("strict-")
         .trim_start_matches("widen-")
+        .trim_start_matches("rule-")
         .to_string();
     match config.as_str() {
         "lift" => on_options.lift_edges = Some(arqlet_model::LiftEdges::On),
@@ -226,6 +232,7 @@ fn main() {
     // The fresh layout of the same view state: the configuration's options without `localToggle`.
     let options = LayoutOptions {
         local_toggle: false,
+        local_toggle_auto: false,
         ..on_options.clone()
     };
     let nonsib = arqlet_runtime::edges_between_non_siblings(&graph);
