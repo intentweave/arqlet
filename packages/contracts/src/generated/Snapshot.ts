@@ -3,6 +3,7 @@ import type { BoundaryCrossing } from "./BoundaryCrossing";
 import type { BusLine } from "./BusLine";
 import type { BusTapLayout } from "./BusTapLayout";
 import type { CorridorGap } from "./CorridorGap";
+import type { DetailReport } from "./DetailReport";
 import type { EditReport } from "./EditReport";
 import type { GeometryIssue } from "./GeometryIssue";
 import type { Gesture } from "./Gesture";
@@ -116,6 +117,11 @@ busTaps?: BusTapLayout,
  * at its other end (`node`) named after the hub. Omitted when empty.
  */
 hubRefs?: Array<HubRef>,
+/**
+ * Provisional (#460): what the detail tier (`LevelOfDetail::detail`) did to the first view of the import, with its cost
+ * estimate. Omitted without the option. Edits keep it as it was (it describes the first view).
+ */
+detail?: DetailReport,
 /**
  * The move gesture in progress or the last one finished, for sequence checks. Omitted when there was none.
  */
