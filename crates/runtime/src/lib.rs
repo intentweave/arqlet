@@ -404,6 +404,15 @@ fn initially_collapsed_indexed(
     index: &GraphIndex,
     options: &LayoutOptions,
 ) -> BTreeSet<String> {
+    initially_collapsed_counted(view, index, options).0
+}
+
+/// `initially_collapsed_indexed` that also returns the edges the first view draws (only with a budget; else `None`).
+fn initially_collapsed_counted(
+    view: &Graph,
+    index: &GraphIndex,
+    options: &LayoutOptions,
+) -> (BTreeSet<String>, Option<usize>) {
     let depth = |i: usize| {
         let mut d = 0;
         let mut at = index.parent[i];
@@ -429,15 +438,18 @@ fn initially_collapsed_indexed(
         .collect();
     // A budget (`nodes`, `edges`) opens the others level by level while the first view stays within it.
     match &options.level_of_detail {
-        Some(level) if level.budgeted() => budget::level_budget_collapse_indexed(
-            view,
-            index,
-            &named,
-            level.nodes.unwrap_or(usize::MAX),
-            level.edges.unwrap_or(usize::MAX),
-            options.lifts_edges(),
-        ),
-        _ => named,
+        Some(level) if level.budgeted() => {
+            let (collapsed, drawn) = budget::level_budget_collapse_counted(
+                view,
+                index,
+                &named,
+                level.nodes.unwrap_or(usize::MAX),
+                level.edges.unwrap_or(usize::MAX),
+                options.lifts_edges(),
+            );
+            (collapsed, Some(drawn))
+        }
+        _ => (named, None),
     }
 }
 
@@ -817,12 +829,82 @@ pub(crate) fn structure_of_parts(
 /// Provisional: with a node budget (`LevelOfDetail::nodes`) and no `communities` of its own, a container with more
 /// children than the budget is divided into communities, so that the hierarchy can keep the first view within it where
 /// it alone cannot (a flat graph above all). The options of the snapshot carry it, so later views keep the communities.
-fn budget_communities(options: &LayoutOptions) -> Option<LayoutOptions> {
-    let nodes = options.level_of_detail.as_ref()?.nodes?;
-    (options.communities == 0).then(|| LayoutOptions {
-        communities: nodes.max(2),
+///
+/// Provisional (#460, `LevelOfDetail::edges_bind_communities`): with an `edges` budget the division also follows the
+/// edges. The threshold starts at `nodes` (or just under the most children of any container) and is halved while the
+/// first view, with everything collapsed that has to be, still draws more edges than the budget and the last halving
+/// divided something new; the threshold with the fewest drawn edges stands (the larger one among equals). Ties and
+/// order depend on the graph and the options only, so the result is the same on any platform and thread count.
+fn budget_communities(graph: &Graph, options: &LayoutOptions) -> Option<LayoutOptions> {
+    let level = options.level_of_detail.as_ref()?;
+    if options.communities != 0 {
+        return None;
+    }
+    let by_nodes = level.nodes.map(|n| n.max(2));
+    let derived = |communities: usize| LayoutOptions {
+        communities,
         ..options.clone()
-    })
+    };
+    let (Some(budget), true) = (level.edges, level.edges_bind_communities) else {
+        return by_nodes.map(derived);
+    };
+    // The most children of any container (the top level too): below that nothing is divided.
+    let mut children: BTreeMap<Option<&str>, usize> = BTreeMap::new();
+    for n in &graph.nodes {
+        *children.entry(n.parent_id.as_deref()).or_default() += 1;
+    }
+    let widest = children.values().copied().max().unwrap_or(0);
+    if widest < 3 {
+        return by_nodes.map(derived);
+    }
+    // The first candidate is what `nodes` alone gives (or no division at all): when its view fits, that stays the answer.
+    // Then the thresholds from just under the widest container, halved down to 2.
+    let first = by_nodes.unwrap_or(0);
+    let mut thresholds = vec![first];
+    let mut at = by_nodes.map_or(widest - 1, |n| n.min(widest - 1)).max(2);
+    loop {
+        if at != first {
+            thresholds.push(at);
+        }
+        if at <= 2 {
+            break;
+        }
+        at = (at / 2).max(2);
+    }
+    // (drawn edges, nodes of the structure, threshold) of the best so far.
+    let mut best: Option<(usize, usize, usize)> = None;
+    let mut last_size = None;
+    for next in thresholds {
+        let trial = derived(next);
+        let lifted = resolve_lift_edges(graph, &trial);
+        let trial = lifted.as_ref().unwrap_or(&trial);
+        // An invalid graph is reported by the import's own validation, not here.
+        let Ok(view) = structured(graph, trial) else {
+            return by_nodes.map(derived);
+        };
+        let size = view.nodes.len();
+        // A threshold that divides nothing new gives the view of the one before: it is not measured again.
+        if last_size == Some(size) {
+            continue;
+        }
+        last_size = Some(size);
+        let index = GraphIndex::of(&view);
+        let drawn = initially_collapsed_counted(&view, &index, trial)
+            .1
+            .unwrap_or(0);
+        if best.is_none_or(|(d, _, _)| drawn < d) {
+            best = Some((drawn, size, next));
+        }
+        if drawn <= budget {
+            break;
+        }
+    }
+    match best {
+        Some((_, size, communities)) if communities != first && size > graph.nodes.len() => {
+            Some(derived(communities))
+        }
+        _ => by_nodes.map(derived),
+    }
 }
 
 /// The options of a layout that tries single pass (`LayoutOptions::single_pass_auto`).
@@ -1269,7 +1351,7 @@ pub(crate) fn prepare_import(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
-    let budgeted = budget_communities(options);
+    let budgeted = budget_communities(&graph, options);
     let options = budgeted.as_ref().unwrap_or(options);
     let lifted = resolve_lift_edges(&graph, options);
     let options = lifted.as_ref().unwrap_or(options);
@@ -1311,7 +1393,7 @@ pub(crate) fn prepare_import_shared(
         .single_pass_auto
         .then(|| single_pass_options(options));
     let options = single_pass.as_ref().unwrap_or(options);
-    let budgeted = budget_communities(options);
+    let budgeted = budget_communities(&graph, options);
     let options = budgeted.as_ref().unwrap_or(options);
     let lifted = resolve_lift_edges(&graph, options);
     let options = lifted.as_ref().unwrap_or(options);

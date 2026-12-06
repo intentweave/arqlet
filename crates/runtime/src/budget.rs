@@ -81,6 +81,18 @@ pub fn level_budget_collapse_indexed(
     edges: usize,
     lift: bool,
 ) -> BTreeSet<String> {
+    level_budget_collapse_counted(graph, graph_index, fixed, nodes, edges, lift).0
+}
+
+/// `level_budget_collapse_indexed` that also returns the number of edges the resulting first view draws.
+pub fn level_budget_collapse_counted(
+    graph: &Graph,
+    graph_index: &GraphIndex,
+    fixed: &BTreeSet<String>,
+    nodes: usize,
+    edges: usize,
+    lift: bool,
+) -> (BTreeSet<String>, usize) {
     let index = &graph_index.node;
     let parent: Vec<Option<usize>> = graph_index.parent.clone();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); graph.nodes.len()];
@@ -244,10 +256,11 @@ pub fn level_budget_collapse_indexed(
         }
         queue.extend(children[c].iter().copied().filter(|&i| container(i)));
     }
-    (0..graph.nodes.len())
+    let collapsed = (0..graph.nodes.len())
         .filter(|&i| container(i) && !open[i])
         .map(|i| graph.nodes[i].id.clone())
-        .collect()
+        .collect();
+    (collapsed, plain + pairs.len())
 }
 
 /// The drawn size of every collapsed container: a miniature of the size its content would take laid out in its flow
@@ -515,9 +528,18 @@ mod tests {
         );
         for (budget, lift) in (0..12).flat_map(|b| [(b, false), (b, true)]) {
             let lifted = |p: Graph| if lift { arqlet_view::lift_edges(p) } else { p };
-            let collapsed = level_budget_collapse(&g, &BTreeSet::new(), usize::MAX, budget, lift);
+            let (collapsed, counted) = level_budget_collapse_counted(
+                &g,
+                &GraphIndex::of(&g),
+                &BTreeSet::new(),
+                usize::MAX,
+                budget,
+                lift,
+            );
             let projected = lifted(arqlet_view::project(&g, &collapsed).unwrap());
             let (drawn, _) = arqlet_view::merge_aggregated_pairs(&g, projected);
+            // The count the budget divides a level by (#460) is the number of edges the projection draws.
+            assert_eq!(counted, drawn.edges.len(), "budget {budget}, lift {lift}");
             let closed = level_budget_collapse(&g, &BTreeSet::new(), usize::MAX, 0, lift);
             let (start, _) = arqlet_view::merge_aggregated_pairs(
                 &g,

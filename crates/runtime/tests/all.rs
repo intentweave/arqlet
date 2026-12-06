@@ -58,6 +58,8 @@ mod directions_first;
 mod drag_region;
 #[path = "edge_weights.rs"]
 mod edge_weights;
+#[path = "edges_budget.rs"]
+mod edges_budget;
 #[path = "elk.rs"]
 mod elk;
 #[path = "engine_choice.rs"]
