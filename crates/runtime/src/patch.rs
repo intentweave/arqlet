@@ -625,6 +625,19 @@ fn plain_patch_layout(
     if old.nodes.is_empty() {
         return Err("the earlier drawing is empty".into());
     }
+    // The gate of `property_only_applies` (a write that keeps the drawing must not touch what the view derives or measures
+    // from kinds, weights or labels), and the options of the layered pipeline alone: an edge's kind and weight are read by
+    // `octilinear_arrange` and the per-container layout.
+    if options.communities > 0
+        || !options.groups.is_empty()
+        || !options.partial.is_empty()
+        || !options.hidden.is_empty()
+        || options.visible_node_budget > 0
+        || !options.node_rows.is_empty()
+    {
+        return Err("a plain view with communities, groups, partial, hidden, node rows or a node budget (not built)".into());
+    }
+    arqlet_layout::in_place_options_apply(projected, before, options)?;
     let old_nodes: BTreeMap<&str, &Node> = old.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     for n in projected.nodes.iter() {
         let Some(o) = old_nodes.get(n.id.as_str()) else {

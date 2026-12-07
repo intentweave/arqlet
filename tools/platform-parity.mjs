@@ -243,12 +243,14 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['self-loop', {edges: [{id: 'n2', kind: 'calls', source: 'p2f1s1', target: 'p2f1s1'}]}],
     ['removed edge', {removeEdges: ['x1']}],
     ['weight', {changeEdges: [{id: 'y2', weight: 4}]}],
+    ['re-ended edge', {changeEdges: [{id: 'y3', target: 'p0f2s0'}]}],
     ['removed node', {removeNodes: ['p4f2s1']}],
   ];
   for (const [name, patch] of chain) {
     const request = patchOf(at.snapshot, patch);
     const answer = nativeCall(request);
-    if (!answer.ok || !answer.snapshot.layoutDiagnostics.some(d => d.startsWith('Local patch') && !d.startsWith('Local patch declined'))) { console.error(`localPatch plain ${name} was not local: ${JSON.stringify(answer.error ?? answer.snapshot.layoutDiagnostics)}`); process.exit(1); }
+    // A decline is an answer too (the default layout, with its reason): native and WASM must agree on it as on a local patch.
+    if (!answer.ok) { console.error(`localPatch plain ${name}: ${answer.error}`); process.exit(1); }
     requests.push([`localPatch plain ${name}`, request]);
     at = answer;
   }

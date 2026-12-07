@@ -92,6 +92,12 @@ fn edges_across_containers_are_laid_out_in_place() {
             "removed edge across packages",
             json!({"removeEdges": ["x0"]}),
         ),
+        ("removed self-loop", json!({"removeEdges": ["loop"]})),
+        ("removed parallel edge", json!({"removeEdges": ["y0"]})),
+        (
+            "edge re-ended at the source (the old end loses its port)",
+            json!({"changeEdges": [{"id": "z0", "source": "p0f1s1"}]}),
+        ),
         ("removed node", json!({"removeNodes": ["p2f1s1"]})),
         ("removed file", json!({"removeNodes": ["p2f1"]})),
         (
@@ -157,6 +163,10 @@ fn edges_across_containers_are_laid_out_in_place() {
             same > 40 && apart * 10 <= same,
             "{what}: {same} routes kept, {apart} not"
         );
+        // A removal leaves every other route exactly as it was.
+        if what.starts_with("removed") {
+            assert_eq!(apart, 0, "{what}: routes that moved");
+        }
         // The next patch continues from it.
         let again = apply(&r, &patch_of(json!({"removeEdges": ["y1"]}))).unwrap();
         assert!(
@@ -576,5 +586,188 @@ fn a_stale_plain_request_is_refused() {
     );
     assert!(
         arqlet_runtime::patch::patch_snapshot(&s, s.revision, s.layout_version + 1, &p).is_err()
+    );
+}
+
+/// An edge's kind and weight are read by the other strategies (`octilinear_arrange`, the per-container layout), and a view
+/// that hides kinds or measures labels reads them for what it shows: a write that only changes them keeps the drawing only
+/// where the layered pipeline alone made it. Elsewhere it is declined, and the result is the default's.
+#[test]
+fn a_kind_or_weight_change_under_other_options_is_declined() {
+    let cases: Vec<(&str, Box<dyn Fn(&mut LayoutOptions)>)> = vec![
+        ("octilinear", Box::new(|o| o.octilinear_refine = true)),
+        ("force directed", Box::new(|o| o.force_directed = true)),
+        (
+            "separate containers",
+            Box::new(|o| o.separate_containers = true),
+        ),
+        (
+            "hidden edge kinds",
+            Box::new(|o| o.hidden.edge_kinds = vec!["uses".into()]),
+        ),
+        (
+            "hidden node kinds",
+            Box::new(|o| o.hidden.node_kinds = vec!["nothing".into()]),
+        ),
+        ("node budget", Box::new(|o| o.visible_node_budget = 500)),
+        (
+            "partial",
+            Box::new(|o| {
+                o.partial.insert("p0".into(), vec!["p0f0".into()]);
+            }),
+        ),
+    ];
+    for (what, set) in cases {
+        let mut options = plain_options(true);
+        set(&mut options);
+        let Ok(s) = arqlet_runtime::import_graph_with(graph(), 1000, &options) else {
+            continue;
+        };
+        for p in [
+            json!({"changeEdges": [{"id": "x0", "kind": "uses"}]}),
+            json!({"changeEdges": [{"id": "x0", "weight": 7}]}),
+        ] {
+            let patch = patch_of(p);
+            let r = apply(&s, &patch).unwrap();
+            let reason = declined(&r)
+                .unwrap_or_else(|| panic!("{what}: kept the drawing: {:?}", r.layout_diagnostics));
+            assert!(!reason.is_empty(), "{what}");
+            assert_default(&r, &s, &patch, what);
+        }
+    }
+}
+
+/// A node with another shape changes its kind: the box does not move, so the drawing is kept (shape and size are the node's,
+/// not its kind's). A bus root is valid or declined.
+#[test]
+fn a_kind_change_of_a_shaped_or_bus_node_is_valid_or_declined() {
+    let mut g = graph();
+    g.nodes.iter_mut().find(|n| n.id == "p1f1s1").unwrap().shape = arqlet_model::NodeShape::Circle;
+    let s = arqlet_runtime::import_graph_with(g, 1000, &plain_options(true)).unwrap();
+    let patch = patch_of(json!({"changeNodes": [{"id": "p1f1s1", "kind": "service"}]}));
+    let r = apply(&s, &patch).unwrap();
+    assert_eq!(r.boxes, s.boxes);
+    assert_valid(&r, "shaped node");
+    let mut bus = plain(true);
+    bus.options.bus_roots = vec!["p0f0s0".into()];
+    let patch = patch_of(json!({"changeNodes": [{"id": "p0f0s0", "kind": "bus"}]}));
+    let r = apply(&bus, &patch).unwrap();
+    assert_eq!(hits(&r), 0);
+    if declined(&r).is_some() {
+        assert_default(&r, &bus, &patch, "bus root");
+    }
+}
+
+/// After an in-place patch the stored plans hold nothing of what went: no removed node, no border or side of a removed edge, no
+/// chain of a link no edge joins. Every later operation (a toggle, a `localToggle`, a refine, a full patch) then gives a valid
+/// drawing as it does on a fresh layout of the same graph.
+#[test]
+fn the_plans_after_an_in_place_removal_hold_nothing_that_went() {
+    let s = plain(true);
+    let mut at = s.clone();
+    let writes = [
+        json!({"removeEdges": ["x0", "y1", "loop"]}),
+        json!({"removeNodes": ["p2f1s1"]}),
+        json!({"removeNodes": ["p3f2"]}),
+        json!({"changeEdges": [{"id": "z4", "target": "p0f2s3"}]}),
+        json!({"edges": [{"id": "ne", "kind": "calls", "source": "p0f0s0", "target": "p3f1s0"}]}),
+    ];
+    for p in writes {
+        at = apply(&at, &patch_of(p)).unwrap();
+        assert!(is_local(&at), "{:?}", at.layout_diagnostics);
+    }
+    let nodes: BTreeSet<&str> = at.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let edges: BTreeSet<&str> = at.graph.edges.iter().map(|e| e.id.as_str()).collect();
+    for (area, plan) in &at.layered_plans {
+        let virtuals: BTreeSet<&str> = plan.dummies.keys().map(String::as_str).collect();
+        for edge in plan.borders.keys().chain(plan.sides.keys()) {
+            assert!(edges.contains(edge.as_str()), "{area}: border of {edge}");
+        }
+        for rank in &plan.ranks {
+            for x in rank {
+                assert!(
+                    nodes.contains(x.as_str()) || virtuals.contains(x.as_str()),
+                    "{area}: {x} in a rank"
+                );
+            }
+        }
+        for c in &plan.chains {
+            for x in [&c.source, &c.target] {
+                assert!(
+                    nodes.contains(x.as_str()) || virtuals.contains(x.as_str()),
+                    "{area}: chain end {x}"
+                );
+            }
+        }
+    }
+    // The same graph laid out fresh.
+    let source = at.source_graph.as_deref().unwrap_or(&at.graph).clone();
+    let fresh = arqlet_runtime::import_graph_with(source, 1000, &plain_options(false)).unwrap();
+    let (a_hard, f_hard) = (hard(&at), hard(&fresh));
+    assert!(a_hard <= f_hard.max(hard(&s)), "{a_hard} against {f_hard}");
+    assert_eq!(hits(&at), 0);
+    // G1 to G4 of every result, and for the operations that keep the view (refine, a full patch) crossings and bends that stay near
+    // those of the drawing they started from (the in-place drawing is not a redraw: it has more crossings than a fresh layout of
+    // the same graph, 20 against 8 here, and so has the default path's own warm chain, 11).
+    let (base_c, base_b) = crossings_bends(&at);
+    let both = |f: &dyn Fn(&Snapshot) -> Snapshot, what: &str, keeps_view: bool| {
+        let (x, y) = (f(&at), f(&fresh));
+        assert_valid(&x, what);
+        assert_valid(&y, what);
+        assert_eq!(hits(&x), 0, "{what}");
+        assert_eq!(hits(&y), 0, "{what}");
+        assert!(
+            hard(&x) <= hard(&y).max(a_hard),
+            "{what}: {} against {}",
+            hard(&x),
+            hard(&y)
+        );
+        if keeps_view {
+            let (xc, xb) = crossings_bends(&x);
+            assert!(
+                xc * 100 <= (base_c + 1) * 112 + 100 && xb * 100 <= (base_b + 1) * 112 + 100,
+                "{what}: crossings {xc} (before {base_c}), bends {xb} ({base_b})"
+            );
+        }
+        assert_eq!(x.routes.len(), y.routes.len(), "{what}");
+    };
+    both(
+        &|z| {
+            let closed =
+                arqlet_runtime::toggle_container(z, z.revision, z.layout_version, "p1").unwrap();
+            arqlet_runtime::toggle_container(&closed, closed.revision, closed.layout_version, "p1")
+                .unwrap()
+        },
+        "toggle",
+        false,
+    );
+    both(
+        &|z| {
+            let mut z = z.clone();
+            z.options.local_toggle = true;
+            arqlet_runtime::toggle_container(&z, z.revision, z.layout_version, "p5").unwrap()
+        },
+        "localToggle",
+        false,
+    );
+    both(
+        &|z| arqlet_runtime::refine_snapshot_with(z, z.revision, z.layout_version, 1).unwrap(),
+        "refine",
+        true,
+    );
+    both(
+        &|z| {
+            let mut z = z.clone();
+            z.options.local_patch = false;
+            apply(
+                &z,
+                &patch_of(
+                    json!({"edges": [{"id": "fp", "kind": "calls", "source": "p1f0s0", "target": "p4f2s1"}]}),
+                ),
+            )
+            .unwrap()
+        },
+        "full patch",
+        true,
     );
 }

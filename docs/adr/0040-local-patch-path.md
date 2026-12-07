@@ -326,11 +326,24 @@ Branch `local-patch-plain-431`, tests `crates/runtime/tests/local_patch_plain.rs
    the gates of `localToggle` (shared lines, through-box, hugs, line-node hits, geometry issues, ends at their ports), the work
    budget (`patch_budget`, its message names router, construction and nudge steps), and `N of M routes had to be repaired` when more
    than a quarter of the routes of the touched areas (at least 8) needed the router.
-4. **Not built, scope of the next step (D).** A node that is added, moved or resized in a plain view changes the size of its container
+4. **Review fixes (2026-12-07).** (a) A write that keeps the drawing (a weight, kind or label change) asks the same gates as the in-place
+   layout first: `in_place_options_apply` (single pass, abstract routing, layered construction, hierarchical order, no
+   `separateContainers`, `regionChildPorts`, octilinear, force directed or `edgeRouting`, `regionPorts` and `singlePassReversed`
+   only where they apply) and the view gate of `property_only_applies` (no communities, groups, `partial`, `hidden`, node budget or
+   `nodeRows`); otherwise it declines, because an edge's kind and weight feed `octilinear_arrange` and `separate.rs`. Hidden kinds
+   decline for the same reason. (b) The stored plans are pruned after an in-place patch (`prune_plans`): nodes that went leave the
+   ranks, border and side nodes of removed edges go with their dummies, chains and reversed links of links no edge joins any more go;
+   empty ranks stay so that the rank numbers do not change. Test `the_plans_after_an_in_place_removal_hold_nothing_that_went` checks
+   the plans, then a toggle, a `localToggle`, a refine and a full patch against the same operation on a fresh layout of the same
+   graph (G1 to G4; refine and the full patch stay within 12 % of the drawing they start from in crossings and bends). (c) The
+   share of repaired routes that declines (a quarter, at least 8) is counted over the areas on the path of the new routes, not only
+   their home area (`too_many_repairs`, unit test at the threshold). (d) The clearance shortcut for a route that is as it was holds
+   only because no box moves in place: `debug_assert!` at the top of `complete_within`.
+5. **Not built, scope of the next step (D).** A node that is added, moved or resized in a plain view changes the size of its container
    and the order of the whole border contract, so it needs the area re-planned with the global hierarchical order of the view,
    free-slot placement among fixed boxes (step b of the ADR) and the widening of #440 for routes across areas (`widen` skips them
    now). Bus views stay declined by `applies`: they need `local_routes` for the view after `bars_to_lines` and a redraw of the bus
    lines of every affected bus (ADR 0029 C). Hubs (`hubRefs`) are still declined.
 
-Platform parity: `tools/platform-parity.mjs` has a chain of five patches in a plain view (across, self-loop, removed edge, weight,
-removed node), each required to be local and equal natively and in WASM.
+Platform parity: `tools/platform-parity.mjs` has a chain of six patches in a plain view (across, self-loop, removed edge, weight,
+re-ended edge, removed node), each required to give the same answer natively and in WASM (a decline counts as an answer).

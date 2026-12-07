@@ -517,6 +517,15 @@ fn complete_within(
     in_place: bool,
 ) -> Result<(Snapshot, Counts), String> {
     applies(graph, previous, options, in_place)?;
+    // The shortcut below (a route that is as it was keeps its clearance) holds only because no box moves in place.
+    debug_assert!(
+        !in_place
+            || input
+                .boxes
+                .iter()
+                .all(|(id, b)| previous.boxes.get(id).is_none_or(|p| p == b)),
+        "in place, no box moves"
+    );
     // Every area with children needs a plan: the construction builds from the plans' sections.
     let parents: BTreeSet<&str> = graph
         .nodes
@@ -673,7 +682,7 @@ fn complete_within(
                 points,
                 ..(*route).clone()
             };
-            // In place no box moved: a route that is as it was is as clear as it was.
+            // In place no box moved (asserted at the top of `complete_within`): a route that is as it was is as clear as it was.
             if in_place
                 && candidate.points.len() == route.points.len()
                 && candidate
@@ -774,11 +783,13 @@ fn complete_within(
     // The size of the work: the routes of every area with a route to build, and of the areas laid out again.
     let area_routes = {
         let mut areas: BTreeSet<Option<&str>> = rebuilt.clone();
-        areas.extend(
-            affected
-                .iter()
-                .filter_map(|id| edge_area.get(id.as_str()).copied()),
-        );
+        // A route across containers runs in every area of its path: those are the areas it touches.
+        for id in affected.iter() {
+            match edge_path.get(id.as_str()) {
+                Some(path) => areas.extend(path.iter().copied()),
+                None => areas.extend(edge_area.get(id.as_str()).copied()),
+            }
+        }
         edge_area.values().filter(|a| areas.contains(a)).count()
     };
     // The work budget: relative to the routes of the touched areas (moved, or with a route to draw).
@@ -2048,19 +2059,98 @@ fn runs_through<'a>(route: &Route, boxes: &[(&'a str, &Rect)]) -> Option<&'a str
     None
 }
 
-/// Provisional (`localPatch`, ADR 0040 step 4, #431, #257): a patch of a plain layered view (one that does not lift its edges)
-/// whose nodes keep their boxes, laid out in place. Edges may join nodes of different containers; nodes may have gone (their
-/// boxes stay empty); no node is new, moved or resized. No box moves, so no area grows or is pushed and the border contract of
-/// every container holds: what crosses a container's border and did not change keeps its route, a new edge across containers
-/// gains a crossing of every border on its path (built from the plans' sections where the plans know it, else by the router
-/// around the routes that stay), a removed one loses its. The ports of the nodes that got new edges are resolved again (the
-/// routes of their other edges are re-attached with a jog, or built again). `Err` says why the drawing was not continued; the
-/// caller lays the view out as it does without the option.
-pub fn patch_in_place(
+/// More than a quarter of the routes of the areas the change touched (at least 8, so a small area may repair two) were drawn by
+/// the router: the drawing is not continued, it is laid out again.
+fn too_many_repairs(repaired: usize, area_routes: usize) -> bool {
+    repaired * 4 > area_routes.max(8)
+}
+
+/// Drops from the stored plans what the graph no longer has (ADR 0040 step 4): the nodes that went, the border and side nodes of
+/// removed edges, and the chains (with their dummies) and reversed links of links that no edge joins any more. Ranks keep their
+/// places (an empty rank stays, so that the rank numbers and the neighbours of the others do not change). Without this a removed
+/// edge's chain or border would stay in the plan and be read as the plan of an edge that is not there (`port_keys`, `end_sides`,
+/// the hierarchical order of a later layout, `localToggle`).
+fn prune_plans(plans: &mut LayeredPlans, graph: &Graph) {
+    let alive: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+    let parent_of: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    // The child of `area` that holds `id` (the node itself where it is one).
+    let child_in = |id: &str, area: Option<&str>| -> Option<String> {
+        let mut at = id;
+        for _ in 0..=parent_of.len() {
+            let up = parent_of.get(at).copied()?;
+            if up == area {
+                return Some(at.to_string());
+            }
+            at = up?;
+        }
+        None
+    };
+    // The links between children that an edge still joins, by area, in the orientation of the edge.
+    let mut links: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for e in graph.edges.iter() {
+        let Some(t) = e.target.as_deref() else {
+            continue;
+        };
+        let home = path_of(&parent_of, e.source.as_str(), t)[0];
+        if let (Some(a), Some(b)) = (child_in(&e.source, home), child_in(t, home)) {
+            links
+                .entry(home.unwrap_or("<root>").to_string())
+                .or_default()
+                .insert((a, b));
+        }
+    }
+    for (area, plan) in plans.iter_mut() {
+        plan.borders.retain(|edge, _| edges.contains(edge.as_str()));
+        plan.sides.retain(|edge, _| edges.contains(edge.as_str()));
+        let mut keep: BTreeSet<String> = plan
+            .borders
+            .values()
+            .chain(plan.sides.values())
+            .cloned()
+            .collect();
+        let none = BTreeSet::new();
+        let joined = links.get(area).unwrap_or(&none);
+        let linked = |a: &String, b: &String| {
+            joined.contains(&(a.clone(), b.clone())) || joined.contains(&(b.clone(), a.clone()))
+        };
+        let dummies = plan.dummies.clone();
+        let real = |x: &String| !dummies.contains_key(x);
+        plan.chains.retain(|(a, b), _| {
+            let ends = |x: &String| {
+                if real(x) {
+                    alive.contains(x.as_str())
+                } else {
+                    keep.contains(x)
+                }
+            };
+            ends(a) && ends(b) && (!(real(a) && real(b)) || linked(a, b))
+        });
+        plan.reversed_links.retain(|(a, b)| {
+            alive.contains(a.as_str()) && alive.contains(b.as_str()) && linked(a, b)
+        });
+        for ds in plan.chains.values() {
+            keep.extend(ds.iter().cloned());
+        }
+        plan.dummies.retain(|d, _| keep.contains(d));
+        for rank in plan.ranks.iter_mut() {
+            rank.retain(|x| alive.contains(x.as_str()) || keep.contains(x));
+        }
+    }
+}
+
+/// The options half of `patch_in_place`, also asked before a patch that keeps the drawing (a write that changes only an edge's
+/// kind, weight or label): those are read by `octilinear_arrange` and the per-container layout, so the drawing is kept only
+/// where the layered pipeline alone made it.
+pub fn in_place_options_apply(
     graph: &Graph,
     previous: &Snapshot,
     options: &LayoutOptions,
-) -> Result<Snapshot, String> {
+) -> Result<(), String> {
     if !(options.single_pass
         && options.abstract_routing
         && options.layered_construction
@@ -2078,9 +2168,31 @@ pub fn patch_in_place(
     if options.single_pass_reversed && crate::mirror::uniform_reversal(graph, options).is_some() {
         return Err("the view flows against its axis (singlePassReversed)".into());
     }
+    if options.octilinear_refine || options.force_directed || options.edge_routing.is_some() {
+        return Err(
+            "the view uses another strategy (octilinear, force directed or edge routing)".into(),
+        );
+    }
     if previous.layered_plans.is_empty() {
         return Err("the earlier drawing has no layered plans".into());
     }
+    Ok(())
+}
+
+/// Provisional (`localPatch`, ADR 0040 step 4, #431, #257): a patch of a plain layered view (one that does not lift its edges)
+/// whose nodes keep their boxes, laid out in place. Edges may join nodes of different containers; nodes may have gone (their
+/// boxes stay empty); no node is new, moved or resized. No box moves, so no area grows or is pushed and the border contract of
+/// every container holds: what crosses a container's border and did not change keeps its route, a new edge across containers
+/// gains a crossing of every border on its path (built from the plans' sections where the plans know it, else by the router
+/// around the routes that stay), a removed one loses its. The ports of the nodes that got new edges are resolved again (the
+/// routes of their other edges are re-attached with a jog, or built again). `Err` says why the drawing was not continued; the
+/// caller lays the view out as it does without the option.
+pub fn patch_in_place(
+    graph: &Graph,
+    previous: &Snapshot,
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
+    in_place_options_apply(graph, previous, options)?;
     let known: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
     // The plan of an area that still has children (a container that lost all of them is a box now).
     let holders: BTreeSet<&str> = graph
@@ -2099,6 +2211,8 @@ pub fn patch_in_place(
             ))
         })
         .collect();
+    let mut plans = plans;
+    prune_plans(&mut plans, graph);
     let boxes: BTreeMap<String, Rect> = previous
         .boxes
         .iter()
@@ -2200,7 +2314,7 @@ pub fn patch_in_place(
         true,
     )?;
     // The share of routes the repair had to draw is judged against the routes of the areas the change touched.
-    if counts.repaired * 4 > counts.area_routes.max(8) {
+    if too_many_repairs(counts.repaired, counts.area_routes) {
         return Err(format!(
             "{} of {} routes had to be repaired",
             counts.repaired, counts.area_routes
@@ -2216,6 +2330,19 @@ pub fn patch_in_place(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_repair_threshold_is_a_quarter_of_the_touched_routes_with_a_floor_of_eight() {
+        use super::too_many_repairs as over;
+        // At the floor: 2 of 8 is allowed, 3 is not (a small area).
+        assert!(!over(0, 0) && !over(2, 0) && !over(2, 8) && over(3, 8));
+        // Above it, a quarter: 25 of 100 is allowed, 26 is not.
+        assert!(!over(25, 100) && over(26, 100));
+        assert!(!over(250, 1000) && over(251, 1000));
+        // The count is of the routes of the areas on the path, not of the whole drawing: the same repairs against a larger count
+        // pass, which is why a route across containers counts every area it runs in.
+        assert!(over(26, 100) && !over(26, 104));
+    }
+
     use super::*;
 
     fn route(id: &str, points: &[(f64, f64)]) -> Route {
