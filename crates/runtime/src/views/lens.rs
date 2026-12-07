@@ -205,7 +205,10 @@ impl View {
         let name = request["lens"].as_str().unwrap_or_default();
         // Provisional (#376): `lensDef` is a definition (the lens travels with the view's descriptor and needs no registry) or `true`
         // (the registered definition, embedded in the descriptor).
-        let given = request.get("lensDef").filter(|d| !d.is_null());
+        // `null` and `false` mean no `lensDef` (the registry is used), as the clients' `lensDef ? ... : ...` does.
+        let given = request
+            .get("lensDef")
+            .filter(|d| !d.is_null() && **d != json!(false));
         let (definition, embedded) = match given {
             Some(given @ Value::Object(_)) => {
                 crate::overview::check_lens(name, given).map_err(failed)?;
@@ -732,7 +735,17 @@ impl View {
         if lens["key"].as_str() != Some(key.as_str()) {
             return Err(bad("the lens key is not that of its definition"));
         }
-        let embedded = snap["descriptor"].get("lensDef").is_some();
+        // An embedded lens is the snapshot's own: its `lensDef` must be the lens's definition (canonical forms equal), never another.
+        let embedded = match snap["descriptor"].get("lensDef") {
+            None => false,
+            Some(embedded @ Value::Object(_)) => {
+                if canonical(embedded) != canonical(definition) {
+                    return Err(bad("the descriptor's lensDef is not the lens's definition"));
+                }
+                true
+            }
+            Some(_) => return Err(bad("the descriptor's lensDef must be a lens definition")),
+        };
         if let Some(held) = source.lenses.get(name).filter(|_| !embedded) {
             if Source::lens_key(held) != key {
                 return Err(failed(format!(
@@ -756,7 +769,7 @@ impl View {
             .lenses
             .get(name)
             .filter(|_| !embedded)
-            .map_or_else(|| Arc::new(definition.clone()), Arc::clone);
+            .map_or_else(|| Arc::new(canonical(definition)), Arc::clone);
         let state = Self::state_of_lens(descriptor, name, &key, shared, revision)?;
         let state_overview = &snap["overview"]["state"];
         let drawing = snap["overview"].get("drawing").filter(|d| !d.is_null());

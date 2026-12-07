@@ -105,7 +105,7 @@ export interface OpenLensViewOptions {
   /**
    * Provisional (#376): the lens travels with the view. A definition (checked as the registry checks one; the source's registry is not asked and may hold another
    * definition under the name) or `true` (the registered definition is embedded). The descriptor and the snapshot then carry `lensDef` and the view opens from
-   * them on a source without the registry. Without it the descriptor names the lens by `lensKey` alone, as before, and needs the registry.
+   * them on a source without the registry. `false` or `null` is the same as leaving it out. Next to a `descriptor` it is refused. Without it the descriptor names the lens by `lensKey` alone, as before, and needs the registry.
    */
   lensDef?: LensDefinition | true;
   /** Lays this overview out at once (the request of an `overview` without `graph`, `lens` and `lenses`); the answer holds it. Without it the view holds nothing until its first `overview`. */

@@ -1133,13 +1133,18 @@ impl View {
             "options",
             "layout",
             "lens",
+            "lensDef",
             "selection",
             "catchUp",
             "layoutOn",
         ]
         .into_iter()
-        .find(|f| request.get(*f).is_some_and(|x| !x.is_null()))
-        {
+        // `lensDef: false` means no `lensDef`, as `null` does.
+        .find(|f| {
+            request
+                .get(*f)
+                .is_some_and(|x| !x.is_null() && !(*f == "lensDef" && x == &json!(false)))
+        }) {
             return Err(failed(format!(
                 "`{field}` next to a descriptor: the descriptor holds it, send one or the other"
             )));

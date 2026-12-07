@@ -1152,3 +1152,112 @@ fn a_lens_in_a_descriptor_that_is_not_the_one_named_is_refused_explicitly() {
     let stale = parse(&store.open_view(source, &json!({"descriptor": descriptor}).to_string()));
     assert_eq!(stale["stale"], true, "{stale}");
 }
+
+#[test]
+fn lens_def_next_to_a_descriptor_is_refused_not_dropped() {
+    let store = SharedViewStore::default();
+    let source = open_bare_source(&store);
+    let (view, _) = open_lens(
+        &store,
+        source,
+        json!({"lens": "modules", "lensDef": lenses()["modules"]}),
+    );
+    let descriptor = run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone();
+    let r = parse(&store.open_view(
+        source,
+        &json!({"descriptor": descriptor, "lensDef": lenses()["folders"]}).to_string(),
+    ));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("lensDef"), "{r}");
+    // `false` is no `lensDef`: the descriptor opens.
+    let (_, ok) = open_lens(
+        &store,
+        source,
+        json!({"descriptor": descriptor, "lensDef": false}),
+    );
+    assert_eq!(ok["ok"], true);
+}
+
+#[test]
+fn a_reordered_definition_has_the_same_key_and_false_means_the_registry() {
+    let store = SharedViewStore::default();
+    let source = open_bare_source(&store);
+    let registered = open_source(&store, json!({"id": "g"}));
+    let def = lenses()["modules"].clone();
+    // The same definition with its keys in another order (the text of the request differs).
+    let text = serde_json::to_string(&def).unwrap();
+    let mut reordered: Value = serde_json::from_str(&text).unwrap();
+    let object = reordered.as_object_mut().unwrap();
+    let entries: Vec<_> = std::mem::take(object).into_iter().rev().collect();
+    for (k, v) in entries {
+        object.insert(k, v);
+    }
+    let keys = [def.clone(), reordered].map(|d| {
+        let (view, answer) = open_lens(&store, source, json!({"lens": "modules", "lensDef": d}));
+        let described = run(&store, view, json!({"op": "descriptor"}));
+        (
+            answer["lensKey"].clone(),
+            described["viewKey"].clone(),
+            described["descriptor"].clone(),
+        )
+    });
+    assert_eq!(keys[0], keys[1]);
+    // `lensDef: false` is the registry's lens, as without it; on a source without the registry it is the same refusal.
+    let (a, _) = open_lens(
+        &store,
+        registered,
+        json!({"lens": "modules", "lensDef": false}),
+    );
+    let (b, _) = open_lens(&store, registered, json!({"lens": "modules"}));
+    assert_eq!(
+        run(&store, a, json!({"op": "descriptor"}))["viewKey"],
+        run(&store, b, json!({"op": "descriptor"}))["viewKey"]
+    );
+    let r = parse(&store.open_view(
+        source,
+        &json!({"lens": "nope", "lensDef": false}).to_string(),
+    ));
+    assert!(
+        r["error"].as_str().unwrap().contains("not registered"),
+        "{r}"
+    );
+    // A `lensDef` in a descriptor without `lensKey` is refused.
+    let mut descriptor = keys[0].2.clone();
+    descriptor.as_object_mut().unwrap().remove("lensKey");
+    let r = parse(&store.open_view(source, &json!({"descriptor": descriptor}).to_string()));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("lensKey"), "{r}");
+}
+
+#[test]
+fn a_snapshot_whose_descriptor_lens_def_is_not_its_lens_is_refused() {
+    let store = SharedViewStore::default();
+    let source = open_bare_source(&store);
+    let (view, _) = open_lens(
+        &store,
+        source,
+        json!({"lens": "modules", "lensDef": lenses()["modules"]}),
+    );
+    run(&store, view, overview_request(json!({})));
+    let snapshot = run(&store, view, json!({"op": "exportLens"}))["snapshot"].clone();
+    for (what, value) in [
+        ("another lens", lenses()["folders"].clone()),
+        ("not an object", json!(true)),
+    ] {
+        let mut broken = snapshot.clone();
+        broken["descriptor"]["lensDef"] = value;
+        let r = parse(&store.open_view(source, &json!({"snapshot": broken}).to_string()));
+        assert_eq!(r["ok"], false, "{what}: {r}");
+        assert!(
+            r["error"].as_str().unwrap().contains("lensDef"),
+            "{what}: {r}"
+        );
+    }
+    // A reordered but equal definition is the same lens.
+    let mut same = snapshot.clone();
+    let def = same["descriptor"]["lensDef"].as_object().unwrap().clone();
+    let reversed: serde_json::Map<String, Value> = def.into_iter().rev().collect();
+    same["descriptor"]["lensDef"] = Value::Object(reversed);
+    let (_, answer) = open_lens(&store, source, json!({"snapshot": same}));
+    assert_eq!(answer["restored"], true);
+}

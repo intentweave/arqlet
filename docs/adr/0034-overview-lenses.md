@@ -201,6 +201,10 @@ where the registry held that definition. Now the lens can travel with the descri
   helper that fills `lensDef`.
 - **Errors, never a fallback.** A `lensDef` that is not a lens, one whose key is not `lensKey`, `lensDef` or `lensKey` without a `lens` name, and a `lensDef` that is neither
   a definition nor `true` are refused; a descriptor without `lensDef` whose lens the registry lacks or holds under another key is refused as before.
+- **`lensDef: null` and `lensDef: false` mean no `lensDef`** (the registry is used), in the engine and in the JS clients alike; `lensDef` next to a `descriptor` is refused
+  (the descriptor holds it). A snapshot's `descriptor.lensDef` must equal the snapshot's lens definition (canonical forms, so key order does not matter) and be an object, else it is refused.
+- **Embedded lenses are per view, not shared.** A registered lens is one `Arc` that every view of it shares; a `lensDef` is a copy per view (memory), and each open of a descriptor,
+  snapshot or `lensDef` checks and hashes the definition again. A per-lens cache waits for a measured need.
 - Tests (`lens_views::`): a view given its definition answers what the registered lens answers (threads 1 and 4), the descriptor and the snapshot round trip on a source
   with an empty or a different registry, A, B, A by descriptor equals fresh views, the refusals above.
 - Not part of it: the per-lens cache (needs a measured need) and a session-level `lens` that is a definition (the session keeps its registry).

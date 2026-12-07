@@ -303,6 +303,10 @@ test('a lens view opened with lensDef carries the lens in its descriptor and sna
   assert.equal(named.descriptor.lensDef, undefined);
   await assert.rejects(bare.openView({descriptor: named.descriptor}), /not registered/);
   await assert.rejects(registered.openView({lens: 'by5', lensDef: {groups: {}, nonsense: 1}}));
+  // `lensDef` next to a descriptor is refused, not dropped; `false` is no `lensDef`.
+  await assert.rejects(bare.openView({descriptor: described.descriptor, lensDef: lenses.by3}), /lensDef/);
+  const viaFalse = await registered.openView({lens: 'by5', lensDef: false});
+  assert.equal((await viaFalse.descriptor()).descriptor.lensDef, undefined);
 });
 
 // Provisional (#376): find and details of a lens view are in the lens's terms; a query is answered by the source.
