@@ -89,6 +89,7 @@ fn detection(algorithm: CommunityAlgorithm) -> Detection {
     Detection {
         algorithm,
         resolution: 1.,
+        max_links: None,
     }
 }
 

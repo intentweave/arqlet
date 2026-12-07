@@ -771,13 +771,14 @@ fn toggled_with(s: &Value, id: &str, threads: u64) -> Value {
 }
 
 #[test]
-fn local_toggle_auto_is_omitted_when_off() {
+fn local_toggle_auto_is_omitted_when_on_and_kept_when_off() {
     let s = import(json!({"localToggle": true}));
+    // On by default (ADR 0037, accepted): the default is omitted, an explicit `false` (the opt-out) is kept.
     assert!(s["options"].get("localToggleAuto").is_none());
     let off = import(json!({"localToggleAuto": false}));
-    assert!(off["options"].get("localToggleAuto").is_none());
+    assert_eq!(off["options"]["localToggleAuto"], false);
     let on = import(json!({"localToggleAuto": true}));
-    assert_eq!(on["options"]["localToggleAuto"], true);
+    assert!(on["options"].get("localToggleAuto").is_none());
 }
 
 #[test]
@@ -790,7 +791,7 @@ fn auto_tries_the_local_path_inside_the_window_and_gives_the_output_of_local_tog
         json!({"localToggle": true, "localToggleWiden": true}),
     );
     // The import is the one of today (the option acts on `toggle` only).
-    let plain = start(&graph, 1, json!({}));
+    let plain = start(&graph, 1, json!({"localToggleAuto": false}));
     assert!(rule_of(&plain), "the view must lie inside the window");
     assert!(
         (1000..2000).contains(&plain["routes"].as_array().unwrap().len()),
@@ -805,7 +806,7 @@ fn auto_tries_the_local_path_inside_the_window_and_gives_the_output_of_local_tog
         assert_eq!(without_options(&a), without_options(&f), "toggle {id}");
         tried += usize::from(diagnostic(&a, "Local toggle").is_some());
         // The snapshot keeps the options it was asked with, not those the rule tried it with.
-        assert_eq!(a["options"]["localToggleAuto"], true);
+        assert!(a["options"].get("localToggleAuto").is_none());
         assert!(a["options"].get("localToggle").is_none());
         assert!(a["options"].get("localToggleWiden").is_none());
     }
@@ -815,7 +816,7 @@ fn auto_tries_the_local_path_inside_the_window_and_gives_the_output_of_local_tog
 #[test]
 fn auto_outside_the_window_is_the_default_layout() {
     // Small view: the estimated full layout is a few milliseconds.
-    let (mut a, mut p) = (import(json!({"localToggleAuto": true})), import(json!({})));
+    let (mut a, mut p) = (import(json!({})), import(json!({"localToggleAuto": false})));
     for id in ["p0", "p1", "p0"] {
         a = toggled(&a, id);
         p = toggled(&p, id);
@@ -824,12 +825,12 @@ fn auto_outside_the_window_is_the_default_layout() {
     }
     // Dense view: everything open puts the estimate above the window.
     let graph = wide_graph();
-    let a = start(
+    let a = start(&graph, 1, json!({"levelOfDetail": {"depth": 99}}));
+    let p = start(
         &graph,
         1,
-        json!({"localToggleAuto": true, "levelOfDetail": {"depth": 99}}),
+        json!({"localToggleAuto": false, "levelOfDetail": {"depth": 99}}),
     );
-    let p = start(&graph, 1, json!({"levelOfDetail": {"depth": 99}}));
     let a = toggled_with(&a, "p3", 1);
     let p = toggled_with(&p, "p3", 1);
     assert!(!rule_of(&a), "the opened view must lie above the window");
@@ -884,7 +885,7 @@ fn the_wide_view_is_inside_the_window() {
 fn an_attempt_that_declines_falls_back_to_the_default_layout_and_keeps_the_options() {
     let graph = wide_graph();
     let asked = start(&graph, 1, json!({"localToggleAuto": true}));
-    let plain = start(&graph, 1, json!({}));
+    let plain = start(&graph, 1, json!({"localToggleAuto": false}));
     let mut declined = None;
     for id in ["p0", "p5", "p17", "p30"] {
         arqlet_layout::set_local_toggle_budget_total(Some(0));
@@ -925,10 +926,10 @@ fn local_toggle_with_auto_always_tries() {
 /// Inside the window, with `extra` the local path does not apply (or is declined anyway): the toggle is the default's.
 fn auto_skips_with(extra: Value) {
     let graph = wide_graph();
-    let mut with = extra.clone();
-    with["localToggleAuto"] = json!(true);
-    let a = start(&graph, 1, with);
-    let p = start(&graph, 1, extra.clone());
+    let mut off = extra.clone();
+    off["localToggleAuto"] = json!(false);
+    let a = start(&graph, 1, extra.clone());
+    let p = start(&graph, 1, off);
     let (a, p) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
     assert_eq!(without_options(&a), without_options(&p), "{extra}");
     assert!(diagnostic(&a, "Local toggle").is_none(), "{extra}");
@@ -958,9 +959,9 @@ fn auto_skips_with_pins() {
 fn auto_with_separate_containers_is_the_default_layout() {
     let graph = wide_graph();
     let extra = json!({"separateContainers": true, "crossingEdges": "individual"});
-    let mut with = extra.clone();
-    with["localToggleAuto"] = json!(true);
-    let (a, p) = (start(&graph, 1, with), start(&graph, 1, extra));
+    let mut off = extra.clone();
+    off["localToggleAuto"] = json!(false);
+    let (a, p) = (start(&graph, 1, extra), start(&graph, 1, off));
     let (a, p) = (toggled_with(&a, "p0", 1), toggled_with(&p, "p0", 1));
     assert_eq!(without_options(&a), without_options(&p));
     assert!(diagnostic(&a, "Local toggle").is_none());
@@ -1030,8 +1031,8 @@ fn pairs_graph(n: usize) -> Value {
 fn a_chain_crossing_the_edge_of_the_window_follows_the_rule_per_toggle() {
     // 70 packages: collapsed 2 415 routes (estimated 1.4 s, inside); opening p0 adds 780 routes (above 2.2 s).
     let graph = pairs_graph(70);
-    let auto = start(&graph, 1, json!({"localToggleAuto": true}));
-    let plain = start(&graph, 1, json!({}));
+    let auto = start(&graph, 1, json!({}));
+    let plain = start(&graph, 1, json!({"localToggleAuto": false}));
     assert!(rule_of(&auto));
     // Expand: the new view is above the window, the toggle is the default's.
     let (a, p) = (toggled_with(&auto, "p0", 1), toggled_with(&plain, "p0", 1));

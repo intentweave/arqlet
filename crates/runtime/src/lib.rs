@@ -206,7 +206,7 @@ pub fn structured<'a>(
         given,
         options.communities,
         &hubs_of(&options.community_hubs),
-        &detection_of(options.community_algorithm, options.community_resolution)?,
+        &detection_of(options)?,
     )?;
     // Containers shown in part (`reveal`): the children not shown gathered in a rest.
     let view: Cow<'a, Graph> = if options.partial.is_empty() {
@@ -242,6 +242,7 @@ pub fn community_groups(
         community_hubs: options.community_hubs.clone(),
         community_algorithm: options.community_algorithm,
         community_resolution: options.community_resolution,
+        community_links: options.community_links,
         ..LayoutOptions::default()
     };
     let view = structured(graph, &structure_only)?;
@@ -292,9 +293,9 @@ pub fn community_groups(
 /// How `communities` finds them (#237): the algorithm and the resolution (1 when unset; else a finite number > 0), for
 /// the layout crate.
 pub(crate) fn detection_of(
-    algorithm: arqlet_model::CommunityAlgorithm,
-    resolution: Option<f64>,
+    options: &LayoutOptions,
 ) -> Result<arqlet_layout::overview::Detection, String> {
+    let (algorithm, resolution) = (options.community_algorithm, options.community_resolution);
     let resolution = resolution.unwrap_or(1.);
     if !(resolution.is_finite() && resolution > 0.) {
         return Err("communityResolution must be a number > 0".into());
@@ -302,6 +303,7 @@ pub(crate) fn detection_of(
     Ok(arqlet_layout::overview::Detection {
         algorithm,
         resolution,
+        max_links: options.community_links,
     })
 }
 
@@ -598,6 +600,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.community_hubs,
         options.community_algorithm,
         options.community_resolution,
+        options.community_links,
         // What is shown in part is derived from the structure (`structure_of`), except under a compacting filter, which
         // removes nodes after the rests are made.
         if options.hidden.compacts() {
@@ -873,6 +876,9 @@ fn detail_reset(options: &LayoutOptions) -> Option<LayoutOptions> {
         if chosen.hub_refs.is_some() && chosen.hub_refs == out.hub_refs {
             out.hub_refs = None;
         }
+        if chosen.community_links.is_some() && chosen.community_links == out.community_links {
+            out.community_links = None;
+        }
     }
     out.level_of_detail.as_mut()?.detail_chosen = None;
     Some(out)
@@ -1034,6 +1040,17 @@ fn prepare_selection_searching(
     base: &LayoutOptions,
     goal: Goal,
 ) -> Result<PreparedImport, String> {
+    // Provisional (#469): the budget the clusters of a division the search chooses are divided by again where opening one alone
+    // would draw more routes than it allows. Only where the search derives the division (no `communities` of the options' own,
+    // so that a division the user chose stays as flat as they made it, and `detail_reset` can take back what is recorded) and
+    // with no `communityLinks` of their own.
+    let links_budget: Option<usize> = (base.communities == 0 && base.community_links.is_none())
+        .then(|| match goal {
+            Goal::Edges(budget) => Some(budget),
+            Goal::Estimate { .. } => base.level_of_detail.as_ref().and_then(|l| l.edges),
+        })
+        .flatten()
+        .filter(|&links| links > 0);
     let candidate = |communities: Option<usize>| -> LayoutOptions {
         let derived = match communities {
             Some(communities) => Some(LayoutOptions {
@@ -1043,7 +1060,11 @@ fn prepare_selection_searching(
             None => budget_communities(base),
         };
         let options = derived.as_ref().unwrap_or(base);
-        resolve_lift_edges(&graph_in, options).unwrap_or_else(|| options.clone())
+        let mut options = resolve_lift_edges(&graph_in, options).unwrap_or_else(|| options.clone());
+        if options.communities > 0 {
+            options.community_links = links_budget.or(options.community_links);
+        }
+        options
     };
     // The most children of any container (the top level too): below that nothing is divided.
     let mut children: BTreeMap<Option<&str>, usize> = BTreeMap::new();
@@ -1173,6 +1194,9 @@ fn prepare_selection_searching(
     if let PreparedImport::Projected { options, key, .. } = &mut chosen {
         if options.communities == 0 && widest >= 3 {
             options.communities = widest;
+            // The same division budget as a candidate with communities has, so that a container that outgrows the threshold
+            // later (a patch) is divided as an import of the changed graph with these options divides it.
+            options.community_links = links_budget.or(options.community_links);
             *key = structure_key(options);
         }
     }
@@ -1825,6 +1849,11 @@ fn record_detail(prepared: &mut PreparedImport, options: &LayoutOptions, user: &
                         communities: (user.communities == 0 && chosen.communities > 0)
                             .then_some(chosen.communities),
                         hub_refs: tier_hub_refs.then_some(chosen.hub_refs).flatten(),
+                        community_links: (user.community_links.is_none()
+                            && user.communities == 0
+                            && chosen.communities > 0)
+                            .then_some(chosen.community_links)
+                            .flatten(),
                     };
                     level.detail_chosen = (choice != Default::default()).then_some(choice);
                 }

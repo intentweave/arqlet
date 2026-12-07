@@ -805,10 +805,7 @@ fn restructure(
             }
         }
         let hubs = crate::hubs_of(&snapshot.options.community_hubs);
-        let detection = crate::detection_of(
-            snapshot.options.community_algorithm,
-            snapshot.options.community_resolution,
-        )?;
+        let detection = crate::detection_of(&snapshot.options)?;
         let taken = |id: &str| unified(id).is_some();
         for (&c, &slot) in &affected {
             let list = &members[slot];
