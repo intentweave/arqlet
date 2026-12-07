@@ -886,6 +886,8 @@ pub struct ViewState {
     pub lens_key: Option<String>,
     /// Provisional (#430): the lens definition of a lens view, copied from the source's registry at its opening.
     pub lens_def: Option<Arc<Value>>,
+    /// Provisional (#376): the descriptor carries `lens_def` (`lensDef`), so the view does not depend on the source's lens registry.
+    pub lens_embedded: bool,
     /// Provisional (#430): the last `overview` request of a lens view (without graph, lens, places or per-answer flags).
     pub overview: Option<Value>,
     /// Provisional (#356): the node a lens view looks at: the last `focus` an `overview` request gave it (`null` clears it). Kept
@@ -1170,7 +1172,7 @@ impl View {
         // `focus` and `depth` are fields of a lens descriptor only (its state_of_lens); a layered one refuses them.
         let lens_descriptor = map.get("lensKey").and_then(Value::as_str).is_some()
             && map.get("lens").and_then(Value::as_str).is_some();
-        const KNOWN: [&str; 14] = [
+        const KNOWN: [&str; 15] = [
             "descriptorVersion",
             "source",
             "sourceRevision",
@@ -1184,6 +1186,7 @@ impl View {
             "catchUp",
             "layoutOn",
             "lensKey",
+            "lensDef",
             "overview",
         ];
         if let Some(extra) = map.keys().find(|k| {
@@ -1264,6 +1267,7 @@ impl View {
             },
             lens_key: None,
             lens_def: None,
+            lens_embedded: false,
             overview: None,
             focus: None,
             depth: None,

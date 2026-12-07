@@ -978,3 +978,177 @@ fn a_lens_descriptor_with_a_focus_opens() {
     let (_, answer) = open_lens(&store, source, json!({"descriptor": descriptor}));
     assert_eq!(answer["ok"], json!(true), "{answer}");
 }
+
+// ---- #376: the lens travels in the view descriptor (`lensDef`); the source's registry is not needed ----
+
+/// A source that holds no lens.
+fn open_bare_source(store: &SharedViewStore) -> u64 {
+    let answer = parse(&store.open_source(&json!({"graph": graph(), "id": "g"}).to_string()));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    answer["source"].as_u64().unwrap()
+}
+
+fn another_modules() -> Value {
+    json!({"op": "lenses", "lenses": {"modules": {"groups": {"n0": ["x"]}}}})
+}
+
+#[test]
+fn a_lens_given_by_definition_answers_what_the_registered_lens_answers() {
+    let store = SharedViewStore::default();
+    let registered = open_source(&store, json!({"id": "g"}));
+    let bare_source = open_bare_source(&store);
+    for name in ["folders", "modules", "deep"] {
+        for threads in [1, 4] {
+            let (a, _) = open_lens(&store, registered, json!({"lens": name}));
+            let (b, answer) = open_lens(
+                &store,
+                bare_source,
+                json!({"lens": name, "lensDef": lenses()[name]}),
+            );
+            assert_eq!(answer["lens"], name);
+            for extra in [
+                json!({"threads": threads}),
+                json!({"threads": threads, "start": {"settle": 10}}),
+                json!({"threads": threads, "focus": "n7"}),
+            ] {
+                let got = run(&store, b, overview_request(extra.clone()));
+                let want = run(&store, a, overview_request(extra.clone()));
+                assert_eq!(got["ok"], true, "{got}");
+                assert_eq!(bare(got), bare(want), "{name}, {extra}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_descriptor_carries_the_lens_and_opens_where_the_registry_is_empty() {
+    let store = SharedViewStore::default();
+    let registered = open_source(&store, json!({"id": "g"}));
+    let bare_source = open_bare_source(&store);
+    let (view, _) = open_lens(
+        &store,
+        registered,
+        json!({"lens": "modules", "lensDef": lenses()["modules"]}),
+    );
+    let d = run(&store, view, json!({"op": "descriptor"}));
+    let descriptor = d["descriptor"].clone();
+    assert_eq!(descriptor["lensDef"], lenses()["modules"]);
+    // `true` embeds the registered definition: the same descriptor, the same key.
+    let (view2, _) = open_lens(
+        &store,
+        registered,
+        json!({"lens": "modules", "lensDef": true}),
+    );
+    let d2 = run(&store, view2, json!({"op": "descriptor"}));
+    assert_eq!(d2["descriptor"], descriptor);
+    assert_eq!(d2["viewKey"], d["viewKey"]);
+    // A view by name alone has no `lensDef`: its descriptor is as before.
+    let (plain, _) = open_lens(&store, registered, json!({"lens": "modules"}));
+    let plain = run(&store, plain, json!({"op": "descriptor"}));
+    assert!(plain["descriptor"].get("lensDef").is_none());
+    assert_ne!(plain["viewKey"], d["viewKey"]);
+    // The descriptor opens on a source without the registry, and draws what the registered view draws.
+    let (again, answer) = open_lens(&store, bare_source, json!({"descriptor": descriptor}));
+    assert_eq!(answer["viewKey"], d["viewKey"]);
+    let got = run(&store, again, overview_request(json!({})));
+    let want = run(&store, view, overview_request(json!({})));
+    assert_eq!(bare(got), bare(want.clone()));
+    // The registry may hold another definition under the name: the descriptor's own is the lens, not a fallback to the registry.
+    store.source_run(registered, &another_modules().to_string());
+    let (third, _) = open_lens(&store, registered, json!({"descriptor": descriptor}));
+    let got = run(&store, third, overview_request(json!({})));
+    assert_eq!(bare(got), bare(want));
+}
+
+#[test]
+fn switching_lenses_by_descriptor_equals_fresh_views() {
+    let store = SharedViewStore::default();
+    let source = open_bare_source(&store);
+    let mut descriptors = Vec::new();
+    for name in ["folders", "modules"] {
+        let (view, _) = open_lens(
+            &store,
+            source,
+            json!({"lens": name, "lensDef": lenses()[name]}),
+        );
+        descriptors.push(run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone());
+    }
+    // A, B, A, each opened from its descriptor and drawn fresh: A's answer is the same each time, B's is another.
+    let mut answers = Vec::new();
+    for index in [0usize, 1, 0] {
+        let (view, _) = open_lens(&store, source, json!({"descriptor": descriptors[index]}));
+        answers.push(bare(run(&store, view, overview_request(json!({})))));
+    }
+    assert_eq!(answers[0], answers[2]);
+    assert_ne!(answers[0], answers[1]);
+}
+
+#[test]
+fn a_snapshot_of_a_lens_given_by_definition_round_trips_without_the_registry() {
+    let store = SharedViewStore::default();
+    let source = open_bare_source(&store);
+    let (view, _) = open_lens(
+        &store,
+        source,
+        json!({"lens": "modules", "lensDef": lenses()["modules"]}),
+    );
+    run(&store, view, overview_request(json!({})));
+    let exported = run(&store, view, json!({"op": "exportLens"}));
+    assert_eq!(exported["ok"], true, "{exported}");
+    let snapshot = exported["snapshot"].clone();
+    assert_eq!(snapshot["descriptor"]["lensDef"], lenses()["modules"]);
+    // The same source, and a source that registers another definition under the name: the snapshot's own lens is the view's.
+    for other in [source, open_bare_source(&store)] {
+        store.source_run(other, &another_modules().to_string());
+        let (restored, answer) = open_lens(&store, other, json!({"snapshot": snapshot}));
+        assert_eq!(answer["restored"], true);
+        let again = run(&store, restored, json!({"op": "exportLens"}));
+        assert_eq!(again["snapshot"], snapshot);
+    }
+}
+
+#[test]
+fn a_lens_in_a_descriptor_that_is_not_the_one_named_is_refused_explicitly() {
+    let store = SharedViewStore::default();
+    let source = open_bare_source(&store);
+    let (view, _) = open_lens(
+        &store,
+        source,
+        json!({"lens": "modules", "lensDef": lenses()["modules"]}),
+    );
+    let descriptor = run(&store, view, json!({"op": "descriptor"}))["descriptor"].clone();
+    let refused = |request: Value| -> String {
+        let r = parse(&store.open_view(source, &request.to_string()));
+        assert_eq!(r["ok"], false, "{r}");
+        r["error"].as_str().unwrap().to_string()
+    };
+    // Another definition under the descriptor's key.
+    let mut other = descriptor.clone();
+    other["lensDef"] = lenses()["folders"].clone();
+    assert!(refused(json!({"descriptor": other})).contains("key"));
+    // A definition that is no lens.
+    let mut bad = descriptor.clone();
+    bad["lensDef"] = json!({"groups": {"n0": ["x"]}, "nonsense": 1});
+    assert!(!refused(json!({"descriptor": bad})).is_empty());
+    // `lensDef` without a lens name.
+    let mut nameless = descriptor.clone();
+    nameless.as_object_mut().unwrap().remove("lens");
+    assert!(refused(json!({"descriptor": nameless})).contains("lensDef"));
+    // A name without a definition, when the registry lacks it: no silent fallback.
+    let mut missing = descriptor.clone();
+    missing.as_object_mut().unwrap().remove("lensDef");
+    assert!(refused(json!({"descriptor": missing})).contains("not registered"));
+    // A registered lens of another key than the descriptor's, with no `lensDef`.
+    store.source_run(source, &another_modules().to_string());
+    assert!(refused(json!({"descriptor": missing})).contains("not the one"));
+    // `lensDef` that is neither a definition nor `true`; `true` for a lens the registry lacks.
+    assert!(refused(json!({"lens": "modules", "lensDef": 5})).contains("lensDef"));
+    assert!(refused(json!({"lens": "nope", "lensDef": true})).contains("not registered"));
+    // A stale descriptor is still stale.
+    store.source_run(
+        source,
+        &json!({"op": "patch", "patch": add_node_patch("fresh", "n3")}).to_string(),
+    );
+    let stale = parse(&store.open_view(source, &json!({"descriptor": descriptor}).to_string()));
+    assert_eq!(stale["stale"], true, "{stale}");
+}

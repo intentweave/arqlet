@@ -59,7 +59,7 @@ Request (provisional):
 - Example: `lenses: {folders: {groups: byFolder}, modules: {groups: byModule, options: {compressGroups: true},
   intent: {decisions: {'m:legacy': 'collapsed'}}}}`, then `lens: 'modules'`.
 
-The session's registry is a **stopgap** until the view descriptor of ADR 0033 (#367) carries the lenses. Until then a host
+The session's registry is a **stopgap**; a lens view's descriptor can carry the lens itself (section 8, #376). Until then a host
 resends `lenses` whenever the engine may have forgotten them (after `release` of the overview, a restart, recovery);
 `createOverviewSession` does it with every request that names a lens. `options.groups: null` together with `lens` is
 refused (any `groups` key is), and `options` that is not an object gives the usual "options must be an object" error.
@@ -184,6 +184,26 @@ Section 5 said that many views of one source may use different lenses at the sam
 - **Writes.** A write leaves a lens view behind (`caughtUp`); the next `overview` carries the new graph as a session given a new graph does (fresh without `start`, from the places with
   `start: {carry: true}`); the answers that read the old graph are refused until then; `layoutOn: "write"` lays the view out right after the write from its last request. There is no per-lens cache keyed by
   the source revision: the host's copy of the drawing is the cache, and the question belongs with #376.
+
+### 8. The lens in the view descriptor (built, #376; provisional, opt-in)
+
+Until now a lens view's descriptor named its lens (`lens`, `lensKey`) and the definition came from the source's registry, so a descriptor opened only
+where the registry held that definition. Now the lens can travel with the descriptor:
+
+- `openView({lens: name, lensDef: definition})` opens a lens view whose definition is the one given (checked as the registry checks one; `name` is a label,
+  the registry is not asked and may hold another definition under it). `lensDef: true` embeds the registered definition. The view's descriptor then holds
+  `lensDef` (canonical) beside `lens` and `lensKey`, so `viewKey` addresses the definition too, and `openView({descriptor})` and `openView({snapshot})` open it on a source
+  without the registry, never consulting it (a registered lens of another key under the name is no conflict: the view's own lens is what it was made with).
+- **Compatibility.** Without `lensDef` everything is as before: the descriptor has no new field, so descriptors, `viewKey`s and snapshots of existing requests are
+  byte-identical, and a lens named by key still needs the source's registry (`lenses`, `openSource({lenses})`) and is refused with the reason when the registry lacks
+  it or holds another key. The registry (source and session) is **kept, not deprecated yet**: it is the cheap way to name a lens once for many views, and the
+  session's `lenses` and `lens` are unchanged. A host that wants no registry state gives `lensDef` and keeps only descriptors; later the registry may become a
+  helper that fills `lensDef`.
+- **Errors, never a fallback.** A `lensDef` that is not a lens, one whose key is not `lensKey`, `lensDef` or `lensKey` without a `lens` name, and a `lensDef` that is neither
+  a definition nor `true` are refused; a descriptor without `lensDef` whose lens the registry lacks or holds under another key is refused as before.
+- Tests (`lens_views::`): a view given its definition answers what the registered lens answers (threads 1 and 4), the descriptor and the snapshot round trip on a source
+  with an empty or a different registry, A, B, A by descriptor equals fresh views, the refusals above.
+- Not part of it: the per-lens cache (needs a measured need) and a session-level `lens` that is a definition (the session keeps its registry).
 
 ## Provisional and open
 
