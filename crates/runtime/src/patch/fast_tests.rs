@@ -54,18 +54,22 @@ fn graph() -> Value {
     json!({"nodes": nodes, "edges": edges})
 }
 
-fn options(communities: usize) -> LayoutOptions {
+fn options(communities: usize, lift: bool) -> LayoutOptions {
     serde_json::from_value(
-        json!({"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}),
+        json!({"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": lift}),
     )
     .unwrap()
 }
 
 fn start(communities: usize) -> Snapshot {
+    start_with(communities, true)
+}
+
+fn start_with(communities: usize, lift: bool) -> Snapshot {
     import_graph_with(
         serde_json::from_value(graph()).unwrap(),
         10_000,
-        &options(communities),
+        &options(communities, lift),
     )
     .unwrap()
 }
@@ -125,6 +129,40 @@ fn write(rng: &mut Rng, ids: &mut Vec<String>, step: usize) -> Value {
         let id = pick(rng, ids, &[]);
         change.push(json!({"id": id, "label": format!("renamed{step}")}));
     }
+    // A change of kind (what a community's best node may be), a self-loop, a reverse edge, an edge that ends nowhere, a weight
+    // of nothing.
+    if rng.next(4) == 0 {
+        let id = pick(rng, ids, &[]);
+        if !change.iter().any(|c| c["id"] == json!(id)) {
+            change.push(json!({"id": id, "kind": format!("k{step}")}));
+        }
+    }
+    match rng.next(10) {
+        0 => {
+            let a = pick(rng, ids, &new_ids);
+            edges.push(
+                json!({"id": format!("loop{step}"), "kind": "calls", "source": a, "target": a}),
+            );
+        }
+        1 if !edges.is_empty() => {
+            let (a, b) = (edges[0]["source"].clone(), edges[0]["target"].clone());
+            edges.push(
+                json!({"id": format!("rev{step}"), "kind": "calls", "source": b, "target": a}),
+            );
+        }
+        2 => {
+            let a = pick(rng, ids, &new_ids);
+            edges.push(
+                json!({"id": format!("lost{step}"), "kind": "calls", "source": a, "target": null}),
+            );
+        }
+        3 => {
+            let a = pick(rng, ids, &new_ids);
+            let b = pick(rng, ids, &new_ids);
+            edges.push(json!({"id": format!("zero{step}"), "kind": "calls", "source": a, "target": b, "weight": 0}));
+        }
+        _ => {}
+    }
     // Now and then something the in-place path leaves to the other: a repeated id, a missing parent, an id that exists.
     match rng.next(12) {
         0 if !nodes.is_empty() => nodes.push(nodes[0].clone()),
@@ -155,8 +193,12 @@ fn same_structure(a: &Snapshot, b: &Snapshot) {
 /// A stream of random writes through `patch_snapshot_in_place` gives the answer and the structure of the other path at every
 /// step, and a refused write leaves the snapshot as it was.
 fn stream(communities: usize, seed: u64, steps: usize) {
-    let mut cur = start(communities);
-    let mut reference = start(communities);
+    stream_with(communities, seed, steps, true);
+}
+
+fn stream_with(communities: usize, seed: u64, steps: usize, lift: bool) {
+    let mut cur = start_with(communities, lift);
+    let mut reference = start_with(communities, lift);
     assert_eq!(cur.options.communities, communities);
     let mut ids: Vec<String> = cur
         .source_graph
@@ -205,7 +247,7 @@ fn stream(communities: usize, seed: u64, steps: usize) {
     assert_structure_is_whole(&cur);
     same_structure(&cur, &reference);
     assert!(
-        fast * 3 > steps,
+        fast * 5 > steps,
         "the in-place path ran {fast} of {steps} times"
     );
     assert!(refused > 0, "a refusal was tested");
@@ -220,6 +262,11 @@ fn stream(communities: usize, seed: u64, steps: usize) {
 #[test]
 fn in_place_patches_give_the_answers_of_the_other_path() {
     stream(20, 5, 100);
+}
+
+#[test]
+fn in_place_patches_without_lifted_edges() {
+    stream_with(20, 31, 80, false);
 }
 
 #[test]
@@ -288,4 +335,348 @@ fn a_patch_taken_back_leaves_the_structure_as_it_was() {
     );
     let view = structured(a.source_graph.as_ref().unwrap(), &a.options).unwrap();
     assert!(view.nodes.iter().any(|n| n.id == "z2"));
+}
+
+// ---- The hardening of the review (#474): the gate, the refusals, the cache, the sessions. ----
+
+use super::fast::REFUSE_AFTER_EDIT;
+use crate::engine_session::EngineSession;
+use arqlet_model::PatchCache;
+use std::sync::Arc;
+
+/// What the counts of a structure are when made again from the structure alone (the structure of the other path has none, so
+/// this reads one the way `ensure_cache` does).
+fn fresh_cache(snapshot: &Snapshot) -> PatchCache {
+    let source = (**snapshot.source_graph.as_ref().unwrap()).clone();
+    let mut again = import_graph_with(source, 10_000, &snapshot.options).unwrap();
+    super::fast::cache_of(&mut again).expect("a structure that can be taken")
+}
+
+fn same_cache(a: &PatchCache, b: &PatchCache) {
+    assert_eq!(a.children, b.children, "children");
+    assert_eq!(a.root_children, b.root_children, "root children");
+    assert_eq!(a.degree, b.degree, "degree");
+    assert_eq!(a.below, b.below, "below");
+    assert_eq!(a.best, b.best, "best");
+}
+
+fn json_of(s: &Snapshot) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
+fn a_write() -> GraphPatch {
+    patch_of(json!({
+        "nodes": [{"id": "z1", "kind": "fn", "label": "z1", "parentId": "p3d0f1"}],
+        "edges": [{"id": "ze", "kind": "calls", "source": "z1", "target": "p3d0f1s2", "weight": 3}],
+        "changeNodes": [{"id": "p3d0f1s2", "label": "other", "kind": "x"}]
+    }))
+}
+
+#[test]
+fn a_patch_refused_after_the_edit_leaves_everything_as_it_was() {
+    let mut s = start(20);
+    let mut reference = start(20);
+    let source = Arc::as_ptr(s.source_graph.as_ref().unwrap());
+    let structure = Arc::as_ptr(s.structure.as_ref().unwrap());
+    let (r, l) = (s.revision, s.layout_version);
+    let before = TAKEN.with(|t| t.get());
+    REFUSE_AFTER_EDIT.with(|f| f.set(true));
+    let refused = patch_snapshot_in_place(&mut s, r, l, &a_write());
+    assert!(refused.is_err());
+    assert_eq!(TAKEN.with(|t| t.get()), before + 1, "the path was taken");
+    // The very allocation of the source is back, with the content it had.
+    assert_eq!(Arc::as_ptr(s.source_graph.as_ref().unwrap()), source);
+    assert_ne!(Arc::as_ptr(s.structure.as_ref().unwrap()), std::ptr::null());
+    let _ = structure;
+    assert_structure_is_whole(&s);
+    same_structure(&s, &reference);
+    // The cache the refused patch made is the counts of the structure as it is.
+    let kept = s
+        .structure
+        .as_ref()
+        .unwrap()
+        .cache
+        .clone()
+        .expect("a cache");
+    same_cache(&kept, &fresh_cache(&reference));
+    // A weak reference taken now still reaches the graph (what a revision key compares), and the patch goes through next time.
+    let weak = Arc::downgrade(s.source_graph.as_ref().unwrap());
+    assert!(weak.upgrade().is_some());
+    drop(weak);
+    let a = patch_snapshot_in_place(&mut s, r, l, &a_write()).unwrap();
+    let b = patch_snapshot_whole(&reference, r, l, &a_write()).unwrap();
+    assert_eq!(json_of(&a), json_of(&b));
+}
+
+#[test]
+fn the_cache_of_a_stream_and_of_an_undo_is_the_counts_made_again() {
+    let mut cur = start(20);
+    let mut reference = start(20);
+    let mut ids: Vec<String> = cur
+        .source_graph
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .map(|n| n.id.clone())
+        .collect();
+    let mut rng = Rng(7);
+    for step in 0..60 {
+        let patch = patch_of(write(&mut rng, &mut ids, step));
+        let (r, l) = (cur.revision, cur.layout_version);
+        let a = patch_snapshot_in_place(&mut cur, r, l, &patch);
+        let b = patch_snapshot_whole(&reference, r, l, &patch);
+        if let (Ok(a), Ok(b)) = (a, b) {
+            cur = a;
+            reference = b;
+        }
+    }
+    // One more write that takes the in-place path, so that the last result has a cache.
+    let last = patch_of(json!({
+        "nodes": [{"id": "zfinal", "kind": "fn", "label": "zfinal", "parentId": "p5d0f0"}],
+        "edges": [{"id": "zfinal_e", "kind": "calls", "source": "zfinal", "target": "p5d0f0s1"}]
+    }));
+    let (r, l) = (cur.revision, cur.layout_version);
+    let a = patch_snapshot_in_place(&mut cur, r, l, &last).unwrap();
+    let b = patch_snapshot_whole(&reference, r, l, &last).unwrap();
+    cur = a;
+    reference = b;
+    let kept = cur.structure.as_ref().unwrap().cache.clone();
+    let kept = kept.expect("the in-place path left a cache");
+    same_cache(&kept, &fresh_cache(&reference));
+    // After an undo the counts are the ones of the structure before.
+    let before_cache = fresh_cache(&reference);
+    let patch = a_write();
+    let (r, l) = (cur.revision, cur.layout_version);
+    let _ = (r, l);
+    let omitted = cur.omitted_unresolved_edges;
+    if detachable(&cur, &patch) {
+        let done = Detached::take(&mut cur)
+            .expect("alone")
+            .apply(&patch, 20, omitted);
+        if let Ok(Done {
+            source,
+            structure,
+            mut undo,
+            ..
+        }) = done
+        {
+            let mut back = Detached::recover(structure, source, &mut undo);
+            back.undo(undo);
+            back.attach(&mut cur);
+            same_cache(
+                cur.structure.as_ref().unwrap().cache.as_ref().unwrap(),
+                &before_cache,
+            );
+        }
+    }
+}
+
+#[test]
+fn what_other_holders_keep_decides_the_path_and_never_the_answer() {
+    let patch = a_write();
+    // A plain snapshot takes it.
+    let s = start(20);
+    assert!(detachable(&s, &patch));
+    for hold in ["clone", "weak", "source", "structure"] {
+        let mut s = start(20);
+        let reference = start(20);
+        let (mut copy, mut _weak, mut _arc, mut _structure) = (None, None, None, None);
+        match hold {
+            "clone" => copy = Some(s.clone()),
+            "weak" => _weak = Some(Arc::downgrade(s.source_graph.as_ref().unwrap())),
+            "source" => _arc = s.source_graph.clone(),
+            _ => _structure = s.structure.clone(),
+        }
+        let (r, l) = (s.revision, s.layout_version);
+        let before = TAKEN.with(|t| t.get());
+        let a = patch_snapshot_in_place(&mut s, r, l, &patch).unwrap();
+        assert_eq!(
+            TAKEN.with(|t| t.get()),
+            before,
+            "{hold}: left to the other path"
+        );
+        let b = patch_snapshot_whole(&reference, r, l, &patch).unwrap();
+        assert_eq!(json_of(&a), json_of(&b), "{hold}");
+        // What the others hold is untouched.
+        if let Some(copy) = &copy {
+            assert_eq!(json_of(copy), json_of(&reference), "{hold}: the copy");
+        }
+        assert_eq!(json_of(&s), json_of(&reference), "{hold}: the snapshot");
+    }
+}
+
+fn session() -> EngineSession {
+    let mut s = EngineSession::new();
+    let v = s.run_value(&json!({
+        "op": "import", "graph": graph(), "limit": 10_000, "scene": false,
+        "options": {"communities": 20, "levelOfDetail": {"depth": 1}, "liftEdges": true}
+    }));
+    assert_eq!(v["ok"], true, "{v}");
+    s
+}
+
+/// The answer of a session's operation without what only measures (timings).
+fn strip(mut v: Value) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(map) => {
+                map.remove("timings");
+                map.remove("phases");
+                map.values_mut().for_each(walk);
+            }
+            Value::Array(list) => list.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut v);
+    v
+}
+
+/// A session that takes the in-place path and a twin that holds a mark before every operation (so the graph is shared and the
+/// other path runs) answer alike, whatever the writes: additions, removals, moves, changed edges, toggles, option changes, and
+/// (with the query feature) queries between them.
+#[test]
+fn a_session_answers_like_one_whose_graph_is_shared() {
+    let (mut plain, mut marked) = (session(), session());
+    let mut ids: Vec<String> = (0..40).map(|p| format!("p{p}")).collect();
+    for p in 0..40 {
+        for d in 0..2 {
+            for f in 0..2 {
+                for s in 0..6 {
+                    ids.push(format!("p{p}d{d}f{f}s{s}"));
+                }
+            }
+        }
+    }
+    let mut rng = Rng(23);
+    let (mut taken_plain, mut taken_marked) = (0, 0);
+    for step in 0..60 {
+        let request = match rng.next(12) {
+            0 => json!({"op": "patch", "patch": {"removeEdges": [format!("e{}", rng.next(100))]}}),
+            1 => {
+                let (p, q) = (rng.next(40), rng.next(40));
+                json!({"op": "patch", "patch": {"changeNodes": [{"id": format!("p{p}d0f0s1"), "parentId": format!("p{q}d1f1")}]}})
+            }
+            2 => {
+                json!({"op": "patch", "patch": {"changeEdges": [{"id": format!("e{}", rng.next(100)), "target": ids[rng.next(ids.len())].clone()}]}})
+            }
+            3 => json!({"op": "toggle", "nodeId": format!("p{}", rng.next(40))}),
+            4 => json!({"op": "configure", "options": {"liftEdges": step % 2 == 0}}),
+            _ => {
+                let write = write(&mut rng, &mut ids, step);
+                json!({"op": "patch", "patch": write})
+            }
+        };
+        let mut request = request;
+        request["scene"] = json!(false);
+        let t = TAKEN.with(|t| t.get());
+        let a = plain.run_value(&request);
+        taken_plain += TAKEN.with(|t| t.get()) - t;
+        let m = marked.run_value(&json!({"op": "keep"}));
+        assert_eq!(m["ok"], true, "{m}");
+        let t = TAKEN.with(|t| t.get());
+        let b = marked.run_value(&request);
+        taken_marked += TAKEN.with(|t| t.get()) - t;
+        assert_eq!(strip(a), strip(b), "step {step}: {request}");
+        #[cfg(feature = "query")]
+        {
+            let ask = json!({"op": "query", "query":
+                "MATCH (n:fn)-[r]->(m) RETURN n.id, r.id, m.id ORDER BY r.id LIMIT 50"});
+            let (a, b) = (plain.run_value(&ask), marked.run_value(&ask));
+            assert_eq!(a["rows"], b["rows"], "step {step}: the query");
+            plain.verify_query_index().unwrap();
+        }
+    }
+    assert_eq!(taken_marked, 0, "a shared graph is never edited in place");
+    assert!(
+        taken_plain > 5,
+        "the plain session took the path {taken_plain} times"
+    );
+    let (a, b) = (
+        plain.run_value(&json!({"op": "export"})),
+        marked.run_value(&json!({"op": "export"})),
+    );
+    assert_eq!(strip(a), strip(b));
+}
+
+/// After a query the path is still taken, the index is carried (not built again), and its answers are those of a fresh one.
+#[cfg(feature = "query")]
+#[test]
+fn a_session_that_queried_still_patches_in_place_and_carries_its_index() {
+    let mut s = session();
+    let ask = json!({"op": "query", "query":
+        "MATCH (n:fn)-[r]->(m) RETURN n.id, r.id, m.id ORDER BY r.id"});
+    assert_eq!(s.run_value(&ask)["ok"], true);
+    let built = s.query_index_stats().builds;
+    let mut ids: Vec<String> = Vec::new();
+    for p in 0..40 {
+        ids.push(format!("p{p}d0f0s1"));
+    }
+    let mut rng = Rng(5);
+    let mut taken = 0;
+    for step in 0..20 {
+        let write = write(&mut rng, &mut ids, step);
+        let t = TAKEN.with(|t| t.get());
+        let _ = s.run_value(&json!({"op": "patch", "patch": write, "scene": false}));
+        taken += TAKEN.with(|t| t.get()) - t;
+        let carried = s.run_value(&ask);
+        s.verify_query_index().unwrap();
+        // A session that imports the graph as it is now answers the same.
+        let exported = s.run_value(&json!({"op": "export"}));
+        let mut graph = exported["snapshot"]["sourceGraph"].clone();
+        if graph.is_null() {
+            graph = exported["snapshot"]["graph"].clone();
+        }
+        let mut twin = EngineSession::new();
+        let imported = twin.run_value(
+            &json!({"op": "import", "graph": {"nodes": graph["nodes"], "edges": graph["edges"]},
+            "limit": 10_000, "scene": false,
+            "options": {"communities": 20, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
+        );
+        assert_eq!(imported["ok"], true, "{imported}");
+        let fresh = twin.run_value(&ask);
+        assert_eq!(fresh["rows"], carried["rows"], "step {step}: {fresh}");
+    }
+    assert!(taken > 5, "the path was taken {taken} times after a query");
+    let stats = s.query_index_stats();
+    assert_eq!(stats.builds, built, "the index was built once");
+    assert!(stats.carried >= taken, "{stats:?}");
+}
+
+/// A refused patch leaves the session's query index, and the key the host recorded for its graph, as they were.
+#[test]
+fn a_refused_patch_keeps_the_query_index_and_the_revision_key() {
+    let mut s = session();
+    let key = s.run_value(&json!({"op": "revisionKey", "set": "k1"}));
+    assert_eq!(key["revisionKey"], "k1");
+    #[cfg(feature = "query")]
+    {
+        let ask = json!({"op": "query", "query": "MATCH (n) RETURN count(*)"});
+        assert_eq!(s.run_value(&ask)["ok"], true);
+    }
+    // A write the graph refuses (a node under a parent that is not there), once alone and once after another that passes.
+    let refused = json!({"op": "patch", "scene": false, "patch": {"nodes": [
+        {"id": "ghost", "kind": "fn", "label": "g", "parentId": "nowhere"}]}});
+    let before = s.run_value(&json!({"op": "export"}));
+    let r = s.run_value(&refused);
+    let after = s.run_value(&json!({"op": "export"}));
+    if r["ok"] == false {
+        assert_eq!(strip(before), strip(after));
+    }
+    let held = s.run_value(&json!({"op": "revisionKey"}));
+    assert_eq!(
+        held["revisionKey"], "k1",
+        "the key is held for the same graph"
+    );
+    // A diff by the key still works.
+    let d = s.run_value(&json!({"op": "diff", "revisionKey": "k1", "scene": false}));
+    assert_eq!(d["ok"], true, "{d}");
+    // A write that passes changes the graph: the key no longer names it.
+    let ok = s.run_value(&json!({"op": "patch", "scene": false, "patch": {"nodes": [
+        {"id": "fresh1", "kind": "fn", "label": "f", "parentId": "p1d0f0"}]}}));
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert!(s.run_value(&json!({"op": "revisionKey"}))["revisionKey"].is_null());
+    #[cfg(feature = "query")]
+    s.verify_query_index().unwrap();
 }

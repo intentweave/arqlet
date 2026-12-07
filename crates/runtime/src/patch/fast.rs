@@ -26,6 +26,12 @@ thread_local! {
     pub(crate) static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: the next in-place patch of this thread is refused once its graph is edited, as a failed layout would.
+    pub(crate) static REFUSE_AFTER_EDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What the patch changed, to take it back.
 pub(crate) struct Undo {
     nodes: usize,
@@ -949,4 +955,15 @@ impl Detached {
             }
         }
     }
+}
+
+/// Tests: the counts of the structure of `snapshot`, made in one pass as a patch makes them when it has none.
+#[cfg(test)]
+pub(crate) fn cache_of(snapshot: &mut Snapshot) -> Option<PatchCache> {
+    let mut detached = Detached::take(snapshot)?;
+    detached.cache = None;
+    detached.ensure_cache();
+    let cache = detached.cache.clone();
+    detached.attach(snapshot);
+    cache
 }

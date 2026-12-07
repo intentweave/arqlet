@@ -147,6 +147,10 @@ pub fn patch_snapshot_in_place(
     #[cfg(test)]
     fast::TAKEN.with(|t| t.set(t.get() + 1));
     let mut projection = None;
+    #[cfg(test)]
+    let forced = fast::REFUSE_AFTER_EDIT.with(std::cell::Cell::take);
+    #[cfg(not(test))]
+    let forced = false;
     let laid = lay_out_with(
         snapshot,
         Laid {
@@ -163,6 +167,12 @@ pub fn patch_snapshot_in_place(
         },
         &mut projection,
     );
+    let laid = if forced {
+        drop(laid);
+        Err("refused after the edit (a test)".to_string())
+    } else {
+        laid
+    };
     if laid.is_err() {
         // Refused after the graph was edited: taken back, and the snapshot is as it was.
         let mut detached = fast::Detached::recover(structure, source, &mut undo);
