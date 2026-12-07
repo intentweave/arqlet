@@ -1,6 +1,6 @@
 # ADR 0037: `localToggle` as the default for expand and collapse, and the lifting rule
 
-Status: proposed (2026-12-04, third measurement the same day). The shared-line gate now holds (no toggle adds a pair that the drawing before or the fresh layout lacks), but the local share of the large
+Status: proposed (2026-12-04, third measurement the same day; sixth measurement and the rule `localToggleAuto` 2026-12-06, see below). The shared-line gate now holds (no toggle adds a pair that the drawing before or the fresh layout lacks), but the local share of the large
 views with everything open is 65 %, below the condition of 90 %, so the default is not switched; this is a recommendation with the measurement, and the conditions under which the switch should be made. Provisional throughout.
 
 ## Context
@@ -63,6 +63,35 @@ and no new shared line; the default import and the full layout are untouched. Re
 inherited from the drawing before; the 2k import has 22 shared pairs of its own); local share large 93.8 % (collapsed), 90.6 % (top level open), 65.0 % (everything open, 20 toggles; five of the seven declines are routes the router could not
 lead around a box), medium 94 to 97 %; median toggle 2.4 to 2.8 times faster in the large views (collapsed, top level open), 3.2 to 3.4 times in the medium views, no gain with everything open at 12k and 24k. **Not switched**:
 the large views with everything open are below 90 %. Open: the router's routes through boxes (a local toggle cannot widen a channel), and shared pairs the drawing before already had.
+
+## Sixth measurement and the rule `localToggleAuto` (#440, 2026-12-06)
+
+The idle round (`idle-round-20261206.md`) put `localToggle` + `localToggleWiden` at 96.7 to 98.8 % local in collapsed and one-level-open views (12.8 to 17.8
+times faster), 91 to 98 % in the medium views, but 67 to 78 % with everything open at 12k and 24k (a decline costs about one more full layout), and a net loss in
+layerweave-code with everything open (chain 1.27 times the full layouts). Raising the work budget does not help. Owner decision: make the local toggle the default
+only where it clearly wins.
+
+Provisional option `localToggleAuto` (off, omitted when off; `crates/model/src/detail.rs` `local_toggle_rule`, `crates/runtime/src/lib.rs`): before the attempt, from the
+new view alone, the toggle tries the local path (as `localToggle` + `localToggleWiden`) when the estimated full layout (`estimate_us` of its boxes and routes) is
+**200 ms to 2.2 s**, in a view that lifts its edges with at least `liftEdgesFrom` edges between non-siblings. Elsewhere the toggle is the full layout of today, byte
+for byte; where it tries, the output is that of `localToggle` + `localToggleWiden`; the snapshot keeps the options as asked. Deterministic (integers in), the same for
+any thread count and platform. The rule keeps its own copy of the estimate (30 µs per box + R^1.81, the constants the window was measured with), so a recalibration of `estimate_us` (#468) does not move it; the window edges are pinned in microseconds by a test. The attempt is also skipped where the local path declines anyway (`hubRefs`, `bundling`, `pins`, `fixedBlocks`). Thresholds and evidence: `benchmarks/results/local-toggle-auto-20261206.md`.
+
+- Below 200 ms the full layout is cheap (the views of layerweave-code and synthetic-2k/3k collapsed and one level open: 5 to 73 ms), the local toggle saves 1 to 60 ms and
+  the first measurement found bends 1.11 of the fresh layout in such views.
+- Above 2.2 s are the dense views with everything open (3 700 to 11 400 routes): 9 to 33 % declined, each decline a full layout more, or no gain (layerweave-code). The
+  bound lies between 24k collapsed (estimate 2.09 s, in: 95.0 % local, chain 0.14) and layerweave-code open-all (2.39 s, out); it is thin on both sides and a bound
+  on the estimate, which over-estimates structured views.
+- Simulated on the 1220 recorded toggles of the idle round: 596 attempted, 97.5 % local, 70 of the 85 declines avoided, chain at most 1.00 of the full layouts in
+  every scenario. Measured with the driver (loaded machine): attempted scenarios 95.0 to 98.8 % local, chain 0.07 (12k collapsed), 0.24 (12k open1), 0.14 (24k
+  collapsed), 0.62 (synthetic-2k open-all), 0.41 (synthetic-3k open-all); every other scenario is the full layout (chain 1.00, load noise 0.93 to 1.08).
+- Cost of the rule: with everything open at 12k and 24k, the 0.85 and 0.78 chain of always trying is given up (the full layout stays); the small views give up 1 to 60 ms
+  a toggle. No cheap fact known before the attempt separated the declining containers from the others inside one dense view.
+
+Recommendation: `localToggleAuto` can become the default for views that lift their edges (it meets the three conditions of the owner decision: chain at most the full layout
+in every measured scenario, no scenario worse than today, at least 95 % local where tried), after the owner accepts it; the open items are views estimated between 2.2 and
+2.4 s (not measured) and views of 3 to 8 thousand routes with few boxes at depths between collapsed and open1 (24k open1 was skipped by the rule and not measured). The default switch
+changes no import fingerprint (the option acts on `toggle` only; the 15 default fingerprints were checked: 14 identical, layerweave-code is the known dataset drift).
 
 ## Decision (proposed)
 

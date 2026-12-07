@@ -35,6 +35,54 @@ pub fn estimate_us(boxes: u64, routes: u64) -> u64 {
         .saturating_add(route_term as u64)
 }
 
+/// Provisional (ADR 0037, #440): `localToggleAuto` tries the local toggle only where the estimated full layout of the new
+/// view lies from this many microseconds on (200 ms): below it a full layout is cheap, a local toggle saves little in absolute terms
+/// and the small views lose quality in it (bends 1.11 of the fresh layout, `local-toggle-default-20261204.md`). The 12k
+/// collapsed scenario, the smallest that pays clearly (17.8 times faster), is estimated at 293 to 306 ms.
+pub const LOCAL_TOGGLE_MIN_US: u64 = 200_000;
+/// Provisional (ADR 0037, #440): up to this estimate (2.2 s) the local toggle is tried. The edge lies between two measured
+/// scenarios: the 24k collapsed view (estimated 2.06 to 2.09 s, the clearest win of ADR 0037) is inside it, the layerweave-code
+/// view with everything open (estimated 2.39 to 2.90 s, the chain takes 1.27 times the full layouts) is outside. Above it a
+/// decline, which burns the work budget (600 million steps and more, 1.5 to 3 s) before the full layout runs, costs as much as the
+/// layout it falls back to, and the views of that size with everything open (3 700 to 11 400 routes) decline 9 to 33 % of their
+/// toggles. Measured below it (estimated 0.9 and 1.5 s, everything open at 2 000 and 3 000 nodes): 96.6 % local, the chain 0.62 to 0.71
+/// and 0.41 to 0.43 of the full layouts. The edge is thin on both sides: views estimated between 2.2 and 2.4 s were not measured.
+pub const LOCAL_TOGGLE_MAX_US: u64 = 2_200_000;
+
+/// The rule's own copy of the estimate (`30 µs * B + 1 µs * R^1.81`): the window below was measured with these constants
+/// (`local-toggle-auto-20261206.md`), so the rule must not move when `estimate_us` is recalibrated (the detail tiers refit it
+/// on the dense series). A refit of the window is a measurement of its own, not a side effect of the tiers.
+const RULE_BOX_US: u64 = 30;
+const RULE_ROUTE_EXPONENT: f64 = 1.81;
+
+fn rule_estimate_us(boxes: u64, routes: u64) -> u64 {
+    let route_term = (routes as f64).p_powf(RULE_ROUTE_EXPONENT);
+    RULE_BOX_US
+        .saturating_mul(boxes)
+        .saturating_add(route_term as u64)
+}
+
+/// What the rule of `localToggleAuto` decided for one toggle, with the estimate it used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalToggleRule {
+    /// Whether the local toggle is tried.
+    pub attempt: bool,
+    /// The estimated microseconds of a full layout of the new view (`estimate_us`).
+    pub estimate_us: u64,
+}
+
+/// Provisional (ADR 0037, #440): decides before the attempt whether a toggle into a view of `boxes` boxes and `routes` routes
+/// tries the local path: when the estimated full layout (the rule's frozen copy of `estimate_us`) lies in `LOCAL_TOGGLE_MIN_US` to `LOCAL_TOGGLE_MAX_US`
+/// (both inclusive). Pure and integer in, so the same on every platform and for any thread count; a function of the new view
+/// only, never of a clock, the zoom or the viewport.
+pub fn local_toggle_rule(boxes: u64, routes: u64) -> LocalToggleRule {
+    let estimate_us = rule_estimate_us(boxes, routes);
+    LocalToggleRule {
+        attempt: (LOCAL_TOGGLE_MIN_US..=LOCAL_TOGGLE_MAX_US).contains(&estimate_us),
+        estimate_us,
+    }
+}
+
 /// The largest target (microseconds, about 11 days) a search works with: a larger one is the same unreachable limit, and the
 /// estimate saturates near `u64::MAX`, where "the largest `routes` that fits" has no end.
 pub const MAX_TARGET_US: u64 = 1_000_000_000_000_000;
@@ -270,5 +318,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_local_toggle_rule_is_a_window_of_the_estimate() {
+        // The measured scenarios of the idle round (boxes, routes): collapsed 12k, one level open, medium views open.
+        let tried = [
+            (60, 1050),
+            (311, 1547),
+            (2286, 1881),
+            (2772, 2526),
+            (108, 3089),
+        ];
+        for (b, r) in tried {
+            let rule = local_toggle_rule(b, r);
+            assert!(rule.attempt, "{b} boxes, {r} routes: {}", rule.estimate_us);
+            assert_eq!(rule.estimate_us, 30 * b + (r as f64).powf(1.81) as u64);
+        }
+        // Cheap full layouts (small views), then the dense class (3 700 routes, 11 400 routes, 24k open).
+        let skipped = [
+            (12, 78),
+            (180, 424),
+            (2282, 100),
+            (2611, 3664),
+            (11581, 11351),
+            (23000, 23000),
+        ];
+        for (b, r) in skipped {
+            assert!(!local_toggle_rule(b, r).attempt, "{b} boxes, {r} routes");
+        }
+        // Monotone in the routes: once above the window, always above.
+        let mut above = false;
+        for r in (0..6000).step_by(50) {
+            let rule = local_toggle_rule(300, r);
+            if rule.estimate_us > LOCAL_TOGGLE_MAX_US {
+                above = true;
+            }
+            assert!(!above || !rule.attempt);
+        }
+        // The edges of the window are inside.
+        assert!(local_toggle_rule(0, 0).estimate_us == 0 && !local_toggle_rule(0, 0).attempt);
+        assert!(!local_toggle_rule(u64::MAX, u64::MAX).attempt);
+    }
+
+    #[test]
+    fn the_rule_edges_are_pinned_in_microseconds() {
+        // Exact edges of the window (boxes 0 and 60): the last route count inside and the first outside, both edges.
+        for (boxes, last_in, first_out, first_in, last_below) in
+            [(0, 3192, 3193, 849, 848), (60, 3190, 3191, 845, 844)]
+        {
+            assert!(local_toggle_rule(boxes, last_in).attempt);
+            assert!(!local_toggle_rule(boxes, first_out).attempt);
+            assert!(local_toggle_rule(boxes, first_in).attempt);
+            assert!(!local_toggle_rule(boxes, last_below).attempt);
+        }
+        assert_eq!(local_toggle_rule(0, 3192).estimate_us, 2_199_651);
+        assert_eq!(local_toggle_rule(0, 3193).estimate_us, 2_200_898);
+        assert_eq!(local_toggle_rule(0, 848).estimate_us, 199_708);
+        assert_eq!(local_toggle_rule(0, 849).estimate_us, 200_134);
+        // Measured points: in and out (60 boxes, 1050 routes in; layerweave-code open-all out).
+        assert!(local_toggle_rule(60, 1050).attempt);
+        assert!(!local_toggle_rule(2611, 3664).attempt);
+        // Frozen: the rule is not `estimate_us` (which the tiers may refit).
+        assert_eq!(
+            local_toggle_rule(60, 1050).estimate_us,
+            30 * 60 + local_toggle_rule(0, 1050).estimate_us
+        );
     }
 }

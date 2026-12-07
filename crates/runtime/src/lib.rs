@@ -2457,6 +2457,33 @@ pub fn toggle_container(
     relayout_collapsed(snapshot, &options, collapsed, &opened)
 }
 
+/// Provisional (ADR 0037, #440): whether `localToggleAuto` makes this toggle try the local path: the option is on, `localToggle` is
+/// not (that one always tries), the view lifts its edges and has at least `liftEdgesFrom` of them between non-siblings (the same
+/// conditions the local path itself has), and the rule of `arqlet_model::detail::local_toggle_rule` accepts the new view `view`.
+fn local_toggle_auto_attempts(canonical: &Graph, view: &Graph, options: &LayoutOptions) -> bool {
+    if !options.local_toggle_auto
+        || options.local_toggle
+        || options.separate_containers
+        || !options.lifts_edges()
+        // The local path declines these anyway (`pins, bundles, buses, hubs or straight edges`): not worth the attempt, and
+        // the routes of the estimate would not be the routes drawn (`hubRefs` take stubs out).
+        || options.hub_refs.is_some()
+        || options.bundling != arqlet_model::Bundling::None
+        || !options.pins.is_empty()
+        || options.fixed_blocks
+    {
+        return false;
+    }
+    let routes = view.edges.iter().filter(|e| e.target.is_some()).count() as u64;
+    if !arqlet_model::detail::local_toggle_rule(visible_boxes(view) as u64, routes).attempt {
+        return false;
+    }
+    let from = options
+        .lift_edges_from
+        .unwrap_or(arqlet_model::DEFAULT_LIFT_EDGES_FROM);
+    liftable_edges_up_to(canonical, options, from) >= from
+}
+
 /// `kept` marked as validated (with its base): a projection of it succeeded, so the next views skip its validation.
 fn validated_structure(kept: &std::sync::Arc<ViewStructure>) -> std::sync::Arc<ViewStructure> {
     if kept.validated {
@@ -2499,6 +2526,17 @@ fn relayout_collapsed(
         weights,
     } = project_view_on(structure, index.as_deref(), &collapsed, options, true)?;
     let options = view_options(&source, &collapsed, options, &weights);
+    // Provisional (ADR 0037, #440): `localToggleAuto` decides here, from the new view, whether this toggle tries the local path:
+    // then it runs as `localToggle` with `localToggleWiden`, and the snapshot gets the options it was asked with back.
+    let asked = options;
+    let options = if local_toggle_auto_attempts(canonical, &graph, &asked) {
+        let mut with = asked.clone();
+        with.local_toggle = true;
+        with.local_toggle_widen = true;
+        with
+    } else {
+        asked.clone()
+    };
     // Expanding within a node budget is local (global layering plan, step 2 of the first view): the drawing continues the
     // earlier one; only the container and the areas around it are placed again (they start from their earlier order), the
     // other containers keep their boxes and plans, and the routes whose ends moved together are carried along.
@@ -2605,6 +2643,9 @@ fn relayout_collapsed(
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
+    // The options of the request, not those the rule tried it with.
+    result.options.local_toggle = asked.local_toggle;
+    result.options.local_toggle_widen = asked.local_toggle_widen;
     result.graph.shrink_to_fit();
     result.graph.edges.trim();
     // The same source graph, shared: the view changed, not the graph.
