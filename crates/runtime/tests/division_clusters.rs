@@ -194,3 +194,112 @@ fn a_patch_that_changes_the_nested_partition_gives_the_structure_of_a_fresh_impo
         );
     }
 }
+
+fn nested_ids(snapshot: &Value) -> usize {
+    snapshot["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["id"].as_str().unwrap().contains('/'))
+        .count()
+}
+
+#[test]
+fn a_division_the_user_chose_stays_flat_with_a_search_and_nests_only_by_a_hand_set_budget() {
+    let graph = random_flat(600, 10, 11);
+    // Their own `communities` with the budgets: the search runs but divides nothing it did not choose, so no `communityLinks`.
+    for options in [
+        json!({"communities": 60, "levelOfDetail": {"nodes": 300, "edges": 150, "edgesBindCommunities": true}, "liftEdges": true}),
+        json!({"communities": 60, "levelOfDetail": {"detail": "auto", "detailTargetMs": 5}, "liftEdges": true}),
+    ] {
+        let answer = import(&graph, &options);
+        assert_eq!(answer["ok"], json!(true));
+        let stored = &answer["snapshot"]["options"];
+        assert!(stored.get("communityLinks").is_none(), "{stored}");
+        assert_eq!(nested_ids(&answer["snapshot"]), 0);
+        assert!(stored["levelOfDetail"]["detailChosen"]
+            .get("communityLinks")
+            .is_none());
+    }
+    // By hand, with `communities` and no search at all: the clusters nest.
+    let by_hand = import(
+        &graph,
+        &json!({"communities": 300, "communityLinks": 100, "liftEdges": true}),
+    );
+    let source: arqlet_model::Graph = serde_json::from_value(graph.clone()).unwrap();
+    let count = |options: Value| {
+        let o: arqlet_model::LayoutOptions = serde_json::from_value(options).unwrap();
+        structured(&source, &o)
+            .unwrap()
+            .nodes
+            .iter()
+            .filter(|n| n.id.contains('/'))
+            .count()
+    };
+    assert_eq!(count(json!({"communities": 300})), 0);
+    assert!(count(json!({"communities": 300, "communityLinks": 100})) > 0);
+    assert_eq!(by_hand["snapshot"]["options"]["communityLinks"], json!(100));
+}
+
+#[test]
+fn a_chain_of_patches_keeps_the_nested_structure_of_a_fresh_one() {
+    let graph = random_flat(600, 10, 11);
+    let (options, answer) = stored_options(&graph, 300, 150);
+    let source: arqlet_model::Graph = serde_json::from_value(graph.clone()).unwrap();
+    let layout_options: arqlet_model::LayoutOptions =
+        serde_json::from_value(options.clone()).unwrap();
+    assert!(
+        structured(&source, &layout_options)
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|n| n.id.contains('/')),
+        "the source structure nests"
+    );
+    let mut snapshot = answer["snapshot"].clone();
+    let mut edges = graph["edges"].as_array().unwrap().clone();
+    let mut rng = Rng(9);
+    for round in 0..3 {
+        let fresh: Vec<Value> = (0..25)
+            .map(|k| {
+                let (a, b) = (rng.next(600), rng.next(600));
+                json!({"id": format!("c{round}-{k}"), "kind": "calls", "source": format!("p{a:04}"), "target": format!("p{b:04}")})
+            })
+            .collect();
+        let request = json!({"op": "patch", "snapshot": snapshot, "patch": {"edges": fresh},
+            "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]});
+        let answer: Value = serde_json::from_str(&dispatch(&request.to_string())).unwrap();
+        assert_eq!(answer["ok"], json!(true), "{:.300}", answer.to_string());
+        snapshot = answer["snapshot"].clone();
+        edges.extend(fresh);
+        let patched = json!({"nodes": graph["nodes"], "edges": edges});
+        let source: arqlet_model::Graph = serde_json::from_value(patched).unwrap();
+        let expected: std::collections::BTreeMap<String, Option<String>> =
+            structured(&source, &layout_options)
+                .unwrap()
+                .nodes
+                .iter()
+                .map(|n| (n.id.clone(), n.parent_id.clone()))
+                .collect();
+        for node in snapshot["graph"]["nodes"].as_array().unwrap() {
+            let id = node["id"].as_str().unwrap();
+            let parent = node["parentId"].as_str().map(str::to_string);
+            assert_eq!(expected.get(id), Some(&parent), "round {round}: {id}");
+        }
+        assert_eq!(snapshot["options"]["communityLinks"], json!(150));
+    }
+}
+
+#[test]
+fn a_divided_import_is_the_same_for_one_and_four_threads() {
+    let graph = random_flat(600, 10, 11);
+    let options = json!({"levelOfDetail": {"nodes": 300, "edges": 150, "edgesBindCommunities": true}, "liftEdges": true});
+    let run = |threads: u64| -> Value {
+        let request = json!({"op": "import", "graph": graph, "limit": 10_000, "options": options, "threads": threads});
+        serde_json::from_str(&dispatch(&request.to_string())).unwrap()
+    };
+    let (one, four) = (run(1), run(4));
+    assert_eq!(one["ok"], json!(true));
+    assert_eq!(one["snapshot"]["options"]["communityLinks"], json!(150));
+    assert_eq!(one, four);
+}

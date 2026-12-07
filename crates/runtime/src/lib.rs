@@ -1038,6 +1038,17 @@ fn prepare_selection_searching(
     base: &LayoutOptions,
     goal: Goal,
 ) -> Result<PreparedImport, String> {
+    // Provisional (#469): the budget the clusters of a division the search chooses are divided by again where opening one alone
+    // would draw more routes than it allows. Only where the search derives the division (no `communities` of the options' own,
+    // so that a division the user chose stays as flat as they made it, and `detail_reset` can take back what is recorded) and
+    // with no `communityLinks` of their own.
+    let links_budget: Option<usize> = (base.communities == 0 && base.community_links.is_none())
+        .then(|| match goal {
+            Goal::Edges(budget) => Some(budget),
+            Goal::Estimate { .. } => base.level_of_detail.as_ref().and_then(|l| l.edges),
+        })
+        .flatten()
+        .filter(|&links| links > 0);
     let candidate = |communities: Option<usize>| -> LayoutOptions {
         let derived = match communities {
             Some(communities) => Some(LayoutOptions {
@@ -1048,14 +1059,8 @@ fn prepare_selection_searching(
         };
         let options = derived.as_ref().unwrap_or(base);
         let mut options = resolve_lift_edges(&graph_in, options).unwrap_or_else(|| options.clone());
-        // Provisional (#469): the clusters of the division the search chooses are divided again where opening one alone would
-        // draw more routes than the budget (the options' own `communityLinks` stand).
-        if options.communities > 0 && options.community_links.is_none() {
-            options.community_links = match goal {
-                Goal::Edges(budget) => Some(budget),
-                Goal::Estimate { .. } => options.level_of_detail.as_ref().and_then(|l| l.edges),
-            }
-            .filter(|&links| links > 0);
+        if options.communities > 0 {
+            options.community_links = links_budget.or(options.community_links);
         }
         options
     };
@@ -1187,6 +1192,9 @@ fn prepare_selection_searching(
     if let PreparedImport::Projected { options, key, .. } = &mut chosen {
         if options.communities == 0 && widest >= 3 {
             options.communities = widest;
+            // The same division budget as a candidate with communities has, so that a container that outgrows the threshold
+            // later (a patch) is divided as an import of the changed graph with these options divides it.
+            options.community_links = links_budget.or(options.community_links);
             *key = structure_key(options);
         }
     }
