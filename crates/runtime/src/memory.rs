@@ -153,6 +153,27 @@ pub fn index(i: &GraphIndex) -> usize {
         + i.ends.capacity() * size_of::<(Option<usize>, Option<usize>)>()
 }
 
+/// Provisional (#249): the heap of what a patch kept beside a structure: the table of edge ids, the counts per node and per
+/// community, and the last projection (its graph, weights and collapsed set).
+pub fn patch_cache(c: &arqlet_model::PatchCache) -> usize {
+    let projection = c.projection.as_ref().map_or(0, |p| {
+        graph(&p.projected)
+            + btree(
+                p.weights.len(),
+                size_of::<String>() + size_of::<arqlet_model::AggregateWeight>(),
+            )
+            + p.weights.keys().map(|k| k.capacity()).sum::<usize>()
+            + btree(p.collapsed.len(), size_of::<String>())
+            + p.collapsed.iter().map(|k| k.capacity()).sum::<usize>()
+    });
+    c.edge_table.as_ref().map_or(0, |t| t.heap_bytes())
+        + c.children.capacity() * size_of::<u32>()
+        + c.degree.capacity() * size_of::<u64>()
+        + c.below.capacity() * size_of::<usize>()
+        + c.best.capacity() * size_of::<Option<usize>>()
+        + projection
+}
+
 /// The rest of a snapshot (labels, resolved ports, border crossings, conflicts, diagnostics, bus lines, the options and the
 /// view state): the length of its JSON text, a rough stand-in for the heap of these many small values.
 pub fn snapshot_rest(s: &arqlet_model::Snapshot) -> usize {

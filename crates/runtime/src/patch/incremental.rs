@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
+use super::phases;
+
 /// FNV-1a: ids are hashed by the million in the checks of a patch, and the sets are only asked whether they hold an id, so
 /// the order of a hash table never shows in an answer.
 #[derive(Default)]
@@ -224,6 +226,7 @@ pub(crate) fn apply(
             return Err(format!("Node exists: {}", node.id));
         }
     }
+    phases::time("apply.checks", || ());
     let mut omitted = snapshot.omitted_unresolved_edges;
     let new_edges: Vec<&Edge> = patch
         .edges
@@ -246,7 +249,7 @@ pub(crate) fn apply(
     }
 
     // The new source graph. Changes in place (#292) are written first, at the old places; the lists keep their order.
-    let mut g = s.clone();
+    let mut g = phases::time("apply.clone", || s.clone());
     let mut changes = Changes::default();
     if !patch.change_nodes.is_empty() || !patch.change_edges.is_empty() {
         match resolve_changes(patch, s, idx, real_old, &mut g)? {
@@ -268,8 +271,10 @@ pub(crate) fn apply(
             !dropped[i - 1]
         });
     }
-    g.nodes.extend(patch.nodes.iter().cloned());
-    g.edges.extend(new_edges.iter().map(|e| (*e).clone()));
+    phases::time("apply.edit", || {
+        g.nodes.extend(patch.nodes.iter().cloned());
+        g.edges.extend(new_edges.iter().map(|e| (*e).clone()));
+    });
     let touches_memberships = patch.memberships.is_some() || !patch.remove_memberships.is_empty();
     g.memberships = super::patched_memberships(&g.memberships, patch)?;
 
@@ -336,9 +341,11 @@ pub(crate) fn apply(
         .filter(|&i| gone[i])
         .map(|i| s.nodes[i].id.clone())
         .collect();
-    let structure = restructure(
-        snapshot, base, patch, &new_edges, &gone, gone_count, &dropped, &changes, g, &stays,
-    )?;
+    let structure = phases::time("apply.restructure", || {
+        restructure(
+            snapshot, base, patch, &new_edges, &gone, gone_count, &dropped, &changes, g, &stays,
+        )
+    })?;
     let Some(structure) = structure else {
         return Ok(None);
     };
@@ -537,6 +544,7 @@ fn restructure(
     g: Graph,
     stays: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Arc<ViewStructure>>, String> {
+    phases::lap("r.begin");
     let s: &Graph = &base.source;
     let idx: &GraphIndex = &base.index;
     let real_old = s.nodes.len();
@@ -645,6 +653,7 @@ fn restructure(
     }
     let count_of = |k: usize| -> usize { counts[k] };
 
+    phases::lap("r.setup_ends");
     // Which containers' members or links changed.
     let depths = |sp: &[usize]| -> Vec<u32> {
         let mut depth = vec![u32::MAX; total];
@@ -772,6 +781,7 @@ fn restructure(
         }
     }
 
+    phases::lap("r.sp_ends_depth");
     // Members and links of the affected containers, and their communities.
     let mut results: BTreeMap<usize, Option<ContainerClusters>> = BTreeMap::new();
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); affected.len()];
@@ -852,10 +862,11 @@ fn restructure(
         }
     }
 
+    phases::lap("r.clusters");
     // The new nodes: the source's own, then the communities, container by container in the order of the containers.
     // The lists grew by pushes and extensions: trimmed, as the import trims the source graph it keeps (#263).
     let mut g = g;
-    g.shrink_to_fit();
+    phases::time("apply.shrink", || g.shrink_to_fit());
     let source = Arc::new(g);
     // The view's nodes: a copy of the source's only where the view has communities (#262); without them the view is the
     // source itself (below), and nothing in it is written.
@@ -934,6 +945,7 @@ fn restructure(
         }
     }
 
+    phases::lap("r.nodes_kept");
     // The parents of the source's nodes: the old community's, where the container is unchanged; else the new one's.
     let mut parent: Vec<Option<usize>> = Vec::with_capacity(real_new + cluster_nodes.len());
     let in_affected = |u: usize| threshold > 0 && affected.contains_key(&sp[u]);
@@ -997,6 +1009,7 @@ fn restructure(
     debug_assert_eq!(parent.len(), real_new);
     parent.extend(cluster_parent.iter().copied());
 
+    phases::lap("r.parents");
     // The index ends (new places), the edges per node by weight, and the labels of the communities.
     let new_ends: Vec<(Option<usize>, Option<usize>)> = ends
         .iter()
@@ -1024,6 +1037,7 @@ fn restructure(
         node.label = label;
     }
 
+    phases::lap("r.degree_labels");
     // The view, and its index.
     let view = if cluster_nodes.is_empty() && threshold == 0 {
         source.clone()
@@ -1050,6 +1064,7 @@ fn restructure(
         container,
         ends: new_ends,
     };
+    phases::lap("r.view_lookup");
     Ok(Some(Arc::new(ViewStructure {
         source,
         key: base.key.clone(),
@@ -1059,6 +1074,7 @@ fn restructure(
         index: Arc::new(index),
         partial: BTreeMap::new(),
         base: None,
+        cache: None,
     })))
 }
 
@@ -1069,7 +1085,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::patch::{patch_snapshot, patch_snapshot_whole};
     use crate::{import_graph_with, reveal_nodes, structured, toggle_container};
@@ -1146,7 +1162,7 @@ mod tests {
         json!({"nodes": nodes, "edges": edges})
     }
 
-    fn assert_node_lookups(
+    pub(crate) fn assert_node_lookups(
         a: &arqlet_model::NodeLookup,
         b: &arqlet_model::NodeLookup,
         view: &Graph,
@@ -1162,7 +1178,7 @@ mod tests {
     }
 
     /// The structure the incremental path keeps is the one the whole graph gives, with the index of it.
-    fn assert_structure_is_whole(s: &arqlet_model::Snapshot) {
+    pub(crate) fn assert_structure_is_whole(s: &arqlet_model::Snapshot) {
         let kept = s.structure.as_ref().expect("a structure is kept");
         let source = s.source_graph.as_ref().unwrap();
         assert!(Arc::ptr_eq(&kept.source, source));

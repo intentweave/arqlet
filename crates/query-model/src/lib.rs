@@ -664,7 +664,31 @@ impl ModelIndex {
         new: &Graph,
         patch: &arqlet_model::GraphPatch,
     ) -> Result<Applied, &'static str> {
-        if !self.fits(old) || self.repeated_node_id {
+        if !self.fits(old) {
+            return Err("the index does not describe the old graph");
+        }
+        self.apply_patch_from(Some(old), new, patch)
+    }
+
+    /// Provisional (#249): `apply_patch` for a patch that only adds (nodes, edges) and changes nodes in place, when the old graph
+    /// is no longer there (a session that patches its graph where it stands): the index is the old graph's by its sizes, which
+    /// are checked against the new graph's and the patch's. A patch that removes anything is `Err`, as is every case
+    /// `apply_patch` does not cover.
+    pub fn apply_appended(
+        &mut self,
+        new: &Graph,
+        patch: &arqlet_model::GraphPatch,
+    ) -> Result<Applied, &'static str> {
+        self.apply_patch_from(None, new, patch)
+    }
+
+    fn apply_patch_from(
+        &mut self,
+        old: Option<&Graph>,
+        new: &Graph,
+        patch: &arqlet_model::GraphPatch,
+    ) -> Result<Applied, &'static str> {
+        if self.repeated_node_id {
             return Err("the index does not describe the old graph");
         }
         let old_nodes = self.nodes;
@@ -673,13 +697,20 @@ impl ModelIndex {
         let fresh_edges: Vec<&arqlet_model::Edge> =
             patch.edges.iter().filter(|e| e.target.is_some()).collect();
         let removing = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
+        if old.is_none()
+            && (removing
+                || new.nodes.len() != self.nodes + added_nodes
+                || new.edges.len() != self.graph_edges + fresh_edges.len())
+        {
+            return Err("the new graph is not the old one with what the patch adds");
+        }
         let mut compacted = false;
         let (kept_nodes, kept_graph_edges);
         // What `removing` renumbers: the old edge table and the new place of each resolved edge (made after the additions).
         let mut renumber: Option<(Table, Vec<u32>, usize)> = None;
 
         // 1. Removals: what stays, in the old order, and where it goes.
-        if removing {
+        if let (true, Some(old)) = (removing, old) {
             kept_nodes = new
                 .nodes
                 .len()
@@ -765,9 +796,11 @@ impl ModelIndex {
                 });
             }
             compacted = true;
+        } else if removing {
+            return Err("the old graph is needed to remove");
         } else {
             kept_nodes = old_nodes;
-            kept_graph_edges = old.edges.len();
+            kept_graph_edges = self.graph_edges;
         }
         if new.nodes.len() != kept_nodes + added_nodes
             || new.edges.len() != kept_graph_edges + fresh_edges.len()

@@ -1311,15 +1311,17 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
                 &node_id,
             )
         ),
-        Request::Patch { on, patch } => edit!(
-            on,
-            crate::patch::patch_snapshot(
-                &on.snapshot,
+        Request::Patch { mut on, patch } => {
+            // #249: the request owns its snapshot, so a small write edits the source graph in place.
+            let response = snapshot(crate::patch::patch_snapshot_in_place(
+                &mut on.snapshot,
                 on.expected_revision,
                 on.expected_layout_version,
                 &patch,
-            )
-        ),
+            ));
+            *kept = Some(on.snapshot);
+            response
+        }
         Request::Filter { on, hide } => edit!(
             on,
             crate::filter::filter_view(
