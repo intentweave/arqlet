@@ -496,6 +496,12 @@ impl QueryCache {
         self.configured = keys;
     }
 
+    /// A build that could not run now (a deferred layout is pending) is left to the next query.
+    #[cfg_attr(not(feature = "query"), allow(dead_code))]
+    pub(crate) fn mark_pending(&mut self) {
+        self.pending = true;
+    }
+
     /// Whether the store was dropped since the configuration was set or last built.
     pub(crate) fn configured_pending(&self) -> bool {
         self.pending && !self.configured.is_empty()

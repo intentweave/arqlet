@@ -629,7 +629,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   // which is ignored: the session then works lazily as ever.
   if (indexOption !== undefined) {
     if (!Array.isArray(indexOption)) throw TypeError('index is an array of property keys');
-    if (resident && indexOption.length) enqueue(() => call({op: 'index', keys: indexOption})).catch(() => {});
+    // Put in the queue itself, not through `enqueue`: an `import` right after creation resets the generation, which would drop it.
+    if (resident && indexOption.length) queue = queue.then(() => call({op: 'index', keys: indexOption})).then(() => {}, () => {});
   }
 
   return {

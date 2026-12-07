@@ -1080,6 +1080,11 @@ impl EngineSession {
                 }
             }
             self.query_cache.set_configured(keys.clone());
+            // With a layout pending nothing is built now (the snapshot is the older drawing's): the first query after the
+            // layout does.
+            if self.pending.is_some() {
+                self.query_cache.mark_pending();
+            }
             let built = self.build_configured_indexes();
             Ok(json!({"ok": true, "keys": keys, "built": built}))
         }

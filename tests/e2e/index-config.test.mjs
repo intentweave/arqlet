@@ -60,6 +60,8 @@ test('createSession({index}) is configured from the start and again after an evi
     assert.equal((await session.import({nodes, edges: []}, {limit: 1000})).ok, true, kind);
     assert.equal((await session.payload({set: {nodes: props}})).ok, true, kind);
     assert.deepEqual((await session.index()).keys, ['loc'], kind);
+    // A layout that is pending (the import deferred it) delays the build to the first query after it.
+    await session.layout();
     assert.deepEqual((await session.index(['loc'])).built, ['loc'], kind);
     const before = JSON.stringify(await session.query(queries[0], {plan: true}));
     for (const h of handles) h.close();
