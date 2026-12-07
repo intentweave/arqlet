@@ -291,7 +291,7 @@ export interface OpenViewByDescriptor {
  * request (the answer then has `caughtUp`, see `CaughtUp`): when only the content changed it reads on, when
  * the graph changed it is built again from its state (the edits it accepted are replayed; one that no longer applies is dropped
  * and counted), or, with `catchUp: 'patch'` (#366), the writes are applied to its drawing. Its `revision` and `layoutVersion` go on counting, so a host's expected values of the old drawing are refused.
- * `patch`, `payload`, `change`, `diff`, `add`, `import`, `load`, `keep`, `recall`, `content`, `changesSince`, `revisionKey`, `release`
+ * `patch`, `payload`, `change`, `diff`, `add`, `import`, `load`, `keep`, `recall`, `content`, `changesSince`, `revisionKey`, `index`, `release`
  * and `layoutMode` are refused on a view (writes go to the source; a view holds no content or change log). A catch-up that cannot replay
  * an edit reports it in `caughtUp.dropped` and keeps it in the view's state; a request that names `expectedRevision` or
  * `expectedLayoutVersion` from before a catch-up that drew the view again is refused (`stale: true`). `memory` answers for the view alone.

@@ -239,7 +239,7 @@ export function columnarSet(rows) {
   return {ids, columns};
 }
 
-export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false} = {}) {
+export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption} = {}) {
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;
   let snapshot = null;
@@ -248,6 +248,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   let kept = [];
   let marks = 0;
   let queue = Promise.resolve();
+  // The `index` option's request (resolved once it ran): a reset of the queue (import, load) starts after it, not before.
+  let indexInit = Promise.resolve();
   const scenes = new WeakMap();
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
@@ -274,7 +276,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   // (marks are never reused, so a session started again continues the count). `unreplayable`: why a replay would not be
   // the same session (a refine by wall clock) until the next checkpoint. `wantCheckpoint`: a checkpoint should be taken soon.
   // `cpFailures`/`cpWait`: a failing checkpoint is not retried at every step.
-  const rec = {baseMs: 0, journalMs: 0, checkpointMs: null, base: null, journal: [], bytes: 0, mode: null, graph: null, digest: null, sourceChanged: false, state: null,
+  const rec = {baseMs: 0, journalMs: 0, checkpointMs: null, base: null, journal: [], bytes: 0, mode: null, index: null, graph: null, digest: null, sourceChanged: false, state: null,
     failed: null, epoch: 0, recoveries: 0, checkpoints: 0, last: null, lastCheckpoint: null, mark: 0, unreplayable: null,
     wantCheckpoint: false, cpFailures: 0, cpWait: 0};
   // What the numbers of a state were after an answer: the latest the answers gave (a replay follows the same rule).
@@ -286,7 +288,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const startOf = base => ({sequence: base.sequence, contentRevision: base.content?.contentRevision});
   const keepState = answer => { rec.state = follow(rec.state ?? {}, answer); };
   const newBase = (base, answer) => {
-    rec.base = {...base, mode: rec.mode};
+    rec.base = {...base, mode: rec.mode, index: rec.index};
     rec.state = follow(startOf(base), answer);
     rec.unreplayable = null;
     rec.wantCheckpoint = false;
@@ -306,6 +308,13 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (op === 'layoutMode') {
       if (request.mode === undefined) return;
       rec.mode = request.mode;
+    }
+    // The configured property indexes (#344) are a setting of the engine session, kept like the layout mode.
+    // It is journaled too (the setting of a base is the one at its start; later calls replay in order).
+    // A report without keys changes nothing: not journaled, not replayed.
+    if (op === 'index') {
+      if (request.keys === undefined) return;
+      rec.index = request.keys.length ? request.keys : null;
     }
     // A diff that only completed the payload marks (`changed`) changed the session without a new revision.
     if (op === 'diff' && !(request.apply && (answer.applied || answer.changed))) return;
@@ -362,6 +371,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       return answer;
     };
     if (base.mode) need(await fresh.run({op: 'layoutMode', mode: base.mode}), 'layoutMode');
+    if (base.index) need(await fresh.run({op: 'index', keys: base.index}), 'index');
     let last;
     if (base.kind === 'import') {
       const graph = base.request.graph ?? await sourceOf?.({reason: 'import'});
@@ -542,7 +552,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const empty = !content.loaded && content.contentRevision === 0 && !Object.keys(content.nodes ?? {}).length && !Object.keys(content.edges ?? {}).length;
     const {ok: _ok, sequence, nextMark, ...table} = content;
     rec.mark = Math.max(rec.mark, nextMark ?? 0);
-    rec.base = {kind: 'checkpoint', snapshot: whole, graph: sourceOf && (exported.lean || !graph) ? null : graph, mode: rec.mode,
+    rec.base = {kind: 'checkpoint', snapshot: whole, graph: sourceOf && (exported.lean || !graph) ? null : graph, mode: rec.mode, index: rec.index,
       content: empty ? null : table, sequence, nextMark: rec.mark};
     rec.state = {...rec.state, ...startOf(rec.base)};
     rec.unreplayable = null;
@@ -620,6 +630,20 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     ? {ok: true, snapshot, unchanged: true}
     : send({op: 'toggle', nodeId: id})));
 
+  // Provisional (#344, item 7): the property indexes the session is configured with from the start; sent before any other
+  // request (the queue is ordered), kept by recovery like `index()`. An engine without the operation answers `ok: false`,
+  // which is ignored: the session then works lazily as ever.
+  if (indexOption !== undefined) {
+    if (!Array.isArray(indexOption)) throw TypeError('index is an array of property keys');
+    // Put in the queue itself, not through `enqueue`: an `import` right after creation resets the generation, which would drop it.
+    if (resident && indexOption.length) {
+      // The base of recovery has it from the start; the request itself goes first in every queue that follows.
+      rec.index = indexOption;
+      indexInit = call({op: 'index', keys: indexOption}).then(() => {}, () => {});
+      queue = indexInit;
+    }
+  }
+
   return {
     /** The current snapshot, or null before the first import. */
     get snapshot() { return snapshot; },
@@ -633,7 +657,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options, layout} = {}) {
       // A new view does not wait for the changes still under way: they resolve as stale.
       generation++;
-      queue = Promise.resolve();
+      queue = indexInit;
       kept = [];
       return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {}), ...(layout ? {layout} : {})}));
     },
@@ -647,7 +671,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // The same graph keeps the snapshots kept for `recall` (#148); another one (`reset`) drops them.
       if (reset) {
         generation++;
-        queue = Promise.resolve();
+        queue = indexInit;
         kept = [];
       }
       return enqueue(() => (resident ? takeOver({op: 'load', snapshot, keep: !reset}) : {ok: true, snapshot}));
@@ -665,7 +689,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     restore(stored, {content, sequence} = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'restore needs a resident session'});
       generation++;
-      queue = Promise.resolve();
+      queue = indexInit;
       kept = [];
       return enqueue(() => takeOver({op: 'load', scene: false, snapshot: stored,
         ...(sequence !== undefined ? {sequence} : {}), ...(content ? {content} : {})}));
@@ -983,6 +1007,19 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     layoutMode(mode) {
       if (!resident) return Promise.resolve({ok: false, error: 'layoutMode needs a resident session'});
       return enqueue(() => engineRun({op: 'layoutMode', mode}));
+    },
+
+    /**
+     * Provisional (#344, item 7): builds the property indexes of these node keys now (in the order given) instead of at the
+     * first query that uses them; `[]` clears the setting and frees them; without `keys` it only reports `{keys, kept}`. An entry is a key or `{on: 'nodes', key}`. Answers and step counts
+     * of every query stay byte-identical, only the time of the work changes. The setting stays with the session across imports and
+     * loads, and across a recovery; after an import or a load, and a bulk load by `payload`, call it again to build what the content
+     * has now (a payload alone builds nothing). Needs a resident session and the
+     * engine's query feature.
+     */
+    index(keys) {
+      if (!resident) return Promise.resolve({ok: false, error: 'index needs a resident session'});
+      return enqueue(() => call({op: 'index', ...(keys === undefined ? {} : {keys})}));
     },
 
     /**

@@ -232,7 +232,7 @@ fn refusal(op: &str) -> Option<&'static str> {
         "import" | "load" | "keep" | "recall" => {
             "is not for a view: a view is opened on a source, and its state is its edits"
         }
-        "content" | "changesSince" | "revisionKey" => {
+        "content" | "changesSince" | "revisionKey" | "index" => {
             "describes the source's content and change log, which a view does not hold"
         }
         "release" => {

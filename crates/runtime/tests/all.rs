@@ -94,6 +94,8 @@ mod holding;
 mod import_limit;
 #[path = "incremental_patch.rs"]
 mod incremental_patch;
+#[path = "index_config.rs"]
+mod index_config;
 #[path = "interactive_continuation.rs"]
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]

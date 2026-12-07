@@ -251,6 +251,12 @@ impl EngineSession {
         result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
     }
 
+    /// Provisional (#344 item 7; tests): a smaller limit of work (nodes times keys) for `index` than the real one.
+    #[doc(hidden)]
+    pub fn set_index_cap_for_tests(&mut self, cap: usize) {
+        self.query_cache.set_cap_for_tests(cap);
+    }
+
     /// Provisional (#344; tests): forgets the query store's index, so that the next query builds it from scratch.
     #[doc(hidden)]
     pub fn drop_query_index(&mut self) {
@@ -944,9 +950,159 @@ impl EngineSession {
             return serde_json::from_str(&answer)
                 .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
         }
+        // Provisional (#344, item 7): the first query after the store was dropped makes the configured indexes through the
+        // lazy path's own functions (never any other request: a toggle or a refine pays nothing for the configuration).
+        if v["op"].as_str() == Some("query") && self.query_cache.configured_pending() {
+            self.build_configured_indexes();
+        }
         match self.answer(v) {
             Ok(answer) => answer,
             Err(error) => json!({"ok": false, "error": error}),
+        }
+    }
+
+    /// Provisional (#344, item 7): builds the property indexes the session was configured with (`index`), now. Nothing
+    /// happens without a configuration, while a deferred layout is pending, or without a view.
+    fn build_configured_indexes(&mut self) -> Vec<String> {
+        if self.query_cache.configured().is_empty() || self.pending.is_some() {
+            return Vec::new();
+        }
+        match self.snapshot.as_ref() {
+            Some(snapshot) => self.query_cache.build_configured(snapshot, &self.content),
+            None => Vec::new(),
+        }
+    }
+
+    /// Provisional (#344, item 7): `{"op": "index", "keys": [...]}` sets the node properties whose index the session keeps
+    /// ready, replacing the list (`[]` clears it). Each entry is a key (a string) or `{"on": "nodes", "key": k}`; an index
+    /// spans every node that has a value of the key (a label is no part of it). The indexes are built at once, in the order
+    /// given, by this request only. When a request drops the query store (an import, a toggle, a refine, a load) the setting
+    /// stays and is marked pending: the next `query` builds the configured indexes (through the lazy path's functions), no other
+    /// request does. A patch carries the indexes over as it always did; a payload leaves the changed columns to be made by the
+    /// query that reads them, or by `index` again. All entries are checked first; a refused request changes nothing, and so
+    /// does one whose work (nodes times keys) is above `MAX_INDEX_WORK`. Without `keys` the request only reports:
+    /// `{ok, keys, kept}`; with them `{ok, keys, built}`. `[]` clears the setting and frees its indexes.
+    fn index_config(&mut self, v: &Value) -> Result<Value, String> {
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = v;
+            Err("index needs the cargo feature `query` of arqlet-runtime".into())
+        }
+        #[cfg(feature = "query")]
+        {
+            const MAX_KEYS: usize = 64;
+            const MAX_KEY_BYTES: usize = 256;
+            if v.get("keys").is_none() {
+                let kept = match self.snapshot.as_ref() {
+                    Some(s) if self.pending.is_none() => {
+                        self.query_cache.kept_configured(s, &self.content)
+                    }
+                    _ => Vec::new(),
+                };
+                return Ok(
+                    json!({"ok": true, "keys": self.query_cache.configured(), "kept": kept}),
+                );
+            }
+            let list =v.get("keys").and_then(Value::as_array).ok_or(
+                "index needs `keys`: an array of property keys (or objects {\"on\":\"nodes\",\"key\":k})",
+            )?;
+            if list.len() > MAX_KEYS {
+                return Err(format!(
+                    "index takes at most {MAX_KEYS} keys, got {}",
+                    list.len()
+                ));
+            }
+            let mut keys: Vec<String> = Vec::new();
+            for (i, entry) in list.iter().enumerate() {
+                let key = match entry {
+                    Value::String(k) => k.as_str(),
+                    Value::Object(o) => {
+                        if let Some(bad) = o.keys().find(|k| !matches!(k.as_str(), "on" | "key")) {
+                            return Err(format!("index entry {i}: unknown field {bad}"));
+                        }
+                        match o.get("on").and_then(Value::as_str) {
+                            None | Some("nodes") => {}
+                            Some("edges") => {
+                                return Err(format!(
+                                    "index entry {i}: indexes of edge properties are not supported (`on` must be \"nodes\")"
+                                ))
+                            }
+                            Some(other) => {
+                                return Err(format!(
+                                    "index entry {i}: `on` must be \"nodes\", got {other:?}"
+                                ))
+                            }
+                        }
+                        if o.get("on").is_some_and(|on| !on.is_string()) {
+                            return Err(format!("index entry {i}: `on` must be \"nodes\""));
+                        }
+                        o.get("key")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("index entry {i}: `key` must be a string"))?
+                    }
+                    _ => {
+                        return Err(format!(
+                            "index entry {i} must be a string or an object {{\"on\", \"key\"}}"
+                        ))
+                    }
+                };
+                if key.is_empty() {
+                    return Err(format!("index entry {i}: the key is empty"));
+                }
+                if crate::content::VIRTUAL_KEYS.contains(&key) {
+                    return Err(format!(
+                        "index entry {i}: {key} is a property of the model itself, not of the content"
+                    ));
+                }
+                if key.len() > MAX_KEY_BYTES {
+                    return Err(format!(
+                        "index entry {i}: the key is longer than {MAX_KEY_BYTES} bytes"
+                    ));
+                }
+                if keys.iter().any(|k| k == key) {
+                    return Err(format!("index entry {i}: {key} is listed twice"));
+                }
+                keys.push(key.to_string());
+            }
+            // Against the content, when the session has a view: a key that no node has, a column of mixed types or content that
+            // loads on demand cannot be indexed, and saying so now beats an index that silently never exists.
+            if self.snapshot.is_some() && !keys.is_empty() {
+                if self.content.loaded.is_some() {
+                    return Err(
+                        "index: the session loads its content on demand (payload with `loaded`); a property index needs complete content"
+                            .into(),
+                    );
+                }
+                let side = self.content.side(true);
+                for key in &keys {
+                    let column = side
+                        .column(key)
+                        .ok_or_else(|| format!("index: no node has the property {key}"))?;
+                    if column.kind().is_none() {
+                        return Err(format!(
+                            "index: the values of {key} are not of one type (boolean, integer, float or string), so no index can be built"
+                        ));
+                    }
+                }
+            }
+            if let Some(snapshot) = self.snapshot.as_ref() {
+                let nodes = crate::reads::graph_of(snapshot).nodes.len();
+                if crate::query::index_work(nodes, keys.len()) > self.query_cache.index_cap() {
+                    return Err(format!(
+                        "index: {} keys over {nodes} nodes is above the limit of {} (nodes times keys); name fewer keys",
+                        keys.len(),
+                        self.query_cache.index_cap()
+                    ));
+                }
+            }
+            self.query_cache.set_configured(keys.clone());
+            // With a layout pending nothing is built now (the snapshot is the older drawing's): the first query after the
+            // layout does.
+            if self.pending.is_some() {
+                self.query_cache.mark_pending();
+            }
+            let built = self.build_configured_indexes();
+            Ok(json!({"ok": true, "keys": keys, "built": built}))
         }
     }
 
@@ -1198,6 +1354,8 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => Ok(self.memory()),
+            // Provisional (#344, item 7): property indexes built ahead of the first query.
+            Some("index") => self.index_config(v),
             // Provisional (ADR 0024, C3): the peak a request will need, before it runs, on this session's view.
             Some("estimate") => Ok(self.with_pending(crate::estimate::estimate_in_session(
                 &v.to_string(),
@@ -2506,7 +2664,7 @@ fn keeps_query_index(op: Option<&str>) -> bool {
     reads_only(op)
         || matches!(
             op,
-            Some("patch" | "change" | "diff" | "payload" | "queryWrite")
+            Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index")
         )
 }
 
