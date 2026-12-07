@@ -99,7 +99,15 @@ pub fn patch_snapshot_in_place(
             true,
         );
     }
-    let detached = fast::Detached::take(snapshot);
+    let Some(detached) = fast::Detached::take(snapshot) else {
+        return patch_with(
+            snapshot,
+            expected_revision,
+            expected_layout_version,
+            patch,
+            true,
+        );
+    };
     let omitted_before = snapshot.omitted_unresolved_edges;
     let communities = snapshot.options.communities;
     let done = match phases::time("stage", || {
@@ -133,6 +141,9 @@ pub fn patch_snapshot_in_place(
         before: done.source.edges.len() - added.len(),
     };
     let (source, structure) = (done.source.clone(), done.structure.clone());
+    let mut undo = done.undo;
+    let mut delta = done.delta;
+    delta.base_revision = snapshot.revision;
     #[cfg(test)]
     fast::TAKEN.with(|t| t.set(t.get() + 1));
     let mut projection = None;
@@ -148,32 +159,31 @@ pub fn patch_snapshot_in_place(
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
-            delta: Some(done.delta),
+            delta: Some(delta),
         },
         &mut projection,
     );
     if laid.is_err() {
         // Refused after the graph was edited: taken back, and the snapshot is as it was.
-        if let Some(mut detached) = fast::Detached::recover(structure, source) {
-            detached.undo(done.undo);
-            detached.attach(snapshot);
-        }
+        let mut detached = fast::Detached::recover(structure, source, &mut undo);
+        detached.undo(undo);
+        detached.attach(snapshot);
         return laid;
     }
     // The projection becomes the base of the next patch: kept in the cache of the structure the answer holds, once nothing
     // else holds it.
-    drop((source, structure));
+    drop((source, structure, undo));
     let mut result = laid?;
-    if let Some(projection) = projection {
-        if let Some(cache) = result
-            .structure
-            .as_mut()
-            .and_then(Arc::get_mut)
-            .and_then(|s| s.cache.as_mut())
-            .and_then(Arc::get_mut)
-        {
-            cache.projection = Some(projection);
-        }
+    // What was not laid out as a projection (a view that does not abstract, a refused start) leaves none behind. A cache that
+    // is still shared cannot be written, and keeps an older one: its stamp (revision and sizes) says it is not this source's.
+    if let Some(cache) = result
+        .structure
+        .as_mut()
+        .and_then(Arc::get_mut)
+        .and_then(|s| s.cache.as_mut())
+        .and_then(Arc::get_mut)
+    {
+        cache.projection = projection;
     }
     Ok(result)
 }
@@ -1030,6 +1040,9 @@ fn lay_out_with(
             weights: weights.clone(),
             collapsed: collapsed.clone(),
             lifted: options.lifts_edges(),
+            revision,
+            source_nodes: source.nodes.len(),
+            source_edges: source.edges.len(),
         });
     }
     let layout_options = if abstracts(&options) {

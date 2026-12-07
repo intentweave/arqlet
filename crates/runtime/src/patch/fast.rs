@@ -37,10 +37,23 @@ pub(crate) struct Undo {
     labels: Vec<(usize, String)>,
     /// The children counts raised, the degrees raised, the communities' `below` and `best` as they were.
     children: Vec<(Option<usize>, u32)>,
+    /// `(node, degree before)`, in the order they were raised (taken back last to first).
     degrees: Vec<(usize, usize)>,
     below: Vec<(usize, usize, Option<usize>)>,
+    /// The tables as they were: shared handles (the slots are not copied; a patch that adds extends them by a tail).
     node_table: Table,
     edge_table: Option<Table>,
+    /// The allocations the snapshot held, to put the content back into when the patch is taken back.
+    shell: Shell,
+}
+
+/// The `Arc`s of the source graph and of the view the snapshot held, emptied of their nodes and edges while the graph is out.
+/// A patch that is refused fills the very same allocations again, so the identity of the source (what a `Weak` revision key
+/// or an index of its address compares) does not change. A patch that succeeds makes new ones, as the other path does.
+#[derive(Default)]
+pub(crate) struct Shell {
+    source: Option<Arc<Graph>>,
+    view: Option<Arc<Graph>>,
 }
 
 /// The source graph and its structure, out of the snapshot.
@@ -55,6 +68,8 @@ pub(crate) struct Detached {
     container: Vec<bool>,
     ends: Vec<(Option<usize>, Option<usize>)>,
     cache: Option<PatchCache>,
+    source_validated: bool,
+    shell: Shell,
 }
 
 /// What `Detached::apply` made.
@@ -64,6 +79,23 @@ pub(crate) struct Done {
     pub omitted: usize,
     pub undo: Undo,
     pub delta: super::project_delta::Delta,
+}
+
+/// The communities a patch changes, in the order they were found (and who has been found, for a quick answer).
+#[derive(Default)]
+struct Touched {
+    order: Vec<usize>,
+    seen: HashSet<usize>,
+    /// The communities whose `below` and `best` are recorded for the undo.
+    below_seen: HashSet<usize>,
+}
+
+impl Touched {
+    fn add(&mut self, cluster: usize) {
+        if self.seen.insert(cluster) {
+            self.order.push(cluster);
+        }
+    }
 }
 
 /// What a check found out about a patch.
@@ -101,6 +133,10 @@ pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         || !Arc::ptr_eq(&kept.source, source)
         || Arc::strong_count(kept) != 1
         || Arc::strong_count(&kept.index) != 1
+        || Arc::weak_count(kept) != 0
+        || Arc::weak_count(&kept.index) != 0
+        || Arc::weak_count(source) != 0
+        || Arc::weak_count(&kept.view) != 0
     {
         return false;
     }
@@ -164,52 +200,110 @@ fn source_parent(parent: &[Option<usize>], real: usize, mut at: Option<usize>) -
     None
 }
 
+/// The nodes, edges and ports of the graph behind `arc` moved out of it (the rest stays, and is copied: the settings, buses and
+/// memberships). When another holds the `Arc` (the gate says none does) the graph is copied and the `Arc` stays as it was.
+fn hollow(arc: &mut Arc<Graph>) -> Graph {
+    match Arc::get_mut(arc) {
+        Some(g) => {
+            let mut full = g.shell();
+            full.nodes = std::mem::take(&mut g.nodes);
+            full.edges = std::mem::take(&mut g.edges);
+            full.ports = std::mem::take(&mut g.ports);
+            full.edge_ports = std::mem::take(&mut g.edge_ports);
+            full
+        }
+        None => (**arc).clone(),
+    }
+}
+
+/// `graph` in the allocation it came out of, or in a new one when that is not held alone.
+fn refill(slot: Option<Arc<Graph>>, graph: Graph) -> Arc<Graph> {
+    match slot {
+        Some(mut arc) => match Arc::get_mut(&mut arc) {
+            Some(g) => {
+                *g = graph;
+                arc
+            }
+            None => Arc::new(graph),
+        },
+        None => Arc::new(graph),
+    }
+}
+
 impl Detached {
-    /// Takes the graph and the structure out of `snapshot`, which `detachable` said can be done.
-    pub fn take(snapshot: &mut Snapshot) -> Detached {
-        let kept = snapshot.structure.take().expect("a structure");
-        drop(snapshot.source_graph.take());
-        Self::from_structure(kept, None).expect("the structure is not shared")
-    }
-
-    /// The pieces of a structure that `apply` made, again (to take its patch back).
-    pub fn recover(structure: Arc<ViewStructure>, source: Arc<Graph>) -> Option<Detached> {
-        Self::from_structure(structure, Some(source))
-    }
-
-    fn from_structure(
-        structure: Arc<ViewStructure>,
-        extra: Option<Arc<Graph>>,
-    ) -> Option<Detached> {
+    /// Takes the graph and the structure out of `snapshot`, which `detachable` said can be done. `None` when something is
+    /// shared after all, and then nothing of the snapshot has changed.
+    pub fn take(snapshot: &mut Snapshot) -> Option<Detached> {
+        // Nothing moves before these are known: the structure and its index are held alone, and the source is there.
+        {
+            let structure = Arc::get_mut(snapshot.structure.as_mut()?)?;
+            Arc::get_mut(&mut structure.index)?;
+            if !matches!(structure.index.node, NodeLookup::Shared { .. }) {
+                return None;
+            }
+        }
+        snapshot.source_graph.as_ref()?;
+        let structure = snapshot.structure.take()?;
+        let structure = match Arc::try_unwrap(structure) {
+            Ok(s) => s,
+            Err(shared) => {
+                snapshot.structure = Some(shared);
+                return None;
+            }
+        };
         let ViewStructure {
             source,
             key,
             view,
             validated,
+            source_validated,
             index,
+            partial,
+            base,
             cache,
-            ..
-        } = Arc::try_unwrap(structure).ok()?;
+        } = structure;
+        let index = match Arc::try_unwrap(index) {
+            Ok(i) => i,
+            Err(index) => {
+                snapshot.structure = Some(Arc::new(ViewStructure {
+                    source,
+                    key,
+                    view,
+                    validated,
+                    source_validated,
+                    index,
+                    partial,
+                    base,
+                    cache,
+                }));
+                return None;
+            }
+        };
         let GraphIndex {
             node,
             parent,
             container,
             ends,
-        } = Arc::try_unwrap(index).ok()?;
-        let NodeLookup::Shared { graph, table } = node else {
-            return None;
+        } = index;
+        let table = match node {
+            NodeLookup::Shared { graph, table } => {
+                drop(graph);
+                table
+            }
+            // Excluded above.
+            NodeLookup::Owned(_) => Table::default(),
         };
-        drop(graph);
-        drop(extra);
-        let (graph, view) = if Arc::ptr_eq(&source, &view) {
-            drop(view);
-            (Arc::try_unwrap(source).ok()?, None)
-        } else {
+        let separate = !Arc::ptr_eq(&view, &source);
+        drop(source);
+        let mut view_arc = separate.then_some(view);
+        let mut source_arc = snapshot.source_graph.take();
+        let graph = hollow(source_arc.as_mut()?);
+        let view = view_arc.as_mut().map(|arc| {
             // The two share the edges: the view lets go of them first.
-            let mut view = Arc::try_unwrap(view).ok()?;
+            let mut view = hollow(arc);
             view.edges = Default::default();
-            (Arc::try_unwrap(source).ok()?, Some(view))
-        };
+            view
+        });
         Some(Detached {
             graph,
             view,
@@ -220,7 +314,75 @@ impl Detached {
             container,
             ends,
             cache: cache.map(|c| Arc::try_unwrap(c).unwrap_or_else(|shared| (*shared).clone())),
+            source_validated,
+            shell: Shell {
+                source: source_arc,
+                view: view_arc,
+            },
         })
+    }
+
+    /// The pieces of the structure that `apply` made, again (to take its patch back), with the allocations the patch was made
+    /// from. Whatever is shared after all is copied: nothing is lost.
+    pub fn recover(structure: Arc<ViewStructure>, source: Arc<Graph>, undo: &mut Undo) -> Detached {
+        let ViewStructure {
+            source: s_source,
+            key,
+            view,
+            validated,
+            source_validated,
+            index,
+            cache,
+            ..
+        } = Arc::try_unwrap(structure).unwrap_or_else(|shared| ViewStructure {
+            source: shared.source.clone(),
+            key: shared.key.clone(),
+            view: shared.view.clone(),
+            validated: shared.validated,
+            source_validated: shared.source_validated,
+            index: shared.index.clone(),
+            partial: shared.partial.clone(),
+            base: shared.base.clone(),
+            cache: shared.cache.clone(),
+        });
+        let GraphIndex {
+            node,
+            parent,
+            container,
+            ends,
+        } = Arc::try_unwrap(index).unwrap_or_else(|shared| GraphIndex::clone(&shared));
+        let table = match node {
+            NodeLookup::Shared { graph, table } => {
+                drop(graph);
+                table
+            }
+            NodeLookup::Owned(_) => Table::default(),
+        };
+        let unwrap =
+            |arc: Arc<Graph>| Arc::try_unwrap(arc).unwrap_or_else(|shared| (*shared).clone());
+        let separate = !Arc::ptr_eq(&view, &s_source);
+        drop(s_source);
+        let view = if separate {
+            let mut view = unwrap(view);
+            view.edges = Default::default();
+            Some(view)
+        } else {
+            drop(view);
+            None
+        };
+        Detached {
+            graph: unwrap(source),
+            view,
+            key,
+            validated,
+            node_table: table,
+            parent,
+            container,
+            ends,
+            cache: cache.map(|c| Arc::try_unwrap(c).unwrap_or_else(|shared| (*shared).clone())),
+            source_validated,
+            shell: std::mem::take(&mut undo.shell),
+        }
     }
 
     /// Puts the graph and the structure back into `snapshot`.
@@ -230,6 +392,7 @@ impl Detached {
         snapshot.structure = Some(structure);
     }
 
+    /// The source and the structure built on it, in the allocations of the shell where it has them.
     fn into_structure(self) -> (Arc<Graph>, Arc<ViewStructure>) {
         let Detached {
             graph,
@@ -241,12 +404,14 @@ impl Detached {
             container,
             ends,
             cache,
+            source_validated,
+            shell,
         } = self;
-        let source = Arc::new(graph);
+        let source = refill(shell.source, graph);
         let view = match view {
             Some(mut view) => {
                 view.edges = source.edges.clone();
-                Arc::new(view)
+                refill(shell.view, view)
             }
             None => source.clone(),
         };
@@ -264,7 +429,7 @@ impl Detached {
             key,
             view,
             validated,
-            source_validated: true,
+            source_validated,
             index: Arc::new(index),
             partial: BTreeMap::new(),
             base: None,
@@ -416,6 +581,7 @@ impl Detached {
                 }
             };
             let mut affected: Vec<Option<usize>> = children_add.keys().copied().collect();
+            let mut listed: HashSet<Option<usize>> = affected.iter().copied().collect();
             for &(a, b) in &ends {
                 let (Some(a), Some(b)) = (a, b) else {
                     return None;
@@ -427,9 +593,10 @@ impl Detached {
                 while let Some(p) = sp(*chain_a.last().expect("a chain")) {
                     chain_a.push(p);
                 }
+                let in_a: HashSet<usize> = chain_a.iter().copied().collect();
                 let mut up = b;
                 let lowest = loop {
-                    if chain_a.contains(&up) {
+                    if in_a.contains(&up) {
                         break Some(up);
                     }
                     match sp(up) {
@@ -442,7 +609,7 @@ impl Detached {
                     Some(x) if x == a || x == b => continue,
                     other => other,
                 };
-                if !affected.contains(&container) {
+                if listed.insert(container) {
                     affected.push(container);
                 }
             }
@@ -504,6 +671,7 @@ impl Detached {
             below: Vec::new(),
             node_table: self.node_table.clone(),
             edge_table: self.cache.as_ref().and_then(|c| c.edge_table.clone()),
+            shell: Shell::default(),
         };
         // From here nothing refuses the patch.
         for (c, &i) in patch.change_nodes.iter().zip(&changed) {
@@ -570,20 +738,20 @@ impl Detached {
             }
             undo.children.push((c, n));
         }
-        let mut touched: Vec<usize> = Vec::new();
+        let mut touched = Touched::default();
         // The communities above `from`: `node` is below them (counted when `add`), and may now be the best connected of them.
         let climb = |cache: &mut PatchCache,
                      parent: &[Option<usize>],
                      from: Option<usize>,
                      add: bool,
                      node: usize,
-                     touched: &mut Vec<usize>,
+                     touched: &mut Touched,
                      undo: &mut Undo| {
             let mut up = from;
             while let Some(cluster) = up {
                 if cluster >= real_new {
                     let c = cluster - real_new;
-                    if !undo.below.iter().any(|(k, _, _)| *k == c) {
+                    if touched.below_seen.insert(c) {
                         undo.below.push((c, cache.below[c], cache.best[c]));
                     }
                     if add {
@@ -595,9 +763,7 @@ impl Detached {
                     }) {
                         cache.best[c] = Some(node);
                     }
-                    if !touched.contains(&cluster) {
-                        touched.push(cluster);
-                    }
+                    touched.add(cluster);
                 }
                 up = parent[cluster];
             }
@@ -618,11 +784,11 @@ impl Detached {
         for (k, &(a, b)) in ends.iter().enumerate() {
             let (Some(a), Some(b)) = (a, b) else { continue };
             let w = new_edges[k].count();
+            undo.degrees.push((a, cache.degree[a]));
             cache.degree[a] = cache.degree[a].saturating_add(w);
-            undo.degrees.push((a, w));
             if b != a {
+                undo.degrees.push((b, cache.degree[b]));
                 cache.degree[b] = cache.degree[b].saturating_add(w);
-                undo.degrees.push((b, w));
             }
             if self.view.is_some() {
                 for node in [a, b] {
@@ -646,11 +812,8 @@ impl Detached {
                 }
                 let mut up = self.parent[i];
                 while let Some(cluster) = up {
-                    if cluster >= real_new
-                        && cache.best[cluster - real_new] == Some(i)
-                        && !touched.contains(&cluster)
-                    {
-                        touched.push(cluster);
+                    if cluster >= real_new && cache.best[cluster - real_new] == Some(i) {
+                        touched.add(cluster);
                     }
                     up = self.parent[cluster];
                 }
@@ -666,7 +829,7 @@ impl Detached {
         }
         if let Some(view) = self.view.as_mut() {
             // The labels of the communities that changed.
-            for &cluster in &touched {
+            for &cluster in &touched.order {
                 let c = cluster - real_new;
                 let label = label_of(
                     graph,
@@ -692,14 +855,16 @@ impl Detached {
                 .extended(graph.nodes.len(), real, |p| graph.nodes[p].id.as_str());
         }
         let omitted = omitted_before + omitted_new;
-        let mut changed_view: Vec<usize> = touched.clone();
+        let mut changed_view: Vec<usize> = touched.order.clone();
         changed_view.extend(changed.iter().copied());
         let delta = super::project_delta::Delta {
             first_node: real,
             nodes: added,
             first_edge: edges_old,
             changed: changed_view,
+            base_revision: 0,
         };
+        undo.shell = std::mem::take(&mut self.shell);
         let (source, structure) = self.into_structure();
         Ok(Done {
             source,
@@ -724,6 +889,7 @@ impl Detached {
             below,
             node_table,
             edge_table,
+            shell: _,
         } = undo;
         let real_new = nodes + added;
         if let Some(view) = self.view.as_mut() {
@@ -764,9 +930,10 @@ impl Detached {
             cache.edge_table = edge_table;
             cache.children.truncate(nodes);
             cache.degree.truncate(nodes);
-            for (a, w) in degrees {
+            // The earliest record of a node is the value it had: taken back last to first.
+            for (a, before) in degrees.into_iter().rev() {
                 if a < nodes {
-                    cache.degree[a] -= w;
+                    cache.degree[a] = before;
                 }
             }
             for (c, n) in children {

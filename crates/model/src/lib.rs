@@ -2537,6 +2537,11 @@ pub struct Projection {
     pub collapsed: std::collections::BTreeSet<String>,
     /// Whether the edges were lifted.
     pub lifted: bool,
+    /// The revision of the snapshot it was laid out for, and the numbers of nodes and edges of its source graph: a patch that
+    /// continues it must start from exactly these (a cache that was carried over another change is not a base).
+    pub revision: u64,
+    pub source_nodes: usize,
+    pub source_edges: usize,
 }
 
 /// The `liftEdges` setting (provisional): `true` and `false` set it, `"auto"` lets the import decide from the graph (the number

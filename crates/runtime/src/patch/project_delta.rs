@@ -18,6 +18,8 @@ pub(crate) struct Delta {
     pub first_edge: usize,
     /// Nodes of the view whose fields changed (communities with a new label, nodes with a new label or kind).
     pub changed: Vec<usize>,
+    /// The revision the patch applies to: the base projection is only good for the source it was made for.
+    pub base_revision: u64,
 }
 
 #[cfg(test)]
@@ -41,7 +43,12 @@ pub(crate) fn project(
     base: &Projection,
     delta: &Delta,
 ) -> Result<Option<(Graph, BTreeMap<String, AggregateWeight>)>, String> {
-    if base.collapsed != *collapsed || base.lifted != lift {
+    if base.collapsed != *collapsed
+        || base.lifted != lift
+        || base.revision != delta.base_revision
+        || base.source_nodes != delta.first_node
+        || base.source_edges != delta.first_edge
+    {
         return Ok(None);
     }
     let mut closed: HashSet<usize> = HashSet::with_capacity(collapsed.len());

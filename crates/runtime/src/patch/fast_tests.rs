@@ -256,19 +256,26 @@ fn a_patch_taken_back_leaves_the_structure_as_it_was() {
     }));
     assert!(detachable(&s, &patch));
     let omitted = s.omitted_unresolved_edges;
+    let source_before = std::sync::Arc::as_ptr(s.source_graph.as_ref().unwrap());
     let done = Detached::take(&mut s)
+        .expect("held alone")
         .apply(&patch, 20, omitted)
         .ok()
         .expect("applied");
     let Done {
         source,
         structure,
-        undo,
+        mut undo,
         ..
     } = done;
-    let mut back = Detached::recover(structure, source).expect("unshared");
+    let mut back = Detached::recover(structure, source, &mut undo);
     back.undo(undo);
     back.attach(&mut s);
+    // The very allocation the snapshot held comes back.
+    assert_eq!(
+        std::sync::Arc::as_ptr(s.source_graph.as_ref().unwrap()),
+        source_before
+    );
     assert_structure_is_whole(&s);
     same_structure(&s, &reference);
     // And it can be patched again, the same way.
