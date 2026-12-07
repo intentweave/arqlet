@@ -649,11 +649,9 @@ impl EngineSession {
         // memory and, in WASM, stays as the high-water mark of the linear memory). The same request as the general way;
         // anything the one-pass reading refuses goes the general way, with the errors it has always given.
         if let Some(answer) = self.import_text(input, strip_timings) {
-            self.build_configured_indexes();
             return answer.to_string();
         }
         if let Some(answer) = self.load_text(input) {
-            self.build_configured_indexes();
             return answer.to_string();
         }
         // The first overview carries the whole graph: read into its type apart from the rest of the request (#263).
@@ -936,21 +934,19 @@ impl EngineSession {
             return serde_json::from_str(&answer)
                 .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
         }
-        let answer = match self.answer(v) {
-            Ok(answer) => answer,
-            Err(error) => json!({"ok": false, "error": error}),
-        };
-        // Not after a `payload`: a host loads content in chunks, and an index made after each would be made again by the next;
-        // `index` (again) builds what the loads left behind.
-        if v["op"].as_str() != Some("payload") {
+        // Provisional (#344, item 7): the first query after the store was dropped makes the configured indexes through the
+        // lazy path's own functions (never any other request: a toggle or a refine pays nothing for the configuration).
+        if v["op"].as_str() == Some("query") && self.query_cache.configured_pending() {
             self.build_configured_indexes();
         }
-        answer
+        match self.answer(v) {
+            Ok(answer) => answer,
+            Err(error) => json!({"ok": false, "error": error}),
+        }
     }
 
-    /// Provisional (#344, item 7): after a request, builds the property indexes the session was configured with (`index`),
-    /// when the query store was dropped or the content changed since. Nothing happens without a configuration, or while a
-    /// deferred layout is pending.
+    /// Provisional (#344, item 7): builds the property indexes the session was configured with (`index`), now. Nothing
+    /// happens without a configuration, while a deferred layout is pending, or without a view.
     fn build_configured_indexes(&mut self) -> Vec<String> {
         if self.query_cache.configured().is_empty() || self.pending.is_some() {
             return Vec::new();
@@ -964,9 +960,12 @@ impl EngineSession {
     /// Provisional (#344, item 7): `{"op": "index", "keys": [...]}` sets the node properties whose index the session keeps
     /// ready, replacing the list (`[]` clears it). Each entry is a key (a string) or `{"on": "nodes", "key": k}`; an index
     /// spans every node that has a value of the key (a label is no part of it). The indexes are built at once, in the order
-    /// given, and again after anything that drops the query store (an import, a load) and after a `change`, `diff` or `patch`; not
-    /// after a `payload` alone (a bulk load comes in chunks: call `index` again when it is done). All entries are checked first; a
-    /// refused request changes nothing. The answer is `{ok, keys, built}`; `built` lists those kept now.
+    /// given, by this request only. When a request drops the query store (an import, a toggle, a refine, a load) the setting
+    /// stays and is marked pending: the next `query` builds the configured indexes (through the lazy path's functions), no other
+    /// request does. A patch carries the indexes over as it always did; a payload leaves the changed columns to be made by the
+    /// query that reads them, or by `index` again. All entries are checked first; a refused request changes nothing, and so
+    /// does one whose work (nodes times keys) is above `MAX_INDEX_WORK`. Without `keys` the request only reports:
+    /// `{ok, keys, kept}`; with them `{ok, keys, built}`. `[]` clears the setting and frees its indexes.
     fn index_config(&mut self, v: &Value) -> Result<Value, String> {
         #[cfg(not(feature = "query"))]
         {
@@ -976,7 +975,19 @@ impl EngineSession {
         #[cfg(feature = "query")]
         {
             const MAX_KEYS: usize = 64;
-            let list = v.get("keys").and_then(Value::as_array).ok_or(
+            const MAX_KEY_BYTES: usize = 256;
+            if v.get("keys").is_none() {
+                let kept = match self.snapshot.as_ref() {
+                    Some(s) if self.pending.is_none() => {
+                        self.query_cache.kept_configured(s, &self.content)
+                    }
+                    _ => Vec::new(),
+                };
+                return Ok(
+                    json!({"ok": true, "keys": self.query_cache.configured(), "kept": kept}),
+                );
+            }
+            let list =v.get("keys").and_then(Value::as_array).ok_or(
                 "index needs `keys`: an array of property keys (or objects {\"on\":\"nodes\",\"key\":k})",
             )?;
             if list.len() > MAX_KEYS {
@@ -1027,6 +1038,11 @@ impl EngineSession {
                         "index entry {i}: {key} is a property of the model itself, not of the content"
                     ));
                 }
+                if key.len() > MAX_KEY_BYTES {
+                    return Err(format!(
+                        "index entry {i}: the key is longer than {MAX_KEY_BYTES} bytes"
+                    ));
+                }
                 if keys.iter().any(|k| k == key) {
                     return Err(format!("index entry {i}: {key} is listed twice"));
                 }
@@ -1051,6 +1067,16 @@ impl EngineSession {
                             "index: the values of {key} are not of one type (boolean, integer, float or string), so no index can be built"
                         ));
                     }
+                }
+            }
+            if let Some(snapshot) = self.snapshot.as_ref() {
+                let nodes = crate::reads::graph_of(snapshot).nodes.len();
+                if crate::query::index_work(nodes, keys.len()) > crate::query::MAX_INDEX_WORK {
+                    return Err(format!(
+                        "index: {} keys over {nodes} nodes is above the limit of {} (nodes times keys); name fewer keys",
+                        keys.len(),
+                        crate::query::MAX_INDEX_WORK
+                    ));
                 }
             }
             self.query_cache.set_configured(keys.clone());

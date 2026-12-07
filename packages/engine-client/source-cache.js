@@ -51,7 +51,7 @@ const lacksOp = error => /unsupported operation|unknown op|unknown variant|inval
  * stored snapshot's source graph against the digest its record carries (a hash of the graph per cold start: 0.33 s at 1M
  * nodes on the measured machine); the records the cache saves always carry the digest.
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', maxRounds = 8, recovery = true, createSession = defaultCreateSession, saveSnapshotAfterImport = false, verifyDigest = true} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', index, maxRounds = 8, recovery = true, createSession = defaultCreateSession, saveSnapshotAfterImport = false, verifyDigest = true} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
@@ -167,7 +167,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
   // The session of a source, with recovery (#250) where it is on. `track.revision` is the revision the session's source graph is
   // (kept up to date by every import and diff); the graph the engine asks for is that revision's: the source's latest, when it
   // still is that revision (the engine checks it against its digest), else the error `stale` and the source is loaded again.
-  const newSession = (eng, id, track) => createSession(eng, {resident: true, ...(recoveryOptions ? {recovery: {...recoveryOptions, keepSource: false,
+  const newSession = (eng, id, track) => createSession(eng, {resident: true, ...(index ? {index} : {}), ...(recoveryOptions ? {recovery: {...recoveryOptions, keepSource: false,
     source: async () => {
       const latest = await source.loadRevision(id);
       if (latest.revision !== track.revision) throw fail('stale', `The source ${id} moved from revision ${track.revision} to ${latest.revision}`);

@@ -49,3 +49,24 @@ test('answers with configured indexes equal the lazy ones, native and WASM', {sk
   assert.deepEqual(await play(wasm, false), reference);
   assert.deepEqual(await play(wasm, true), reference);
 });
+
+// The setting from `createSession({index})` is there from the start and again after the engine session was evicted and rebuilt.
+test('createSession({index}) is configured from the start and again after an eviction', {skip: skipReason}, async () => {
+  for (const [kind, open] of [['native', async () => openNative()], ['wasm', openWasm]]) {
+    const run = await open();
+    const handles = [];
+    const wrapped = Object.assign((r, o) => run(r, o), {kind, openSession: async () => { const h = await run.openSession(); handles.push(h); return h; }});
+    const session = createSession(wrapped, {resident: true, recovery: {checkpoint: 'journal'}, index: ['loc']});
+    assert.equal((await session.import({nodes, edges: []}, {limit: 1000})).ok, true, kind);
+    assert.equal((await session.payload({set: {nodes: props}})).ok, true, kind);
+    assert.deepEqual((await session.index()).keys, ['loc'], kind);
+    assert.deepEqual((await session.index(['loc'])).built, ['loc'], kind);
+    const before = JSON.stringify(await session.query(queries[0], {plan: true}));
+    for (const h of handles) h.close();
+    const after = JSON.stringify(await session.query(queries[0], {plan: true}));
+    assert.equal(after, before, kind);
+    assert.equal(handles.length, 2, `${kind}: the session was rebuilt`);
+    assert.deepEqual((await session.index()).keys, ['loc'], `${kind}: the setting is there again`);
+    assert.deepEqual((await session.index([])).keys, [], kind);
+  }
+});

@@ -239,7 +239,7 @@ export function columnarSet(rows) {
   return {ids, columns};
 }
 
-export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false} = {}) {
+export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption} = {}) {
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;
   let snapshot = null;
@@ -309,7 +309,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     }
     // The configured property indexes (#344) are a setting of the engine session, kept like the layout mode.
     // It is journaled too (the setting of a base is the one at its start; later calls replay in order).
-    if (op === 'index') rec.index = request.keys.length ? request.keys : null;
+    if (op === 'index' && request.keys !== undefined) rec.index = request.keys.length ? request.keys : null;
     // A diff that only completed the payload marks (`changed`) changed the session without a new revision.
     if (op === 'diff' && !(request.apply && (answer.applied || answer.changed))) return;
     // A `queryWrite` that was not applied (`apply: false`, or nothing to change) is a read.
@@ -623,6 +623,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const ensure = (id, wantCollapsed) => enqueue(() => (collapsed(id) === wantCollapsed
     ? {ok: true, snapshot, unchanged: true}
     : send({op: 'toggle', nodeId: id})));
+
+  // Provisional (#344, item 7): the property indexes the session is configured with from the start; sent before any other
+  // request (the queue is ordered), kept by recovery like `index()`. An engine without the operation answers `ok: false`,
+  // which is ignored: the session then works lazily as ever.
+  if (indexOption !== undefined) {
+    if (!Array.isArray(indexOption)) throw TypeError('index is an array of property keys');
+    if (resident && indexOption.length) enqueue(() => call({op: 'index', keys: indexOption})).catch(() => {});
+  }
 
   return {
     /** The current snapshot, or null before the first import. */
@@ -991,7 +999,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
 
     /**
      * Provisional (#344, item 7): builds the property indexes of these node keys now (in the order given) instead of at the
-     * first query that uses them; `[]` clears the setting. An entry is a key or `{on: 'nodes', key}`. Answers and step counts
+     * first query that uses them; `[]` clears the setting and frees them; without `keys` it only reports `{keys, kept}`. An entry is a key or `{on: 'nodes', key}`. Answers and step counts
      * of every query stay byte-identical, only the time of the work changes. The setting stays with the session across imports and
      * loads, and across a recovery; after an import or a load, and a bulk load by `payload`, call it again to build what the content
      * has now (a payload alone builds nothing). Needs a resident session and the
@@ -999,7 +1007,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      */
     index(keys) {
       if (!resident) return Promise.resolve({ok: false, error: 'index needs a resident session'});
-      return enqueue(() => call({op: 'index', keys}));
+      return enqueue(() => call({op: 'index', ...(keys === undefined ? {} : {keys})}));
     },
 
     /**

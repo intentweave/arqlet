@@ -1629,15 +1629,27 @@ cheaply. The example assumes `session` is a resident session of `@arqlet/engine-
 
    **Ahead of the first query (provisional, #344 item 7, optional).** `await session.index(['tier', {on: 'nodes', key: 'score'}])`
    builds the indexes of those node keys now, in the order given, instead of at the first query that reads them; `[]` clears
-   it. It is a setting of the session: the indexes are made again after an import, a load, a patch or a change (an import empties the content, so call
-   `index` again once the bulk load by `payload` is done: a payload alone does not rebuild, the next query or `index` does) and
-   after a recovery. An entry is a key or `{on: 'nodes', key}` (indexes of edge properties are refused; an index spans every
-   node that has the key, a label is not part of it); a key that no node has, a column of mixed types, content that loads on
-   demand, a duplicate, a key of the model itself (`id`, `kind`, ...) or more than 64 entries are refused with an error and
-   change nothing. Answers, step counts, errors, `skippedValues` and the change log are those of a session without it; only
-   when the work is done differs (the work is not free: a key that is never queried costs its build and the memory of the
-   index). Needs a resident session and the engine's query feature (it goes through `dispatch`, so it
-   works in the WASM engine, the native module and a backend). Measurement: `benchmarks/results/index-config-20261207.md`.
+   the setting and frees them; `index()` without keys reports `{keys, kept}` (the keys whose index is kept now). The same
+   list can be given at the start: `createSession(engine, {index: [...]})` and `createSourceCache({index: [...]})`, and a
+   session rebuilt after an eviction has it again. Only `index` itself builds eagerly. A request that drops the query
+   store (an import, a toggle, a reveal, a filter, a direction, a refine, a release, a load) builds nothing: the store is
+   keyed on the snapshot revision and the source graph, which those requests change, so it cannot be carried over them;
+   the setting stays and the next `query` makes the configured indexes (with the store, through the lazy path's own code).
+   A patch carries the built indexes over as it always did; a payload does not rebuild them (call `index` again after a bulk
+   load, or let the query that reads a key rebuild it). A key skipped at a later build (the column became mixed, content
+   loads on demand, the graph outgrew the limit) is simply not kept: ask `index()` for `kept`. An entry is a key or
+   `{on: 'nodes', key}` (indexes of edge properties are refused; an index spans every node that has the key, a label is not part of it); a key that no node has, a column
+   of mixed types, content that loads on demand, a duplicate, a key of the model itself (`id`, `kind`, ...), a key over
+   256 bytes, more than 64 entries, or more work than 20 000 000 (nodes times keys, a guard, not a measured bound) are
+   refused with an error and change nothing. A backend that limits the time of a message restarts the session process when
+   a build overruns it and the sessions are lost: stay well below the limit (build while opening, not at the edge). Answers,
+   step counts, errors, `skippedValues` and the change log are those of a session without it; what differs is the time of
+   the work, the memory of the indexes while kept (also those of keys never queried), the timings, and the `memory`
+   answer. Needs a resident session and the engine's query feature (it goes through `dispatch`: WASM engine, native module,
+   backend). A source (`openSource`) takes no `index` and neither do its views: they build and share the indexes lazily.
+   `index` populates the query store (which holds a strong reference to the source graph) when it is called, which an
+   in-place patch (#474) must not find: call it after the patches that need the graph unshared, or not at all there.
+   Measurement: `benchmarks/results/index-config-20261207.md`.
 
 Measurements behind these (machine, build and revision are recorded in each file; nothing here is a general claim):
 [`query-reach-ids-20261201.md`](../benchmarks/results/query-reach-ids-20261201.md),

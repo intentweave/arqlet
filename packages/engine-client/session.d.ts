@@ -539,6 +539,8 @@ export interface Session {
    * request (unknown key, mixed column, content loaded on demand, bad entry) changes nothing. Needs a resident session.
    */
   index(keys: Array<string | {on?: 'nodes'; key: string}>): Promise<{ok: true; keys: string[]; built: string[]} | {ok: false; error?: string}>;
+  /** Without `keys`: reports the configured keys and those whose index is kept now (`kept`); nothing is built. */
+  index(): Promise<{ok: true; keys: string[]; kept: string[]} | {ok: false; error?: string}>;
   /** Provisional (#294): `'onDemand'`: patches defer their layout unless they say `layout: 'now'`; `'immediate'` is the default. */
   layoutMode(mode: 'onDemand' | 'immediate'): Promise<{ok: true; layoutMode: 'onDemand' | 'immediate'; layoutPending: boolean} | {ok: false; error?: string}>;
   /**
@@ -613,6 +615,8 @@ export function createSession(
      * where the engine can (`openSession`); `true`: always; `false`: never.
      */
     resident?: boolean | 'auto';
+    /** Provisional (#344, item 7): as `session.index(keys)`, applied before the first request of a resident session and kept by recovery. */
+    index?: Array<string | {on?: 'nodes'; key: string}>;
     /**
      * Provisional (#250, ADR 0023 S2): recover a resident session the engine no longer has (evicted for a byte limit, lost in a
      * restart; every engine answers `{ok: false, error: 'Unknown session'}`): it is reopened from what this side kept, and the
