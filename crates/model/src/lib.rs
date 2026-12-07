@@ -2502,6 +2502,52 @@ pub struct ViewStructure {
     /// With `partial` not empty: the structure without it (same source and key), kept across reveals so that a change of
     /// `partial` derives a view from it and does not structure the source graph again.
     pub base: Option<std::sync::Arc<ViewStructure>>,
+    /// Provisional (#249): what a patch that edits the structure in place keeps beside it (`PatchCache`), made by the first such
+    /// patch and carried over the ones that follow. `None` when not made; never for another source than `source`.
+    pub cache: Option<std::sync::Arc<PatchCache>>,
+}
+
+/// Provisional (#249): the state of a structure that a small patch updates where it is, so that it costs what it changes: the
+/// edge ids by position, the number of children of every node as the source has them (communities not counted: the test
+/// whether a container is divided), the edges at every node by weight, and for every community the nodes below it and the best
+/// connected of them (what its label is made of). Derived from the source and the view; made in one pass over them.
+#[derive(Debug, Clone, Default)]
+pub struct PatchCache {
+    pub edge_table: Option<ids::Table>,
+    /// The children of each source node, and of the top level (`root_children`).
+    pub children: Vec<u32>,
+    pub root_children: u32,
+    /// The edges at each source node by weight (a self-loop once).
+    pub degree: Vec<u64>,
+    /// For each community (by its position among the view's communities): the source nodes below it, and the best connected of
+    /// them (the first of the best).
+    pub below: Vec<usize>,
+    pub best: Vec<Option<usize>>,
+    /// The projection the last patch that kept this cache laid out: the base of the next one's, which adds what the new edges
+    /// change to it instead of walking every edge of the source.
+    pub projection: Option<Projection>,
+}
+
+/// Provisional (#249): a projection of a view as the layout took it (`View::projected`, its aggregate weights), with what it
+/// was made under.
+#[derive(Debug, Clone)]
+pub struct Projection {
+    pub projected: Graph,
+    pub weights: BTreeMap<String, AggregateWeight>,
+    pub collapsed: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// Whether the edges were lifted.
+    pub lifted: bool,
+    /// The revision of the snapshot it was laid out for, and the numbers of nodes and edges of its source graph: a patch that
+    /// continues it must start from exactly these (a cache that was carried over another change is not a base).
+    pub revision: u64,
+    pub layout_version: u64,
+    pub source_nodes: usize,
+    pub source_edges: usize,
+    /// Where the snapshot's list of collapsed ids was (its buffer and length) when the projection was made from it: a patch that
+    /// finds the same list at the same revision and layout version has the same collapsed set, and shares this one instead of
+    /// reading and comparing every id.
+    pub ids_at: usize,
+    pub ids_len: usize,
 }
 
 /// The `liftEdges` setting (provisional): `true` and `false` set it, `"auto"` lets the import decide from the graph (the number

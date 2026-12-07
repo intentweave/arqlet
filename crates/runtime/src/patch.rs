@@ -4,8 +4,12 @@
 //! out from scratch, so the drawing is the one a fresh import of the changed graph gets with the same view; other views
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
+mod fast;
+#[cfg(test)]
+mod fast_tests;
 mod incremental;
 mod local;
+mod project_delta;
 pub use local::LOCAL_PATCH_DECLINED;
 
 /// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
@@ -14,6 +18,7 @@ pub mod phases {
     use std::cell::RefCell;
     thread_local! {
         static LOG: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+        static MARK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
     /// Runs `f` and records its time under `name` (nested phases are recorded too, inner ones first).
     pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
@@ -24,8 +29,20 @@ pub mod phases {
         }
         out
     }
+    /// Records the time since the last `lap` (or `time`-less start: the first lap of a run only sets the mark), for a stretch of
+    /// code that cannot be wrapped in a closure.
+    pub fn lap(name: &'static str) {
+        if let Some(now) = arqlet_model::clock::now() {
+            MARK.with(|m| {
+                if let Some(before) = m.replace(Some(now)) {
+                    LOG.with(|l| l.borrow_mut().push((name, now - before)));
+                }
+            });
+        }
+    }
     /// The phases recorded on this thread since the last call, in the order they ended.
     pub fn take() -> Vec<(&'static str, f64)> {
+        MARK.with(|m| m.set(None));
         LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
     }
 }
@@ -51,6 +68,145 @@ pub fn patch_snapshot(
         patch,
         true,
     )
+}
+
+/// Provisional (#249): `patch_snapshot` on a snapshot the caller owns and does not need after a patch that is accepted. A small
+/// write (new nodes and edges, `changeNodes` of kind, label and shape, in a view without communities) edits the snapshot's source
+/// graph and structure where they are instead of copying them, so it costs what it changes; the answer is the one
+/// `patch_snapshot` gives. The snapshot is left as it was when the patch is refused; after an accepted one it has given up its
+/// source graph and structure to the answer.
+pub fn patch_snapshot_in_place(
+    snapshot: &mut Snapshot,
+    expected_revision: u64,
+    expected_layout_version: u64,
+    patch: &GraphPatch,
+) -> Result<Snapshot, String> {
+    let current = snapshot.schema_version == 1
+        && snapshot.engine_version == arqlet_model::ENGINE_VERSION
+        && snapshot.revision == expected_revision
+        && snapshot.layout_version == expected_layout_version;
+    if !current
+        || patch.is_empty()
+        || patch.omitted_only()
+        || property_only_applies(snapshot, patch)
+        || !fast::detachable(snapshot, patch)
+    {
+        return patch_with(
+            snapshot,
+            expected_revision,
+            expected_layout_version,
+            patch,
+            true,
+        );
+    }
+    let Some(detached) = fast::Detached::take(snapshot) else {
+        return patch_with(
+            snapshot,
+            expected_revision,
+            expected_layout_version,
+            patch,
+            true,
+        );
+    };
+    let omitted_before = snapshot.omitted_unresolved_edges;
+    let communities = snapshot.options.communities;
+    let done = match phases::time("stage", || {
+        phases::time("stage.in_place", || {
+            detached.apply(patch, communities, omitted_before)
+        })
+    }) {
+        Ok(done) => done,
+        Err(detached) => {
+            detached.attach(snapshot);
+            return patch_with(
+                snapshot,
+                expected_revision,
+                expected_layout_version,
+                patch,
+                true,
+            );
+        }
+    };
+    let mut delta = EdgeDelta::default();
+    let added: Vec<String> = patch
+        .edges
+        .iter()
+        .filter(|e| e.target.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    delta.record(&[], &added, &[]);
+    let counts = EdgeCounts {
+        changed: delta.changed(),
+        // The edges before: the list less what the patch added.
+        before: done.source.edges.len() - added.len(),
+    };
+    let (source, structure) = (done.source.clone(), done.structure.clone());
+    let mut undo = done.undo;
+    let mut delta = done.delta;
+    delta.base_revision = snapshot.revision;
+    #[cfg(test)]
+    fast::TAKEN.with(|t| t.set(t.get() + 1));
+    let mut recorded = Recorded::default();
+    #[cfg(test)]
+    let forced = fast::REFUSE_AFTER_EDIT.with(std::cell::Cell::take);
+    #[cfg(not(test))]
+    let forced = false;
+    let laid = lay_out_with(
+        snapshot,
+        Laid {
+            source: done.source,
+            omitted: done.omitted,
+            removed: BTreeSet::new(),
+            structure: Some(done.structure),
+            edges: counts,
+            moved: BTreeSet::new(),
+            revision: snapshot.revision + 1,
+            base_revision: snapshot.revision,
+            patch_omitted: patch.omitted_unresolved_edges,
+            delta: Some(delta),
+        },
+        &mut recorded,
+    );
+    let laid = if forced {
+        drop(laid);
+        Err("refused after the edit (a test)".to_string())
+    } else {
+        laid
+    };
+    if laid.is_err() {
+        // Refused after the graph was edited: taken back, and the snapshot is as it was.
+        let mut detached = fast::Detached::recover(structure, source, &mut undo);
+        detached.undo(undo);
+        detached.attach(snapshot);
+        return laid;
+    }
+    // The projection becomes the base of the next patch: kept in the cache of the structure the answer holds, once nothing
+    // else holds it.
+    drop((source, structure, undo));
+    let mut result = laid?;
+    // The collapsed set did not change: the list moves from the snapshot this patch spent to the result (the same ids, in the
+    // order the last layout made them).
+    if recorded.ids_reused {
+        result.collapsed_ids = std::mem::take(&mut snapshot.collapsed_ids);
+    }
+    let mut projection = recorded.projection;
+    if let Some(p) = projection.as_mut() {
+        p.layout_version = result.layout_version;
+        p.ids_at = result.collapsed_ids.as_ptr() as usize;
+        p.ids_len = result.collapsed_ids.len();
+    }
+    // What was not laid out as a projection (a view that does not abstract, a refused start) leaves none behind. A cache that
+    // is still shared cannot be written, and keeps an older one: its stamp (revision and sizes) says it is not this source's.
+    if let Some(cache) = result
+        .structure
+        .as_mut()
+        .and_then(Arc::get_mut)
+        .and_then(|s| s.cache.as_mut())
+        .and_then(Arc::get_mut)
+    {
+        cache.projection = projection;
+    }
+    Ok(result)
 }
 
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the
@@ -87,6 +243,7 @@ fn trusted(structure: &Arc<ViewStructure>) -> Arc<ViewStructure> {
         index: structure.index.clone(),
         partial: structure.partial.clone(),
         base: structure.base.as_ref().map(trusted),
+        cache: structure.cache.clone(),
     })
 }
 
@@ -193,6 +350,7 @@ fn patch_with(
                 revision: snapshot.revision + 1,
                 base_revision: snapshot.revision,
                 patch_omitted: patch.omitted_unresolved_edges,
+                delta: None,
             },
         );
     }
@@ -260,6 +418,7 @@ fn patch_with(
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
+            delta: None,
         },
     )
 }
@@ -775,12 +934,32 @@ pub(crate) struct Laid {
     pub revision: u64,
     pub base_revision: u64,
     pub patch_omitted: Option<usize>,
+    /// What a patch applied in place added to the view (#249): the projection is made from the last one and this.
+    pub delta: Option<project_delta::Delta>,
 }
 
 /// The layout of a patched source graph: the view of `laid.source` laid out from the drawing `snapshot` holds (whose own
 /// `source_graph` may be a later one than its drawing: only its view graph, boxes, options and collapsed containers are
 /// read), as one patch lays it out.
 pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, String> {
+    lay_out_with(snapshot, laid, &mut Recorded::default())
+}
+
+/// What a layout of a patch applied in place leaves for the next one.
+#[derive(Default)]
+struct Recorded {
+    /// The projection it laid out (the base of the next one).
+    projection: Option<arqlet_model::Projection>,
+    /// The collapsed set is the base's: the result's list is left empty for the caller to fill with the old snapshot's own.
+    ids_reused: bool,
+}
+
+/// `lay_out`, handing back the projection it laid out when the patch was applied in place (the base of the next one).
+fn lay_out_with(
+    snapshot: &Snapshot,
+    laid: Laid,
+    record: &mut Recorded,
+) -> Result<Snapshot, String> {
     let Laid {
         source,
         omitted,
@@ -791,6 +970,7 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         revision,
         base_revision,
         patch_omitted,
+        delta,
     } = laid;
     // The view state that names removed nodes forgets them.
     let mut options = snapshot.options.clone();
@@ -819,44 +999,96 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
         .as_ref()
         .filter(|_| validated)
         .map(|kept| kept.index.clone());
+    // Provisional (#249): a patch applied in place continues the projection the last one kept, when that was made for this very
+    // snapshot (its revision, layout version and list of collapsed ids): the collapsed set is then the same, and is shared
+    // instead of read, filtered and compared id by id (hundreds of thousands of them at a million nodes).
+    let base = match (delta.as_ref(), index.as_deref()) {
+        (Some(delta), Some(_)) if abstracts(&options) => kept
+            .as_ref()
+            .and_then(|k| k.cache.as_ref())
+            .and_then(|c| c.projection.as_ref())
+            .filter(|base| project_delta::continues(base, snapshot, delta)),
+        _ => None,
+    };
     // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed. With
     // the view's index a container is a flag (#262); else the parents of the nodes are collected.
-    let collapsed: Vec<String> = match &index {
-        Some(index) => snapshot
-            .collapsed_ids
-            .iter()
-            .filter(|id| index.node.get(id).is_some_and(|i| index.container[i]))
-            .cloned()
-            .collect(),
-        None => {
-            let containers: BTreeSet<&str> = structured
-                .nodes
-                .iter()
-                .filter_map(|n| n.parent_id.as_deref())
-                .collect();
-            snapshot
+    let collapsed_list = || -> Vec<String> {
+        match &index {
+            Some(index) => snapshot
                 .collapsed_ids
                 .iter()
-                .filter(|id| containers.contains(id.as_str()))
+                .filter(|id| index.node.get(id).is_some_and(|i| index.container[i]))
                 .cloned()
-                .collect()
+                .collect(),
+            None => {
+                let containers: BTreeSet<&str> = structured
+                    .nodes
+                    .iter()
+                    .filter_map(|n| n.parent_id.as_deref())
+                    .collect();
+                snapshot
+                    .collapsed_ids
+                    .iter()
+                    .filter(|id| containers.contains(id.as_str()))
+                    .cloned()
+                    .collect()
+            }
         }
     };
-    let View {
-        graph: view,
-        collapsed,
-        projected,
-        weights,
-    } = phases::time("project", || {
-        project_view_on(
+    let (view, collapsed, projected, weights) = phases::time("project", || {
+        if let (Some(delta), Some(index), Some(base)) = (delta.as_ref(), index.as_deref(), base) {
+            if let Some((projected, weights)) = project_delta::project(
+                &structured,
+                index,
+                &base.collapsed,
+                options.lifts_edges(),
+                base,
+                delta,
+            )? {
+                return Ok((
+                    structured.clone(),
+                    base.collapsed.clone(),
+                    projected,
+                    weights,
+                ));
+            }
+        }
+        let list = collapsed_list();
+        let View {
+            graph,
+            collapsed,
+            projected,
+            weights,
+        } = project_view_on(
             structured.clone(),
             index.as_deref(),
-            &collapsed,
+            &list,
             &options,
             abstracts(&options),
-        )
+        )?;
+        Ok::<_, String>((graph, Arc::new(collapsed), projected, weights))
     })?;
+    // The list the result carries is the old snapshot's own when the set is the base's (the caller moves it over).
+    record.ids_reused = base.is_some_and(|b| Arc::ptr_eq(&b.collapsed, &collapsed));
+    #[cfg(test)]
+    if record.ids_reused {
+        project_delta::SHARED.with(|c| c.set(c.get() + 1));
+    }
     drop(structured);
+    if delta.is_some() && abstracts(&options) {
+        record.projection = Some(arqlet_model::Projection {
+            projected: projected.clone(),
+            weights: weights.clone(),
+            collapsed: collapsed.clone(),
+            lifted: options.lifts_edges(),
+            revision,
+            layout_version: 0,
+            source_nodes: source.nodes.len(),
+            source_edges: source.edges.len(),
+            ids_at: 0,
+            ids_len: 0,
+        });
+    }
     let layout_options = if abstracts(&options) {
         phases::time("view_options", || {
             view_options(&view, &collapsed, &options, &weights)
@@ -974,7 +1206,9 @@ pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, Strin
     result.source_graph = Some(source);
     // The source passed `validate` and the view was projected: the next patch and views build on both.
     result.structure = kept.map(|kept| trusted(&kept));
-    result.collapsed_ids = collapsed.into_iter().collect();
+    if !record.ids_reused {
+        result.collapsed_ids = collapsed.iter().cloned().collect();
+    }
     result.omitted_unresolved_edges = patch_omitted.unwrap_or(omitted);
     result.source_bounded = snapshot.source_bounded;
     Ok(result)

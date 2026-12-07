@@ -93,6 +93,16 @@ struct RevisionKey {
     edges: usize,
 }
 
+/// A `RevisionKey` without its `Weak`, while a patch runs (the graph's address stands for it).
+struct HeldKey {
+    /// The snapshot's revision when the key was let go of: the key comes back only for that revision.
+    revision: u64,
+    key: String,
+    address: usize,
+    nodes: usize,
+    edges: usize,
+}
+
 /// `Cell<Option<usize>>` that is `Sync` (#353: a session is read by several threads at once): the value `usize::MAX` stands for
 /// none (a weight that large does not occur).
 #[derive(Default)]
@@ -1408,6 +1418,10 @@ impl EngineSession {
                     total += memory::graph_beside(&structure.view, Some(source));
                 }
                 total += memory::index(&structure.index);
+                total += structure
+                    .cache
+                    .as_ref()
+                    .map_or(0, |c| memory::patch_cache(c));
                 if let Some(base) = &structure.base {
                     if !s
                         .source_graph
@@ -1455,6 +1469,9 @@ impl EngineSession {
                     "structureIndex".into(),
                     json!(memory::index(&structure.index)),
                 );
+                if let Some(cache) = &structure.cache {
+                    parts.insert("patchCache".into(), json!(memory::patch_cache(cache)));
+                }
                 if let Some(base) = &structure.base {
                     let shared = s
                         .source_graph
@@ -1625,6 +1642,7 @@ impl EngineSession {
             revision: snapshot.revision,
             base_revision: pending.layout_revision,
             patch_omitted: None,
+            delta: None,
         };
         let result = if bounded.is_some() {
             let selection = match &pending.selection {
@@ -1949,9 +1967,24 @@ impl EngineSession {
         }
         // Provisional (#314): a patch carries the kept query index over instead of dropping it. A refused patch leaves the
         // snapshot as it was (and with it the index's graph); anything else the index cannot follow is dropped at the next use.
-        let held = self.query_cache.hold(self.snapshot.as_ref());
-        let answer = self.edit_inner(v, with_scene)?;
-        match serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone()) {
+        let parsed = serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone());
+        // A patch that only adds leaves the cache no hold of the graph, so that the snapshot's patch can edit it in place.
+        let held = self
+            .query_cache
+            .hold(self.snapshot.as_ref(), parsed.as_ref().ok());
+        // The host's revision key holds the graph by a `Weak`, which would keep a patch from editing the graph where it stands: it
+        // is let go of, and held again when the graph is the same afterwards (a refused patch, one that changed nothing).
+        let key = self.release_revision_key();
+        let answer = match self.edit_inner(v, with_scene) {
+            Ok(answer) => answer,
+            Err(e) => {
+                self.query_cache.restore(held, self.snapshot.as_ref());
+                self.regain_revision_key(key);
+                return Err(e);
+            }
+        };
+        self.regain_revision_key(key);
+        match parsed {
             Ok(patch) => {
                 self.query_cache
                     .carry(held, self.snapshot.as_ref(), &patch, &self.content);
@@ -2023,6 +2056,42 @@ impl EngineSession {
             && held.nodes == current.nodes.len()
             && held.edges == current.edges.len())
         .then_some(held.key.as_str())
+    }
+
+    /// The key and the graph it was recorded for, without the `Weak` (`None` when that graph is gone: the key is stale).
+    fn release_revision_key(&mut self) -> Option<HeldKey> {
+        let held = self.revision_key.take()?;
+        let revision = self.snapshot.as_ref()?.revision;
+        (held.graph.strong_count() > 0).then(|| HeldKey {
+            revision,
+            key: held.key,
+            address: held.graph.as_ptr() as usize,
+            nodes: held.nodes,
+            edges: held.edges,
+        })
+    }
+
+    /// Records the key `release_revision_key` let go of again, when the session's source graph is still that very graph.
+    fn regain_revision_key(&mut self, held: Option<HeldKey>) {
+        let Some(held) = held else { return };
+        let current = self
+            .snapshot
+            .as_ref()
+            .filter(|s| s.revision == held.revision)
+            .and_then(|s| s.whole_arc());
+        if let Some(g) = current {
+            if std::sync::Arc::as_ptr(g) as usize == held.address
+                && g.nodes.len() == held.nodes
+                && g.edges.len() == held.edges
+            {
+                self.revision_key = Some(RevisionKey {
+                    key: held.key,
+                    graph: std::sync::Arc::downgrade(g),
+                    nodes: held.nodes,
+                    edges: held.edges,
+                });
+            }
+        }
     }
 
     /// Records `key` as the key of the content of the session's source graph as it is now.

@@ -226,11 +226,12 @@ impl Kept {
     /// made from. What cannot be shown to be so is dropped: the next query makes it again.
     fn carry_columns(
         &mut self,
-        old: &arqlet_model::Graph,
+        old: (usize, usize, Option<&arqlet_model::Graph>),
         new: &arqlet_model::Graph,
         patch: &arqlet_model::GraphPatch,
         content: &Content,
     ) -> (bool, usize) {
+        let (old_nodes, old_edges, old) = old;
         use crate::property_index::{carry_order, renumbering, GONE};
         let rows = self.rows.take();
         let orders = std::mem::take(&mut self.orders);
@@ -241,7 +242,7 @@ impl Kept {
         if rows.node_layout != nodes.layout() || rows.edge_layout != edges.layout() {
             return (false, 0);
         }
-        if rows.nodes.len() != old.nodes.len() || rows.edges.len() != old.edges.len() {
+        if rows.nodes.len() != old_nodes || rows.edges.len() != old_edges {
             return (false, 0);
         }
         let added_edges = patch.edges.iter().filter(|e| e.target.is_some()).count();
@@ -253,6 +254,7 @@ impl Kept {
         };
         let removing = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
         let (node_map, edge_map) = if removing {
+            let Some(old) = old else { return (false, 0) };
             let n = renumbering(
                 old.nodes.len(),
                 |i| old.nodes[i].id.as_str(),
@@ -271,7 +273,7 @@ impl Kept {
             (Some(n), Some(e))
         } else {
             // Nothing removed: the old lists are the start of the new ones.
-            if kept_nodes != old.nodes.len() || kept_edges != old.edges.len() {
+            if kept_nodes != old_nodes || kept_edges != old_edges {
                 return (false, 0);
             }
             (None, None)
@@ -340,7 +342,23 @@ impl Kept {
 /// describes the session's current ones ([`QueryCache::hold`]).
 #[derive(Default)]
 pub struct Held {
-    old: Option<(std::sync::Arc<arqlet_model::Graph>, u64)>,
+    old: Option<Old>,
+}
+
+/// The graph the kept index describes, as a patch is about to change it.
+enum Old {
+    /// The graph itself (a patch that removes or moves ends needs its content). Held, so a patch cannot edit the graph where it
+    /// stands.
+    Whole(std::sync::Arc<arqlet_model::Graph>),
+    /// Provisional (#249): for a patch that only adds, no more than what identifies it: the cache let go of the graph (the
+    /// session's snapshot holds it alone, and the patch may edit it in place), and takes the new one when the patch is carried
+    /// or the old one back when the patch is refused.
+    Appended {
+        revision: u64,
+        address: usize,
+        nodes: usize,
+        edges: usize,
+    },
 }
 
 /// What became of the kept index at a patch, for measurements and tests (`QueryCache::last_carry`).
@@ -783,21 +801,64 @@ impl QueryCache {
     }
 
     /// Before a patch: remembers the graph and revision the kept index describes, when they are the snapshot's own.
-    pub fn hold(&self, snapshot: Option<&Snapshot>) -> Held {
-        {
-            let old = self
-                .kept
+    pub fn hold(
+        &mut self,
+        snapshot: Option<&Snapshot>,
+        patch: Option<&arqlet_model::GraphPatch>,
+    ) -> Held {
+        let appends = patch.is_some_and(|p| {
+            p.remove_nodes.is_empty() && p.remove_edges.is_empty() && p.change_edges.is_empty()
+        });
+        let Some((kept, snapshot)) = self.kept.as_mut().zip(snapshot) else {
+            return Held::default();
+        };
+        let current_ok = match (kept.source.as_ref(), snapshot.whole_arc()) {
+            (Some(source), Some(current)) => {
+                std::sync::Arc::ptr_eq(source, current)
+                    && kept.snapshot_revision == snapshot.revision
+                    && kept.index.fits(source)
+            }
+            _ => false,
+        };
+        if !current_ok {
+            return Held::default();
+        }
+        if appends {
+            let Some(source) = kept.source.take() else {
+                return Held::default();
+            };
+            return Held {
+                old: Some(Old::Appended {
+                    revision: snapshot.revision,
+                    address: std::sync::Arc::as_ptr(&source) as usize,
+                    nodes: source.nodes.len(),
+                    edges: source.edges.len(),
+                }),
+            };
+        }
+        Held {
+            old: kept
+                .source
                 .as_ref()
-                .zip(snapshot)
-                .and_then(|(kept, snapshot)| {
-                    let source = kept.source.as_ref()?;
-                    let current = snapshot.whole_arc()?;
-                    (std::sync::Arc::ptr_eq(source, current)
-                        && kept.snapshot_revision == snapshot.revision
-                        && kept.index.fits(source))
-                    .then(|| (source.clone(), snapshot.revision))
-                });
-            Held { old }
+                .map(|source| Old::Whole(source.clone())),
+        }
+    }
+
+    /// After a patch that was refused: the snapshot is as it was, and the cache takes its graph back.
+    pub fn restore(&mut self, held: Held, snapshot: Option<&Snapshot>) {
+        let Some(Old::Appended {
+            revision, address, ..
+        }) = held.old
+        else {
+            return;
+        };
+        let back = snapshot
+            .filter(|s| s.revision == revision)
+            .and_then(|s| s.whole_arc())
+            .filter(|a| std::sync::Arc::as_ptr(a) as usize == address);
+        match (self.kept.as_mut(), back) {
+            (Some(kept), Some(arc)) => kept.source = Some(arc.clone()),
+            _ => self.clear(),
         }
     }
 
@@ -833,15 +894,40 @@ impl QueryCache {
         content: &Content,
     ) -> Carried {
         use arqlet_query_model::Applied;
-        let (Some((old, _)), Some(snapshot), Some(kept)) = (held.old, snapshot, self.kept.as_mut())
+        let (Some(old), Some(snapshot), Some(kept)) = (held.old, snapshot, self.kept.as_mut())
         else {
             return Carried::Nothing;
         };
         let Some(new) = snapshot.whole_arc() else {
             return Carried::Dropped;
         };
-        if std::sync::Arc::ptr_eq(&old, new) {
+        let (old_nodes, old_edges, old_graph, unchanged) = match &old {
+            Old::Whole(graph) => (
+                graph.nodes.len(),
+                graph.edges.len(),
+                Some(&**graph),
+                std::sync::Arc::ptr_eq(graph, new),
+            ),
+            Old::Appended {
+                revision,
+                address,
+                nodes,
+                edges,
+            } => (
+                *nodes,
+                *edges,
+                None,
+                // The same graph at the same revision: a patch that did nothing. (A later revision with the address and the
+                // sizes of the old graph is followed by the sizes, not taken for the same graph.)
+                snapshot.revision == *revision
+                    && std::sync::Arc::as_ptr(new) as usize == *address
+                    && new.nodes.len() == *nodes
+                    && new.edges.len() == *edges,
+            ),
+        };
+        if unchanged {
             // Nothing of the graph changed (a patch that moves no geometry and no structure): only the revision moved.
+            kept.source = Some(new.clone());
             kept.snapshot_revision = snapshot.revision;
             *kept
                 .views
@@ -849,8 +935,11 @@ impl QueryCache {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             return Carried::Overlay;
         }
-        let outcome = match std::sync::Arc::make_mut(&mut kept.index).apply_patch(&old, new, patch)
-        {
+        let applied = match old_graph {
+            Some(old) => std::sync::Arc::make_mut(&mut kept.index).apply_patch(old, new, patch),
+            None => std::sync::Arc::make_mut(&mut kept.index).apply_appended(new, patch),
+        };
+        let outcome = match applied {
             Ok(Applied::Overlay) => Carried::Overlay,
             Ok(Applied::Compacted) => Carried::Compacted,
             Err(_) => return Carried::Dropped,
@@ -863,7 +952,8 @@ impl QueryCache {
             .views
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        let (rows, indexes) = kept.carry_columns(&old, new, patch, content);
+        let (rows, indexes) =
+            kept.carry_columns((old_nodes, old_edges, old_graph), new, patch, content);
         self.stats.row_maps_carried += usize::from(rows);
         self.stats.indexes_carried += indexes;
         // The content entries that name an id: what the patch adds stops being ignored (a patch that removes ids recounts).
