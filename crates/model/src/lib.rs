@@ -2518,7 +2518,7 @@ pub struct PatchCache {
     pub children: Vec<u32>,
     pub root_children: u32,
     /// The edges at each source node by weight (a self-loop once).
-    pub degree: Vec<usize>,
+    pub degree: Vec<u64>,
     /// For each community (by its position among the view's communities): the source nodes below it, and the best connected of
     /// them (the first of the best).
     pub below: Vec<usize>,

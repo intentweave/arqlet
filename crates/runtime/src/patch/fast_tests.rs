@@ -685,3 +685,111 @@ fn a_refused_patch_keeps_the_query_index_and_the_revision_key() {
     #[cfg(feature = "query")]
     s.verify_query_index().unwrap();
 }
+
+/// A refusal after the edit, in a session that holds a revision key and has a warm query index: the key, the index and the
+/// graph are as they were, and the next write goes through in place.
+#[test]
+fn a_session_refusal_after_the_edit_keeps_the_key_and_the_warm_index() {
+    let mut s = session();
+    assert_eq!(
+        s.run_value(&json!({"op": "revisionKey", "set": "k1"}))["revisionKey"],
+        "k1"
+    );
+    #[cfg(feature = "query")]
+    let ask = json!({"op": "query", "query": "MATCH (n:fn) RETURN count(*)"});
+    #[cfg(feature = "query")]
+    {
+        assert_eq!(s.run_value(&ask)["ok"], true);
+    }
+    let before = strip(s.run_value(&json!({"op": "export"})));
+    let write = json!({"op": "patch", "scene": false, "patch": {
+        "nodes": [{"id": "r1", "kind": "fn", "label": "r1", "parentId": "p3d0f1"}],
+        "edges": [{"id": "re", "kind": "calls", "source": "r1", "target": "p3d0f1s2"}]}});
+    let taken = TAKEN.with(|t| t.get());
+    REFUSE_AFTER_EDIT.with(|f| f.set(true));
+    let refused = s.run_value(&write);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(TAKEN.with(|t| t.get()), taken + 1, "refused after the edit");
+    assert_eq!(strip(s.run_value(&json!({"op": "export"}))), before);
+    // (Checked first: the `revisionKey` operation is no read, and drops the query store.)
+    #[cfg(feature = "query")]
+    assert!(s.query_index_kept(), "the warm index survived the refusal");
+    assert_eq!(
+        s.run_value(&json!({"op": "revisionKey"}))["revisionKey"],
+        "k1"
+    );
+    #[cfg(feature = "query")]
+    {
+        assert_eq!(s.run_value(&ask)["ok"], true);
+        let builds = s.query_index_stats().builds;
+        // The same write goes through now, the index follows it.
+        let ok = s.run_value(&write);
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(s.run_value(&ask)["ok"], true);
+        assert_eq!(s.query_index_stats().builds, builds);
+        s.verify_query_index().unwrap();
+    }
+}
+
+/// A write that only changes nodes (the same counts) leaves the graph the key was recorded for: the key is dropped.
+#[test]
+fn a_key_is_dropped_after_an_in_place_write_that_keeps_the_counts() {
+    let mut s = session();
+    assert_eq!(
+        s.run_value(&json!({"op": "revisionKey", "set": "k1"}))["revisionKey"],
+        "k1"
+    );
+    let r = s.run_value(&json!({"op": "patch", "scene": false,
+        "patch": {"changeNodes": [{"id": "p1d0f0s1", "kind": "other", "label": "changed"}]}}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(
+        s.run_value(&json!({"op": "revisionKey"}))["revisionKey"].is_null(),
+        "the graph is another one now"
+    );
+}
+
+/// A change of the communities or of the depth between two in-place writes gives the answers of the other path.
+#[test]
+fn a_changed_configuration_between_in_place_writes_gives_the_old_answer() {
+    let (mut plain, mut marked) = (session(), session());
+    let mut ids: Vec<String> = Vec::new();
+    for p in 0..40 {
+        ids.push(format!("p{p}d0f0s1"));
+        ids.push(format!("p{p}d1f1s4"));
+    }
+    let mut rng = Rng(77);
+    let steps = [
+        None,
+        Some(json!({"communities": 10})),
+        None,
+        Some(json!({"levelOfDetail": {"depth": 2}})),
+        None,
+        Some(json!({"communities": 20, "levelOfDetail": {"depth": 1}})),
+        None,
+    ];
+    let mut taken = 0;
+    for (i, change) in steps.iter().enumerate() {
+        if let Some(options) = change {
+            let request = json!({"op": "configure", "options": options, "scene": false});
+            let a = plain.run_value(&request);
+            marked.run_value(&json!({"op": "keep"}));
+            let b = marked.run_value(&request);
+            assert_eq!(strip(a), strip(b), "configure {i}");
+        }
+        for k in 0..2 {
+            let write = write(&mut rng, &mut ids, i * 10 + k);
+            let request = json!({"op": "patch", "scene": false, "patch": write});
+            let t = TAKEN.with(|t| t.get());
+            let a = plain.run_value(&request);
+            taken += TAKEN.with(|t| t.get()) - t;
+            marked.run_value(&json!({"op": "keep"}));
+            let b = marked.run_value(&request);
+            assert_eq!(strip(a), strip(b), "step {i}.{k}");
+        }
+    }
+    assert!(taken > 0, "the in-place path ran");
+    assert_eq!(
+        strip(plain.run_value(&json!({"op": "export"}))),
+        strip(marked.run_value(&json!({"op": "export"})))
+    );
+}

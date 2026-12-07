@@ -168,7 +168,7 @@ pub fn patch_cache(c: &arqlet_model::PatchCache) -> usize {
     });
     c.edge_table.as_ref().map_or(0, |t| t.heap_bytes())
         + c.children.capacity() * size_of::<u32>()
-        + c.degree.capacity() * size_of::<usize>()
+        + c.degree.capacity() * size_of::<u64>()
         + c.below.capacity() * size_of::<usize>()
         + c.best.capacity() * size_of::<Option<usize>>()
         + projection

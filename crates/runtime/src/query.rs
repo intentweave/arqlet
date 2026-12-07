@@ -909,15 +909,18 @@ impl QueryCache {
                 std::sync::Arc::ptr_eq(graph, new),
             ),
             Old::Appended {
+                revision,
                 address,
                 nodes,
                 edges,
-                ..
             } => (
                 *nodes,
                 *edges,
                 None,
-                std::sync::Arc::as_ptr(new) as usize == *address
+                // The same graph at the same revision: a patch that did nothing. (A later revision with the address and the
+                // sizes of the old graph is followed by the sizes, not taken for the same graph.)
+                snapshot.revision == *revision
+                    && std::sync::Arc::as_ptr(new) as usize == *address
                     && new.nodes.len() == *nodes
                     && new.edges.len() == *edges,
             ),

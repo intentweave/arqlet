@@ -95,6 +95,8 @@ struct RevisionKey {
 
 /// A `RevisionKey` without its `Weak`, while a patch runs (the graph's address stands for it).
 struct HeldKey {
+    /// The snapshot's revision when the key was let go of: the key comes back only for that revision.
+    revision: u64,
     key: String,
     address: usize,
     nodes: usize,
@@ -2059,7 +2061,9 @@ impl EngineSession {
     /// The key and the graph it was recorded for, without the `Weak` (`None` when that graph is gone: the key is stale).
     fn release_revision_key(&mut self) -> Option<HeldKey> {
         let held = self.revision_key.take()?;
+        let revision = self.snapshot.as_ref()?.revision;
         (held.graph.strong_count() > 0).then(|| HeldKey {
+            revision,
             key: held.key,
             address: held.graph.as_ptr() as usize,
             nodes: held.nodes,
@@ -2070,7 +2074,11 @@ impl EngineSession {
     /// Records the key `release_revision_key` let go of again, when the session's source graph is still that very graph.
     fn regain_revision_key(&mut self, held: Option<HeldKey>) {
         let Some(held) = held else { return };
-        let current = self.snapshot.as_ref().and_then(|s| s.whole_arc());
+        let current = self
+            .snapshot
+            .as_ref()
+            .filter(|s| s.revision == held.revision)
+            .and_then(|s| s.whole_arc());
         if let Some(g) = current {
             if std::sync::Arc::as_ptr(g) as usize == held.address
                 && g.nodes.len() == held.nodes

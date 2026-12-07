@@ -44,7 +44,7 @@ pub(crate) struct Undo {
     /// The children counts raised, the degrees raised, the communities' `below` and `best` as they were.
     children: Vec<(Option<usize>, u32)>,
     /// `(node, degree before)`, in the order they were raised (taken back last to first).
-    degrees: Vec<(usize, usize)>,
+    degrees: Vec<(usize, u64)>,
     below: Vec<(usize, usize, Option<usize>)>,
     /// The tables as they were: shared handles (the slots are not copied; a patch that adds extends them by a tail).
     node_table: Table,
@@ -470,7 +470,7 @@ impl Detached {
         }
         for (e, &(a, b)) in self.ends.iter().enumerate() {
             let (Some(a), Some(b)) = (a, b) else { continue };
-            let w = self.graph.edges[e].count();
+            let w = self.graph.edges[e].count() as u64;
             cache.degree[a] = cache.degree[a].saturating_add(w);
             if b != a {
                 cache.degree[b] = cache.degree[b].saturating_add(w);
@@ -789,7 +789,7 @@ impl Detached {
         }
         for (k, &(a, b)) in ends.iter().enumerate() {
             let (Some(a), Some(b)) = (a, b) else { continue };
-            let w = new_edges[k].count();
+            let w = new_edges[k].count() as u64;
             undo.degrees.push((a, cache.degree[a]));
             cache.degree[a] = cache.degree[a].saturating_add(w);
             if b != a {
