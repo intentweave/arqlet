@@ -421,6 +421,72 @@ fn an_edge_only_key_is_refused_and_a_source_with_views_answers_alike() {
     assert_eq!(answers[0], answers[1]);
 }
 
+#[test]
+fn the_work_limit_refuses_without_change_and_a_pending_build_is_skipped_past_it() {
+    use arqlet_runtime::query::{index_work, MAX_INDEX_WORK};
+    assert_eq!(index_work(1_000_000, 20), MAX_INDEX_WORK);
+    assert_eq!(index_work(usize::MAX, 2), usize::MAX);
+    let mut s = tree_session(false, 1000, None);
+    // 64 nodes (4 containers, 60 leaves); two keys are 128 units of work.
+    s.set_index_cap_for_tests(130);
+    ok(s.run_value(&json!({"op": "index", "keys": ["loc", "tag"]})));
+    let a = s.run_value(&json!({"op": "index", "keys": ["loc", "tag", "ratio"]}));
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(
+        a["error"].as_str().unwrap().contains("above the limit"),
+        "{a}"
+    );
+    // Refused: the setting and the built indexes are as they were. (A list over the limit is refused also when it is the one
+    // already built.)
+    let r = ok(s.run_value(&json!({"op": "index"})));
+    assert_eq!(
+        (r["keys"].clone(), r["kept"].clone()),
+        (json!(["loc", "tag"]), json!(["loc", "tag"]))
+    );
+    // The graph grows past the limit: the pending build after a dropped store is skipped, the lazy path answers alike.
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "g1", "kind": "fn", "label": "g1"}, {"id": "g2", "kind": "fn", "label": "g2"}], "edges": []}})));
+    ok(s.run_value(&json!({"op": "toggle", "nodeId": "c1"})));
+    let mut lazy = tree_session(false, 1000, None);
+    ok(lazy.run_value(&json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "g1", "kind": "fn", "label": "g1"}, {"id": "g2", "kind": "fn", "label": "g2"}], "edges": []}})));
+    ok(lazy.run_value(&json!({"op": "toggle", "nodeId": "c1"})));
+    assert_eq!(tree_queries(&mut s), tree_queries(&mut lazy));
+    // Only the keys the queries read were made (both here); with the limit passed, `tag` alone is not made ahead.
+    let mut s2 = tree_session(false, 1000, None);
+    s2.set_index_cap_for_tests(130);
+    ok(s2.run_value(&json!({"op": "index", "keys": ["loc", "tag"]})));
+    ok(s2.run_value(&json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "g1", "kind": "fn", "label": "g1"}, {"id": "g2", "kind": "fn", "label": "g2"}], "edges": []}})));
+    ok(s2.run_value(&json!({"op": "toggle", "nodeId": "c1"})));
+    ok(s2.run_value(&json!({"op": "query", "query": "MATCH (m {loc: 7}) RETURN m.id"})));
+    assert_eq!(
+        ok(s2.run_value(&json!({"op": "index"})))["kept"],
+        json!(["loc"])
+    );
+}
+
+#[test]
+fn a_patch_while_the_build_is_pending_then_a_query_matches_the_lazy_twin() {
+    let patch = json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": "c0"}],
+        "edges": [{"id": "ze", "kind": "calls", "source": "z", "target": "n1"}], "removeNodes": ["n5"]}});
+    let mut lazy = tree_session(false, 1000, None);
+    let mut conf = tree_session(true, 1000, None);
+    for s in [&mut lazy, &mut conf] {
+        ok(s.run_value(&json!({"op": "toggle", "nodeId": "c2"})));
+    }
+    // The toggle dropped the store: the build is pending. A patch and a payload come before the first query.
+    for s in [&mut lazy, &mut conf] {
+        ok(s.run_value(&patch));
+        ok(s.run_value(
+            &json!({"op": "payload", "set": {"nodes": {"z": {"loc": 9, "tag": "t9"}}}}),
+        ));
+    }
+    assert_eq!(tree_queries(&mut lazy), tree_queries(&mut conf));
+    conf.verify_query_index().unwrap();
+    assert_eq!(
+        ok(conf.run_value(&json!({"op": "index"})))["kept"],
+        json!(["loc", "tag"])
+    );
+}
+
 /// Measurement (ignored by default): the first query after import and payload, with the property indexes made by it
 /// (lazy) or by `index` before it. `IC_SIZES=100000 IC_RUNS=7 cargo test --release -p arqlet-runtime --features query
 /// --test all index_config_bench -- --ignored --nocapture`. Synthetic graph: n leaf nodes in 20 containers, 2 edges per

@@ -248,6 +248,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   let kept = [];
   let marks = 0;
   let queue = Promise.resolve();
+  // The `index` option's request (resolved once it ran): a reset of the queue (import, load) starts after it, not before.
+  let indexInit = Promise.resolve();
   const scenes = new WeakMap();
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
@@ -309,7 +311,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     }
     // The configured property indexes (#344) are a setting of the engine session, kept like the layout mode.
     // It is journaled too (the setting of a base is the one at its start; later calls replay in order).
-    if (op === 'index' && request.keys !== undefined) rec.index = request.keys.length ? request.keys : null;
+    // A report without keys changes nothing: not journaled, not replayed.
+    if (op === 'index') {
+      if (request.keys === undefined) return;
+      rec.index = request.keys.length ? request.keys : null;
+    }
     // A diff that only completed the payload marks (`changed`) changed the session without a new revision.
     if (op === 'diff' && !(request.apply && (answer.applied || answer.changed))) return;
     // A `queryWrite` that was not applied (`apply: false`, or nothing to change) is a read.
@@ -630,7 +636,12 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   if (indexOption !== undefined) {
     if (!Array.isArray(indexOption)) throw TypeError('index is an array of property keys');
     // Put in the queue itself, not through `enqueue`: an `import` right after creation resets the generation, which would drop it.
-    if (resident && indexOption.length) queue = queue.then(() => call({op: 'index', keys: indexOption})).then(() => {}, () => {});
+    if (resident && indexOption.length) {
+      // The base of recovery has it from the start; the request itself goes first in every queue that follows.
+      rec.index = indexOption;
+      indexInit = call({op: 'index', keys: indexOption}).then(() => {}, () => {});
+      queue = indexInit;
+    }
   }
 
   return {
@@ -646,7 +657,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options, layout} = {}) {
       // A new view does not wait for the changes still under way: they resolve as stale.
       generation++;
-      queue = Promise.resolve();
+      queue = indexInit;
       kept = [];
       return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {}), ...(layout ? {layout} : {})}));
     },
@@ -660,7 +671,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // The same graph keeps the snapshots kept for `recall` (#148); another one (`reset`) drops them.
       if (reset) {
         generation++;
-        queue = Promise.resolve();
+        queue = indexInit;
         kept = [];
       }
       return enqueue(() => (resident ? takeOver({op: 'load', snapshot, keep: !reset}) : {ok: true, snapshot}));
@@ -678,7 +689,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     restore(stored, {content, sequence} = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'restore needs a resident session'});
       generation++;
-      queue = Promise.resolve();
+      queue = indexInit;
       kept = [];
       return enqueue(() => takeOver({op: 'load', scene: false, snapshot: stored,
         ...(sequence !== undefined ? {sequence} : {}), ...(content ? {content} : {})}));

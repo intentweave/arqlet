@@ -103,6 +103,8 @@ pub struct QueryCache {
     configured: Vec<String>,
     /// The store was dropped since the configuration was set or last built: the next query builds it (`build_configured`).
     pending: bool,
+    /// Tests: a smaller limit than `MAX_INDEX_WORK` (the real one needs millions of nodes).
+    cap: Option<usize>,
 }
 
 /// Provisional (#344, item 7): the most work (nodes times keys) one `index` request or one pending build takes on. A guard,
@@ -470,7 +472,9 @@ impl QueryCache {
     pub fn clear(&mut self) {
         let stats = self.stats();
         let configured = std::mem::take(&mut self.configured);
+        let cap = self.cap;
         *self = QueryCache::default();
+        self.cap = cap;
         self.stats = stats;
         self.pending = !configured.is_empty();
         self.configured = configured;
@@ -494,6 +498,15 @@ impl QueryCache {
         }
         self.pending = false;
         self.configured = keys;
+    }
+
+    /// The limit in force: `MAX_INDEX_WORK`, or a test's smaller one.
+    pub(crate) fn index_cap(&self) -> usize {
+        self.cap.unwrap_or(MAX_INDEX_WORK)
+    }
+
+    pub(crate) fn set_cap_for_tests(&mut self, cap: usize) {
+        self.cap = Some(cap);
     }
 
     /// A build that could not run now (a deferred layout is pending) is left to the next query.
@@ -530,7 +543,7 @@ impl QueryCache {
         self.pending = false;
         // The same limit the `index` request keeps: a graph that grew past it since is left to the lazy path.
         let nodes = crate::reads::graph_of(snapshot).nodes.len();
-        if index_work(nodes, self.configured.len()) > MAX_INDEX_WORK {
+        if index_work(nodes, self.configured.len()) > self.index_cap() {
             return built;
         }
         for key in self.configured.clone() {

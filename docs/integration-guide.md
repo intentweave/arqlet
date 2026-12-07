@@ -1643,7 +1643,7 @@ cheaply. The example assumes `session` is a resident session of `@arqlet/engine-
    `{on: 'nodes', key}` (indexes of edge properties are refused; an index spans every node that has the key, a label is not part of it); a key that no node has, a column
    of mixed types, content that loads on demand, a duplicate, a key of the model itself (`id`, `kind`, ...), a key over
    256 bytes, more than 64 entries, or more work than 20 000 000 (nodes times keys, a guard, not a measured bound) are
-   refused with an error and change nothing. A backend that limits the time of a message restarts the session process when
+   refused with an error and change nothing (a list over the work limit is refused also when it is the one already built: name fewer keys). A backend that limits the time of a message restarts the session process when
    a build overruns it and the sessions are lost: stay well below the limit (build while opening, not at the edge). Answers,
    step counts, errors, `skippedValues` and the change log are those of a session without it; what differs is the time of
    the work, the memory of the indexes while kept (also those of keys never queried), the timings, and the `memory`

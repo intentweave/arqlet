@@ -241,6 +241,12 @@ impl EngineSession {
         result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
     }
 
+    /// Provisional (#344 item 7; tests): a smaller limit of work (nodes times keys) for `index` than the real one.
+    #[doc(hidden)]
+    pub fn set_index_cap_for_tests(&mut self, cap: usize) {
+        self.query_cache.set_cap_for_tests(cap);
+    }
+
     /// Provisional (#344; tests): forgets the query store's index, so that the next query builds it from scratch.
     #[doc(hidden)]
     pub fn drop_query_index(&mut self) {
@@ -1071,11 +1077,11 @@ impl EngineSession {
             }
             if let Some(snapshot) = self.snapshot.as_ref() {
                 let nodes = crate::reads::graph_of(snapshot).nodes.len();
-                if crate::query::index_work(nodes, keys.len()) > crate::query::MAX_INDEX_WORK {
+                if crate::query::index_work(nodes, keys.len()) > self.query_cache.index_cap() {
                     return Err(format!(
                         "index: {} keys over {nodes} nodes is above the limit of {} (nodes times keys); name fewer keys",
                         keys.len(),
-                        crate::query::MAX_INDEX_WORK
+                        self.query_cache.index_cap()
                     ));
                 }
             }
