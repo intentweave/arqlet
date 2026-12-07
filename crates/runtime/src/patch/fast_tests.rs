@@ -1,7 +1,7 @@
 //! #249: the in-place path against the other one, on random streams of writes, and the undo log.
 use super::fast::{detachable, Detached, Done, TAKEN};
 use super::incremental::tests::{assert_node_lookups, assert_structure_is_whole};
-use super::project_delta::MADE;
+use super::project_delta::{MADE, SHARED};
 use super::{patch_snapshot_in_place, patch_snapshot_whole};
 use crate::{import_graph_with, structured};
 use arqlet_model::{GraphPatch, LayoutOptions, Snapshot};
@@ -211,6 +211,7 @@ fn stream_with(communities: usize, seed: u64, steps: usize, lift: bool) {
     let mut rng = Rng(seed);
     let (mut fast, mut refused) = (0, 0);
     let made = MADE.with(|m| m.get());
+    let shared = SHARED.with(|m| m.get());
     for step in 0..steps {
         let patch = patch_of(write(&mut rng, &mut ids, step));
         let (r, l) = (cur.revision, cur.layout_version);
@@ -255,6 +256,10 @@ fn stream_with(communities: usize, seed: u64, steps: usize, lift: bool) {
         assert!(
             MADE.with(|m| m.get()) > made + 5,
             "projections were made from the last one"
+        );
+        assert!(
+            SHARED.with(|m| m.get()) > shared + 5,
+            "the collapsed set of the last projection was shared"
         );
     }
 }

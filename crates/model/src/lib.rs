@@ -2534,14 +2534,20 @@ pub struct PatchCache {
 pub struct Projection {
     pub projected: Graph,
     pub weights: BTreeMap<String, AggregateWeight>,
-    pub collapsed: std::collections::BTreeSet<String>,
+    pub collapsed: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// Whether the edges were lifted.
     pub lifted: bool,
     /// The revision of the snapshot it was laid out for, and the numbers of nodes and edges of its source graph: a patch that
     /// continues it must start from exactly these (a cache that was carried over another change is not a base).
     pub revision: u64,
+    pub layout_version: u64,
     pub source_nodes: usize,
     pub source_edges: usize,
+    /// Where the snapshot's list of collapsed ids was (its buffer and length) when the projection was made from it: a patch that
+    /// finds the same list at the same revision and layout version has the same collapsed set, and shares this one instead of
+    /// reading and comparing every id.
+    pub ids_at: usize,
+    pub ids_len: usize,
 }
 
 /// The `liftEdges` setting (provisional): `true` and `false` set it, `"auto"` lets the import decide from the graph (the number

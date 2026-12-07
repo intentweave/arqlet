@@ -869,6 +869,7 @@ impl Detached {
             first_edge: edges_old,
             changed: changed_view,
             base_revision: 0,
+            flips: !undo.flipped.is_empty() || parents.iter().flatten().any(|&p| p >= real),
         };
         undo.shell = std::mem::take(&mut self.shell);
         let (source, structure) = self.into_structure();

@@ -146,7 +146,7 @@ pub fn patch_snapshot_in_place(
     delta.base_revision = snapshot.revision;
     #[cfg(test)]
     fast::TAKEN.with(|t| t.set(t.get() + 1));
-    let mut projection = None;
+    let mut recorded = Recorded::default();
     #[cfg(test)]
     let forced = fast::REFUSE_AFTER_EDIT.with(std::cell::Cell::take);
     #[cfg(not(test))]
@@ -165,7 +165,7 @@ pub fn patch_snapshot_in_place(
             patch_omitted: patch.omitted_unresolved_edges,
             delta: Some(delta),
         },
-        &mut projection,
+        &mut recorded,
     );
     let laid = if forced {
         drop(laid);
@@ -184,6 +184,17 @@ pub fn patch_snapshot_in_place(
     // else holds it.
     drop((source, structure, undo));
     let mut result = laid?;
+    // The collapsed set did not change: the list moves from the snapshot this patch spent to the result (the same ids, in the
+    // order the last layout made them).
+    if recorded.ids_reused {
+        result.collapsed_ids = std::mem::take(&mut snapshot.collapsed_ids);
+    }
+    let mut projection = recorded.projection;
+    if let Some(p) = projection.as_mut() {
+        p.layout_version = result.layout_version;
+        p.ids_at = result.collapsed_ids.as_ptr() as usize;
+        p.ids_len = result.collapsed_ids.len();
+    }
     // What was not laid out as a projection (a view that does not abstract, a refused start) leaves none behind. A cache that
     // is still shared cannot be written, and keeps an older one: its stamp (revision and sizes) says it is not this source's.
     if let Some(cache) = result
@@ -931,14 +942,23 @@ pub(crate) struct Laid {
 /// `source_graph` may be a later one than its drawing: only its view graph, boxes, options and collapsed containers are
 /// read), as one patch lays it out.
 pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, String> {
-    lay_out_with(snapshot, laid, &mut None)
+    lay_out_with(snapshot, laid, &mut Recorded::default())
+}
+
+/// What a layout of a patch applied in place leaves for the next one.
+#[derive(Default)]
+struct Recorded {
+    /// The projection it laid out (the base of the next one).
+    projection: Option<arqlet_model::Projection>,
+    /// The collapsed set is the base's: the result's list is left empty for the caller to fill with the old snapshot's own.
+    ids_reused: bool,
 }
 
 /// `lay_out`, handing back the projection it laid out when the patch was applied in place (the base of the next one).
 fn lay_out_with(
     snapshot: &Snapshot,
     laid: Laid,
-    record: &mut Option<arqlet_model::Projection>,
+    record: &mut Recorded,
 ) -> Result<Snapshot, String> {
     let Laid {
         source,
@@ -979,80 +999,94 @@ fn lay_out_with(
         .as_ref()
         .filter(|_| validated)
         .map(|kept| kept.index.clone());
+    // Provisional (#249): a patch applied in place continues the projection the last one kept, when that was made for this very
+    // snapshot (its revision, layout version and list of collapsed ids): the collapsed set is then the same, and is shared
+    // instead of read, filtered and compared id by id (hundreds of thousands of them at a million nodes).
+    let base = match (delta.as_ref(), index.as_deref()) {
+        (Some(delta), Some(_)) if abstracts(&options) => kept
+            .as_ref()
+            .and_then(|k| k.cache.as_ref())
+            .and_then(|c| c.projection.as_ref())
+            .filter(|base| project_delta::continues(base, snapshot, delta)),
+        _ => None,
+    };
     // Collapsed containers that still are containers of the view (communities and groups included) stay collapsed. With
     // the view's index a container is a flag (#262); else the parents of the nodes are collected.
-    let collapsed: Vec<String> = match &index {
-        Some(index) => snapshot
-            .collapsed_ids
-            .iter()
-            .filter(|id| index.node.get(id).is_some_and(|i| index.container[i]))
-            .cloned()
-            .collect(),
-        None => {
-            let containers: BTreeSet<&str> = structured
-                .nodes
-                .iter()
-                .filter_map(|n| n.parent_id.as_deref())
-                .collect();
-            snapshot
+    let collapsed_list = || -> Vec<String> {
+        match &index {
+            Some(index) => snapshot
                 .collapsed_ids
                 .iter()
-                .filter(|id| containers.contains(id.as_str()))
+                .filter(|id| index.node.get(id).is_some_and(|i| index.container[i]))
                 .cloned()
-                .collect()
-        }
-    };
-    let View {
-        graph: view,
-        collapsed,
-        projected,
-        weights,
-    } = phases::time("project", || {
-        // #249: a patch applied in place adds to the projection the last one kept.
-        if let (Some(delta), Some(index), Some(base)) = (
-            delta.as_ref(),
-            index.as_deref(),
-            kept.as_ref()
-                .and_then(|k| k.cache.as_ref())
-                .and_then(|c| c.projection.as_ref()),
-        ) {
-            if abstracts(&options) {
-                let set: BTreeSet<String> = collapsed.iter().cloned().collect();
-                if let Some((projected, weights)) = project_delta::project(
-                    &structured,
-                    index,
-                    &set,
-                    options.lifts_edges(),
-                    base,
-                    delta,
-                )? {
-                    return Ok(View {
-                        graph: structured.clone(),
-                        collapsed: set,
-                        projected,
-                        weights,
-                    });
-                }
+                .collect(),
+            None => {
+                let containers: BTreeSet<&str> = structured
+                    .nodes
+                    .iter()
+                    .filter_map(|n| n.parent_id.as_deref())
+                    .collect();
+                snapshot
+                    .collapsed_ids
+                    .iter()
+                    .filter(|id| containers.contains(id.as_str()))
+                    .cloned()
+                    .collect()
             }
         }
-        project_view_on(
+    };
+    let (view, collapsed, projected, weights) = phases::time("project", || {
+        if let (Some(delta), Some(index), Some(base)) = (delta.as_ref(), index.as_deref(), base) {
+            if let Some((projected, weights)) = project_delta::project(
+                &structured,
+                index,
+                &base.collapsed,
+                options.lifts_edges(),
+                base,
+                delta,
+            )? {
+                return Ok((
+                    structured.clone(),
+                    base.collapsed.clone(),
+                    projected,
+                    weights,
+                ));
+            }
+        }
+        let list = collapsed_list();
+        let View {
+            graph,
+            collapsed,
+            projected,
+            weights,
+        } = project_view_on(
             structured.clone(),
             index.as_deref(),
-            &collapsed,
+            &list,
             &options,
             abstracts(&options),
-        )
+        )?;
+        Ok::<_, String>((graph, Arc::new(collapsed), projected, weights))
     })?;
+    // The list the result carries is the old snapshot's own when the set is the base's (the caller moves it over).
+    record.ids_reused = base.is_some_and(|b| Arc::ptr_eq(&b.collapsed, &collapsed));
+    #[cfg(test)]
+    if record.ids_reused {
+        project_delta::SHARED.with(|c| c.set(c.get() + 1));
+    }
     drop(structured);
     if delta.is_some() && abstracts(&options) {
-        *record = Some(arqlet_model::Projection {
+        record.projection = Some(arqlet_model::Projection {
             projected: projected.clone(),
             weights: weights.clone(),
             collapsed: collapsed.clone(),
             lifted: options.lifts_edges(),
             revision,
+            layout_version: 0,
             source_nodes: source.nodes.len(),
             source_edges: source.edges.len(),
+            ids_at: 0,
+            ids_len: 0,
         });
     }
     let layout_options = if abstracts(&options) {
@@ -1172,7 +1206,9 @@ fn lay_out_with(
     result.source_graph = Some(source);
     // The source passed `validate` and the view was projected: the next patch and views build on both.
     result.structure = kept.map(|kept| trusted(&kept));
-    result.collapsed_ids = collapsed.into_iter().collect();
+    if !record.ids_reused {
+        result.collapsed_ids = collapsed.iter().cloned().collect();
+    }
     result.omitted_unresolved_edges = patch_omitted.unwrap_or(omitted);
     result.source_bounded = snapshot.source_bounded;
     Ok(result)

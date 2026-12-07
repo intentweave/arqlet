@@ -6,7 +6,7 @@
 //! Anything it does not cover (a new node the view shows, a collapsed container it cannot find, another set of collapsed
 //! containers than the base was made for) returns `None` and the caller walks.
 use arqlet_model::{AggregateWeight, Edge, Graph, GraphIndex, Projection};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// What the patch added to the view, by number in the view.
 #[derive(Clone, Debug)]
@@ -20,10 +20,30 @@ pub(crate) struct Delta {
     pub changed: Vec<usize>,
     /// The revision the patch applies to: the base projection is only good for the source it was made for.
     pub base_revision: u64,
+    /// Whether a node that was not a container became one (or a new node is one): the collapsed set may then grow.
+    pub flips: bool,
+}
+
+/// Whether `base` is the projection of `snapshot` as the patch finds it (the same revision, layout version, source sizes and
+/// list of collapsed ids), so that the patch's collapsed set is the base's.
+pub(crate) fn continues(
+    base: &Projection,
+    snapshot: &arqlet_model::Snapshot,
+    delta: &Delta,
+) -> bool {
+    !delta.flips
+        && base.revision == delta.base_revision
+        && base.layout_version == snapshot.layout_version
+        && base.source_nodes == delta.first_node
+        && base.source_edges == delta.first_edge
+        && base.ids_len == snapshot.collapsed_ids.len()
+        && base.ids_at == snapshot.collapsed_ids.as_ptr() as usize
 }
 
 #[cfg(test)]
 thread_local! {
+    /// How many patches of this thread shared the collapsed set of the base instead of reading it.
+    pub(crate) static SHARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many projections of this thread were made from a base (tests check that some were).
     pub(crate) static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -38,12 +58,12 @@ struct Rep {
 pub(crate) fn project(
     view: &Graph,
     index: &GraphIndex,
-    collapsed: &BTreeSet<String>,
+    collapsed: &std::sync::Arc<BTreeSet<String>>,
     lift: bool,
     base: &Projection,
     delta: &Delta,
 ) -> Result<Option<(Graph, BTreeMap<String, AggregateWeight>)>, String> {
-    if base.collapsed != *collapsed
+    if !(std::sync::Arc::ptr_eq(&base.collapsed, collapsed) || base.collapsed == *collapsed)
         || base.lifted != lift
         || base.revision != delta.base_revision
         || base.source_nodes != delta.first_node
@@ -51,21 +71,14 @@ pub(crate) fn project(
     {
         return Ok(None);
     }
-    let mut closed: HashSet<usize> = HashSet::with_capacity(collapsed.len());
-    for id in collapsed {
-        match index.node.get(id.as_str()) {
-            Some(i) if index.container[i] => {
-                closed.insert(i);
-            }
-            _ => return Ok(None),
-        }
-    }
+    // A collapsed container is one the view has: the set is the base's, which was made of containers, and nodes were only added.
+    let closed = |p: usize| index.container[p] && collapsed.contains(view.nodes[p].id.as_str());
     // What shows a node: its outermost collapsed ancestor, else itself.
     let owner = |v: usize| -> usize {
         let mut outer = None;
         let mut at = index.parent[v];
         while let Some(p) = at {
-            if closed.contains(&p) {
+            if closed(p) {
                 outer = Some(p);
             }
             at = index.parent[p];
