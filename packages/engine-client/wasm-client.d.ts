@@ -100,8 +100,14 @@ export type {LensDefinition};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
 export interface OpenLensViewOptions {
-  /** The name of a lens registered at the source (`openSource(graph, {lenses})` or `source.setLenses`). */
+  /** The name of a lens registered at the source (`openSource(graph, {lenses})` or `source.setLenses`), or the lens's name when `lensDef` gives its definition. */
   lens: string;
+  /**
+   * Provisional (#376): the lens travels with the view. A definition (checked as the registry checks one; the source's registry is not asked and may hold another
+   * definition under the name) or `true` (the registered definition is embedded). The descriptor and the snapshot then carry `lensDef` and the view opens from
+   * them on a source without the registry. `false` or `null` is the same as leaving it out. Next to a `descriptor` it is refused. Without it the descriptor names the lens by `lensKey` alone, as before, and needs the registry.
+   */
+  lensDef?: LensDefinition | true;
   /** Lays this overview out at once (the request of an `overview` without `graph`, `lens` and `lenses`); the answer holds it. Without it the view holds nothing until its first `overview`. */
   overview?: Record<string, unknown>;
   /** `'patch'`: a catch-up under `layoutOn: 'write'` continues from the places the view had (carry); `'redraw'` (default) lays out afresh. */
@@ -233,6 +239,8 @@ export interface ViewDescriptor {
   limit?: number;
   /** Provisional (#430): a lens view: the key of the lens's definition (`lens` is its name), and its last `overview` request. */
   lensKey?: string;
+  /** Provisional (#376): the lens's canonical definition, when the view was opened with `lensDef`: the descriptor then opens without the source's registry; its key must be `lensKey` (refused otherwise). */
+  lensDef?: LensDefinition;
   overview?: Record<string, unknown>;
   /** Provisional (#356), lens views: the node the view looks at (the last `focus` of an `overview` request; `null` clears it) and the cut depth (the last `depth`; the groups below it fold into their ancestor, never deeper than the lens's own cut). Kept per view, not in `overview`. */
   focus?: string;

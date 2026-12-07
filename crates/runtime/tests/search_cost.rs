@@ -239,3 +239,37 @@ fn compaction_hubs_algorithm_levels_and_threads_give_the_linear_searchs_answer()
     assert_eq!(one["ok"], json!(true), "{}", one["error"]);
     assert_eq!(one["snapshot"], four["snapshot"]);
 }
+
+/// Packages with uniformly random links (no blocks): Louvain's clusters are few and dense, so the clusters are divided again
+/// (#469, `communityLinks`) and the nested structure is the same for every threshold of the search.
+fn uniform(packages: usize, degree: usize, seed: u64) -> Value {
+    let mut rng = Rng(seed);
+    let nodes: Vec<Value> = (0..packages)
+        .map(|p| json!({"id": format!("p{p:03}"), "kind": "package", "label": format!("p{p}")}))
+        .collect();
+    let mut edges = Vec::new();
+    for p in 0..packages {
+        for k in 0..degree {
+            let q = (p + 1 + rng.next(packages - 1)) % packages;
+            edges.push(json!({"id": format!("e{p}-{k}"), "kind": "calls", "source": format!("p{p:03}"), "target": format!("p{q:03}")}));
+        }
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+#[test]
+fn dense_clusters_divided_again_keep_the_skip_exact() {
+    let graph = uniform(400, 12, 31);
+    let nodes = graph["nodes"].as_array().unwrap().len();
+    for limit in [10_000, nodes * 2 / 3] {
+        for options in [bind(40), bind(150), auto(1), auto(30)] {
+            both(&graph, limit, &options);
+        }
+    }
+    // The choice records the budget the clusters were divided by.
+    let snapshot: Value = serde_json::from_str(&answer(&graph, 10_000, &bind(150))).unwrap();
+    assert_eq!(
+        snapshot["snapshot"]["options"]["communityLinks"],
+        json!(150)
+    );
+}

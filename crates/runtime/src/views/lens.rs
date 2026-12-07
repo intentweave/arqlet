@@ -55,8 +55,9 @@ pub(crate) struct LensDrawing {
 }
 
 /// The keys of a lens view's opening request.
-const OPEN_KEYS: [&str; 7] = [
+const OPEN_KEYS: [&str; 8] = [
     "lens",
+    "lensDef",
     "overview",
     "catchUp",
     "layoutOn",
@@ -202,11 +203,26 @@ impl View {
             }
         }
         let name = request["lens"].as_str().unwrap_or_default();
-        let definition = source.lenses.get(name).ok_or_else(|| {
-            failed(format!(
-                "Lens {name} is not registered at the source (register it with `openSource({{lenses}})` or the source operation `lenses`)"
-            ))
-        })?;
+        // Provisional (#376): `lensDef` is a definition (the lens travels with the view's descriptor and needs no registry) or `true`
+        // (the registered definition, embedded in the descriptor).
+        // `null` and `false` mean no `lensDef` (the registry is used), as the clients' `lensDef ? ... : ...` does.
+        let given = request
+            .get("lensDef")
+            .filter(|d| !d.is_null() && **d != json!(false));
+        let (definition, embedded) = match given {
+            Some(given @ Value::Object(_)) => {
+                crate::overview::check_lens(name, given).map_err(failed)?;
+                (Arc::new(canonical(given)), true)
+            }
+            Some(Value::Bool(true)) => (Self::registered_lens(source, name)?, true),
+            Some(_) => {
+                return Err(failed(
+                    "`lensDef` must be a lens definition (or true for the registered one)",
+                ))
+            }
+            None => (Self::registered_lens(source, name)?, false),
+        };
+        let definition = &definition;
         let catch_up = match request.get("catchUp").filter(|c| !c.is_null()) {
             Some(value) => CatchUp::parse(value).map_err(failed)?,
             None => CatchUp::Redraw,
@@ -222,6 +238,7 @@ impl View {
             lens: Some(json!(name)),
             lens_key: Some(Source::lens_key(definition)),
             lens_def: Some(Arc::clone(definition)),
+            lens_embedded: embedded,
             selection: request.get("selection").filter(|s| !s.is_null()).cloned(),
             ..ViewState::default()
         };
@@ -266,7 +283,18 @@ impl View {
         Ok((view, answer))
     }
 
-    /// The lens part of a descriptor's state, checked against the source's registry: `lens` (a name) and `lensKey`.
+    /// A lens of the source's registry, by name.
+    fn registered_lens(source: &Source, name: &str) -> Result<Arc<Value>, Value> {
+        source.lenses.get(name).map(Arc::clone).ok_or_else(|| {
+            failed(format!(
+                "Lens {name} is not registered at the source (register it with `openSource({{lenses}})` or the source operation `lenses`, or give the definition as `lensDef`)"
+            ))
+        })
+    }
+
+    /// The lens part of a descriptor's state: `lens` (a name) and `lensKey`, with the definition in `lensDef` (provisional, #376:
+    /// the lens travels with the descriptor, the registry is not asked) or else from the source's registry, which must hold that
+    /// key. Never a fallback: a definition that is not the key's, or a name the registry lacks, is refused.
     pub(super) fn lens_of_descriptor(
         source: &Source,
         map: &serde_json::Map<String, Value>,
@@ -275,13 +303,25 @@ impl View {
             map.get("lensKey").and_then(Value::as_str),
             map.get("lens").and_then(Value::as_str),
         ) else {
-            if map.contains_key("lensKey") || map.contains_key("overview") {
+            if map.contains_key("lensKey")
+                || map.contains_key("overview")
+                || map.contains_key("lensDef")
+            {
                 return Err(failed(
-                    "`lensKey` and `overview` belong to a descriptor with a `lens` name",
+                    "`lensKey`, `lensDef` and `overview` belong to a descriptor with a `lens` name",
                 ));
             }
             return Ok(None);
         };
+        if let Some(definition) = map.get("lensDef") {
+            // Checked as an overview checks a lens; `state_of_lens` checks that it is the one the key names.
+            crate::overview::check_lens(name, definition).map_err(failed)?;
+            return Ok(Some((
+                json!(name),
+                key.to_string(),
+                Arc::new(canonical(definition)),
+            )));
+        }
         let definition = source
             .lenses
             .get(name)
@@ -299,6 +339,11 @@ impl View {
     pub(super) fn lens_descriptor(&self, map: &mut serde_json::Map<String, Value>) {
         if let Some(key) = &self.state.lens_key {
             map.insert("lensKey".into(), json!(key));
+        }
+        if self.state.lens_embedded {
+            if let Some(definition) = &self.state.lens_def {
+                map.insert("lensDef".into(), (**definition).clone());
+            }
         }
         if let Some(overview) = &self.state.overview {
             map.insert("overview".into(), overview.clone());
@@ -690,7 +735,18 @@ impl View {
         if lens["key"].as_str() != Some(key.as_str()) {
             return Err(bad("the lens key is not that of its definition"));
         }
-        if let Some(held) = source.lenses.get(name) {
+        // An embedded lens is the snapshot's own: its `lensDef` must be the lens's definition (canonical forms equal), never another.
+        let embedded = match snap["descriptor"].get("lensDef") {
+            None => false,
+            Some(embedded @ Value::Object(_)) => {
+                if canonical(embedded) != canonical(definition) {
+                    return Err(bad("the descriptor's lensDef is not the lens's definition"));
+                }
+                true
+            }
+            Some(_) => return Err(bad("the descriptor's lensDef must be a lens definition")),
+        };
+        if let Some(held) = source.lenses.get(name).filter(|_| !embedded) {
             if Source::lens_key(held) != key {
                 return Err(failed(format!(
                     "The lens {name} of the source is not the one of the snapshot (key {}, the snapshot has {key}): another definition under the same name",
@@ -712,7 +768,8 @@ impl View {
         let shared = source
             .lenses
             .get(name)
-            .map_or_else(|| Arc::new(definition.clone()), Arc::clone);
+            .filter(|_| !embedded)
+            .map_or_else(|| Arc::new(canonical(definition)), Arc::clone);
         let state = Self::state_of_lens(descriptor, name, &key, shared, revision)?;
         let state_overview = &snap["overview"]["state"];
         let drawing = snap["overview"].get("drawing").filter(|d| !d.is_null());
@@ -775,8 +832,9 @@ impl View {
         definition: Arc<Value>,
         revision: u64,
     ) -> Result<ViewState, Value> {
-        const KNOWN: [&str; 11] = [
+        const KNOWN: [&str; 12] = [
             "focus",
+            "lensDef",
             "depth",
             "descriptorVersion",
             "source",
@@ -798,11 +856,19 @@ impl View {
                 "Unsupported descriptor version (this engine reads v {DESCRIPTOR_VERSION})"
             )));
         }
+        let embedded = map.contains_key("lensDef");
+        if embedded && Source::lens_key(&definition) != key {
+            return Err(failed(format!(
+                "The lens {name} of the descriptor is not the one its key names (`lensKey` {key}, the definition has {})",
+                Source::lens_key(&definition)
+            )));
+        }
         Ok(ViewState {
             source_revision: revision,
             lens: Some(json!(name)),
             lens_key: Some(key.to_string()),
             lens_def: Some(definition),
+            lens_embedded: embedded,
             overview: map.get("overview").filter(|o| !o.is_null()).cloned(),
             focus: match map.get("focus").filter(|o| !o.is_null()) {
                 None => None,

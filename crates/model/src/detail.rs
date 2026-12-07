@@ -119,6 +119,10 @@ pub struct DetailChosen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub hub_refs: Option<usize>,
+    /// Provisional (#469): the `communityLinks` the tier set (the options' `communityLinks` hold it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub community_links: Option<usize>,
 }
 
 /// Provisional (#460): which tier a view is laid out in (`LevelOfDetail::detail`).

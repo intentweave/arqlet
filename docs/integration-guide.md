@@ -1097,6 +1097,8 @@ await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // co
 - Through the protocol: `openSource` takes `lenses` and `lensSet`; the source operations `lenses` and `exportLenses` go through `sourceRun`, `exportLens` through `viewRun`, a snapshot through `openView`.
   Native, WASM and the worker give the same answers (tests in `packages/node/views.test.mjs` and `packages/engine-client/views.test.mjs`).
 
+- **The lens in the descriptor (#376, provisional).** `source.openView({lens: 'modules', lensDef: definition})` (or `lensDef: true` for the registered one) makes the descriptor and the snapshot carry the definition (`lensDef`), so they open on a source whose registry lacks the lens and a registry change under the name does not touch them; without `lensDef` the descriptor names the lens by key and needs the registry, as before. A `lensDef` that does not match `lensKey` is refused.
+
 Tests: `crates/runtime/tests/lens_views.rs`. Measurements: `benchmarks/results/lenses-as-views-20261204.md`.
   The drawings are the same as without sharing (`openSource(graph, {sharedStaging: false})` turns it off, for measurements). Measured: `benchmarks/results/view-layout-on-demand-20261204.md`.
 
