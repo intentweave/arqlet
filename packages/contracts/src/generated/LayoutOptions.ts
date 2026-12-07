@@ -329,11 +329,13 @@ localToggleStrict?: boolean,
  */
 localToggleWiden?: boolean,
 /**
- * Provisional (ADR 0037, #440): a rule decides per toggle, before the attempt, whether `localToggle` (with `localToggleWiden`)
- * is tried: when the estimated full layout of the new view (`detail::local_toggle_rule`: `estimate_us` of its boxes and
- * routes) lies between 200 ms and 2.2 s, in a view that lifts its edges and has at least `liftEdgesFrom` of them. Where the
- * rule says no, the toggle is the full layout of today, byte for byte. With `localToggle` set it does nothing (that
- * always tries); not with `separateContainers`. Omitted when off.
+ * Provisional (ADR 0037, #440; **on by default** since 2026-12-06, owner decision): a rule decides per toggle, before the
+ * attempt, whether `localToggle` (with `localToggleWiden`) is tried: when the estimated full layout of the new view
+ * (`detail::local_toggle_rule`) lies between 200 ms and 2.2 s, in a view that lifts its edges and has at least
+ * `liftEdgesFrom` of them. Where the rule says no, the toggle is the full layout, byte for byte. With `localToggle`
+ * set it does nothing (that always tries); not with `separateContainers`. `false` opts out (serialized); the default
+ * `true` is omitted, so a snapshot or request without the field gets it. It acts on `toggle` and `reveal` only: an import
+ * is the same with either value.
  */
 localToggleAuto?: boolean,
 /**

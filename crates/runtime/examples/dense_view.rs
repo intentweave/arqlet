@@ -53,7 +53,14 @@ fn run(graph: &Value, limit: u64, options: &Value) -> (Value, f64) {
     (ans, wall)
 }
 
+/// CPU time of this process (user + system) in ms, `getrusage(RUSAGE_SELF)`. Unix only; 0 elsewhere (the CPU column is then empty).
+#[cfg(not(unix))]
+fn cpu_ms() -> f64 {
+    0.0
+}
+
 /// CPU time of this process (user + system) in ms, `getrusage(RUSAGE_SELF)`.
+#[cfg(unix)]
 fn cpu_ms() -> f64 {
     extern "C" {
         fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
