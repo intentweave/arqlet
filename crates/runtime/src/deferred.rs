@@ -117,7 +117,7 @@ impl Pending {
 
 /// Whether a request of the session needs the drawing of the current graph (and so makes a pending layout). The structure
 /// of the source graph and the content do not: `import` and `load` replace everything, `patch`, `change` and `diff` take
-/// their own way, `payload`, `changesSince`, `content`, `memory`, `estimate`, `release`, `recall`, `layout` and `layoutMode`
+/// their own way, `payload`, `changesSince`, `content`, `memory`, `estimate`, `release`, `recall`, `index`, `layout` and `layoutMode`
 /// answer from what the session holds, a `query` reads the source graph unless it asks for the boxes (`view: true`), and the
 /// overview works on a graph of its own. Everything else reads or changes the view.
 pub(crate) fn needs_layout(v: &Value) -> bool {

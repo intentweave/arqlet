@@ -1627,6 +1627,18 @@ cheaply. The example assumes `session` is a resident session of `@arqlet/engine-
    await session.query('MATCH (n) WHERE n.score >= 10 RETURN n.id ORDER BY n.score DESC LIMIT 20');
    ```
 
+   **Ahead of the first query (provisional, #344 item 7, optional).** `await session.index(['tier', {on: 'nodes', key: 'score'}])`
+   builds the indexes of those node keys now, in the order given, instead of at the first query that reads them; `[]` clears
+   it. It is a setting of the session: the indexes are made again after an import, a load, a patch or a change (an import empties the content, so call
+   `index` again once the bulk load by `payload` is done: a payload alone does not rebuild, the next query or `index` does) and
+   after a recovery. An entry is a key or `{on: 'nodes', key}` (indexes of edge properties are refused; an index spans every
+   node that has the key, a label is not part of it); a key that no node has, a column of mixed types, content that loads on
+   demand, a duplicate, a key of the model itself (`id`, `kind`, ...) or more than 64 entries are refused with an error and
+   change nothing. Answers, step counts, errors, `skippedValues` and the change log are those of a session without it; only
+   when the work is done differs (the work is not free: a key that is never queried costs its build and the memory of the
+   index). Needs a resident session and the engine's query feature (it goes through `dispatch`, so it
+   works in the WASM engine, the native module and a backend). Measurement: `benchmarks/results/index-config-20261207.md`.
+
 Measurements behind these (machine, build and revision are recorded in each file; nothing here is a general claim):
 [`query-reach-ids-20261201.md`](../benchmarks/results/query-reach-ids-20261201.md),
 [`import-modes-20261201.md`](../benchmarks/results/import-modes-20261201.md),

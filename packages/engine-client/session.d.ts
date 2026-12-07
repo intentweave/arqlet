@@ -533,6 +533,12 @@ export interface Session {
    * and the scene. With `compute: false` only the state (`layoutPending`). Needs a resident session.
    */
   layout(init?: {compute?: boolean}): Promise<SessionResult & {layoutPending?: boolean; laidOut?: true; coalescedPatches?: number}>;
+  /**
+   * Provisional (#344, item 7): builds the property indexes of the given node keys ahead of the first query, in the order given
+   * (`[]` clears the setting). Answers, step counts and errors of queries are byte-identical with and without it. A refused
+   * request (unknown key, mixed column, content loaded on demand, bad entry) changes nothing. Needs a resident session.
+   */
+  index(keys: Array<string | {on?: 'nodes'; key: string}>): Promise<{ok: true; keys: string[]; built: string[]} | {ok: false; error?: string}>;
   /** Provisional (#294): `'onDemand'`: patches defer their layout unless they say `layout: 'now'`; `'immediate'` is the default. */
   layoutMode(mode: 'onDemand' | 'immediate'): Promise<{ok: true; layoutMode: 'onDemand' | 'immediate'; layoutPending: boolean} | {ok: false; error?: string}>;
   /**

@@ -649,9 +649,11 @@ impl EngineSession {
         // memory and, in WASM, stays as the high-water mark of the linear memory). The same request as the general way;
         // anything the one-pass reading refuses goes the general way, with the errors it has always given.
         if let Some(answer) = self.import_text(input, strip_timings) {
+            self.build_configured_indexes();
             return answer.to_string();
         }
         if let Some(answer) = self.load_text(input) {
+            self.build_configured_indexes();
             return answer.to_string();
         }
         // The first overview carries the whole graph: read into its type apart from the rest of the request (#263).
@@ -934,9 +936,126 @@ impl EngineSession {
             return serde_json::from_str(&answer)
                 .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
         }
-        match self.answer(v) {
+        let answer = match self.answer(v) {
             Ok(answer) => answer,
             Err(error) => json!({"ok": false, "error": error}),
+        };
+        // Not after a `payload`: a host loads content in chunks, and an index made after each would be made again by the next;
+        // `index` (again) builds what the loads left behind.
+        if v["op"].as_str() != Some("payload") {
+            self.build_configured_indexes();
+        }
+        answer
+    }
+
+    /// Provisional (#344, item 7): after a request, builds the property indexes the session was configured with (`index`),
+    /// when the query store was dropped or the content changed since. Nothing happens without a configuration, or while a
+    /// deferred layout is pending.
+    fn build_configured_indexes(&mut self) -> Vec<String> {
+        if self.query_cache.configured().is_empty() || self.pending.is_some() {
+            return Vec::new();
+        }
+        match self.snapshot.as_ref() {
+            Some(snapshot) => self.query_cache.build_configured(snapshot, &self.content),
+            None => Vec::new(),
+        }
+    }
+
+    /// Provisional (#344, item 7): `{"op": "index", "keys": [...]}` sets the node properties whose index the session keeps
+    /// ready, replacing the list (`[]` clears it). Each entry is a key (a string) or `{"on": "nodes", "key": k}`; an index
+    /// spans every node that has a value of the key (a label is no part of it). The indexes are built at once, in the order
+    /// given, and again after anything that drops the query store (an import, a load) and after a `change`, `diff` or `patch`; not
+    /// after a `payload` alone (a bulk load comes in chunks: call `index` again when it is done). All entries are checked first; a
+    /// refused request changes nothing. The answer is `{ok, keys, built}`; `built` lists those kept now.
+    fn index_config(&mut self, v: &Value) -> Result<Value, String> {
+        #[cfg(not(feature = "query"))]
+        {
+            let _ = v;
+            Err("index needs the cargo feature `query` of arqlet-runtime".into())
+        }
+        #[cfg(feature = "query")]
+        {
+            const MAX_KEYS: usize = 64;
+            let list = v.get("keys").and_then(Value::as_array).ok_or(
+                "index needs `keys`: an array of property keys (or objects {\"on\":\"nodes\",\"key\":k})",
+            )?;
+            if list.len() > MAX_KEYS {
+                return Err(format!(
+                    "index takes at most {MAX_KEYS} keys, got {}",
+                    list.len()
+                ));
+            }
+            let mut keys: Vec<String> = Vec::new();
+            for (i, entry) in list.iter().enumerate() {
+                let key = match entry {
+                    Value::String(k) => k.as_str(),
+                    Value::Object(o) => {
+                        if let Some(bad) = o.keys().find(|k| !matches!(k.as_str(), "on" | "key")) {
+                            return Err(format!("index entry {i}: unknown field {bad}"));
+                        }
+                        match o.get("on").and_then(Value::as_str) {
+                            None | Some("nodes") => {}
+                            Some("edges") => {
+                                return Err(format!(
+                                    "index entry {i}: indexes of edge properties are not supported (`on` must be \"nodes\")"
+                                ))
+                            }
+                            Some(other) => {
+                                return Err(format!(
+                                    "index entry {i}: `on` must be \"nodes\", got {other:?}"
+                                ))
+                            }
+                        }
+                        if o.get("on").is_some_and(|on| !on.is_string()) {
+                            return Err(format!("index entry {i}: `on` must be \"nodes\""));
+                        }
+                        o.get("key")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("index entry {i}: `key` must be a string"))?
+                    }
+                    _ => {
+                        return Err(format!(
+                            "index entry {i} must be a string or an object {{\"on\", \"key\"}}"
+                        ))
+                    }
+                };
+                if key.is_empty() {
+                    return Err(format!("index entry {i}: the key is empty"));
+                }
+                if crate::content::VIRTUAL_KEYS.contains(&key) {
+                    return Err(format!(
+                        "index entry {i}: {key} is a property of the model itself, not of the content"
+                    ));
+                }
+                if keys.iter().any(|k| k == key) {
+                    return Err(format!("index entry {i}: {key} is listed twice"));
+                }
+                keys.push(key.to_string());
+            }
+            // Against the content, when the session has a view: a key that no node has, a column of mixed types or content that
+            // loads on demand cannot be indexed, and saying so now beats an index that silently never exists.
+            if self.snapshot.is_some() && !keys.is_empty() {
+                if self.content.loaded.is_some() {
+                    return Err(
+                        "index: the session loads its content on demand (payload with `loaded`); a property index needs complete content"
+                            .into(),
+                    );
+                }
+                let side = self.content.side(true);
+                for key in &keys {
+                    let column = side
+                        .column(key)
+                        .ok_or_else(|| format!("index: no node has the property {key}"))?;
+                    if column.kind().is_none() {
+                        return Err(format!(
+                            "index: the values of {key} are not of one type (boolean, integer, float or string), so no index can be built"
+                        ));
+                    }
+                }
+            }
+            self.query_cache.set_configured(keys.clone());
+            let built = self.build_configured_indexes();
+            Ok(json!({"ok": true, "keys": keys, "built": built}))
         }
     }
 
@@ -1188,6 +1307,8 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => Ok(self.memory()),
+            // Provisional (#344, item 7): property indexes built ahead of the first query.
+            Some("index") => self.index_config(v),
             // Provisional (ADR 0024, C3): the peak a request will need, before it runs, on this session's view.
             Some("estimate") => Ok(self.with_pending(crate::estimate::estimate_in_session(
                 &v.to_string(),
@@ -2437,7 +2558,7 @@ fn keeps_query_index(op: Option<&str>) -> bool {
     reads_only(op)
         || matches!(
             op,
-            Some("patch" | "change" | "diff" | "payload" | "queryWrite")
+            Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index")
         )
 }
 
