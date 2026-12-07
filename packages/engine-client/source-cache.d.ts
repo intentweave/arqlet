@@ -101,6 +101,8 @@ export interface SourceCacheOptions {
   importOptions?: Record<string, unknown>;
   /** Provisional (#294): `'onDemand'` (default) puts each session in the engine's on-demand layout mode (an idle source stays layout-pending, and a request for the view makes the layout); an engine without it is detected. `'immediate'`: a layout per patch. */
   layoutMode?: 'onDemand' | 'immediate';
+  /** Provisional (#344, item 7): the property indexes each session is configured with, as `session.index(keys)`; a session reopened after eviction has them again. */
+  index?: Array<string | {on?: 'nodes'; key: string}>;
   /**
    * Provisional (#250, ADR 0023 S2; default true): an evicted engine session is reopened from the session's checkpoint and
    * journal instead of imported again, when the source is still at the revision the session was imported from (the cache gives

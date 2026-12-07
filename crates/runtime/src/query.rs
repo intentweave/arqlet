@@ -98,6 +98,22 @@ pub struct QueryCache {
     stats: CacheStats,
     /// Reads answered from the kept structures by callers that hold the cache only shared (#353); added to `stats.reads_kept`.
     shared_reads: std::sync::atomic::AtomicUsize,
+    /// Provisional (#344, item 7): the node keys whose property index the session asked to have built ahead of the first
+    /// query (`index` operation), in the order asked. Not dropped by `clear`; empty by default, and then nothing differs.
+    configured: Vec<String>,
+    /// The store was dropped since the configuration was set or last built: the next query builds it (`build_configured`).
+    pending: bool,
+    /// Tests: a smaller limit than `MAX_INDEX_WORK` (the real one needs millions of nodes).
+    cap: Option<usize>,
+}
+
+/// Provisional (#344, item 7): the most work (nodes times keys) one `index` request or one pending build takes on. A guard,
+/// not a measured bound: a backend's time limit per message (which restarts the process and loses its sessions) is the
+/// host's to respect.
+pub const MAX_INDEX_WORK: usize = 20_000_000;
+
+pub fn index_work(nodes: usize, keys: usize) -> usize {
+    nodes.saturating_mul(keys)
 }
 
 struct Kept {
@@ -473,8 +489,87 @@ impl QueryCache {
     /// Forgets the index (the source graph or the content may have changed).
     pub fn clear(&mut self) {
         let stats = self.stats();
+        let configured = std::mem::take(&mut self.configured);
+        let cap = self.cap;
         *self = QueryCache::default();
+        self.cap = cap;
         self.stats = stats;
+        self.pending = !configured.is_empty();
+        self.configured = configured;
+    }
+
+    /// Provisional (#344, item 7): the keys whose index is built ahead of the first query (empty: lazily, as ever).
+    pub(crate) fn configured(&self) -> &[String] {
+        &self.configured
+    }
+
+    /// Sets the configuration; the indexes of keys that are no longer configured are freed (they were made for it; a key that
+    /// is queried makes its index again, as ever).
+    #[cfg_attr(not(feature = "query"), allow(dead_code))]
+    pub(crate) fn set_configured(&mut self, keys: Vec<String>) {
+        if let Some(kept) = self.kept.as_mut() {
+            for old in &self.configured {
+                if !keys.contains(old) {
+                    kept.orders.remove(old);
+                }
+            }
+        }
+        self.pending = false;
+        self.configured = keys;
+    }
+
+    /// The limit in force: `MAX_INDEX_WORK`, or a test's smaller one.
+    pub(crate) fn index_cap(&self) -> usize {
+        self.cap.unwrap_or(MAX_INDEX_WORK)
+    }
+
+    pub(crate) fn set_cap_for_tests(&mut self, cap: usize) {
+        self.cap = Some(cap);
+    }
+
+    /// A build that could not run now (a deferred layout is pending) is left to the next query.
+    #[cfg_attr(not(feature = "query"), allow(dead_code))]
+    pub(crate) fn mark_pending(&mut self) {
+        self.pending = true;
+    }
+
+    /// Whether the store was dropped since the configuration was set or last built.
+    pub(crate) fn configured_pending(&self) -> bool {
+        self.pending && !self.configured.is_empty()
+    }
+
+    /// The configured keys whose index is kept now (nothing is built).
+    #[cfg_attr(not(feature = "query"), allow(dead_code))]
+    pub(crate) fn kept_configured(&self, snapshot: &Snapshot, content: &Content) -> Vec<String> {
+        self.configured
+            .iter()
+            .filter(|k| matches!(self.key_order_ref(snapshot, content, k), Some(Some(_))))
+            .cloned()
+            .collect()
+    }
+
+    /// Provisional (#344, item 7): builds the configured property indexes now, in the order configured, the way the first
+    /// query that reads them would (`key_order`): same structures, same columns, so the answers do not differ, only when the
+    /// work is done. A key the content cannot give an index for (absent, mixed types, content loaded on demand) is skipped:
+    /// the query then goes its own way, as without the configuration. Returns the keys whose index is kept afterwards.
+    pub(crate) fn build_configured(
+        &mut self,
+        snapshot: &Snapshot,
+        content: &Content,
+    ) -> Vec<String> {
+        let mut built = Vec::new();
+        self.pending = false;
+        // The same limit the `index` request keeps: a graph that grew past it since is left to the lazy path.
+        let nodes = crate::reads::graph_of(snapshot).nodes.len();
+        if index_work(nodes, self.configured.len()) > self.index_cap() {
+            return built;
+        }
+        for key in self.configured.clone() {
+            if self.key_order(snapshot, content, &key).is_some() {
+                built.push(key);
+            }
+        }
+        built
     }
 
     /// Whether the kept index (if any) does not describe `graph` of this snapshot: another object, another revision.

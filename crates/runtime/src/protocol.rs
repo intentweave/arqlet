@@ -909,7 +909,7 @@ impl Request {
             }
             Some(
                 op @ ("payload" | "change" | "changesSince" | "content" | "memory" | "release" | "layout"
-                | "layoutMode"),
+                | "layoutMode" | "index"),
             ) => {
                 return Err(format!(
                     "{op} needs a resident session (the content and the change log are kept by the session)"

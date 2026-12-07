@@ -649,6 +649,55 @@ fn a_session_that_queried_still_patches_in_place_and_carries_its_index() {
     assert!(stats.carried >= taken, "{stats:?}");
 }
 
+/// #344 item 7: a session configured with `index` that has queried still patches in place (the query store holds no extra
+/// strong reference to the source graph), answers as its unconfigured twin, and keeps its property index across the patches.
+#[cfg(feature = "query")]
+#[test]
+fn a_configured_index_does_not_stop_the_in_place_patch() {
+    let (mut conf, mut lazy) = (session(), session());
+    let loc: serde_json::Map<String, serde_json::Value> = (0..40)
+        .map(|p| (format!("p{p}d0f0s1"), json!({"loc": p % 7})))
+        .collect();
+    for s in [&mut conf, &mut lazy] {
+        assert_eq!(
+            s.run_value(&json!({"op": "payload", "set": {"nodes": loc}}))["ok"],
+            true
+        );
+    }
+    let built = conf.run_value(&json!({"op": "index", "keys": ["loc"]}));
+    assert_eq!(built["built"], json!(["loc"]), "{built}");
+    let ask = json!({"op": "query", "plan": true, "query":
+        "MATCH (n) WHERE n.loc >= 3 RETURN n.id, n.loc ORDER BY n.loc DESC, n.id LIMIT 20"});
+    assert_eq!(conf.run_value(&ask), lazy.run_value(&ask));
+    let builds = conf.query_index_stats().builds;
+    let mut ids: Vec<String> = (0..40).map(|p| format!("p{p}d0f0s1")).collect();
+    let mut rng = Rng(11);
+    let (mut taken_conf, mut taken_lazy) = (0, 0);
+    for step in 0..20 {
+        let write = write(&mut rng, &mut ids, step);
+        let request = json!({"op": "patch", "patch": write, "scene": false});
+        let t = TAKEN.with(|t| t.get());
+        let a = conf.run_value(&request);
+        taken_conf += TAKEN.with(|t| t.get()) - t;
+        let t = TAKEN.with(|t| t.get());
+        let b = lazy.run_value(&request);
+        taken_lazy += TAKEN.with(|t| t.get()) - t;
+        assert_eq!(strip(a), strip(b), "step {step}");
+        assert_eq!(conf.run_value(&ask), lazy.run_value(&ask), "step {step}");
+        conf.verify_query_index().unwrap();
+    }
+    assert!(
+        taken_conf >= 3,
+        "the configured session took the path {taken_conf} times"
+    );
+    assert_eq!(taken_conf, taken_lazy, "as often as the unconfigured twin");
+    assert_eq!(
+        conf.query_index_stats().builds,
+        builds,
+        "the store was carried, not built again"
+    );
+}
+
 /// A refused patch leaves the session's query index, and the key the host recorded for its graph, as they were.
 #[test]
 fn a_refused_patch_keeps_the_query_index_and_the_revision_key() {
