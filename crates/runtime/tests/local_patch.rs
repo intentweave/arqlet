@@ -186,31 +186,31 @@ fn what_changes_geometry_takes_the_layout() {
     );
 }
 
-fn local_note(s: &Snapshot) -> Option<String> {
+pub(crate) fn local_note(s: &Snapshot) -> Option<String> {
     note(s, "Local patch")
 }
 
-fn is_local(s: &Snapshot) -> bool {
+pub(crate) fn is_local(s: &Snapshot) -> bool {
     local_note(s).is_some_and(|n| !n.starts_with("Local patch declined"))
 }
 
-fn declined(s: &Snapshot) -> Option<String> {
+pub(crate) fn declined(s: &Snapshot) -> Option<String> {
     note(s, "Local patch declined")
 }
 
 /// The patch without the option, on the same drawing: what the default path draws.
-fn default_of(s: &Snapshot, p: &GraphPatch) -> Snapshot {
+pub(crate) fn default_of(s: &Snapshot, p: &GraphPatch) -> Snapshot {
     patch_off(s, p).expect("default patch")
 }
 
-fn patch_off(s: &Snapshot, p: &GraphPatch) -> Result<Snapshot, String> {
+pub(crate) fn patch_off(s: &Snapshot, p: &GraphPatch) -> Result<Snapshot, String> {
     let mut off = s.clone();
     off.options.local_patch = false;
     apply(&off, p)
 }
 
 /// A local drawing is a valid one: one route per resolved edge, orthogonal, between the ports of its edge.
-fn assert_valid(s: &Snapshot, what: &str) {
+pub(crate) fn assert_valid(s: &Snapshot, what: &str) {
     let routed = s.graph.edges.iter().filter(|e| e.target.is_some()).count();
     assert_eq!(s.routes.len(), routed, "{what}: a route for each edge");
     for r in &s.routes {
@@ -238,22 +238,22 @@ fn assert_valid(s: &Snapshot, what: &str) {
     }
 }
 
-fn hard(s: &Snapshot) -> usize {
+pub(crate) fn hard(s: &Snapshot) -> usize {
     let m = arqlet_layout::published_metrics(s).expect("metrics");
     arqlet_layout::hard_violations(&m, s.options.required_clearance.is_some())
 }
 
-fn hits(s: &Snapshot) -> usize {
+pub(crate) fn hits(s: &Snapshot) -> usize {
     arqlet_layout::published_metrics(s)
         .expect("metrics")
         .line_node_hits
 }
 
-fn json_of<T: serde::Serialize>(v: &T) -> String {
+pub(crate) fn json_of<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap()
 }
 
-fn routes_json(s: &Snapshot) -> String {
+pub(crate) fn routes_json(s: &Snapshot) -> String {
     serde_json::to_string(&s.routes).unwrap()
 }
 
@@ -330,7 +330,7 @@ fn a_write_the_view_does_not_show_keeps_the_drawing() {
 #[test]
 fn what_it_cannot_continue_is_declined_with_the_default_result() {
     let s = import(true);
-    // A view that does not lift its edges is declined, with the reason.
+    // A view that does not lift its edges continues in place only (step 4): a node that is new is declined, with the reason.
     let plain = arqlet_runtime::import_graph_with(
         graph(),
         1000,
@@ -340,10 +340,11 @@ fn what_it_cannot_continue_is_declined_with_the_default_result() {
         },
     )
     .unwrap();
-    let p = patch_of(json!({"removeEdges": ["x0"]}));
+    let p =
+        patch_of(json!({"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": "p0f0"}]}));
     let r = apply(&plain, &p).unwrap();
     assert!(
-        declined(&r).unwrap().contains("does not lift"),
+        declined(&r).unwrap().contains("a node was added"),
         "{:?}",
         r.layout_diagnostics
     );
@@ -383,9 +384,9 @@ fn the_answer_does_not_depend_on_threads() {
     assert_eq!(one, four);
 }
 
-struct Rng(u64);
+pub(crate) struct Rng(pub u64);
 impl Rng {
-    fn next(&mut self, bound: usize) -> usize {
+    pub(crate) fn next(&mut self, bound: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)

@@ -513,7 +513,11 @@ fn local_patch_layout(
     options: &LayoutOptions,
 ) -> Result<Snapshot, String> {
     if !options.lifts_edges() {
-        return Err("the view does not lift its edges".into());
+        // Provisional (ADR 0040 step 4): a plain layered view, laid out in place where no box changes.
+        if abstracts(options) {
+            return Err("the view abstracts without lifting its edges".into());
+        }
+        return plain_patch_layout(before, projected, options);
     }
     if !abstracts(options) {
         return Err("the view does not abstract".into());
@@ -529,15 +533,7 @@ fn local_patch_layout(
     let dirty = match touched {
         local::Touched::Unchanged => {
             // Nothing the view shows changed: the drawing is the one before, with the view's new properties.
-            let mut kept = before.clone();
-            kept.graph = projected.clone();
-            kept.options = kept_options;
-            kept.layout_diagnostics.clear();
-            kept.layout_diagnostics
-                .push("Local patch: the view did not change, the drawing is kept".into());
-            // The routes of a lifted edge weigh the edges they stand for: the weights of the new view.
-            arqlet_layout::apply_aggregate_weights(&mut kept);
-            return Ok(kept);
+            return Ok(kept_drawing(before, projected, kept_options));
         }
         local::Touched::Areas(dirty) => dirty,
     };
@@ -585,6 +581,104 @@ fn local_patch_layout(
         }
     }
     laid.options = kept_options;
+    Ok(laid)
+}
+
+/// The drawing `before` holds for the view `projected`, which differs from the view it shows in properties only (edge `weight` and
+/// `kind`, labels of boxes that keep their size): boxes, routes and plans are kept, the routes weigh what their edges weigh now.
+fn kept_drawing(before: &Snapshot, projected: &Graph, options: LayoutOptions) -> Snapshot {
+    let mut kept = before.clone();
+    kept.graph = projected.clone();
+    kept.options = options;
+    kept.layout_diagnostics.clear();
+    kept.layout_diagnostics
+        .push("Local patch: the view did not change, the drawing is kept".into());
+    // The routes of a lifted edge weigh the edges they stand for: the weights of the new view.
+    arqlet_layout::apply_aggregate_weights(&mut kept);
+    // Without a weight anywhere a route weighs 1 (a bundle leader excepted): a weight that was cleared leaves no trace.
+    if kept.weighted_routes().is_none()
+        && kept.options.aggregate_weights.is_empty()
+        && kept.options.bundling == arqlet_model::Bundling::None
+    {
+        for route in kept.routes.iter_mut().filter(|r| r.bundle_of.is_none()) {
+            route.weight = 1;
+        }
+    }
+    kept
+}
+
+/// Provisional (`localPatch`, #431 and #257, ADR 0040 step 4): the drawing of a plain layered view (one that does not lift its
+/// edges) continued from `before`, or why not. A plain view has edges across containers, so an area is not self-contained, and
+/// a node that is new, moved or resized changes the border contract of every area on the path to what it is joined to (each
+/// gains or loses a border port): that is laid out as without the option (the area would be planned again with the border
+/// order of the whole view). What this path does is what leaves every box where it is: edges that are new, gone or re-ended,
+/// between any nodes (`arqlet_layout::patch_in_place`: no area grows or is pushed, the routes that stay are kept, the new
+/// ones are built around them), nodes that are gone (their boxes stay empty until the next full layout), and properties only
+/// (a weight or kind of an edge, a label: the drawing is kept and the routes weigh what their edges weigh).
+fn plain_patch_layout(
+    before: &Snapshot,
+    projected: &Graph,
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
+    use arqlet_model::Node;
+    let old = &before.graph;
+    if old.nodes.is_empty() {
+        return Err("the earlier drawing is empty".into());
+    }
+    let old_nodes: BTreeMap<&str, &Node> = old.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    for n in projected.nodes.iter() {
+        let Some(o) = old_nodes.get(n.id.as_str()) else {
+            return Err("a plain view: a node was added (its area would be planned again with the border contract of the whole view; not built)".into());
+        };
+        if o.parent_id != n.parent_id {
+            return Err("a plain view: a node moved to another container (not built)".into());
+        }
+        let label_sized = n.shape != arqlet_model::NodeShape::default() && o.label != n.label;
+        if o.shape != n.shape
+            || label_sized
+            || local::size_source(&before.options, &n.id) != local::size_source(options, &n.id)
+        {
+            return Err("a plain view: a node changed its size (not built)".into());
+        }
+        // A kind the view derives containers from or chooses its detail by is no property.
+        let special = |kind: &str| {
+            kind == arqlet_layout::communities::COMMUNITY_KIND
+                || kind == arqlet_layout::communities::GROUP_KIND
+                || kind == arqlet_layout::communities::REST_KIND
+                || options
+                    .level_of_detail
+                    .as_ref()
+                    .is_some_and(|l| l.kinds.iter().any(|k| k == kind))
+        };
+        if o.kind != n.kind && (special(&o.kind) || special(&n.kind)) {
+            return Err("a node changed a kind the view derives from".into());
+        }
+    }
+    if !before.hub_refs.is_empty()
+        || !before.straight_edges.is_empty()
+        || !before.bus_lines.is_empty()
+        || !options.pins.is_empty()
+        || options.bundling != arqlet_model::Bundling::None
+    {
+        return Err("pins, bundles, buses, hubs or straight edges".into());
+    }
+    if options.hub_refs.is_some() && !arqlet_layout::hub_ids(projected, options.hub_refs).is_empty()
+    {
+        return Err("the patch creates a hub (hubRefs)".into());
+    }
+    let ends = |g: &Graph| -> BTreeMap<String, (String, Option<String>)> {
+        g.edges
+            .iter()
+            .map(|e| (e.id.clone(), (e.source.clone(), e.target.clone())))
+            .collect()
+    };
+    let nodes_gone = old.nodes.len() != projected.nodes.len();
+    if !nodes_gone && ends(old) == ends(projected) {
+        // Edge weights and kinds, labels: nothing the drawing shows moves (the layered pipeline reads no weight).
+        return Ok(kept_drawing(before, projected, options.clone()));
+    }
+    let mut laid = arqlet_layout::patch_in_place(projected, before, options)?;
+    laid.options = options.clone();
     Ok(laid)
 }
 

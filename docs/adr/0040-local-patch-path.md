@@ -1,7 +1,7 @@
 # ADR 0040: A local patch path for layered views: re-lay out only the containers a write touches
 
 Date: 2026-12-05.
-Status: proposed; steps 1 and 2 are built behind `localPatch` (off; see *Implementation status* at the end). Provisional throughout.
+Status: proposed; steps 1 to 4 are built behind `localPatch` (off; see *Implementation status* at the end). Provisional throughout.
 Issues: [#431](https://github.com/intentweave/arqlet/issues/431) and [#257](https://github.com/intentweave/arqlet/issues/257), one topic since
 2026-12-05 (milestone 0.14): a local patch path for visible changes, needed for read-through (changes to the source inside the visible view,
 arriving as `patch`, `payload` or `change` from a database or a change stream). Starts after #440 (channel widening in `localToggle`).
@@ -298,3 +298,39 @@ Gate added: a new or changed route of a patch keeps `requiredClearance` to the l
 
 Not built: edges across containers in plain views, `hubRefs`, a local patch that changes the partition (a reparent between communities
 would use the same machinery), chains with drift measurements.
+
+## Implementation status, step 4 (2026-12-07)
+
+Branch `local-patch-plain-431`, tests `crates/runtime/tests/local_patch_plain.rs`, driver `crates/runtime/examples/patch_chain.rs`, results
+[local-patch-plain-20261207.md](../../benchmarks/results/local-patch-plain-20261207.md).
+
+1. **Plain views, edges across containers: laid out in place.** In a view that does not lift its edges (the default layered view) a
+   patch that moves, adds or removes no box (edges added, removed or re-ended, also across containers, self-loops, parallel edges,
+   cycles, a removed leaf or a removed container with its content) now continues the drawing: `local_toggle::patch_in_place`. The
+   border contract is kept by construction rather than by re-planning: no box, no port order and no plan changes, the plans and the
+   boxes are those of the drawing before (a container that lost all its children drops its plan), the ports of the new or re-ended
+   edges are resolved on the view's reduced graph with the lanes and order keys of the drawing, and `complete` (the machinery of
+   `localToggle`, with `in_place`) carries every route that is as it was and draws the changed ones with the router around the
+   routes that stay. A route across containers runs in several areas (`path_of`: the lowest common area first, then each area
+   down to the ends); the shared-line, through-box, hug and widening checks use all boxes along the path, and a carried route is
+   kept only where no area of its path was pushed. Nothing is built from the plans' sections in place: the construction around
+   thousands of fixed routes spent 46 million steps in a 2.8k view where the router needed tens of thousands.
+2. **Weights.** A write that changes only a `weight`, `kind` or `label` of an edge (the ends are as they were) keeps the drawing and
+   applies the weights to the routes (`kept_drawing`; the weight only reaches `Route.weight` and the communities, never the geometry).
+   The step-2 branch of the lifted view uses the same function.
+3. **Declines** (`Local patch declined: REASON`, then the default layout byte for byte; each is a test): a node was added, a node moved
+   to another container, a node changed its size (shape, label-sized shape, size source), a node changed a kind the view derives from,
+   `pins, bundles, buses, hubs or straight edges`, a patch that makes a hub, options that are not a single pass layered drawing with
+   abstract routing and hierarchical order (`region_child_ports`, `separate_containers`, `region_ports` and `single_pass_reversed`
+   only where they apply to this graph: `region_ports::split` and `mirror::uniform_reversal`), a view that abstracts without lifting,
+   the gates of `localToggle` (shared lines, through-box, hugs, line-node hits, geometry issues, ends at their ports), the work
+   budget (`patch_budget`, its message names router, construction and nudge steps), and `N of M routes had to be repaired` when more
+   than a quarter of the routes of the touched areas (at least 8) needed the router.
+4. **Not built, scope of the next step (D).** A node that is added, moved or resized in a plain view changes the size of its container
+   and the order of the whole border contract, so it needs the area re-planned with the global hierarchical order of the view,
+   free-slot placement among fixed boxes (step b of the ADR) and the widening of #440 for routes across areas (`widen` skips them
+   now). Bus views stay declined by `applies`: they need `local_routes` for the view after `bars_to_lines` and a redraw of the bus
+   lines of every affected bus (ADR 0029 C). Hubs (`hubRefs`) are still declined.
+
+Platform parity: `tools/platform-parity.mjs` has a chain of five patches in a plain view (across, self-loop, removed edge, weight,
+removed node), each required to be local and equal natively and in WASM.

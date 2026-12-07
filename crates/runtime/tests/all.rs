@@ -110,6 +110,8 @@ mod level_budget;
 mod local_edit_large;
 #[path = "local_patch.rs"]
 mod local_patch;
+#[path = "local_patch_plain.rs"]
+mod local_patch_plain;
 #[path = "local_toggle.rs"]
 mod local_toggle;
 #[path = "membership_hulls.rs"]
