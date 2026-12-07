@@ -5,6 +5,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.14.1 — 2026-12-07
+
+A packaging release: the npm packages of 0.14.0 were not published, because a test of `@arqlet/node` (`cache.test.mjs`)
+looked for the WASM engine where the release runners do not build it, and the `node-binaries` job failed. The crates of
+0.14.0 are on crates.io; npm goes from 0.13.0 to 0.14.1. The code is that of 0.14.0, and the engine version stays
+`0.14.0`, so snapshots of 0.14.0 keep working and layouts are identical. Upgrading from 0.13: see 0.14.0.
+
+- **The cache test of `@arqlet/node` finds the workflow's WASM build (#483).** It uses `packages/engine-client/arqlet.wasm`
+  when present, else the cargo build of the workflows, and skips with a reason when neither exists. `node-binaries.yml` now
+  also runs on pull requests that change `packages/node/` or `crates/node/`, so such a test runs before a tag.
+
 ## 0.14.0 — 2026-12-07
 
 A release about incremental work on large views. A toggle or reveal in a view that lifts its edges tries a local layout by

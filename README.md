@@ -14,7 +14,7 @@ Cypher, explore neighbourhoods and paths, and load properties on demand.
 The same Rust engine runs natively and in the browser through WebAssembly. Use
 the engine independently, connect your own renderer, or build on Arqlet's viewer.
 
-> **Prototype: engine `0.14.0`.** Published on [npm](https://www.npmjs.com/package/arqlet)
+> **Prototype: `0.14.1` (engine `0.14.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
