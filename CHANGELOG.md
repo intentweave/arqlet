@@ -5,6 +5,20 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.14.0 — 2026-12-07
+
+A release about incremental work on large views. A toggle or reveal in a view that lifts its edges tries a local layout by
+default where the estimated full layout takes 200 ms to 2.2 s (`localToggleAuto`, ADR 0037 accepted), and the opt-in
+`localPatch` continues the earlier drawing after a patch, now also in plain views with edges across containers (ADR 0040;
+off by default). A write the view does not show costs what it changes: at a 1M source 250 to 430 ms became 5 to 17 ms
+(`benchmarks/results/patch-in-place-20261206.md` and `-20261207.md`). Large views got detail tiers (`detail: "auto"`), a
+recalibrated layout-cost estimate and a division of dense clusters: the 1M first view of 5 boxes and 10 routes became 301
+boxes and 1,037 routes (`benchmarks/results/dense-clusters-20261206.md`). The query layer gained `shortestPath`, `EXPLAIN`
+and cheaper plans, `queryWrite` (provisional), and property indexes can be configured by `{op: "index"}`
+(`index-config-20261207.md`). All figures were measured on a loaded shared machine, so they are indicative. Default layouts
+are unchanged: against `fingerprints-20261202-default-0.13.0.jsonl` the reference fingerprints differ in metadata only (the
+engine version); `layerweave-code` is the known dataset drift.
+
 - **`localPatch`, step 4: edges across containers in plain views, weights (ADR 0040, #431, #257; provisional, off).** In a view that does not lift its edges, a `patch` that adds, removes or re-ends edges (across containers too) or removes nodes continues the earlier drawing in place (`arqlet_layout::patch_in_place`): boxes, plans and port order stay as the border contract, carried routes are kept, changed routes are drawn by the router around them, under the gates and work budget of `localToggle`; a change of weight, kind or label alone keeps the drawing. A decline says `Local patch declined: REASON` and is the default layout byte for byte. Added, moved or resized nodes, buses and hubs are still declined. Tests `local_patch_plain::`, driver `patch_chain`, results `benchmarks/results/local-patch-plain-20261207.md`.
 - **Explicit property index configuration (#344 item 7; provisional, optional, off).** `{op: "index", keys: [...]}` in a resident session (`session.index(keys)`; `createSession({index})` and `createSourceCache({index})` give it at the start and a session rebuilt after an eviction has it again) builds the property indexes of the named node keys, in the order given, by that request only; `[]` clears the setting and frees them; without `keys` it reports `{keys, kept}`. An entry is a key or `{on: "nodes", key}`; an index spans every node that has the key (no label). Refused with an explicit error, changing nothing: bad shape, an empty or over-long (256 bytes) or model key (`id`, `kind`, ...), a duplicate, more than 64 entries, edge properties, a key no node has, a column of mixed types, a session that loads its content on demand, or more than 20 000 000 (nodes times keys); the stateless `dispatch`, a source and a view refuse the operation. A request that drops the query store (toggle, reveal, refine, release, import, load) builds nothing (the store is keyed on the snapshot revision, which they change): the setting stays pending and the next `query` makes the configured indexes through the lazy path's code; a patch carries them as before; a payload leaves them to the query or another `index`. Without it everything is byte-identical; with it query answers, step counts, errors, `skippedValues`, content and change log equal the lazy path (what differs: timings and memory; tests `index_config::`, `tests/e2e/index-config.test.mjs`). Measured: `benchmarks/results/index-config-20261207.md`.
 - **A write the view does not show costs what it changes (#249; provisional).** A session owns its snapshot, and a patch that only adds (nodes, edges, `changeNodes` of kind, label and shape) now edits the source graph and its structure where they stand, with an undo log, instead of copying both and making the index again: the next projection continues the last one (the new edges only) and shares its collapsed set. At a 1M source a write the view does not show took 250 to 430 ms and takes 5 to 17 ms (100k: 25 to 67 ms, now 4 to 6 ms); output is unchanged (tests compare both paths on random streams and in sessions). A refused patch leaves the snapshot and the allocation of its source as they were; a graph that something else holds (a clone, a mark, a `Weak`) takes the old path. Sessions that queried or recorded a `revisionKey` take the path too (`ModelIndex::apply_appended` follows an append by sizes). Measurements: `benchmarks/results/patch-in-place-20261206.md` and `-20261207.md`. Removals, moves and `changeEdges` are not covered yet.
@@ -267,6 +281,65 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   fallback), in the WASM engine and its worker, typed in `@arqlet/engine-client`; the example host runs on `@arqlet/node`.
 - The descriptor reduces edits that cancel (`toggle` of a node twice, `direction` of the same container twice), so the `viewKey` of a view with such an edit pair
   changes; views without edits keep theirs (reference fingerprints unchanged: 15 views identical).
+
+### Upgrading from 0.13
+
+- **The engine version is `0.14.0`**: a snapshot from an earlier engine is refused by every operation that edits it (the same
+  rule as in each release since 0.5), so import the graph again; a host that stores snapshots re-imports or re-lays them out.
+  Default layouts of the reference views are unchanged (metadata only, see above).
+- **`localToggleAuto` is on by default (#440, ADR 0037).** In views that lift their edges (`levelOfDetail`, `communities`) a
+  toggle or reveal tries the local path where the estimated full layout of the new view is 200 ms to 2.2 s, so its result is
+  quality-gated but not byte-equal to the full layout. A snapshot stored before has no field and gets `true`, so toggles and
+  reveals of restored snapshots may be local too. Opt out with `localToggleAuto: false` (kept in serialized options; the
+  default `true` is omitted). Imports are unchanged.
+- **`detail: "auto"` and `edgesBindCommunities` choose differently.** The estimate is recalibrated (`21 µs · B + 0.84 µs ·
+  R^1.81`, was `30 µs · B + 1 µs · R^1.81`; model: `detail::estimate_us`), and a cluster whose links alone exceed the `edges`
+  budget is divided again into communities (new provisional option `communityLinks`, set by the search and kept in the
+  snapshot, with `auto` also in `detailChosen.communityLinks`). The views, boxes and routes of 100k, 500k, 700k and 1M sources
+  change (for example `synthetic:100000` `auto` 321 boxes and 1,011 routes, was 221 and 913; 1M 301 boxes and 1,037 routes,
+  was 5 and 10), and the `detail` report of a snapshot says so. A snapshot of a view chosen before is refused with the engine
+  version; import again.
+- **New snapshot and option fields (all provisional, omitted at their defaults).** Options `localToggleAuto`, `localPatch`,
+  `communityLinks`, `detail`, `detailTargetMs`, `edgesBindCommunities`, `separateContainers`, `localToggle` and its siblings
+  (`localToggleWiden`, `localToggleStrict`, `carryToggle`), `liftEdges: "auto"` with `liftEdgesFrom`; `Snapshot.detail`,
+  `lensDef` beside `lens` and `lensKey` in a lens view's descriptor and snapshot (`source.openView({lens, lensDef})`), and the
+  stored placement of the drawing used by the local paths. Requests, descriptors, `viewKey`s and snapshots without them are
+  byte-identical to 0.13.
+- **Smaller work budget for `localToggle` and a small-view rule.** Views below `liftEdgesFrom` liftable edges take the full
+  layout in a toggle, and the work budget of a local toggle is deterministic (600 million steps plus 50 000 per route); a
+  toggle past it declines and lays the view out in full.
+- **New errors.** `{op: "index", keys}` is refused, changing nothing, for a bad shape, an empty, over-long (256 bytes) or
+  model key (`id`, `kind`, ...), a duplicate, more than 64 entries, edge properties, a key no node has, a column of mixed types,
+  a session that loads its content on demand, or more than 20 000 000 nodes times keys; the stateless `dispatch`, a source and
+  a view refuse the operation. A `lensDef` that is no lens, does not match `lensKey`, or comes without a lens name is refused.
+  `length(n.name)` (a non-path) is a runtime error, and the unbounded `*` of a shortest path stops with the hop-limit error at
+  64 edges.
+- **Query step counts and answers.** Index seeks count the candidates they read, `LIMIT` without `ORDER BY` stops early, and a
+  `DISTINCT` or grouped aggregation over properties of the end node, and a variable-length step without `ORDER BY`, go breadth
+  first (`EXPLAIN` shows the plan); a `maxSteps` fitted to the old counts is now more than enough and the text
+  of a work-budget error names another number. Rows without an order the language fixes may come in another (deterministic)
+  order. The content estimate of `change` is recalibrated (`CONTENT_PER_PAYLOAD_BYTE` 16.0 to 3.5, estimate model version 3):
+  estimates are lower, so a limit fitted to the old numbers admits more.
+- **Rust types.** `ViewStructure` has the new field `cache: Option<Arc<PatchCache>>` and `PatchCache` carries the last
+  `Projection` (new, provisional, in `arqlet-model`), so a struct literal needs `..Default::default()` or the new field;
+  `ModelIndex::apply_appended` (`arqlet-query-model`) is new and follows an append by sizes; `LayoutOptions` has the new fields listed above (`lift_edges` is `Option<LiftEdges>`, was `Option<bool>`; a struct literal needs `..Default::default()`); `Snapshot`
+  has `detail`, `placement_boxes`, `placement_plans`, `port_offsets`, `lane_offsets`, `lanes` and `separate_cache`. A patch
+  that only adds edits the session's source graph in place; a graph that something else holds (a clone, a mark, a `Weak`) takes
+  the old path.
+
+### Known limitations
+
+- `localPatch` is off by default (provisional). With it, a patch that adds, moves or resizes nodes, or touches buses and hubs,
+  is declined and laid out in full (`Local patch declined: REASON`); declines of edge writes remain (a new route that runs
+  through a container's box, the end that is not an ancestor, "N of M routes had to be repaired"; 66 to 85 % of writes were
+  local or kept in the measured chains, `benchmarks/results/local-patch-plain-20261207.md`, #480).
+- Removals, moves and `changeEdges` still take the old path of the write in place (#477, #249); only additions are edited where
+  they stand.
+- `localToggleAuto` tries the local path only in views that lift their edges and only for estimates of 200 ms to 2.2 s; larger
+  views take the full layout, and a change to a large layered view lays the whole view out again (#257).
+- `shape` and `direction` lay out at once, even in `layoutMode: "onDemand"`.
+- Everything in this release marked provisional (`detail`, `localPatch`, `communityLinks`, `index`, `queryWrite`, lens
+  descriptors) may change; figures are from a loaded shared machine and indicative.
 
 ## 0.13.0 — 2026-12-02
 
