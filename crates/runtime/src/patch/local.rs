@@ -27,7 +27,7 @@ pub(crate) enum Touched {
     Areas(BTreeSet<String>),
 }
 
-fn size_source<'a>(
+pub(crate) fn size_source<'a>(
     o: &'a LayoutOptions,
     id: &str,
 ) -> (

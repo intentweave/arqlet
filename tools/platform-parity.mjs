@@ -218,6 +218,43 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['localToggle expand deep', toggleOf(opened.snapshot, 'p0f0')],
     ['localToggle collapse', toggleOf(deeper.snapshot, 'p0f0')]);
 }
+// `localPatch` in a plain layered view (ADR 0040 step 4): a chain of patches (an edge across packages, a self-loop, a removed
+// edge, a weight, a removed node) is laid out in place; native and WASM must answer the same, each on the snapshot before it.
+{
+  const nodes = [], edges = [];
+  for (let p = 0; p < 5; p++) {
+    nodes.push({id: `p${p}`, kind: 'package', label: `p${p}`});
+    for (let f = 0; f < 3; f++) {
+      nodes.push({id: `p${p}f${f}`, kind: 'file', label: `f${f}`, parentId: `p${p}`});
+      for (let s = 0; s < 3; s++) {
+        nodes.push({id: `p${p}f${f}s${s}`, kind: 'fn', label: `s${s}`, parentId: `p${p}f${f}`});
+        if (s) edges.push({id: `e${p}${f}${s}`, kind: 'calls', source: `p${p}f${f}s${s - 1}`, target: `p${p}f${f}s${s}`});
+      }
+    }
+    edges.push({id: `x${p}`, kind: 'calls', source: `p${p}f0s1`, target: `p${(p + 1) % 5}f2s2`});
+    edges.push({id: `y${p}`, kind: 'calls', source: `p${p}f1s0`, target: `p${(p + 2) % 5}f1s1`});
+  }
+  const patchOf = (snapshot, patch) => ({op: 'patch', snapshot, patch, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  let at = nativeCall({op: 'import', graph: {nodes, edges}, limit: 1000, options: {localPatch: true}});
+  if (!at.ok) { console.error(`localPatch plain import: ${at.error}`); process.exit(1); }
+  const chain = [
+    ['across', {edges: [{id: 'n1', kind: 'calls', source: 'p0f0s0', target: 'p3f1s2'}]}],
+    ['self-loop', {edges: [{id: 'n2', kind: 'calls', source: 'p2f1s1', target: 'p2f1s1'}]}],
+    ['removed edge', {removeEdges: ['x1']}],
+    ['weight', {changeEdges: [{id: 'y2', weight: 4}]}],
+    ['re-ended edge', {changeEdges: [{id: 'y3', target: 'p0f2s0'}]}],
+    ['removed node', {removeNodes: ['p4f2s1']}],
+  ];
+  for (const [name, patch] of chain) {
+    const request = patchOf(at.snapshot, patch);
+    const answer = nativeCall(request);
+    // A decline is an answer too (the default layout, with its reason): native and WASM must agree on it as on a local patch.
+    if (!answer.ok) { console.error(`localPatch plain ${name}: ${answer.error}`); process.exit(1); }
+    requests.push([`localPatch plain ${name}`, request]);
+    at = answer;
+  }
+}
 // The overview as a server result (#209): the edges' data, and a changed graph continued from places by id (removed,
 // added and rewired nodes, communities matched by their members), natively and in WASM.
 const large = graph('benchmarks/datasets/overview-10000.json');

@@ -129,6 +129,14 @@ impl Budget {
                 "work budget: {} steps of {} taken",
                 self.used(search),
                 self.total
+            ) + &format!(
+                " (router {}, construction {}, nudges {})",
+                search.router_steps().saturating_sub(self.router_base),
+                search
+                    .construction
+                    .steps()
+                    .saturating_sub(self.construction_base),
+                self.nudges
             ))
         } else {
             Ok(())
@@ -435,6 +443,7 @@ pub(crate) fn applies(
     graph: &Graph,
     previous: &Snapshot,
     options: &LayoutOptions,
+    across: bool,
 ) -> Result<(), String> {
     let parent: BTreeMap<&str, Option<&str>> = graph
         .nodes
@@ -463,6 +472,9 @@ pub(crate) fn applies(
         };
         match (parent.get(e.source.as_str()), parent.get(target)) {
             (Some(a), Some(b)) if a == b => {}
+            // Provisional (`localPatch`, ADR 0040 step 4): in place (no box moves) an edge may join nodes of different
+            // containers; its route runs in the areas on the path between them.
+            (Some(_), Some(_)) if across => {}
             _ => return Err("an edge between nodes of different containers".into()),
         }
     }
@@ -480,12 +492,13 @@ pub(crate) fn complete(
     options: &LayoutOptions,
     search: &mut arqlet_routing::channel::SearchCounters,
     hint: &mut Vec<String>,
+    in_place: bool,
 ) -> Result<(Snapshot, Counts), String> {
     // The limits are the completion's own: a retry after widening starts with a new budget, and what runs after it does not
     // inherit the limit.
     search.construction.exhausted = false;
     let result = complete_within(
-        graph, previous, input, changed, plans, options, search, hint,
+        graph, previous, input, changed, plans, options, search, hint, in_place,
     );
     search.step_limit = None;
     result
@@ -501,8 +514,18 @@ fn complete_within(
     options: &LayoutOptions,
     search: &mut arqlet_routing::channel::SearchCounters,
     hint: &mut Vec<String>,
+    in_place: bool,
 ) -> Result<(Snapshot, Counts), String> {
-    applies(graph, previous, options)?;
+    applies(graph, previous, options, in_place)?;
+    // The shortcut below (a route that is as it was keeps its clearance) holds only because no box moves in place.
+    debug_assert!(
+        !in_place
+            || input
+                .boxes
+                .iter()
+                .all(|(id, b)| previous.boxes.get(id).is_none_or(|p| p == b)),
+        "in place, no box moves"
+    );
     // Every area with children needs a plan: the construction builds from the plans' sections.
     let parents: BTreeSet<&str> = graph
         .nodes
@@ -546,6 +569,48 @@ fn complete_within(
                 .push((n.id.as_str(), r));
         }
     }
+    // The areas an edge's route runs in: its home (the lowest area that holds both ends) first, then the areas below it on the
+    // way to each end. One area for an edge between siblings (always, but in place).
+    let edge_path: BTreeMap<&str, Vec<Option<&str>>> = graph
+        .edges
+        .iter()
+        .filter_map(|e| {
+            let t = e.target.as_deref()?;
+            Some((e.id.as_str(), path_of(&parent_of, e.source.as_str(), t)))
+        })
+        .collect();
+    let ancestors = |id: &str| -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut at = parent_of.get(id).copied().flatten();
+        while let Some(a) = at {
+            out.push(a);
+            at = parent_of.get(a).copied().flatten();
+        }
+        out
+    };
+    // The boxes a route of the edge must keep clear of: those of the areas on its path, but the containers it runs inside
+    // (the ancestors of its ends). The edge's own ends are among them.
+    let along = |edge: &arqlet_model::Edge| -> std::borrow::Cow<[(&str, &Rect)]> {
+        let none: &[Option<&str>] = &[];
+        let path = edge_path.get(edge.id.as_str()).map_or(none, |p| &p[..]);
+        if path.len() <= 1 {
+            let area = path.first().copied().flatten();
+            return std::borrow::Cow::Borrowed(siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]));
+        }
+        let mut inside: BTreeSet<&str> = ancestors(edge.source.as_str()).into_iter().collect();
+        if let Some(t) = edge.target.as_deref() {
+            inside.extend(ancestors(t));
+        }
+        let mut out: Vec<(&str, &Rect)> = Vec::new();
+        for area in path {
+            for item in siblings.get(area).map(|v| &v[..]).unwrap_or(&[]) {
+                if !inside.contains(item.0) {
+                    out.push(*item);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    };
     let before: BTreeMap<&str, &Route> =
         previous.routes.iter().map(|r| (r.id.as_str(), r)).collect();
     let before_edges: BTreeMap<&str, (&str, Option<&str>)> = previous
@@ -572,8 +637,18 @@ fn complete_within(
                 return None;
             }
             let route = before.get(edge.id.as_str())?;
-            let area = parent_of.get(edge.source.as_str()).copied().flatten();
-            if rebuilt.contains(&area) {
+            let path = edge_path.get(edge.id.as_str())?;
+            let area = path[0];
+            if path.iter().any(|a| rebuilt.contains(a)) {
+                return None;
+            }
+            let across = path.len() > 1;
+            // A route that runs in several areas is carried only where none of them moved (a push is a map of one area).
+            if across
+                && path
+                    .iter()
+                    .any(|a| shifts.get(a).is_some_and(|shift| !shift.is_identity()))
+            {
                 return None;
             }
             let points: Vec<Point> = match shifts.get(&area) {
@@ -607,6 +682,17 @@ fn complete_within(
                 points,
                 ..(*route).clone()
             };
+            // In place no box moved (asserted at the top of `complete_within`): a route that is as it was is as clear as it was.
+            if in_place
+                && candidate.points.len() == route.points.len()
+                && candidate
+                    .points
+                    .iter()
+                    .zip(route.points.iter())
+                    .all(|(a, b)| near(a, b))
+            {
+                return Some(candidate);
+            }
             // Clear of every box of the area, but its own ends.
             let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for p in &candidate.points {
@@ -615,7 +701,7 @@ fn complete_within(
                 lo_y = lo_y.min(p.y);
                 hi_y = hi_y.max(p.y);
             }
-            for (id, r) in siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]) {
+            for (id, r) in along(edge).iter() {
                 if *id == edge.source || *id == target {
                     continue;
                 }
@@ -650,16 +736,30 @@ fn complete_within(
     // The areas whose routes were moved by a push: carried routes there can run onto each other where the map is not one to one
     // (it folds around boxes the push did not move), so the carried routes of such an area are looked at together, and of
     // two that share a line the later edge is drawn again with the others fixed.
-    let edge_area: BTreeMap<&str, Option<&str>> = graph
-        .edges
-        .iter()
-        .map(|e| {
-            (
-                e.id.as_str(),
-                parent_of.get(e.source.as_str()).copied().flatten(),
-            )
-        })
-        .collect();
+    let edge_area: BTreeMap<&str, Option<&str>> =
+        edge_path.iter().map(|(id, p)| (*id, p[0])).collect();
+    let edge_of_id: BTreeMap<&str, &arqlet_model::Edge> =
+        graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    // In place only the routes between siblings that the plans know (the edge is as it was) are built from the plans' sections:
+    // a new or re-ended edge is not in them (they are those of the drawing before), and for an edge across containers the
+    // construction around thousands of fixed routes took 46 million steps where the router took tens of thousands
+    // (benchmarks/results/local-patch-plain-20261207.md). The others go to the router, which draws around the routes that stay.
+    let in_plans = |ids: &BTreeSet<String>| -> BTreeSet<String> {
+        if !in_place {
+            return ids.clone();
+        }
+        ids.iter()
+            .filter(|id| {
+                edge_path.get(id.as_str()).is_some_and(|p| p.len() == 1)
+                    && before_edges.get(id.as_str()).is_some_and(|(s, t)| {
+                        edge_of_id
+                            .get(id.as_str())
+                            .is_some_and(|e| e.source == *s && e.target.as_deref() == *t)
+                    })
+            })
+            .cloned()
+            .collect()
+    };
     let moved: BTreeSet<Option<&str>> = shifts
         .iter()
         .filter(|(_, shift)| !shift.is_identity())
@@ -683,11 +783,13 @@ fn complete_within(
     // The size of the work: the routes of every area with a route to build, and of the areas laid out again.
     let area_routes = {
         let mut areas: BTreeSet<Option<&str>> = rebuilt.clone();
-        areas.extend(
-            affected
-                .iter()
-                .filter_map(|id| edge_area.get(id.as_str()).copied()),
-        );
+        // A route across containers runs in every area of its path: those are the areas it touches.
+        for id in affected.iter() {
+            match edge_path.get(id.as_str()) {
+                Some(path) => areas.extend(path.iter().copied()),
+                None => areas.extend(edge_area.get(id.as_str()).copied()),
+            }
+        }
         edge_area.values().filter(|a| areas.contains(a)).count()
     };
     // The work budget: relative to the routes of the touched areas (moved, or with a route to draw).
@@ -735,6 +837,7 @@ fn complete_within(
             .filter(|id| few || !before.contains_key(id.as_str()))
             .cloned()
             .collect();
+        let brand_new = in_plans(&brand_new);
         built_routes = build_subset(
             graph,
             &new,
@@ -843,10 +946,9 @@ fn complete_within(
             .iter()
             .filter(|r| fresh_ids.contains(&r.id))
             .filter(|r| {
-                edge_by.get(r.id.as_str()).is_some_and(|e| {
-                    let area = parent_of.get(e.source.as_str()).copied().flatten();
-                    runs_through(r, siblings.get(&area).map(|v| &v[..]).unwrap_or(&[])).is_some()
-                })
+                edge_by
+                    .get(r.id.as_str())
+                    .is_some_and(|e| runs_through(r, &along(e)).is_some())
             })
             .map(|r| r.id.clone())
             .collect();
@@ -862,7 +964,7 @@ fn complete_within(
                 &mut ports_now,
                 options,
                 plans,
-                &through,
+                &in_plans(&through),
                 &fixed,
                 search,
                 &budget,
@@ -891,15 +993,18 @@ fn complete_within(
             .chain(
                 fresh_ids
                     .iter()
-                    .filter_map(|id| edge_area.get(id.as_str()).copied()),
+                    .filter_map(|id| edge_path.get(id.as_str()))
+                    .flatten()
+                    .copied(),
             )
             .collect();
+        let in_touched_id = |id: &str| {
+            edge_path
+                .get(id)
+                .is_some_and(|p| p.iter().any(|a| touched.contains(a)))
+        };
         let in_touched: Vec<usize> = (0..routes.len())
-            .filter(|&i| {
-                edge_area
-                    .get(routes[i].id.as_str())
-                    .is_some_and(|a| touched.contains(a))
-            })
+            .filter(|&i| in_touched_id(routes[i].id.as_str()))
             .collect();
         let pairs_of = |routes: &[Route]| -> BTreeSet<(String, String)> {
             let refs: Vec<&Route> = in_touched.iter().map(|&i| &routes[i]).collect();
@@ -931,11 +1036,7 @@ fn complete_within(
                     let before_routes: Vec<&Route> = previous
                         .routes
                         .iter()
-                        .filter(|r| {
-                            edge_area
-                                .get(r.id.as_str())
-                                .is_some_and(|a| touched.contains(a))
-                        })
+                        .filter(|r| in_touched_id(r.id.as_str()))
                         .collect();
                     shared_pairs(&before_routes)
                         .into_iter()
@@ -965,7 +1066,11 @@ fn complete_within(
                             budget.nudges.saturating_add(in_touched.len().max(1) as u64);
                         budget.check(search)?;
                         let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
-                        let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
+                        let boxes_cow = edge_of_id
+                            .get(routes[mover].id.as_str())
+                            .map(|e| along(e))
+                            .unwrap_or(std::borrow::Cow::Borrowed(&[]));
+                        let boxes = &boxes_cow[..];
                         let within = area.and_then(|a| new.get(a));
                         let was = was.as_ref().expect("pairs were computed");
                         if nudge_apart(
@@ -1021,7 +1126,7 @@ fn complete_within(
                     &mut ports_now,
                     options,
                     plans,
-                    batch,
+                    &in_plans(batch),
                     &fixed,
                     search,
                     &budget,
@@ -1053,7 +1158,11 @@ fn complete_within(
                 budget.nudges = budget.nudges.saturating_add(in_touched.len().max(1) as u64);
                 budget.check(search)?;
                 let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
-                let boxes = siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]);
+                let boxes_cow = edge_of_id
+                    .get(routes[mover].id.as_str())
+                    .map(|e| along(e))
+                    .unwrap_or(std::borrow::Cow::Borrowed(&[]));
+                let boxes = &boxes_cow[..];
                 let within = area.and_then(|a| new.get(a));
                 let track = crate::constructive_spacing(options).track;
                 if nudge_apart(
@@ -1081,11 +1190,7 @@ fn complete_within(
                 let before: Vec<&Route> = previous
                     .routes
                     .iter()
-                    .filter(|r| {
-                        edge_area
-                            .get(r.id.as_str())
-                            .is_some_and(|a| touched.contains(a))
-                    })
+                    .filter(|r| in_touched_id(r.id.as_str()))
                     .collect();
                 let had: BTreeSet<(String, String)> = shared_pairs(&before)
                     .into_iter()
@@ -1113,8 +1218,7 @@ fn complete_within(
         let Some(edge) = edge_of.get(route.id.as_str()) else {
             continue;
         };
-        let area = parent_of.get(edge.source.as_str()).copied().flatten();
-        if let Some(id) = runs_through(route, siblings.get(&area).map(|v| &v[..]).unwrap_or(&[])) {
+        if let Some(id) = runs_through(route, &along(edge)) {
             through_ids.push(route.id.clone());
             through.get_or_insert_with(|| {
                 format!("the new route of {} runs through the box of {id}", route.id)
@@ -1136,8 +1240,7 @@ fn complete_within(
                 let Some(edge) = edge_of.get(route.id.as_str()) else {
                     continue;
                 };
-                let area = parent_of.get(edge.source.as_str()).copied().flatten();
-                for (id, r) in siblings.get(&area).map(|v| &v[..]).unwrap_or(&[]) {
+                for (id, r) in along(edge).iter() {
                     if parents.contains(id) {
                         continue;
                     }
@@ -1232,6 +1335,41 @@ fn complete_within(
     ))
 }
 
+/// The areas the route of an edge from `source` to `target` runs in (`None` is the root): the lowest area that holds both ends
+/// first, then the areas below it on the way to each end, the source's before the target's. One area for siblings.
+fn path_of<'a>(
+    parent_of: &BTreeMap<&'a str, Option<&'a str>>,
+    source: &'a str,
+    target: &'a str,
+) -> Vec<Option<&'a str>> {
+    let chain = |id: &'a str| -> Vec<Option<&'a str>> {
+        let mut out = vec![parent_of.get(id).copied().flatten()];
+        while let Some(Some(a)) = out.last().copied() {
+            out.push(parent_of.get(a).copied().flatten());
+            if out.len() > parent_of.len() + 1 {
+                break;
+            }
+        }
+        out
+    };
+    let (up_s, up_t) = (chain(source), chain(target));
+    let Some(home) = up_s.iter().find(|a| up_t.contains(a)).copied() else {
+        return vec![None];
+    };
+    let mut path = vec![home];
+    for up in [&up_s, &up_t] {
+        for a in up.iter() {
+            if *a == home {
+                break;
+            }
+            if !path.contains(a) {
+                path.push(*a);
+            }
+        }
+    }
+    path
+}
+
 /// Builds the routes of `ids` from the plans' sections around the `fixed` routes (their tracks are taken), and moves the ports
 /// the construction moved. The edges it cannot build are left out.
 #[allow(clippy::too_many_arguments)]
@@ -1246,6 +1384,9 @@ fn build_subset(
     search: &mut arqlet_routing::channel::SearchCounters,
     budget: &Budget,
 ) -> Vec<Route> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
     let built = constructive::construct_planned_subset(
         graph,
         boxes,
@@ -1918,8 +2059,290 @@ fn runs_through<'a>(route: &Route, boxes: &[(&'a str, &Rect)]) -> Option<&'a str
     None
 }
 
+/// More than a quarter of the routes of the areas the change touched (at least 8, so a small area may repair two) were drawn by
+/// the router: the drawing is not continued, it is laid out again.
+fn too_many_repairs(repaired: usize, area_routes: usize) -> bool {
+    repaired * 4 > area_routes.max(8)
+}
+
+/// Drops from the stored plans what the graph no longer has (ADR 0040 step 4): the nodes that went, the border and side nodes of
+/// removed edges, and the chains (with their dummies) and reversed links of links that no edge joins any more. Ranks keep their
+/// places (an empty rank stays, so that the rank numbers and the neighbours of the others do not change). Without this a removed
+/// edge's chain or border would stay in the plan and be read as the plan of an edge that is not there (`port_keys`, `end_sides`,
+/// the hierarchical order of a later layout, `localToggle`).
+fn prune_plans(plans: &mut LayeredPlans, graph: &Graph) {
+    let alive: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+    let parent_of: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    // The child of `area` that holds `id` (the node itself where it is one).
+    let child_in = |id: &str, area: Option<&str>| -> Option<String> {
+        let mut at = id;
+        for _ in 0..=parent_of.len() {
+            let up = parent_of.get(at).copied()?;
+            if up == area {
+                return Some(at.to_string());
+            }
+            at = up?;
+        }
+        None
+    };
+    // The links between children that an edge still joins, by area, in the orientation of the edge.
+    let mut links: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for e in graph.edges.iter() {
+        let Some(t) = e.target.as_deref() else {
+            continue;
+        };
+        let home = path_of(&parent_of, e.source.as_str(), t)[0];
+        if let (Some(a), Some(b)) = (child_in(&e.source, home), child_in(t, home)) {
+            links
+                .entry(home.unwrap_or("<root>").to_string())
+                .or_default()
+                .insert((a, b));
+        }
+    }
+    for (area, plan) in plans.iter_mut() {
+        plan.borders.retain(|edge, _| edges.contains(edge.as_str()));
+        plan.sides.retain(|edge, _| edges.contains(edge.as_str()));
+        let mut keep: BTreeSet<String> = plan
+            .borders
+            .values()
+            .chain(plan.sides.values())
+            .cloned()
+            .collect();
+        let none = BTreeSet::new();
+        let joined = links.get(area).unwrap_or(&none);
+        let linked = |a: &String, b: &String| {
+            joined.contains(&(a.clone(), b.clone())) || joined.contains(&(b.clone(), a.clone()))
+        };
+        let dummies = plan.dummies.clone();
+        let real = |x: &String| !dummies.contains_key(x);
+        plan.chains.retain(|(a, b), _| {
+            let ends = |x: &String| {
+                if real(x) {
+                    alive.contains(x.as_str())
+                } else {
+                    keep.contains(x)
+                }
+            };
+            ends(a) && ends(b) && (!(real(a) && real(b)) || linked(a, b))
+        });
+        plan.reversed_links.retain(|(a, b)| {
+            alive.contains(a.as_str()) && alive.contains(b.as_str()) && linked(a, b)
+        });
+        for ds in plan.chains.values() {
+            keep.extend(ds.iter().cloned());
+        }
+        plan.dummies.retain(|d, _| keep.contains(d));
+        for rank in plan.ranks.iter_mut() {
+            rank.retain(|x| alive.contains(x.as_str()) || keep.contains(x));
+        }
+    }
+}
+
+/// The options half of `patch_in_place`, also asked before a patch that keeps the drawing (a write that changes only an edge's
+/// kind, weight or label): those are read by `octilinear_arrange` and the per-container layout, so the drawing is kept only
+/// where the layered pipeline alone made it.
+pub fn in_place_options_apply(
+    graph: &Graph,
+    previous: &Snapshot,
+    options: &LayoutOptions,
+) -> Result<(), String> {
+    if !(options.single_pass
+        && options.abstract_routing
+        && options.layered_construction
+        && options.hierarchical_ordering)
+        || options.region_child_ports
+        || options.separate_containers
+    {
+        return Err("the view's options are not those of a single pass layered drawing".into());
+    }
+    // Options that are on by default and act only on some graphs: a region of another strategy in a layered area (its edges are
+    // joined afterwards), a view that flows against its axis everywhere (laid out mirrored).
+    if options.region_ports && crate::region_ports::split(graph).is_some() {
+        return Err("the view has regions of another strategy (regionPorts)".into());
+    }
+    if options.single_pass_reversed && crate::mirror::uniform_reversal(graph, options).is_some() {
+        return Err("the view flows against its axis (singlePassReversed)".into());
+    }
+    if options.octilinear_refine || options.force_directed || options.edge_routing.is_some() {
+        return Err(
+            "the view uses another strategy (octilinear, force directed or edge routing)".into(),
+        );
+    }
+    if previous.layered_plans.is_empty() {
+        return Err("the earlier drawing has no layered plans".into());
+    }
+    Ok(())
+}
+
+/// Provisional (`localPatch`, ADR 0040 step 4, #431, #257): a patch of a plain layered view (one that does not lift its edges)
+/// whose nodes keep their boxes, laid out in place. Edges may join nodes of different containers; nodes may have gone (their
+/// boxes stay empty); no node is new, moved or resized. No box moves, so no area grows or is pushed and the border contract of
+/// every container holds: what crosses a container's border and did not change keeps its route, a new edge across containers
+/// gains a crossing of every border on its path (built from the plans' sections where the plans know it, else by the router
+/// around the routes that stay), a removed one loses its. The ports of the nodes that got new edges are resolved again (the
+/// routes of their other edges are re-attached with a jog, or built again). `Err` says why the drawing was not continued; the
+/// caller lays the view out as it does without the option.
+pub fn patch_in_place(
+    graph: &Graph,
+    previous: &Snapshot,
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
+    in_place_options_apply(graph, previous, options)?;
+    let known: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    // The plan of an area that still has children (a container that lost all of them is a box now).
+    let holders: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let plans: LayeredPlans = previous
+        .layered_plans
+        .iter()
+        .filter(|(area, _)| area.as_str() == "<root>" || holders.contains(area.as_str()))
+        .filter_map(|(area, plan)| {
+            Some((
+                area.clone(),
+                crate::layered_plan::AreaPlan::from_stored(plan)?,
+            ))
+        })
+        .collect();
+    let mut plans = plans;
+    prune_plans(&mut plans, graph);
+    let boxes: BTreeMap<String, Rect> = previous
+        .boxes
+        .iter()
+        .filter(|(id, _)| known.contains(id.as_str()))
+        .map(|(id, r)| (id.clone(), r.clone()))
+        .collect();
+    if graph.nodes.iter().any(|n| !boxes.contains_key(&n.id)) {
+        return Err("a node without an earlier box".into());
+    }
+    // The nodes with a new or re-ended edge: their ports are resolved again, the others keep theirs.
+    let was: BTreeMap<&str, (&str, Option<&str>)> = previous
+        .graph
+        .edges
+        .iter()
+        .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+        .collect();
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    for e in graph.edges.iter() {
+        let Some(t) = e.target.as_deref() else {
+            continue;
+        };
+        if was.get(e.id.as_str()) != Some(&(e.source.as_str(), Some(t))) {
+            changed.insert(e.source.clone());
+            changed.insert(t.to_string());
+        }
+    }
+    let sub = reduced_graph(graph, &changed);
+    let context = ports::PortContext::new(&sub)
+        .with_flow_sides(options.layered_construction)
+        .with_loop_space(options.loop_space);
+    let mut lanes = crate::layered_plan::port_lanes(&plans, &sub, &absolute_all(&sub, &boxes));
+    {
+        // As a toggle: the lane of a container's border node is plan geometry, ports of a container are spread along its side.
+        let containers: BTreeSet<&str> = sub
+            .nodes
+            .iter()
+            .filter_map(|n| n.parent_id.as_deref())
+            .collect();
+        let ends: BTreeMap<&str, (&str, Option<&str>)> = sub
+            .edges
+            .iter()
+            .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+            .collect();
+        lanes.retain(|(edge, source), _| {
+            ends.get(edge.as_str()).is_none_or(|(s, t)| {
+                let end = if *source { Some(*s) } else { *t };
+                !end.is_some_and(|n| containers.contains(n))
+            })
+        });
+    }
+    let resolved = context
+        .with_order_keys(crate::layered_plan::port_keys(&plans, &sub))
+        .with_end_sides(crate::layered_plan::end_sides(
+            &plans,
+            &sub,
+            options.single_pass,
+        ))
+        .with_lanes(lanes)
+        .resolve_with(
+            &boxes,
+            options.port_placement,
+            options.min_port_spacing,
+            &options.node_rows,
+            options.row_port_order,
+        );
+    let mut with = options.clone();
+    with.continue_local_patch = true;
+    with.local_toggle_widen = true;
+    let orientations: BTreeMap<String, arqlet_model::Orientation> = previous
+        .area_orientations
+        .iter()
+        .filter(|(area, _)| area.as_str() == "<root>" || known.contains(area.as_str()))
+        .map(|(a, o)| (a.clone(), *o))
+        .collect();
+    let mut input = crate::placed_snapshot(
+        graph,
+        Some(previous),
+        &with,
+        boxes,
+        Vec::new(),
+        orientations,
+        &BTreeMap::new(),
+        Vec::new(),
+        Vec::new(),
+        &plans,
+    );
+    input.resolved_ports = resolved;
+    let mut search = arqlet_routing::channel::SearchCounters::default();
+    let mut hint: Vec<String> = Vec::new();
+    let (mut snapshot, counts) = complete(
+        graph,
+        previous,
+        &input,
+        &changed,
+        &plans,
+        &with,
+        &mut search,
+        &mut hint,
+        true,
+    )?;
+    // The share of routes the repair had to draw is judged against the routes of the areas the change touched.
+    if too_many_repairs(counts.repaired, counts.area_routes) {
+        return Err(format!(
+            "{} of {} routes had to be repaired",
+            counts.repaired, counts.area_routes
+        ));
+    }
+    snapshot.layout_diagnostics.push(format!(
+        "Local patch: in place, {} of {} routes carried along, {} constructed, {} repaired, {} of {} steps",
+        counts.carried, counts.routes, counts.constructed, counts.repaired, counts.steps, counts.budget
+    ));
+    crate::apply_aggregate_weights(&mut snapshot);
+    Ok(snapshot)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_repair_threshold_is_a_quarter_of_the_touched_routes_with_a_floor_of_eight() {
+        use super::too_many_repairs as over;
+        // At the floor: 2 of 8 is allowed, 3 is not (a small area).
+        assert!(!over(0, 0) && !over(2, 0) && !over(2, 8) && over(3, 8));
+        // Above it, a quarter: 25 of 100 is allowed, 26 is not.
+        assert!(!over(25, 100) && over(26, 100));
+        assert!(!over(250, 1000) && over(251, 1000));
+        // The count is of the routes of the areas on the path, not of the whole drawing: the same repairs against a larger count
+        // pass, which is why a route across containers counts every area it runs in.
+        assert!(over(26, 100) && !over(26, 104));
+    }
+
     use super::*;
 
     fn route(id: &str, points: &[(f64, f64)]) -> Route {

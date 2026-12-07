@@ -18,6 +18,7 @@ mod labels;
 mod lanes;
 pub mod layered_plan;
 mod local_toggle;
+pub use local_toggle::{in_place_options_apply, patch_in_place};
 
 /// Test hook (hidden, provisional): fixes the total of the `localToggle` work budget for the completions on the calling
 /// thread (`None` restores the formula). Not part of the API.
@@ -6115,6 +6116,7 @@ fn compute_once(
                         options,
                         &mut run.search,
                         &mut hint,
+                        false,
                     );
                     run.search.routing_nanos = run
                         .search
