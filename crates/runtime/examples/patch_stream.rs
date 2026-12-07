@@ -432,6 +432,8 @@ fn main() {
         );
         bases.push((c.clone(), s));
     }
+    let mut sessions: BTreeMap<usize, arqlet_runtime::engine_session::EngineSession> =
+        BTreeMap::new();
     let source_level = variant != "plain";
     let vis = visible(&bases[0].1, source_level);
     for kind in &kinds {
@@ -445,10 +447,47 @@ fn main() {
                 break;
             };
             let mut fresh_of: Option<(Snapshot, f64)> = None;
+            let query_mode = std::env::var_os("QUERY").is_some();
             let mut rows: Vec<Value> = vec![];
             let mut pending: Vec<(usize, Snapshot)> = vec![];
             for (ci, (config, base)) in bases.iter_mut().enumerate() {
                 let _ = arqlet_runtime::patch::phases::take();
+                // `QUERY=1` (#249): the writes go through a session that has answered a query, as a host's do: the session's
+                // query index follows each write (`patchMs`), and a query after it answers from the carried index (`queryMs`).
+                if query_mode {
+                    let ask = json!({"op": "query", "query": "MATCH (n {id: 'p0'}) RETURN n.id"});
+                    let session = sessions.entry(ci).or_insert_with(|| {
+                        let mut s = arqlet_runtime::engine_session::EngineSession::new();
+                        s.load(base.clone());
+                        // The session owns the graph alone from here.
+                        base.source_graph = None;
+                        base.structure = None;
+                        let t = Instant::now();
+                        let a = s.run_value(&ask);
+                        println!(
+                            "{}",
+                            json!({"kind": "query_build", "ms": round(t.elapsed().as_secs_f64() * 1000.), "ok": a["ok"]})
+                        );
+                        s
+                    });
+                    let _ = arqlet_runtime::patch::phases::take();
+                    let request = json!({"op": "patch", "patch": serde_json::to_value(&patch).unwrap(), "scene": false});
+                    let t = Instant::now();
+                    let answer = session.run_value(&request);
+                    let ms = t.elapsed().as_secs_f64() * 1000.;
+                    let phases = arqlet_runtime::patch::phases::take();
+                    let t = Instant::now();
+                    let q = session.run_value(&ask);
+                    let query_ms = t.elapsed().as_secs_f64() * 1000.;
+                    let stats = session.query_index_stats();
+                    println!(
+                        "{}",
+                        json!({"kind": kind, "sample": sample, "config": config, "session": true, "ok": answer["ok"], "ms": round(ms),
+                               "queryMs": round(query_ms), "queryOk": q["ok"], "builds": stats.builds, "carried": stats.carried,
+                               "phases": phases.iter().map(|(n, t)| json!([n, round(*t)])).collect::<Vec<_>>()})
+                    );
+                    continue;
+                }
                 let t = Instant::now();
                 // `STREAM=1` (#249): the writes are applied one after the other to the snapshot the host owns, as a session does
                 // (`patch_snapshot_in_place`), and the snapshot a write replaces is dropped (its time is `dropMs`).
