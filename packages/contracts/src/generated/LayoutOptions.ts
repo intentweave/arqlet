@@ -521,6 +521,14 @@ communityAlgorithm?: CommunityAlgorithm,
  */
 communityResolution?: number,
 /**
+ * Provisional (#469): the most links (pairs of members) a cluster `communities` makes may hold; a cluster with more is
+ * divided again into nested communities, recursively, until each holds at most this many or no division helps (a
+ * cluster too dense to open within an `edges` budget). Set by the engine from `levelOfDetail.edges` when the search of
+ * `edgesBindCommunities` or `detail: auto` chooses the division, and kept in the snapshot's options so that the
+ * structure is derived again the same. Written only where the search derives the division (no `communities` of your own); a division you chose with `communities` stays flat unless you set this yourself. It is part of the stored choice like `communities`: a re-import with the snapshot's options does not search again and keeps it, even with another `edges`; clear `communities` and `communityLinks` to derive both again. A link is one pair of distinct members (parallel edges and both directions count once, self-loops not at all), as the `edges` budget counts routes. Unset (the default, omitted): clusters are not divided again.
+ */
+communityLinks?: number,
+/**
  * Provisional (view state, set by `reveal`): containers shown in part. The children listed for a container are shown;
  * the others are gathered in a collapsed container `rest:<id>` of kind `rest` ("+N more"), which a `toggle` dissolves.
  * Omitted when empty.

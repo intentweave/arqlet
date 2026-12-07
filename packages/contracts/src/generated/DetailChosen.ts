@@ -13,4 +13,8 @@ communities?: number,
 /**
  * The `hubRefs` threshold the tier set (the options' `hubRefs` hold it).
  */
-hubRefs?: number, };
+hubRefs?: number,
+/**
+ * Provisional (#469): the `communityLinks` the tier set (the options' `communityLinks` hold it).
+ */
+communityLinks?: number, };
