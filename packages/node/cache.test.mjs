@@ -2,6 +2,7 @@
 // the same answers (apart from the cache's own counters), a key hit shares, an edit works on a copy, a lease follows the host's time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {loadEngine, nativeAvailable, nativeLoadError} from './index.js';
 
 if (!nativeAvailable() && (process.env.CI || process.env.ARQLET_REQUIRE_NATIVE)) throw nativeLoadError();
@@ -14,8 +15,15 @@ function graph(n) {
   return {nodes, edges};
 }
 
+// The WASM engine: the one engine-client ships (`prepack`, the playground build), else the cargo build of the workflows
+// (`node-binaries.yml` and `platforms.yml` build `arqlet-wasm` for wasm32 in release, the engine-client copy is not made there).
+const wasmUrl = [
+  new URL('../engine-client/arqlet.wasm', import.meta.url),
+  new URL('../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm', import.meta.url),
+].find((url) => existsSync(url));
+
 async function flow(kind) {
-  const run = await loadEngine({engine: kind});
+  const run = await loadEngine({engine: kind, wasmUrl: kind === 'wasm' ? wasmUrl : undefined});
   const source = await run.openSource(graph(60));
   const out = [];
   const first = await source.cache({now: 0, limit: 20, request: {op: 'scene'}});
@@ -36,7 +44,7 @@ async function flow(kind) {
   return {out, stats};
 }
 
-test('the cache answers the same on the native module and on WASM, and keeps its promises', async () => {
+test('the cache answers the same on the native module and on WASM, and keeps its promises', {skip: wasmUrl ? false : 'no WASM engine built (packages/engine-client/arqlet.wasm or target/wasm32-unknown-unknown/release/arqlet_wasm.wasm)'}, async () => {
   const wasm = await flow('wasm');
   const [first, hit, edited, read, leased, extended, ended, caught] = wasm.out;
   assert.equal(first.cache.hit, false);
