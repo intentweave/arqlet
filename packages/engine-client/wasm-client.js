@@ -109,9 +109,9 @@ export async function createEngine(bytes,{onPublish}={}) {
         // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
         setLenses:lensesToSet=>exchange({op:'lenses',lenses:lensesToSet},(ptr,len)=>api.lw_source_run(id,ptr,len)),
         exportLenses:({full}={})=>exchange({op:'exportLenses',...(full?{full:true}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
-        openView:({limit,options,scene,layout,descriptor,viewKey,lens,selection,catchUp,layoutOn,overview,snapshot,carryFrom}={})=>{
+        openView:({limit,options,scene,layout,descriptor,viewKey,lens,lensDef,selection,catchUp,layoutOn,overview,snapshot,carryFrom}={})=>{
           const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
-            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{}),
+            ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(lensDef?{lensDef}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{}),
             ...(overview?{overview}:{}),...(snapshot?{snapshot}:{}),...(carryFrom===undefined?{}:{carryFrom})},(ptr,len)=>api.lw_view_open(id,ptr,len));
           if(!answer.ok){
             if(answer.unknown==='view'||answer.stale) return answer;

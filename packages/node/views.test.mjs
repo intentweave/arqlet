@@ -280,6 +280,31 @@ test('lens views over one source answer what sessions with the lens answer, and 
   assert.deepEqual((await browser.exportLenses({full: true})).snapshot, set.snapshot);
 });
 
+// Provisional (#376): the lens travels in the view descriptor and the snapshot (`lensDef`); the source's registry is not needed.
+test('a lens view opened with lensDef carries the lens in its descriptor and snapshot (#376)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const g = graph(60);
+  const registered = await engine.openSource(g, {id: 'g', lenses});
+  const bare = await engine.openSource(g, {id: 'g'});
+  const view = await registered.openView({lens: 'by5', lensDef: lenses.by5});
+  const described = await view.descriptor();
+  assert.deepEqual(described.descriptor.lensDef.groups, lenses.by5.groups);
+  const a = await view.overview(overviewRequest());
+  // The descriptor opens on a source without the registry and draws the same.
+  const again = await bare.openView({descriptor: described.descriptor});
+  assert.equal(again.opened.viewKey, described.viewKey);
+  assert.deepEqual(plain(await again.overview(overviewRequest())), plain(a));
+  // The snapshot does too; a lens named by key alone is refused without the registry.
+  const exported = await view.exportLens();
+  const restored = await bare.openView({snapshot: exported.snapshot});
+  assert.deepEqual((await restored.exportLens()).snapshot, exported.snapshot);
+  const plainView = await registered.openView({lens: 'by5'});
+  const named = await plainView.descriptor();
+  assert.equal(named.descriptor.lensDef, undefined);
+  await assert.rejects(bare.openView({descriptor: named.descriptor}), /not registered/);
+  await assert.rejects(registered.openView({lens: 'by5', lensDef: {groups: {}, nonsense: 1}}));
+});
+
 // Provisional (#376): find and details of a lens view are in the lens's terms; a query is answered by the source.
 test('a lens view answers find and details in the lens terms and a query through the source (#376)', {skip}, async () => {
   const engine = loadNativeEngine();
