@@ -40,7 +40,7 @@ try {
   const [extra, loadMs] = await timed(() => store.load(graph, {limit}));
   graph = null;
   gc();
-  sink.put({metric: 'load', loadMs: Math.round(loadMs), diskBytes: store.diskBytes?.(dataDir) ?? null, rssMB: rssMB(), rssDeltaMB: Math.round((rssMB() - baseRss) * 10) / 10, peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024 * 10) / 10, ...extra});
+  sink.put({metric: 'load', loadMs: Math.round(loadMs), diskBytes: store.diskBytes?.(dataDir) ?? null, rssMB: rssMB(), rssDeltaMB: Math.round((rssMB() - baseRss) * 10) / 10, peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024 * 10) / 10, storeProcessRssMB: store.childRssMB?.() ?? null, ...extra});
 } catch (e) {
   fail('load', e);
   process.exit(0);
@@ -160,6 +160,7 @@ async function phaseMemory() {
   try {
     gc();
     const row = {metric: 'memory', rssMB: rssMB(), rssDeltaMB: Math.round((rssMB() - baseRss) * 10) / 10, baselineRssMB: baseRss, peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024 * 10) / 10};
+    row.storeProcessRssMB = store.childRssMB?.() ?? null;
     if (info.isArqlet) row.arqletHeapMB = Math.round((await store.heapBytes()) / 1048576 * 10) / 10;
     sink.put(row);
   } catch (e) {
