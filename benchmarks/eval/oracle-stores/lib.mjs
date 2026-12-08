@@ -161,3 +161,19 @@ export function dirSize(path) {
   if (!s.isDirectory()) return s.size;
   return readdirSync(path).reduce((sum, f) => sum + (dirSize(join(path, f)) ?? 0), 0);
 }
+
+import {createWriteStream} from 'node:fs';
+import {once} from 'node:events';
+
+/** Writes the lines (an iterable of strings) to a file, in chunks. */
+export async function writeLines(path, lines) {
+  const out = createWriteStream(path);
+  let buf = [];
+  for (const r of lines) {
+    buf.push(r);
+    if (buf.length >= 20000) { if (!out.write(buf.join('\n') + '\n')) await once(out, 'drain'); buf = []; }
+  }
+  if (buf.length) out.write(buf.join('\n') + '\n');
+  out.end();
+  await once(out, 'finish');
+}

@@ -1,10 +1,9 @@
 // LadybugDB (the Kuzu line), npm package @ladybugdb/core, embedded, persistent columnar storage, Cypher.
 // One node table N(id, kind, label, owner) and one rel table E(FROM N TO N, id, kind), bulk-loaded with COPY from CSV files.
 import {Database, Connection} from '@ladybugdb/core';
-import {mkdirSync, rmSync, writeFileSync, createWriteStream} from 'node:fs';
+import {mkdirSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {once} from 'node:events';
-import {CASES, dirSize, normalizeRows} from './lib.mjs';
+import {dirSize, normalizeRows, writeLines} from './lib.mjs';
 import pkg from './node_modules/@ladybugdb/core/package.json' with {type: 'json'};
 
 export const info = {
@@ -15,18 +14,6 @@ export const info = {
   source: 'https://github.com/LadybugDB/ladybug (npm @ladybugdb/core)',
   isArqlet: false,
 };
-
-async function csv(path, rows) {
-  const out = createWriteStream(path);
-  let buf = [];
-  for (const r of rows) {
-    buf.push(r);
-    if (buf.length >= 20000) { if (!out.write(buf.join('\n') + '\n')) await once(out, 'drain'); buf = []; }
-  }
-  if (buf.length) out.write(buf.join('\n') + '\n');
-  out.end();
-  await once(out, 'finish');
-}
 
 export async function open({dataDir}) {
   rmSync(dataDir, {recursive: true, force: true});
@@ -47,8 +34,8 @@ export async function open({dataDir}) {
       await q('CREATE NODE TABLE N(id STRING PRIMARY KEY, kind STRING, label STRING, owner STRING)');
       await q('CREATE REL TABLE E(FROM N TO N, id STRING, kind STRING)');
       const t = performance.now();
-      await csv(join(dataDir, 'nodes.csv'), graph.nodes.map(x => `${x.id},${x.kind},${x.label},`));
-      await csv(join(dataDir, 'edges.csv'), graph.edges.map(x => `${x.source},${x.target},${x.id},${x.kind}`));
+      await writeLines(join(dataDir, 'nodes.csv'), graph.nodes.map(x => `${x.id},${x.kind},${x.label},`));
+      await writeLines(join(dataDir, 'edges.csv'), graph.edges.map(x => `${x.source},${x.target},${x.id},${x.kind}`));
       const csvMs = performance.now() - t;
       await q(`COPY N FROM '${join(dataDir, 'nodes.csv')}' (HEADER=false)`);
       await q(`COPY E FROM '${join(dataDir, 'edges.csv')}' (HEADER=false)`);
