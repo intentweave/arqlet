@@ -464,9 +464,34 @@ Run on an idle machine (`benchmarks/README.md`); any failure or timeout is a fin
 4. **Render**: sigma.js and our WebGL overview frame budget at 100k and 1M.
 5. Only then, licensed evaluation of yFiles from-sketch on the same chains, if steps 1 and 2 leave a gap to a vendor result.
 
+### 8.5 First baseline (2026-12-08, issue #452 steps 1 and 2): measured
+
+Measured on one Apple M3 (shared machine, load recorded per row; the 24k toggle series ran above load 4 and are marked indicative). Details, pins, options, load and every row:
+[`oracle-stability-20261208.md`](../benchmarks/results/oracle-stability-20261208.md) (step 1) and
+[`oracle-quality-20261208.md`](../benchmarks/results/oracle-quality-20261208.md) (step 2); drivers `benchmarks/eval/oracle-stability.mjs`, `oracle-quality.mjs`,
+`oracle-lib.mjs` and `crates/runtime/examples/oracle_chain.rs`.
+
+- **Run:** elk-rs (`@openedges/elk-layout` 0.12.1) fresh and in ELK's interactive mode (exact options in the results file), elkjs 0.12.0 (step 2), and Arqlet in its modes
+  (default with `localToggleAuto`, `localToggle` + `localToggleWiden`, `localPatch`, full-layout control).
+- **Not run:** Graphviz dot (not installed; no system package installed), MSAGL (no .NET runtime), OGDF (not built; GPL, separate process only), yFiles (no licence). These stay
+  "preliminary" below.
+- **Step 1, stability (numbers, not a gate):** where a local path runs, it keeps the drawing: `localPatch` keeps 74 to 81 % of the unchanged nodes in exactly the same place
+  against 35 to 48 % for the default patch path and 28 to 47 % for fresh elk-rs, with a median step of 89 ms to 940 ms against 0.7 s to 6.4 s; declines (10 to 14 of 50 writes)
+  cost a full layout. In toggle chains at 12k the local paths keep 29 to 30 % exactly (full layout 14 to 26 %) at a median of 34 to 59 ms against 0.5 to 0.65 s; at 24k the rule `localToggleAuto`
+  leaves most steps to the full layout. ELK interactive, with the options of the results file, does not keep positions (0 to 10 %); it lowers the order flips within layers but not
+  the displacement. Rank flips are about 0 for every engine.
+- **Step 2, time and quality by view size (307 to 12 865 nodes, no timeout at 120 s):** elk-rs is 1.8 to 2.0 times faster than Arqlet's process wall time at every size and elkjs 4.9 to 8.4 times slower
+  than elk-rs; crossings are within 0.5 % at 8k and 13k nodes (Arqlet 17 to 22 % fewer at 307 and 926 nodes), Arqlet has 2 to 14 % more bends and 1.9 to 4.0 times the area of ELK on the synthetic views;
+  0 line-node hits for all. Peak memory at 12 865 nodes: 1.5 GB (Arqlet), 0.9 GB (elk-rs), 2.5 GB (elkjs).
+- **What this changes in section 9:** nothing is decided. The measurement supports the observation that area is the largest quality gap to ELK and that local paths give the stability
+  that fresh ELK, and ELK interactive as configured, do not; whether a vendor or another engine would do better remains unmeasured (dot, MSAGL, OGDF, yFiles). The build, buy or adapt table stays
+  preliminary; any recommendation needs an ADR.
+- **Limits of the baseline:** one machine, one synthetic graph family, one seed per chain; Arqlet's time is process wall time (JSON included) in step 2 and in-process time in step 1; peak memory is the
+  process peak; the 39 small benchmark views are not like-for-like (Arqlet uses the strategies of the data, ELK only layered).
+
 ## 9. Preliminary build, buy or adapt per area
 
-**Preliminary, desk research only. No measurement backs these. Revisit after section 8.**
+**Preliminary, desk research only. Measurements of 2026-12-08 (section 8.5) cover only layout stability, time and quality against ELK; nothing else here is measured. Revisit after the remaining oracle steps.**
 
 | Area | Preliminary position | Risks and open points |
 |---|---|---|

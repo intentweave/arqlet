@@ -5,15 +5,25 @@ import {LEAF} from "./lib.mjs";
 // differs from the root's, the containers are laid out separately (`SEPARATE_CHILDREN`), which is how ELK takes mixed
 // directions. Without it, one direction at the root and `INCLUDE_CHILDREN` (the uniform task).
 const DIRECTION = {lr: 'RIGHT', tb: 'DOWN', hybrid: 'RIGHT'};
-export async function elkLayout(view, engine, {containerDirections = false} = {}) {
+// With `interactive` (a Map from node id to {x, y}, relative to the node's parent, taken from an earlier drawing), the layered
+// layout runs in ELK's interactive mode (`elk.interactiveLayout` and the INTERACTIVE strategies for layering, crossing
+// minimization and node placement); nodes without an entry get no position (oracle, issue #452).
+export const INTERACTIVE_OPTIONS = {
+  'elk.interactiveLayout': 'true',
+  'elk.layered.layering.strategy': 'INTERACTIVE',
+  'elk.layered.crossingMinimization.strategy': 'INTERACTIVE',
+  'elk.layered.nodePlacement.strategy': 'INTERACTIVE',
+};
+export async function elkLayout(view, engine, {containerDirections = false, interactive = null} = {}) {
   const totalStarted = performance.now();
   const containers = new Set(view.nodes.map(n => n.parentId).filter(Boolean));
   const own = id => containerDirections ? {lr: 'RIGHT', tb: 'DOWN'}[view.containerDirections?.[id]] : undefined;
   const mixed = containerDirections && [...containers].some(id => own(id) && own(id) !== DIRECTION[view.defaultDirection]);
   const elkNodes = new Map();
   for (const n of view.nodes) {
-    const layoutOptions = own(n.id) ? {'elk.direction': own(n.id)} : {};
-    elkNodes.set(n.id, containers.has(n.id) ? {id: n.id, children: [], layoutOptions} : {id: n.id, ...LEAF});
+    const layoutOptions = {...(own(n.id) ? {'elk.direction': own(n.id)} : {}), ...(interactive ? INTERACTIVE_OPTIONS : {})};
+    const at = interactive?.get(n.id);
+    elkNodes.set(n.id, containers.has(n.id) ? {id: n.id, children: [], layoutOptions, ...(at ?? {})} : {id: n.id, ...LEAF, ...(at ?? {})});
   }
   const root = {id: 'root', children: [], edges: []};
   for (const n of view.nodes) {
@@ -25,6 +35,7 @@ export async function elkLayout(view, engine, {containerDirections = false} = {}
     'elk.direction': DIRECTION[view.defaultDirection],
     'elk.edgeRouting': 'ORTHOGONAL',
     'elk.hierarchyHandling': mixed ? 'SEPARATE_CHILDREN' : 'INCLUDE_CHILDREN',
+    ...(interactive ? INTERACTIVE_OPTIONS : {}),
   };
   const prepareMs = performance.now() - totalStarted;
   const started = performance.now();

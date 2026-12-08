@@ -131,6 +131,18 @@ Not measured here: ELK's port constraints and label handling, dagre's clipping b
 failures above, and any engine's behavior on the full 100K-node target. The parity table lists what
 each engine offers, and it is written from the engines' documentation and from what the harness exercised.
 
+## Comparison oracle, first baseline (2026-12-08, issue #452 steps 1 and 2)
+
+Measured, with the pins above (elkjs 0.12.0, elk-rs 0.12.1; dot not installed and not run): drivers `benchmarks/eval/oracle-stability.mjs` and `oracle-quality.mjs`
+(shared code in `oracle-lib.mjs`, one engine run per process in `oracle-engine-run.mjs`, the interactive mode as an option of `elk-adapter.mjs`).
+
+- Step 1, stability under seeded toggle, reveal and patch chains at 3k, 12k and 24k nodes, Arqlet modes against elk-rs fresh and elk-rs interactive:
+  [`oracle-stability-20261208.md`](../benchmarks/results/oracle-stability-20261208.md), raw rows beside it. The ELK interactive options used are listed there; with them ELK does not keep positions.
+- Step 2, time, peak memory and quality (crossings, bends, area, length, line-node hits, one scorer for all) by view size, 307 to 12 865 nodes, 3 runs per cell, 120 s timeout, plus the 39 views at
+  limit 150: [`oracle-quality-20261208.md`](../benchmarks/results/oracle-quality-20261208.md). On the uniform layered synthetic views elk-rs is 1.8 to 2.0 times faster than Arqlet's
+  process wall time, the crossings are within 0.5 % from 8k nodes up, Arqlet has 1.9 to 4.0 times the area; the numbers and the load of each row are in the file.
+- Design and status: `docs/competitive-analysis.md` section 8.5. The earlier tables above are unchanged; the comparisons there used 150-node views.
+
 ## Dependencies and licenses
 
 | package | version | license | use |
