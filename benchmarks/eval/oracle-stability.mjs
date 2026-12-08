@@ -11,12 +11,14 @@
 //          [--reps 3] [--ext-reps 3] [--ext-budget 900] [--modes auto,widen,control] --out FILE.jsonl
 // Requires: cargo build --release -p arqlet-runtime --example oracle_chain
 import {spawn, spawnSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {appendFileSync, writeFileSync} from 'node:fs';
 import {relative} from 'node:path';
 import {createHash} from 'node:crypto';
 import ElkRs from '@openedges/elk-layout';
-import ELK from 'elkjs';
 import {ROOT} from './lib.mjs';
 import {elkLayout} from './elk-adapter.mjs';
 import {stability, fromChain, fromElk, median, load1, waitForLoad, machine, r2, r4} from './oracle-lib.mjs';
@@ -30,6 +32,7 @@ const STEPS = Number(opt('--steps', 50));
 const SEED = Number(opt('--seed', 1));
 const REPS = Number(opt('--reps', 3));
 const EXT_REPS = Number(opt('--ext-reps', 3));
+const ELKJS_TIMEOUT_S = Number(opt('--elkjs-timeout', 120));
 const EXT_BUDGET_S = Number(opt('--ext-budget', 900));
 const MODES = opt('--modes', KIND === 'toggle' ? 'auto,widen,control' : 'localPatch,control').split(',');
 const OUT = opt('--out', null);
@@ -73,7 +76,7 @@ function score(engine, mode, step, rec, prevD, d, extra = {}) {
   return row;
 }
 
-const wait = await waitForLoad();
+const wait = await waitForLoad(4, Number(opt('--wait-min', 30)));
 const loadStart = wait.load;
 console.error(`${label}: start, load ${loadStart}`);
 emit({summary: 'series-start', load1: loadStart, loadWaitTimedOut: wait.timedOut, machine: machine(), modes: MODES, steps: STEPS, reps: REPS, extReps: EXT_REPS, extBudgetS: EXT_BUDGET_S, bin: relative(ROOT, BIN)});
@@ -177,8 +180,19 @@ if (!SKIP_EXT) {
   await external('elk-rs', run, true);
   // elkjs (the reference ELK) in interactive mode too: elk-rs and elkjs agree on fresh layouts but not on interactive ones in nested views
   // (benchmarks/results/oracle-elk-identity-20261208.jsonl).
-  const elkJs = new ELK();
-  await external('elkjs', (view, positions) => elkLayout(view, elkJs, {interactive: positions}), true);
+  // elkjs runs in a child process per layout under a timeout: its interactive mode can run for minutes on a step (one step of the 3k open1 chain did not return).
+  const tmp = mkdtempSync(join(tmpdir(), 'oracle-elkjs-'));
+  const runJs = async (view, positions) => {
+    writeFileSync(join(tmp, 'view.json'), JSON.stringify(view));
+    // Step 0 has no earlier drawing: a fresh layout.
+    if (positions) writeFileSync(join(tmp, 'pos.json'), JSON.stringify(Object.fromEntries(positions)));
+    const r = spawnSync('node', ['--max-old-space-size=8192', join(ROOT, 'benchmarks/eval/oracle-engine-run.mjs'), 'elkjs', join(tmp, 'view.json'), join(tmp, 'out.json'), ...(positions ? [join(tmp, 'pos.json')] : [])], {timeout: ELKJS_TIMEOUT_S * 1000, killSignal: 'SIGKILL', encoding: 'utf8'});
+    if (r.error?.code === 'ETIMEDOUT' || r.signal === 'SIGKILL') throw new Error(`timeout after ${ELKJS_TIMEOUT_S} s`);
+    if (r.status !== 0) throw new Error(String(r.stderr).slice(0, 200));
+    return JSON.parse(readFileSync(join(tmp, 'out.json'), 'utf8'));
+  };
+  await external('elkjs', runJs, true);
+  rmSync(tmp, {recursive: true, force: true});
   const dot = spawnSync('dot', ['-V'], {encoding: 'utf8'});
   emit({summary: 'dot', run: false, reason: dot.error ? 'dot is not installed on this machine (no system package installed)' : (dot.stderr || dot.stdout).trim()});
 }

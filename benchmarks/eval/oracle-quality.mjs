@@ -100,7 +100,7 @@ async function series(name, view) {
   }
 }
 
-const wait = await waitForLoad();
+const wait = await waitForLoad(4, Number(opt('--wait-min', 30)));
 const start = wait.load;
 emit({summary: 'start', load1: start, loadWaitTimedOut: wait.timedOut, machine: machine(), reps: REPS, timeoutS: TIMEOUT_S, limits: LIMITS, engines: ENGINES, sourceN: SOURCE_N,
   pins: {elkjs: '0.12.0', 'elk-rs': '@openedges/elk-layout 0.12.1'},
