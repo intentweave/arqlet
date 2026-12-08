@@ -4,7 +4,7 @@
 // For one graph (the synthetic graph of ADR 0037, N source nodes), one chain kind and one seed, every Arqlet mode replays the same
 // chain through `crates/runtime/examples/oracle_chain.rs` (in process, so times are the engine's, as in ADR 0037); the views of the
 // control mode (full layout, the reference of what is on screen after each step) are then laid out by ELK (elk-rs), fresh at every
-// step and in interactive mode (the drawing of the step before as input), and by Graphviz dot when it is installed. Every
+// step and in interactive mode (the drawing of the step before as input; elk-rs and elkjs), and by Graphviz dot when it is installed. Every
 // consecutive pair of drawings is scored by one implementation (`oracle-lib.mjs`). Numbers, not a gate.
 //
 // Usage: node oracle-stability.mjs --kind toggle|patch --n 12000 [--state collapsed|open1] [--steps 50] [--seed 1]
@@ -16,6 +16,7 @@ import {appendFileSync, writeFileSync} from 'node:fs';
 import {relative} from 'node:path';
 import {createHash} from 'node:crypto';
 import ElkRs from '@openedges/elk-layout';
+import ELK from 'elkjs';
 import {ROOT} from './lib.mjs';
 import {elkLayout} from './elk-adapter.mjs';
 import {stability, fromChain, fromElk, median, load1, waitForLoad, machine, r2, r4} from './oracle-lib.mjs';
@@ -53,7 +54,9 @@ function replay(mode, withView, sink) {
       const step = j.summary === 'import' ? 0 : j.step;
       if (step === 0) importMs = j.importMs;
       const rec = {step, ms: step === 0 ? j.importMs : j.ms, outcome: j.outcome ?? 'import', op: j.op ?? 'import', arg: j.arg ?? '', hash: j.view.graphHash,
-        boxes: j.view.boxes, routes: j.view.routes};
+        boxes: j.view.boxes, routes: j.view.routes,
+        // Geometry of the whole drawing (boxes and routes) of this step, to compare repetitions of one chain.
+        geom: createHash('md5').update(JSON.stringify([j.view.nodes, j.view.edges])).digest('hex')};
       sink?.(rec, j.view);
       steps.push(rec);
     });
@@ -70,42 +73,46 @@ function score(engine, mode, step, rec, prevD, d, extra = {}) {
   return row;
 }
 
-const loadStart = await waitForLoad();
+const wait = await waitForLoad();
+const loadStart = wait.load;
 console.error(`${label}: start, load ${loadStart}`);
-emit({summary: 'series-start', load1: loadStart, machine: machine(), modes: MODES, steps: STEPS, reps: REPS, extReps: EXT_REPS, extBudgetS: EXT_BUDGET_S, bin: relative(ROOT, BIN)});
+emit({summary: 'series-start', load1: loadStart, loadWaitTimedOut: wait.timedOut, machine: machine(), modes: MODES, steps: STEPS, reps: REPS, extReps: EXT_REPS, extBudgetS: EXT_BUDGET_S, bin: relative(ROOT, BIN)});
 
 // 1. Control first, with the views.
 const views = [];            // the view graph of every step (nodes id, parent; edges id, source, target)
 const ctrlEnds = [];
-let ctrlHashes = null;
+let ctrlHashes = null, ctrlGeom = null, ctrlOutcomes = null;
 let direction = 'lr';
 {
   let prev = null;
   const reps = [];
   for (let r = 0; r < REPS; r++) {
     const loadA = load1();
-    const res = await replay('control', r === 0, r === 0 ? (rec, view) => {
+    const res = await replay('control', true, r === 0 ? (rec, view) => {
       const d = fromChain(view);
       direction = view.direction ?? direction;
       views[rec.step] = {nodes: view.nodes.map(n => ({id: n[0], parentId: n[5]})), edges: view.edges.map(e => ({id: e[0], source: e[2], target: e[3]})), defaultDirection: view.direction ?? 'lr'};
       ctrlEnds[rec.step] = d.ends;
-      d.ends = d.ends;
       rec.drawing = d;
       score('arqlet', 'control', rec.step, rec, prev, d, {drawingHash: createHash('md5').update(JSON.stringify(view.nodes)).digest('hex').slice(0, 12)});
       prev = d;
       delete rec.drawing;
     } : null);
     reps.push({loadA, loadB: load1(), ms: res.steps.map(s => s.ms)});
-    if (r === 0) ctrlHashes = res.steps.map(s => s.hash);
+    if (r === 0) { ctrlHashes = res.steps.map(s => s.hash); ctrlGeom = res.steps.map(s => s.geom); ctrlOutcomes = res.steps.map(s => s.outcome); }
+    else {
+      // Every repetition must give the same graph, the same geometry and the same outcomes as repetition 0.
+      res.steps.forEach((s, i) => { if (s.hash !== ctrlHashes[i] || s.geom !== ctrlGeom[i] || s.outcome !== ctrlOutcomes[i]) throw new Error(`control: repetition ${r} differs from repetition 0 at step ${i}`); });
+    }
   }
-  emit({summary: 'times', engine: 'arqlet', mode: 'control', loads: reps.map(r => [r.loadA, r.loadB]), medianMsByStep: reps[0].ms.map((_, i) => r2(median(reps.map(r => r.ms[i])))), repsMs: reps.map(r => reps.length ? r.ms.map(r2) : [])});
+  emit({summary: 'times', repetitionsIdentical: REPS > 1 ? `repetitions 1..${REPS - 1} equal repetition 0 in graph hash, geometry hash and outcome at every step` : 'single repetition', engine: 'arqlet', mode: 'control', loads: reps.map(r => [r.loadA, r.loadB]), medianMsByStep: reps[0].ms.map((_, i) => r2(median(reps.map(r => r.ms[i])))), repsMs: reps.map(r => reps.length ? r.ms.map(r2) : [])});
 }
 
 // 2. The other Arqlet modes.
 for (const mode of MODES.filter(m => m !== 'control')) {
   let prev = null;
   const reps = [];
-  const geometryHash = createHash('md5');
+  let geom0 = null, outcomes0 = null;
   for (let r = 0; r < REPS; r++) {
     const loadA = load1();
     const res = await replay(mode, false, r === 0 ? (rec, view) => {
@@ -115,10 +122,11 @@ for (const mode of MODES.filter(m => m !== 'control')) {
       score('arqlet', mode, rec.step, rec, prev, d);
       prev = d;
     } : null);
-    if (r > 0) res.steps.forEach((s, i) => { if (s.hash !== ctrlHashes[i]) throw new Error(`${mode}: chain differs in rep ${r}`); });
+    if (r === 0) { geom0 = res.steps.map(s => s.geom); outcomes0 = res.steps.map(s => s.outcome); }
+    else res.steps.forEach((s, i) => { if (s.hash !== ctrlHashes[i] || s.geom !== geom0[i] || s.outcome !== outcomes0[i]) throw new Error(`${mode}: repetition ${r} differs from repetition 0 (graph, geometry or outcome) at step ${i}`); });
     reps.push({loadA, loadB: load1(), ms: res.steps.map(s => s.ms), outcomes: res.steps.map(s => s.outcome)});
   }
-  emit({summary: 'times', engine: 'arqlet', mode, loads: reps.map(r => [r.loadA, r.loadB]), medianMsByStep: reps[0].ms.map((_, i) => r2(median(reps.map(r => r.ms[i])))), outcomeByStep: reps[0].outcomes});
+  emit({summary: 'times', repetitionsIdentical: REPS > 1 ? `repetitions 1..${REPS - 1} equal repetition 0 in graph hash, geometry hash and outcome at every step` : 'single repetition', engine: 'arqlet', mode, loads: reps.map(r => [r.loadA, r.loadB]), medianMsByStep: reps[0].ms.map((_, i) => r2(median(reps.map(r => r.ms[i])))), outcomeByStep: reps[0].outcomes});
 }
 
 // 3. External engines on the views of the control.
@@ -142,7 +150,7 @@ async function external(engineName, run, interactive) {
         const k = known(n.id);
         if (k) { positions.set(n.id, k); continue; }
         const near = (nb.get(n.id) ?? []).find(known);
-        positions.set(n.id, near ? known(near) : (n.parentId && known(n.parentId) ? {x: 0, y: 0} : {x: 0, y: 0}));
+        positions.set(n.id, near ? known(near) : {x: 0, y: 0});
       }
     }
     const ts = [];
@@ -167,6 +175,10 @@ if (!SKIP_EXT) {
   const run = (view, positions) => elkLayout(view, elkRs, {interactive: positions});
   await external('elk-rs', run, false);
   await external('elk-rs', run, true);
+  // elkjs (the reference ELK) in interactive mode too: elk-rs and elkjs agree on fresh layouts but not on interactive ones in nested views
+  // (benchmarks/results/oracle-elk-identity-20261208.jsonl).
+  const elkJs = new ELK();
+  await external('elkjs', (view, positions) => elkLayout(view, elkJs, {interactive: positions}), true);
   const dot = spawnSync('dot', ['-V'], {encoding: 'utf8'});
   emit({summary: 'dot', run: false, reason: dot.error ? 'dot is not installed on this machine (no system package installed)' : (dot.stderr || dot.stdout).trim()});
 }

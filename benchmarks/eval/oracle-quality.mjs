@@ -10,7 +10,7 @@
 // Usage: node oracle-quality.mjs --out FILE.jsonl [--reps 3] [--timeout 120] [--limits 150,500,...] [--engines arqlet,elk-rs,elkjs]
 //          [--source-n 24000] [--datasets] [--no-synthetic] [--only-datasets NAME,...]
 import {spawnSync, execFileSync} from 'node:child_process';
-import {appendFileSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, existsSync} from 'node:fs';
+import {appendFileSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {LAYOUT_COMMAND, ROOT, normalizeArqlet, metrics} from './lib.mjs';
@@ -100,8 +100,9 @@ async function series(name, view) {
   }
 }
 
-const start = await waitForLoad();
-emit({summary: 'start', load1: start, machine: machine(), reps: REPS, timeoutS: TIMEOUT_S, limits: LIMITS, engines: ENGINES, sourceN: SOURCE_N,
+const wait = await waitForLoad();
+const start = wait.load;
+emit({summary: 'start', load1: start, loadWaitTimedOut: wait.timedOut, machine: machine(), reps: REPS, timeoutS: TIMEOUT_S, limits: LIMITS, engines: ENGINES, sourceN: SOURCE_N,
   pins: {elkjs: '0.12.0', 'elk-rs': '@openedges/elk-layout 0.12.1'},
   dot: (() => { const d = spawnSync('dot', ['-V'], {encoding: 'utf8'}); return d.error ? 'not installed' : (d.stderr || d.stdout).trim(); })()});
 

@@ -11,14 +11,19 @@ export const r4 = v => v == null ? null : Math.round(v * 10000) / 10000;
 export const load1 = () => Math.round(loadavg()[0] * 100) / 100;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// Waits (re-checks every 3 minutes, up to `maxMin`) until the 1-minute load average is at most `limit`; returns the load at the end.
+// Waits (re-checks every 3 minutes, up to `maxMin`) until the 1-minute load average is at most `limit`. Returns the load at the end and
+// whether the wait ran out with the load still above the limit (`timedOut`): the series then starts anyway and its rows are indicative.
 export async function waitForLoad(limit = 4, maxMin = 30) {
   const until = Date.now() + maxMin * 60000;
+  let waited = false;
   while (load1() > limit && Date.now() < until) {
+    waited = true;
     console.error(`load ${load1()} > ${limit}: waiting`);
     await sleep(180000);
   }
-  return load1();
+  const load = load1();
+  if (load > limit) console.error(`load ${load} still above ${limit} after ${maxMin} min: starting anyway, the times are indicative`);
+  return {load, waited, timedOut: load > limit};
 }
 
 export function machine() {
@@ -78,6 +83,7 @@ export function stability(prev, next, flow = 'x') {
     if (d <= EXACT) exactIds.add(id);
   }
   const mx = median(dxs) ?? 0, my = median(dys) ?? 0;
+  // The same after removing the median shift of the kept nodes (a drawing that moved as a whole counts as kept).
   const aligned = kept.map((id, i) => Math.hypot(dxs[i] - mx, dys[i] - my));
   // Rank (flow axis) and order (cross axis) flips among kept siblings.
   const groups = new Map();
@@ -117,6 +123,9 @@ export function stability(prev, next, flow = 'x') {
     nodesPrev: prev.nodes.size, nodesNext: next.nodes.size, unchanged: n,
     keepExact: n ? exactIds.size / n : null,
     keepTol: n ? disp.filter(d => d <= TOL).length / n : null,
+    keepAlignedExact: n ? aligned.filter(d => d <= EXACT).length / n : null,
+    keepAlignedTol: n ? aligned.filter(d => d <= TOL).length / n : null,
+    medianShift: Math.hypot(mx, my),
     meanDisp: mean(disp), p95Disp: pct(disp, 0.95), maxDisp: disp.length ? Math.max(...disp) : null, meanAligned: mean(aligned),
     rankFlips: rankD, rankPairs: rankC, rankFlipShare: rankC ? rankD / rankC : null,
     orderFlips: crossD, orderPairs: crossC, orderFlipShare: crossC ? crossD / crossC : null,

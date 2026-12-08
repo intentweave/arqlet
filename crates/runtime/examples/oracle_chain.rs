@@ -130,19 +130,21 @@ fn dump(s: &Snapshot, view: bool) -> Value {
         .map(|r| (r.id.as_str(), r))
         .collect();
     let mut edges = vec![];
+    // The hash covers every property of every node and edge of the view graph (ids, ends, kinds, labels, weights, ...).
     let mut hash: u64 = 1469598103934665603;
-    for n in s.graph.nodes.iter() {
-        for b in n.id.bytes() {
+    let mut mix = |text: &str| {
+        for b in text.bytes() {
             hash = (hash ^ b as u64).wrapping_mul(1099511628211);
         }
+    };
+    for n in s.graph.nodes.iter() {
+        mix(&serde_json::to_string(n).unwrap_or_default());
     }
     for e in s.graph.edges.iter() {
+        mix(&serde_json::to_string(e).unwrap_or_default());
         let Some(t) = e.target.as_deref() else {
             continue;
         };
-        for b in e.id.bytes().chain(e.source.bytes()).chain(t.bytes()) {
-            hash = (hash ^ b as u64).wrapping_mul(1099511628211);
-        }
         let pts: Vec<f64> = routes
             .get(e.id.as_str())
             .map(|r| r.points.iter().flat_map(|p| [p.x, p.y]).collect())

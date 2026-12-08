@@ -14,14 +14,14 @@ export const INTERACTIVE_OPTIONS = {
   'elk.layered.crossingMinimization.strategy': 'INTERACTIVE',
   'elk.layered.nodePlacement.strategy': 'INTERACTIVE',
 };
-export async function elkLayout(view, engine, {containerDirections = false, interactive = null} = {}) {
+export async function elkLayout(view, engine, {containerDirections = false, interactive = null, extraOptions = {}, interactiveOptions = INTERACTIVE_OPTIONS} = {}) {
   const totalStarted = performance.now();
   const containers = new Set(view.nodes.map(n => n.parentId).filter(Boolean));
   const own = id => containerDirections ? {lr: 'RIGHT', tb: 'DOWN'}[view.containerDirections?.[id]] : undefined;
   const mixed = containerDirections && [...containers].some(id => own(id) && own(id) !== DIRECTION[view.defaultDirection]);
   const elkNodes = new Map();
   for (const n of view.nodes) {
-    const layoutOptions = {...(own(n.id) ? {'elk.direction': own(n.id)} : {}), ...(interactive ? INTERACTIVE_OPTIONS : {})};
+    const layoutOptions = {...(own(n.id) ? {'elk.direction': own(n.id)} : {}), ...(interactive ? interactiveOptions : {}), ...extraOptions};
     const at = interactive?.get(n.id);
     elkNodes.set(n.id, containers.has(n.id) ? {id: n.id, children: [], layoutOptions, ...(at ?? {})} : {id: n.id, ...LEAF, ...(at ?? {})});
   }
@@ -35,7 +35,8 @@ export async function elkLayout(view, engine, {containerDirections = false, inte
     'elk.direction': DIRECTION[view.defaultDirection],
     'elk.edgeRouting': 'ORTHOGONAL',
     'elk.hierarchyHandling': mixed ? 'SEPARATE_CHILDREN' : 'INCLUDE_CHILDREN',
-    ...(interactive ? INTERACTIVE_OPTIONS : {}),
+    ...(interactive ? interactiveOptions : {}),
+    ...extraOptions,
   };
   const prepareMs = performance.now() - totalStarted;
   const started = performance.now();
