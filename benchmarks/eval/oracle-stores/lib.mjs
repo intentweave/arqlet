@@ -75,6 +75,7 @@ export function writePlan(ctx, count = 40) {
   const pick = list => list[Math.floor(next() * list.length)];
   const nodeIds = ctx.nodes.map(n => n.id);
   const liveEdges = ctx.edges.map(e => e.id);
+  const ends = new Map(ctx.edges.map(e => [e.id, e]));
   const plan = [];
   for (let i = 0; i < count; i++) {
     switch (i % 4) {
@@ -84,7 +85,8 @@ export function writePlan(ctx, count = 40) {
       default: {
         if (!liveEdges.length) { plan.push({type: 'addNode', id: `w${i}`, kind: 'queue', label: `Added ${i}`}); break; }
         const at = Math.floor(next() * liveEdges.length);
-        plan.push({type: 'deleteEdge', id: liveEdges.splice(at, 1)[0]});
+        const id = liveEdges.splice(at, 1)[0];
+        plan.push({type: 'deleteEdge', id, source: ends.get(id).source, target: ends.get(id).target});
       }
     }
   }
