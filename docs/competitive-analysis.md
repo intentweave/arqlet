@@ -466,7 +466,7 @@ Run on an idle machine (`benchmarks/README.md`); any failure or timeout is a fin
 
 ### 8.5 First baseline (2026-12-08, issue #452 steps 1 and 2): measured
 
-Measured on one Apple M3 (shared machine, load recorded per row; the 24k toggle series ran above load 4 and are marked indicative). Details, pins, options, load and every row:
+Measured on one Apple M3 (shared machine, load recorded per row; the toggle series 12k collapsed, 12k open1, 24k collapsed and 24k open1 ran above load 4 and are marked indicative; rows come from two runs, revisions `ed720f5` and `61a8b48`, listed in the results file). Details, pins, options, load and every row:
 [`oracle-stability-20261208.md`](../benchmarks/results/oracle-stability-20261208.md) (step 1) and
 [`oracle-quality-20261208.md`](../benchmarks/results/oracle-quality-20261208.md) (step 2); drivers `benchmarks/eval/oracle-stability.mjs`, `oracle-quality.mjs`,
 `oracle-lib.mjs` and `crates/runtime/examples/oracle_chain.rs`.
@@ -478,15 +478,17 @@ Measured on one Apple M3 (shared machine, load recorded per row; the 24k toggle 
 - **Step 1, stability (numbers, not a gate):** where a local path runs, it keeps the drawing: `localPatch` keeps 74 to 81 % of the unchanged nodes in exactly the same place
   against 35 to 48 % for the default patch path and 28 to 47 % for fresh elk-rs, with a median step of 89 ms to 940 ms against 0.7 s to 6.4 s; declines (10 to 14 of 50 writes)
   cost a full layout. In toggle chains at 12k the local paths keep 29 to 30 % exactly (full layout 14 to 26 %) at a median of 34 to 59 ms against 0.5 to 0.65 s; at 24k the rule `localToggleAuto`
-  leaves most steps to the full layout. ELK interactive, with the options of the results file, does not keep positions (0 to 10 %); it lowers the order flips within layers but not
-  the displacement. Rank flips are about 0 for every engine.
-- **Step 2, time and quality by view size (307 to 12 865 nodes, no timeout at 120 s):** elk-rs is 1.8 to 2.0 times faster than Arqlet's process wall time at every size and elkjs 4.9 to 8.4 times slower
-  than elk-rs; crossings are within 0.5 % at 8k and 13k nodes (Arqlet 17 to 22 % fewer at 307 and 926 nodes), Arqlet has 2 to 14 % more bends and 1.9 to 4.0 times the area of ELK on the synthetic views;
+  leaves most steps to the full layout. In this configuration (the options and input positions of the results file) ELK interactive does not return its own output in an identity check
+  (0 % of the nodes), and elk-rs interactive keeps 0 to 10 % in the chains; elkjs interactive keeps 15 to 40 % exactly in the 3k and 12k toggle chains (in 12k open1 more than the local paths, at 0.9 s per
+  step against 59 ms). It was not shown that no ELK configuration keeps positions. Without the steps where `localPatch` only kept the drawing for a property write the `localPatch` share is 64 to 77 %.
+  Rank flips are about 0 for every engine.
+- **Step 2, time and quality by view size (307 to 12 865 nodes, no timeout at 120 s):** process wall time against process wall time, Arqlet takes 0.8 times elk-rs at 307 nodes, 1.25 at 926 and 1.7 to 1.8
+  at 2 521 to 12 865 nodes; elkjs takes 4.9 to 6.0 times elk-rs. Layout time only (ELK `layout()` against Arqlet's process wall time): elk-rs is 1.8 to 2.0 times faster, elkjs 4.9 to 8.4 times slower than elk-rs; crossings are within 0.5 % at 8k and 13k nodes (Arqlet 17 to 22 % fewer at 307 and 926 nodes), Arqlet has 2 to 14 % more bends and 1.9 to 4.0 times the area of ELK on the synthetic views;
   0 line-node hits for all. Peak memory at 12 865 nodes: 1.5 GB (Arqlet), 0.9 GB (elk-rs), 2.5 GB (elkjs).
 - **What this changes in section 9:** nothing is decided. The measurement supports the observation that area is the largest quality gap to ELK and that local paths give the stability
   that fresh ELK, and ELK interactive as configured, do not; whether a vendor or another engine would do better remains unmeasured (dot, MSAGL, OGDF, yFiles). The build, buy or adapt table stays
   preliminary; any recommendation needs an ADR.
-- **Limits of the baseline:** one machine, one synthetic graph family, one seed per chain; Arqlet's time is process wall time (JSON included) in step 2 and in-process time in step 1; peak memory is the
+- **Limits of the baseline:** one machine, one synthetic graph family, one seed per chain (the stability shares are one sample, not a distribution); Arqlet and ELK use different default spacings and no ports (listed in the step 2 file); Arqlet's time is process wall time (JSON included) in step 2 and in-process time in step 1; peak memory is the
   process peak; the 39 small benchmark views are not like-for-like (Arqlet uses the strategies of the data, ELK only layered).
 
 ## 9. Preliminary build, buy or adapt per area

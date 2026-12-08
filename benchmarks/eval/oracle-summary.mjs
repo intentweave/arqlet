@@ -23,8 +23,9 @@ if (kind === 'stability') {
   }
   for (const [key, s] of series) {
     const [k, n, state] = key.split('|');
-    const busy = Math.max(s.start ?? 0, s.end ?? 0) > 4;
-    console.log(`\n### ${k} chain, ${n} source nodes, ${state}  (load average at start ${s.start}, at end ${s.end}${busy ? '; above 4: times indicative' : ''})\n`);
+    const peak = Math.max(s.start ?? 0, s.end ?? 0, ...s.times.flatMap(t => t.loads.flat()));
+    const busy = peak > 4;
+    console.log(`\n### ${k} chain, ${n} source nodes, ${state}  (load average at start ${s.start}, at end ${s.end}, highest during the repetitions ${peak}${busy ? '; above 4: times indicative' : ''})\n`);
     console.log('| engine / mode | steps | boxes (median) | kept exactly | kept within 10 | kept within 10 after median shift | kept exactly, steps without a property-only write | mean disp. | p95 disp. | rank flips | order flips | unchanged routes changed | median ms | p95 ms | outcomes |');
     console.log('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|');
     // Steps where `localPatch` kept the drawing (a property-only write): left out of the last share, for every mode.

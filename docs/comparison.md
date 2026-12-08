@@ -136,11 +136,11 @@ each engine offers, and it is written from the engines' documentation and from w
 Measured, with the pins above (elkjs 0.12.0, elk-rs 0.12.1; dot not installed and not run): drivers `benchmarks/eval/oracle-stability.mjs` and `oracle-quality.mjs`
 (shared code in `oracle-lib.mjs`, one engine run per process in `oracle-engine-run.mjs`, the interactive mode as an option of `elk-adapter.mjs`).
 
-- Step 1, stability under seeded toggle, reveal and patch chains at 3k, 12k and 24k nodes, Arqlet modes against elk-rs fresh and elk-rs interactive:
-  [`oracle-stability-20261208.md`](../benchmarks/results/oracle-stability-20261208.md), raw rows beside it. The ELK interactive options used are listed there; with them ELK does not keep positions.
+- Step 1, stability under seeded toggle, reveal and patch chains at 3k, 12k and 24k nodes, Arqlet modes against elk-rs fresh, elk-rs interactive and elkjs interactive:
+  [`oracle-stability-20261208.md`](../benchmarks/results/oracle-stability-20261208.md), raw rows beside it. The ELK interactive options used are listed there; in this configuration ELK's interactive mode did not return its own output in an identity check, and the elk-rs rows keep 0 to 10 %, elkjs interactive 15 to 40 % in the 3k and 12k toggle chains; other ELK settings are not shown.
 - Step 2, time, peak memory and quality (crossings, bends, area, length, line-node hits, one scorer for all) by view size, 307 to 12 865 nodes, 3 runs per cell, 120 s timeout, plus the 39 views at
-  limit 150: [`oracle-quality-20261208.md`](../benchmarks/results/oracle-quality-20261208.md). On the uniform layered synthetic views elk-rs is 1.8 to 2.0 times faster than Arqlet's
-  process wall time, the crossings are within 0.5 % from 8k nodes up, Arqlet has 1.9 to 4.0 times the area; the numbers and the load of each row are in the file.
+  limit 150: [`oracle-quality-20261208.md`](../benchmarks/results/oracle-quality-20261208.md). The totals over the 39 views are not like-for-like (Arqlet uses the strategies of the data, ELK only layered; spacings differ).
+  On the uniform layered synthetic views the process wall time of Arqlet is 0.8 (307 nodes) to 1.8 times that of elk-rs (1.8 to 2.0 times on layout time only), the crossings are within 0.5 % from 8k nodes up, Arqlet has 1.9 to 4.0 times the area; the numbers and the load of each row are in the file.
 - Design and status: `docs/competitive-analysis.md` section 8.5. The earlier tables above are unchanged; the comparisons there used 150-node views.
 
 ## Dependencies and licenses
