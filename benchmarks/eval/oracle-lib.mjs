@@ -31,7 +31,7 @@ export function machine() {
   let rustc = '', model = '', commit = '', dirty = '';
   try { rustc = execFileSync('rustc', ['--version'], {encoding: 'utf8'}).trim(); } catch {}
   try { model = execFileSync('sysctl', ['-n', 'machdep.cpu.brand_string'], {encoding: 'utf8'}).trim(); } catch { model = c[0]?.model ?? ''; }
-  try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {encoding: 'utf8'}).trim(); dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], {encoding: 'utf8'}).trim() ? ' (+ uncommitted changes)' : ''; } catch {}
+  try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {encoding: 'utf8'}).trim(); dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', ':!benchmarks/results'], {encoding: 'utf8'}).trim() ? ' (+ uncommitted changes outside benchmarks/results)' : ''; } catch {}
   return {cpu: model, cores: c.length, arch: arch(), os: `${platform()} ${release()}`, memGB: Math.round(totalmem() / 2 ** 30), node: process.version, rustc, revision: commit + dirty};
 }
 
