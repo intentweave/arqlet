@@ -406,6 +406,162 @@ pub(crate) fn slots_in_order(assignments: &mut [Assignment], order: &[usize]) ->
     tracks
 }
 
+/// The most entries the candidate lists of the sweep may hold.
+const MAX_LISTED: u64 = 16 << 20;
+
+/// Channels with fewer assignments than this take the pair loop (the candidate lists cost more than they save).
+const SWEEP_FROM: usize = 64;
+
+/// The dependencies between the assignments of a channel (`ends`: `from`, `to` and the closed range of each, as lane ranks),
+/// in the order of the pair loop (by lower index, then higher), and the number of crossing pairs. A pair depends one way
+/// when one of the four points (`from` and `to` of either) lies strictly inside the range of the other; only such pairs are
+/// looked at (from the points sorted by lane), and the crossings are counted by sorting, so a channel costs about its
+/// candidate pairs rather than the square of its assignments. A channel whose candidates would be as many as the pairs takes
+/// the pair loop itself.
+fn pair_dependencies(ends: &[[u32; 4]]) -> (Vec<(u32, u32)>, usize) {
+    if ends.len() < SWEEP_FROM {
+        return pair_dependencies_all(ends);
+    }
+    pair_dependencies_sweep(ends).unwrap_or_else(|| pair_dependencies_all(ends))
+}
+
+/// The cost of ordering `a` before `b` and `b` before `a`, and so the direction of the dependency between them.
+fn dependency(i: usize, j: usize, a: &[u32; 4], b: &[u32; 4]) -> Option<(u32, u32)> {
+    let &[fa, ta, loa, hia] = a;
+    let &[fb, tb, lob, hib] = b;
+    // cost(a, b) = between(a.to, b's range) + between(b.from, a's range), and cost(b, a) likewise.
+    let ab = usize::from(lob < ta && ta < hib) + usize::from(loa < fb && fb < hia);
+    let ba = usize::from(loa < tb && tb < hia) + usize::from(lob < fa && fa < hib);
+    // As `u32`: half the room of a pair of `usize`, and a channel's assignments are far fewer than 2^32.
+    match ab.cmp(&ba) {
+        std::cmp::Ordering::Less => Some((i as u32, j as u32)),
+        std::cmp::Ordering::Greater => Some((j as u32, i as u32)),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// The pair loop: every pair, quadratic in the assignments.
+fn pair_dependencies_all(ends: &[[u32; 4]]) -> (Vec<(u32, u32)>, usize) {
+    let mut dependencies = Vec::new();
+    let mut crossings = 0;
+    for (i, a) in ends.iter().enumerate() {
+        for (j, b) in ends.iter().enumerate().skip(i + 1) {
+            crossings += usize::from(a[0].cmp(&b[0]) != a[1].cmp(&b[1]));
+            dependencies.extend(dependency(i, j, a, b));
+        }
+    }
+    (dependencies, crossings)
+}
+
+/// The sweep over the points sorted by lane; `None` when the candidates are not far fewer than the pairs.
+fn pair_dependencies_sweep(ends: &[[u32; 4]]) -> Option<(Vec<(u32, u32)>, usize)> {
+    let n = ends.len();
+    // The points (lane, owner) in order; the points strictly inside the range of `i` are one slice of them.
+    let mut points: Vec<(u32, u32)> = ends
+        .iter()
+        .enumerate()
+        .flat_map(|(i, e)| [(e[0], i as u32), (e[1], i as u32)])
+        .collect();
+    points.sort_unstable();
+    let inside: Vec<(usize, usize)> = ends
+        .iter()
+        .map(|e| {
+            let start = points.partition_point(|p| p.0 <= e[2]);
+            let end = points.partition_point(|p| p.0 < e[3]).max(start);
+            (start, end)
+        })
+        .collect();
+    // In `u64` (a 32-bit `usize` in WASM overflows at some 46,000 assignments).
+    let listed: u64 = inside.iter().map(|&(a, b)| (b - a) as u64).sum();
+    let pairs_in_all = (n as u64) * (n as u64).saturating_sub(1) / 2;
+    // Each candidate pair is listed up to four times and sorted; the pair loop evaluates every pair once. The lists are
+    // also bounded in size (64 MiB of `u32`).
+    if listed > pairs_in_all / 2 || listed > MAX_LISTED {
+        return None;
+    }
+    // By owner `x`, the assignments whose range holds a point of `x` (`holders`, compressed), in one array.
+    let mut holders_at = vec![0usize; n + 1];
+    for (y, &(a, b)) in inside.iter().enumerate() {
+        for &(_, x) in &points[a..b] {
+            if x as usize != y {
+                holders_at[x as usize + 1] += 1;
+            }
+        }
+    }
+    for i in 0..n {
+        holders_at[i + 1] += holders_at[i];
+    }
+    let mut holders = vec![0u32; holders_at[n]];
+    let mut fill = holders_at.clone();
+    for (y, &(a, b)) in inside.iter().enumerate() {
+        for &(_, x) in &points[a..b] {
+            if x as usize != y {
+                holders[fill[x as usize]] = y as u32;
+                fill[x as usize] += 1;
+            }
+        }
+    }
+    let mut dependencies = Vec::new();
+    let mut candidates: Vec<u32> = Vec::new();
+    for (i, a) in ends.iter().enumerate() {
+        candidates.clear();
+        let (start, end) = inside[i];
+        candidates.extend(points[start..end].iter().map(|p| p.1));
+        candidates.extend_from_slice(&holders[holders_at[i]..holders_at[i + 1]]);
+        candidates.retain(|&j| j as usize > i);
+        candidates.sort_unstable();
+        candidates.dedup();
+        for &j in &candidates {
+            dependencies.extend(dependency(i, j as usize, a, &ends[j as usize]));
+        }
+    }
+    // The crossing pairs: all pairs but those whose `from`s and `to`s compare alike, that is the ones that are strictly
+    // ordered alike (counted over the sorted `from`s with a tree over the `to`s) and the ones equal in both.
+    let mut by_from: Vec<usize> = (0..n).collect();
+    by_from.sort_by_key(|&i| ends[i][0]);
+    let top = ends
+        .iter()
+        .map(|e| e[1])
+        .max()
+        .map_or(0, |m| m as usize + 1);
+    let mut tree = vec![0usize; top + 1];
+    let (mut alike, mut at) = (0u64, 0);
+    while at < n {
+        let mut to = at;
+        while to < n && ends[by_from[to]][0] == ends[by_from[at]][0] {
+            to += 1;
+        }
+        for &i in &by_from[at..to] {
+            // The earlier `from`s with a smaller `to`.
+            let mut k = ends[i][1] as usize;
+            while k > 0 {
+                alike += tree[k] as u64;
+                k -= k & k.wrapping_neg();
+            }
+        }
+        for &i in &by_from[at..to] {
+            let mut k = ends[i][1] as usize + 1;
+            while k < tree.len() {
+                tree[k] += 1;
+                k += k & k.wrapping_neg();
+            }
+        }
+        at = to;
+    }
+    let mut pairs: Vec<(u32, u32)> = ends.iter().map(|e| (e[0], e[1])).collect();
+    pairs.sort_unstable();
+    let mut at = 0;
+    while at < n {
+        let mut to = at;
+        while to < n && pairs[to] == pairs[at] {
+            to += 1;
+        }
+        alike += ((to - at) as u64) * ((to - at) as u64 - 1) / 2;
+        at = to;
+    }
+    Some((dependencies, (pairs_in_all - alike) as usize))
+}
+
 pub(super) fn channel(area: String, rank: usize, mut assignments: Vec<Assignment>) -> Channel {
     assignments.sort_by(|a, b| a.edge.cmp(&b.edge));
     let n = assignments.len();
@@ -423,22 +579,7 @@ pub(super) fn channel(area: String, rank: usize, mut assignments: Vec<Assignment
         })
         .collect();
     drop(lanes);
-    let mut dependencies = Vec::new();
-    let mut crossings = 0;
-    for (i, &[fa, ta, loa, hia]) in ends.iter().enumerate() {
-        for (j, &[fb, tb, lob, hib]) in ends.iter().enumerate().skip(i + 1) {
-            crossings += usize::from(fa.cmp(&fb) != ta.cmp(&tb));
-            // cost(a, b) = between(a.to, b's range) + between(b.from, a's range), and cost(b, a) likewise.
-            let ab = usize::from(lob < ta && ta < hib) + usize::from(loa < fb && fb < hia);
-            let ba = usize::from(loa < tb && tb < hia) + usize::from(lob < fa && fa < hib);
-            // As `u32`: half the room of a pair of `usize`, and a channel's assignments are far fewer than 2^32.
-            match ab.cmp(&ba) {
-                std::cmp::Ordering::Less => dependencies.push((i as u32, j as u32)),
-                std::cmp::Ordering::Greater => dependencies.push((j as u32, i as u32)),
-                std::cmp::Ordering::Equal => {}
-            }
-        }
-    }
+    let (dependencies, crossings) = pair_dependencies(&ends);
     // The dependency graph in two compressed lists: `incoming` of each node (in the order of `dependencies`), `outgoing`
     // likewise, as offsets into one array each.
     let mut incoming_at = vec![0usize; n + 1];
@@ -1229,5 +1370,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The candidate sweep of `pair_dependencies` against the pair loop, on random lane ranks with many ties (equal ends,
+    /// ranges of one lane, parallel assignments), small and large channels, and with the sweep forced where it declines.
+    #[test]
+    fn the_candidate_sweep_equals_the_pair_loop() {
+        let mut seed = 99u64;
+        let mut next = move |bound: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % bound.max(1)
+        };
+        let (mut swept, mut declined) = (0, 0);
+        for round in 0..400 {
+            let n = [0, 1, 2, 3, 20, 64, 70, 150, 300][round % 9] + next(3) as usize;
+            let lanes = [2, 5, 12, 40, 400][next(5) as usize];
+            let ends: Vec<[u32; 4]> = (0..n)
+                .map(|_| {
+                    let (f, t) = (next(lanes) as u32, next(lanes) as u32);
+                    [f, t, f.min(t), f.max(t)]
+                })
+                .collect();
+            let all = pair_dependencies_all(&ends);
+            assert_eq!(pair_dependencies(&ends), all, "round {round}");
+            if n > 0 {
+                match pair_dependencies_sweep(&ends) {
+                    Some(result) => {
+                        swept += 1;
+                        assert_eq!(result, all, "round {round}");
+                    }
+                    None => declined += 1,
+                }
+            }
+        }
+        assert!(
+            swept > 50 && declined > 50,
+            "{swept} swept, {declined} declined"
+        );
     }
 }
