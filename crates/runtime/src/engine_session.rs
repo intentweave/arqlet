@@ -81,6 +81,8 @@ pub struct EngineSession {
     /// Provisional (#366): the stagings this session made (or was given) for its patches since the last `take_staged`, when it
     /// records them (the source's writer does, to share them with the views that are behind).
     staging_out: Option<Vec<std::sync::Arc<crate::patch::Staged>>>,
+    /// Provisional (#493, ADR 0041 section 6, MVP): the open batch, if any; see `crate::batch`.
+    batch: Option<crate::batch::Batch>,
 }
 
 /// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
@@ -1242,6 +1244,20 @@ impl EngineSession {
 
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         let with_scene = v["scene"].as_bool() != Some(false);
+        // Provisional (#493): while a batch is open, only reads and `batch` run: every other request may change the source, the
+        // snapshot or the revision the batch was begun at (an allow-list, so that a new operation is refused until it is judged).
+        if self.batch.is_some()
+            && !reads_only(v["op"].as_str())
+            && !matches!(
+                v["op"].as_str(),
+                Some("batch" | "changesSince" | "estimate" | "index")
+            )
+        {
+            return Err(format!(
+                "A batch is open: {} is refused until it is committed or aborted (reads and batch requests run)",
+                v["op"].as_str().unwrap_or("")
+            ));
+        }
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
         // drawing before), so that is checked first; the layout then makes the next version, which the request takes.
@@ -1351,6 +1367,7 @@ impl EngineSession {
                 }
                 Ok(answer)
             }
+            Some("batch") => self.batch_op(v, with_scene),
             Some("patch") => {
                 let mut answer = self.edit(v, with_scene)?;
                 self.structure_changed(&v["patch"]);
@@ -2510,6 +2527,149 @@ impl EngineSession {
         Ok(answer)
     }
 
+    /// Provisional (#493): the batch writer; see `crate::batch` for the requests and the net change.
+    fn batch_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        use crate::batch::{bulk_payload, Batch, Ctx};
+        match v["action"].as_str() {
+            Some("begin") => {
+                if self.batch.is_some() {
+                    return Err("A batch is already open".into());
+                }
+                let revision = self.current()?.revision;
+                if let Some(expected) = v.get("expectedRevision").filter(|x| !x.is_null()) {
+                    if expected.as_u64() != Some(revision) {
+                        return Err("Stale edit revision".into());
+                    }
+                }
+                self.refresh_graph_ids();
+                if self.graph_ids.is_none() {
+                    return Err("A batch needs a session with a shared source graph".into());
+                }
+                let content = self.content.revision;
+                self.batch = Some(Batch::new(revision, content));
+                Ok(
+                    json!({"ok": true, "batch": {"open": true, "startRevision": revision, "startContentRevision": content}}),
+                )
+            }
+            Some("write") => {
+                let mut batch = self.batch.take().ok_or("No batch is open")?;
+                self.refresh_graph_ids();
+                let result = match (self.snapshot.as_ref(), self.graph_ids.as_ref()) {
+                    (Some(s), Some(ids)) => batch.write(
+                        &Ctx {
+                            graph: s.whole_graph(),
+                            ids,
+                            content: &self.content,
+                        },
+                        v,
+                    ),
+                    _ => Err("The session has no shared source graph".into()),
+                };
+                self.batch = Some(batch);
+                result
+            }
+            Some("abort") => {
+                let batch = self.batch.take().ok_or("No batch is open")?;
+                Ok(
+                    json!({"ok": true, "batch": {"aborted": true, "writes": batch.writes, "startRevision": batch.start_revision}}),
+                )
+            }
+            Some("commit") => {
+                let batch = self.batch.take().ok_or("No batch is open")?;
+                let (revision, content_revision) =
+                    (self.current()?.revision, self.content.revision);
+                if revision != batch.start_revision
+                    || content_revision != batch.start_content_revision
+                {
+                    let message = format!(
+                        "Stale batch: begun at revision {} (content {}), the session is at revision {} (content {})",
+                        batch.start_revision, batch.start_content_revision, revision, content_revision
+                    );
+                    self.batch = Some(batch);
+                    return Err(message);
+                }
+                let clock0 = arqlet_model::clock::now();
+                self.refresh_graph_ids();
+                let net = match (self.snapshot.as_ref(), self.graph_ids.as_ref()) {
+                    (Some(s), Some(ids)) => batch.net(&Ctx {
+                        graph: s.whole_graph(),
+                        ids,
+                        content: &self.content,
+                    }),
+                    _ => {
+                        self.batch = Some(batch);
+                        return Err("The session has no shared source graph".into());
+                    }
+                };
+                if net.is_empty {
+                    let mut answer = self.summary(with_scene)?;
+                    answer["batch"] = json!({"committed": true, "empty": true, "startRevision": batch.start_revision,
+                        "revision": revision, "writes": batch.writes, "net": {"counts": net.counts}});
+                    return Ok(answer);
+                }
+                let mut request = json!({"op": "change", "expectedRevision": revision});
+                if !net.patch.as_object().is_none_or(|o| o.is_empty()) {
+                    request["patch"] = net.patch.clone();
+                }
+                let mut payload = serde_json::Map::new();
+                for (key, part) in [("set", &net.set), ("unset", &net.unset)] {
+                    if part.as_object().is_some_and(|o| !o.is_empty()) {
+                        payload.insert(key.into(), part.clone());
+                    }
+                }
+                if !payload.is_empty() {
+                    request["payload"] = Value::Object(payload);
+                }
+                if let Some(layout) = v.get("layout") {
+                    request["layout"] = layout.clone();
+                }
+                let clock1 = arqlet_model::clock::now();
+                match self.change(&request, with_scene) {
+                    Ok(mut answer) => {
+                        let now = self.snapshot.as_ref().map_or(revision, |s| s.revision);
+                        answer["batch"] = json!({"committed": true, "startRevision": batch.start_revision, "revision": now,
+                            "writes": batch.writes,
+                            "net": {"patch": net.patch, "payload": net.payload, "counts": net.counts}});
+                        // With a clock installed (`arqlet_model::clock`, as `timings: true` does): the net change, then the change.
+                        if let (Some(a), Some(b), Some(c)) =
+                            (clock0, clock1, arqlet_model::clock::now())
+                        {
+                            answer["batch"]["phasesMs"] = json!({"net": b - a, "change": c - b});
+                        }
+                        Ok(answer)
+                    }
+                    Err(error) => {
+                        self.batch = Some(batch);
+                        Err(error)
+                    }
+                }
+            }
+            // The bulk property patch: merge patches for many entities as one content change, no layout, no structure.
+            Some("properties") => {
+                if self.batch.is_some() {
+                    return Err("A batch is open: put the properties in batch write".into());
+                }
+                let merge = v
+                    .get("merge")
+                    .ok_or("properties needs `merge`: {nodes: {id: patch}, edges: {id: patch}}")?;
+                let (payload, entities) = bulk_payload(&self.content, merge)?;
+                let Some(payload) = payload else {
+                    return Ok(
+                        json!({"ok": true, "contentRevision": self.content.revision, "entities": entities, "changed": false}),
+                    );
+                };
+                let (mut answer, log) = self.payload_apply(&payload)?;
+                if log {
+                    answer["sequence"] = json!(self.log.push(json!({"payload": payload}))?);
+                }
+                answer["entities"] = json!(entities);
+                answer["changed"] = json!(log);
+                Ok(answer)
+            }
+            _ => Err("batch needs an action: begin, write, commit, abort or properties".into()),
+        }
+    }
+
     /// `change`: a `patch` and a `payload` applied as one group (`expectedSequence` refuses a stale one). If either part
     /// is refused, the snapshot and the content stay as they were.
     fn change(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
@@ -2682,7 +2842,7 @@ fn keeps_query_index(op: Option<&str>) -> bool {
     reads_only(op)
         || matches!(
             op,
-            Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index")
+            Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index" | "batch")
         )
 }
 
@@ -2810,6 +2970,31 @@ mod tests {
         assert!(
             empty.get("changed").is_none() && empty.get("sequence").is_none(),
             "{empty}"
+        );
+    }
+
+    /// #493: a batch begun at a revision the session has left is refused at commit, and stays open to be aborted (while a batch
+    /// is open every request but a read and `batch` is refused, so nothing in the protocol moves the revision; the check guards
+    /// the paths that will).
+    #[test]
+    fn a_batch_of_another_revision_is_refused_at_commit() {
+        let mut session = EngineSession::new();
+        session
+            .run_value(&json!({"op": "import", "graph": fixture(), "limit": 100, "scene": false}));
+        assert_eq!(
+            session.run_value(&json!({"op": "batch", "action": "begin"}))["ok"],
+            true
+        );
+        let w = session.run_value(
+            &json!({"op": "batch", "action": "write", "payload": {"nodes": {"a": {"k": 1}}}}),
+        );
+        assert_eq!(w["ok"], true, "{w}");
+        session.snapshot.as_mut().unwrap().revision += 1;
+        let c = session.run_value(&json!({"op": "batch", "action": "commit", "scene": false}));
+        assert!(c["error"].as_str().unwrap().contains("Stale batch"), "{c}");
+        assert_eq!(
+            session.run_value(&json!({"op": "batch", "action": "abort"}))["ok"],
+            true
         );
     }
 
