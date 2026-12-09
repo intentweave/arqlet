@@ -275,6 +275,15 @@ impl SharedSessionStore {
         self.book().bytes()
     }
 
+    /// Provisional (ADR 0041, tests and measurements): how many revisions session `id` published, and how many writes took the
+    /// published revision out because no reader held it (the in-place path); `None` for an unknown session.
+    #[doc(hidden)]
+    pub fn publish_stats(&self, id: u64) -> Option<(u64, u64)> {
+        let session = Arc::clone(&self.book().open.get(&id)?.session);
+        let p = session.published();
+        Some((p.published, p.taken))
+    }
+
     /// How many reads took the exclusive way so far (#408).
     pub fn exclusive_reads(&self) -> u64 {
         self.exclusive_reads
@@ -501,7 +510,14 @@ impl SharedSessionStore {
                 Err(missing) => return missing.answer(),
             }
         }
-        let write = !EngineSession::is_shared_read(request);
+        // Only a request that can take the in-place path takes the published revision out (and so keeps readers waiting for it);
+        // any other write builds beside the revision and publishes at its end.
+        let write = matches!(
+            crate::protocol::peek_field(request, "op")
+                .as_ref()
+                .and_then(serde_json::Value::as_str),
+            Some("patch" | "change" | "queryWrite")
+        );
         match self.exclusive(id, write, |session| session.run(request), |a| refused(a)) {
             Ok((answer, 0)) => answer,
             Ok((answer, dropped)) => with_field(answer, "evictedSessions", dropped),
@@ -973,5 +989,265 @@ mod tests {
         // Every answer is wholly the earlier revision's or wholly the later one's, and the reads after the write see it.
         assert!(seen.iter().all(|a| *a == before || *a == after));
         assert_eq!(store.run(id, ask), after);
+    }
+
+    // ADR 0041, steps a and b.
+
+    fn change(name: &str) -> String {
+        format!(
+            r#"{{"op":"change","scene":false,"timings":true,"patch":{{"nodes":[{{"id":"{name}","kind":"service","label":"X"}}],"edges":[{{"id":"e{name}","kind":"calls","source":"n1","target":"{name}"}}]}}}}"#
+        )
+    }
+
+    const NEIGHBOURS: &str = r#"{"op":"neighbourhood","nodeId":"n1","hops":1,"direction":"both"}"#;
+
+    /// A store with one imported session of `n` nodes, and a lone session that did the same requests.
+    fn opened(n: usize) -> (SharedSessionStore, u64, EngineSession) {
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(n)[0]);
+        let mut alone = EngineSession::new();
+        alone.run(&script(n)[0]);
+        (store, id, alone)
+    }
+
+    /// Runs `f` on another thread and answers what it gave, or fails when it is not done in a minute (a hang is a failure, the time
+    /// is no part of what is tested).
+    fn finishes<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        use std::sync::mpsc::channel;
+        std::thread::scope(|scope| {
+            let (tx, rx) = channel();
+            scope.spawn(move || tx.send(f()).unwrap());
+            rx.recv_timeout(std::time::Duration::from_secs(60))
+                .expect("blocked")
+        })
+    }
+
+    #[test]
+    fn a_reader_keeps_its_revision_while_a_writer_publishes_the_next() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        let before = alone.run(NEIGHBOURS);
+        let write = change("w1");
+        alone.run(&write);
+        let after = alone.run(NEIGHBOURS);
+        assert_ne!(before, after);
+        // A read first, so that the revision's store is warm and the held read below answers without a build.
+        assert_eq!(store.run(id, NEIGHBOURS), before);
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |held| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                        // The writer has published the next revision by now; this one is what it was.
+                        held.run_shared(NEIGHBOURS)
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            let published = store.publish_stats(id).unwrap().0;
+            // The write does not wait for the reader that holds the revision, and does not take it out.
+            let written = finishes(|| store.run(id, &write));
+            assert!(written.contains("\"ok\":true"), "{written}");
+            assert_eq!(store.publish_stats(id).unwrap(), (published + 1, 0));
+            // A new reader sees the new revision while the old one is still held.
+            assert_eq!(store.run(id, NEIGHBOURS), after);
+            go_tx.send(()).unwrap();
+            assert_eq!(reader.join().unwrap().as_deref(), Some(before.as_str()));
+        });
+        assert_eq!(store.run(id, NEIGHBOURS), after);
+    }
+
+    #[test]
+    fn readers_do_not_wait_for_a_writer_that_is_building() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        let before = alone.run(NEIGHBOURS);
+        let write = change("w1");
+        let (held_tx, held_rx) = channel();
+        let (release_reader_tx, release_reader_rx) = channel::<()>();
+        let (building_tx, building_rx) = channel();
+        let (finish_tx, finish_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            // A reader holds the revision, so the writer builds beside it instead of taking it out.
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        held_tx.send(()).unwrap();
+                        release_reader_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            held_rx.recv().unwrap();
+            let writer = scope.spawn(move || {
+                store
+                    .with_session(id, |session| {
+                        // Building: the writer's lock is held and the work is not done.
+                        building_tx.send(()).unwrap();
+                        finish_rx.recv().unwrap();
+                        session.run(&write)
+                    })
+                    .unwrap()
+                    .0
+            });
+            building_rx.recv().unwrap();
+            // Reads of every kind answer meanwhile, from the revision published before: none waits for the writer.
+            for ask in reads(60, 2) {
+                let answer = finishes(|| store.run(id, &ask));
+                assert_eq!(answer, alone.run(&ask), "{ask}");
+            }
+            assert_eq!(finishes(|| store.run(id, NEIGHBOURS)), before);
+            assert_eq!(store.exclusive_reads(), 0);
+            finish_tx.send(()).unwrap();
+            assert!(writer.join().unwrap().contains("\"ok\":true"));
+            release_reader_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        alone.run(&change("w1"));
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    #[test]
+    fn a_refused_write_publishes_nothing() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let before = alone.run(NEIGHBOURS);
+        let store = &store;
+        let bad_payload = r#"{"op":"change","scene":false,"patch":{"nodes":[{"id":"w9","kind":"service","label":"X"}]},"payload":{"set":{"nodes":"nope"}}}"#;
+        let stale_sequence = r#"{"op":"change","scene":false,"expectedSequence":99,"patch":{"nodes":[{"id":"w8","kind":"service","label":"X"}]}}"#;
+        let stale_revision = r#"{"op":"patch","scene":false,"expectedRevision":12345,"patch":{"nodes":[{"id":"w7","kind":"service","label":"X"}]}}"#;
+        let bad_patch = r#"{"op":"change","scene":false,"patch":{"nodes":"nope"}}"#;
+        std::thread::scope(|scope| {
+            // A reader holds the revision, so the pointer itself is what a refused write must leave alone.
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            let stats = store.publish_stats(id).unwrap();
+            for refused in [bad_payload, stale_sequence, stale_revision, bad_patch] {
+                let answer = store.run(id, refused);
+                assert_eq!(answer, alone.run(refused), "{refused}");
+                assert!(answer.contains("\"ok\":false"), "{answer}");
+                assert_eq!(store.publish_stats(id).unwrap(), stats, "{refused}");
+            }
+            go_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        // Without a reader the writer takes the revision out and puts the same state back: the answers are the same too, and the
+        // refused patch of the payload that fails is not applied (the node it adds is not there).
+        for refused in [bad_payload, stale_sequence, stale_revision, bad_patch] {
+            assert_eq!(store.run(id, refused), alone.run(refused), "{refused}");
+            assert_eq!(store.run(id, NEIGHBOURS), before);
+            assert_eq!(
+                store.run(id, r#"{"op":"details","nodeId":"w9"}"#),
+                alone.run(r#"{"op":"details","nodeId":"w9"}"#)
+            );
+        }
+        let again = change("w1");
+        assert!(store.run(id, &again).contains("\"ok\":true"));
+        alone.run(&again);
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// ADR 0041, step b: `Content::refusal` says what `apply` says, without changing anything (a `change` leans on it).
+    #[test]
+    fn a_payload_refusal_is_what_apply_answers() {
+        use serde_json::json;
+        let mut content = crate::content::Content::default();
+        content
+            .apply(&json!({"set": {"nodes": {"a": {"k": 1}}}}), None, None)
+            .unwrap();
+        let payloads = [
+            json!({"set": {"nodes": {"b": {"k": 2}}}}),
+            json!({"set": {"nodes": "nope"}}),
+            json!({"set": {"nodes": {"b": 3}}}),
+            json!({"unset": {"nodes": {"a": ["k"]}}}),
+            json!({"unset": {"nodes": {"a": [1]}}}),
+            json!({"unset": {"nodes": {"zzz": [1]}}}),
+            json!({"unset": {"nodes": []}}),
+            json!({"dropKeys": ["k"]}),
+            json!({"dropKeys": "k"}),
+            json!({"dropKeys": [1]}),
+            json!({"expectedContentRevision": 0, "clear": true}),
+            json!({"expectedContentRevision": 1, "clear": true}),
+            json!({"loaded": {"columns": [{"on": "nodes", "key": "k"}]}}),
+            json!({"loaded": {"columns": [{"on": "sideways", "key": "k"}]}}),
+            json!({"loaded": {"columns": "k"}}),
+            json!({"loaded": {"complete": true}}),
+        ];
+        for payload in payloads {
+            let before = content.clone();
+            let refusal = content.refusal(&payload);
+            assert_eq!(content, before, "{payload}");
+            let applied = content.clone().apply(&payload, None, None).map(|_| ());
+            assert_eq!(refusal, applied, "{payload}");
+        }
+    }
+
+    /// Whether `f` made a patch in place on this thread (`crate::patch::in_place_edits`), and what it answered.
+    fn in_place<T>(f: impl FnOnce() -> T) -> (bool, T) {
+        let before = crate::patch::in_place_edits();
+        let out = f();
+        (crate::patch::in_place_edits() > before, out)
+    }
+
+    #[test]
+    fn a_change_with_a_sole_owner_takes_the_in_place_path() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        // The first write after an import derives the structure the in-place path edits; it is not in place.
+        let (placed, answer) = in_place(|| alone.run(&change("w0")));
+        assert!(!placed, "{answer}");
+        store.run(id, &change("w0"));
+        // A lone session: the patch of a change is made in place (no rollback copy holds the graph, #487).
+        let (placed, first) = in_place(|| alone.run(&change("w1")));
+        assert!(placed, "{first}");
+        // In the store, with no reader: the writer is the sole owner and takes the revision out first.
+        let (published, taken) = store.publish_stats(id).unwrap();
+        let (placed, answer) = in_place(|| store.run(id, &change("w1")));
+        assert!(placed, "{answer}");
+        assert_eq!(store.publish_stats(id).unwrap(), (published + 1, taken + 1));
+        // The same change with a payload (the shape of a `queryWrite` that sets properties).
+        let with_payload = r#"{"op":"change","scene":false,"patch":{"nodes":[{"id":"w2","kind":"service","label":"X"}]},"payload":{"set":{"nodes":{"w2":{"k":1}}}}}"#;
+        let (placed, answer) = in_place(|| alone.run(with_payload));
+        assert!(placed, "{answer}");
+        let (placed, answer) = in_place(|| store.run(id, with_payload));
+        assert!(placed, "{answer}");
+        // With a reader holding the revision, the writer builds beside it: no take, and not in place; the answers are the same.
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            let taken = store.publish_stats(id).unwrap().1;
+            let (placed, answer) = in_place(|| store.run(id, &change("w3")));
+            alone.run(&change("w3"));
+            assert!(answer.contains("\"ok\":true"), "{answer}");
+            assert!(!placed, "{answer}");
+            assert_eq!(store.publish_stats(id).unwrap().1, taken);
+            go_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
     }
 }

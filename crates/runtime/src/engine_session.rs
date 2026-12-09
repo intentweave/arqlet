@@ -2594,14 +2594,32 @@ impl EngineSession {
                     .is_ok_and(|p| self.pending.is_some() || !crate::patch::needs_no_layout(s, &p))
             });
         let stash = if light { self.stash() } else { None };
-        let (snapshot, columns, pending, content) = if light {
-            (None, None, None, self.content.clone())
+        // ADR 0041, step b: rolling back is "do not publish", so nothing is copied to be put back when nothing can be refused after
+        // the session changed. A patch that is refused leaves the snapshot as it was (its own undo, or the snapshot handed back
+        // by `edit_inner`), unless it defers or the view is bounded (those paths stage first and are put back as before); a
+        // payload that `Content::refusal` lets pass is not refused after the patch; the log's sequence has room. The copy the
+        // rollback held raised the counts of the source graph and the structure, which kept the patch off the in-place path
+        // (#487); a payload alone applies to the content all or nothing. The other cases keep the copy.
+        let bare = !light
+            && (!has_patch
+                || (!defer
+                    && self.pending.is_none()
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.full_graph.is_none())
+                    && self.log.sequence < u64::MAX
+                    && (!has_payload || self.content.refusal(&v["payload"]).is_ok())));
+        let (snapshot, columns, pending, content) = if bare {
+            (None, None, None, None)
+        } else if light {
+            (None, None, None, Some(self.content.clone()))
         } else {
             (
                 self.snapshot.clone(),
                 self.columns.clone(),
                 self.pending.clone(),
-                self.content.clone(),
+                Some(self.content.clone()),
             )
         };
         let result = (|| -> Result<Value, String> {
@@ -2644,13 +2662,16 @@ impl EngineSession {
             Err(error) => {
                 match stash {
                     Some(stash) => self.unstash(stash),
-                    None => {
+                    None if !bare => {
                         self.snapshot = snapshot;
                         self.columns = columns;
                         self.pending = pending;
                     }
+                    None => {}
                 }
-                self.content = content;
+                if let Some(content) = content {
+                    self.content = content;
+                }
                 Err(error)
             }
         }

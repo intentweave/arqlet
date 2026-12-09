@@ -573,6 +573,26 @@ impl Content {
         Content::default().check(v).map(|_| ())
     }
 
+    /// Provisional (ADR 0041, step b): whether `apply(v, ..)` would refuse `v` now, answered without changing anything (the common
+    /// request is looked at, not applied: no copy of a side is made). The refusals depend on the request and the content, never on
+    /// the graph the marks and counts are made against, so a change can ask this before it applies its patch: a payload that passes
+    /// is not refused after it.
+    pub fn refusal(&self, v: &Value) -> Result<(), String> {
+        if let Some(expected) = v.get("expectedContentRevision").and_then(Value::as_u64) {
+            if expected != self.revision {
+                return Err(format!(
+                    "Stale content: expected revision {expected}, the content is at {}",
+                    self.revision
+                ));
+            }
+        }
+        if matches!(self.check(v)?, Check::Fast) && self.revision < u64::MAX {
+            self.marks(v, None).map(|_| ())
+        } else {
+            self.clone().apply(v, None, None).map(|_| ())
+        }
+    }
+
     /// What happens to the marks: the new ones, or an error of the `loaded` description. Independent of the properties.
     fn marks(&self, v: &Value, graph: Option<&Graph>) -> Result<Option<Loaded>, String> {
         let mut loaded = self.loaded.clone();

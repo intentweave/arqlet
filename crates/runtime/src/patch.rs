@@ -12,6 +12,13 @@ mod local;
 mod project_delta;
 pub use local::LOCAL_PATCH_DECLINED;
 
+/// Tests: how many patches this thread has made in place so far (`patch_snapshot_in_place` took the source graph and structure out and
+/// edited them where they stood).
+#[cfg(test)]
+pub(crate) fn in_place_edits() -> usize {
+    fast::TAKEN.with(std::cell::Cell::get)
+}
+
 /// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
 /// (`arqlet_model::clock`; without one nothing is recorded). A measurement aid: nothing reads it back into the result.
 pub mod phases {
