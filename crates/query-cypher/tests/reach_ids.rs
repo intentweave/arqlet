@@ -416,11 +416,12 @@ fn shortest_paths_with_a_free_end_equal_the_search_per_pair_of_nodes() {
                 "-[*0..]->",
                 "<-[*]-",
             ] {
-                let tail = "RETURN a.id AS s, b.id AS v, length(p) AS l, [e IN relationships(p) | id(e)] AS es";
-                let tail3 = if selector == "shortestPath" {
+                // `shortestPath` keeps one path of the minimal length, and the language does not say which (a search from
+                // the start, from the end or from both ends keeps another): its edges are left out of the comparison.
+                let tail = if selector == "shortestPath" {
                     "RETURN a.id AS s, b.id AS v, length(p) AS l"
                 } else {
-                    tail
+                    "RETURN a.id AS s, b.id AS v, length(p) AS l, [e IN relationships(p) | id(e)] AS es"
                 };
                 for (free, pair) in [
                     (
@@ -433,12 +434,10 @@ fn shortest_paths_with_a_free_end_equal_the_search_per_pair_of_nodes() {
                             "MATCH (a {{id: 'n1'}}) MATCH (b:b) MATCH p = {selector}((a){rel}(b)) {tail}"
                         ),
                     ),
-                    // Searched from the bound end: `shortestPath` may then keep another of the paths of the same length
-                    // (the language does not say which), so its edges are left out of the comparison.
                     (
-                        format!("MATCH p = {selector}((a){rel}(b {{id: 'n2'}})) {tail3}"),
+                        format!("MATCH p = {selector}((a){rel}(b {{id: 'n2'}})) {tail}"),
                         format!(
-                            "MATCH (a) MATCH (b {{id: 'n2'}}) MATCH p = {selector}((a){rel}(b)) {tail3}"
+                            "MATCH (a) MATCH (b {{id: 'n2'}}) MATCH p = {selector}((a){rel}(b)) {tail}"
                         ),
                     ),
                 ] {

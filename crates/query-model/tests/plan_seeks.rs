@@ -440,10 +440,7 @@ fn a_shortest_path_between_two_seeked_ends_stops_at_its_target() {
     // Point to point: the search stops at the level of the end node (#411); it does not run over everything the start reaches.
     let point = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b {id: 'n3'})) RETURN length(p) AS l";
     let (point_steps, point_text) = steps_and_text(point);
-    assert!(
-        point_text.contains("stops at the level of the end node"),
-        "{point_text}"
-    );
+    assert!(point_text.contains("stops where they meet"), "{point_text}");
     let all = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b)) RETURN length(p) AS l";
     let (all_steps, all_text) = steps_and_text(all);
     assert!(
