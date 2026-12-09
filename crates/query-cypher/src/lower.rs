@@ -186,11 +186,14 @@ fn check_ops(
             Op::Shortest(s) => {
                 let x = &s.expand;
                 read(x.from, there, arenas)?;
-                read(x.to, there, arenas)?;
-                for (_, e) in &x.props {
+                if x.to_bound {
+                    read(x.to, there, arenas)?;
+                }
+                for (_, e) in x.props.iter().chain(&x.to_props) {
                     check_expr(e, there, arenas)?;
                 }
                 there.insert(x.rel);
+                there.insert(x.to);
             }
             Op::Expand(x) => {
                 read(x.from, there, arenas)?;
@@ -282,7 +285,10 @@ fn mentioned(ops: &[Op], out: &mut BTreeSet<usize>) {
             Op::Shortest(s) => {
                 let x = &s.expand;
                 out.extend([x.from, x.rel, x.to]);
-                x.props.iter().for_each(|(_, e)| expr(e, out));
+                x.props
+                    .iter()
+                    .chain(&x.to_props)
+                    .for_each(|(_, e)| expr(e, out));
             }
             Op::Expand(x) => {
                 out.extend([x.from, x.rel, x.to]);
@@ -592,6 +598,13 @@ impl Lowering<'_> {
                 true
             } else if self.bound.contains(&node_slots[r]) {
                 false
+            } else if self.seeked(&pattern.nodes[r])? > self.seeked(&pattern.nodes[l])? {
+                // Neither end is bound: start from the end that a property seek (an id, a parameter) pins down, as the
+                // mirrored spelling does. The rows are the same; only the order in which the search finds them may change
+                // (#411, finding 1).
+                self.start(&pattern.nodes[r], node_slots[r])?;
+                touched[r] = true;
+                false
             } else {
                 self.start(&pattern.nodes[l], node_slots[l])?;
                 touched[l] = true;
@@ -662,6 +675,18 @@ impl Lowering<'_> {
         Ok(())
     }
 
+    /// How well the properties written on a node pattern pin it down to a seek: 2 for an `id` that is a literal or a
+    /// parameter, 1 for another key with such a value, 0 else.
+    fn seeked(&self, node: &NodePattern) -> Result<u8, QueryError> {
+        let (_, props) = self.node_constraints(node)?;
+        Ok(props
+            .iter()
+            .filter(|(_, e)| matches!(e, Expr::Literal(_) | Expr::Param(_)))
+            .map(|(k, _)| if k == "id" { 2 } else { 1 })
+            .max()
+            .unwrap_or(0))
+    }
+
     /// The path variable of the path that holds the relationship `rel_index`, if it has one: a projection of the path from
     /// the node the step started at (`reversed`: the step went from the right end, so the path is turned to read left to
     /// right) and the relationship (an edge, or the list of edges of a variable-length one). The guard allows a path
@@ -711,8 +736,32 @@ impl Lowering<'_> {
     ) -> Result<(), QueryError> {
         let rel = &pattern.relationships[0];
         let (l, r) = (rel.left, rel.right);
-        for i in [l, r] {
-            self.node(&pattern.nodes[i], node_slots[i])?;
+        // The search starts at an end that is bound already, or else at the one that a seek pins down (the left one when
+        // neither does); the other end is free and is reached by the one search (#411). Two bound ends, one variable on
+        // both ends, or a start on the right of a relationship variable the query names (its list would read the other
+        // way round) keep the search per pair of nodes.
+        let (l_bound, r_bound) = (
+            self.bound.contains(&node_slots[l]),
+            self.bound.contains(&node_slots[r]),
+        );
+        let from_left = if l_bound {
+            true
+        } else if r_bound {
+            false
+        } else {
+            self.seeked(&pattern.nodes[r])? <= self.seeked(&pattern.nodes[l])?
+        };
+        let free_end = !(l_bound && r_bound)
+            && node_slots[l] != node_slots[r]
+            && (from_left || rel.binding.is_none());
+        let from_left = from_left || !free_end;
+        let (from, to) = if from_left { (l, r) } else { (r, l) };
+        if free_end {
+            self.node(&pattern.nodes[from], node_slots[from])?;
+        } else {
+            for i in [l, r] {
+                self.node(&pattern.nodes[i], node_slots[i])?;
+            }
         }
         let RelationshipLength::Variable { min, max } = rel.length else {
             return Err(QueryError::unsupported(
@@ -739,33 +788,42 @@ impl Lowering<'_> {
                 "shortestPath cannot name a relationship variable that is bound already",
             ));
         }
-        let direction = match rel.direction {
-            RelationshipDirection::LeftToRight => Direction::Out,
-            RelationshipDirection::RightToLeft => Direction::In,
+        let direction = match (rel.direction, from_left) {
+            (RelationshipDirection::LeftToRight, true)
+            | (RelationshipDirection::RightToLeft, false) => Direction::Out,
+            (RelationshipDirection::RightToLeft, true)
+            | (RelationshipDirection::LeftToRight, false) => Direction::In,
             _ => Direction::Both,
+        };
+        let (to_label, to_props) = if free_end {
+            self.node_constraints(&pattern.nodes[to])?
+        } else {
+            (None, Vec::new())
         };
         self.ops.push(Op::Shortest(Shortest {
             expand: Expand {
-                from: node_slots[l],
+                from: node_slots[from],
                 rel: rel_slot,
-                to: node_slots[r],
+                to: node_slots[to],
                 direction,
                 types,
                 props: self.props(rel.properties)?,
-                to_bound: true,
+                to_bound: !free_end,
                 rel_bound: false,
-                to_label: None,
-                to_props: Vec::new(),
+                to_label,
+                to_props,
                 distinct_from: Vec::new(),
                 hops: Some((min.unwrap_or(1), max)),
             },
             all: matches!(path.selector, PathSelector::ShortestGroups(_)),
         }));
         self.bound.insert(rel_slot);
+        self.bound.insert(node_slots[to]);
         if !self.in_optional {
             self.sure.insert(rel_slot);
+            self.sure.insert(node_slots[to]);
         }
-        self.path_variable(pattern, 0, node_slots[l], rel_slot, false);
+        self.path_variable(pattern, 0, node_slots[from], rel_slot, !from_left);
         Ok(())
     }
 

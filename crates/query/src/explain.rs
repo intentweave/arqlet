@@ -139,10 +139,22 @@ impl Cx<'_> {
                     } else {
                         ("ShortestPath", "one path, the first parent at every node")
                     };
+                    let stops = if x.to_bound {
+                        "stops at the level of the end node"
+                    } else {
+                        "one search from the start over everything it reaches, a free end node"
+                    };
                     let _ = writeln!(
                         out,
-                        "{ind}{name} (s{}){arrow}[s{}{types}{props}{range}]{arrow}(s{}) -> shortest path (breadth-first, parents; stops at the level of the end node; {how})",
-                        x.from, x.rel, x.to
+                        "{ind}{name} (s{}){arrow}[s{}{types}{props}{range}]{arrow}(s{}{}) -> shortest path (breadth-first, parents; {stops}; {how})",
+                        x.from,
+                        x.rel,
+                        x.to,
+                        if x.to_bound {
+                            String::new()
+                        } else {
+                            node_pattern(&x.to_label, &x.to_props)
+                        }
                     );
                 }
                 Op::Optional(inner) => {

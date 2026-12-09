@@ -5,8 +5,6 @@
 # begins with `walk:` is a walk that is expensive by what it means (it counts paths), listed as known.
 
 # Shapes
-plan=shortest class=budget # finding: a shortest path with a free end node (or free start) runs out of budget on a graph whose components have 20 nodes: it pairs every start with every node of the graph, not with the nodes it reaches
-plan=shortest class=heavy # finding: a shortest path from a bound node to a free end does work proportional to the nodes of the graph, not to the nodes it reaches
 plan=walk why=the-aggregation-is-not # finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path walk: no breadth-first reach for a reach list with its count
 plan=walk why=inside-optional-match-a # finding: a variable-length step inside OPTIONAL MATCH is always the path walk
 plan=walk why=min-2-edge-uniqueness hi=unbounded # finding: min >= 2 with no depth bound walks every path
@@ -21,7 +19,6 @@ plan=walk why=non-id-projection-a hi=unbounded tier=nightly # walk: a projection
 plan=walk why=an-operation-after-the hi=unbounded tier=pr # finding: an operation between the step and its projection (UNWIND after a filter) keeps the path walk
 
 # Spellings
-family=reversed-direction # finding: the search starts at the left node of the pattern: a bound node on the right is not used as the start, so one spelling costs a search from every node and the other one search (either way round)
 family=redundant-where # finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query without it is breadth first
 family=limit-is-a-prefix # finding: a query with LIMIT counts more steps than the same query without it (seen on the path walk and on a one-hop pattern behind WITH)
 family=shortest-vs-order-limit-1 # walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPath is the fast spelling and the refusal or hint a user needs

@@ -1530,27 +1530,75 @@ impl Run<'_> {
     /// parent first), which is the lexicographic order of the choices made from the end.
     fn shortest(&self, s: &Shortest, row: &Row, out: &mut Vec<Row>) -> Result<(), QueryError> {
         let x = &s.expand;
-        let (min, max) = x.hops.unwrap_or((1, None));
-        let (&Value::Node(from), &Value::Node(to)) = (&row[x.from], &row[x.to]) else {
+        let (min, _) = x.hops.unwrap_or((1, None));
+        let Value::Node(from) = row[x.from] else {
             return Ok(());
         };
         self.tick(1)?;
-        let push = |out: &mut Vec<Row>, edges: Vec<EdgeId>| -> Result<(), QueryError> {
+        let push = |out: &mut Vec<Row>, to: NodeId, edges: Vec<EdgeId>| -> Result<(), QueryError> {
             let mut next = row.clone();
             next[x.rel] = Value::List(edges.into_iter().map(Value::Edge).collect());
+            if !x.to_bound {
+                next[x.to] = Value::Node(to);
+            }
             out.push(next);
             self.within_row_limit(out.len())
         };
-        if from == to {
-            // Neo4j gives no path for a start equal to the end; a minimum of 0 asks for the path of no edges.
-            return if min == 0 {
-                push(out, Vec::new())
-            } else {
-                Ok(())
+        if x.to_bound {
+            let Value::Node(to) = row[x.to] else {
+                return Ok(());
             };
+            if from == to {
+                // Neo4j gives no path for a start equal to the end; a minimum of 0 asks for the path of no edges.
+                return if min == 0 {
+                    push(out, to, Vec::new())
+                } else {
+                    Ok(())
+                };
+            }
+            let (parents, _) = self.shortest_search(s, row, from, Some(to))?;
+            if parents.contains_key(&to) {
+                self.shortest_paths(s, &parents, from, to, &mut |edges| push(out, to, edges))?;
+            }
+            return Ok(());
         }
+        // A free end node: one search from the start gives the shortest paths to every node it reaches (#411), in the order
+        // the search finds them (the start itself first, for a minimum of 0), where one search per pair of nodes would
+        // give the same rows at the cost of the whole graph for every start.
+        let (parents, order) = self.shortest_search(s, row, from, None)?;
+        let candidates = (min == 0)
+            .then_some(from)
+            .into_iter()
+            .chain(order.iter().copied());
+        for to in candidates {
+            if !self.node_matches(to, &x.to_label, &x.to_props, row)? {
+                continue;
+            }
+            if to == from {
+                push(out, to, Vec::new())?;
+            } else {
+                self.shortest_paths(s, &parents, from, to, &mut |edges| push(out, to, edges))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The breadth-first search of [`Run::shortest`]: the parents of every node reached (the edge and the node before it;
+    /// all of them at the node's own level for `all`), and the nodes reached in the order found. With a `target` it stops
+    /// at the level that reaches it (for one path: at the moment it does).
+    #[allow(clippy::type_complexity)]
+    fn shortest_search(
+        &self,
+        s: &Shortest,
+        row: &Row,
+        from: NodeId,
+        target: Option<NodeId>,
+    ) -> Result<(HashMap<NodeId, Vec<(EdgeId, NodeId)>>, Vec<NodeId>), QueryError> {
+        let x = &s.expand;
+        let (_, max) = x.hops.unwrap_or((1, None));
         let mut parents: HashMap<NodeId, Vec<(EdgeId, NodeId)>> = HashMap::new();
         let mut dist: HashMap<NodeId, u64> = HashMap::new();
+        let mut order: Vec<NodeId> = Vec::new();
         dist.insert(from, 0);
         let mut frontier = vec![from];
         let mut depth = 0u64;
@@ -1582,7 +1630,8 @@ impl Run<'_> {
                             dist.insert(found.other, depth);
                             parents.insert(found.other, vec![(found.edge, node)]);
                             next.push(found.other);
-                            if found.other == to {
+                            order.push(found.other);
+                            if Some(found.other) == target {
                                 reached = true;
                                 if !s.all {
                                     break 'level;
@@ -1598,10 +1647,19 @@ impl Run<'_> {
             }
             frontier = next;
         }
-        if !reached {
-            return Ok(());
-        }
-        // Read the paths off, from the end back along the parents.
+        Ok((parents, order))
+    }
+
+    /// The paths from `from` to `to` (one, or all of the minimal length) read off the parents of [`Run::shortest_search`],
+    /// from the end back, each as a list of edges from the start.
+    fn shortest_paths(
+        &self,
+        s: &Shortest,
+        parents: &HashMap<NodeId, Vec<(EdgeId, NodeId)>>,
+        from: NodeId,
+        to: NodeId,
+        found: &mut dyn FnMut(Vec<EdgeId>) -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
         let mut path: Vec<EdgeId> = Vec::new();
         let mut stack: Vec<(NodeId, usize)> = vec![(to, 0)];
         while let Some(top) = stack.last_mut() {
@@ -1610,7 +1668,7 @@ impl Run<'_> {
                 let mut edges = path.clone();
                 edges.reverse();
                 self.tick(1)?;
-                push(out, edges)?;
+                found(edges)?;
                 stack.pop();
                 path.pop();
                 continue;
