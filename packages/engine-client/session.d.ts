@@ -148,6 +148,8 @@ export interface SessionMemory {
   total: number;
   nodes: number;
   perNode: number;
+  /** Provisional (#513): what the overview's result cache holds and has served; present once an overview used it. */
+  overviewCache?: { entries: number; hits: number; misses: number };
   /** From the WASM engine: the module's live heap, counted. */
   heapBytes?: number;
   /** Provisional (ADR 0024, C3), from the WASM engine: the highest live heap since the previous `memory` or `release`. */

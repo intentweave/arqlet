@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overviews: the first-picture floor measured, and a result cache for identical requests (#513, #489, provisional).** An overview session (an engine
+  session's, each lens view's) keeps the result of the layout phase of up to 4 requests (256 MiB estimated, least recently used out first) under a key of everything
+  that phase reads, and answers an identical request without it, byte for byte as recomputing (tests `overview_cache::`). It is dropped with the graph, a restore,
+  `release` of `overview`, an engine session's write, import, load, diff or batch, and when a lens view catches up with another source revision; a stale `refines` is
+  refused before it is asked; its estimate is in `memory` (`parts.overview`, a lens view's `parts.resultCache`, and `overviewCache` with entries, hits and misses). Answers are
+  unchanged. Measured under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
+  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. A hierarchy index is not built. `arqlet_model::clock::mark` records phase marks for measurements.
+
 - **Lens views: less memory (#488, provisional).** A lens definition is kept as its canonical text (shared by the registry and its
   views) and parsed when a request needs it; the first overview of a lens view no longer holds the lens's groups several times, and
   `openSource` reads `lenses` one definition at a time. 200k nodes, two lenses: the source 159 to 104 MB, the first overview's peak

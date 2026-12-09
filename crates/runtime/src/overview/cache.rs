@@ -16,7 +16,8 @@ use serde_json::Value;
 /// The most results a session keeps.
 pub(super) const MAX_ENTRIES: usize = 4;
 /// The most bytes (estimated) the results of one session may take together; a result larger than that is not kept. 256 MiB holds
-/// the whole overview of a million nodes (about 160 MB estimated); 128 MiB did not (measured, `benchmarks/results/overview-floor-20261209.md`).
+/// the whole overview of a million nodes (the estimate is 112 to 117 bytes a node at 40k and 200k, so about 130 to 150 MB at 1.15
+/// million); 128 MiB did not (measured, `benchmarks/results/overview-floor-20261209.md`).
 pub(super) const MAX_BYTES: usize = 256 << 20;
 
 /// A 128-bit digest (two independent 64-bit lanes), so that a collision is not a practical concern. Deterministic on every

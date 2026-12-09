@@ -94,7 +94,12 @@ fn main() {
             .map(|(k, v)| (k.to_string(), json!((v * 10.).round() / 10.)))
             .collect();
         let answer: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(answer["ok"], json!(true), "{}", &text[..text.len().min(300)]);
+        assert_eq!(
+            answer["ok"],
+            json!(true),
+            "{}",
+            &text[..text.len().min(300)]
+        );
         println!(
             "{}",
             json!({"step": step, "what": what, "ms": (ms * 10.).round() / 10., "answerBytes": text.len(),
@@ -132,7 +137,9 @@ fn main() {
                 let m: Value =
                     serde_json::from_str(&store.view_run(view, r#"{"op":"memory"}"#)).unwrap();
                 let _ = arqlet_model::clock::take_marks();
-                m["overviewCache"].clone()
+                let mut c = m["overviewCache"].clone();
+                c["estimatedBytes"] = m["parts"]["resultCache"].clone();
+                c
             };
             let mut ask = |what: &str, r: &Value| -> Value {
                 let t = now_ms();
@@ -176,7 +183,8 @@ fn main() {
             let (entries, hits, misses) = session.overview_cache_stats();
             println!(
                 "{}",
-                json!({"cacheAfter": {"entries": entries, "hits": hits, "misses": misses}})
+                json!({"cacheAfter": {"entries": entries, "hits": hits, "misses": misses,
+                    "estimatedBytes": session.run_value(&json!({"op": "memory"}))["parts"]["overview"]}})
             );
         }
     }
