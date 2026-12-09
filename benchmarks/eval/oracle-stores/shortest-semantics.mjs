@@ -173,11 +173,11 @@ export function classify({arqlet, relate, grafeo}) {
 
 export function errorClass(message) {
   const m = String(message);
-  if (/timed? ?out|timeout/i.test(m) && !/hop|step/i.test(m)) return 'timeout';
+  if (/\b(timed out|timeout)\b/i.test(m) && !/hop|step|budget/i.test(m)) return 'timeout';
   if (/CommonEndNodes|start and end nodes are the same/i.test(m)) return 'same-end-nodes';
   if (/syntax|parse|unexpected token|expected .* found|lexical/i.test(m)) return 'syntax';
   if (/unsupported|not supported|not implemented|unimplemented|not yet|cannot be used|does not support|unknown function|unknown procedure/i.test(m)) return 'unsupported';
-  if (/hop limit|max.?hops|step limit|steps|budget|row limit|limit/i.test(m)) return 'limit';
+  if (/hop limit|max[-_ ]?hops|step limit|work budget|row limit|exceeds? the (hop|step|row)/i.test(m)) return 'limit';
   return 'other';
 }
 
@@ -565,7 +565,9 @@ function judge(c, answer) {
     return {sig, refused: false, correct: c.expected.includes(sig), n: answer.rows.length, matched: c.expected.map((e, i) => e === sig ? i : -1).filter(i => i >= 0)};
   }
   if (c.refs) {
-    const rows = answer.rows.map(r => r.length === 2 ? r : [null, null]);
+    const bad = answer.rows.find(r => !Array.isArray(r) || r.length !== (c.batch ? 3 : 2));
+    if (bad) throw new Error(`row shape: expected ${c.batch ? 3 : 2} columns in ${c.id}, got ${JSON.stringify(bad)}`);
+    const rows = answer.rows;
     const sig = signature(c.mode, rows, c.valid);
     return {sig, refused: false, correct: c.expected.includes(sig), n: rows.length, matched: c.expected.map((e, i) => e === sig ? i : -1).filter(i => i >= 0)};
   }
@@ -634,9 +636,13 @@ async function main() {
       const sigs = Object.fromEntries(Object.keys(systems).map(k => [k, per[k].sig]));
       const cls = Object.keys(systems).length === 3 ? classify(sigs) : 'n/a';
       let finalClass = cls;
-      if (c.tieOpen && cls !== 'agree' && cls !== 'agree-refused' && !per.arqlet?.refused) finalClass = 'implementation-defined';
+      // A tie-then-filter case (shortestPath picks one of several equally short paths, a WHERE on the path filters it) is moved to
+      // implementation-defined only when Arqlet's answer is one of the reference's readings; the raw class is kept as rawClass.
+      // Cases pinned from examples/cypher with path content (no reference) are moved when Arqlet answers.
+      const tieMove = c.tags?.ambiguous ? per.arqlet?.correct === true : c.tieOpen && !per.arqlet?.refused;
+      if (tieMove && cls !== 'agree' && cls !== 'agree-refused') finalClass = 'implementation-defined';
       const sameOrder = cls === 'agree' && Object.keys(order).length === 3 ? (order.arqlet === order.relate && order.relate === order.grafeo) : null;
-      results.push({id: c.id, family: c.family, tags: c.tags ?? {}, ds: c.ds, query: c.query, params: c.params, tieOpen: !!c.tieOpen, class: finalClass, sameOrder, per, oracleStatus: c.oracleStatus});
+      results.push({id: c.id, family: c.family, tags: c.tags ?? {}, ds: c.ds, query: c.query, params: c.params, tieOpen: !!c.tieOpen, rawClass: cls, class: finalClass, sameOrder, per, oracleStatus: c.oracleStatus});
       if (++done % 500 === 0) console.error(`${done}/${cases.length}`);
     }
   }
@@ -698,6 +704,9 @@ export function report(results, meta) {
       L.push(`| ${f} | ${list.length} | ${names.map(cell).join(' | ')} |`);
     }
   }
+  const raw = results.filter(r => r.rawClass === 'arqlet-deviates').length;
+  const moved = results.filter(r => r.rawClass !== r.class);
+  L.push('', `Before the tie override: ${raw} arqlet-deviates; ${moved.length} cases moved to implementation-defined (${moved.filter(r => r.rawClass === 'arqlet-deviates').length} of them from arqlet-deviates). The claim that Arqlet is never wrong rests on the reference tables (right / wrong columns), not on the classes.`);
   const diff = results.filter(r => !['agree', 'agree-refused'].includes(r.class));
   const order = results.filter(r => r.sameOrder !== null);
   L.push('', `Row order (information): of ${order.length} cases where all three agree and answer, ${order.filter(r => r.sameOrder).length} have the same row order in all three.`);

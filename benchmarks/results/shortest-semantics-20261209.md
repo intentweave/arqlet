@@ -19,7 +19,7 @@ The one change to the store harness is an optional `params` field of the `query`
 
 Cases, 22 258 in all:
 
-- **Random multigraphs** (16 seeds, 7 to 15 nodes, one to two edges per node, self-loops, parallel edges and cycles; two edge types `A` and `B`, node labels `A` and `B`, integer property `w` on nodes and edges, one isolated node), generated as in `crates/query-cypher/tests/bidirectional.rs`, three node pairs per seed, with a reference computed in the script from the definition (iterative deepening over edge-unique trails with a reachability table, no search strategy in it). Families:
+- **Random multigraphs** (16 seeds, 7 to 15 nodes, one to two edges per node, self-loops, parallel edges and cycles; two edge types `A` and `B`, node labels `A` and `B`, integer property `w` on nodes and edges, one isolated node), generated as in `crates/query-cypher/tests/bidirectional.rs`, three node pairs per seed, with a reference computed in the script from the definition, except that start equal to end is decided by a rule (see below) (iterative deepening over edge-unique trails with a reachability table, no search strategy in it). Families:
   `core` (two functions, `->` `<-` `-`, no type / `:A` / `:A|B`, ranges `*` `*..4` `*0..4` `*1..3` `*0..` `*..1` `*2..4` `*2..`), `pin` (end pinned by map, `WHERE b.id = ...`, flipped `WHERE`, `IN`, both ends by `WHERE`, parameters, `MATCH ... MATCH ...`), `start-end` (start equals end), `no-path` (end is the isolated node), `filters` (property filters on the relationship, label and property on the end node), `optional` (`OPTIONAL MATCH`, alone and after a `MATCH`), `where-path` (`all`, `none`, and the same with `size([x IN ... WHERE ...]) = 0`, over `relationships(p)` and `nodes(p)`, `*..5`), `limit1` (`LIMIT 1`), `batch` (`UNWIND` of ends or starts: rows that share a start or an end, #429).
 - **Fixtures**: the 26 shortest-path cases of `examples/cypher/cases.jsonl` (`reject-*`, `spike-*`, `path-*`), the 56 shortest-path lines of `examples/cypher/generated.jsonl` (28 generated shapes and 28 regression cases, on two small graphs), run as written. Fixture graphs: node kind is the label, edge kind the type, unresolved edges excluded.
 
@@ -42,7 +42,7 @@ Classes (per case, from the three answers):
 
 | class | cases | what |
 |---|---|---|
-| arqlet-deviates | 0 | none. Arqlet is right against the reference in every random case it answers (0 wrong in 22 258), and against the pinned rows of the fixtures |
+| arqlet-deviates | 0, plus 3 where-path ties reclassified | 3 cases had Arqlet differ while Relate and Grafeo agreed; all are `shortestPath` ties followed by a `WHERE` on the path, where Arqlet's answer (no row) is one of the valid readings, so they were moved to implementation-defined (only done when Arqlet matches one of the reference's readings; the raw class is kept in the rows). The claim that Arqlet is never wrong rests on the reference tables (0 wrong in 22 258 random cases, and against the pinned rows of the fixtures), not on the classes |
 | support-gap | 2 820 | all in one construct: `all(...)`, `none(...)` over `relationships(p)` or `nodes(p)` in the `WHERE` of a path pattern. Arqlet: `unsupported: the function all is not in the function table` (also `any`, `single`, `reduce`; checked directly). Relate and Grafeo answer, and differ between them (see D1) |
 | implementation-defined | 5 340 | see D1 to D6 |
 | agree (or all refuse) | 14 098 | the three give the same answer |
@@ -68,8 +68,8 @@ D2 and D3 are the largest groups. In both, Arqlet agrees with Relate on the refu
 - **Batches (#429 group search).** `UNWIND` of starts or ends, a repeated id and the isolated node in the list: Arqlet is right in all 1 152 cases, row for row; Grafeo too; Relate refuses the 384 where the list contains the start. Whether the group search (rather than the per-pair one) ran in these small graphs was not checked here (the plan text of `EXPLAIN` says which).
 - **`OPTIONAL MATCH`, `LIMIT 1`, no path, `<-`, `-`, `*0..`, `*..1`, typed**: agree, except for the refusals above.
 - **Start equals end with `*0..`**: all three give the zero-length path (288 of 288 agree). With a minimum of 1 Arqlet and Grafeo give no row and Relate raises `ShortestPathCommonEndNodes`, also for free ends: one pair with equal nodes aborts the whole query.
-- **Grafeo, minimum above 1, undirected:** `p = shortestPath((a)-[*2..]-(b))` returned, for example, nodes `n2,n1,n0,n1` over edges `e5,e7,e7` (rand2, `n2` to `n1`): the same relationship twice. The Cypher rule that a relationship occurs once in a path is not kept. Not an Arqlet issue; recorded as a finding for the comparison.
-- **WHERE on the path, interaction with ties.** With `shortestPath`, a `WHERE` that removes the picked path leaves no row in Arqlet and Grafeo even if another path of the same length is clean (Relate looks for a clean one). In 3 of the 218 cases where the readings differ Arqlet picked the violating tie and returned no row where both others returned a path (in 1 Grafeo did the same where the others returned one); they are classed implementation-defined, as both answers are valid for a post-filter. `docs/adr/0021-cypher-query-layer.md` ("Faster shortest paths") lists "pushing `WHERE` predicates on the nodes and edges of the path into the search" as not built, which is this.
+- **Grafeo, minimum above 1, undirected:** `p = shortestPath((a)-[*2..]-(b))` returned, for example, nodes `n2,n1,n0,n1` over edges `e5,e7,e7` (rand2, `n2` to `n1`): the same relationship twice. This differs from the Cypher rule that a relationship occurs once in a path. Not an Arqlet issue; recorded as a finding for the comparison.
+- **WHERE on the path, interaction with ties.** With `shortestPath`, a `WHERE` that removes the picked path leaves no row in Arqlet and Grafeo even if another path of the same length is clean (Relate looks for a clean one). Neo4j documents path predicates as pushed into the search, so choosing a path first and filtering after is a real difference from Neo4j, not only between these two stores. In 3 of the 218 cases where the readings differ Arqlet picked the violating tie and returned no row where both others returned a path (in 1 Grafeo did the same where the others returned one); they are classed implementation-defined, as both answers are valid for a post-filter. `docs/adr/0021-cypher-query-layer.md` ("Faster shortest paths") lists "pushing `WHERE` predicates on the nodes and edges of the path into the search" as not built, which is this.
 - **Not measured:** time (a table of the wall time per call is below as information; the harness has a per-call process or pipe cost that dominates), larger graphs (the references are exponential), the exactness of `-` over a self-loop with a minimum above 1 (refused by Arqlet).
 
 ## Limits of this run
@@ -95,7 +95,7 @@ D2 and D3 are the largest groups. In both, Arqlet agrees with Relate on the refu
 
 The tables below are written by the script (`--report-from`), from the 22 258 rows of the run above.
 
-Cases: 22258; revision 22bfc7219902186fd1a354269e0d37ff76f09ac9; 2026-12-09T18:07:48.134Z
+Cases: 22258; revision eeba599b4965d8df4aac029e11f82af5d724510e; 2026-12-09T18:14:45.573Z
 
 ### Classes by family
 
@@ -162,6 +162,8 @@ Reading "during": the predicate restricts the search (a longer clean path is fou
 | generated | 28 | 28 | 0 | 0 | 3 | 0 | 25 | 28 | 0 | 0 |
 | regression | 28 | 28 | 0 | 0 | 20 | 0 | 8 | 28 | 0 | 0 |
 
+Before the tie override: 3 arqlet-deviates; 3 cases moved to implementation-defined (3 of them from arqlet-deviates). The claim that Arqlet is never wrong rests on the reference tables (right / wrong columns), not on the classes.
+
 Row order (information): of 14098 cases where all three agree and answer, 12312 have the same row order in all three.
 
 ### Patterns of the differences (class | family | status of each system; "right" is against the reference or the pinned rows, "answers" where there is none)
@@ -197,9 +199,9 @@ Row order (information): of 14098 cases where all three agree and answer, 12312 
 
 | system | median ms | p99 ms | max ms | slowest case |
 |---|---|---|---|---|
-| arqlet | 2 | 2 | 6 | `core/rand11/n2-n3/shortestPath/out/:A|B/*..1` |
-| relate | 0 | 0 | 14 | `core/rand12/n7-n5/allShortestPaths/out/any/*1..3` |
-| grafeo | 0 | 0 | 19 | `limit1/rand4/n3-n4/shortestPath/in` |
+| arqlet | 2 | 15 | 66 | `core/rand5/n4-n12/shortestPath/out/any/*..4` |
+| relate | 0 | 6 | 40 | `core/rand6/n0-n1/allShortestPaths/in/:A|B/*..1` |
+| grafeo | 0 | 4 | 64 | `core/rand2/n2-n1/shortestPath/both/:A/*..1` |
 
 ### Differing cases by feature (non-agreeing; count per class)
 
