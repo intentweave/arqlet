@@ -12,7 +12,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   before it reached the end (a graph where it did: 20 000 000 steps and no answer against 85 050 steps; see
   `benchmarks/results/query-traversal-313-20261209.md`). Which path `LIMIT 1` keeps is unspecified by the language without
   an `ORDER BY`; it is now a path of the fewest edges to the first end node found (as `shortestPath` gives), no longer the
-  walk's first. A path that returns to its start still comes from the walk. And `MATCH p = (a)-[*1..n]-(b) UNWIND
+  walk's first. A path that returns to its start comes from the walk, only when the search finds no other end. And `MATCH p = (a)-[*1..n]-(b) UNWIND
   relationships(p) AS e RETURN DISTINCT ...` (a projection of `p` that nothing reads, then the `UNWIND`) goes breadth first as
   `UNWIND r AS e` does, with the same rows. When the work budget stops a path walk, the error names `shortestPath` and
   `UNWIND r AS e`, and the plan text names them for a step that walks. `min` 2 and more, a closed trail back to the start

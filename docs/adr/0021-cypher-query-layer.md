@@ -744,7 +744,7 @@ aggregation, `LIMIT k` with `k` above 1 and `min` 2 and more keep the walk, whos
 text says which: `first path of a LIMIT 1`, or `path walk` with the reason). The edge-reach step of #404 also accepts the
 spelling `p = (a)-[*1..n]-(b) UNWIND relationships(p) AS e` (`edge_reach_shape`): the projection of the path is not built, so `p`
 must be read by nothing after it. A path walk that ends on the work budget says in its error that `shortestPath` finds one path
-between two nodes and `UNWIND r AS e` gives the edges of a reach set. Tests: `crates/query-cypher/tests/first_path.rs`,
+between two nodes and `UNWIND r AS e` gives the edges of a reach set. A `WHERE` condition that errors on some node may raise its error in another order than the walk does, because the order of the rows is open. The search may stop at the hop limit of an unbounded `*` slightly earlier or later than the walk, as `shortestPath` does. Tests: `crates/query-cypher/tests/first_path.rs`,
 oracle cases `path-37` to `path-39`; measurement `benchmarks/results/query-traversal-313-20261209.md`.
 
 **Addendum (#416, #413, #417, provisional): steps are the work; first-k; edge count.** Every seek (equality, range, `STARTS WITH`, `IN`,

@@ -806,6 +806,17 @@ fn expr(e: &Expr) -> String {
     }
 }
 
+/// Whether `plan.ops[i]` is a projection of a path or an `UNWIND` that the breadth-first reach of the edges takes into the
+/// variable-length step before it (#404, #313).
+fn fused_into_step(plan: &Plan, i: usize) -> bool {
+    (1..=2).any(|back| {
+        i >= back
+            && matches!(plan.ops[i - back], Op::Expand(_))
+            && edge_reach_shape(plan, i - back).is_some_and(|(at, _)| at >= i)
+            && edge_reach_decision(plan, i - back, true).is_ok()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,15 +880,4 @@ mod tests {
         let text = explain(&plan(false), &Empty, &BTreeMap::new());
         assert!(text.contains("every path is returned"), "{text}");
     }
-}
-
-/// Whether `plan.ops[i]` is a projection of a path or an `UNWIND` that the breadth-first reach of the edges takes into the
-/// variable-length step before it (#404, #313).
-fn fused_into_step(plan: &Plan, i: usize) -> bool {
-    (1..=2).any(|back| {
-        i >= back
-            && matches!(plan.ops[i - back], Op::Expand(_))
-            && edge_reach_shape(plan, i - back).is_some_and(|(at, _)| at >= i)
-            && edge_reach_decision(plan, i - back, true).is_ok()
-    })
 }

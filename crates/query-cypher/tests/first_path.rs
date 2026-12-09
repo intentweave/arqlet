@@ -177,8 +177,18 @@ fn limit_one(src: &mut Source) -> Outcome {
     let (b, _) = run(&all, &g, Limits::default());
     let (a, b) = match (a, b) {
         (Ok(a), Ok(b)) => (a, b),
-        // The unbounded `*` stops at the hop limit when a path could go on: both may say so, in different places.
-        (Err(_), _) | (_, Err(_)) => return Ok(()),
+        // The unbounded `*` stops at the hop limit where a path could go on, and the search may reach it a little earlier or
+        // later than the walk (as `shortestPath` does): the only error allowed.
+        (Err(class), b) => {
+            if max.is_none() && class == ErrorClass::Limit {
+                return Ok(());
+            }
+            return Err(format!(
+                "{fast}\n the search failed ({class:?}), the walk gave {:?}",
+                b.map(|r| r.len())
+            ));
+        }
+        (Ok(_), Err(_)) => return Ok(()), // the walk ran out of its hop limit or budget
     };
     if a.len() != b.len().min(1) {
         return Err(format!(
@@ -462,5 +472,33 @@ fn a_limit_one_that_may_drop_the_first_path_keeps_the_walk() {
     ] {
         let text = plan_text(q, &g);
         assert!(!text.contains("first path of a LIMIT 1"), "{q}\n{text}");
+    }
+}
+
+#[test]
+fn a_limit_parameter_of_one_is_resolved_alike_by_explain_and_the_executor() {
+    let (g, target) = funnel(500);
+    let q = format!("MATCH p = (a {{id: 'n0'}})-[*1..8]-(b {{id: 'n{target}'}}) RETURN p LIMIT $k");
+    let plan = lower(&q).unwrap();
+    for (k, first) in [(1, true), (2, false)] {
+        let params = BTreeMap::from([("k".to_string(), Value::Int(k))]);
+        let text = explain(&plan, &g, &params);
+        assert_eq!(
+            text.contains("first path of a LIMIT 1"),
+            first,
+            "k = {k}\n{text}"
+        );
+        let limits = Limits {
+            max_steps: 200_000,
+            ..Limits::default()
+        };
+        let (r, steps) = execute_counted(&plan, &g, &params, limits, false);
+        if first {
+            assert_eq!(r.unwrap().0.rows.len(), 1);
+            assert!(steps < 20_000, "{steps} steps");
+        } else {
+            // The walk of this graph does not finish within the small budget.
+            assert_eq!(r.unwrap_err().class, ErrorClass::Limit, "k = {k}");
+        }
     }
 }
