@@ -5,6 +5,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`.
+
 ## 0.14.1 — 2026-12-07
 
 A packaging release: the npm packages of 0.14.0 were not published, because a test of `@arqlet/node` (`cache.test.mjs`)

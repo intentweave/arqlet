@@ -1,6 +1,7 @@
 //! Import, bounded view selection and revision-checked editing.
 #[cfg(test)]
 use arqlet_model::math::PortableMath;
+pub(crate) mod batch;
 pub mod bookmark;
 pub mod budget;
 /// Provisional (phase timings): the clock a host installs for `timings: true` (`arqlet_model::clock`).
