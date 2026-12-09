@@ -1,0 +1,10 @@
+{"nodes":200000,"what":"before opening","heapMB":0,"peakMB":0,"rssMB":2.1,"footprintMB":2}
+{"nodes":200000,"what":"source opened","heapMB":103.6,"peakMB":306.4,"rssMB":372.8,"footprintMB":246,"edges":300000}
+{"nodes":200000,"what":"lens tree opened","heapMB":103.6,"peakMB":103.6,"rssMB":372.9,"footprintMB":246}
+{"nodes":200000,"what":"lens tree laid out","heapMB":161.3,"peakMB":258.1,"rssMB":510.6,"footprintMB":284,"ms":13069,"parts":{"drawingText":16474962,"groupedSource":5940720,"hierarchy":32557856,"hierarchyKey":747,"lastOptions":747,"lensDefinition":0,"overviewGraph":0,"overviewRequest":1282,"places":5520000,"queryCache":0,"sessionLenses":0,"snapshotAndRest":0},"estimated":60496314}
+{"nodes":200000,"what":"lens both opened","heapMB":161.3,"peakMB":161.3,"rssMB":510.7,"footprintMB":285}
+{"nodes":200000,"what":"lens both laid out","heapMB":223.6,"peakMB":333.8,"rssMB":669.7,"footprintMB":444,"ms":13253,"parts":{"drawingText":17385564,"groupedSource":7938500,"hierarchy":34216746,"hierarchyKey":747,"lastOptions":747,"lensDefinition":0,"overviewGraph":0,"overviewRequest":1282,"places":5760000,"queryCache":0,"sessionLenses":0,"snapshotAndRest":0},"estimated":65303586}
+{"nodes":200000,"what":"lens views closed","heapMB":103.6,"peakMB":223.6,"rssMB":669.7,"footprintMB":444}
+{"nodes":200000,"what":"source closed","heapMB":0,"peakMB":103.6,"rssMB":669.8,"footprintMB":444}
+{"nodes":200000,"what":"trimMemory()","platformHasTrim":true}
+{"nodes":200000,"what":"after trimMemory","heapMB":0,"peakMB":0,"rssMB":669.8,"footprintMB":444}

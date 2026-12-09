@@ -42,6 +42,42 @@ use serde::Deserialize;
 /// The version of the snapshot's form.
 pub const SNAPSHOT_VERSION: u64 = 1;
 
+/// Provisional (#488): a lens definition as the source's registry and its views keep it: the canonical text of the definition and
+/// its key, not a JSON value (a value of a lens's groups costs about five times its text; the text is parsed when a request needs
+/// the value, and the parse is dropped with the request).
+#[derive(Debug)]
+pub struct LensDef {
+    text: Box<str>,
+    key: String,
+}
+
+impl LensDef {
+    /// The definition in its canonical form.
+    pub fn new(definition: &Value) -> Self {
+        let text = canonical(definition).to_string();
+        let key = format!("{:016x}", arqlet_model::ids::hash_id(&text));
+        LensDef {
+            text: text.into_boxed_str(),
+            key,
+        }
+    }
+
+    /// The key of the definition (`Source::lens_key` of its value).
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The definition as a value (a parse of the kept text).
+    pub fn to_value(&self) -> Value {
+        serde_json::from_str(&self.text).unwrap_or(Value::Null)
+    }
+
+    /// The heap the definition holds.
+    pub fn heap_bytes(&self) -> usize {
+        self.text.len() + self.key.capacity()
+    }
+}
+
 /// What a lens view holds besides its state: provisional.
 #[derive(Default)]
 pub(crate) struct LensDrawing {
@@ -96,7 +132,7 @@ impl Source {
     }
 
     /// The registered lenses, name to definition.
-    pub fn lenses(&self) -> &std::collections::BTreeMap<String, Arc<Value>> {
+    pub fn lenses(&self) -> &std::collections::BTreeMap<String, Arc<LensDef>> {
         &self.lenses
     }
 
@@ -142,7 +178,39 @@ impl Source {
                 self.lenses.remove(name);
             } else {
                 self.lenses
-                    .insert(name.clone(), Arc::new(canonical(definition)));
+                    .insert(name.clone(), Arc::new(LensDef::new(definition)));
+            }
+        }
+        Ok(self.lens_keys())
+    }
+
+    /// `set_lenses` for the lenses as text (`openSource`): one definition is parsed at a time and kept as its text, so the source
+    /// never holds the request's lenses as a value (#488). The same checks and the same answer; one refused changes nothing.
+    pub(crate) fn set_lenses_text(
+        &mut self,
+        given: &serde_json::value::RawValue,
+    ) -> Result<Value, String> {
+        let map: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+            serde_json::from_str(given.get()).map_err(|_| "`lenses` must map a name to a lens")?;
+        let mut ready: Vec<(String, Option<Arc<LensDef>>)> = Vec::new();
+        for (name, text) in map {
+            let definition: Value = serde_json::from_str(text.get()).map_err(|e| e.to_string())?;
+            if definition.is_null() {
+                ready.push((name, None));
+                continue;
+            }
+            let kept = LensDef::new(&definition);
+            crate::overview::check_lens_owned(&name, definition)?;
+            ready.push((name, Some(Arc::new(kept))));
+        }
+        for (name, kept) in ready {
+            match kept {
+                Some(kept) => {
+                    self.lenses.insert(name, kept);
+                }
+                None => {
+                    self.lenses.remove(&name);
+                }
             }
         }
         Ok(self.lens_keys())
@@ -152,7 +220,7 @@ impl Source {
         let keys: serde_json::Map<String, Value> = self
             .lenses
             .iter()
-            .map(|(name, d)| (name.clone(), json!(Self::lens_key(d))))
+            .map(|(name, d)| (name.clone(), json!(d.key())))
             .collect();
         json!({"ok": true, "lenses": keys, "sourceRevision": self.revision})
     }
@@ -212,7 +280,7 @@ impl View {
         let (definition, embedded) = match given {
             Some(given @ Value::Object(_)) => {
                 crate::overview::check_lens(name, given).map_err(failed)?;
-                (Arc::new(canonical(given)), true)
+                (Arc::new(LensDef::new(given)), true)
             }
             Some(Value::Bool(true)) => (Self::registered_lens(source, name)?, true),
             Some(_) => {
@@ -236,7 +304,7 @@ impl View {
             catch_up,
             layout_on,
             lens: Some(json!(name)),
-            lens_key: Some(Source::lens_key(definition)),
+            lens_key: Some(definition.key().to_string()),
             lens_def: Some(Arc::clone(definition)),
             lens_embedded: embedded,
             selection: request.get("selection").filter(|s| !s.is_null()).cloned(),
@@ -284,7 +352,7 @@ impl View {
     }
 
     /// A lens of the source's registry, by name.
-    fn registered_lens(source: &Source, name: &str) -> Result<Arc<Value>, Value> {
+    fn registered_lens(source: &Source, name: &str) -> Result<Arc<LensDef>, Value> {
         source.lenses.get(name).map(Arc::clone).ok_or_else(|| {
             failed(format!(
                 "Lens {name} is not registered at the source (register it with `openSource({{lenses}})` or the source operation `lenses`, or give the definition as `lensDef`)"
@@ -298,7 +366,7 @@ impl View {
     pub(super) fn lens_of_descriptor(
         source: &Source,
         map: &serde_json::Map<String, Value>,
-    ) -> Result<Option<(Value, String, Arc<Value>)>, Value> {
+    ) -> Result<Option<(Value, String, Arc<LensDef>)>, Value> {
         let (Some(key), Some(name)) = (
             map.get("lensKey").and_then(Value::as_str),
             map.get("lens").and_then(Value::as_str),
@@ -319,17 +387,17 @@ impl View {
             return Ok(Some((
                 json!(name),
                 key.to_string(),
-                Arc::new(canonical(definition)),
+                Arc::new(LensDef::new(definition)),
             )));
         }
         let definition = source
             .lenses
             .get(name)
             .ok_or_else(|| failed(format!("Lens {name} is not registered at the source")))?;
-        if Source::lens_key(definition) != key {
+        if definition.key() != key {
             return Err(failed(format!(
                 "The lens {name} of the source is not the one the descriptor was made with (key {}, the descriptor has {key})",
-                Source::lens_key(definition)
+                definition.key()
             )));
         }
         Ok(Some((json!(name), key.to_string(), Arc::clone(definition))))
@@ -342,7 +410,7 @@ impl View {
         }
         if self.state.lens_embedded {
             if let Some(definition) = &self.state.lens_def {
-                map.insert("lensDef".into(), (**definition).clone());
+                map.insert("lensDef".into(), definition.to_value());
             }
         }
         if let Some(overview) = &self.state.overview {
@@ -354,6 +422,37 @@ impl View {
         if let Some(depth) = self.state.depth {
             map.insert("depth".into(), json!(depth));
         }
+    }
+
+    /// Provisional (#488): `lens_heap` part by part (estimated bytes by structure).
+    pub(super) fn lens_parts(&self, source: &Source) -> Value {
+        let graph = source.graph();
+        let mut parts = serde_json::Map::new();
+        for (name, bytes) in self.session.lens_heap_parts(Some(&graph)) {
+            parts.insert(name.into(), json!(bytes));
+        }
+        parts.insert(
+            "drawingText".into(),
+            json!(self
+                .lens
+                .as_ref()
+                .and_then(|l| l.drawing.as_ref())
+                .map_or(0, String::capacity)),
+        );
+        parts.insert(
+            "lensDefinition".into(),
+            json!(self
+                .state
+                .lens_def
+                .as_ref()
+                .filter(|d| Arc::strong_count(d) == 1)
+                .map_or(0, |d| d.heap_bytes())),
+        );
+        parts.insert(
+            "overviewRequest".into(),
+            json!(self.state.overview.as_ref().map_or(0, crate::memory::value)),
+        );
+        Value::Object(parts)
     }
 
     /// The weight of what a lens view holds beside the source's graph.
@@ -370,7 +469,7 @@ impl View {
                 .lens_def
                 .as_ref()
                 .filter(|d| Arc::strong_count(d) == 1)
-                .map_or(0, |d| crate::memory::value(d))
+                .map_or(0, |d| d.heap_bytes())
             + self.state.overview.as_ref().map_or(0, crate::memory::value)
     }
 
@@ -511,17 +610,22 @@ impl View {
                 map.remove("focus");
             }
         }
-        let mut definition = self.state.lens_def.as_deref().cloned();
+        // The definition is parsed from its kept text and handed over by value (#488): the request never holds a copy of it, and
+        // the parse is gone with the request.
+        let lens_name = name.as_str().unwrap_or_default().to_string();
+        let mut definition = self.state.lens_def.as_ref().map(|d| d.to_value());
         if let (Some(cut), Some(definition)) = (cut, definition.as_mut()) {
             // The smaller of the lens's own cut and the view's.
             let own = definition["depth"].as_u64().unwrap_or(u64::MAX);
             definition["depth"] = json!(own.min(cut));
         }
-        full["lenses"] = json!({ name.as_str().unwrap_or_default(): definition });
         let lens = self.lens.as_mut().expect("a lens view has its drawing");
         let sent = lens.graph_sent == source.graph_version && !lens.needs_graph;
         let graph = (!sent).then(|| source.graph());
-        let text = self.session.run_overview_shared(&full, graph).to_string();
+        let text = self
+            .session
+            .run_overview_shared(&full, graph, definition.map(|d| (lens_name.as_str(), d)))
+            .to_string();
         let lens = self.lens.as_mut().expect("a lens view has its drawing");
         #[derive(Deserialize)]
         struct Answer<'a> {
@@ -656,14 +760,14 @@ impl View {
             "source": source.snapshot_source(full),
             "descriptor": self.descriptor(source),
             "viewKey": self.key,
-            "lens": {"name": self.state.lens, "key": self.state.lens_key, "definition": self.state.lens_def.as_deref()},
+            "lens": {"name": self.state.lens, "key": self.state.lens_key, "definition": self.state.lens_def.as_ref().map(|d| d.to_value())},
             "overview": {"state": state, "drawing": drawing},
         });
         if full {
             let lenses: serde_json::Map<String, Value> = source
                 .lenses
                 .iter()
-                .map(|(n, d)| (n.clone(), (**d).clone()))
+                .map(|(n, d)| (n.clone(), d.to_value()))
                 .collect();
             snapshot["lenses"] = Value::Object(lenses);
         }
@@ -747,10 +851,10 @@ impl View {
             Some(_) => return Err(bad("the descriptor's lensDef must be a lens definition")),
         };
         if let Some(held) = source.lenses.get(name).filter(|_| !embedded) {
-            if Source::lens_key(held) != key {
+            if held.key() != key {
                 return Err(failed(format!(
                     "The lens {name} of the source is not the one of the snapshot (key {}, the snapshot has {key}): another definition under the same name",
-                    Source::lens_key(held)
+                    held.key()
                 )));
             }
         }
@@ -769,7 +873,7 @@ impl View {
             .lenses
             .get(name)
             .filter(|_| !embedded)
-            .map_or_else(|| Arc::new(canonical(definition)), Arc::clone);
+            .map_or_else(|| Arc::new(LensDef::new(definition)), Arc::clone);
         let state = Self::state_of_lens(descriptor, name, &key, shared, revision)?;
         let state_overview = &snap["overview"]["state"];
         let drawing = snap["overview"].get("drawing").filter(|d| !d.is_null());
@@ -829,7 +933,7 @@ impl View {
         map: &serde_json::Map<String, Value>,
         name: &str,
         key: &str,
-        definition: Arc<Value>,
+        definition: Arc<LensDef>,
         revision: u64,
     ) -> Result<ViewState, Value> {
         const KNOWN: [&str; 12] = [
@@ -857,10 +961,10 @@ impl View {
             )));
         }
         let embedded = map.contains_key("lensDef");
-        if embedded && Source::lens_key(&definition) != key {
+        if embedded && definition.key() != key {
             return Err(failed(format!(
                 "The lens {name} of the descriptor is not the one its key names (`lensKey` {key}, the definition has {})",
-                Source::lens_key(&definition)
+                definition.key()
             )));
         }
         Ok(ViewState {

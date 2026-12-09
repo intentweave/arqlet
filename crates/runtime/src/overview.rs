@@ -680,7 +680,7 @@ pub fn overview_response(v: &Value, threads: usize) -> Value {
 pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String> {
     let graph = graph_of(v)?;
     let lensed;
-    let v = match resolve_lens(v, None)?.0 {
+    let v = match resolve_lens(v, None, None)?.0 {
         Some(resolved) => {
             lensed = resolved;
             &lensed
@@ -712,6 +712,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
 fn resolve_lens(
     v: &Value,
     known: Option<&Value>,
+    own: Option<(&str, Value)>,
 ) -> Result<(Option<Value>, Option<Value>), String> {
     if v.get("options").is_some_and(|o| !o.is_object()) {
         return Err("Overview options must be an object".into());
@@ -729,10 +730,18 @@ fn resolve_lens(
     let Some(name) = lens else {
         return Ok((None, given));
     };
-    let definition = given
+    // Provisional (#488): `own` is the one lens a lens view hands over by reference (no copy of its groups in the request).
+    // Its groups are moved into the request, not copied.
+    let (own_def, mut own_groups) = match own {
+        Some((n, mut d)) if given.is_none() && n == name => {
+            let groups = d.as_object_mut().and_then(|m| m.remove("groups"));
+            (Some(d), groups)
+        }
+        _ => (None, None),
+    };
+    let definition = own_def
         .as_ref()
-        .or(known)
-        .and_then(|l| l.get(name))
+        .or_else(|| given.as_ref().or(known).and_then(|l| l.get(name)))
         .ok_or_else(|| format!("Overview lens {name} is not among the lenses"))?;
     let definition = definition.as_object().ok_or_else(|| {
         format!("Overview lens {name} must be an object {{groups?, options?, configSet?, intent?, depth?}}")
@@ -746,6 +755,10 @@ fn resolve_lens(
         ));
     }
     let mut resolved = without_graph(v);
+    // The lenses of the request were read; nothing after this looks at them (they hold the groups once more).
+    if let Some(map) = resolved.as_object_mut() {
+        map.remove("lenses");
+    }
     if !resolved["options"].is_object() {
         resolved["options"] = json!({});
     }
@@ -756,13 +769,16 @@ fn resolve_lens(
             .ok_or_else(|| format!("Overview lens {name}: options must be an object"))?;
         from_lens.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
-    if let Some(groups) = definition.get("groups") {
+    if let Some(groups) = own_groups
+        .take()
+        .or_else(|| definition.get("groups").cloned())
+    {
         if from_lens.contains_key("groups") {
             return Err(format!(
                 "Overview lens {name} gives groups twice (groups and options.groups)"
             ));
         }
-        from_lens.insert("groups".into(), groups.clone());
+        from_lens.insert("groups".into(), groups);
     }
     // `depth` (ADR 0034): the groups below that depth fold into their ancestor, so a node stays a direct child of the
     // group at the cut (0: no groups at all). Cut before the groups are read, so that `compressGroups` runs after.
@@ -820,8 +836,12 @@ fn resolve_lens(
 
 /// Provisional (#430): whether `definition` is a lens ADR 0034 reads (its keys, its options and depth), as `resolve_lens` checks it.
 pub(crate) fn check_lens(name: &str, definition: &Value) -> Result<(), String> {
-    let lenses = json!({ name: definition });
-    resolve_lens(&json!({"lens": name, "lenses": lenses}), None).map(|_| ())
+    check_lens_owned(name, definition.clone())
+}
+
+/// Provisional (#488): `check_lens` for a definition the caller has no further use for (no copy of its groups is made).
+pub(crate) fn check_lens_owned(name: &str, definition: Value) -> Result<(), String> {
+    resolve_lens(&json!({"lens": name}), None, Some((name, definition))).map(|_| ())
 }
 
 /// Provisional (#376): the places (`x`, `y`, `r`, as answered) of an overview's last layout, as numbers (a JSON value of them costs
@@ -1056,7 +1076,7 @@ fn hierarchy_of(
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
-        Some(g) => serde_json::from_value(g.clone()).map_err(|e| {
+        Some(g) => serde::Deserialize::deserialize(g).map_err(|e: serde_json::Error| {
             format!(
                 "Overview option groups must map node ids to a path (or, for several groups, a list of paths) whose steps are a name or {{id, label?}} (no other keys): {e}"
             )
@@ -1115,6 +1135,8 @@ fn hierarchy_of(
         &others,
         compress,
     )?;
+    // The groups are in the graph now: do not hold them through the clustering (#488).
+    drop((groups, others));
     let base = overview::hierarchy(&graph);
     let hubs = crate::hubs_of(&hubs);
     if let Some(places) = places_of(v)? {
@@ -1648,6 +1670,42 @@ impl OverviewSession {
                 .map_or(0, |(a, b, _)| crate::memory::value(a) + b.heap_bytes())
     }
 
+    /// Provisional (#488): the parts of `heap_estimate_beside`, by name (the sum is its value).
+    pub fn heap_parts_beside(
+        &self,
+        shared: Option<&std::sync::Arc<Graph>>,
+    ) -> Vec<(&'static str, usize)> {
+        let (key, grouped, hierarchy) =
+            self.hierarchy.as_ref().map_or((0, 0, 0), |(o, g, h, _)| {
+                (
+                    crate::memory::value(o),
+                    g.heap_bytes(),
+                    crate::memory::hierarchy(h),
+                )
+            });
+        let (last, places) = self.last.as_ref().map_or((0, 0), |(a, b, _)| {
+            (crate::memory::value(a), b.heap_bytes())
+        });
+        vec![
+            (
+                "overviewGraph",
+                self.graph
+                    .as_ref()
+                    .filter(|g| !shared.is_some_and(|s| std::sync::Arc::ptr_eq(s, g)))
+                    .map_or(0, |g| crate::memory::graph(g)),
+            ),
+            ("hierarchyKey", key),
+            ("groupedSource", grouped),
+            ("hierarchy", hierarchy),
+            (
+                "sessionLenses",
+                self.lenses.as_ref().map_or(0, crate::memory::value),
+            ),
+            ("lastOptions", last),
+            ("places", places),
+        ]
+    }
+
     /// Whether the session has a graph for an overview.
     pub fn is_open(&self) -> bool {
         self.graph.is_some()
@@ -1689,12 +1747,24 @@ impl OverviewSession {
         graph: Option<std::sync::Arc<Graph>>,
         threads: usize,
     ) -> Value {
+        self.run_arc_lens(v, graph, threads, None)
+    }
+
+    /// Provisional (#488): `run_arc` for a lens view: the view's lens (`name`, definition) is given by reference, so the request
+    /// does not hold a copy of the definition (its groups are most of the request's weight).
+    pub fn run_arc_lens(
+        &mut self,
+        v: &Value,
+        graph: Option<std::sync::Arc<Graph>>,
+        threads: usize,
+        own: Option<(&str, Value)>,
+    ) -> Value {
         if let Err(e) = refuse_string_groups(v) {
             return json!({"ok": false, "error": e});
         }
         self.columns = None;
         let columnar = v["columns"].as_bool() == Some(true);
-        match self.overview(v, graph, threads) {
+        match self.overview(v, graph, threads, own) {
             Ok((overview, same)) if columnar => {
                 let columns =
                     crate::columns::OverviewColumns::of(overview, same && positions_only(v));
@@ -1819,6 +1889,7 @@ impl OverviewSession {
         v: &Value,
         graph: Option<std::sync::Arc<Graph>>,
         threads: usize,
+        own: Option<(&str, Value)>,
     ) -> Result<(Overview, bool), String> {
         let options = options_of(v)?;
         let has_graph = graph.is_some() || v.get("graph").is_some();
@@ -1838,7 +1909,7 @@ impl OverviewSession {
         };
         // A lens (ADR 0034) is its groups: the rest of the request, and the session's hierarchy key, see them as `groups`.
         let lensed;
-        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref())? {
+        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref(), own)? {
             (Some(resolved), registered) => {
                 lensed = resolved;
                 (&lensed, registered)
@@ -1899,8 +1970,12 @@ impl OverviewSession {
             (None, Some((_, g, h, _))) => (g, h, None),
             (None, None) => return Err("The overview session lost its hierarchy".into()),
         };
-        // A start without positions continues from the last layout of the same clusters.
+        // A start without positions continues from the last layout of the same clusters. The layout reads no groups (the
+        // hierarchy has them), so the request it gets leaves them out: no further copy of the lens's groups (#488).
         let mut request = without_graph(v);
+        if let Some(options) = request.get_mut("options").and_then(Value::as_object_mut) {
+            options.remove("groups");
+        }
         if let Some(start) = request.get_mut("start").and_then(Value::as_object_mut) {
             if !start.contains_key("x") && !start.contains_key("nodes") {
                 let last =

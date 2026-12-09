@@ -75,6 +75,7 @@ mod lens;
 use crate::engine_session::EngineSession;
 use crate::query::QueryCache;
 use arqlet_model::{Graph, LayoutOptions, Snapshot};
+pub use lens::LensDef;
 use lens::LensDrawing;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -328,7 +329,7 @@ pub struct Source {
         std::collections::HashMap<(u64, usize), std::collections::BTreeSet<String>>,
     >,
     /// Provisional (#430): the named lenses of the data set (canonical definitions), which `openView({lens})` opens views on.
-    lenses: std::collections::BTreeMap<String, Arc<Value>>,
+    lenses: std::collections::BTreeMap<String, Arc<LensDef>>,
     /// Provisional (#430): the digest of the graph the source was opened with, the name of its lineage across revisions.
     origin: String,
     /// The digest of the whole graph and the `graph_version` it was made for.
@@ -346,7 +347,8 @@ impl Source {
             id: Option<String>,
             #[serde(rename = "sharedStaging")]
             shared_staging: Option<bool>,
-            lenses: Option<Value>,
+            #[serde(borrow)]
+            lenses: Option<&'a serde_json::value::RawValue>,
             /// The revision and origin of a source restored from a full snapshot (#430); a fresh source has none.
             revision: Option<u64>,
             origin: Option<String>,
@@ -394,8 +396,8 @@ impl Source {
             Some(origin) => origin,
             None => source.digest(),
         };
-        if let Some(lenses) = open.lenses.filter(|l| !l.is_null()) {
-            source.set_lenses(&lenses)?;
+        if let Some(lenses) = open.lenses.filter(|l| l.get() != "null") {
+            source.set_lenses_text(lenses)?;
         }
         let answer = source.describe();
         Ok((source, answer))
@@ -455,11 +457,7 @@ impl Source {
         self.owner.heap_estimate()
             + self.history_bytes
             + self.staging_bytes()
-            + self
-                .lenses
-                .values()
-                .map(|l| crate::memory::value(l))
-                .sum::<usize>()
+            + self.lenses.values().map(|l| l.heap_bytes()).sum::<usize>()
     }
 
     /// Whether `op` is a write the source takes.
@@ -885,7 +883,7 @@ pub struct ViewState {
     /// Provisional (#430): a lens view: the key of the lens definition it was opened with (`lens` is the name).
     pub lens_key: Option<String>,
     /// Provisional (#430): the lens definition of a lens view, copied from the source's registry at its opening.
-    pub lens_def: Option<Arc<Value>>,
+    pub lens_def: Option<Arc<LensDef>>,
     /// Provisional (#376): the descriptor carries `lens_def` (`lensDef`), so the view does not depend on the source's lens registry.
     pub lens_embedded: bool,
     /// Provisional (#430): the last `overview` request of a lens view (without graph, lens, places or per-answer flags).
@@ -1892,10 +1890,14 @@ impl View {
     /// `memory` of a view: what the view alone holds (its drawing, its edits, what its cache holds that the source does not),
     /// beside the source's own weight, which its views share (not the view's).
     fn memory(&self, source: &Source) -> String {
-        json!({"ok": true, "estimated": true, "scope": "view", "total": self.heap_estimate(source),
+        let mut answer = json!({"ok": true, "estimated": true, "scope": "view", "total": self.heap_estimate(source),
             "sharedSourceTotal": source.heap_estimate(), "edits": self.state.edits.len(),
-            "dropped": self.state.dropped.len()})
-        .to_string()
+            "dropped": self.state.dropped.len()});
+        // Provisional (#488): what a lens view holds, part by part.
+        if self.is_lens_view() {
+            answer["parts"] = self.lens_parts(source);
+        }
+        answer.to_string()
     }
 
     /// A read of the shared structures, the exclusive way: the cache may build what it lacks.

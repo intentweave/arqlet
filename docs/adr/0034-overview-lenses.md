@@ -209,6 +209,13 @@ where the registry held that definition. Now the lens can travel with the descri
   with an empty or a different registry, A, B, A by descriptor equals fresh views, the refusals above.
 - Not part of it: the per-lens cache (needs a measured need) and a session-level `lens` that is a definition (the session keeps its registry).
 
+### 9. Memory (built, #488; provisional)
+
+A lens definition is kept as its canonical text and key (`LensDef`, an `Arc` shared by the registry and the views of it) and parsed when a request needs the value; a lens view's overview
+takes it by value, so the request never holds a second copy of the groups, and `openSource` reads `lenses` one definition at a time. A lens view's `memory` answers its parts (`parts`).
+Closing a view or a source frees its structures (the live heap returns to the source's); the resident set may not follow without the allocator giving pages back, which `crates/node`
+tries after a close (`trimMemory`: glibc `malloc_trim`, macOS `malloc_zone_pressure_relief`; the core has no platform call). Measurements: `benchmarks/results/lens-memory-20261209.md`.
+
 ## Provisional and open
 
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
