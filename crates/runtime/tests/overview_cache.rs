@@ -100,6 +100,11 @@ fn a_hit_is_byte_identical_to_recomputing() {
         let want = fresh.run(r, 1);
         assert_eq!(text(got.clone()), text(want), "step {i}: {r}");
         assert_eq!(got["ok"], json!(true), "step {i}: {got}");
+        assert_eq!(
+            kept.export_state().map(|v| v.to_string()),
+            fresh.export_state().map(|v| v.to_string()),
+            "state after step {i}"
+        );
     }
     let (entries, hits, misses) = stats(&kept);
     assert!((1..=RESULT_CACHE_ENTRIES).contains(&entries), "{entries}");
@@ -230,8 +235,9 @@ fn a_write_an_import_or_a_batch_drops_an_engine_sessions_results() {
     let writes = [
         json!({"op": "patch", "patch": {"nodes": [{"id": "c", "kind": "fn", "label": "c"}]}}),
         json!({"op": "change", "payload": {"set": {"nodes": {"a": {"x": 1}}}}}),
-        json!({"op": "payload", "set": {"nodes": {"a": {"x": 2}}}}),
         json!({"op": "import", "graph": small, "limit": 100}),
+        json!({"op": "diff", "graph": {"nodes": [{"id": "a", "kind": "fn", "label": "a"}, {"id": "z", "kind": "fn", "label": "z"}], "edges": []}, "apply": true, "scene": false}),
+        json!({"op": "release", "parts": ["overview"]}),
     ];
     for write in writes {
         let mut e = EngineSession::new();
@@ -241,9 +247,37 @@ fn a_write_an_import_or_a_batch_drops_an_engine_sessions_results() {
         assert_eq!(e.overview_cache_stats(), (1, 1, 1));
         ok(e.run_value(&write));
         assert_eq!(e.overview_cache_stats().0, 0, "after {write}");
+        // (`release` of the overview also forgets its graph: nothing to ask again.)
+        if write["op"] == "release" {
+            continue;
+        }
         ok(e.run_value(&request(json!({}))));
         assert_eq!(e.overview_cache_stats(), (1, 1, 2), "after {write}");
     }
+    // A load of a snapshot, and (with the query feature) a Cypher write.
+    let mut e = EngineSession::new();
+    ok(e.run_value(&json!({"op": "import", "graph": small, "limit": 100})));
+    let snapshot = ok(e.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    ok(e.run_value(&with_graph(json!({}))));
+    assert_eq!(e.overview_cache_stats().0, 1);
+    ok(e.run_value(&json!({"op": "load", "snapshot": snapshot})));
+    assert_eq!(e.overview_cache_stats().0, 0, "after load");
+    #[cfg(feature = "query")]
+    {
+        ok(e.run_value(&with_graph(json!({}))));
+        assert_eq!(e.overview_cache_stats().0, 1);
+        ok(e.run_value(
+            &json!({"op": "queryWrite", "query": "CREATE (:fn {id: 'z', label: 'Z'})"}),
+        ));
+        assert_eq!(e.overview_cache_stats().0, 0, "after queryWrite");
+    }
+    // A content-only payload and a release of other parts leave the overview's graph as it is: the results stay.
+    let mut e = EngineSession::new();
+    ok(e.run_value(&json!({"op": "import", "graph": small, "limit": 100})));
+    ok(e.run_value(&with_graph(json!({}))));
+    ok(e.run_value(&json!({"op": "payload", "set": {"nodes": {"a": {"x": 2}}}})));
+    ok(e.run_value(&json!({"op": "release", "parts": ["content", "columns"]})));
+    assert_eq!(e.overview_cache_stats().0, 1);
     // A batch: opening and committing it move the revision.
     let mut e = EngineSession::new();
     ok(e.run_value(&json!({"op": "import", "graph": small, "limit": 100})));
@@ -357,4 +391,140 @@ fn a_lens_view_serves_a_repeated_request_and_drops_its_results_with_the_source_r
     assert_eq!(changed["ok"], json!(true), "{changed}");
     ok(ask(json!({"nodeBudget": 6})));
     assert_eq!(cache().0["hits"], 2, "no hit across the revision");
+}
+
+/// A restore starts the session again from a state: the results of the earlier life are gone.
+#[test]
+fn a_restore_drops_the_results() {
+    let mut s = OverviewSession::default();
+    ok(s.run(&with_graph(json!({})), 1));
+    let state = s.export_state().unwrap();
+    assert_eq!(stats(&s).0, 1);
+    s.restore(
+        std::sync::Arc::new(serde_json::from_value(graph(3, 3, 6)).unwrap()),
+        &state,
+    )
+    .unwrap();
+    assert_eq!(stats(&s).0, 0);
+}
+
+/// What is not the same request is not a hit: another lens definition or `groups`, other options, and a request without `edgeData` or
+/// `nodeBudget` against one with.
+#[test]
+fn requests_that_differ_have_different_keys() {
+    let groups = |n: usize| {
+        let mut g = serde_json::Map::new();
+        for t in 0..3 {
+            for m in 0..3 {
+                for l in 0..6 {
+                    g.insert(
+                        format!("t{t}/m{m}/n{l}"),
+                        json!([format!("g{}", (t + m + l) % n)]),
+                    );
+                }
+            }
+        }
+        Value::Object(g)
+    };
+    let with = |extra: Value, options: Value| {
+        let mut r = request(extra);
+        r["options"] = options;
+        r
+    };
+    // Same graph, different `options.groups` (the same ids in other groups; the lens is these groups).
+    let mut s = OverviewSession::default();
+    let mut first = with(json!({}), json!({"communities": 0, "groups": groups(2)}));
+    first["graph"] = graph(3, 3, 6);
+    ok(s.run(&first, 1));
+    ok(s.run(
+        &with(json!({}), json!({"communities": 0, "groups": groups(3)})),
+        1,
+    ));
+    assert_eq!(stats(&s), (2, 0, 2), "other groups");
+    ok(s.run(
+        &with(json!({}), json!({"communities": 0, "groups": groups(2)})),
+        1,
+    ));
+    assert_eq!(stats(&s).1, 1, "the same groups again");
+    // Different options.
+    ok(s.run(
+        &with(
+            json!({}),
+            json!({"communities": 0, "groups": groups(2), "gap": 9.0}),
+        ),
+        1,
+    ));
+    assert_eq!(stats(&s).1, 1, "other options");
+    // A registered lens: two definitions on one graph.
+    let mut s = OverviewSession::default();
+    let lenses = json!({"a": {"groups": groups(2)}, "b": {"groups": groups(3)}});
+    let mut a = request(json!({"lens": "a", "lenses": lenses}));
+    a["graph"] = graph(3, 3, 6);
+    ok(s.run(&a, 1));
+    let b = request(json!({"lens": "b", "lenses": lenses}));
+    ok(s.run(&b, 1));
+    assert_eq!(stats(&s), (2, 0, 2), "another lens definition");
+    // `edgeData` and `nodeBudget`, each present and missing.
+    let mut s = OverviewSession::default();
+    ok(s.run(&with_graph(json!({})), 1));
+    ok(s.run(&request(json!({"edgeData": true})), 1));
+    ok(s.run(&request(json!({"nodeBudget": 10})), 1));
+    assert_eq!(stats(&s), (3, 0, 3));
+    ok(s.run(&request(json!({})), 1));
+    ok(s.run(&request(json!({"edgeData": true})), 1));
+    ok(s.run(&request(json!({"nodeBudget": 10})), 1));
+    assert_eq!(stats(&s), (3, 3, 3));
+}
+
+/// A result above the byte bound is refused.
+#[test]
+fn an_oversized_result_is_not_kept() {
+    assert!(!arqlet_runtime::overview::result_cache_admits(
+        arqlet_runtime::overview::RESULT_CACHE_BYTES + 1
+    ));
+    assert!(arqlet_runtime::overview::result_cache_admits(1024));
+}
+
+/// Places that bring their own clusters (`start.nodes` with other parents) and later requests on that hierarchy: kept and dropped
+/// results agree at every step, so a key never joins two hierarchies with different cluster ids.
+#[test]
+fn clusters_from_places_never_share_a_key_with_other_clusters() {
+    let mut kept = OverviewSession::default();
+    let mut fresh = OverviewSession::default();
+    let first = with_graph(json!({}));
+    let a = ok(kept.run(&first, 1));
+    ok(fresh.run(&first, 1));
+    let o = &a["overview"];
+    let mut nodes = serde_json::Map::new();
+    for (i, id) in o["ids"].as_array().unwrap().iter().enumerate() {
+        let mut place = json!({"x": o["x"][i], "y": o["y"][i], "r": o["r"][i]});
+        let parent = o["parent"][i].as_i64().unwrap();
+        if parent >= 0 {
+            place["parent"] = o["ids"][parent as usize].clone();
+        }
+        // One leaf placed in another folder than the graph has it.
+        if id == "t0/m0/n0" {
+            place["parent"] = json!("t1/m1");
+        }
+        nodes.insert(id.as_str().unwrap().into(), place);
+    }
+    let steps = [
+        request(json!({"start": {"nodes": nodes}})),
+        request(json!({"start": {"settle": 5}})),
+        request(json!({"start": {"settle": 5}})),
+        request(json!({})),
+        request(json!({"start": {"settle": 5}})),
+        request(json!({"start": {"settle": 5}})),
+    ];
+    for (i, r) in steps.iter().enumerate() {
+        let got = kept.run(r, 1);
+        fresh.drop_results();
+        let want = fresh.run(r, 1);
+        assert_eq!(text(got), text(want), "step {i}");
+        assert_eq!(
+            kept.export_state().map(|v| v.to_string()),
+            fresh.export_state().map(|v| v.to_string()),
+            "state after step {i}"
+        );
+    }
 }

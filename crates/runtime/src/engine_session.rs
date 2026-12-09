@@ -3071,12 +3071,11 @@ impl EngineSession {
 /// (also inside `change` and an applied `diff`) carries the index over, and `payload` changes only the content, whose
 /// revision the query checks. Anything else drops it.
 /// Provisional (#513): whether a request may move the session's revision (a write, an import, a load, a batch that opens or
-/// commits); the overview's result cache does not outlive such a request.
+/// commits); the overview's result cache does not outlive such a request. A content-only `payload` and a `release` of other parts
+/// leave the overview's graph as it is and keep the results (`release` of `overview` drops them itself).
 fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
     match op {
-        Some(
-            "import" | "load" | "patch" | "change" | "diff" | "payload" | "queryWrite" | "release",
-        ) => true,
+        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite") => true,
         Some("batch") => !matches!(action().as_deref(), Some("write" | "abort")),
         _ => false,
     }

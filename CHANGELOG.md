@@ -10,7 +10,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   that phase reads, and answers an identical request without it, byte for byte as recomputing (tests `overview_cache::`). It is dropped with the graph, a restore,
   `release` of `overview`, an engine session's write, import, load, diff or batch, and when a lens view catches up with another source revision; a stale `refines` is
   refused before it is asked; its estimate is in `memory` (`parts.overview`, a lens view's `parts.resultCache`, and `overviewCache` with entries, hits and misses). Answers are
-  unchanged. Measured under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
+  unchanged. Measured as single runs under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
   5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. A hierarchy index is not built. `arqlet_model::clock::mark` records phase marks for measurements.
 
 - **Lens views: less memory (#488, provisional).** A lens definition is kept as its canonical text (shared by the registry and its

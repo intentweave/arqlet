@@ -92,10 +92,20 @@ pub fn take() -> Phases {
 }
 
 static MARKS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Provisional (#513): marks are collected only after a measurement asks for them (the WASM module and the bins always install a clock,
+/// so without this switch every request would add to `MARKS`). Off by default; the `overview_floor` example turns it on.
+pub fn collect_marks(on: bool) {
+    COLLECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Provisional (#513): adds the time since `since` (a reading of `now`) to the named mark. The marks are for measurements: a
 /// phase of an operation the phases above do not name (the overview's hierarchy, arrangement, arrays). Nothing without a clock.
 pub fn mark(name: &'static str, since: Option<f64>) {
+    if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let (Some(start), Some(now)) = (since, now()) else {
         return;
     };

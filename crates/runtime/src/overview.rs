@@ -21,6 +21,14 @@ mod reads;
 /// Provisional (#513): the most results the result cache keeps per session (least recently used out first).
 pub const RESULT_CACHE_ENTRIES: usize = cache::MAX_ENTRIES;
 
+/// Provisional (#513): the most estimated bytes the results of one session may take together.
+pub const RESULT_CACHE_BYTES: usize = cache::MAX_BYTES;
+
+/// Provisional (#513): whether a result of `estimated_bytes` (estimated) would be kept.
+pub fn result_cache_admits(estimated_bytes: usize) -> bool {
+    cache::Cache::<Option<Places>>::admits(estimated_bytes)
+}
+
 /// The largest graph the operation accepts (nodes). A guard against unbounded requests, not a measured limit.
 pub const MAX_OVERVIEW_NODES: usize = 1_000_000;
 
@@ -2143,10 +2151,19 @@ impl OverviewSession {
             hash.u64(h.ids.len() as u64);
             hash.u64(h.real as u64);
             hash.u64(from_places.is_some() as u64);
+            // The clusters themselves, not only their number: a hierarchy built from places and then reused must never share a
+            // key with one that has other cluster ids (labels follow from the ids and the graph).
+            for id in h.ids.iter() {
+                hash.text(id);
+            }
             for p in &h.parent {
                 hash.u64(p.map_or(u64::MAX, |p| p as u64));
             }
             hash.u64(h.edges.len() as u64);
+            for &(a, b) in &h.edges {
+                hash.u64(a as u64);
+                hash.u64(b as u64);
+            }
             hash.finish()
         });
         arqlet_model::clock::mark("cacheKey", t_key);

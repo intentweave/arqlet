@@ -49,6 +49,10 @@ impl Hasher {
         }
     }
 
+    pub(super) fn text(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+
     fn bytes(&mut self, s: &[u8]) {
         self.u64(s.len() as u64);
         for &b in s {

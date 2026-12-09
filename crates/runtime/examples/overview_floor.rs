@@ -76,6 +76,7 @@ fn main() {
     let budget: u64 = args.get(3).and_then(|n| n.parse().ok()).unwrap_or(0);
     let repeats: usize = args.get(4).and_then(|n| n.parse().ok()).unwrap_or(3);
     arqlet_model::clock::install(now_ms);
+    arqlet_model::clock::collect_marks(true);
     let (graph, groups) = graph(nodes);
     println!(
         "{}",
