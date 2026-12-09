@@ -119,13 +119,36 @@ impl Geometry<'_> {
             element: element.into(),
         };
         let plan = self.plans.get(area).ok_or_else(missing)?;
+        if plan.dummies.contains_key(element) {
+            self.rect_in(plan, self.origin(area), area, element)
+        } else {
+            self.boxes.get(element).cloned().ok_or_else(missing)
+        }
+    }
+
+    /// Where the frame of `area` lies (its dummies are local to it): the origin for the root, the area's box otherwise.
+    fn origin(&self, area: &str) -> Option<(f64, f64)> {
+        if area == "<root>" {
+            Some((0., 0.))
+        } else {
+            self.boxes.get(area).map(|a| (a.x, a.y))
+        }
+    }
+
+    /// `rect` for an area whose plan and origin are at hand (looked up once for all the elements of a rank).
+    fn rect_in(
+        &self,
+        plan: &crate::layered_plan::AreaPlan,
+        origin: Option<(f64, f64)>,
+        area: &str,
+        element: &str,
+    ) -> Result<Rect, Failure> {
+        let missing = || Failure::MissingGeometry {
+            area: area.into(),
+            element: element.into(),
+        };
         if let Some(rect) = plan.dummies.get(element) {
-            let (x, y) = if area == "<root>" {
-                (0., 0.)
-            } else {
-                let area = self.boxes.get(area).ok_or_else(missing)?;
-                (area.x, area.y)
-            };
+            let (x, y) = origin.ok_or_else(missing)?;
             let rect = Rect {
                 x: rect.x + x,
                 y: rect.y + y,
@@ -148,10 +171,11 @@ impl Geometry<'_> {
 
     fn main_span(&self, area: &str, rank: usize) -> Result<(f64, f64), Failure> {
         let plan = &self.plans[area];
+        let origin = self.origin(area);
         let mut far = f64::NEG_INFINITY;
         let mut near = f64::INFINITY;
         for id in &plan.ranks[rank] {
-            let r = self.rect(area, id)?;
+            let r = self.rect_in(plan, origin, area, id)?;
             far = far.max(if plan.vertical {
                 r.y + r.height
             } else {
@@ -159,7 +183,7 @@ impl Geometry<'_> {
             });
         }
         for id in &plan.ranks[rank + 1] {
-            let r = self.rect(area, id)?;
+            let r = self.rect_in(plan, origin, area, id)?;
             near = near.min(if plan.vertical { r.y } else { r.x });
         }
         if !far.is_finite() || !near.is_finite() {
@@ -1864,5 +1888,125 @@ mod tests {
         assert!(growth::check_capability(&graph, &plans, &options)
             .unwrap_err()
             .contains("flattened"));
+    }
+
+    /// `main_span` (plan and origin looked up once per rank) equals the element-by-element version it replaced, on random
+    /// geometry with missing boxes, non-finite dummies, both axes, the root and an inner area, and empty ranks.
+    #[test]
+    fn main_span_equals_the_span_by_single_rects() {
+        fn reference(g: &Geometry<'_>, area: &str, rank: usize) -> Result<(f64, f64), Failure> {
+            let old_rect = |area: &str, element: &str| -> Result<Rect, Failure> {
+                let missing = || Failure::MissingGeometry {
+                    area: area.into(),
+                    element: element.into(),
+                };
+                let plan = g.plans.get(area).ok_or_else(missing)?;
+                if let Some(rect) = plan.dummies.get(element) {
+                    let (x, y) = if area == "<root>" {
+                        (0., 0.)
+                    } else {
+                        let area = g.boxes.get(area).ok_or_else(missing)?;
+                        (area.x, area.y)
+                    };
+                    let rect = Rect {
+                        x: rect.x + x,
+                        y: rect.y + y,
+                        ..rect.clone()
+                    };
+                    if ![rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]
+                        .iter()
+                        .all(|v| v.is_finite())
+                    {
+                        return Err(Failure::InvalidGeometry {
+                            area: area.into(),
+                            element: element.into(),
+                        });
+                    }
+                    Ok(rect)
+                } else {
+                    g.boxes.get(element).cloned().ok_or_else(missing)
+                }
+            };
+            let plan = &g.plans[area];
+            let mut far = f64::NEG_INFINITY;
+            let mut near = f64::INFINITY;
+            for id in &plan.ranks[rank] {
+                let r = old_rect(area, id)?;
+                far = far.max(if plan.vertical {
+                    r.y + r.height
+                } else {
+                    r.x + r.width
+                });
+            }
+            for id in &plan.ranks[rank + 1] {
+                let r = old_rect(area, id)?;
+                near = near.min(if plan.vertical { r.y } else { r.x });
+            }
+            if !far.is_finite() || !near.is_finite() {
+                return Err(Failure::InvalidGeometry {
+                    area: area.into(),
+                    element: format!("<channel:{rank}>"),
+                });
+            }
+            Ok((far, near))
+        }
+        let mut seed = 12345u64;
+        let mut next = move |bound: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % bound
+        };
+        for _ in 0..500 {
+            let mut boxes = BTreeMap::new();
+            let mut plans = LayeredPlans::new();
+            for area in ["<root>", "inner"] {
+                let mut plan = AreaPlan {
+                    vertical: next(2) == 0,
+                    ..Default::default()
+                };
+                for r in 0..3 {
+                    let mut rank = Vec::new();
+                    for i in 0..next(4) {
+                        let id = format!("{area}-{r}-{i}");
+                        let value = |n: u64| match n {
+                            0 => f64::NAN,
+                            1 => f64::INFINITY,
+                            n => n as f64 * 7. - 5.,
+                        };
+                        let rect = Rect {
+                            x: value(next(12)),
+                            y: value(next(12)),
+                            width: 3.,
+                            height: 4.,
+                        };
+                        match next(4) {
+                            0 => {}
+                            1 => {
+                                plan.dummies.insert(id.clone(), rect);
+                            }
+                            _ => {
+                                boxes.insert(id.clone(), rect);
+                            }
+                        }
+                        rank.push(id);
+                    }
+                    plan.ranks.push(rank);
+                }
+                plans.insert(area.to_string(), plan);
+            }
+            if next(4) != 0 {
+                boxes.insert("inner".to_string(), rect(3., 9., 50., 50.));
+            }
+            let g = Geometry {
+                boxes: &boxes,
+                plans: &plans,
+            };
+            for area in ["<root>", "inner"] {
+                for rank in 0..2 {
+                    assert_eq!(g.main_span(area, rank), reference(&g, area, rank));
+                }
+            }
+        }
     }
 }
