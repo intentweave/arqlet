@@ -66,7 +66,7 @@ Routing window (40 s from second 18; 30,000 samples): `realize_plan` 47.6 % (`bu
    (`reference_dependent_order`). The reported superlinear growth of #310/#315 did not reproduce here (see round 1).
 
 Tests (in-file, run in debug): `the_cached_crossings_equal_the_count_from_nothing` (300 random nested models with containers,
-border nodes, parallel sections, ties, empty ranks; 40 random rank changes, sweeps and no-op sets each; the cached count is
+border nodes, areas with side nodes (`side_ports`, about a third), parallel sections, ties, empty ranks; 40 random rank changes, sweeps and no-op sets each; the cached count is
 checked against a count from nothing after every step, and in every in-crate test that runs the sweep by an assertion in
 `crossings`), `the_chain_neighbour_lookup_equals_the_scan_of_all_chains` (2,000 random chain maps with both directions of a
 pair, equal ends and empty dummies), `main_span_equals_the_span_by_single_rects` (500 random geometries with missing boxes,
@@ -89,9 +89,49 @@ Reading: the gain grows with the size, as the removed work does (the pair loop a
 not a change of exponent**: at 50k the instruction count falls by 6.6 %, at 100k by 17.5 %; time falls by more (14 % at 50k, 23 % at
 100k in the quietest pairs) because the removed work was memory-bound, but the cycle counts of identical runs differ by 10 to 25 %
 under this load, so the time column is indicative only. Round 1 measured -17 % and -31 % at the same sizes; the two rounds are
-not additive on one baseline (different load). Peak memory at 100k: `peak memory footprint` 4.06 GB new against 3.66 GB base in
-the one pair that has it (maximum RSS is not comparable on this machine: it fell and rose with memory compression, 1.6 to 5.2 GB
-for the same build). The sweep's lists are bounded to 64 MiB, so the difference is not explained by them; not isolated.
+not additive on one baseline (different load). Peak memory: see the next section.
+
+## Peak memory and instructions: base, PR head and the memory fix (2026-12-09, second measurement)
+
+The first measurement had one pair with a peak footprint (100k: 4.06 GB new, 3.66 GB base). The set of every ranked id per
+parent area in `ports_of` and the map from every ranked id to its first area in `model_of` were the suspects; commit `37e454e`
+replaces both: `ports_of` collects, per area, the containers that may stand in it and looks only those up in the area's ranks
+(one pass over the ranks, no set of all ids); `model_of` keeps the holder only for the containers that have ports. The result is
+the same ("the first area in key order that holds the container"), and the answer hashes are identical in every run.
+
+Machine: Apple M3 (8 cores), macOS, rustc 1.99.0, `cargo build --release` of `layout-command` for each revision (`eb51cf1`,
+`dff8bd3`, `37e454e`), same views and requests as above (50k: 1,296 boxes, 10,069 routes; 100k: 2,592 boxes, 21,902 routes),
+`/usr/bin/time -l`. Three runs per cell, alternating base, head, new. **The machine was shared and extremely loaded** (1-minute
+load average 103 to 265 at the starts of the runs), so the peak footprints scatter by up to 0.6 GB between identical runs
+(memory compression, other processes); instructions retired do not. Raw rows (`run-memory`) are in the jsonl file.
+
+| view | build | peak memory footprint, GB (three runs) | mean | instructions retired, G (three runs) | cycles, G |
+|---|---|---|---|---|---|
+| 50k | base `eb51cf1` | 1.26, 1.77, 1.18 | 1.40 | 186.9, 184.1, 183.2 | 86, 83, 75 |
+| 50k | head `dff8bd3` | 1.44, 1.70, 1.33 | 1.49 | 174.4, 173.2, 172.0 | 84, 83, 75 |
+| 50k | new `37e454e` | 1.15, 1.74, 1.83 | 1.57 | 175.3, 171.3, 171.3 | 87, 80, 78 |
+| 100k | base `eb51cf1` | 3.82, 3.57, 4.23 | 3.87 | 458.8, 454.7, 456.3 | 234, 221, 223 |
+| 100k | head `dff8bd3` | 4.48, 4.69, 4.27 | 4.48 | 379.5, 376.3, 377.8 | 214, 193, 213 |
+| 100k | new `37e454e` | 4.74, 4.00, 4.44 | 4.39 | 378.9, 377.2, 379.2 | 208, 207, 215 |
+
+Reading:
+
+- Instructions: head against base -6.7 % at 50k and -17.2 % at 100k; the memory fix changes them by less than 0.5 % (the same
+  work; the three runs of a cell differ by up to 1.4 %).
+- **Peak footprint: the rise at 100k is reproduced** (mean 3.87 GB base against 4.48 GB head and 4.39 GB new; at 50k the three
+  builds lie within the scatter of 1.2 to 1.8 GB), **and the fix does not remove it** within a scatter of 0.6 GB: the removed
+  sets (one pointer per ranked id and area) are not the cause, or not the main one. The cause stays open. Candidates not yet
+  isolated: the sweep's lists (below), the allocator keeping the freed large blocks of `pair_dependencies_sweep` resident, the
+  crossing cache's tables, and a changed point of the peak. Isolating it needs a quiet machine or an allocator counter, which
+  this one does not give. The change is kept because it removes a set of every id per area with the same result.
+
+Bound of `pair_dependencies_sweep`: one call holds, besides the sorted points (16 bytes per assignment) and the ranges, the
+`holders` list of at most `MAX_LISTED` = 16 Mi entries of `u32` (64 MiB) and the per-assignment `candidates` list (at most the
+assignments); all are freed when the call returns, and a channel that would need more takes the pair loop. A channel is built
+sequentially within one `build_with`, so one layout holds at most one such list (64 MiB) at a time. Layouts run concurrently only
+in the runtime's refinement (`parallel_map` over candidate layouts, one layout per thread, `crates/runtime/src/lib.rs`), so the
+total of the lists is bounded by `threads` x 64 MiB; the imports measured here are single-threaded (one list at most). Not
+measured separately.
 
 ## Profile after (new build, 50k, whole run, 12,000 samples)
 
@@ -105,6 +145,10 @@ with `rect_in` 4.5 %, `joint::assign` 17.0 %, `widen_planned` 11.6 %, `places` (
 - Default file `fingerprints-20261207-default-0.14.0.jsonl` (15 views, threads 1 and 4, `--release` bench build of the final
   tree, `--reps 1`): **identical 15 of 15** (`fingerprint_compare.py`; layerweave-code from a copy of the local dataset: input
   matches, 2679/7489).
+- Re-run after commit `37e454e` (the `ports_of`/`model_of` lookups), `--release` bench build, `--reps 1`, threads 1 and 4:
+  **identical 14 of 14** views against the stored file; `layerweave-code` reports "input changed" against the stored file (the
+  local dataset has grown since it was recorded), so it was compared on the same graph file between a `bench` of the base
+  `eb51cf1` and one of the new tree: **identical** (threads 1 and 4). 15 of 15 in total.
 - Option files, base build against the new build on the same options and datasets (`bench --import-options`):
   `{"loopSpace":false}`, `{"sharedBorderRanks":false,"alignStacked":false}`, `{"channelsByDemand":false}`: **identical 15 of 15
   each**. Each option set changes the geometry against the default (1, 4 and 12 of 15 views), so the options were in force.
@@ -113,7 +157,7 @@ with `rect_in` 4.5 %, `joint::assign` 17.0 %, `widen_planned` 11.6 %, `places` (
 ## Checks
 
 `cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo test --workspace --profile fast --locked` (1,915 tests, 0
-failed; includes the property tests of #385 and #423), the new tests in debug (above), `node --test packages/node/*.test.mjs`
+failed; includes the property tests of #385 and #423), the new tests in debug (above; after `37e454e` again: 1,922 tests passed, 0 failed with `--profile fast`, the five new and changed tests in debug), `node --test packages/node/*.test.mjs`
 against `packages/node/build.mjs --profile fast --features query` (34 passed, 6 skipped). **Not run:** `tests/e2e/*.test.mjs`
 (`@electric-sql/pglite` is not installed in the worktree, all six files fail at import).
 
