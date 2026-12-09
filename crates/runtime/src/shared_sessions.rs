@@ -17,11 +17,196 @@
 use crate::engine_session::EngineSession;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+/// Provisional (ADR 0041, decision 5, decided: by default readers never wait): the source size from which a write may take the
+/// published revision out to edit in place, which keeps readers that arrive meanwhile waiting for the request. `usize::MAX` (the
+/// default): never; the writer builds beside the revision, copy on write, at the price of copying what it changes (the snapshot,
+/// and the query index on its first edit). A host opts into the take-out with `SharedSessionStore::set_in_place_from`, `0` for any
+/// size (for example for write-only sessions): a writer that is the only holder then edits in place, and a reader that holds the
+/// revision keeps the writer from taking it, never the other way round.
+pub const IN_PLACE_FROM_NODES: usize = usize::MAX;
+
+/// What `EngineSession::publish_key` gives.
+type Key = (u64, u64, u64, u64, bool, usize);
+
+/// One revision of a session as readers see it (ADR 0041, step a): immutable once published. A reader clones the `Arc` under
+/// the session's short lock and then answers from it with no lock held; the writer never changes it and builds the next one
+/// from its own state.
+struct Revision {
+    /// The snapshot, the content and a query store that shares what the writer's keeps (`EngineSession::read_revision`): only
+    /// `run_shared` and `prepare_read_shared` are called on it, and what readers build lands in its own store.
+    session: EngineSession,
+    /// The writer's weight when it published this revision, and the weight of the store's own structures then: what readers
+    /// build later is added to the first (`weight`).
+    bytes: usize,
+    cache_bytes: usize,
+    key: Key,
+}
+
+impl Revision {
+    fn weight(&self) -> usize {
+        self.bytes + self.session.cache_bytes().saturating_sub(self.cache_bytes)
+    }
+}
+
+/// What a session's readers find: the published revision, or nothing while the writer works on it in place.
+struct Published {
+    revision: Option<Arc<Revision>>,
+    /// The writer took the revision out because it was the only holder, to edit what it holds in place (the in-place patch
+    /// path, `patch/fast.rs`, has `strong_count` conditions): a reader that arrives meanwhile waits for the write (ADR 0041,
+    /// decision 5, proposed). Never set while a reader holds the revision: the writer then builds beside it and readers do not
+    /// wait for it.
+    building: bool,
+    /// Revisions published so far (tests and measurements).
+    published: u64,
+    /// Writes that took the revision out to edit in place.
+    taken: u64,
+    /// A write panicked: the session is given up, and no later write may publish it again.
+    failed: bool,
+}
+
+/// A session of the store: the writer's state behind a mutex of its own (one write at a time, as ever), and the revision readers
+/// answer from. Lock order: `writer`, then `published`; `published` is held for a clone of an `Arc`, a take or an assignment only.
+struct Session {
+    writer: Mutex<EngineSession>,
+    published: Mutex<Published>,
+    changed: Condvar,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        let empty = EngineSession::default();
+        let revision = Arc::new(Revision {
+            key: empty.publish_key(),
+            session: empty.read_revision(),
+            bytes: 0,
+            cache_bytes: 0,
+        });
+        Session {
+            writer: Mutex::default(),
+            published: Mutex::new(Published {
+                revision: Some(revision),
+                building: false,
+                published: 0,
+                taken: 0,
+                failed: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl Session {
+    fn published(&self) -> MutexGuard<'_, Published> {
+        // Held for an `Arc` clone, a take or an assignment: a poisoned lock is taken over.
+        self.published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The revision readers answer from. Waits while a write edits in place; `None` when the session failed meanwhile.
+    fn current(&self) -> Option<Arc<Revision>> {
+        let mut p = self.published();
+        while p.building {
+            p = self.changed.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+        p.revision.clone()
+    }
+
+    /// The writer's start of a request (it holds `writer`): takes over what readers built into the revision and, when the request
+    /// is a write and no reader holds the revision, takes it out, so that the session is the only holder of its snapshot, structure
+    /// and index and the in-place path applies; readers that arrive until `publish` wait. When something else still holds them (an
+    /// older revision a slow reader keeps), the revision is put back at once (publishing is a count) and the writer builds beside it.
+    /// Answers whether it took the revision out. `None` when the session failed.
+    fn begin(&self, writer: &mut EngineSession, write: bool, in_place_from: usize) -> Option<bool> {
+        let revision = {
+            let p = self.published();
+            if p.failed {
+                return None;
+            }
+            p.revision.clone()
+        };
+        let Some(revision) = revision else {
+            return Some(false);
+        };
+        // Outside the lock: it may walk a cache.
+        writer.absorb_revision(&revision.session);
+        if !write || writer.in_place_nodes() < in_place_from {
+            return Some(false);
+        }
+        let bytes = revision.bytes;
+        {
+            let mut p = self.published();
+            // Ours and the pointer's: no reader holds it.
+            let ours = p
+                .revision
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &revision));
+            if !ours || Arc::strong_count(&revision) != 2 {
+                return Some(false);
+            }
+            p.revision = None;
+            p.building = true;
+            p.taken += 1;
+        }
+        // Its holds on the session's structures go now, outside the lock.
+        drop(revision);
+        if writer.is_unshared() {
+            return Some(true);
+        }
+        // Held by an older revision after all: back at once, shallow, and not in place.
+        self.publish(writer, bytes);
+        self.published().taken -= 1;
+        Some(false)
+    }
+
+    /// Publishes the writer's state as the next revision, replacing the published one (or the empty place `begin` left), and
+    /// wakes the readers that wait for it. `bytes` is the writer's weight. Answers the weight of a copy of the view the replaced
+    /// revision still holds (readers keep it alive) when the writer has copied since: memory beside the writer's own.
+    fn publish(&self, writer: &EngineSession, bytes: usize) -> usize {
+        let session = writer.read_revision();
+        let revision = Arc::new(Revision {
+            cache_bytes: session.cache_bytes(),
+            key: writer.publish_key(),
+            session,
+            bytes,
+        });
+        let old = {
+            let mut p = self.published();
+            p.published += 1;
+            p.building = false;
+            let old = p.revision.replace(revision);
+            self.changed.notify_all();
+            old
+        };
+        old.filter(|o| Arc::strong_count(o) > 1)
+            .map_or(0, |o| o.session.copy_bytes_beside(writer))
+    }
+
+    /// A write that panicked or found its lock poisoned: readers get no revision (the session is answered as failed), and no
+    /// later write publishes one.
+    fn fail(&self) {
+        let mut p = self.published();
+        p.building = false;
+        p.failed = true;
+        p.revision = None;
+        self.changed.notify_all();
+    }
+
+    /// Whether the published revision is the one made from a session with this key (a write that changed nothing needs no new one).
+    fn is_current(&self, key: &Key) -> bool {
+        self.published()
+            .revision
+            .as_ref()
+            .is_some_and(|r| r.key == *key)
+    }
+}
 
 /// One session and what the store knows about it.
 struct Kept {
-    session: Arc<RwLock<EngineSession>>,
+    session: Arc<Session>,
     /// The weight after its last request.
     bytes: usize,
     /// The request number of its last use (larger is more recent).
@@ -71,7 +256,6 @@ impl Missing {
 }
 
 /// The open sessions of a process, shared between threads (`Sync`). Handles start at 1 and are not reused.
-#[derive(Default)]
 pub struct SharedSessionStore {
     book: Mutex<Book>,
     /// The most bytes the sessions may weigh together; `None` for no limit.
@@ -79,15 +263,31 @@ pub struct SharedSessionStore {
     /// Reads (`EngineSession::is_shared_read`) that could not be answered with the session held shared and took the exclusive way
     /// (#408; counted for tests and measurements).
     exclusive_reads: std::sync::atomic::AtomicU64,
+    /// `IN_PLACE_FROM_NODES`, as a field so that a test can lower it.
+    in_place_from: AtomicUsize,
+}
+
+impl Default for SharedSessionStore {
+    fn default() -> Self {
+        Self::with_limit(None)
+    }
 }
 
 impl SharedSessionStore {
+    /// Provisional (ADR 0041, tests and measurements): the source size from which a write may take the published revision out
+    /// (`IN_PLACE_FROM_NODES` by default).
+    #[doc(hidden)]
+    pub fn set_in_place_from(&self, nodes: usize) {
+        self.in_place_from.store(nodes, Ordering::Relaxed);
+    }
+
     /// A store with a limit in bytes over all its sessions (`None`: no limit).
     pub fn with_limit(limit: Option<usize>) -> Self {
         SharedSessionStore {
             book: Mutex::default(),
             limit,
             exclusive_reads: Default::default(),
+            in_place_from: AtomicUsize::new(IN_PLACE_FROM_NODES),
         }
     }
 
@@ -132,6 +332,36 @@ impl SharedSessionStore {
         self.book().bytes()
     }
 
+    /// Provisional (ADR 0041, tests and measurements): how many revisions session `id` published, and how many writes took the
+    /// published revision out because no reader held it (the in-place path); `None` for an unknown session.
+    #[doc(hidden)]
+    pub fn publish_stats(&self, id: u64) -> Option<(u64, u64)> {
+        let session = Arc::clone(&self.book().open.get(&id)?.session);
+        let p = session.published();
+        Some((p.published, p.taken))
+    }
+
+    /// Provisional (ADR 0041, measurements): the time of one publish of session `id` as built (a count on the shared snapshot) and
+    /// of the deep copy of the snapshot, content and pending flag the first version of the pointer made per write; `None` for an
+    /// unknown session.
+    #[doc(hidden)]
+    pub fn publish_cost(&self, id: u64) -> Option<(std::time::Duration, std::time::Duration)> {
+        let session = Arc::clone(&self.book().open.get(&id)?.session);
+        let writer = session
+            .writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let t = std::time::Instant::now();
+        let revision = writer.read_revision();
+        let shared = t.elapsed();
+        drop(revision);
+        let t = std::time::Instant::now();
+        let deep = writer.deep_copy_for_measurement();
+        let copied = t.elapsed();
+        drop(deep);
+        Some((shared, copied))
+    }
+
     /// How many reads took the exclusive way so far (#408).
     pub fn exclusive_reads(&self) -> u64 {
         self.exclusive_reads
@@ -159,6 +389,19 @@ impl SharedSessionStore {
         id: u64,
         work: impl FnOnce(&mut EngineSession) -> R,
     ) -> Result<(R, usize), Missing> {
+        self.exclusive(id, true, work)
+    }
+
+    /// `with_session`, with what the request is: `write` says it may change the session (the writer then takes the published
+    /// revision out when no reader holds it, so that the in-place path applies). A new revision is published when the session
+    /// changed or the request built something into its caches; a request that left both as they were (a refusal that did not take the
+    /// revision out, `columns`, `export`, a read) publishes nothing: the pointer stays what it was.
+    fn exclusive<R>(
+        &self,
+        id: u64,
+        write: bool,
+        work: impl FnOnce(&mut EngineSession) -> R,
+    ) -> Result<(R, usize), Missing> {
         let session = {
             let mut book = self.book();
             book.clock += 1;
@@ -168,18 +411,43 @@ impl SharedSessionStore {
             kept.used = clock;
             Arc::clone(&kept.session)
         };
-        // The session's lock: one request at a time. A request that panicked poisoned it; that session is given up.
-        // A panic in `work` is caught here, so the session leaves the book at once (it is not listed, its weight no
-        // longer counts, and it cannot block eviction as an "active" session), and is then passed on to the caller.
-        let outcome = match session.write() {
+        // The writer's lock: one write at a time. A panic anywhere in the request (its work, the weighing, the publishing) is caught
+        // here and ends the session, so that it leaves the book at once (it is not listed, its weight no longer counts, and it
+        // cannot block eviction as an "active" session) and is then passed on to the caller. Readers are not held by it: they
+        // answer from the published revision (ADR 0041, step a), or find the session failed.
+        let outcome = match session.writer.lock() {
             Ok(mut guard) => {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut guard))) {
-                    Ok(answer) => Ok((answer, guard.heap_estimate())),
-                    Err(payload) => Err(Some(payload)),
+                let guard = &mut *guard;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let before = guard.publish_key();
+                    let took =
+                        session.begin(guard, write, self.in_place_from.load(Ordering::Relaxed))?;
+                    let built = guard.cache_total_bytes();
+                    let answer = work(guard);
+                    let mut bytes = guard.heap_estimate();
+                    let unchanged = !took
+                        && guard.publish_key() == before
+                        && guard.cache_total_bytes() == built
+                        && session.is_current(&before);
+                    if !unchanged {
+                        bytes += session.publish(guard, bytes);
+                    }
+                    Some((answer, bytes))
+                })) {
+                    Ok(Some(done)) => Ok(done),
+                    // The session failed while this request waited for the writer's lock: nothing is run or published.
+                    Ok(None) => Err(None),
+                    Err(payload) => {
+                        session.fail();
+                        Err(Some(payload))
+                    }
                 }
             }
             // Poisoned by a panic that escaped elsewhere while the lock was held: the state may be half changed.
-            Err(_) => Err(None),
+            Err(_) => {
+                session.fail();
+                Err(None)
+            }
         };
         let mut book = self.book();
         book.clock += 1;
@@ -232,12 +500,12 @@ impl SharedSessionStore {
             kept.used = clock;
             (Arc::clone(&kept.session), kept.generation)
         };
-        let outcome = match session.read() {
-            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (work(&guard), guard.heap_estimate())
+        let outcome = match session.current() {
+            Some(revision) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (work(&revision.session), revision.weight())
             }))
             .map_err(Some),
-            Err(_) => Err(None),
+            None => Err(None),
         };
         let mut book = self.book();
         match outcome {
@@ -308,7 +576,7 @@ impl SharedSessionStore {
                         Ok(None) => {}
                     }
                     if let Err(missing) =
-                        self.with_session(id, |session| session.prepare_read(request))
+                        self.exclusive(id, false, |session| session.prepare_read(request))
                     {
                         return missing.answer();
                     }
@@ -324,7 +592,18 @@ impl SharedSessionStore {
                 Err(missing) => return missing.answer(),
             }
         }
-        match self.with_session(id, |session| session.run(request)) {
+        // Only a request that can take the in-place path takes the published revision out (and so keeps readers waiting for it);
+        // any other write builds beside the revision and publishes at its end. `batch` is not in the list: its list is per operation, so
+        // every `batch write` (about a microsecond, nothing but the open batch changes) would take the revision out and keep readers
+        // waiting, and a `commit` that fails re-opens the batch after `change` may have taken the revision (the session is whole, but
+        // only because `change` restores it; that is not worth a wait per write). A commit builds beside the revision and publishes once.
+        let write = matches!(
+            crate::protocol::peek_field(request, "op")
+                .as_ref()
+                .and_then(serde_json::Value::as_str),
+            Some("patch" | "change" | "queryWrite")
+        );
+        match self.exclusive(id, write, |session| session.run(request)) {
             Ok((answer, 0)) => answer,
             Ok((answer, dropped)) => with_field(answer, "evictedSessions", dropped),
             Err(missing) => missing.answer(),
@@ -669,7 +948,7 @@ mod tests {
             }
         }
         // They did go the shared way (all but the first read of each kind that built something).
-        let (stats, _) = store.with_session(id, |s| s.read_stats()).unwrap();
+        let stats = store.with_session_shared(id, |s| s.read_stats()).unwrap();
         assert!(stats.reads_kept > 100, "{stats:?}");
     }
 
@@ -719,8 +998,10 @@ mod tests {
             .with_session_shared(id, |s| s.run_shared(ask))
             .unwrap();
         assert!(answer.is_some(), "the read went the exclusive way");
-        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
+        // The data the read made is part of the revision it was made in (ADR 0041, step a): the book weighs the revision.
         assert!(store.bytes() > before, "the session was not weighed again");
+        // The writer weighs what it holds itself (the next write takes over what readers built; the view data is rebuilt).
+        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
         assert_eq!(store.bytes(), fresh);
     }
 
@@ -786,5 +1067,533 @@ mod tests {
         // Every answer is wholly the earlier revision's or wholly the later one's, and the reads after the write see it.
         assert!(seen.iter().all(|a| *a == before || *a == after));
         assert_eq!(store.run(id, ask), after);
+    }
+
+    // ADR 0041, steps a and b.
+
+    fn change(name: &str) -> String {
+        format!(
+            r#"{{"op":"change","scene":false,"timings":true,"patch":{{"nodes":[{{"id":"{name}","kind":"service","label":"X"}}],"edges":[{{"id":"e{name}","kind":"calls","source":"n1","target":"{name}"}}]}}}}"#
+        )
+    }
+
+    const NEIGHBOURS: &str = r#"{"op":"neighbourhood","nodeId":"n1","hops":1,"direction":"both"}"#;
+
+    /// A store with one imported session of `n` nodes, and a lone session that did the same requests.
+    fn opened(n: usize) -> (SharedSessionStore, u64, EngineSession) {
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(n)[0]);
+        let mut alone = EngineSession::new();
+        alone.run(&script(n)[0]);
+        (store, id, alone)
+    }
+
+    /// `opened`, with the take-out of the revision switched on (the default never takes it, ADR 0041 decision 5).
+    fn opened_in_place(n: usize) -> (SharedSessionStore, u64, EngineSession) {
+        let opened = opened(n);
+        opened.0.set_in_place_from(0);
+        opened
+    }
+
+    /// Runs `f` on another thread and answers what it gave, or fails when it is not done in a minute (a hang is a failure, the time
+    /// is no part of what is tested).
+    fn finishes<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        use std::sync::mpsc::channel;
+        std::thread::scope(|scope| {
+            let (tx, rx) = channel();
+            scope.spawn(move || tx.send(f()).unwrap());
+            rx.recv_timeout(std::time::Duration::from_secs(60))
+                .expect("blocked")
+        })
+    }
+
+    #[test]
+    fn a_reader_keeps_its_revision_while_a_writer_publishes_the_next() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        let before = alone.run(NEIGHBOURS);
+        let write = change("w1");
+        alone.run(&write);
+        let after = alone.run(NEIGHBOURS);
+        assert_ne!(before, after);
+        // A read first, so that the revision's store is warm and the held read below answers without a build.
+        assert_eq!(store.run(id, NEIGHBOURS), before);
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |held| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                        // The writer has published the next revision by now; this one is what it was.
+                        held.run_shared(NEIGHBOURS)
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            let published = store.publish_stats(id).unwrap().0;
+            // The write does not wait for the reader that holds the revision, and does not take it out.
+            let written = finishes(|| store.run(id, &write));
+            assert!(written.contains("\"ok\":true"), "{written}");
+            assert_eq!(store.publish_stats(id).unwrap(), (published + 1, 0));
+            // A new reader sees the new revision while the old one is still held.
+            assert_eq!(store.run(id, NEIGHBOURS), after);
+            go_tx.send(()).unwrap();
+            assert_eq!(reader.join().unwrap().as_deref(), Some(before.as_str()));
+        });
+        assert_eq!(store.run(id, NEIGHBOURS), after);
+    }
+
+    #[test]
+    fn readers_do_not_wait_for_a_writer_that_is_building() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        let before = alone.run(NEIGHBOURS);
+        let write = change("w1");
+        let (held_tx, held_rx) = channel();
+        let (release_reader_tx, release_reader_rx) = channel::<()>();
+        let (building_tx, building_rx) = channel();
+        let (finish_tx, finish_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            // A reader holds the revision, so the writer builds beside it instead of taking it out.
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        held_tx.send(()).unwrap();
+                        release_reader_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            held_rx.recv().unwrap();
+            let writer = scope.spawn(move || {
+                store
+                    .with_session(id, |session| {
+                        // Building: the writer's lock is held and the work is not done.
+                        building_tx.send(()).unwrap();
+                        finish_rx.recv().unwrap();
+                        session.run(&write)
+                    })
+                    .unwrap()
+                    .0
+            });
+            building_rx.recv().unwrap();
+            // Reads of every kind answer meanwhile, from the revision published before: none waits for the writer.
+            for ask in reads(60, 2) {
+                let answer = finishes(|| store.run(id, &ask));
+                assert_eq!(answer, alone.run(&ask), "{ask}");
+            }
+            assert_eq!(finishes(|| store.run(id, NEIGHBOURS)), before);
+            assert_eq!(store.exclusive_reads(), 0);
+            finish_tx.send(()).unwrap();
+            assert!(writer.join().unwrap().contains("\"ok\":true"));
+            release_reader_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        alone.run(&change("w1"));
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// With the default (ADR 0041 decision 5: readers never wait) a write never takes the revision out: a reader that arrives during
+    /// a write, with nobody holding the revision, is not kept waiting. (`set_in_place_from` opts into the take-out.)
+    #[test]
+    fn by_default_a_reader_arriving_during_a_write_does_not_wait() {
+        use std::sync::mpsc::channel;
+        let store = SharedSessionStore::default();
+        assert_eq!(IN_PLACE_FROM_NODES, usize::MAX);
+        let id = store.open();
+        store.run(id, &script(60)[0]);
+        let mut alone = EngineSession::new();
+        alone.run(&script(60)[0]);
+        let (building_tx, building_rx) = channel();
+        let (finish_tx, finish_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                store
+                    .with_session(id, |session| {
+                        building_tx.send(()).unwrap();
+                        finish_rx.recv().unwrap();
+                        session.run(&change("w1"))
+                    })
+                    .unwrap()
+            });
+            building_rx.recv().unwrap();
+            assert_eq!(
+                finishes(|| store.run(id, NEIGHBOURS)),
+                alone.run(NEIGHBOURS)
+            );
+            finish_tx.send(()).unwrap();
+            assert!(writer.join().unwrap().0.contains("\"ok\":true"));
+        });
+        assert_eq!(store.publish_stats(id).unwrap().1, 0);
+        alone.run(&change("w1"));
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    #[test]
+    fn a_refused_write_publishes_nothing() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened(60);
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let before = alone.run(NEIGHBOURS);
+        let store = &store;
+        let bad_payload = r#"{"op":"change","scene":false,"patch":{"nodes":[{"id":"w9","kind":"service","label":"X"}]},"payload":{"set":{"nodes":"nope"}}}"#;
+        let stale_sequence = r#"{"op":"change","scene":false,"expectedSequence":99,"patch":{"nodes":[{"id":"w8","kind":"service","label":"X"}]}}"#;
+        let stale_revision = r#"{"op":"patch","scene":false,"expectedRevision":12345,"patch":{"nodes":[{"id":"w7","kind":"service","label":"X"}]}}"#;
+        let bad_patch = r#"{"op":"change","scene":false,"patch":{"nodes":"nope"}}"#;
+        std::thread::scope(|scope| {
+            let go_tx = go_tx;
+            // A reader holds the revision, so the pointer itself is what a refused write must leave alone.
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            let stats = store.publish_stats(id).unwrap();
+            for refused in [bad_payload, stale_sequence, stale_revision, bad_patch] {
+                let answer = store.run(id, refused);
+                assert_eq!(answer, alone.run(refused), "{refused}");
+                assert!(answer.contains("\"ok\":false"), "{answer}");
+                // Nothing was taken out, and the pointer holds a revision that answers as before (a refusal that touched the snapshot,
+                // or that found an older revision held, may publish an equal revision: a count, not a copy).
+                let now = store.publish_stats(id).unwrap();
+                assert_eq!(now.1, stats.1, "{refused}");
+            }
+            go_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        // Without a reader the writer takes the revision out and puts the same state back: the answers are the same too, and the
+        // refused patch of the payload that fails is not applied (the node it adds is not there).
+        for refused in [bad_payload, stale_sequence, stale_revision, bad_patch] {
+            assert_eq!(store.run(id, refused), alone.run(refused), "{refused}");
+            assert_eq!(store.run(id, NEIGHBOURS), before);
+            assert_eq!(
+                store.run(id, r#"{"op":"details","nodeId":"w9"}"#),
+                alone.run(r#"{"op":"details","nodeId":"w9"}"#)
+            );
+        }
+        let again = change("w1");
+        assert!(store.run(id, &again).contains("\"ok\":true"));
+        alone.run(&again);
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// ADR 0041, step b: `Content::refusal` says what `apply` says, without changing anything (a `change` leans on it).
+    #[test]
+    fn a_payload_refusal_is_what_apply_answers() {
+        use serde_json::json;
+        let mut content = crate::content::Content::default();
+        content
+            .apply(&json!({"set": {"nodes": {"a": {"k": 1}}}}), None, None)
+            .unwrap();
+        let payloads = [
+            json!({"set": {"nodes": {"b": {"k": 2}}}}),
+            json!({"set": {"nodes": "nope"}}),
+            json!({"set": {"nodes": {"b": 3}}}),
+            json!({"unset": {"nodes": {"a": ["k"]}}}),
+            json!({"unset": {"nodes": {"a": [1]}}}),
+            json!({"unset": {"nodes": {"zzz": [1]}}}),
+            json!({"unset": {"nodes": []}}),
+            json!({"dropKeys": ["k"]}),
+            json!({"dropKeys": "k"}),
+            json!({"dropKeys": [1]}),
+            json!({"expectedContentRevision": 0, "clear": true}),
+            json!({"expectedContentRevision": 1, "clear": true}),
+            json!({"loaded": {"columns": [{"on": "nodes", "key": "k"}]}}),
+            json!({"loaded": {"columns": [{"on": "sideways", "key": "k"}]}}),
+            json!({"loaded": {"columns": "k"}}),
+            json!({"loaded": {"complete": true}}),
+        ];
+        for payload in payloads {
+            let before = content.clone();
+            let refusal = content.refusal(&payload);
+            assert_eq!(content, before, "{payload}");
+            let applied = content.clone().apply(&payload, None, None).map(|_| ());
+            assert_eq!(refusal, applied, "{payload}");
+        }
+    }
+
+    /// Whether `f` made a patch in place on this thread (`crate::patch::in_place_edits`), and what it answered.
+    fn in_place<T>(f: impl FnOnce() -> T) -> (bool, T) {
+        let before = crate::patch::in_place_edits();
+        let out = f();
+        (crate::patch::in_place_edits() > before, out)
+    }
+
+    #[test]
+    fn a_change_with_a_sole_owner_takes_the_in_place_path() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened_in_place(60);
+        // The first write after an import derives the structure the in-place path edits; it is not in place.
+        let (placed, answer) = in_place(|| alone.run(&change("w0")));
+        assert!(!placed, "{answer}");
+        store.run(id, &change("w0"));
+        // A lone session: the patch of a change is made in place (no rollback copy holds the graph, #487).
+        let (placed, first) = in_place(|| alone.run(&change("w1")));
+        assert!(placed, "{first}");
+        // In the store, with no reader: the writer is the sole owner and takes the revision out first.
+        let (published, taken) = store.publish_stats(id).unwrap();
+        let (placed, answer) = in_place(|| store.run(id, &change("w1")));
+        assert!(placed, "{answer}");
+        assert_eq!(store.publish_stats(id).unwrap(), (published + 1, taken + 1));
+        // The same change with a payload (the shape of a `queryWrite` that sets properties).
+        let with_payload = r#"{"op":"change","scene":false,"patch":{"nodes":[{"id":"w2","kind":"service","label":"X"}]},"payload":{"set":{"nodes":{"w2":{"k":1}}}}}"#;
+        let (placed, answer) = in_place(|| alone.run(with_payload));
+        assert!(placed, "{answer}");
+        let (placed, answer) = in_place(|| store.run(id, with_payload));
+        assert!(placed, "{answer}");
+        // With a reader holding the revision, the writer builds beside it: no take, and not in place; the answers are the same.
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            let taken = store.publish_stats(id).unwrap().1;
+            let (placed, answer) = in_place(|| store.run(id, &change("w3")));
+            alone.run(&change("w3"));
+            assert!(answer.contains("\"ok\":true"), "{answer}");
+            assert!(!placed, "{answer}");
+            assert_eq!(store.publish_stats(id).unwrap().1, taken);
+            go_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// Step b, item 3: the in-place patch of a `change` is refused after its edit (the undo puts it back): the session, the change log
+    /// and the published revision are as they were, and the next change goes through.
+    #[test]
+    fn a_change_refused_after_the_in_place_edit_leaves_everything_as_it_was() {
+        let (store, id, mut alone) = opened_in_place(60);
+        store.run(id, &change("w0"));
+        alone.run(&change("w0"));
+        let before = store.run(id, NEIGHBOURS);
+        crate::patch::refuse_next_in_place_after_edit();
+        let refused = store.run(id, &change("w1"));
+        assert!(refused.contains("\"ok\":false"), "{refused}");
+        assert_eq!(store.run(id, NEIGHBOURS), before);
+        let details = store.run(id, r#"{"op":"details","nodeId":"w1"}"#);
+        assert!(details.contains("\"ok\":false"), "{details}");
+        // The log did not move: the next change is the second one.
+        let ok = store.run(id, &change("w1"));
+        assert!(
+            ok.contains("\"ok\":true") && ok.contains("\"sequence\":2"),
+            "{ok}"
+        );
+        assert_ne!(store.run(id, NEIGHBOURS), before);
+    }
+
+    /// A change that asks for a scene keeps the rollback copy (building the scene can fail after the session changed): not in place.
+    #[test]
+    fn a_change_with_a_scene_keeps_its_rollback_copy() {
+        let (store, id, _) = opened_in_place(60);
+        store.run(id, &change("w0"));
+        let with_scene = change("w1").replace("\"scene\":false,", "");
+        let (placed, answer) = in_place(|| store.run(id, &with_scene));
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+        assert!(!placed);
+        let (placed, answer) = in_place(|| store.run(id, &change("w2")));
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+        assert!(placed);
+    }
+
+    /// Item 4: a reader that still holds an older revision keeps the writer from editing in place, but the writer neither waits for it
+    /// nor keeps new readers waiting: the revision goes back at once and the write goes beside it.
+    #[test]
+    fn a_stale_reader_on_an_older_revision_keeps_neither_side_waiting() {
+        use std::sync::mpsc::channel;
+        let (store, id, mut alone) = opened_in_place(60);
+        store.run(id, &change("w0"));
+        alone.run(&change("w0"));
+        let (in_tx, in_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let go_tx = go_tx;
+            let holder = scope.spawn(move || {
+                store
+                    .with_session_shared(id, |_| {
+                        in_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    })
+                    .unwrap()
+            });
+            in_rx.recv().unwrap();
+            // N-1 is held. A change of content only publishes N, which shares the whole snapshot with N-1 ...
+            let content =
+                r#"{"op":"change","scene":false,"payload":{"set":{"nodes":{"n1":{"k":1}}}}}"#;
+            let a = finishes(|| store.run(id, content));
+            assert!(a.contains("\"ok\":true"), "{a}");
+            alone.run(content);
+            let taken = store.publish_stats(id).unwrap().1;
+            // ... and N is held by nobody now, but the source is still held by N-1: not in place, and not taken out for good.
+            let (placed, a) = in_place(|| finishes(|| store.run(id, &change("w2"))));
+            assert!(a.contains("\"ok\":true"), "{a}");
+            alone.run(&change("w2"));
+            assert!(!placed);
+            assert_eq!(store.publish_stats(id).unwrap().1, taken);
+            assert_eq!(
+                finishes(|| store.run(id, NEIGHBOURS)),
+                alone.run(NEIGHBOURS)
+            );
+            go_tx.send(()).unwrap();
+            holder.join().unwrap();
+        });
+        // The old revision is gone: in place again.
+        let (placed, a) = in_place(|| store.run(id, &change("w3")));
+        assert!(a.contains("\"ok\":true"), "{a}");
+        assert!(placed);
+    }
+
+    /// Item 5: a request that changes nothing and builds nothing publishes nothing; a change publishes once.
+    #[test]
+    fn only_what_changes_the_session_publishes() {
+        let (store, id, _) = opened(60);
+        store.run(id, &change("w0"));
+        store.run(id, NEIGHBOURS);
+        let (published, _) = store.publish_stats(id).unwrap();
+        for quiet in [
+            r#"{"op":"digest"}"#,
+            r#"{"op":"export"}"#,
+            r#"{"op":"intent"}"#,
+            NEIGHBOURS,
+        ] {
+            store.run(id, quiet);
+            assert_eq!(store.publish_stats(id).unwrap().0, published, "{quiet}");
+        }
+        store.run(id, &change("w1"));
+        assert_eq!(store.publish_stats(id).unwrap().0, published + 1);
+    }
+
+    /// A revision that a reader still holds is weighed beside the session's own (the book counts the copy), so the byte limit
+    /// sees it, and the weight falls again once the reader is gone and the next write is weighed.
+    #[test]
+    fn a_revision_held_by_a_reader_counts_in_the_book() {
+        let (plain, plain_id, _) = opened(60);
+        plain.run(plain_id, &change("w0"));
+        plain.run(plain_id, &change("w1"));
+        let without = plain.bytes();
+        let (store, id, _) = opened(60);
+        store.run(id, &change("w0"));
+        let held = store
+            .with_session_shared(id, |_| {
+                store.run(id, &change("w1"));
+                store.bytes()
+            })
+            .unwrap();
+        assert!(held > without, "held {held} against {without}");
+        store.run(id, &change("w2"));
+        assert!(store.bytes() < held, "{} against {held}", store.bytes());
+    }
+
+    /// #493 with ADR 0041 (a): during a batch the readers answer from the published revision (the batch is not in it), `begin`,
+    /// `write` and `abort` publish nothing, and `commit` publishes once. (`batch` stays out of the in-place list: see `run`.)
+    #[test]
+    fn a_batch_publishes_once_at_its_commit() {
+        let (store, id, _) = opened(300);
+        let published = || store.publish_stats(id).unwrap().0;
+        let revision = || {
+            let a: serde_json::Value =
+                serde_json::from_str(&store.run(id, r#"{"op":"export","omitSource":true}"#))
+                    .unwrap();
+            a["snapshot"]["revision"].as_u64().unwrap()
+        };
+        let node = |name: &str| {
+            format!(
+                r#"{{"op":"batch","action":"write","patch":{{"nodes":[{{"id":"{name}","kind":"service","label":"X"}}],"edges":[{{"id":"e{name}","kind":"calls","source":"n1","target":"{name}"}}]}}}}"#
+            )
+        };
+        let ok = |answer: String| {
+            assert!(answer.contains("\"ok\":true"), "{answer}");
+            answer
+        };
+        let (start, before) = (revision(), published());
+        let read_before = store.run(id, NEIGHBOURS);
+        // An aborted batch publishes nothing.
+        ok(store.run(id, r#"{"op":"batch","action":"begin"}"#));
+        ok(store.run(id, &node("b0")));
+        assert_eq!(published(), before);
+        assert_eq!(store.run(id, NEIGHBOURS), read_before);
+        ok(store.run(id, r#"{"op":"batch","action":"abort"}"#));
+        assert_eq!((published(), revision()), (before, start));
+        // A committed one publishes once, and only at its commit.
+        ok(store.run(id, r#"{"op":"batch","action":"begin"}"#));
+        for name in ["b1", "b2", "b3"] {
+            ok(store.run(id, &node(name)));
+        }
+        assert_eq!((published(), revision()), (before, start));
+        assert_eq!(store.run(id, NEIGHBOURS), read_before);
+        ok(store.run(id, r#"{"op":"batch","action":"commit","scene":false}"#));
+        assert_eq!(published(), before + 1);
+        assert!(revision() > start);
+        assert_ne!(store.run(id, NEIGHBOURS), read_before);
+        assert_eq!(published(), before + 1);
+    }
+
+    /// Item 6: a write that panics while it holds the revision out does not leave readers waiting, and nothing publishes the session
+    /// again afterwards.
+    #[test]
+    fn a_panicking_write_does_not_leave_readers_waiting() {
+        use std::sync::mpsc::channel;
+        let (store, id, _) = opened_in_place(60);
+        store.run(id, &change("w0"));
+        let (building_tx, building_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                store.with_session(id, |_| {
+                    building_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    panic!("deliberate");
+                })
+            });
+            building_rx.recv().unwrap();
+            // The revision is out: this reader waits for the write, which then fails.
+            let reader = scope.spawn(move || store.run(id, NEIGHBOURS));
+            go_tx.send(()).unwrap();
+            assert!(writer.join().is_err());
+            let answer = finishes(|| reader.join().unwrap());
+            assert!(answer.contains("\"ok\":false"), "{answer}");
+        });
+        assert_eq!(
+            store.with_session(id, |_| ()).unwrap_err(),
+            Missing::Unknown
+        );
+    }
+
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_query_write_with_a_sole_owner_takes_the_in_place_path() {
+        let (store, id, mut alone) = opened_in_place(60);
+        store.run(id, &change("w0"));
+        alone.run(&change("w0"));
+        let write = |k: usize| {
+            json!({"op": "queryWrite", "apply": true, "scene": false,
+                "query": format!("MATCH (a {{id: 'n1'}}) CREATE (n:service {{id: 'q{k}', label: 'Q'}})-[:calls {{id: 'eq{k}'}}]->(a)")})
+            .to_string()
+        };
+        let (placed, answer) = in_place(|| store.run(id, &write(1)));
+        assert!(answer.contains("\"applied\":true"), "{answer}");
+        assert!(placed, "{answer}");
+        alone.run(&write(1));
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
     }
 }

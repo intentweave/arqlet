@@ -129,6 +129,15 @@ pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     {
         return false;
     }
+    unshared(snapshot, 0)
+}
+
+/// `detachable` for a patch of the shape this path edits: whether the snapshot's source graph and structure are held by nothing but
+/// the snapshot (ADR 0041: no published revision and no older one holds them), whatever the patch.
+pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
+    if snapshot.full_graph.is_some() {
+        return false;
+    }
     let (Some(source), Some(kept)) = (snapshot.source_graph.as_ref(), snapshot.structure.as_ref())
     else {
         return false;
@@ -153,10 +162,10 @@ pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     // The graph is held by the snapshot, the structure's source and (without communities) view, and the index's lookup: no one
     // else. With communities the view is a graph of its own that shares the edges.
     let held = if Arc::ptr_eq(view, source) {
-        Arc::ptr_eq(graph, source) && Arc::strong_count(source) == 4
+        Arc::ptr_eq(graph, source) && Arc::strong_count(source) == 4 + cache_holds
     } else {
         Arc::ptr_eq(graph, view)
-            && Arc::strong_count(source) == 2
+            && Arc::strong_count(source) == 2 + cache_holds
             && Arc::strong_count(view) == 2
             && view.edges.ptr_eq(&source.edges)
             && view.nodes.len() >= source.nodes.len()

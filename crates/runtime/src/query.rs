@@ -722,6 +722,34 @@ impl QueryCache {
         }
     }
 
+    /// Provisional (ADR 0041, step a): how many strong holds (`0` or `1`) the kept index has on the snapshot's whole graph.
+    pub(crate) fn holds_source(&self, snapshot: &Snapshot) -> usize {
+        match (
+            self.kept_ref().and_then(|k| k.source.as_ref()),
+            snapshot.whole_arc(),
+        ) {
+            (Some(kept), Some(now)) => usize::from(std::sync::Arc::ptr_eq(kept, now)),
+            _ => 0,
+        }
+    }
+
+    /// Provisional (ADR 0041, step a): takes over what the readers of a published revision built into the revision's cache
+    /// (`view`, made by `share_for` from this cache for the very snapshot): the index when this cache holds none yet, otherwise
+    /// what `adopt` takes. Nothing is built here. The next revision is then made from a cache that carries what was read.
+    pub(crate) fn absorb_from(
+        &mut self,
+        view: &QueryCache,
+        snapshot: &Snapshot,
+        content: &Content,
+    ) {
+        self.settle();
+        if self.kept.is_none() {
+            self.kept = view.share_for(snapshot).kept;
+        } else if let Some(graph) = snapshot.whole_arc() {
+            self.adopt(view, graph, content);
+        }
+    }
+
     /// Forgets the index (the source graph or the content may have changed).
     pub fn clear(&mut self) {
         let stats = self.stats();

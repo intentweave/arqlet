@@ -42,3 +42,10 @@
 {"id":"reg-with-var","note":"a variable-length path through WITH","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","clause":"with","proj":"count"}}
 {"id":"reg-fixed-pairs","note":"one hop, pairs","dims":{"pat":"fixed","dir":"both","proj":"pairs","order":"asc"}}
 {"id":"reg-min0","note":"a zero-length path matches the start node","dims":{"pat":"var","dir":"out","lo":"0","start":"bound","hi":"2","proj":"ids","order":"asc"}}
+{"id":"reg-shortest-label-start-free-end","note":"shortestPath from a label start to a free end node: one search per start (#411)","dims":{"pat":"shortest","dir":"out","start":"label","proj":"pairs","hi":"unbounded"}}
+{"id":"reg-shortest-free-start","note":"shortestPath from a free start to a bound end, searched from the end (#411)","dims":{"pat":"shortest","dir":"in","end":"bound","proj":"ids","hi":"3"}}
+{"id":"reg-allshortest-free-both","note":"allShortestPaths with both ends free, either direction (#411)","dims":{"pat":"allshortest","dir":"both","proj":"pairs","hi":"3"}}
+{"id":"reg-var-bound-end-reach","note":"the bound node on the right, a reach list with its count per start (#411)","dims":{"pat":"var","dir":"out","end":"bound","proj":"reach","hi":"3"}}
+{"id":"reg-optional-reach","note":"a variable-length step in OPTIONAL MATCH, ends as ids (#411)","dims":{"pat":"var","dir":"out","clause":"optional","proj":"ids","distinct":"yes","hi":"unbounded"}}
+{"id":"reg-optional-pathvar-reach","note":"an unread path variable in OPTIONAL MATCH (#411)","dims":{"pat":"pathvar","dir":"in","clause":"optional","start":"bound","proj":"count","distinct":"yes","hi":"3"}}
+{"id":"reg-redundant-where-reach","note":"a WHERE that is always true keeps the reach plan (#411)","dims":{"pat":"var","dir":"out","filter":"redundant","proj":"reach","hi":"3"}}

@@ -41,10 +41,59 @@ use serde_json::{json, Value};
 pub const REVISION_KEY_UNKNOWN: &str =
     "Unknown revisionKey: the session holds no such key for its source graph, send the graph";
 
+/// Provisional (ADR 0041, step a): the session's snapshot behind an `Arc`, so that a published revision shares it (publishing is a
+/// count, not a copy of the view). It reads like an `Option<Snapshot>`; a change goes through `as_mut`/`take`, which copy the snapshot
+/// only while a revision (or a kept clone) still holds it, and not at all when the session is the only holder.
+#[derive(Clone, Default)]
+pub(crate) struct SnapSlot(Option<std::sync::Arc<Snapshot>>);
+
+impl From<Snapshot> for SnapSlot {
+    fn from(snapshot: Snapshot) -> Self {
+        SnapSlot(Some(std::sync::Arc::new(snapshot)))
+    }
+}
+
+impl SnapSlot {
+    pub(crate) fn as_ref(&self) -> Option<&Snapshot> {
+        self.0.as_deref()
+    }
+    pub(crate) fn as_mut(&mut self) -> Option<&mut Snapshot> {
+        self.0.as_mut().map(std::sync::Arc::make_mut)
+    }
+    pub(crate) fn take(&mut self) -> Option<Snapshot> {
+        self.0
+            .take()
+            .map(|a| std::sync::Arc::try_unwrap(a).unwrap_or_else(|a| (*a).clone()))
+    }
+    pub(crate) fn replace(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
+        let before = self.take();
+        self.0 = Some(std::sync::Arc::new(snapshot));
+        before
+    }
+    pub(crate) fn set(&mut self, snapshot: Snapshot) {
+        self.0 = Some(std::sync::Arc::new(snapshot));
+    }
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+    /// The address of the held snapshot (`0` for none): changes whenever the snapshot is copied or replaced.
+    pub(crate) fn address(&self) -> usize {
+        self.0
+            .as_ref()
+            .map_or(0, |a| std::sync::Arc::as_ptr(a) as usize)
+    }
+    /// Whether nothing but this slot holds the snapshot.
+    pub(crate) fn is_unique(&self) -> bool {
+        self.0.as_ref().is_none_or(|a| {
+            std::sync::Arc::strong_count(a) == 1 && std::sync::Arc::weak_count(a) == 0
+        })
+    }
+}
+
 /// A view whose snapshot stays in the engine.
 #[derive(Default)]
 pub struct EngineSession {
-    snapshot: Option<Snapshot>,
+    snapshot: SnapSlot,
     /// The scene as columns, built by a `columns` request; dropped when the snapshot changes.
     columns: Option<crate::columns::SceneColumns>,
     overview: crate::overview::OverviewSession,
@@ -199,8 +248,15 @@ impl EngineSession {
         {
             return;
         }
-        if let Some(snapshot) = self.snapshot.as_mut() {
-            snapshot.structure = None;
+        // (`as_mut` copies a shared snapshot: only when there is a structure to drop.)
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.structure.is_some())
+        {
+            if let Some(snapshot) = self.snapshot.as_mut() {
+                snapshot.structure = None;
+            }
         }
     }
 
@@ -380,7 +436,9 @@ impl EngineSession {
             snapshot.full_graph = Some(graph);
         } else {
             snapshot.source_graph = Some(graph);
-            snapshot.structure = None;
+            if snapshot.structure.is_some() {
+                snapshot.structure = None;
+            }
         }
         self.columns = None;
         self.weight_rest.set(None);
@@ -443,7 +501,7 @@ impl EngineSession {
     pub fn load(&mut self, snapshot: Snapshot) {
         self.weight_rest.set(None);
         self.query_cache.clear();
-        self.snapshot = Some(snapshot);
+        self.snapshot.set(snapshot);
         self.columns = None;
         self.pending = None;
         self.kept.clear();
@@ -496,7 +554,7 @@ impl EngineSession {
         restored.layout_version = layout_version
             .checked_add(1)
             .ok_or("Layout version overflow")?;
-        self.snapshot = Some(restored);
+        self.snapshot.set(restored);
         self.columns = None;
         self.summary(with_scene)
     }
@@ -668,6 +726,104 @@ impl EngineSession {
         )
     }
 
+    /// Provisional (ADR 0041, step a): the revision a reader holds: the snapshot, the content and the pending flag as they are,
+    /// and a query store that shares what this one keeps (`share_for`). Immutable once published: readers use `run_shared` and
+    /// `prepare_read_shared` on it, nothing else.
+    pub(crate) fn read_revision(&self) -> EngineSession {
+        EngineSession {
+            snapshot: self.snapshot.clone(),
+            content: self.content.clone(),
+            // Readers only ask whether a layout is pending.
+            pending: self.pending.as_ref().map(|_| Pending::new(0, 0)),
+            query_cache: self
+                .snapshot
+                .as_ref()
+                .map(|s| self.query_cache.share_for(s))
+                .unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    /// Provisional (ADR 0041, step a): takes over what the readers of `revision` (made by `read_revision` from this session as it
+    /// is now) built into its query store, so that the next write carries it over instead of dropping it.
+    pub(crate) fn absorb_revision(&mut self, revision: &EngineSession) {
+        if let Some(snapshot) = self.snapshot.as_ref() {
+            self.query_cache
+                .absorb_from(&revision.query_cache, snapshot, &self.content);
+        }
+    }
+
+    /// Provisional (ADR 0041, step a): what readers can tell of this session apart: two sessions with the same key answer every
+    /// shared read the same. A request that leaves the key as it was needs no new revision.
+    pub(crate) fn publish_key(&self) -> (u64, u64, u64, u64, bool, usize) {
+        // The address of the snapshot changes whenever it is copied, replaced or taken for a change while it is shared (a published
+        // revision always shares it), so a change of the snapshot is a change of the key.
+        let (revision, layout_version) = self
+            .snapshot
+            .as_ref()
+            .map_or((0, 0), |s| (s.revision, s.layout_version));
+        (
+            revision,
+            layout_version,
+            self.content.revision,
+            self.log.sequence,
+            self.pending.is_some(),
+            self.snapshot.address(),
+        )
+    }
+
+    /// Provisional (ADR 0041, step a): whether the session is the only holder of its snapshot and of the structure the in-place path
+    /// edits (no published revision, no kept clone, no older revision a slow reader still holds): the writer may then edit in place.
+    pub(crate) fn is_unshared(&self) -> bool {
+        self.snapshot.is_unique()
+            && self.snapshot.as_ref().is_none_or(|s| {
+                // The session's own query store holds the source graph too, and lets go of it for a patch that only adds.
+                crate::patch::unshared(s, self.query_cache.holds_source(s))
+            })
+    }
+
+    /// Provisional (ADR 0041, step a): the size of the source graph an in-place patch would edit, `0` for a bounded view (that path
+    /// is not taken for it yet, #487) or a session without a view.
+    pub(crate) fn in_place_nodes(&self) -> usize {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.full_graph.is_none())
+            .and_then(|s| s.source_graph.as_ref())
+            .map_or(0, |g| g.nodes.len())
+    }
+
+    /// Provisional (ADR 0041, measurements): what publishing copied before the snapshot was shared: the snapshot and the content,
+    /// deeply.
+    #[doc(hidden)]
+    pub fn deep_copy_for_measurement(&self) -> (Option<Snapshot>, crate::content::Content) {
+        (self.snapshot.as_ref().cloned(), self.content.clone())
+    }
+
+    /// Provisional (ADR 0041, step a): the weight of the whole query store, shared parts included (a write that built something into
+    /// it has a larger one).
+    pub(crate) fn cache_total_bytes(&self) -> usize {
+        self.query_cache.heap_bytes()
+    }
+
+    /// Provisional (ADR 0041, step a): the weight of the view this (published) session holds as a copy of its own, when `writer`
+    /// has copied its snapshot since (the two no longer share it); `0` while they share it.
+    pub(crate) fn copy_bytes_beside(&self, writer: &EngineSession) -> usize {
+        if self.snapshot.address() == writer.snapshot.address() {
+            return 0;
+        }
+        self.snapshot.as_ref().map_or(0, |s| {
+            crate::memory::graph(&s.graph)
+                + crate::memory::boxes(&s.boxes)
+                + crate::memory::routes(&s.routes, s.routes.capacity())
+        })
+    }
+
+    /// Provisional (ADR 0041, step a): the weight of the structures this session's query store keeps alone (not the ones it
+    /// shares with the session it was made from): the growth of a revision's weight while its readers build.
+    pub(crate) fn cache_bytes(&self) -> usize {
+        self.query_cache.heap_bytes_unshared()
+    }
+
     /// Provisional (tests and measurements, #353): the query store's counters (reads answered from the kept structures,
     /// including those answered shared).
     #[doc(hidden)]
@@ -679,10 +835,16 @@ impl EngineSession {
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
         if input.len() > 1 << 16
             || self.pending.is_some()
-            || !reads_only(
+            || !keeps_weight(
                 crate::protocol::peek_field(input, "op")
                     .as_ref()
                     .and_then(Value::as_str),
+                || {
+                    crate::protocol::peek_field(input, "action")
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                },
             )
         {
             self.weight_rest.set(None);
@@ -813,7 +975,7 @@ impl EngineSession {
             full.shrink_to_fit();
             load.snapshot.full_graph = Some(std::sync::Arc::new(full));
         }
-        self.snapshot = Some(load.snapshot);
+        self.snapshot.set(load.snapshot);
         self.columns = None;
         self.pending = None;
         // As the general `load`: the kept snapshots stay only with `keep: true` (#148).
@@ -904,7 +1066,7 @@ impl EngineSession {
             None => arqlet_model::LayoutOptions::default(),
         };
         let (snapshot, initial) = crate::defer_import(*graph, limit as usize, &options)?;
-        self.snapshot = Some(snapshot);
+        self.snapshot.set(snapshot);
         self.columns = None;
         self.pending = Some(Pending::first(initial));
         self.summary(with_scene)
@@ -936,7 +1098,7 @@ impl EngineSession {
                         snapshot.source_graph = Some(shared);
                     }
                 }
-                self.snapshot = Some(snapshot);
+                self.snapshot.set(snapshot);
                 self.pending = Some(pending);
                 self.columns = None;
                 Ok(())
@@ -944,7 +1106,7 @@ impl EngineSession {
             Err((error, mut prepared)) => {
                 placeholder.graph = prepared.take_laid_out();
                 pending.initial = Some(Box::new(crate::deferred::Initial { prepared }));
-                self.snapshot = Some(placeholder);
+                self.snapshot.set(placeholder);
                 self.pending = Some(pending);
                 Err(error)
             }
@@ -970,7 +1132,9 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
-        if !reads_only(v["op"].as_str()) || self.pending.is_some() {
+        if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
+            || self.pending.is_some()
+        {
             self.weight_rest.set(None);
         }
         if !keeps_query_index(v["op"].as_str()) {
@@ -1333,7 +1497,7 @@ impl EngineSession {
                 }
                 Err(error) => {
                     if let Some((snapshot, pending)) = undo {
-                        self.snapshot = Some(snapshot);
+                        self.snapshot.set(snapshot);
                         self.pending = Some(pending);
                         self.columns = None;
                     }
@@ -1456,7 +1620,7 @@ impl EngineSession {
                     Some(c) => Some(crate::content::Content::from_answer(c)?),
                     None => None,
                 };
-                self.snapshot = Some(snapshot);
+                self.snapshot.set(snapshot);
                 self.columns = None;
                 self.pending = None;
                 // The kept snapshots (#148) stay only when the host says the snapshot continues the same graph (a drag,
@@ -1606,7 +1770,7 @@ impl EngineSession {
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate);
-        if let Some(s) = &self.snapshot {
+        if let Some(s) = self.snapshot.as_ref() {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
             if !s.source_graph.as_ref().is_some_and(is_shared) {
                 total += memory::graph(source);
@@ -1652,7 +1816,7 @@ impl EngineSession {
         use crate::memory;
         let mut parts = serde_json::Map::new();
         let mut nodes = 0usize;
-        if let Some(s) = &self.snapshot {
+        if let Some(s) = self.snapshot.as_ref() {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
             nodes = s.whole_graph().nodes.len();
             parts.insert("sourceGraph".into(), json!(memory::graph(source)));
@@ -1731,7 +1895,7 @@ impl EngineSession {
     /// node's bounds, which it leaves out (`layoutPending` says so). Not after a patch (the view is then the earlier one), and
     /// not for a view with buses (their lines come from the layout) or hub references.
     fn reads_from_placeholder(&self, v: &Value) -> bool {
-        let (Some(pending), Some(snapshot)) = (&self.pending, &self.snapshot) else {
+        let (Some(pending), Some(snapshot)) = (&self.pending, self.snapshot.as_ref()) else {
             return false;
         };
         if pending.initial.is_none()
@@ -2250,7 +2414,7 @@ impl EngineSession {
         *slot = self.snapshot.take().ok_or("The session has no view yet")?;
         let (response, kept) = crate::protocol::handle_keeping(request);
         if let Response::Error(_) = response {
-            self.snapshot = kept.map(|snapshot| *snapshot);
+            self.snapshot = kept.map_or_else(SnapSlot::default, |s| SnapSlot::from(*s));
             self.columns = columns;
         }
         self.apply(response, with_scene)
@@ -2717,14 +2881,35 @@ impl EngineSession {
                     .is_ok_and(|p| self.pending.is_some() || !crate::patch::needs_no_layout(s, &p))
             });
         let stash = if light { self.stash() } else { None };
-        let (snapshot, columns, pending, content) = if light {
-            (None, None, None, self.content.clone())
+        // ADR 0041, step b: rolling back is "do not publish", so nothing is copied to be put back when nothing can be refused after
+        // the session changed. A patch that is refused leaves the snapshot as it was (its own undo, or the snapshot handed back
+        // by `edit_inner`), unless it defers or the view is bounded (those paths stage first and are put back as before); a
+        // payload that `Content::refusal` lets pass is not refused after the patch; the log's sequence has room. The copy the
+        // rollback held raised the counts of the source graph and the structure, which kept the patch off the in-place path
+        // (#487); a payload alone applies to the content all or nothing. The other cases keep the copy.
+        // A scene is built after the edit, and can fail (as can any step after the session changed): a change that asks for one keeps
+        // the copy. Hosts that write at scale ask for `scene: false`.
+        let bare = !light
+            && self.log.sequence < u64::MAX
+            && (!has_patch
+                || (!defer
+                    && !with_scene
+                    && self.pending.is_none()
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.full_graph.is_none())
+                    && (!has_payload || self.content.refusal(&v["payload"]).is_ok())));
+        let (snapshot, columns, pending, content) = if bare {
+            (SnapSlot::default(), None, None, None)
+        } else if light {
+            (SnapSlot::default(), None, None, Some(self.content.clone()))
         } else {
             (
                 self.snapshot.clone(),
                 self.columns.clone(),
                 self.pending.clone(),
-                self.content.clone(),
+                Some(self.content.clone()),
             )
         };
         let result = (|| -> Result<Value, String> {
@@ -2767,13 +2952,16 @@ impl EngineSession {
             Err(error) => {
                 match stash {
                     Some(stash) => self.unstash(stash),
-                    None => {
+                    None if !bare => {
                         self.snapshot = snapshot;
                         self.columns = columns;
                         self.pending = pending;
                     }
+                    None => {}
                 }
-                self.content = content;
+                if let Some(content) = content {
+                    self.content = content;
+                }
                 Err(error)
             }
         }
@@ -2819,7 +3007,7 @@ impl EngineSession {
     fn apply(&mut self, response: Response, with_scene: bool) -> Result<Value, String> {
         match response {
             Response::Snapshot(snapshot) => {
-                self.snapshot = Some(*snapshot);
+                self.snapshot.set(*snapshot);
                 self.columns = None;
                 self.pending = None;
                 self.summary(with_scene)
@@ -2860,6 +3048,15 @@ fn keeps_query_index(op: Option<&str>) -> bool {
             op,
             Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index" | "batch")
         )
+}
+
+/// Whether a request leaves the weight of the session's parts (`weight_rest`) as it was: a read, and the `batch` requests that
+/// only fill or drop the open batch (`write`, `abort`: they read the graph and change nothing else; the batch itself is not part
+/// of the weight). Without this a batch write on a shared session weighed the whole session again (about 1 ms at 100k nodes,
+/// against 1 us for the write). `begin` and `commit` weigh again (they may make the id tables or change the session).
+fn keeps_weight(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
+    reads_only(op)
+        || (op == Some("batch") && matches!(action().as_deref(), Some("write" | "abort")))
 }
 
 /// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
