@@ -1,0 +1,115 @@
+{"run":true,"mode":"lens","nodes":40000,"budget":2000,"focusRepeats":3,"revision":"1618307","machine":"Apple M3","loadBefore":"21,55 26,93 26,35","instructionsRetired":17367707984,"maxRssBytes":366247936,"peakFootprintBytes":179208744,"realSeconds":"1,66"}
+{"budget":2000,"build":"fast (target/fast)","edges":60000,"focusRepeats":3,"header":true,"issue":513,"mode":"lens","nodes":40000,"threads":1}
+{"ms":197.0,"ok":true,"what":"openSource"}
+{"answerBytes":654033,"cache":null,"marks":{"answerValue":0.5,"arrangement":111.6,"arrays":26.9,"assemble":0.1,"cacheGet":0.0,"cacheKey":4.7,"cacheStore":0.1,"graphCheck":4.1,"hierarchy":73.9,"hints":0.0,"layOut":139.8,"serialize":2.3},"ms":247.3,"shown":2000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":1,"hits":0,"misses":1}}
+{"answerBytes":654033,"cache":null,"marks":{"answerValue":0.2,"cacheGet":0.1,"cacheKey":4.8,"graphCheck":0.0,"serialize":2.1},"ms":28.3,"shown":2000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}
+{"answerBytes":654209,"cache":null,"marks":{"answerValue":0.5,"arrangement":0.2,"arrays":26.6,"assemble":0.1,"cacheGet":0.0,"cacheKey":4.9,"cacheStore":0.1,"graphCheck":0.0,"hierarchy":92.7,"hints":10.5,"layOut":38.5,"serialize":2.2},"ms":173.0,"shown":2000,"step":2,"what":"focus c0-0 #1"}
+{"cacheAfter":{"entries":2,"hits":1,"misses":2}}
+{"answerBytes":654209,"cache":null,"marks":{"answerValue":0.2,"arrangement":0.2,"arrays":26.9,"assemble":0.1,"cacheGet":0.0,"cacheKey":5.0,"cacheStore":0.1,"graphCheck":0.0,"hierarchy":89.9,"hints":10.4,"layOut":38.7,"serialize":2.3},"ms":168.3,"shown":2000,"step":3,"what":"focus c0-0 #2"}
+{"cacheAfter":{"entries":3,"hits":1,"misses":3}}
+{"answerBytes":654209,"cache":null,"marks":{"answerValue":0.2,"cacheGet":0.1,"cacheKey":5.0,"graphCheck":0.0,"hierarchy":91.2,"serialize":2.2},"ms":130.7,"shown":2000,"step":4,"what":"focus c0-0 #3"}
+{"cacheAfter":{"entries":3,"hits":2,"misses":3}}
+{"run":true,"mode":"asis","nodes":40000,"budget":2000,"focusRepeats":3,"revision":"1618307","machine":"Apple M3","loadBefore":"21,55 26,93 26,35","instructionsRetired":7684697864,"maxRssBytes":249724928,"peakFootprintBytes":175178160,"realSeconds":"0,48"}
+{"budget":2000,"build":"fast (target/fast)","edges":60000,"focusRepeats":3,"header":true,"issue":513,"mode":"asis","nodes":40000,"threads":1}
+{"answerBytes":653858,"cache":null,"marks":{"answerValue":0.3,"arrangement":115.6,"arrays":20.7,"assemble":0.1,"cacheGet":0.0,"cacheKey":0.5,"cacheStore":0.1,"graphCheck":4.0,"hierarchy":13.6,"hints":0.0,"layOut":137.2,"parse":13.5,"serialize":2.2},"ms":182.1,"shown":2000,"step":0,"what":"miss (first request)"}
+{"answerBytes":653858,"cache":null,"marks":{"answerValue":0.2,"cacheGet":0.1,"cacheKey":0.5,"graphCheck":0.0,"parse":0.0,"serialize":2.3},"ms":3.3,"shown":2000,"step":1,"what":"identical request again"}
+{"answerBytes":654030,"cache":null,"marks":{"answerValue":0.2,"arrangement":0.2,"arrays":20.2,"assemble":0.1,"cacheGet":0.0,"cacheKey":0.8,"cacheStore":0.1,"graphCheck":0.0,"hierarchy":29.0,"hints":8.6,"layOut":30.1,"parse":0.0,"serialize":2.2},"ms":63.9,"shown":2000,"step":2,"what":"focus c0-0 #1"}
+{"answerBytes":654030,"cache":null,"marks":{"answerValue":0.2,"arrangement":0.2,"arrays":20.3,"assemble":0.1,"cacheGet":0.0,"cacheKey":0.8,"cacheStore":0.1,"graphCheck":0.0,"hierarchy":28.5,"hints":8.4,"layOut":30.1,"parse":0.0,"serialize":2.3},"ms":63.6,"shown":2000,"step":3,"what":"focus c0-0 #2"}
+{"answerBytes":654030,"cache":null,"marks":{"answerValue":0.2,"cacheGet":0.1,"cacheKey":0.8,"graphCheck":0.0,"hierarchy":29.8,"parse":0.0,"serialize":2.4},"ms":34.7,"shown":2000,"step":4,"what":"focus c0-0 #3"}
+{"cacheAfter":{"entries":3,"hits":2,"misses":3}}
+{"run":true,"mode":"lens","nodes":200000,"budget":2000,"focusRepeats":3,"revision":"1618307","machine":"Apple M3","loadBefore":"21,55 26,93 26,35","instructionsRetired":82119431029,"maxRssBytes":1692778496,"peakFootprintBytes":872514496,"realSeconds":"6,09"}
+{"budget":2000,"build":"fast (target/fast)","edges":300000,"focusRepeats":3,"header":true,"issue":513,"mode":"lens","nodes":200000,"threads":1}
+{"ms":1397.0,"ok":true,"what":"openSource"}
+{"answerBytes":2445459,"cache":null,"marks":{"answerValue":3.0,"arrangement":150.4,"arrays":150.9,"assemble":0.1,"cacheGet":0.0,"cacheKey":23.6,"cacheStore":0.5,"graphCheck":30.5,"hierarchy":421.8,"hints":0.0,"layOut":307.2,"serialize":7.6},"ms":904.5,"shown":2000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":1,"hits":0,"misses":1}}
+{"answerBytes":2445459,"cache":null,"marks":{"answerValue":1.8,"cacheGet":0.6,"cacheKey":25.0,"graphCheck":0.0,"serialize":8.1},"ms":148.8,"shown":2000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}
+{"answerBytes":2445642,"cache":null,"marks":{"answerValue":3.3,"arrangement":0.4,"arrays":160.0,"assemble":0.1,"cacheGet":0.0,"cacheKey":25.3,"cacheStore":0.5,"graphCheck":0.0,"hierarchy":560.5,"hints":54.4,"layOut":221.9,"serialize":8.5},"ms":987.4,"shown":2000,"step":2,"what":"focus c0-0 #1"}
+{"cacheAfter":{"entries":2,"hits":1,"misses":2}}
+{"answerBytes":2445642,"cache":null,"marks":{"answerValue":3.1,"arrangement":0.4,"arrays":154.5,"assemble":0.1,"cacheGet":0.0,"cacheKey":24.8,"cacheStore":0.3,"graphCheck":0.0,"hierarchy":541.0,"hints":51.2,"layOut":212.1,"serialize":8.3},"ms":955.5,"shown":2000,"step":3,"what":"focus c0-0 #2"}
+{"cacheAfter":{"entries":3,"hits":1,"misses":3}}
+{"answerBytes":2445642,"cache":null,"marks":{"answerValue":3.1,"cacheGet":0.3,"cacheKey":24.6,"graphCheck":0.0,"hierarchy":549.8,"serialize":8.3},"ms":750.1,"shown":2000,"step":4,"what":"focus c0-0 #3"}
+{"cacheAfter":{"entries":3,"hits":2,"misses":3}}
+{"run":true,"mode":"asis","nodes":200000,"budget":2000,"focusRepeats":3,"revision":"1618307","machine":"Apple M3","loadBefore":"19,15 26,24 26,11","instructionsRetired":29804722435,"maxRssBytes":1217789952,"peakFootprintBytes":872530880,"realSeconds":"2,15"}
+{"budget":2000,"build":"fast (target/fast)","edges":300000,"focusRepeats":3,"header":true,"issue":513,"mode":"asis","nodes":200000,"threads":1}
+{"answerBytes":2445371,"cache":null,"marks":{"answerValue":0.8,"arrangement":147.2,"arrays":101.3,"assemble":0.1,"cacheGet":0.0,"cacheKey":2.3,"cacheStore":0.2,"graphCheck":36.0,"hierarchy":126.9,"hints":0.0,"layOut":252.3,"parse":72.1,"serialize":7.7},"ms":554.4,"shown":2000,"step":0,"what":"miss (first request)"}
+{"answerBytes":2445371,"cache":null,"marks":{"answerValue":2.7,"cacheGet":0.3,"cacheKey":2.3,"graphCheck":0.0,"parse":0.0,"serialize":8.3},"ms":14.4,"shown":2000,"step":1,"what":"identical request again"}
+{"answerBytes":2445544,"cache":null,"marks":{"answerValue":0.8,"arrangement":0.3,"arrays":104.6,"assemble":0.1,"cacheGet":0.0,"cacheKey":2.8,"cacheStore":0.3,"graphCheck":0.0,"hierarchy":199.1,"hints":45.8,"layOut":156.6,"parse":0.0,"serialize":8.0},"ms":370.3,"shown":2000,"step":2,"what":"focus c0-0 #1"}
+{"answerBytes":2445544,"cache":null,"marks":{"answerValue":0.8,"arrangement":0.3,"arrays":105.8,"assemble":0.1,"cacheGet":0.0,"cacheKey":2.6,"cacheStore":0.4,"graphCheck":0.0,"hierarchy":191.9,"hints":41.0,"layOut":153.1,"parse":0.0,"serialize":7.6},"ms":358.5,"shown":2000,"step":3,"what":"focus c0-0 #2"}
+{"answerBytes":2445544,"cache":null,"marks":{"answerValue":0.8,"cacheGet":0.2,"cacheKey":2.7,"graphCheck":0.0,"hierarchy":196.6,"parse":0.0,"serialize":8.1},"ms":210.6,"shown":2000,"step":4,"what":"focus c0-0 #3"}
+{"cacheAfter":{"entries":3,"hits":2,"misses":3}}
+{"run":true,"mode":"lens","nodes":1000000,"budget":2000,"focusRepeats":3,"revision":"1618307","machine":"Apple M3","loadBefore":"19,15 26,24 26,11","instructionsRetired":432173930929,"maxRssBytes":4830625792,"peakFootprintBytes":5404088632,"realSeconds":"42,23"}
+{"budget":2000,"build":"fast (target/fast)","edges":1500000,"focusRepeats":3,"header":true,"issue":513,"mode":"lens","nodes":1000000,"threads":1}
+{"ms":9713.0,"ok":true,"what":"openSource"}
+{"answerBytes":8470868,"cache":null,"marks":{"answerValue":2.9,"arrangement":913.3,"arrays":1063.0,"assemble":0.5,"cacheGet":0.0,"cacheKey":123.2,"cacheStore":1.6,"graphCheck":329.3,"hierarchy":2781.2,"hints":0.0,"layOut":2043.2,"serialize":30.8},"ms":5861.9,"shown":2000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":1,"hits":0,"misses":1}}
+{"answerBytes":8470868,"cache":null,"marks":{"answerValue":10.4,"cacheGet":3.1,"cacheKey":119.7,"graphCheck":0.0,"serialize":33.0},"ms":712.1,"shown":2000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}
+{"answerBytes":8471044,"cache":null,"marks":{"answerValue":4.0,"arrangement":3.9,"arrays":1087.8,"assemble":0.4,"cacheGet":0.0,"cacheKey":119.4,"cacheStore":3.4,"graphCheck":0.0,"hierarchy":4055.8,"hints":260.6,"layOut":1393.7,"serialize":29.3},"ms":6580.8,"shown":2000,"step":2,"what":"focus c0-0 #1"}
+{"cacheAfter":{"entries":2,"hits":1,"misses":2}}
+{"answerBytes":8471044,"cache":null,"marks":{"answerValue":3.3,"arrangement":4.7,"arrays":1301.4,"assemble":0.6,"cacheGet":0.0,"cacheKey":123.8,"cacheStore":1.9,"graphCheck":0.0,"hierarchy":3962.7,"hints":271.9,"layOut":1623.1,"serialize":31.2},"ms":6629.1,"shown":2000,"step":3,"what":"focus c0-0 #2"}
+{"cacheAfter":{"entries":3,"hits":1,"misses":3}}
+{"answerBytes":8471044,"cache":null,"marks":{"answerValue":6.3,"cacheGet":4.2,"cacheKey":131.0,"graphCheck":0.0,"hierarchy":4290.8,"serialize":37.7},"ms":5350.3,"shown":2000,"step":4,"what":"focus c0-0 #3"}
+{"cacheAfter":{"entries":3,"hits":2,"misses":3}}
+{"run":true,"mode":"asis","nodes":1000000,"budget":2000,"focusRepeats":3,"revision":"1618307","machine":"Apple M3","loadBefore":"12,96 23,62 25,15","instructionsRetired":144955045607,"maxRssBytes":3632709632,"peakFootprintBytes":4348415312,"realSeconds":"18,77"}
+{"budget":2000,"build":"fast (target/fast)","edges":1500000,"focusRepeats":3,"header":true,"issue":513,"mode":"asis","nodes":1000000,"threads":1}
+{"answerBytes":8470713,"cache":null,"marks":{"answerValue":6.7,"arrangement":930.6,"arrays":1080.5,"assemble":0.8,"cacheGet":0.0,"cacheKey":11.7,"cacheStore":4.2,"graphCheck":498.7,"hierarchy":1270.6,"hints":0.0,"layOut":2043.9,"parse":366.9,"serialize":34.0},"ms":4541.1,"shown":2000,"step":0,"what":"miss (first request)"}
+{"answerBytes":8470713,"cache":null,"marks":{"answerValue":10.7,"cacheGet":3.0,"cacheKey":12.2,"graphCheck":0.0,"parse":0.0,"serialize":34.6},"ms":62.4,"shown":2000,"step":1,"what":"identical request again"}
+{"answerBytes":8470881,"cache":null,"marks":{"answerValue":7.5,"arrangement":4.4,"arrays":1164.9,"assemble":1.0,"cacheGet":0.0,"cacheKey":12.3,"cacheStore":1.5,"graphCheck":0.0,"hierarchy":2283.7,"hints":224.7,"layOut":1427.7,"parse":0.0,"serialize":33.8},"ms":3776.2,"shown":2000,"step":2,"what":"focus c0-0 #1"}
+{"answerBytes":8470881,"cache":null,"marks":{"answerValue":3.4,"arrangement":4.2,"arrays":1056.3,"assemble":0.6,"cacheGet":0.0,"cacheKey":12.4,"cacheStore":2.8,"graphCheck":0.0,"hierarchy":2379.0,"hints":225.0,"layOut":1317.9,"parse":0.0,"serialize":33.1},"ms":3753.5,"shown":2000,"step":3,"what":"focus c0-0 #2"}
+{"answerBytes":8470881,"cache":null,"marks":{"answerValue":2.8,"cacheGet":1.2,"cacheKey":11.1,"graphCheck":0.0,"hierarchy":2082.6,"parse":0.0,"serialize":30.9},"ms":2133.4,"shown":2000,"step":4,"what":"focus c0-0 #3"}
+{"cacheAfter":{"entries":3,"hits":2,"misses":3}}
+{"run":true,"mode":"lens","nodes":40000,"budget":0,"focusRepeats":2,"revision":"1618307","machine":"Apple M3","loadBefore":"11,81 22,85 24,85","instructionsRetired":61612515459,"maxRssBytes":429424640,"peakFootprintBytes":210584224,"realSeconds":"3,59"}
+{"budget":0,"build":"fast (target/fast)","edges":60000,"focusRepeats":2,"header":true,"issue":513,"mode":"lens","nodes":40000,"threads":1}
+{"ms":206.0,"ok":true,"what":"openSource"}
+{"answerBytes":3088062,"cache":null,"marks":{"answerValue":2.5,"arrangement":2485.8,"arrays":23.0,"assemble":0.8,"cacheGet":0.0,"cacheKey":4.4,"cacheStore":1.3,"graphCheck":4.2,"hierarchy":75.9,"hints":0.0,"layOut":2510.2,"serialize":9.5},"ms":2633.9,"shown":46000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":1,"hits":0,"misses":1}}
+{"answerBytes":3088062,"cache":null,"marks":{"answerValue":2.2,"cacheGet":1.1,"cacheKey":5.0,"graphCheck":0.0,"serialize":9.2},"ms":44.7,"shown":46000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}
+{"answerBytes":3083488,"cache":null,"marks":{"answerValue":2.1,"arrangement":2.1,"arrays":26.5,"assemble":0.7,"cacheGet":0.0,"cacheKey":15.4,"cacheStore":1.2,"graphCheck":0.0,"hierarchy":116.4,"hints":19.1,"layOut":48.9,"serialize":9.2},"ms":257.3,"shown":46000,"step":2,"what":"focus c0-0 #1"}
+{"cacheAfter":{"entries":2,"hits":1,"misses":2}}
+{"answerBytes":3083488,"cache":null,"marks":{"answerValue":2.0,"arrangement":2.0,"arrays":26.3,"assemble":0.7,"cacheGet":0.0,"cacheKey":15.3,"cacheStore":1.2,"graphCheck":0.0,"hierarchy":114.3,"hints":18.8,"layOut":48.3,"serialize":9.8},"ms":251.7,"shown":46000,"step":3,"what":"focus c0-0 #2"}
+{"cacheAfter":{"entries":3,"hits":1,"misses":3}}
+{"run":true,"mode":"asis","nodes":40000,"budget":0,"focusRepeats":2,"revision":"1618307","machine":"Apple M3","loadBefore":"11,18 22,54 24,73","instructionsRetired":53006614721,"maxRssBytes":310099968,"peakFootprintBytes":184238680,"realSeconds":"2,93"}
+{"budget":0,"build":"fast (target/fast)","edges":60000,"focusRepeats":2,"header":true,"issue":513,"mode":"asis","nodes":40000,"threads":1}
+{"answerBytes":2629600,"cache":null,"marks":{"answerValue":1.8,"arrangement":2449.7,"arrays":16.1,"assemble":0.4,"cacheGet":0.0,"cacheKey":0.4,"cacheStore":1.0,"graphCheck":4.3,"hierarchy":15.1,"hints":0.0,"layOut":2466.5,"parse":14.2,"serialize":8.4},"ms":2524.3,"shown":40000,"step":0,"what":"miss (first request)"}
+{"answerBytes":2629600,"cache":null,"marks":{"answerValue":1.8,"cacheGet":0.9,"cacheKey":0.4,"graphCheck":0.0,"parse":0.0,"serialize":7.7},"ms":12.7,"shown":40000,"step":1,"what":"identical request again"}
+{"answerBytes":2628580,"cache":null,"marks":{"answerValue":1.5,"arrangement":0.9,"arrays":18.7,"assemble":0.2,"cacheGet":0.0,"cacheKey":7.5,"cacheStore":1.0,"graphCheck":0.0,"hierarchy":46.4,"hints":15.0,"layOut":35.1,"parse":0.0,"serialize":8.1},"ms":121.4,"shown":40000,"step":2,"what":"focus c0-0 #1"}
+{"answerBytes":2628580,"cache":null,"marks":{"answerValue":1.5,"arrangement":1.0,"arrays":19.9,"assemble":0.3,"cacheGet":0.0,"cacheKey":8.0,"cacheStore":1.1,"graphCheck":0.0,"hierarchy":45.4,"hints":15.9,"layOut":37.3,"parse":0.0,"serialize":8.9},"ms":123.4,"shown":40000,"step":3,"what":"focus c0-0 #2"}
+{"cacheAfter":{"entries":3,"hits":1,"misses":3}}
+{"run":true,"mode":"lens","nodes":200000,"budget":0,"focusRepeats":1,"revision":"1618307","machine":"Apple M3","loadBefore":"11,09 22,33 24,64","instructionsRetired":293207049588,"maxRssBytes":2005516288,"peakFootprintBytes":1002161976,"realSeconds":"37,85"}
+{"budget":0,"build":"fast (target/fast)","edges":300000,"focusRepeats":1,"header":true,"issue":513,"mode":"lens","nodes":200000,"threads":1}
+{"ms":2037.0,"ok":true,"what":"openSource"}
+{"answerBytes":16531597,"cache":null,"marks":{"answerValue":24.2,"arrangement":28397.7,"arrays":314.7,"assemble":7.4,"cacheGet":0.0,"cacheKey":44.2,"cacheStore":9.7,"graphCheck":105.1,"hierarchy":1365.0,"hints":0.0,"layOut":28724.6,"serialize":115.3},"ms":30619.3,"shown":230000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":1,"hits":0,"misses":1}}
+{"answerBytes":16531597,"cache":null,"marks":{"answerValue":33.6,"cacheGet":10.8,"cacheKey":53.9,"graphCheck":0.0,"serialize":81.7},"ms":493.9,"shown":230000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}
+{"answerBytes":16507943,"cache":null,"marks":{"answerValue":26.4,"arrangement":26.3,"arrays":403.2,"assemble":17.3,"cacheGet":0.0,"cacheKey":148.4,"cacheStore":25.8,"graphCheck":0.0,"hierarchy":1742.3,"hints":235.0,"layOut":686.1,"serialize":117.3},"ms":3465.5,"shown":230000,"step":2,"what":"focus c0-0 #1"}
+{"cacheAfter":{"entries":2,"hits":1,"misses":2}}
+{"run":true,"mode":"asis","nodes":200000,"budget":0,"focusRepeats":1,"revision":"1618307","machine":"Apple M3","loadBefore":"58,41 32,51 28,23","instructionsRetired":256491265948,"maxRssBytes":1024442368,"peakFootprintBytes":1066632608,"realSeconds":"26,26"}
+{"budget":0,"build":"fast (target/fast)","edges":300000,"focusRepeats":1,"header":true,"issue":513,"mode":"asis","nodes":200000,"threads":1}
+{"answerBytes":14079916,"cache":null,"marks":{"answerValue":19.0,"arrangement":22138.6,"arrays":188.7,"assemble":9.3,"cacheGet":0.0,"cacheKey":3.4,"cacheStore":11.7,"graphCheck":161.4,"hierarchy":365.8,"hints":0.0,"layOut":22348.9,"parse":168.0,"serialize":56.8},"ms":23247.3,"shown":200000,"step":0,"what":"miss (first request)"}
+{"answerBytes":14079916,"cache":null,"marks":{"answerValue":17.2,"cacheGet":10.1,"cacheKey":2.6,"graphCheck":0.0,"parse":0.0,"serialize":64.5},"ms":106.4,"shown":200000,"step":1,"what":"identical request again"}
+{"answerBytes":14074075,"cache":null,"marks":{"answerValue":14.4,"arrangement":10.4,"arrays":185.7,"assemble":3.6,"cacheGet":0.0,"cacheKey":67.3,"cacheStore":11.5,"graphCheck":0.0,"hierarchy":707.9,"hints":154.3,"layOut":356.9,"parse":0.0,"serialize":59.6},"ms":1474.2,"shown":200000,"step":2,"what":"focus c0-0 #1"}
+{"cacheAfter":{"entries":2,"hits":1,"misses":2}}
+{"run":true,"mode":"lens","nodes":1000000,"budget":0,"focusRepeats":0,"revision":"1618307","machine":"Apple M3","loadBefore":"46,11 31,83 28,12","instructionsRetired":2555173632362,"maxRssBytes":1912848384,"peakFootprintBytes":4921364320,"realSeconds":"342,26"}
+{"budget":0,"build":"fast (target/fast)","edges":1500000,"focusRepeats":0,"header":true,"issue":513,"mode":"lens","nodes":1000000,"threads":1}
+{"ms":23297.0,"ok":true,"what":"openSource"}
+{"answerBytes":89362408,"cache":null,"marks":{"answerValue":418.8,"arrangement":109838.6,"arrays":5161.3,"assemble":149.5,"cacheGet":0.0,"cacheKey":308.8,"cacheStore":16.6,"graphCheck":1700.9,"hierarchy":9814.2,"hints":0.0,"layOut":115223.6,"serialize":755.7},"ms":131202.0,"shown":1150000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":0,"hits":0,"misses":1}}
+{"answerBytes":89362408,"cache":null,"marks":{"answerValue":241.4,"arrangement":159455.7,"arrays":2962.2,"assemble":136.1,"cacheGet":0.0,"cacheKey":380.6,"cacheStore":19.0,"graphCheck":0.0,"hints":0.0,"layOut":162658.4,"serialize":690.0},"ms":166454.6,"shown":1150000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":0,"hits":0,"misses":2}}
+{"run":true,"mode":"lens","nodes":1000000,"budget":0,"focusRepeats":0,"revision":"009c7b8","machine":"Apple M3","loadBefore":"41,20 60,62 46,61","instructionsRetired":1387245722418,"maxRssBytes":5041389568,"peakFootprintBytes":4348382544,"realSeconds":"146,73"}
+{"budget":0,"build":"fast (target/fast)","edges":1500000,"focusRepeats":0,"header":true,"issue":513,"mode":"lens","nodes":1000000,"threads":1}
+{"ms":23544.0,"ok":true,"what":"openSource"}
+{"answerBytes":89362408,"cache":null,"marks":{"answerValue":99.7,"arrangement":97580.0,"arrays":2252.9,"assemble":78.2,"cacheGet":0.0,"cacheKey":158.3,"cacheStore":67.9,"graphCheck":877.2,"hierarchy":6382.1,"hints":0.0,"layOut":99939.1,"serialize":434.9},"ms":109490.8,"shown":1150000,"step":0,"what":"miss (first request)"}
+{"cacheAfter":{"entries":1,"hits":0,"misses":1}}
+{"answerBytes":89362408,"cache":null,"marks":{"answerValue":106.2,"cacheGet":71.8,"cacheKey":194.5,"graphCheck":0.0,"serialize":500.0},"ms":2155.9,"shown":1150000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}
+{"run":true,"mode":"asis","nodes":1000000,"budget":0,"focusRepeats":0,"revision":"009c7b8","machine":"Apple M3","loadBefore":"45,35 53,17 45,73","instructionsRetired":1235122652616,"maxRssBytes":4480155648,"peakFootprintBytes":4348398928,"realSeconds":"119,33"}
+{"budget":0,"build":"fast (target/fast)","edges":1500000,"focusRepeats":0,"header":true,"issue":513,"mode":"asis","nodes":1000000,"threads":1}
+{"answerBytes":75724625,"cache":null,"marks":{"answerValue":68.0,"arrangement":106460.1,"arrays":1126.0,"assemble":23.9,"cacheGet":0.0,"cacheKey":29.8,"cacheStore":37.1,"graphCheck":808.8,"hierarchy":2493.3,"hints":0.0,"layOut":107624.0,"parse":697.6,"serialize":277.8},"ms":112551.5,"shown":1000000,"step":0,"what":"miss (first request)"}
+{"answerBytes":75724625,"cache":null,"marks":{"answerValue":75.1,"cacheGet":42.3,"cacheKey":12.7,"graphCheck":0.0,"parse":0.0,"serialize":271.9},"ms":458.8,"shown":1000000,"step":1,"what":"identical request again"}
+{"cacheAfter":{"entries":1,"hits":1,"misses":1}}

@@ -14,8 +14,20 @@ use arqlet_model::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cache;
 mod cut;
 mod reads;
+
+/// Provisional (#513): the most results the result cache keeps per session (least recently used out first).
+pub const RESULT_CACHE_ENTRIES: usize = cache::MAX_ENTRIES;
+
+/// Provisional (#513): the most estimated bytes the results of one session may take together.
+pub const RESULT_CACHE_BYTES: usize = cache::MAX_BYTES;
+
+/// Provisional (#513): whether a result of `estimated_bytes` (estimated) would be kept.
+pub fn result_cache_admits(estimated_bytes: usize) -> bool {
+    cache::Cache::<Option<Places>>::admits(estimated_bytes)
+}
 
 /// The largest graph the operation accepts (nodes). A guard against unbounded requests, not a measured limit.
 pub const MAX_OVERVIEW_NODES: usize = 1_000_000;
@@ -865,7 +877,7 @@ pub(crate) fn check_lens_owned(name: &str, definition: Value) -> Result<(), Stri
 
 /// Provisional (#376): the places (`x`, `y`, `r`, as answered) of an overview's last layout, as numbers (a JSON value of them costs
 /// about 32 bytes a number).
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Places {
     x: Vec<f64>,
     y: Vec<f64>,
@@ -1224,7 +1236,9 @@ fn lay_out(
         return Err(refusal(h, budget.as_ref().unwrap()));
     }
     let cut = budget.as_ref().is_some_and(|b| !b.unclustered.is_empty());
+    let t_hints = arqlet_model::clock::now();
     let (mut hints, continuation, ignored) = hints_of(v, h, from_places, cut, options)?;
+    arqlet_model::clock::mark("hints", t_hints);
     let carried = continuation.as_ref().is_some_and(|c| c.carried.is_some());
     let plan = cutting.map(|c| c.plan(h, options, &mut hints));
     let mut packed: Vec<i64> = Vec::new();
@@ -1263,6 +1277,7 @@ fn lay_out(
         levels.retain(|level| !level.is_empty());
     }
     let mut arrangements: BTreeMap<Container, Arrangement> = BTreeMap::new();
+    let t_arrange = arqlet_model::clock::now();
     for level in &levels {
         let radius = overview::radii(&h, &arrangements, &options, &hints);
         let done = match budget.as_mut() {
@@ -1314,6 +1329,7 @@ fn lay_out(
         arrangements.extend(level.iter().copied().zip(done));
         overview::carry_shifts(&mut hints, level, &arrangements);
     }
+    arqlet_model::clock::mark("arrangement", t_arrange);
     packed.sort_unstable();
     filled.sort_unstable();
     unfit.sort_unstable_by_key(|&(c, _)| c);
@@ -1339,7 +1355,10 @@ fn lay_out(
             radii_ignored: ignored.radii,
         }
     });
+    let t_assemble = arqlet_model::clock::now();
     let o = overview::assemble(&h, &arrangements, &options, &hints);
+    arqlet_model::clock::mark("assemble", t_assemble);
+    let t_arrays = arqlet_model::clock::now();
     let parent: Vec<i64> = h
         .parent
         .iter()
@@ -1513,6 +1532,7 @@ fn lay_out(
     }
     // The nodes the budget left out leave the answer; a session keeps the places of all of them (radius -1 for those).
     let full = plan.map(|plan| plan.apply(&mut overview, h, levels.len(), edge_data));
+    arqlet_model::clock::mark("arrays", t_arrays);
     Ok((overview, full))
 }
 
@@ -1707,9 +1727,23 @@ pub struct OverviewSession {
     /// The epoch of that version (0: none yet); see `arqlet_model::OverviewVersion`.
     epoch: u64,
     last_cut: bool,
+    /// Provisional (#513): the results of the layout phase for requests this session answered, by what that phase reads
+    /// (`cache`); dropped with the graph it belongs to.
+    results: cache::Cache<Option<Places>>,
 }
 
 impl OverviewSession {
+    /// Provisional (#513): drops the kept results (the session's revision moved).
+    pub fn drop_results(&mut self) {
+        self.results.clear();
+    }
+
+    /// Provisional (#513): what the result cache holds and has served: (entries, hits, misses).
+    pub fn result_cache_stats(&self) -> (usize, u64, u64) {
+        let (hits, misses) = self.results.counts();
+        (self.results.len(), hits, misses)
+    }
+
     /// The heap the overview session holds: its graph, the graph with its groups and the last answer (estimated, see
     /// `crate::memory`).
     pub fn heap_estimate(&self) -> usize {
@@ -1726,6 +1760,7 @@ impl OverviewSession {
                 crate::memory::value(options) + graph.heap_bytes() + crate::memory::hierarchy(h)
             })
             + self.lenses.as_ref().map_or(0, crate::memory::value)
+            + self.results.heap_bytes()
             + self
                 .last
                 .as_ref()
@@ -1765,6 +1800,7 @@ impl OverviewSession {
             ),
             ("lastOptions", last),
             ("places", places),
+            ("resultCache", self.results.heap_bytes()),
         ]
     }
 
@@ -1839,7 +1875,12 @@ impl OverviewSession {
             Ok((overview, true)) if positions_only(v) => {
                 json!({"ok": true, "overview": OverviewPositions::of(overview)})
             }
-            Ok((overview, _)) => json!({"ok": true, "overview": overview}),
+            Ok((overview, _)) => {
+                let t = arqlet_model::clock::now();
+                let answer = json!({"ok": true, "overview": overview});
+                arqlet_model::clock::mark("answerValue", t);
+                answer
+            }
             Err(e) if e.starts_with(STALE_REFINEMENT) => {
                 json!({"ok": false, "stale": true, "error": e})
             }
@@ -1901,6 +1942,7 @@ impl OverviewSession {
         self.hierarchy = None;
         self.clustering = (0, false);
         self.columns = None;
+        self.results.clear();
         self.last = Some((compact_key(state["key"].clone()), last, flags));
         self.restored = Some((ids.into(), parents));
         // Another life of the session: versions handed out before are stale. Its last overview is not known to be cut.
@@ -1979,11 +2021,17 @@ impl OverviewSession {
         }
         let versioned = refines.is_some() || v.get("nodeBudget").is_some_and(|b| !b.is_null());
         let has_graph = graph.is_some() || v.get("graph").is_some();
+        let t_graph = arqlet_model::clock::now();
         let new_graph = match graph {
             Some(graph) => Some(checked_arc(graph)?),
             None if has_graph => Some(std::sync::Arc::new(graph_of(v)?)),
             None => None,
         };
+        arqlet_model::clock::mark("graphCheck", t_graph);
+        // The results belong to the graph they were laid out on (#513): another graph, another source revision.
+        if new_graph.is_some() {
+            self.results.clear();
+        }
         let graph = match (&new_graph, &self.graph) {
             (Some(g), _) | (None, Some(g)) => g,
             (None, None) => {
@@ -2048,7 +2096,10 @@ impl OverviewSession {
             budget.accept("clustering", clustered);
             None
         } else {
-            Some(hierarchy_of(graph, Some(graph), v, &options, &mut budget)?)
+            let t = arqlet_model::clock::now();
+            let built = hierarchy_of(graph, Some(graph), v, &options, &mut budget)?;
+            arqlet_model::clock::mark("hierarchy", t);
+            Some(built)
         };
         let clustering = (budget.clustering, !budget.exhausted);
         let (grouped, h, from_places) = match (&built, &self.hierarchy) {
@@ -2088,15 +2139,63 @@ impl OverviewSession {
                 }
             }
         }
-        let (mut overview, full) = lay_out(
-            grouped,
-            h,
-            from_places,
-            &request,
-            &options,
-            threads,
-            work.map(|w| (w, budget)),
-        )?;
+        // Provisional (#513): the layout of an identical request on the same graph is a pure function of what it reads, so a
+        // result kept under that key is the one recomputing gives. A request with a work budget is not cached (its budget is
+        // spent on the way).
+        let t_key = arqlet_model::clock::now();
+        let cache_key = work.is_none().then(|| {
+            let mut hash = cache::Hasher::new();
+            hash.object_without(&request, &["refines", "threads"]);
+            hash.value(&v["options"]["groups"]);
+            hash.value(&key);
+            hash.u64(h.ids.len() as u64);
+            hash.u64(h.real as u64);
+            hash.u64(from_places.is_some() as u64);
+            // The clusters themselves, not only their number: a hierarchy built from places and then reused must never share a
+            // key with one that has other cluster ids (labels follow from the ids and the graph).
+            for id in h.ids.iter() {
+                hash.text(id);
+            }
+            for p in &h.parent {
+                hash.u64(p.map_or(u64::MAX, |p| p as u64));
+            }
+            hash.u64(h.edges.len() as u64);
+            for &(a, b) in &h.edges {
+                hash.u64(a as u64);
+                hash.u64(b as u64);
+            }
+            hash.finish()
+        });
+        arqlet_model::clock::mark("cacheKey", t_key);
+        let t_get = arqlet_model::clock::now();
+        let served = cache_key.and_then(|k| self.results.get(k));
+        arqlet_model::clock::mark("cacheGet", t_get);
+        let (mut overview, full) = match served {
+            Some(served) => served,
+            None => {
+                let t = arqlet_model::clock::now();
+                let laid = lay_out(
+                    grouped,
+                    h,
+                    from_places,
+                    &request,
+                    &options,
+                    threads,
+                    work.map(|w| (w, budget)),
+                )?;
+                arqlet_model::clock::mark("layOut", t);
+                if let Some(k) = cache_key {
+                    let t = arqlet_model::clock::now();
+                    let bytes = cache::overview_bytes(&laid.0)
+                        + laid.1.as_ref().map_or(0, Places::heap_bytes);
+                    if cache::Cache::<Option<Places>>::admits(bytes) {
+                        self.results.put(k, laid.0.clone(), laid.1.clone(), bytes);
+                    }
+                    arqlet_model::clock::mark("cacheStore", t);
+                }
+                laid
+            }
+        };
         let cut_now = full.is_some();
         // The same clusters as the last overview of this session: its ids, labels, parents, kinds, edges and links hold,
         // and so do the edges' data and the containers' stats (#236, of the hierarchy alone), which the host has when that

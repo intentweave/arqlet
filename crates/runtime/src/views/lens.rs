@@ -624,10 +624,14 @@ impl View {
         let lens = self.lens.as_mut().expect("a lens view has its drawing");
         let sent = lens.graph_sent == source.graph_version && !lens.needs_graph;
         let graph = (!sent).then(|| source.graph());
-        let text = self
-            .session
-            .run_overview_shared(&full, graph, definition.map(|d| (lens_name.as_str(), d)))
-            .to_string();
+        let answer = self.session.run_overview_shared(
+            &full,
+            graph,
+            definition.map(|d| (lens_name.as_str(), d)),
+        );
+        let t_text = arqlet_model::clock::now();
+        let text = answer.to_string();
+        arqlet_model::clock::mark("serialize", t_text);
         let lens = self.lens.as_mut().expect("a lens view has its drawing");
         #[derive(Deserialize)]
         struct Answer<'a> {
@@ -695,6 +699,10 @@ impl View {
     fn catch_up_lens(&mut self, source: &Source) -> Value {
         let from = self.state.source_revision;
         let rebuilt = source.graph_version != self.graph_id;
+        if from != source.revision {
+            // Provisional (#513): what the overview kept for the earlier revision is not served at this one.
+            self.session.drop_overview_results();
+        }
         self.state.source_revision = source.revision;
         self.graph_id = source.graph_version;
         let mut done = json!({"from": from, "to": source.revision, "rebuilt": rebuilt, "replayed": 0,

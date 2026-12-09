@@ -20,6 +20,20 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
     budget error of a walk of `min >= 2` now says how to bound it. To be plain: the coverage test's allow lines for these walks
     (`min >= 2` without a depth bound, `UNWIND` behind a filter on the end node, and the `OPTIONAL MATCH` `UNWIND` lines, four
     lines in all) changed from "finding" to "walk, decided: not built". They are no longer listed as open findings.
+- **Bounded views: removals, moves, edge changes and memberships in place (#477, ADR 0041 step e, provisional).** The in-place write of a
+  bounded session now also takes `removeNodes` (with what is under them and their edges), moves (`changeNodes` with `parentId`),
+  `changeEdges` and memberships, with every refusal of the copying path (containment cycle, missing or removed parent or end, change of
+  what the patch removes, memberships that do not validate); a graph with port bindings or buses that the patch would prune, a move beside
+  a removal, and subtrees deeper than 8 levels still copy. Deferred writes at 1M nodes: move, edge change and membership 3.3 to 5.0 s to
+  under 1 ms, removal of a leaf 6.5 s to 0.56 s (`benchmarks/results/write-inplace-2-20261210.md`, loaded machine). Answers and state
+  are those of the copying path (extended twin tests).
+- **Overviews: the first-picture floor measured, and a result cache for identical requests (#513, #489, provisional).** An overview session (an engine
+  session's, each lens view's) keeps the result of the layout phase of up to 4 requests (256 MiB estimated, least recently used out first) under a key of everything
+  that phase reads, and answers an identical request without it, byte for byte as recomputing (tests `overview_cache::`). It is dropped with the graph, a restore,
+  `release` of `overview`, an engine session's write, import, load, diff or batch, and when a lens view catches up with another source revision; a stale `refines` is
+  refused before it is asked; its estimate is in `memory` (`parts.overview`, a lens view's `parts.resultCache`, and `overviewCache` with entries, hits and misses). Answers are
+  unchanged. Measured as single runs under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
+  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. A hierarchy index is not built. `arqlet_model::clock::mark` records phase marks for measurements.
 
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
