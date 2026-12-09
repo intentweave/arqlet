@@ -2274,6 +2274,7 @@ impl EngineSession {
                     unknown,
                     &ids,
                     &applied.staged.nodes_added,
+                    &applied.staged.removed,
                     &applied.staged.edges_added,
                     &applied.staged.edges_dropped,
                 );
@@ -2330,10 +2331,12 @@ impl EngineSession {
             .is_some_and(|s| s.full_graph.is_some());
         // ADR 0041 step e: a clean write to a bounded view edits the whole graph where it stands.
         let mut undo = None;
+        let mut reads_view = false;
         let in_place = crate::patch::phases::time("stage.bounded", || self.bounded_apply(&patch));
         let staged = match in_place {
             Some(applied) => {
                 undo = Some(applied.undo);
+                reads_view = applied.reads_view;
                 applied.staged
             }
             None => {
@@ -2385,7 +2388,7 @@ impl EngineSession {
         }
         pending.record(&staged);
         // A patch `plan` did not read: the writes alone do not say how the view changed (`refresh_view` declines).
-        pending.unread |= !planned;
+        pending.unread |= !planned || !reads_view;
         // Provisional (#349): the selection of a bounded view evolves per patch, as when each patch is laid out at once.
         let mut left_out = 0;
         if bounded {
@@ -2403,7 +2406,9 @@ impl EngineSession {
             left_out = crate::patch::phases::time("patch.selection", || match ids {
                 Some(ids) if in_place => crate::patch::bounded::select_added(
                     selection,
+                    &staged.removed,
                     &staged.nodes_added,
+                    &staged.nodes_moved,
                     &staged.source,
                     ids,
                     limit,

@@ -144,6 +144,27 @@ fn request(kind: &str, route: &str, i: usize, n: usize) -> Value {
         "relabel_in_view" => {
             json!({"changeNodes": [{"id": format!("n{ia}"), "label": format!("{route}l{i}")}]})
         }
+        // #477: removing a leaf with its edges, moving a leaf, giving an edge other ends, a group of a new dimension. The nodes are
+        // from the end of the list (outside the view), one pool per route.
+        "remove_node" => {
+            let ri = ["patch", "patch_defer", "change"]
+                .iter()
+                .position(|r| *r == route)
+                .unwrap();
+            json!({"removeNodes": [format!("n{}", n - 1 - (i % (n / 4) + ri * (n / 4)))]})
+        }
+        "move_node" => {
+            json!({"changeNodes": [{"id": format!("n{a}"), "parentId": format!("c{}", (i + 3) % KINDS)}]})
+        }
+        "move_node_in_view" => {
+            json!({"changeNodes": [{"id": format!("n{ia}"), "parentId": format!("c{}", (i + 3) % KINDS)}]})
+        }
+        "change_edge" => {
+            json!({"changeEdges": [{"id": format!("e{}", 2 * ((i * 89 + 3) % half) + 1), "target": format!("n{b}")}]})
+        }
+        "set_membership" => {
+            json!({"memberships": {"dimensions": [{"id": format!("{route}d{i}"), "groups": [{"id": "g", "members": [format!("n{a}"), format!("n{b}")]}]}]}})
+        }
         "set_property" => Value::Null,
         // What the batch commit applies (#493): 1000 writes in one patch, 3 nodes, 2 edges, 1 deleted edge, 1 relabel per 10.
         "mixed" => {
@@ -262,6 +283,11 @@ fn main() {
             "delete_edge",
             "relabel",
             "relabel_in_view",
+            "remove_node",
+            "move_node",
+            "move_node_in_view",
+            "change_edge",
+            "set_membership",
             "set_property",
             "mixed",
         ] {
