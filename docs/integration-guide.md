@@ -857,8 +857,8 @@ that holds the snapshot at `n` can apply them and arrive at the same state, byte
 net change as one revision and one change-log group (`payload` is an RFC 7386 merge patch per entity). The commit answers
 `batch.net`; a commit after the session moved on is refused (`stale: true`, the batch stays open). It works in the browser (WASM
 session), on the backend (`/api/session`, the same requests) and natively (`@arqlet/node`) with byte-identical answers. In a
-split deployment the batch runs where the writes run; the other side applies the group with `changesSince` and `change`. A
-batch does not survive a rebuild of the session (recovery, eviction): the next call answers `lost: true`, nothing was applied,
+split deployment the batch runs where the writes run; the other side applies the group with `changesSince` and `change({...group, expectedSequence: group.sequence - 1})`, so that a stale, repeated or out-of-order group is refused and the replica stays as it was (resync with `resync` or a new snapshot). A
+batch does not survive a rebuild or loss of the engine session (recovery, eviction, with or without `recovery`): the next call answers `lost: true`, nothing was applied,
 begin again. A session with recovery journals the commit as one `change`.
 
 ### A host without deltas: reload a revision, diff, apply (provisional)

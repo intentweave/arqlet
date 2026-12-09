@@ -2815,15 +2815,16 @@ impl EngineSession {
                         if v.get("journal").and_then(Value::as_bool) == Some(true) {
                             answer["batch"]["replay"] = request.clone();
                         }
-                        // Provisional, non-deterministic (wall clock, so native and WASM differ): only when the commit says
-                        // `timings: true`, with a clock installed (`arqlet_model::clock`): the net change, then the change.
-                        if let (true, Some(a), Some(b), Some(c)) = (
-                            v.get("timings").and_then(Value::as_bool) == Some(true),
-                            clock0,
-                            clock1,
-                            arqlet_model::clock::now(),
-                        ) {
-                            answer["batch"]["phasesMs"] = json!({"net": b - a, "change": c - b});
+                        // Provisional (phase timings): the net change and the change, in the top-level `timings` of a request with
+                        // `timings: true` (`batchNet`, `batchChange`); wall clock, so not part of the deterministic answer.
+                        if let (Some(a), Some(b), Some(c)) =
+                            (clock0, clock1, arqlet_model::clock::now())
+                        {
+                            arqlet_model::clock::add(arqlet_model::clock::Phases {
+                                batch_net: b - a,
+                                batch_change: c - b,
+                                ..Default::default()
+                            });
                         }
                         Ok(answer)
                     }

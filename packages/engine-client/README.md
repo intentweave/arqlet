@@ -33,9 +33,11 @@ The Arqlet engine as WebAssembly (`arqlet.wasm`, included) and its JavaScript ac
 `properties(merge)` is the bulk property patch outside a batch. A commit makes one revision and one change-log group and answers
 `batch.net` (the net change: created entities, one merge patch per entity, counts). A commit after the session moved on is refused
 with `stale: true` and the batch stays open. The recovery journal records the commit as one `change`, never the writes. A batch is
-not kept across a rebuild or eviction of the engine session: the next `write`, `commit` or `abort` answers `lost: true` and nothing
+not kept across a rebuild, eviction or loss of the engine session (with or without `recovery`): the next `write`, `commit` or `abort` answers `lost: true` and nothing
 of it was applied (begin again). Browser-only: the WASM session; backend-only: a backend session (`/api/session`); split: the batch
-runs in the browser's session and a second session applies its change-log group (`changesSince`, `change`).
+runs in the browser's session and a second session applies its change-log group with `changesSince` and
+`change({...group, expectedSequence: group.sequence - 1})`, so a stale, repeated or out-of-order group is refused and the replica
+stays unchanged. A `begin` at an old `expectedRevision` is refused with `stale: true` as well.
 
 ```js
 await session.batch.begin();

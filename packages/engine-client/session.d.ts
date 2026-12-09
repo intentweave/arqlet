@@ -233,8 +233,9 @@ export interface BatchInfo {
 }
 
 /**
- * Provisional (#497): the answer of a batch call. `stale` (a commit against another revision than the batch began at; the
- * batch stays open) and `lost` (the engine session was rebuilt; the batch is gone and nothing of it was applied) are set on a refusal.
+ * Provisional (#497): the answer of a batch call. `stale` (a commit against another revision than the batch began at, the batch stays open; or a
+ * `begin` at an old `expectedRevision`, no batch opened) and `lost` (the engine session was rebuilt, evicted or lost, with or without
+ * `recovery`; the batch is gone and nothing of it was applied) are set on a refusal.
  */
 export type BatchAnswer = (SessionResult & {batch?: BatchInfo; sequence?: number; contentRevision?: number}) & {lost?: true};
 

@@ -311,7 +311,7 @@ fn main() {
             "{}",
             json!({"size": n, "measure": "pipeline", "writes": count, "writeLoopMs": round(write_ms),
                 "perWriteUs": round(write_ms * 1000. / count as f64), "commitMs": round(commit_ms),
-                "phasesMs": a["batch"]["phasesMs"], "netCounts": a["batch"]["net"]["counts"],
+                "phasesMs": {"net": a["timings"]["batchNet"], "change": a["timings"]["batchChange"]}, "netCounts": a["batch"]["net"]["counts"],
                 "netBytes": net_text.len(), "netSerialiseMs": round(serialise_ms),
                 "revisionBefore": before, "revisionAfter": a["batch"]["revision"]})
         );

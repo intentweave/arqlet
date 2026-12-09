@@ -499,14 +499,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const batchRun = (action, extra = {}) => enqueue(async () => {
     if (!resident) return {ok: false, error: 'batch needs a resident session'};
     if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
-    const lostBatch = () => { openBatch = null; return {ok: false, lost: true, error: 'The batch was lost when the session was rebuilt; begin again (nothing of it was applied)'}; };
+    const lostBatch = () => { openBatch = null; return {ok: false, lost: true, error: 'The batch was lost when the engine session was rebuilt or lost; begin again (nothing of it was applied)'}; };
     const needsOpen = action === 'write' || action === 'commit' || action === 'abort';
     if (needsOpen && openBatch && openBatch.epoch !== rec.epoch) return lostBatch();
     const answer = await call({op: 'batch', action, ...(action === 'begin' && extra.expectedRevision === undefined ? {expectedRevision: snapshot.revision} : {}),
       ...extra, ...(action === 'commit' && recovers ? {journal: true} : {})});
     if (!answer.ok) {
-      if (needsOpen && openBatch && openBatch.epoch !== rec.epoch) return lostBatch();
-      return /^Stale batch/.test(answer.error ?? '') ? {...answer, stale: true} : answer;
+      if (needsOpen && openBatch && (openBatch.epoch !== rec.epoch || isUnknown(answer))) return lostBatch();
+      return /^Stale (batch|edit revision)/.test(answer.error ?? '') ? {...answer, stale: true} : answer;
     }
     if (action === 'begin') openBatch = {epoch: rec.epoch};
     else if (action === 'commit' || action === 'abort') openBatch = null;

@@ -132,7 +132,8 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
     def test_a_backend_session_runs_a_batch_as_one_change(self):
         # Provisional (#497): begin, several writes, commit: one revision and the net change; a refused write changes nothing;
-        # the answers are the engine's (the backend adds no semantics), and a stale commit is refused.
+        # the answers are the engine's (the backend adds no semantics); a begin at an old revision is refused (the stale commit itself
+        # needs a second writer inside the engine and is covered by the engine-client test with a mocked engine).
         graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
         status,opened=self.session({"session":"open"});key=opened["session"]
         run=lambda request:self.session({"session":key,"request":request})
@@ -158,7 +159,7 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(run({"op":"batch","action":"commit"})[0],400,"no batch is open")
         # A batch begun at a revision the session has left is refused.
         status,old=run({"op":"batch","action":"begin","expectedRevision":start})
-        self.assertEqual(status,400,old)
+        self.assertEqual((status,old["error"]),(400,"Stale edit revision"))
         self.assertEqual(run({"op":"batch","action":"begin"})[0],200)
         self.assertEqual(run({"op":"batch","action":"abort"})[1]["batch"]["aborted"],True)
         self.assertEqual(self.session({"session":key,"close":True})[0],200)

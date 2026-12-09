@@ -112,6 +112,7 @@ test('a begin at an old revision is refused', {skip}, async () => {
   await session.import(makeGraph(), {limit: 100});
   const answer = await session.batch.begin({expectedRevision: session.snapshot.revision + 5});
   assert.equal(answer.ok, false);
+  assert.equal(answer.stale, true, answer.error);
   assert.equal((await session.batch.begin()).ok, true, 'the refused begin opened nothing');
 });
 
@@ -161,6 +162,9 @@ test('a batch open when the engine session is rebuilt is lost, with an explicit 
   assert.equal((await session.batch.begin()).ok, true, 'a new batch can begin');
 });
 
+const strip = async s => json([(await s.content()).nodes, (await s.content()).edges, (await s.details({nodeId: 'b1'})).node,
+  (await s.details({nodeId: 'g2n2'})).node.label]);
+
 test('split: the commit is one change-log group that a second session (the browser) applies and ends up the same', {skip}, async () => {
   const primary = createSession(engine);
   await primary.import(makeGraph(), {limit: 100});
@@ -171,12 +175,33 @@ test('split: the commit is one change-log group that a second session (the brows
   assert.equal(log.changes.length, 1);
   const replica = createSession(engine);
   await replica.import(makeGraph(), {limit: 100});
-  const {sequence: _s, ...group} = log.changes[0];
-  assert.equal((await replica.change(group)).ok, true);
-  const strip = async s => json([(await s.content()).nodes, (await s.content()).edges, (await s.details({nodeId: 'b1'})).node,
-    (await s.details({nodeId: 'g2n2'})).node.label]);
+  const {sequence, ...group} = log.changes[0];
+  // The replica applies a group only at the sequence before it: a stale or out-of-order group is refused.
+  const before = await strip(replica);
+  const again = {...group, expectedSequence: sequence + 5};
+  const early = await replica.change(again);
+  assert.equal(early.ok, false, 'a group from the future is refused');
+  assert.match(early.error, /Stale change/);
+  assert.equal(await strip(replica), before, 'the replica is unchanged');
+  assert.equal((await replica.change({...group, expectedSequence: sequence - 1})).ok, true);
+  const twice = await replica.change({...group, expectedSequence: sequence - 1});
+  assert.equal(twice.ok, false, 'the same group again is stale');
+  assert.match(twice.error, /Stale change/);
   assert.equal(await strip(replica), await strip(primary));
   assert.equal(replica.snapshot.revision, primary.snapshot.revision);
+});
+
+test('a batch open when the engine session is gone, without recovery, is lost too', {skip}, async () => {
+  const eng = evictable();
+  const session = createSession(eng);
+  await session.import(makeGraph(), {limit: 100});
+  await session.batch.begin();
+  await session.batch.write(edits[0]);
+  eng.evict();
+  const answer = await session.batch.commit();
+  assert.equal(answer.ok, false);
+  assert.equal(answer.lost, true);
+  assert.equal((await session.batch.abort()).ok, false, 'nothing is open any more');
 });
 
 test('a batch needs a resident session', async () => {
