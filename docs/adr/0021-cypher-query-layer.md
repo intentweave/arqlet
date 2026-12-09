@@ -701,6 +701,20 @@ the partial answer (a search that runs out of budget is a limit error, never a c
 is a search per candidate end; the shape matrix shows it, and a `DISTINCT` of the end nodes of a variable-length pattern is the fast spelling for
 reachability); a minimum above 1; several relationships in one selected path; selectors inside `EXISTS`; the partial answer for a cut search.
 
+## Batch 3 of the shape-matrix findings (#411 step 4, from the matrix of #500; 2026-12-09)
+
+What changed, and what stays open. In every case the rows are the same set as before; where the language leaves the order of the rows (or of a `collect` list) open, the order may differ.
+
+- **The search starts at the end that a seek pins down.** When neither end of a relationship is bound, the lowering starts at the right node if it is better pinned than the left one (an `id` that is a literal or a parameter, then another literal property, then a label), as the mirrored spelling does. The direction is turned, the path variable is built reversed, as it already was for a bound right end. `(b)<-[*]-(a {id: $x})` and `(a {id: $x})-[*]->(b)` now cost the same. The order of unordered rows may differ.
+- **`shortestPath` and `allShortestPaths` with a free end node.** The plan operation `Shortest` has `to_bound: false`: one breadth-first search from the start over everything it reaches, and the paths to every node that has the end's label and properties (the start itself first for a minimum of 0), where before every start was paired with every node of the graph. A free start with a bound end searches from the end, in the other direction, when the query names no relationship variable (its list would read the other way round); two bound ends keep the search per pair. Unordered rows come in the order of the search.
+- **A condition that is always true is dropped by the lowering:** a comparison of two literals of one kind, `x IS NOT NULL` of a variable that the pattern binds to a node or relationship, and such a term of an `AND`. It no longer stands between the step and its projection.
+- **`collect(DISTINCT id)` beside `count(DISTINCT x)`**, per start node, goes breadth first (only the id of the end node, since ids are strings and the kept value of two equal ones cannot differ). The list is in the order of the search, as for the sorted case before; the language leaves the order of `collect` open without `ORDER BY`.
+- **A variable-length step in `OPTIONAL MATCH`** goes breadth first when the pattern is that one step (with node checks before it and `WHERE` filters after it) and the operations after the `OPTIONAL MATCH` allow it as they would without it. The row of a start that reaches nothing is the `Optional`'s, once, with nulls, as before.
+- **The edges of a reach set (`bfs-edges`)** keep an edge once for all the start nodes of the step when nothing after the `UNWIND` reads anything but the edge, so a label start over a large graph no longer holds one row per start node and edge before `DISTINCT`.
+- **Refusal messages** name the supported spelling: `*min..max` for a quantified relationship, a `WHERE` after the pattern for a `WHERE` inside it, `shortestPath` for the other selectors.
+
+Not fixed here: `min >= 2` without a depth bound (the edge-unique paths of at least two edges are not a function of (node, depth); needs a different algorithm), an `UNWIND` of the edges behind a `WHERE` on the end node (only the edges of paths that end at a matching node count), and the `walk:` entries of `allow.txt`, which are expensive by what they mean.
+
 ## Not decided here
 
 - Syntax and scoring of search operators; hybrid ranking; embedding source.

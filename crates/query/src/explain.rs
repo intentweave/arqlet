@@ -47,6 +47,9 @@ enum Mode {
     /// Inside `OPTIONAL MATCH` (`apply_op` without `reach`): the seek of the pattern's own properties and the label index, no
     /// filter seek, never breadth first.
     Optional,
+    /// Inside `OPTIONAL MATCH` whose pattern is one variable-length step with its filters (#411): as `Optional`, but the step
+    /// is decided with the operations after the `OPTIONAL MATCH` (the plan given holds them behind its own).
+    OptionalReach,
     /// Inside `EXISTS` (`exists_from`): a full scan, breadth first only by `exists_decision`.
     Exists,
 }
@@ -62,8 +65,13 @@ fn pad(depth: usize) -> String {
 
 impl Cx<'_> {
     fn ops(&self, plan: &Plan, depth: usize, out: &mut String, mode: Mode) {
+        self.ops_upto(plan, plan.ops.len(), depth, out, mode);
+    }
+
+    /// [`Cx::ops`] for the first `upto` operations of `plan` (the ones after them only inform the decisions).
+    fn ops_upto(&self, plan: &Plan, upto: usize, depth: usize, out: &mut String, mode: Mode) {
         let mut i = 0;
-        while i < plan.ops.len() {
+        while i < upto {
             let ind = pad(depth);
             if mode == Mode::Rows && i == 0 {
                 if let Some((used, text)) = self.ordered(plan) {
@@ -94,7 +102,7 @@ impl Cx<'_> {
                     let how = match mode {
                         Mode::Rows => self.scan_form(*slot, label, props, filter),
                         // `apply_op` scans with no `WHERE` fused in.
-                        Mode::Optional => self.scan_form(*slot, label, props, None),
+                        Mode::Optional | Mode::OptionalReach => self.scan_form(*slot, label, props, None),
                         Mode::Exists => "full scan (no seek inside EXISTS)".to_string(),
                     };
                     let _ = writeln!(
@@ -159,12 +167,23 @@ impl Cx<'_> {
                 }
                 Op::Optional(inner) => {
                     let _ = writeln!(out, "{ind}Optional");
-                    let sub = Plan {
-                        slots: plan.slots,
-                        ops: inner.clone(),
-                        columns: Vec::new(),
-                    };
-                    self.ops(&sub, depth + 1, out, Mode::Optional);
+                    match crate::exec::optional_reach_plan(plan, i, inner) {
+                        Some((sub, _)) => self.ops_upto(
+                            &sub,
+                            inner.len(),
+                            depth + 1,
+                            out,
+                            Mode::OptionalReach,
+                        ),
+                        None => {
+                            let sub = Plan {
+                                slots: plan.slots,
+                                ops: inner.clone(),
+                                columns: Vec::new(),
+                            };
+                            self.ops(&sub, depth + 1, out, Mode::Optional);
+                        }
+                    }
                 }
                 Op::Filter(e) => {
                     let _ = writeln!(out, "{ind}Filter {}", expr(e));
@@ -357,12 +376,16 @@ impl Cx<'_> {
             Mode::Rows => reach_decision(plan, i),
             Mode::Exists => exists_decision(plan, i),
             // `OPTIONAL MATCH` runs its steps through `apply_op` with `reach` false: always the walk.
-            Mode::Optional => Err("inside OPTIONAL MATCH a step is never breadth first"),
+            Mode::OptionalReach => reach_decision(plan, i),
+            Mode::Optional => Err(
+                "inside OPTIONAL MATCH a step is breadth first only when the pattern is that one step and its WHERE",
+            ),
         };
         let how = match decision {
             Ok(()) => {
-                let by_values = mode == Mode::Rows && reach_decision_with(plan, i, false).is_err();
-                let tail = if mode == Mode::Rows {
+                let rows = matches!(mode, Mode::Rows | Mode::OptionalReach);
+                let by_values = rows && reach_decision_with(plan, i, false).is_err();
+                let tail = if rows {
                     "breadth-first reach (visited set; one row per end node, nearest first)"
                 } else {
                     "breadth-first reach (visited set; the last step stops at its first end node)"

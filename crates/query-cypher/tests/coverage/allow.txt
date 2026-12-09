@@ -5,20 +5,17 @@
 # begins with `walk:` is a walk that is expensive by what it means (it counts paths), listed as known.
 
 # Shapes
-plan=walk why=the-aggregation-is-not # finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path walk: no breadth-first reach for a reach list with its count
-plan=walk why=inside-optional-match-a # finding: a variable-length step inside OPTIONAL MATCH is always the path walk
 plan=walk why=min-2-edge-uniqueness hi=unbounded # finding: min >= 2 with no depth bound walks every path
-plan=walk why=a-projection-reads-the hi=unbounded # finding: the edges of a path by relationships(p) (or size(r)) walk every path; UNWIND r has the fused breadth-first plan
-plan=bfs-edges class=budget tier=nightly # finding: the fused edge reach holds one row per (start node, edge) before DISTINCT, so a label start over a large graph meets the rows limit (100k nodes)
+plan=walk why=a-projection-reads-the hi=unbounded tier=nightly # finding: the edges of a path by relationships(p) (or size(r)) walk every path; UNWIND r has the fused breadth-first plan
 plan=walk why=min-2-edge-uniqueness hi=3 class=budget tier=nightly # walk: min >= 2 over every edge-unique path of a depth of 3 in both directions: the number of paths, not the nodes and edges touched
 plan=walk why=a-projection-reads-the hi=3 class=budget tier=nightly # walk: a projection that reads the list of edges counts every path of a depth of 3
-plan=walk why=an-operation-after-the hi=3 class=budget tier=nightly # walk: an operation after the step counts every path of a depth of 3
 plan=walk why=a-filter-reads-the hi=unbounded tier=nightly # walk: a filter on the list of edges walks every edge-unique path without a depth bound
 plan=walk why=non-id-projection-a hi=unbounded tier=nightly # walk: a projection of something other than an id walks every edge-unique path without a depth bound
 
 plan=walk why=an-operation-after-the hi=unbounded tier=pr # finding: an operation between the step and its projection (UNWIND after a filter) keeps the path walk
 
 # Spellings
-family=redundant-where # finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query without it is breadth first
-family=limit-is-a-prefix # finding: a query with LIMIT counts more steps than the same query without it (seen on the path walk and on a one-hop pattern behind WITH)
+family=limit-is-a-prefix tier=nightly # finding: a query with LIMIT counts more steps than the same query without it (seen on the path walk and on a one-hop pattern behind WITH)
 family=shortest-vs-order-limit-1 # walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPath is the fast spelling and the refusal or hint a user needs
+plan=shortest class=budget hi=unbounded tier=nightly # walk: allShortestPaths without a depth bound returns one row per pair of nodes of a component (and per path): the rows limit at 100k nodes, by what the query means (about 420 steps per node, linear)
+family=reversed-direction start=any end=any tier=nightly # walk: with neither end pinned the two spellings start at different nodes, and a LIMIT that stops the search early costs what the first start nodes happen to give

@@ -14,16 +14,16 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 | | shapes |
 |---|---|
 | generated (pairwise) | 54 |
-| fast plan (`bfs`, `bfs-edges`, `shortest`) | 16 |
-| walk | 22 |
+| fast plan (`bfs`, `bfs-edges`, `shortest`) | 17 |
+| walk | 21 |
 | no variable-length step (`hop`) | 5 |
 | refused | 11 |
-| linear | 37 |
-| not linear, listed | 6 |
+| linear | 38 |
+| not linear, listed | 5 |
 | not linear, of these a fast plan | 0 |
-| regression corpus | 44 |
-| spelling instances (families) | 284 |
-| spelling instances with a cost out of bound, listed | 7 |
+| regression corpus | 51 |
+| spelling instances (families) | 305 |
+| spelling instances with a cost out of bound, listed | 2 |
 
 ## Generated shapes
 
@@ -31,42 +31,42 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 |---|---|---|---|---|
 | g000 | `MATCH (a)-[r*1..3]->(b) RETURN DISTINCT b.id AS v` | bfs | 30922 / 312211 | linear |
 | g001 | `MATCH (a:A)<-[r:K*0..2]-(b:B) WHERE b.w >= 1 WITH a, b, r RETURN a.id AS s, b.id AS v ORDER BY s, v SKIP 1 LIMIT 1` | walk: a projection reads the list of edges of the path | 9036 / 91291 | linear |
-| g002 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)-[r:K\|L*2..]-(b {id: 'n3'}) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN count(DISTINCT b.id) AS n` | walk: inside OPTIONAL MATCH a step is never breadth first | budget / budget | budget, listed: finding: a variable-length step inside OPTIONAL MATCH is always the path walk |
+| g002 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)-[r:K\|L*2..]-(b {id: 'n3'}) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN count(DISTINCT b.id) AS n` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: finding: min >= 2 with no depth bound walks every path |
 | g003 | `MATCH (a {id: 'n1'})-[r:K]->(b) WHERE NOT EXISTS { MATCH (b)<--() } WITH a, b, r RETURN a.id AS s, count(b.id) AS n ORDER BY s DESC LIMIT 3` | hop | 7 / 7 | linear |
-| g004 | `MATCH (a) OPTIONAL MATCH (a)<-[r]-(b {id: 'n3'}) WHERE 1 = 1 RETURN a.id AS s, collect(b.id) AS l, count(b.id) AS n ORDER BY s SKIP 1 LIMIT 3` | hop | 5002 / 50002 | linear |
-| g006 | `MATCH (a:A) OPTIONAL MATCH p = (a)-[r:K\|L*0..]->(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v DESC SKIP 1 LIMIT 1` | walk: inside OPTIONAL MATCH a step is never breadth first | budget / budget | budget, listed: finding: a variable-length step inside OPTIONAL MATCH is always the path walk |
+| g004 | `MATCH (a) OPTIONAL MATCH (a)<-[r]-(b {id: 'n3'}) WHERE 1 = 1 RETURN a.id AS s, collect(b.id) AS l, count(b.id) AS n ORDER BY s SKIP 1 LIMIT 3` | hop | 5000 / 50000 | linear |
+| g006 | `MATCH (a:A) OPTIONAL MATCH p = (a)-[r:K\|L*0..]->(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v DESC SKIP 1 LIMIT 1` | walk: an operation after the step is not a filter, projection or aggregation | budget / budget | budget, listed: finding: an operation between the step and its projection (UNWIND after a filter) keeps th... |
 | g007 | `MATCH p = (a {id: 'n1'})<-[r*2..2]-(b:B) WHERE length(p) >= 1 RETURN length(p) AS v ORDER BY v DESC` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 45 / 45 | linear |
 | g008 | `MATCH p = (a)-[r:K*0..2]-(b {id: 'n3'}) WITH a, b, p UNWIND relationships(p) AS e RETURN e.id AS v LIMIT 1` | walk: a projection reads the list of edges of the path | 54 / 54 | linear |
-| g009 | `MATCH p = shortestPath((a)-[*]->(b:B)) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s, v LIMIT 3` | shortest | 143742 / 1441372 | linear |
+| g009 | `MATCH p = shortestPath((a)-[*]->(b:B)) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s, v LIMIT 3` | shortest | 123187 / 1222062 | linear |
 | g010 | `MATCH p = shortestPath((a)<-[:K\|L*..2]-(b)) WHERE b.w >= 1 RETURN a.id AS s, count(DISTINCT b.id) AS n` | shortest | 62565 / 629474 | linear |
 | g011 | `MATCH p = shortestPath((a:A)-[:K*..3]-(b {id: 'n3'})) WHERE length(p) >= 1 RETURN DISTINCT b.id AS v ORDER BY v DESC SKIP 1 LIMIT 1` | shortest | 72 / 72 | linear |
 | g012 | `MATCH p = allShortestPaths((a)-[*..3]->(b {id: 'n3'})) WHERE b.w >= 1 RETURN DISTINCT length(p) AS v ORDER BY v DESC SKIP 1 LIMIT 1` | shortest | 4 / 4 | linear |
 | g013 | `MATCH p = allShortestPaths((a:A)<-[:K*]-(b)) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN a.id AS s, collect(b.id) AS l, count(b.id) AS n` | shortest | 121230 / 1264084 | linear |
 | g014 | `MATCH p = allShortestPaths((a {id: 'n1'})-[:K\|L*..3]-(b:B)) RETURN a.id AS s, b.id AS v ORDER BY s, v SKIP 1 LIMIT 3` | shortest | 203 / 203 | linear |
-| g019 | `MATCH p = shortestPath((a {id: 'n1'})-[*..2]->(b)) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN e.id AS v` | shortest | 73 / 73 | linear |
-| g021 | `MATCH (a:A) OPTIONAL MATCH (a)<-[r:K\|L*2..2]-(b:B) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT size(r) AS v ORDER BY v SKIP 1 LIMIT 3` | walk: inside OPTIONAL MATCH a step is never breadth first | 10251 / 103793 | linear |
+| g019 | `MATCH p = shortestPath((a {id: 'n1'})-[*..2]->(b)) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN e.id AS v` | shortest | 68 / 68 | linear |
+| g021 | `MATCH (a:A) OPTIONAL MATCH (a)<-[r:K\|L*2..2]-(b:B) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT size(r) AS v ORDER BY v SKIP 1 LIMIT 3` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 10251 / 103793 | linear |
 | g022 | `MATCH (a)-[r:K*2..]-(b:B) WHERE 1 = 1 WITH a, b, r RETURN DISTINCT size(r) AS v` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: finding: min >= 2 with no depth bound walks every path |
 | g023 | `MATCH (a)-[r:K\|L*0..3]->(b) WHERE size(r) >= 1 WITH a, b, r RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n LIMIT 3` | walk: a filter reads the list of edges of the path | 69660 / 700142 | linear |
 | g024 | `MATCH (a)-[r]->(b) WITH a, b, r RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s DESC, v DESC` | hop | 10922 / 109052 | linear |
 | g025 | `MATCH (a) OPTIONAL MATCH (a)-[r]->(b) WHERE b.w >= 1 RETURN DISTINCT b.id AS v LIMIT 3` | hop | 6440 / 64461 | linear |
 | g026 | `MATCH (a)-[r]->(b) WHERE EXISTS { MATCH (b)-[:K]->() } WITH a, b, r RETURN DISTINCT b.id AS v` | hop | 13920 / 140128 | linear |
-| g027 | `MATCH p = (a)-[r*0..3]->(b) WHERE b.w >= 1 RETURN count(*) AS n` | walk: a projection reads the list of edges of the path | 184931 / 1865984 | linear |
-| g028 | `MATCH p = (a)-[r*0..2]->(b) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN DISTINCT length(p) AS v ORDER BY v LIMIT 3` | walk: a projection reads the list of edges of the path | 85179 / 856123 | linear |
+| g027 | `MATCH p = (a)-[r*0..3]->(b) WHERE b.w >= 1 RETURN count(*) AS n` | walk: the aggregation is not count(DISTINCT x) or collect(DISTINCT id of the... | 184931 / 1865984 | linear |
+| g028 | `MATCH p = (a)-[r*0..2]->(b) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN DISTINCT length(p) AS v ORDER BY v LIMIT 3` | walk: non-id projection (a property or expression of the end node, or the pa... | 85179 / 856123 | linear |
 | g029 | `MATCH p = (a)-[r*2..3]-(b {id: 'n3'}) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT a.id AS s, b.id AS v LIMIT 1` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 426 / 426 | linear |
 | g030 | `MATCH p = shortestPath((a)-[*..2]->(b)) RETURN count(DISTINCT b.id) AS n` | shortest | 57529 / 579105 | linear |
 | g031 | `MATCH p = shortestPath((a)-[*..2]->(b)) WHERE NOT EXISTS { MATCH (b)<--() } RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | shortest | 67081 / 675315 | linear |
 | g032 | `MATCH p = allShortestPaths((a)-[*..2]->(b)) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT b.id AS v` | shortest | 71105 / 722286 | linear |
-| g033 | `MATCH p = allShortestPaths((a)-[*..3]->(b)) WHERE 1 = 1 RETURN count(DISTINCT b.id) AS n` | shortest | 149619 / 1548924 | linear |
+| g033 | `MATCH p = allShortestPaths((a)-[*..3]->(b)) WHERE 1 = 1 RETURN count(DISTINCT b.id) AS n` | shortest | 140262 / 1452237 | linear |
 | g034 | `MATCH p = allShortestPaths((a)-[*]->(b)) WHERE length(p) >= 1 RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s` | shortest | 440206 / 4681935 | linear |
-| g036 | `MATCH (a) OPTIONAL MATCH (a)-[r*2..3]-(b) WHERE 1 = 1 RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s DESC` | walk: inside OPTIONAL MATCH a step is never breadth first | 241762 / 2447496 | linear |
-| g037 | `MATCH (a)<-[r*2..3]-(b:B) WHERE b.w >= 1 UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 51108 / 513847 | linear |
-| g038 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH p = (a)<-[r*0..]-(b:B) RETURN DISTINCT b.id AS v` | walk: inside OPTIONAL MATCH a step is never breadth first | 388362 / 388362 | heavy, listed: finding: a variable-length step inside OPTIONAL MATCH is always the path walk |
+| g036 | `MATCH (a) OPTIONAL MATCH (a)-[r*2..3]-(b) WHERE 1 = 1 RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s DESC` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 187220 / 1894890 | linear |
+| g037 | `MATCH (a)<-[r*2..3]-(b:B) WHERE b.w >= 1 UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 33899 / 340713 | linear |
+| g038 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH p = (a)<-[r*0..]-(b:B) RETURN DISTINCT b.id AS v` | bfs | 83 / 83 | linear |
 | g039 | `MATCH p = (a)-[r*2..3]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 159564 / 1610882 | linear |
-| g040 | `MATCH p = (a)-[r*1..3]->(b:B) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: a projection reads the list of edges of the path | 77871 / 771531 | linear |
+| g040 | `MATCH p = (a)-[r*1..3]->(b:B) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: the aggregation is not count(DISTINCT x) or collect(DISTINCT id of the... | 61355 / 603816 | linear |
 | g041 | `MATCH p = shortestPath((a)-[*..3]->(b)) RETURN DISTINCT length(p) AS v` | shortest | 122841 / 1252419 | linear |
 | g042 | `MATCH p = allShortestPaths((a)-[*..3]->(b)) WHERE EXISTS { MATCH (b)-[:K]->() } UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | shortest | 201061 / 2087750 | linear |
 | g045 | `MATCH (a)<-[r:K*1..3]-(b) WHERE size(r) >= 1 WITH a, b, r RETURN count(DISTINCT b.id) AS n` | walk: a filter reads the list of edges of the path | 29882 / 298192 | linear |
-| g046 | `MATCH (a) OPTIONAL MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 1 RETURN DISTINCT a.id AS s, b.id AS v` | walk: inside OPTIONAL MATCH a step is never breadth first | 63187 / 635734 | linear |
+| g046 | `MATCH (a) OPTIONAL MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 1 RETURN DISTINCT a.id AS s, b.id AS v` | walk: a filter reads the list of edges of the path | 63187 / 635734 | linear |
 | g047 | `MATCH (a)-[r*0..]->(b) WHERE NOT EXISTS { MATCH (b)<--() } UNWIND r AS e RETURN DISTINCT e.id AS v` | walk: an operation after the step is not a filter, projection or aggregation | budget / budget | budget, listed: finding: an operation between the step and its projection (UNWIND after a filter) keeps th... |
 | g048 | `MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | walk: a filter reads the list of edges of the path | 106792 / 1074432 | linear |
 | g051 | `MATCH (a)-[r*2..]->(b) WHERE b.w >= 1 RETURN DISTINCT b.id AS v` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: finding: min >= 2 with no depth bound walks every path |
@@ -77,17 +77,17 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 
 | id | query | reason |
 |---|---|---|
-| g005 | `MATCH (a:A)-[r WHERE r.w > 0]-(b:B) RETURN count(DISTINCT b.id) AS n` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later) |
-| g015 | `MATCH (a)-[]->{1,3}(b) WHERE NOT EXISTS { MATCH (b)<--() } RETURN count(DISTINCT b.id) AS n` | quantified paths and path patterns are not supported yet (ADR 0021, Later) |
-| g016 | `MATCH (a:A)<-[:K]-{1,3}(b:B) RETURN a.id AS s, count(b.id) AS n ORDER BY s SKIP 1` | quantified paths and path patterns are not supported yet (ADR 0021, Later) |
-| g017 | `MATCH (a {id: 'n1'})-[:K\|L]-{1,3}(b) WHERE b.w >= 1 RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n ORDER BY s DESC LIMIT 1` | quantified paths and path patterns are not supported yet (ADR 0021, Later) |
-| g018 | `MATCH (a)-[r:K\|L WHERE r.w > 0]->(b) WITH a, b, r RETURN b.id AS v ORDER BY v SKIP 1 LIMIT 1` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later) |
-| g020 | `MATCH (a)-[]->{1,3}(b {id: 'n3'}) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s DESC SKIP 1 LIMIT 1` | quantified paths and path patterns are not supported yet (ADR 0021, Later) |
-| g035 | `MATCH (a)-[]->{1,3}(b) WHERE 1 = 1 RETURN DISTINCT b.id AS v LIMIT 3` | quantified paths and path patterns are not supported yet (ADR 0021, Later) |
-| g043 | `MATCH (a)-[]->{1,3}(b) WHERE 1 = 1 RETURN DISTINCT a.id AS s, b.id AS v` | quantified paths and path patterns are not supported yet (ADR 0021, Later) |
-| g044 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)<-[r:K WHERE r.w > 0]-(b {id: 'n3'}) RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s DESC, v DESC LIMIT 3` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later) |
-| g049 | `MATCH (a)-[r WHERE r.w > 0]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later) |
-| g050 | `MATCH (a)-[r WHERE r.w > 0]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later) |
+| g005 | `MATCH (a:A)-[r WHERE r.w > 0]-(b:B) RETURN count(DISTINCT b.id) AS n` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later). Put the condition in the WHERE of the MATCH after the pattern (`MATCH (a)-[r... |
+| g015 | `MATCH (a)-[]->{1,3}(b) WHERE NOT EXISTS { MATCH (b)<--() } RETURN count(DISTINCT b.id) AS n` | quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the variable-length step instead: `(a)-[:T*1..3]->(b)` f... |
+| g016 | `MATCH (a:A)<-[:K]-{1,3}(b:B) RETURN a.id AS s, count(b.id) AS n ORDER BY s SKIP 1` | quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the variable-length step instead: `(a)-[:T*1..3]->(b)` f... |
+| g017 | `MATCH (a {id: 'n1'})-[:K\|L]-{1,3}(b) WHERE b.w >= 1 RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n ORDER BY s DESC LIMIT 1` | quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the variable-length step instead: `(a)-[:T*1..3]->(b)` f... |
+| g018 | `MATCH (a)-[r:K\|L WHERE r.w > 0]->(b) WITH a, b, r RETURN b.id AS v ORDER BY v SKIP 1 LIMIT 1` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later). Put the condition in the WHERE of the MATCH after the pattern (`MATCH (a)-[r... |
+| g020 | `MATCH (a)-[]->{1,3}(b {id: 'n3'}) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s DESC SKIP 1 LIMIT 1` | quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the variable-length step instead: `(a)-[:T*1..3]->(b)` f... |
+| g035 | `MATCH (a)-[]->{1,3}(b) WHERE 1 = 1 RETURN DISTINCT b.id AS v LIMIT 3` | quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the variable-length step instead: `(a)-[:T*1..3]->(b)` f... |
+| g043 | `MATCH (a)-[]->{1,3}(b) WHERE 1 = 1 RETURN DISTINCT a.id AS s, b.id AS v` | quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the variable-length step instead: `(a)-[:T*1..3]->(b)` f... |
+| g044 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)<-[r:K WHERE r.w > 0]-(b {id: 'n3'}) RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s DESC, v DESC LIMIT 3` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later). Put the condition in the WHERE of the MATCH after the pattern (`MATCH (a)-[r... |
+| g049 | `MATCH (a)-[r WHERE r.w > 0]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later). Put the condition in the WHERE of the MATCH after the pattern (`MATCH (a)-[r... |
+| g050 | `MATCH (a)-[r WHERE r.w > 0]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later). Put the condition in the WHERE of the MATCH after the pattern (`MATCH (a)-[r... |
 
 ## Spellings (metamorphic families)
 
@@ -95,12 +95,12 @@ Each instance runs two spellings of one question: the rows must be the same (sma
 
 | family | instances | cost within bound | cost out of bound, listed |
 |---|---|---|---|
-| count-node-vs-id | 17 | 17 | 0 |
+| count-node-vs-id | 18 | 18 | 0 |
 | limit-is-a-prefix | 23 | 23 | 0 |
-| redundant-where | 81 | 76 | 5 |
-| reversed-direction | 86 | 86 | 0 |
+| redundant-where | 87 | 87 | 0 |
+| reversed-direction | 93 | 93 | 0 |
 | shortest-vs-order-limit-1 | 4 | 2 | 2 |
-| star-spelling | 59 | 59 | 0 |
+| star-spelling | 66 | 66 | 0 |
 | type-order | 6 | 6 | 0 |
 | unwind-r-vs-relationships | 8 | 8 | 0 |
 
@@ -108,11 +108,6 @@ Out of bound, by instance:
 
 | family | base | first spelling | second spelling | steps (nodes: first / second) | reason listed |
 |---|---|---|---|---|---|
-| redundant-where | reg-edges-unwind-r-unbounded | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (a {id: 'n1'})-[r*1..]->(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
-| redundant-where | reg-edges-unwind-r-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (a {id: 'n1'})-[r*1..]-(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 199 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
-| redundant-where | reg-edges-relationships-p-unbounded | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
-| redundant-where | reg-edges-relationships-p-both | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | 1000: 239 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
-| redundant-where | reg-edges-ordered-limit | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | `MATCH (a {id: 'n1'})-[r*1..]->(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | 1000: 117 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
 | shortest-vs-order-limit-1 | explicit | `MATCH p = shortestPath((a {id: 'n1'})-[*..8]->(b {id: 'n3'})) RETURN length(p) AS v` | `MATCH p = (a {id: 'n1'})-[*1..8]->(b {id: 'n3'}) RETURN length(p) AS v ORDER BY v LIMIT 1` | 1000: 31 / 632 | walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPa... |
 | shortest-vs-order-limit-1 | explicit | `MATCH p = shortestPath((a {id: 'n1'})-[*..6]-(b {id: 'n3'})) RETURN length(p) AS v` | `MATCH p = (a {id: 'n1'})-[*1..6]-(b {id: 'n3'}) RETURN length(p) AS v ORDER BY v LIMIT 1` | 1000: 102 / 4897 | walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPa... |
 
@@ -148,13 +143,13 @@ Generic query structures of `examples/cypher/regressions/cases.jsonl`; each goes
 | | the same in either direction, ordered | | | |
 | reg-edges-ordered-limit | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | bfs-edges | 117 / 117 | linear |
 | | edge ids, ordered, cut | | | |
-| reg-reach-list | `MATCH (a:A)-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n ORDER BY s` | walk: the aggregation is not count(DISTINCT x) grouped by nothing the step b... | budget / budget | budget, listed: finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path ... |
+| reg-reach-list | `MATCH (a:A)-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n ORDER BY s` | bfs | 41817 / 430719 | linear |
 | | a list of the nodes reached and their number, per start node (#314) | | | |
-| reg-reach-list-bound | `MATCH (a {id: 'n1'})-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: the aggregation is not count(DISTINCT x) grouped by nothing the step b... | 69756 / 69756 | linear |
+| reg-reach-list-bound | `MATCH (a {id: 'n1'})-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | bfs | 58 / 58 | linear |
 | | the same from one node | | | |
-| reg-reach-list-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: the aggregation is not count(DISTINCT x) grouped by nothing the step b... | budget / budget | budget, listed: finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path ... |
+| reg-reach-list-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | bfs | 126 / 126 | linear |
 | | the same in either direction | | | |
-| reg-reach-list-typed | `MATCH (a {id: 'n1'})<-[r:K*1..]-(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: the aggregation is not count(DISTINCT x) grouped by nothing the step b... | 12 / 12 | linear |
+| reg-reach-list-typed | `MATCH (a {id: 'n1'})<-[r:K*1..]-(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | bfs | 10 / 10 | linear |
 | | the same over one edge type | | | |
 | reg-reach-count-by | `MATCH (a)-[r*1..]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s` | bfs | 62530 / 645636 | linear |
 | | the number of nodes reached per start node | | | |
@@ -178,9 +173,9 @@ Generic query structures of `examples/cypher/regressions/cases.jsonl`; each goes
 | | the number of shortest paths between two nodes | | | |
 | reg-allshortest-edges | `MATCH p = allShortestPaths((a {id: 'n1'})-[*]-(b {id: 'n3'})) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | shortest | 200 / 200 | linear |
 | | the edges of all shortest paths | | | |
-| reg-budget-reach | `MATCH (a:A)-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: the aggregation is not count(DISTINCT x) grouped by nothing the step b... | budget / budget | budget, listed: finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path ... |
+| reg-budget-reach | `MATCH (a:A)-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | bfs | 41150 / 424052 | linear |
 | | a reach list under a small budget: a partial answer or overBudget, never both | | | |
-| reg-budget-edges | `MATCH (a:A)-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | bfs-edges | 107807 / 1079397 | linear |
+| reg-budget-edges | `MATCH (a:A)-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | bfs-edges | 58447 / 586133 | linear |
 | | edge ids under a small budget | | | |
 | reg-budget-count | `MATCH (a)-[r*1..]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n ORDER BY s` | bfs | 62530 / 645636 | linear |
 | | a count under a small budget | | | |
@@ -200,9 +195,9 @@ Generic query structures of `examples/cypher/regressions/cases.jsonl`; each goes
 | | NOT EXISTS on an undirected variable-length path | | | |
 | reg-path-filter | `MATCH (a {id: 'n1'})-[r*1..3]->(b) WHERE size(r) >= 1 RETURN DISTINCT b.id AS v` | walk: a filter reads the list of edges of the path | 66 / 66 | linear |
 | | a filter on the length of the path list (keeps the walk) | | | |
-| reg-path-filter-p | `MATCH p = (a {id: 'n1'})-[r*1..3]->(b) WHERE length(p) >= 1 RETURN DISTINCT length(p) AS v` | walk: a projection reads the list of edges of the path | 184 / 184 | linear |
+| reg-path-filter-p | `MATCH p = (a {id: 'n1'})-[r*1..3]->(b) WHERE length(p) >= 1 RETURN DISTINCT length(p) AS v` | walk: a filter reads the list of edges of the path | 184 / 184 | linear |
 | | a filter on a path variable | | | |
-| reg-optional-var | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)-[r*1..3]->(b) RETURN DISTINCT b.id AS v` | walk: inside OPTIONAL MATCH a step is never breadth first | 53 / 53 | linear |
+| reg-optional-var | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)-[r*1..3]->(b) RETURN DISTINCT b.id AS v` | bfs | 47 / 47 | linear |
 | | OPTIONAL MATCH of a variable-length path | | | |
 | reg-with-var | `MATCH (a {id: 'n1'})-[r*1..]->(b) WITH a, b, r RETURN count(DISTINCT b.id) AS n` | walk: a projection reads the list of edges of the path | 87194 / 87194 | linear |
 | | a variable-length path through WITH | | | |
@@ -210,3 +205,17 @@ Generic query structures of `examples/cypher/regressions/cases.jsonl`; each goes
 | | one hop, pairs | | | |
 | reg-min0 | `MATCH (a {id: 'n1'})-[r*0..2]->(b) RETURN DISTINCT b.id AS v ORDER BY v` | bfs | 32 / 32 | linear |
 | | a zero-length path matches the start node | | | |
+| reg-shortest-label-start-free-end | `MATCH p = shortestPath((a:A)-[*]->(b)) RETURN DISTINCT a.id AS s, b.id AS v` | shortest | 208686 / 2155554 | linear |
+| | shortestPath from a label start to a free end node: one search per start (#411) | | | |
+| reg-shortest-free-start | `MATCH p = shortestPath((a)<-[*..3]-(b {id: 'n3'})) RETURN DISTINCT b.id AS v` | shortest | 59 / 59 | linear |
+| | shortestPath from a free start to a bound end, searched from the end (#411) | | | |
+| reg-allshortest-free-both | `MATCH p = allShortestPaths((a)-[*..3]-(b)) RETURN DISTINCT a.id AS s, b.id AS v` | shortest | 472815 / 4863460 | linear |
+| | allShortestPaths with both ends free, either direction (#411) | | | |
+| reg-var-bound-end-reach | `MATCH (a)-[r*1..3]->(b {id: 'n3'}) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: the aggregation is not count(DISTINCT x) or collect(DISTINCT id of the... | 6 / 6 | linear |
+| | the bound node on the right, a reach list with its count per start (#411) | | | |
+| reg-optional-reach | `MATCH (a) OPTIONAL MATCH (a)-[r*1..]->(b) RETURN DISTINCT b.id AS v` | bfs | 62398 / 644345 | linear |
+| | a variable-length step in OPTIONAL MATCH, ends as ids (#411) | | | |
+| reg-optional-pathvar-reach | `MATCH (a {id: 'n1'}) OPTIONAL MATCH p = (a)<-[r*1..3]-(b) RETURN count(DISTINCT b.id) AS n` | bfs | 46 / 46 | linear |
+| | an unread path variable in OPTIONAL MATCH (#411) | | | |
+| reg-redundant-where-reach | `MATCH (a)-[r*1..3]->(b) WHERE 1 = 1 RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | bfs | 30054 / 303502 | linear |
+| | a WHERE that is always true keeps the reach plan (#411) | | | |

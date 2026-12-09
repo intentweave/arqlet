@@ -18,7 +18,7 @@ unsupported	MATCH (n) WHERE n.name =~ '(?i)an.*' AND n.name CONTAINS 'n' RETURN 
 ok:5283c338ad9a2ff3	MATCH (n) WHERE n.x IN [1, 2, 3] AND n.y IS NOT NULL RETURN n
 unsupported	MATCH (n) WHERE all(x IN n.tags WHERE x <> '') RETURN n
 unsupported	MATCH (n) RETURN n {.name, .age, extra: 1}
-ok:69409bca6e48c822	MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p
+ok:0b1d58d5459f41ef	MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p
 ok:60d908cee43f1191	MATCH (a:A) RETURN a.x AS x UNION ALL MATCH (b:B) RETURN b.x AS x
 ok:31c49c5dee226b16	MATCH (a)-[:R]->(b), (b)-[:S]->(c) RETURN a, c
 unsupported	MATCH (n:A:B) RETURN n
@@ -99,7 +99,7 @@ ok:51adf77ac370c314	MATCH (n:Person) WHERE n.name STARTS WITH 'A' OR n.name ENDS
 ok:0685b2df8e1c0bfb	MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name
 ok:ea43b749b8f77cc8	UNWIND [1, 2, 3] AS x RETURN x * 2
 ok:8881460b4e035e19	MATCH (n:Person) RETURN n.name ORDER BY n.age DESC SKIP 1 LIMIT 2
-ok:30673324662a1000	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)
+ok:0bc0e7eebeac3d83	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)
 unsupported	MATCH (a:Person {name: 'Ann'}) RETURN size([(a)-[:KNOWS]->(b) | b.name])
 ok:e3ffe2011af40113	MATCH (n:Person) RETURN CASE WHEN n.age < 18 THEN 'minor' ELSE 'adult' END AS g ORDER BY g
 ok:bbd4e79fb3fa53a1	MATCH ()-[r:KNOWS {since: 2020}]->() RETURN r.id
@@ -242,11 +242,11 @@ unsupported	MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:KNOWS]->(m) RETURN m ORD
 unsupported	MATCH (n:Person) WHERE COUNT { (n)-[:KNOWS]->() } > 1 RETURN n.name
 ok:c546302a6606e5b1	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) RETURN count(*)
 ok:6b714678ad22b075	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b), (c:person) RETURN count(*)
-ok:e263152822e00e29	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) WHERE true RETURN count(*)
+ok:c546302a6606e5b1	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) WHERE true RETURN count(*)
 ok:724acc3d5b412d37	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) RETURN count(*)
 ok:bdfccbf403550a89	MATCH (a:person)-[:`reports to`]->(b) MATCH (b) RETURN count(*)
 ok:bef8550d576dd602	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) } RETURN count(*)
-ok:0f65275d1602ae4a	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) WHERE true } RETURN count(*)
+ok:bef8550d576dd602	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) WHERE true } RETURN count(*)
 ok:75b2b36ee353f927	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b), (c:person) } RETURN count(*)
 ok:6297568af4d28eb7	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { UNWIND [1] AS u MATCH (b) } RETURN count(*)
 ok:639275689671d285	MATCH (a:person) OPTIONAL MATCH (a)-[:`dotted line`]->(b) WITH a, b WHERE EXISTS { MATCH (b) OPTIONAL MATCH (b)-[:`reports to`]->(m) } RETURN count(*)
@@ -279,7 +279,7 @@ ok:af11532570fbcb30	FOR x IN [] FILTER x > 1 RETURN count(*) AS c
 ok:1e90ce00aeae4c65	MATCH (n:Person) WITH n.age AS age ORDER BY age LIMIT 2 FILTER age > 20 RETURN age
 ok:80e5f12aa9e3b42a	MATCH (n:Person) FILTER EXISTS { (n)-[:FOLLOWS]->() } RETURN n.name
 ok:58a1a82db3cad35a	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS NULL RETURN n.name
-ok:23f495ae8ed9257c	FILTER true RETURN 1 AS x
+ok:66323a7d72684a42	FILTER true RETURN 1 AS x
 ok:1aba49ab92042281	FILTER false RETURN 1 AS x
 ok:f4f0a86db9cf2dc6	MATCH (n:Person) LET a = n.age * 2 RETURN n.name, a
 ok:7e61f12da07d940c	MATCH (n:Person) LET a = n.age LET b = a + 1 RETURN n.name, b
@@ -361,25 +361,25 @@ ok:9710a70f589e2415	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n
 ok:a3d44e5dab7e5177	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS LABELED Person RETURN n.name
 syntax	MATCH (n) WHERE n IS :directory RETURN count(n)
 unsupported	MATCH (n) WHERE n IS directory|symbol RETURN count(n)
-ok:907a70ed8e1e800f	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
-ok:d9a2abeff7fe2007	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
-ok:d095e15def340ecb	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]-(b:Person {name: 'Cid'})) RETURN [r IN relationships(p) | r.id] AS rs
-ok:5e372a54ef0d18a1	MATCH p = allShortestPaths((a:Person {name: 'Bob'})<-[:KNOWS*]-(b:Person {name: 'Ann'})) RETURN [r IN relationships(p) | r.id] AS rs, [n IN nodes(p) | n.id] AS ns
-ok:463811670c085289	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Dee'})) RETURN count(p) AS c
-ok:567f2e1dfb139254	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Ann'})) RETURN count(p) AS c
-ok:d21643baaccb3131	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*0..]->(b:Person {name: 'Ann'})) RETURN length(p) AS l
-ok:703903a6633b668f	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..1]->(b:Person {name: 'Bob'})) RETURN count(p) AS c
-ok:e6629690b4e3e4e8	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..2]->(b:Person {name: 'Bob'})) RETURN length(p) AS l
-ok:c26c24fc61a2cde4	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2020}]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
-ok:8f49d8d5c24d1b80	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2019}]->(b:Person {name: 'Cid'})) RETURN count(p) AS c
-ok:c638320a5bfba19b	MATCH p = allShortestPaths((a:Person)-[:KNOWS*]->(b:Person)) WHERE a.name <> b.name RETURN a.name, b.name, [r IN relationships(p) | r.id] AS rs
-ok:4736b68526f8c8f9	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [n IN nodes(p) | n.name] AS ns, [r IN relationships(p) | r.id] AS rs
-ok:998b6b8adc941c1c	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs ORDER BY rs[1] DESC
-ok:b77fa6754b4c6aa1	MATCH (a:Person {name: 'Dee'}) MATCH p = shortestPath((a)-[*]->(b:Person)) WHERE b.name <> 'Dee' RETURN b.name, length(p)
-ok:a13e9c38dc13cd74	MATCH p = allShortestPaths((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l, [r IN relationships(p) | r.id] AS rs
-ok:f90d723de8df0a52	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
-ok:3cc6824cd545e7c7	MATCH p = shortestPath((a:function {label: 'main'})-[:calls*]->(b:function)) RETURN a.id, b.id, length(p) AS l
-ok:19db020bce6167e6	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[*]-(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
+ok:1e8f5fd6b56a935a	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
+ok:26d8a1c89e659210	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
+ok:7035629ce07c368a	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]-(b:Person {name: 'Cid'})) RETURN [r IN relationships(p) | r.id] AS rs
+ok:3adabfce8f4fefca	MATCH p = allShortestPaths((a:Person {name: 'Bob'})<-[:KNOWS*]-(b:Person {name: 'Ann'})) RETURN [r IN relationships(p) | r.id] AS rs, [n IN nodes(p) | n.id] AS ns
+ok:09942cdc787e13f2	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Dee'})) RETURN count(p) AS c
+ok:b984e896757d8791	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Ann'})) RETURN count(p) AS c
+ok:e8fe36a2dc70d87a	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*0..]->(b:Person {name: 'Ann'})) RETURN length(p) AS l
+ok:c33f320e946fdbb4	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..1]->(b:Person {name: 'Bob'})) RETURN count(p) AS c
+ok:101228a23f9f0f89	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..2]->(b:Person {name: 'Bob'})) RETURN length(p) AS l
+ok:33f246c1a8decf9f	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2020}]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
+ok:04b9372675de2109	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2019}]->(b:Person {name: 'Cid'})) RETURN count(p) AS c
+ok:5e2741f368eb1576	MATCH p = allShortestPaths((a:Person)-[:KNOWS*]->(b:Person)) WHERE a.name <> b.name RETURN a.name, b.name, [r IN relationships(p) | r.id] AS rs
+ok:02b9413e6d3456a8	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [n IN nodes(p) | n.name] AS ns, [r IN relationships(p) | r.id] AS rs
+ok:a6c80dda15f1cbbf	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs ORDER BY rs[1] DESC
+ok:ee05f3c51eeae784	MATCH (a:Person {name: 'Dee'}) MATCH p = shortestPath((a)-[*]->(b:Person)) WHERE b.name <> 'Dee' RETURN b.name, length(p)
+ok:f92c2ed0ca8080fd	MATCH p = allShortestPaths((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l, [r IN relationships(p) | r.id] AS rs
+ok:fb799caf5409722d	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
+ok:b128d635e92992b2	MATCH p = shortestPath((a:function {label: 'main'})-[:calls*]->(b:function)) RETURN a.id, b.id, length(p) AS l
+ok:35213f1382ae4439	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[*]-(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
 ok:8e1e6f0059418f80	MATCH p = (a:Person {name: 'Dee'})-[:FOLLOWS|KNOWS*1..2]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
 ok:43cd761e159cfba2	MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
 ok:4e0e3e8b588c37c0	MATCH p = (a:Person {name: 'Dee'})-[r]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
@@ -391,8 +391,8 @@ unsupported	MATCH p = (a)-->(b)-->(c) RETURN p
 unsupported	MATCH p = shortestPath((a)-[*]->(b)), (c)-->(d) RETURN p
 unsupported	MATCH p = SHORTEST 2 (a)-[*]->(b) RETURN p
 unsupported	MATCH (a) WHERE EXISTS { MATCH p = shortestPath((a)-[*]->(b)) } RETURN a
-ok:9bab6bef17de4b7a	MATCH p = shortestPath((a)-[*]-(b)) RETURN p
-ok:b252bfbccfb615f2	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN p
+ok:27aa422514708f4d	MATCH p = shortestPath((a)-[*]-(b)) RETURN p
+ok:a87e61d23ef1f251	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN p
 ok:6d1c31b7ceddf3f1	MATCH p = (a:Person {name: 'Dee'})-[:FOLLOWS|KNOWS*1..2]->(b) RETURN p
 ok:c48103f1c131ce6d	MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN p
 ok:b49e1d996270acdf	MATCH p = (a:Person {name: 'Dee'})-->(b) RETURN p
@@ -662,9 +662,9 @@ unsupported	MATCH ANY SHORTEST (a)-[:calls]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[r:calls]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:b40167328bec2c2d	MATCH ANY SHORTEST (a)-[:calls*1..2]->(b) RETURN b
+ok:b8af25b4d5c43433	MATCH ANY SHORTEST (a)-[:calls*1..2]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:637a68ea2560c6e6	MATCH ANY SHORTEST (a)-[:calls*]->(b) RETURN b
+ok:ea11d7c2cf288328	MATCH ANY SHORTEST (a)-[:calls*]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -690,9 +690,9 @@ unsupported	MATCH ANY SHORTEST (a:Parse)-[:calls]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[r:calls]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:8b56aa42516590cf	MATCH ANY SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
+ok:8d64452ba41b2d39	MATCH ANY SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:f400d1af0d07bdb4	MATCH ANY SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
+ok:5e4702d0a291eb32	MATCH ANY SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	MATCH ANY SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -746,9 +746,9 @@ unsupported	MATCH ALL SHORTEST (a)-[:calls]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[r:calls]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:6961bad46b57e9f4	MATCH ALL SHORTEST (a)-[:calls*1..2]->(b) RETURN b
+ok:b05c4a1963db21aa	MATCH ALL SHORTEST (a)-[:calls*1..2]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:4d38d4ae1dcbe5a1	MATCH ALL SHORTEST (a)-[:calls*]->(b) RETURN b
+ok:58f3df78d1c36e93	MATCH ALL SHORTEST (a)-[:calls*]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -774,9 +774,9 @@ unsupported	MATCH ALL SHORTEST (a:Parse)-[:calls]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[r:calls]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:5aec666594f49cfe	MATCH ALL SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
+ok:9697b4094290ebd8	MATCH ALL SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:e8573bc4529dfc57	MATCH ALL SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
+ok:54a5ac5b2d523d85	MATCH ALL SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	MATCH ALL SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -914,9 +914,9 @@ unsupported	MATCH SHORTEST 1 GROUPS (a)-[:calls]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[r:calls]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:6961bad46b57e9f4	MATCH SHORTEST 1 GROUPS (a)-[:calls*1..2]->(b) RETURN b
+ok:b05c4a1963db21aa	MATCH SHORTEST 1 GROUPS (a)-[:calls*1..2]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:4d38d4ae1dcbe5a1	MATCH SHORTEST 1 GROUPS (a)-[:calls*]->(b) RETURN b
+ok:58f3df78d1c36e93	MATCH SHORTEST 1 GROUPS (a)-[:calls*]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -942,9 +942,9 @@ unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:5aec666594f49cfe	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*1..2]->(b) RETURN b
+ok:9697b4094290ebd8	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*1..2]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:e8573bc4529dfc57	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*]->(b) RETURN b
+ok:54a5ac5b2d523d85	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1082,9 +1082,9 @@ unsupported	MATCH p = shortestPath((a)-[:calls]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = shortestPath((a)-[r:calls]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:7f10ea1f1e5347a7	MATCH p = shortestPath((a)-[:calls*1..2]->(b)) RETURN b
+ok:6cadb3a4c360c22e	MATCH p = shortestPath((a)-[:calls*1..2]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:d37bff123030ea4e	MATCH p = shortestPath((a)-[:calls*]->(b)) RETURN b
+ok:bb61c98c9d29f00d	MATCH p = shortestPath((a)-[:calls*]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = shortestPath((a)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -1110,9 +1110,9 @@ unsupported	MATCH p = shortestPath((a:Parse)-[:calls]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[r:calls]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:eeb7ca073f37df75	MATCH p = shortestPath((a:Parse)-[:calls*1..2]->(b)) RETURN b
+ok:c28745872e7ab9d4	MATCH p = shortestPath((a:Parse)-[:calls*1..2]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:05df8a3d28fa4908	MATCH p = shortestPath((a:Parse)-[:calls*]->(b)) RETURN b
+ok:863f085a5c9b5c6f	MATCH p = shortestPath((a:Parse)-[:calls*]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	MATCH p = shortestPath((a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -1166,9 +1166,9 @@ unsupported	MATCH p = allShortestPaths((a)-[:calls]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[r:calls]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:aed727ac9b0da300	MATCH p = allShortestPaths((a)-[:calls*1..2]->(b)) RETURN b
+ok:cb1dbb4ff8ce948f	MATCH p = allShortestPaths((a)-[:calls*1..2]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:cd8aaec8f2a13a2f	MATCH p = allShortestPaths((a)-[:calls*]->(b)) RETURN b
+ok:f428dfba8a974126	MATCH p = allShortestPaths((a)-[:calls*]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -1194,9 +1194,9 @@ unsupported	MATCH p = allShortestPaths((a:Parse)-[:calls]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[r:calls]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:dad7581629c3384e	MATCH p = allShortestPaths((a:Parse)-[:calls*1..2]->(b)) RETURN b
+ok:bfcc242966149445	MATCH p = allShortestPaths((a:Parse)-[:calls*1..2]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:fbf913a2d87c77b1	MATCH p = allShortestPaths((a:Parse)-[:calls*]->(b)) RETURN b
+ok:e8dc0cd78ea51008	MATCH p = allShortestPaths((a:Parse)-[:calls*]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	MATCH p = allShortestPaths((a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -1502,9 +1502,9 @@ unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[r:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:be53343b10ce6514	OPTIONAL MATCH ANY SHORTEST (a)-[:calls*1..2]->(b) RETURN b
+ok:e8cf7ae6a1a9ae3a	OPTIONAL MATCH ANY SHORTEST (a)-[:calls*1..2]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:0dd07b3a59a84f8d	OPTIONAL MATCH ANY SHORTEST (a)-[:calls*]->(b) RETURN b
+ok:8ab3104ca972dbe7	OPTIONAL MATCH ANY SHORTEST (a)-[:calls*]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1530,9 +1530,9 @@ unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[r:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:0d3289de06714aa8	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
+ok:fa0bdecdd98eeff6	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:d5b7b113489c28c1	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
+ok:5e442d3d43eb2eb3	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	OPTIONAL MATCH ANY SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1586,9 +1586,9 @@ unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[r:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:961aab1c862738eb	OPTIONAL MATCH ALL SHORTEST (a)-[:calls*1..2]->(b) RETURN b
+ok:62173d90d4bcaed9	OPTIONAL MATCH ALL SHORTEST (a)-[:calls*1..2]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:f9b6c5e76b555ff8	OPTIONAL MATCH ALL SHORTEST (a)-[:calls*]->(b) RETURN b
+ok:bf1abce0b4f8826a	OPTIONAL MATCH ALL SHORTEST (a)-[:calls*]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1614,9 +1614,9 @@ unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[r:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:c2b1a1f40607e9b7	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
+ok:1182f8e4d706280d	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls*1..2]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:5b7dca31355e3124	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
+ok:21c1ff487d761bee	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls*]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	OPTIONAL MATCH ALL SHORTEST (a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1754,9 +1754,9 @@ unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[r:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:961aab1c862738eb	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls*1..2]->(b) RETURN b
+ok:62173d90d4bcaed9	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls*1..2]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:f9b6c5e76b555ff8	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls*]->(b) RETURN b
+ok:bf1abce0b4f8826a	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls*]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1782,9 +1782,9 @@ unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls]->(b WHERE b.label = 'Parse') RETURN b
-ok:c2b1a1f40607e9b7	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*1..2]->(b) RETURN b
+ok:1182f8e4d706280d	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*1..2]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse') RETURN b
-ok:5b7dca31355e3124	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*]->(b) RETURN b
+ok:21c1ff487d761bee	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[:calls*]->(b WHERE b.label = 'Parse') RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls WHERE r.weight > 1]->(b) RETURN b
 unsupported	OPTIONAL MATCH SHORTEST 1 GROUPS (a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse') RETURN b
@@ -1922,9 +1922,9 @@ unsupported	OPTIONAL MATCH p = shortestPath((a)-[:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[r:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:f60a75e0a612a5bc	OPTIONAL MATCH p = shortestPath((a)-[:calls*1..2]->(b)) RETURN b
+ok:292d8fbeac88c6a5	OPTIONAL MATCH p = shortestPath((a)-[:calls*1..2]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:64029300df18a907	OPTIONAL MATCH p = shortestPath((a)-[:calls*]->(b)) RETURN b
+ok:4f4e75f152e32978	OPTIONAL MATCH p = shortestPath((a)-[:calls*]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -1950,9 +1950,9 @@ unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[r:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:1aa20571277b80e8	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls*1..2]->(b)) RETURN b
+ok:d4da0baee1dd00a9	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls*1..2]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:66c6c66ce2fdd103	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls*]->(b)) RETURN b
+ok:c416010e648e499c	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls*]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = shortestPath((a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -2006,9 +2006,9 @@ unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[r:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:09975cb507fadc29	OPTIONAL MATCH p = allShortestPaths((a)-[:calls*1..2]->(b)) RETURN b
+ok:ac656a8947dd9072	OPTIONAL MATCH p = allShortestPaths((a)-[:calls*1..2]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:070d1159d8041d2c	OPTIONAL MATCH p = allShortestPaths((a)-[:calls*]->(b)) RETURN b
+ok:985d27fd0f8b4bcd	OPTIONAL MATCH p = allShortestPaths((a)-[:calls*]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b
@@ -2034,9 +2034,9 @@ unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls]->(b)) RETURN 
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[r:calls]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[r:calls]->(b WHERE b.label = 'Parse')) RETURN b
-ok:c4a435b011a70fdd	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls*1..2]->(b)) RETURN b
+ok:9277ab96db466e6e	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls*1..2]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls*1..2]->(b WHERE b.label = 'Parse')) RETURN b
-ok:21a91afe8b238080	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls*]->(b)) RETURN b
+ok:79fb4aa2715e6709	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls*]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[:calls*]->(b WHERE b.label = 'Parse')) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[r:calls WHERE r.weight > 1]->(b)) RETURN b
 unsupported	OPTIONAL MATCH p = allShortestPaths((a:Parse)-[r:calls WHERE r.weight > 1]->(b WHERE b.label = 'Parse')) RETURN b

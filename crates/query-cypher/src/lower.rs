@@ -353,7 +353,7 @@ impl Lowering<'_> {
                 self.pattern(&m.pattern)?;
                 for predicate in &m.predicates {
                     let e = self.expr(*predicate)?;
-                    self.ops.push(Op::Filter(e));
+                    self.filter(e);
                 }
                 Ok(())
             }
@@ -364,7 +364,7 @@ impl Lowering<'_> {
                 let result = self.pattern(&m.pattern).and_then(|()| {
                     for predicate in &m.predicates {
                         let e = self.expr(*predicate)?;
-                        self.ops.push(Op::Filter(e));
+                        self.filter(e);
                     }
                     Ok(())
                 });
@@ -376,7 +376,7 @@ impl Lowering<'_> {
             }
             Operation::Filter(f) => {
                 let e = self.after(f.predicate)?;
-                self.ops.push(Op::Filter(e));
+                self.filter(e);
                 Ok(())
             }
             Operation::Unwind(u) => {
@@ -484,6 +484,42 @@ impl Lowering<'_> {
                     .next()
                     .unwrap_or("?")
             ))),
+        }
+    }
+
+    /// A `WHERE`: kept as a filter unless it is always true (#411). A condition that holds for every row (a constant such as
+    /// `1 = 1`, `x IS NOT NULL` of a variable the pattern binds to a node or relationship, or such a term of an `AND`) is
+    /// left out, so that it does not stand between the step and the projection that a fast plan needs to see.
+    fn filter(&mut self, e: Expr) {
+        let e = self.simplify(e);
+        if !matches!(e, Expr::Literal(Value::Bool(true))) {
+            self.ops.push(Op::Filter(e));
+        }
+    }
+
+    fn simplify(&self, e: Expr) -> Expr {
+        let truth = Expr::Literal(Value::Bool(true));
+        match e {
+            Expr::Binary(BinOp::And, a, b) => {
+                let (a, b) = (self.simplify(*a), self.simplify(*b));
+                match (a == truth, b == truth) {
+                    (true, _) => b,
+                    (_, true) => a,
+                    _ => Expr::Binary(BinOp::And, Box::new(a), Box::new(b)),
+                }
+            }
+            Expr::Compare(left, chain) => match (&*left, chain.as_slice()) {
+                (Expr::Literal(x), [(op, Expr::Literal(y))]) => match constant_cmp(*op, x, y) {
+                    Some(b) => Expr::Literal(Value::Bool(b)),
+                    None => Expr::Compare(left, chain),
+                },
+                _ => Expr::Compare(left, chain),
+            },
+            Expr::IsNull(inner, true) => match &*inner {
+                Expr::Slot(slot) if self.sure.contains(slot) => truth,
+                _ => Expr::IsNull(inner, true),
+            },
+            other => other,
         }
     }
 
@@ -675,16 +711,16 @@ impl Lowering<'_> {
         Ok(())
     }
 
-    /// How well the properties written on a node pattern pin it down to a seek: 2 for an `id` that is a literal or a
-    /// parameter, 1 for another key with such a value, 0 else.
+    /// How well a node pattern pins its node down for a scan to start there: 3 for an `id` that is a literal or a parameter,
+    /// 2 for another key with such a value, 1 for a label alone, 0 for nothing.
     fn seeked(&self, node: &NodePattern) -> Result<u8, QueryError> {
-        let (_, props) = self.node_constraints(node)?;
+        let (label, props) = self.node_constraints(node)?;
         Ok(props
             .iter()
             .filter(|(_, e)| matches!(e, Expr::Literal(_) | Expr::Param(_)))
-            .map(|(k, _)| if k == "id" { 2 } else { 1 })
+            .map(|(k, _)| if k == "id" { 3 } else { 2 })
             .max()
-            .unwrap_or(0))
+            .unwrap_or(u8::from(label.is_some())))
     }
 
     /// The path variable of the path that holds the relationship `rel_index`, if it has one: a projection of the path from
@@ -1271,6 +1307,26 @@ impl Lowering<'_> {
             })
             .collect()
     }
+}
+
+/// The result of comparing two literals of the same kind (integers, strings, booleans); `None` for anything else, which is left
+/// to the executor (floats, mixed kinds, null).
+fn constant_cmp(op: CmpOp, a: &Value, b: &Value) -> Option<bool> {
+    let ord = match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::String(x), Value::String(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        _ => return None,
+    };
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    Some(match op {
+        CmpOp::Eq => ord == Equal,
+        CmpOp::Ne => ord != Equal,
+        CmpOp::Lt => ord == Less,
+        CmpOp::Gt => ord == Greater,
+        CmpOp::Le => ord != Greater,
+        CmpOp::Ge => ord != Less,
+    })
 }
 
 fn cmp(op: ComparisonOperator) -> Result<CmpOp, QueryError> {

@@ -168,6 +168,8 @@ fn run_once(
     let run = Run {
         props_reach,
         edge_slot: Cell::new(None),
+        edge_shared: Cell::new(false),
+        optional_reach: Cell::new(None),
         first_path: RefCell::new(None),
         exists_sets: RefCell::new(HashMap::new()),
         guard: Cell::new(false),
@@ -214,6 +216,11 @@ struct Run<'a> {
     /// While the expansion of an edge reach runs (#404): the slot its `UNWIND` binds. The step then binds one row per edge
     /// seen within the depth instead of one per path.
     edge_slot: Cell<Option<Slot>>,
+    /// With `edge_slot`: the rest of the plan reads nothing but the edge, so an edge is kept once for all the start nodes
+    /// of the step (#411), not once per start node.
+    edge_shared: Cell<bool>,
+    /// The index, inside the next `OPTIONAL MATCH`, of the variable-length step that goes breadth first (#411).
+    optional_reach: Cell<Option<usize>>,
     /// Set by `rows_range` right before the variable-length step that is the first path of a `LIMIT 1` runs (#313, see
     /// [`first_path_decision`]) with the `WHERE` conditions on the end node that the search tests; the step takes it (and
     /// clears it) when it starts.
@@ -353,6 +360,14 @@ impl Run<'_> {
                 } else {
                     None
                 };
+            if let Op::Optional(inner) = op {
+                // A variable-length step of an `OPTIONAL MATCH` (#411): decided with the operations of the pattern and the
+                // ones after it as one list; the null row of a start that reaches nothing is the `Optional`'s, unchanged.
+                self.optional_reach.set(
+                    optional_reach_plan(plan, i, inner)
+                        .and_then(|(syn, k)| self.reach_here(&syn, k).then_some(k)),
+                );
+            }
             // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
             let (next, used) = match op {
                 Op::ScanNodes { slot, label, props } => {
@@ -404,8 +419,10 @@ impl Run<'_> {
                 Op::Expand(x) if self.partial && main => {
                     let first = !self.truncated.get();
                     self.edge_slot.set(edge.map(|(slot, _)| slot));
+                    self.edge_shared.set(edge.is_some() && edge_rest_reads_only(plan, i, edge));
                     let out = self.expand_partial(x, rows, reach);
                     self.edge_slot.set(None);
+                    self.edge_shared.set(false);
                     let out = out?;
                     let used = edge.map_or(1, |(_, used)| used);
                     if first {
@@ -417,8 +434,10 @@ impl Run<'_> {
                 Op::Expand(_) if edge.is_some() => {
                     // The edges of a reach set (#404): the expansion and the `UNWIND` of its list are one step.
                     self.edge_slot.set(edge.map(|(slot, _)| slot));
+                    self.edge_shared.set(edge_rest_reads_only(plan, i, edge));
                     let out = self.apply_op(op, rows, false);
                     self.edge_slot.set(None);
+                    self.edge_shared.set(false);
                     (out?, edge.map_or(1, |(_, used)| used))
                 }
                 _ => (self.apply_op(op, rows, reach)?, 1),
@@ -1336,10 +1355,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn apply(&self, op: &Op, rows: Vec<Row>) -> Result<Vec<Row>, QueryError> {
-        self.apply_op(op, rows, false)
-    }
-
     /// `reach`: the operation is an `Expand` whose paths and row multiplicity nothing after it can observe (see
     /// [`reach_only`]), so a variable-length step may visit each end node once.
     fn apply_op(&self, op: &Op, rows: Vec<Row>, reach: bool) -> Result<Vec<Row>, QueryError> {
@@ -1379,10 +1394,11 @@ impl Run<'_> {
             }
             Op::Optional(inner) => {
                 let mut out = Vec::new();
+                let reach_at = self.optional_reach.take();
                 for row in rows {
                     let mut found = vec![row.clone()];
-                    for op in inner {
-                        found = self.apply(op, found)?;
+                    for (j, op) in inner.iter().enumerate() {
+                        found = self.apply_op(op, found, reach_at == Some(j))?;
                     }
                     if found.is_empty() {
                         // Nothing matched: the row stays once, and what the pattern would have bound stays null.
@@ -1478,6 +1494,7 @@ impl Run<'_> {
         out: &mut Vec<Row>,
     ) -> Result<(), QueryError> {
         let first_path = self.first_path.borrow_mut().take();
+        let mut shared: Option<HashSet<u32>> = self.edge_shared.get().then(HashSet::new);
         for row in rows {
             let &Value::Node(from) = &row[x.from] else {
                 continue;
@@ -1498,7 +1515,7 @@ impl Run<'_> {
                 Some((min, max)) => {
                     let max = max.map(u64::from);
                     if let Some(e) = self.edge_slot.get() {
-                        self.reach_edges(x, e, row, from, max, out)?;
+                        self.reach_edges(x, e, row, from, max, shared.as_mut(), out)?;
                         continue;
                     }
                     if reach && min <= 1 && !x.rel_bound {
@@ -2131,11 +2148,13 @@ impl Run<'_> {
         row: &Row,
         from: NodeId,
         max: Option<u64>,
+        shared: Option<&mut HashSet<u32>>,
         out: &mut Vec<Row>,
     ) -> Result<(), QueryError> {
         let mut seen: HashSet<u32> = HashSet::new(); // nodes; only to find one seen before
         seen.insert(from.0);
-        let mut edges: HashSet<u32> = HashSet::new();
+        let mut own: HashSet<u32> = HashSet::new();
+        let edges = shared.unwrap_or(&mut own);
         let mut queue = vec![(from, 0u64)];
         let mut next = 0;
         while next < queue.len() {
@@ -2165,6 +2184,10 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// (With `edge_shared` an edge is also kept once for all the start nodes: the rest of the plan reads nothing but the edge,
+    /// so the rows of a later start node that carry the same edge would be dropped by its `DISTINCT` anyway, and a label
+    /// start over a large graph no longer holds one row per start node and edge before it, #411.)
+    ///
     /// The length of the shortest closed walk that leaves `from` and returns to it over edges that are all different, or
     /// `None` when there is none within `max` edges. Only for `Both`, where the way back must not be the edge that led
     /// out: for every edge of `from`, a shortest path from its far end back to `from` that avoids that edge.
@@ -3664,13 +3687,16 @@ fn decide_rest(
         expr_slots(e, &mut |s| found |= slots.contains(&s));
         found
     };
+    // A path variable that nothing reads (#411) is as hidden as the list of edges it is made of: it joins `rels`, so a later
+    // read of it keeps the walk.
+    let mut rels: Vec<Slot> = rels.to_vec();
     let mut tainted = vec![end];
     // Slots that hold the id of the end node (a string): a function of the end node alone, equal exactly when the ids are.
     let mut ids: Vec<Slot> = Vec::new();
     for (j, op) in plan.ops.iter().enumerate().skip(from) {
         match op {
             Op::Filter(e) => {
-                if mentions(e, rels) {
+                if mentions(e, &rels) {
                     return Err("a filter reads the list of edges of the path");
                 }
             }
@@ -3679,7 +3705,15 @@ fn decide_rest(
                 distinct: false,
             } => {
                 for (e, slot) in items {
-                    if rels.contains(slot) || mentions(e, rels) {
+                    // The path of the step itself, which nothing may read from here on.
+                    if matches!(e, Expr::Call(Function::PathOf, _))
+                        && mentions(e, &rels)
+                        && !rels.contains(slot)
+                    {
+                        rels.push(*slot);
+                        continue;
+                    }
+                    if rels.contains(slot) || mentions(e, &rels) {
                         return Err("a projection reads the list of edges of the path");
                     }
                     if mentions(e, &tainted) {
@@ -3697,7 +3731,7 @@ fn decide_rest(
                 // Plain slots only: the end node, or a slot the step did not touch.
                 let plain = items.iter().all(|(e, slot)| {
                     !rels.contains(slot)
-                        && ((props && !mentions(e, rels))
+                        && ((props && !mentions(e, &rels))
                             || is_end_id(e, end)
                             || matches!(id_of(e), Some(s) if s != end && !tainted.contains(&s) && !rels.contains(&s))
                             || matches!(e, Expr::Slot(s) if *s == end || (!tainted.contains(s) && !rels.contains(s))))
@@ -3713,7 +3747,7 @@ fn decide_rest(
                             .all(|(_, slot)| keys.iter().any(|k| k.expr == Expr::Slot(*slot))),
                         // What the kept row carries besides the projected slots is the first arrival's: nothing may read it.
                         keys.iter()
-                            .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, rels)),
+                            .all(|k| !mentions(&k.expr, &tainted) && !mentions(&k.expr, &rels)),
                     ),
                     _ => (true, true),
                 };
@@ -3726,10 +3760,10 @@ fn decide_rest(
                 let mut rest = true;
                 for op in &plan.ops[(j + 1 + usize::from(sorted))..] {
                     match op {
-                        Op::Skip(e) | Op::Limit(e) => rest &= !mentions(e, rels),
+                        Op::Skip(e) | Op::Limit(e) => rest &= !mentions(e, &rels),
                         Op::Distinct(slots) => rest &= !slots.iter().any(|s| rels.contains(s)),
                         Op::Aggregate { keys, aggregates } => {
-                            let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, rels);
+                            let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &rels);
                             rest &= keys.iter().all(|(e, _)| !reads(e))
                                 && aggregates
                                     .iter()
@@ -3775,7 +3809,7 @@ fn decide_rest(
                     Some(Expr::Slot(s)) if ids.contains(s) => *s,
                     _ => return Err("the primary ORDER BY key is not the id of the end node"),
                 };
-                let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, rels);
+                let reads = |e: &Expr| mentions(e, &tainted) || mentions(e, &rels);
                 let ok = keys[1..].iter().all(|k| !reads(&k.expr))
                     && groups.is_empty()
                     && aggregates.iter().all(|a| {
@@ -3796,17 +3830,26 @@ fn decide_rest(
             }
             Op::Aggregate { keys, aggregates } => {
                 let ok = keys.iter().all(|(e, slot)| {
-                    !rels.contains(slot) && (props || !mentions(e, &tainted)) && !mentions(e, rels)
+                    !rels.contains(slot) && (props || !mentions(e, &tainted)) && !mentions(e, &rels)
                 }) && aggregates.iter().all(|a| {
-                    a.func == AggFunc::Count
-                        && a.distinct
+                    a.distinct
                         && !rels.contains(&a.slot)
-                        && a.arg.as_ref().is_some_and(|e| !mentions(e, rels))
+                        && match a.func {
+                            AggFunc::Count => a.arg.as_ref().is_some_and(|e| !mentions(e, &rels)),
+                            // The ids of the end nodes, each once (#411): the same list in the order of the search, which the
+                            // language leaves open without an `ORDER BY`. Only the id: the first of two equal values of
+                            // different kinds is the one that stays, and ids are strings.
+                            AggFunc::Collect => a.arg.as_ref().is_some_and(|e| {
+                                is_end_id(e, end)
+                                    || matches!(e, Expr::Slot(s) if ids.contains(s))
+                            }),
+                            _ => false,
+                        }
                 });
                 return if ok {
                     Ok(())
                 } else {
-                    Err("the aggregation is not count(DISTINCT x) grouped by nothing the step binds")
+                    Err("the aggregation is not count(DISTINCT x) or collect(DISTINCT id of the end node) grouped by nothing the step binds")
                 };
             }
             _ => {
@@ -3888,6 +3931,77 @@ pub(crate) fn exists_decision(plan: &Plan, i: usize) -> Result<(), &'static str>
     } else {
         Err("something after the step reads the list of edges or is not a filter, node check or step")
     }
+}
+
+/// The operations of an `OPTIONAL MATCH` at `plan.ops[i]` followed by the operations after it as one plan, with the index of
+/// its variable-length step, when the pattern is `CheckNode`s, that step, the path variable and `WHERE` filters (#411): the step may go breadth
+/// first when it would in that plan. What the `OPTIONAL MATCH` adds is the row of a start that reaches nothing, once, with
+/// nulls; the distinct end nodes of the search are those the walk finds, filters included, so the rest sees the same set.
+pub(crate) fn optional_reach_plan(plan: &Plan, i: usize, inner: &[Op]) -> Option<(Plan, usize)> {
+    let k = inner
+        .iter()
+        .position(|o| matches!(o, Op::Expand(x) if x.hops.is_some()))?;
+    let shape = inner[..k]
+        .iter()
+        .all(|o| matches!(o, Op::CheckNode { .. }))
+        && inner[k + 1..].iter().all(|o| {
+            matches!(o, Op::Filter(_))
+                || matches!(o, Op::Project { items, distinct: false }
+                    if matches!(items.as_slice(), [(Expr::Call(Function::PathOf, _), _)]))
+        });
+    shape.then(|| {
+        (
+            Plan {
+                slots: plan.slots,
+                ops: inner.iter().chain(&plan.ops[i + 1..]).cloned().collect(),
+                columns: plan.columns.clone(),
+            },
+            k,
+        )
+    })
+}
+
+/// Whether everything after the fused edge reach that starts at `plan.ops[i]` reads nothing but the edge of its `UNWIND` and
+/// what the later operations compute themselves (#411): then rows that differ only in the start node, or in anything else
+/// bound before the step, give the same values downstream, and the `DISTINCT` that [`edge_reach_decision`] requires removes
+/// the repeats. An edge may then be kept once for all the rows of the step.
+fn edge_rest_reads_only(plan: &Plan, i: usize, edge: Option<(Slot, usize)>) -> bool {
+    let Some((e_slot, used)) = edge else {
+        return false;
+    };
+    let mut known = vec![e_slot];
+    let mut ok = true;
+    let reads = |e: &Expr, known: &[Slot], ok: &mut bool| {
+        expr_slots(e, &mut |s| *ok &= known.contains(&s));
+    };
+    for op in &plan.ops[i + used..] {
+        match op {
+            Op::Filter(e) | Op::Skip(e) | Op::Limit(e) => reads(e, &known, &mut ok),
+            Op::Project { items, .. } => {
+                for (e, _) in items {
+                    reads(e, &known, &mut ok);
+                }
+                known.extend(items.iter().map(|(_, slot)| *slot));
+            }
+            Op::Aggregate { keys, aggregates } => {
+                for (e, _) in keys {
+                    reads(e, &known, &mut ok);
+                }
+                for a in aggregates {
+                    if let Some(e) = &a.arg {
+                        reads(e, &known, &mut ok);
+                    }
+                    ok &= a.distinct;
+                }
+                known.extend(keys.iter().map(|(_, slot)| *slot));
+                known.extend(aggregates.iter().map(|a| a.slot));
+            }
+            Op::Distinct(slots) => ok &= slots.iter().all(|s| known.contains(s)),
+            Op::Sort(keys) => keys.iter().for_each(|k| reads(&k.expr, &known, &mut ok)),
+            _ => ok = false,
+        }
+    }
+    ok && plan.columns.iter().all(|c| known.contains(&c.slot))
 }
 
 /// The slot whose element's id `e` reads: `id(x)`, `elementId(x)` or `x.id`. The store's `id` is a string (see
@@ -5513,7 +5627,7 @@ mod tests {
 
     #[test]
     fn projections_of_the_end_nodes_id_take_the_breadth_first_path_and_equal_the_walk() {
-        let eligible = |kind| matches!(kind, 0..=8);
+        let eligible = |kind| matches!(kind, 0..=9);
         let mut compared = 0;
         for seed in 0..10u64 {
             // Six or seven nodes with five ids (so two nodes share one), loops, parallel edges, cycles.
@@ -5530,21 +5644,29 @@ mod tests {
                                 execute(p, &graph, &BTreeMap::new(), Limits::default()).unwrap()
                             };
                             let (fast_rows, slow_rows) = (go(&plan), go(&slow));
-                            if kind == 8 {
-                                // No order is asked for (#405): the breadth-first plan finds the same rows in its own order.
+                            if kind == 8 || kind == 9 {
+                                // No order is asked for (#405, #411): the breadth-first plan finds the same rows (the same
+                                // ids in a list) in its own order.
                                 let sorted = |r: &ResultSet| {
-                                    let mut v: Vec<String> =
-                                        r.rows.iter().map(|row| format!("{row:?}")).collect();
+                                    let mut v: Vec<String> = r
+                                        .rows
+                                        .iter()
+                                        .map(|row| {
+                                            let mut row = row.clone();
+                                            for cell in &mut row {
+                                                if let Value::List(items) = cell {
+                                                    items.sort_by(total_order);
+                                                }
+                                            }
+                                            format!("{row:?}")
+                                        })
+                                        .collect();
                                     v.sort();
                                     v
                                 };
                                 assert_eq!(sorted(&fast_rows), sorted(&slow_rows));
                                 compared += 1;
                                 continue;
-                            }
-                            if kind == 9 {
-                                // The walk's order is the specified one here; both plans are the walk, so they agree.
-                                assert_eq!(fast_rows, slow_rows);
                             }
                             assert_eq!(
                                 fast_rows, slow_rows,
