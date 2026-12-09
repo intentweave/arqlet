@@ -105,6 +105,26 @@ pub struct QueryCache {
     pending: bool,
     /// Tests: a smaller limit than `MAX_INDEX_WORK` (the real one needs millions of nodes).
     cap: Option<usize>,
+    /// Provisional (#491): what the first read after a change needs (the index, the tree, the structure, the count of ignored
+    /// content, the row maps), built by a reader that holds the cache only shared, off to the side of `kept` and set once. A cold
+    /// build then never needs the session's write lock, which a writer waits for behind every running read and which keeps new
+    /// readers out while it waits. `kept_ref` gives `kept`, else this; the next `&mut` use takes it into `kept` (`settle`).
+    lazy: std::sync::OnceLock<Kept>,
+    /// The same for a `kept` that a patch left without its tree or its view structure (it carried the index): the missing part,
+    /// built for the `kept` it was made for (any `&mut` use settles it into `kept` first or drops it with the cache).
+    lazy_tree: std::sync::OnceLock<std::sync::Arc<crate::reads::Tree>>,
+    lazy_structure: std::sync::OnceLock<(
+        std::sync::Arc<arqlet_model::ViewStructure>,
+        crate::reads::Tree,
+    )>,
+    /// The count of ignored content (with the content revision it was counted for) and the row maps, for a `kept` that lacks them
+    /// (a patch drops the rows and may ask for a recount), for the shared reads of a `query`; settled like the tree.
+    lazy_ignored: std::sync::OnceLock<(usize, u64)>,
+    lazy_rows: std::sync::OnceLock<std::sync::Arc<RowMaps>>,
+    /// One builder of `lazy` at a time (the others wait for it, and only they).
+    building: std::sync::Mutex<()>,
+    /// Builds made into `lazy`, added to `stats.builds`.
+    lazy_builds: std::sync::atomic::AtomicUsize,
 }
 
 /// Provisional (#344, item 7): the most work (nodes times keys) one `index` request or one pending build takes on. A guard,
@@ -392,13 +412,228 @@ pub enum Carried {
 }
 
 impl QueryCache {
+    /// What the cache holds: `kept`, else what a shared reader built into `lazy` (#491).
+    fn kept_ref(&self) -> Option<&Kept> {
+        self.kept.as_ref().or_else(|| self.lazy.get())
+    }
+
+    /// Takes what a shared reader built into `kept`; every `&mut` use of `kept` starts with it.
+    fn settle(&mut self) {
+        match self.lazy.take() {
+            Some(built) if self.kept.is_none() => self.kept = Some(built),
+            _ => {}
+        }
+        if let Some(kept) = self.kept.as_mut() {
+            if let Some(tree) = self.lazy_tree.take() {
+                kept.tree.get_or_insert(tree);
+            }
+            if let Some(structure) = self.lazy_structure.take() {
+                kept.structure.get_or_insert(structure);
+            }
+            // What the exclusive way does when it finds them missing: lazy rows fill missing kept rows (and the property indexes
+            // made for the old go; rows kept but no longer fitting are rebuilt later), the count replaces a stale one.
+            if let Some(rows) = self.lazy_rows.take() {
+                if kept.rows.is_none() {
+                    kept.rows = Some(rows);
+                    kept.orders.clear();
+                }
+            }
+            if let Some((ignored, revision)) = self.lazy_ignored.take() {
+                if kept.recount || kept.content_revision != revision {
+                    kept.ignored = ignored;
+                    kept.content_revision = revision;
+                    kept.recount = false;
+                }
+            }
+        } else {
+            self.lazy_rows.take();
+            self.lazy_ignored.take();
+            self.lazy_tree.take();
+            self.lazy_structure.take();
+        }
+        let built = self
+            .lazy_builds
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        self.stats.builds += built;
+    }
+
+    /// Provisional (#491): builds, with the cache held shared, what `prepare_read` builds with it held exclusively, when the
+    /// cache holds nothing yet (the first read after an import or a change that dropped it): the same builds on a scratch cache
+    /// (so the same structures, by construction), then set into `lazy`. Others who need it wait for this builder only, not for
+    /// the session's write lock. `false` when the cache holds something already (it is then incomplete or stale, and the
+    /// exclusive way builds what is missing).
+    pub(crate) fn build_lazy(&self, snapshot: &Snapshot, content: &Content, query: bool) -> bool {
+        let _one = self
+            .building
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.kept.is_some() || self.lazy.get().is_some() {
+            return self.build_missing(snapshot)
+                && (!query || self.build_query_parts(snapshot, content));
+        }
+        let mut scratch = QueryCache {
+            cap: self.cap,
+            ..QueryCache::default()
+        };
+        #[cfg(feature = "query")]
+        if query {
+            let _ = query_cached(
+                snapshot,
+                Some(content),
+                &mut scratch,
+                &json!({"op": "query", "query": "RETURN 1"}),
+            );
+        }
+        #[cfg(not(feature = "query"))]
+        let _ = (query, content);
+        if crate::trace::reads_apply(snapshot) {
+            scratch.warm(snapshot);
+        }
+        let builds = scratch.stats.builds;
+        match scratch.kept.take() {
+            Some(built) => {
+                let _ = self.lazy.set(built);
+                self.lazy_builds
+                    .fetch_add(builds, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Provisional (#491): the count of ignored content and the row maps a `kept` lacks for a `query` (built as the exclusive way
+    /// builds them, on a scratch cache that shares the index), set once. Whether the kept parts and these serve the query now.
+    #[cfg(feature = "query")]
+    fn build_query_parts(&self, snapshot: &Snapshot, content: &Content) -> bool {
+        let graph = crate::reads::graph_of(snapshot);
+        let Some(kept) = self.kept_ref() else {
+            return false;
+        };
+        let revision = content.revision;
+        let ready = |cache: &QueryCache| {
+            let Some(kept) = cache.kept_ref() else {
+                return false;
+            };
+            let ignored = (kept.content_revision == revision && !kept.recount)
+                || cache
+                    .lazy_ignored
+                    .get()
+                    .is_some_and(|(_, r)| *r == revision);
+            let rows = kept.rows.as_ref().is_some_and(|r| r.fits(graph, content))
+                || cache
+                    .lazy_rows
+                    .get()
+                    .is_some_and(|r| r.fits(graph, content));
+            ignored && rows
+        };
+        if ready(self) {
+            return true;
+        }
+        let mut scratch = QueryCache {
+            cap: self.cap,
+            kept: Some(Kept {
+                index: kept.index.clone(),
+                ignored: kept.ignored,
+                recount: kept.recount,
+                content_revision: kept.content_revision,
+                snapshot_revision: kept.snapshot_revision,
+                source: kept.source.clone(),
+                rows: kept.rows.clone(),
+                orders: kept.orders.clone(),
+                tree: None,
+                structure: None,
+                views: Default::default(),
+            }),
+            ..QueryCache::default()
+        };
+        let _ = query_cached(
+            snapshot,
+            Some(content),
+            &mut scratch,
+            &json!({"op": "query", "query": "RETURN 1"}),
+        );
+        if let Some(made) = scratch.kept.as_ref() {
+            let _ = self.lazy_ignored.set((made.ignored, made.content_revision));
+            if let Some(rows) = made.rows.clone() {
+                let _ = self.lazy_rows.set(rows);
+            }
+        }
+        ready(self)
+    }
+
+    #[cfg(not(feature = "query"))]
+    fn build_query_parts(&self, _: &Snapshot, _: &Content) -> bool {
+        false
+    }
+
+    /// Provisional (#491): the tree and the view structure a `kept` lacks (a patch drops them and carries the index), built with
+    /// the cache held shared and set once (`lazy_tree`, `lazy_structure`). The part of `ensure_reads` after the index. `false`
+    /// when the kept index is stale or reads do not use it (the exclusive way, or the whole-graph path, goes on as before).
+    fn build_missing(&self, snapshot: &Snapshot) -> bool {
+        let graph = crate::reads::graph_of(snapshot);
+        let Some(kept) = self.kept_ref() else {
+            return false;
+        };
+        if self.is_stale(graph, snapshot) || kept.index.has_repeated_node_id() {
+            return false;
+        }
+        let tree = match kept.tree.as_ref().or_else(|| self.lazy_tree.get()) {
+            Some(tree) => tree,
+            None => {
+                let _ = self
+                    .lazy_tree
+                    .set(std::sync::Arc::new(crate::reads::Tree::new(
+                        graph,
+                        &kept.index,
+                    )));
+                let Some(tree) = self.lazy_tree.get() else {
+                    return false;
+                };
+                tree
+            }
+        };
+        let options = &snapshot.options;
+        let selection = snapshot.full_graph.is_some();
+        if !selection && crate::reads::structure_is_source(options, tree) {
+            return true;
+        }
+        let Some(source) = snapshot.source_graph.as_ref() else {
+            return false;
+        };
+        let held = kept
+            .structure
+            .as_ref()
+            .or_else(|| self.lazy_structure.get());
+        let given = snapshot
+            .structure
+            .clone()
+            .or_else(|| held.map(|(s, _)| s.clone()));
+        let Some(made) =
+            crate::structure_of_parts(Some(source), &snapshot.graph, given.as_ref(), options)
+                .ok()
+                .and_then(|(_, made, _)| made)
+        else {
+            return false;
+        };
+        if held.is_some_and(|(k, _)| std::sync::Arc::ptr_eq(k, &made)) {
+            return true;
+        }
+        if held.is_some() {
+            // A structure of another make is kept: the exclusive way replaces it.
+            return false;
+        }
+        let tree = crate::reads::Tree::of_view(&made.index);
+        let _ = self.lazy_structure.set((made, tree));
+        true
+    }
+
     /// Provisional (ADR 0033 step 2): the cache of a view on the same source as this cache's: the index, the tree, the row maps
     /// and the property indexes are the same objects (reference counted, not copied); the view's own structure and kept view
     /// data start empty. Only for a view whose whole graph is the very `Arc` the index describes (a graph that is not shared has
     /// no address a second view could use); otherwise the view's cache is empty and builds its own. Nothing is built here.
     pub(crate) fn share_for(&self, snapshot: &Snapshot) -> QueryCache {
         let mut out = QueryCache::default();
-        let Some(k) = self.kept.as_ref() else {
+        let Some(k) = self.kept_ref() else {
             return out;
         };
         let shared = match (&k.source, snapshot.whole_arc()) {
@@ -426,7 +661,7 @@ impl QueryCache {
     /// Whether both caches hold the very index (not a copy): the views of one source share it (tests).
     #[doc(hidden)]
     pub fn shares_index_with(&self, other: &QueryCache) -> bool {
-        match (self.kept.as_ref(), other.kept.as_ref()) {
+        match (self.kept_ref(), other.kept_ref()) {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.index, &b.index),
             _ => false,
         }
@@ -434,7 +669,7 @@ impl QueryCache {
 
     /// How many row maps and property indexes the cache holds (a view that built one has more than it was given).
     pub(crate) fn parts(&self) -> usize {
-        self.kept.as_ref().map_or(0, |k| {
+        self.kept_ref().map_or(0, |k| {
             usize::from(k.rows.is_some()) + k.orders.len() + usize::from(!k.recount)
         })
     }
@@ -453,7 +688,8 @@ impl QueryCache {
         graph: &arqlet_model::Graph,
         content: &Content,
     ) {
-        let (Some(mine), Some(theirs)) = (self.kept.as_mut(), view.kept.as_ref()) else {
+        self.settle();
+        let (Some(mine), Some(theirs)) = (self.kept.as_mut(), view.kept_ref()) else {
             return;
         };
         if !std::sync::Arc::ptr_eq(&mine.index, &theirs.index) {
@@ -507,6 +743,7 @@ impl QueryCache {
     /// is queried makes its index again, as ever).
     #[cfg_attr(not(feature = "query"), allow(dead_code))]
     pub(crate) fn set_configured(&mut self, keys: Vec<String>) {
+        self.settle();
         if let Some(kept) = self.kept.as_mut() {
             for old in &self.configured {
                 if !keys.contains(old) {
@@ -574,7 +811,7 @@ impl QueryCache {
 
     /// Whether the kept index (if any) does not describe `graph` of this snapshot: another object, another revision.
     fn is_stale(&self, graph: &arqlet_model::Graph, snapshot: &Snapshot) -> bool {
-        self.kept.as_ref().is_none_or(|k| {
+        self.kept_ref().is_none_or(|k| {
             !k.index.fits(graph)
                 || k.snapshot_revision != snapshot.revision
                 || match (&k.source, snapshot.whole_arc()) {
@@ -616,6 +853,7 @@ impl QueryCache {
     /// Builds what `reads_ref` gives (the index, the tree, the view's structure) when the cache does not hold it for this
     /// snapshot. `None` for a graph in which two nodes have one id.
     fn ensure_reads(&mut self, snapshot: &Snapshot) -> Option<()> {
+        self.settle();
         let graph = crate::reads::graph_of(snapshot);
         if self.is_stale(graph, snapshot) {
             self.stats.builds += 1;
@@ -680,13 +918,13 @@ impl QueryCache {
         if self.is_stale(graph, snapshot) {
             return Readiness::Cold;
         }
-        let Some(kept) = self.kept.as_ref() else {
+        let Some(kept) = self.kept_ref() else {
             return Readiness::Cold;
         };
         if kept.index.has_repeated_node_id() {
             return Readiness::Whole;
         }
-        let Some(tree) = kept.tree.as_ref() else {
+        let Some(tree) = kept.tree.as_ref().or_else(|| self.lazy_tree.get()) else {
             return Readiness::Cold;
         };
         let options = &snapshot.options;
@@ -698,10 +936,14 @@ impl QueryCache {
             let Some(source) = snapshot.source_graph.as_ref() else {
                 return Readiness::Whole;
             };
+            let held = kept
+                .structure
+                .as_ref()
+                .or_else(|| self.lazy_structure.get());
             let given = snapshot
                 .structure
                 .clone()
-                .or_else(|| kept.structure.as_ref().map(|(s, _)| s.clone()));
+                .or_else(|| held.map(|(s, _)| s.clone()));
             let made =
                 crate::structure_of_parts(Some(source), &snapshot.graph, given.as_ref(), options)
                     .ok()
@@ -709,7 +951,7 @@ impl QueryCache {
             let Some(made) = made else {
                 return Readiness::Whole;
             };
-            match kept.structure.as_ref() {
+            match held {
                 Some((k, tree)) if std::sync::Arc::ptr_eq(k, &made) => {
                     Some(crate::reads::ViewParts {
                         graph: &k.view,
@@ -753,7 +995,7 @@ impl QueryCache {
         if self.is_stale(graph, snapshot) {
             return None;
         }
-        let kept = self.kept.as_ref()?;
+        let kept = self.kept_ref()?;
         if kept.index.has_repeated_node_id() || content.loaded.is_some() {
             return Some(None);
         }
@@ -803,13 +1045,14 @@ impl QueryCache {
     /// Builds, carried patches and dropped indexes so far.
     pub fn stats(&self) -> CacheStats {
         let mut stats = self.stats;
+        stats.builds += self.lazy_builds.load(std::sync::atomic::Ordering::Relaxed);
         stats.reads_kept += self.shared_reads.load(std::sync::atomic::Ordering::Relaxed);
         stats
     }
 
     /// Whether an index is kept (tests and the memory report).
     pub fn is_built(&self) -> bool {
-        self.kept.is_some()
+        self.kept_ref().is_some()
     }
 
     /// Approximate heap bytes of the kept index.
@@ -826,7 +1069,7 @@ impl QueryCache {
     fn heap_bytes_of(&self, shared_too: bool) -> usize {
         use std::sync::Arc;
         let mine = |count: usize| shared_too || count == 1;
-        self.kept.as_ref().map_or(0, |k| {
+        self.kept_ref().map_or(0, |k| {
             usize::from(mine(Arc::strong_count(&k.index))) * k.index.heap_bytes()
                 + k.rows.as_ref().map_or(0, |r| {
                 if mine(Arc::strong_count(r)) {
@@ -865,7 +1108,7 @@ impl QueryCache {
     #[doc(hidden)]
     pub fn verify(&self, snapshot: &Snapshot, content: &Content) -> Result<(), String> {
         {
-            let Some(kept) = self.kept.as_ref() else {
+            let Some(kept) = self.kept_ref() else {
                 return Ok(());
             };
             let graph = snapshot.whole_graph();
@@ -904,6 +1147,7 @@ impl QueryCache {
         let appends = patch.is_some_and(|p| {
             p.remove_nodes.is_empty() && p.remove_edges.is_empty() && p.change_edges.is_empty()
         });
+        self.settle();
         let Some((kept, snapshot)) = self.kept.as_mut().zip(snapshot) else {
             return Held::default();
         };
@@ -951,6 +1195,7 @@ impl QueryCache {
             .filter(|s| s.revision == revision)
             .and_then(|s| s.whole_arc())
             .filter(|a| std::sync::Arc::as_ptr(a) as usize == address);
+        self.settle();
         match (self.kept.as_mut(), back) {
             (Some(kept), Some(arc)) => kept.source = Some(arc.clone()),
             _ => self.clear(),
@@ -966,6 +1211,7 @@ impl QueryCache {
         content: &Content,
     ) -> Carried {
         {
+            self.settle();
             let outcome = self.carry_over(held, snapshot, patch, content);
             match outcome {
                 Carried::Overlay | Carried::Compacted => self.stats.carried += 1,
@@ -1520,26 +1766,44 @@ fn answer_on(
                 if cache.is_stale(graph, snapshot) {
                     exclusive()?;
                 }
-                let kept = cache.kept.as_ref().ok_or(NEEDS_EXCLUSIVE)?;
-                if kept.content_revision != revision || kept.recount {
-                    exclusive()?;
-                }
+                let kept = cache.kept_ref().ok_or(NEEDS_EXCLUSIVE)?;
+                // What a shared reader built for the kept index (#491) serves where the kept one does not.
+                let ignored = if kept.content_revision == revision && !kept.recount {
+                    kept.ignored
+                } else {
+                    match cache.lazy_ignored.get() {
+                        Some((ignored, r)) if *r == revision => *ignored,
+                        _ => return Err(NEEDS_EXCLUSIVE.into()),
+                    }
+                };
+                let mut rows = kept.rows.as_deref();
+                let mut orders = kept.orders.clone();
                 if let Some(c) = content {
                     if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, c)) {
-                        exclusive()?;
+                        // Row maps of another build: the property indexes made for the old ones go (as the exclusive way does).
+                        rows = cache
+                            .lazy_rows
+                            .get()
+                            .map(|r| &**r)
+                            .filter(|r| r.fits(graph, c));
+                        orders.clear();
+                        if rows.is_none() {
+                            exclusive()?;
+                        }
                     }
                 }
+                let before = orders.clone();
                 let source = ContentSource {
                     content,
                     skipped: &skipped,
-                    rows: kept.rows.as_deref(),
-                    orders: RefCell::new(kept.orders.clone()),
+                    rows,
+                    orders: RefCell::new(orders),
                 };
                 let result = if write {
                     written(arqlet_query_json::write_indexed_stoppable(
                         graph,
                         &kept.index,
-                        kept.ignored,
+                        ignored,
                         &source,
                         v,
                         Some(crate::guard::stopped),
@@ -1548,7 +1812,7 @@ fn answer_on(
                     arqlet_query_json::run_indexed_stoppable(
                         graph,
                         &kept.index,
-                        kept.ignored,
+                        ignored,
                         &source,
                         v,
                         Some(crate::guard::stopped),
@@ -1556,9 +1820,9 @@ fn answer_on(
                 };
                 // An index the query built for itself would be lost with this run: the exclusive way builds and keeps it.
                 let after = source.orders.into_inner();
-                let same = after.len() == kept.orders.len()
+                let same = after.len() == before.len()
                     && after.iter().all(|(k, e)| {
-                        kept.orders
+                        before
                             .get(k)
                             .is_some_and(|o| std::sync::Arc::ptr_eq(&o.order, &e.order))
                     });
@@ -1569,6 +1833,7 @@ fn answer_on(
             }
         },
         Some(cache) => {
+            cache.settle();
             let revision = content.map_or(0, |c| c.revision);
             let stale = cache.is_stale(graph, snapshot);
             if stale {

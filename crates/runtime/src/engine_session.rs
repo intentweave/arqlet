@@ -606,6 +606,24 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#491): `prepare_read` with the session held shared: when the query store holds nothing yet, builds what the
+    /// read needs off to the side and sets it once (`QueryCache::build_lazy`), so that a cold read needs no write lock, which would
+    /// wait for every running read and keep the new ones out while it waits. `false` when it built nothing (the store holds
+    /// something already, or the read needs nothing of it); `prepare_read` then builds what is missing.
+    pub fn prepare_read_shared(&self, input: &str) -> bool {
+        if !Self::is_shared_read(input) || self.pending.is_some() {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let query = crate::protocol::peek_field(input, "op")
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("query");
+        self.query_cache.build_lazy(snapshot, &self.content, query)
+    }
+
     /// Provisional (#353): `run` for a read, with the session held shared (`&self`), so that several reads run at once on one
     /// session. The answer is the text `run` gives, byte for byte; `None` when `run` would have to change the session first:
     /// the request is not a shared read, a layout is pending, nothing is imported yet, or the query store lacks a structure
