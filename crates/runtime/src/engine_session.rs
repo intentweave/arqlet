@@ -109,6 +109,11 @@ pub struct EngineSession {
     /// Provisional (#294): set while the snapshot's source graph is ahead of its drawing (deferred patches); see
     /// `crate::deferred`.
     pending: Option<Pending>,
+    /// ADR 0041 step e: the view of the last bounded layout, see `ViewMark`.
+    view_mark: Option<ViewMark>,
+    /// Tests: the next layout is refused (before it replaces the snapshot).
+    #[cfg(test)]
+    refuse_layout: bool,
     /// Provisional (#294): the session mode `layoutMode: "onDemand"`: patches defer unless a request says `layout: "now"`.
     on_demand: bool,
     /// Provisional (#318): the query store's index, kept while the source graph and the content stay as they are; see
@@ -121,6 +126,10 @@ pub struct EngineSession {
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
+    /// ADR 0041 step e: the whole graph of a bounded view that `load` or `load_text` brought in and nothing has validated since
+    /// (those do not validate `fullGraph`). The in-place path and the pre-check through the id tables assume a valid graph, so
+    /// they decline while this is the session's `full_graph`; the copying path validates, and its result is another graph.
+    unvalidated: Option<std::sync::Weak<arqlet_model::Graph>>,
     /// Provisional (#354): the host's key for the content of the source graph (`revisionKey`), valid while the source graph is
     /// the one it was recorded for.
     revision_key: Option<RevisionKey>,
@@ -209,8 +218,21 @@ pub(crate) fn empty_snapshot() -> Snapshot {
     .expect("an empty snapshot reads")
 }
 
+/// ADR 0041 step e: the view graph of a bounded session (the snapshot's `source_graph`) as the last layout made it from the whole
+/// graph and the selection (`restrict`, or `patch::bounded::refresh_view`, which equals it), and the revision of that drawing: the
+/// view the next layout refreshes from what changed since, instead of restricting the whole graph again. Valid while the
+/// snapshot's view is that very graph (the mark holds it weakly, so the address is the allocation's) and the pending set starts at
+/// that revision.
+struct ViewMark {
+    view: std::sync::Weak<arqlet_model::Graph>,
+    revision: u64,
+}
+
 /// What a deferred patch changes in the snapshot, to put back when a later part of the same `change` is refused.
 struct Stash {
+    /// ADR 0041 step e: set when the patch edited the whole graph of a bounded view where it stands (then `full_graph` is `None`
+    /// and the edit is taken back from the log).
+    undo: Option<crate::patch::bounded::Undo>,
     full_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
     source_graph: Option<std::sync::Arc<arqlet_model::Graph>>,
     structure: Option<std::sync::Arc<arqlet_model::ViewStructure>>,
@@ -289,6 +311,21 @@ impl EngineSession {
             Some(snapshot) => self.query_cache.verify(snapshot, &self.content),
             None => Ok(()),
         }
+    }
+
+    /// Tests: the id tables the session keeps for its whole graph (if it keeps any for the graph it has) equal a fresh build.
+    #[cfg(test)]
+    pub(crate) fn verify_graph_ids(&self) -> Result<(), String> {
+        let (Some(ids), Some(arc)) = (
+            self.graph_ids.as_ref(),
+            self.snapshot.as_ref().and_then(|s| s.whole_arc()),
+        ) else {
+            return Ok(());
+        };
+        if !ids.describes(arc) {
+            return Ok(());
+        }
+        ids.agrees_with(arc)
     }
 
     /// Provisional (#352; tests and debugging): `neighbourhood`, `details` and `find` answered over the whole graph, by the
@@ -501,6 +538,7 @@ impl EngineSession {
     pub fn load(&mut self, snapshot: Snapshot) {
         self.weight_rest.set(None);
         self.query_cache.clear();
+        self.unvalidated = snapshot.full_graph.as_ref().map(std::sync::Arc::downgrade);
         self.snapshot.set(snapshot);
         self.columns = None;
         self.pending = None;
@@ -778,17 +816,21 @@ impl EngineSession {
         self.snapshot.is_unique()
             && self.snapshot.as_ref().is_none_or(|s| {
                 // The session's own query store holds the source graph too, and lets go of it for a patch that only adds.
-                crate::patch::unshared(s, self.query_cache.holds_source(s))
+                let holds = self.query_cache.holds_source(s);
+                match &s.full_graph {
+                    // ADR 0041 step e: a bounded view edits its whole graph where it stands (`patch::bounded`).
+                    Some(full) => std::sync::Arc::strong_count(full) == 1 + holds,
+                    None => crate::patch::unshared(s, holds),
+                }
             })
     }
 
-    /// Provisional (ADR 0041, step a): the size of the source graph an in-place patch would edit, `0` for a bounded view (that path
-    /// is not taken for it yet, #487) or a session without a view.
+    /// Provisional (ADR 0041, step a): the size of the graph an in-place patch would edit (the whole graph of a bounded view, ADR
+    /// 0041 step e), or `0` for a session without a view.
     pub(crate) fn in_place_nodes(&self) -> usize {
         self.snapshot
             .as_ref()
-            .filter(|s| s.full_graph.is_none())
-            .and_then(|s| s.source_graph.as_ref())
+            .and_then(|s| s.full_graph.as_ref().or(s.source_graph.as_ref()))
             .map_or(0, |g| g.nodes.len())
     }
 
@@ -975,6 +1017,11 @@ impl EngineSession {
             full.shrink_to_fit();
             load.snapshot.full_graph = Some(std::sync::Arc::new(full));
         }
+        self.unvalidated = load
+            .snapshot
+            .full_graph
+            .as_ref()
+            .map(std::sync::Arc::downgrade);
         self.snapshot.set(load.snapshot);
         self.columns = None;
         self.pending = None;
@@ -2029,13 +2076,58 @@ impl EngineSession {
                     .map(|n| n.id.clone())
                     .collect(),
             };
-            crate::patch::lay_out_bounded(snapshot, &selection, pending.edges.re_ended(), laid)?
+            // ADR 0041 step e: the view of the selection is the drawing's view with the writes since, when that is known to be the
+            // restriction of the whole graph (`ViewMark`) and the writes are of the clean shape; else it is made from the whole graph.
+            let view = crate::patch::phases::time("layout.refresh", || {
+                let full = bounded.as_ref()?;
+                let old = snapshot.source_graph.as_ref()?;
+                let ids = self.graph_ids.as_ref().filter(|i| i.describes(full))?;
+                let mark = self.view_mark.as_ref()?;
+                if mark.view.as_ptr() != std::sync::Arc::as_ptr(old)
+                    || mark.revision != pending.layout_revision
+                {
+                    return None;
+                }
+                let view =
+                    crate::patch::bounded::refresh_view(old, full, ids, pending, &selection)?;
+                #[cfg(test)]
+                {
+                    let whole = crate::patch::restrict(full, &selection);
+                    assert_eq!(
+                        serde_json::to_string(&view).unwrap(),
+                        serde_json::to_string(&whole).unwrap(),
+                        "a refreshed view is the restriction of the whole graph"
+                    );
+                    crate::patch::bounded::note_refresh();
+                }
+                Some(view)
+            });
+            crate::patch::phases::time("patch.layout", || {
+                crate::patch::lay_out_bounded(
+                    snapshot,
+                    &selection,
+                    pending.edges.re_ended(),
+                    laid,
+                    view,
+                )
+            })?
         } else {
-            crate::patch::lay_out(snapshot, laid)?
+            crate::patch::phases::time("patch.layout", || crate::patch::lay_out(snapshot, laid))?
         };
         // The snapshot before it and the pending set are handed back, for a caller that may have to undo the layout.
+        #[cfg(test)]
+        if std::mem::take(&mut self.refuse_layout) {
+            return Err("refused after the edit (a test)".into());
+        }
+        let mark = result.full_graph.as_ref().and(
+            result
+                .source_graph
+                .as_ref()
+                .map(|v| (std::sync::Arc::downgrade(v), result.revision)),
+        );
         let before = self.snapshot.replace(result);
         let pending = self.pending.take();
+        self.view_mark = mark.map(|(view, revision)| ViewMark { view, revision });
         self.columns = None;
         Ok(before.zip(pending))
     }
@@ -2077,6 +2169,7 @@ impl EngineSession {
     fn stash(&self) -> Option<Stash> {
         let s = self.snapshot.as_ref()?;
         Some(Stash {
+            undo: None,
             full_graph: s.full_graph.clone(),
             source_graph: s.source_graph.clone(),
             structure: s.structure.clone(),
@@ -2086,10 +2179,22 @@ impl EngineSession {
         })
     }
 
-    /// Puts back what `stash` took (the columns, derived from the snapshot, are not restored: a host asks for them again).
+    /// Puts back what `stash` took (a first layout that a pending import made before the failure stays: the pending first layout is
+    /// restored with it and is made again from the same inputs when needed, giving the same drawing; the columns, derived from the snapshot, are not restored: a host asks for them again).
     fn unstash(&mut self, stash: Stash) {
         if let Some(s) = self.snapshot.as_mut() {
-            s.full_graph = stash.full_graph;
+            match stash.undo {
+                // The edit was made where the whole graph stands: it is taken back from the log (the stash holds no copy of it).
+                Some(undo) => match s.full_graph.take() {
+                    Some(edited) => {
+                        let (graph, ids) = crate::patch::bounded::revert(edited, undo);
+                        s.full_graph = Some(graph);
+                        self.graph_ids = Some(ids);
+                    }
+                    None => self.graph_ids = None,
+                },
+                None => s.full_graph = stash.full_graph,
+            }
             s.source_graph = stash.source_graph;
             s.structure = stash.structure;
             s.omitted_unresolved_edges = stash.omitted;
@@ -2097,6 +2202,61 @@ impl EngineSession {
         }
         self.pending = stash.pending;
         self.columns = None;
+    }
+
+    /// Whether the whole graph of a bounded view is one that passed `validate` (it is not while it is what `load` brought in).
+    fn whole_trusted(&self) -> bool {
+        match (&self.unvalidated, self.snapshot.as_ref()) {
+            (Some(loaded), Some(s)) => s
+                .full_graph
+                .as_ref()
+                .is_none_or(|g| !std::sync::Weak::ptr_eq(loaded, &std::sync::Arc::downgrade(g))),
+            _ => true,
+        }
+    }
+
+    /// ADR 0041 step e: the patch applied to the whole graph of a bounded view where it stands (`patch::bounded`), when it is of
+    /// the clean shape and nothing else holds the graph; `None` (nothing changed) otherwise. The id tables of the session follow the
+    /// edit, and so does the count of ids with content that the graph lacks.
+    fn bounded_apply(
+        &mut self,
+        patch: &arqlet_model::GraphPatch,
+    ) -> Option<crate::patch::bounded::Applied> {
+        if self.staging_in.is_some() || self.staging_out.is_some() || !self.whole_trusted() {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        snapshot.full_graph.as_ref()?;
+        snapshot.revision.checked_add(1)?;
+        self.refresh_graph_ids();
+        let plan = {
+            let snapshot = self.snapshot.as_ref()?;
+            let ids = self.graph_ids.as_ref()?;
+            crate::patch::bounded::plan(snapshot, ids, self.pending.as_ref(), patch, true)?
+        };
+        let ids = self.graph_ids.take()?;
+        let unknown = self.content.unknown_counts(&ids);
+        // (`as_mut` copies a snapshot that a published revision holds: the graph is then shared and the edit declines.)
+        let snapshot = self.snapshot.as_mut()?;
+        let omitted = snapshot.omitted_unresolved_edges;
+        match crate::patch::bounded::apply(snapshot, ids, plan, patch, omitted) {
+            Ok(mut applied) => {
+                let ids = std::mem::replace(&mut applied.ids, crate::content::GraphIds::empty());
+                self.content.carry_unknown(
+                    unknown,
+                    &ids,
+                    &applied.staged.nodes_added,
+                    &applied.staged.edges_added,
+                    &applied.staged.edges_dropped,
+                );
+                self.graph_ids = Some(ids);
+                Some(applied)
+            }
+            Err(ids) => {
+                self.graph_ids = Some(ids);
+                None
+            }
+        }
     }
 
     /// A `patch` that defers its layout, or one that arrives while a layout is pending (it then finishes the layout, for
@@ -2136,24 +2296,49 @@ impl EngineSession {
             return self.summary(with_scene).map(Some);
         }
         self.release_structure_unless_patchable(true);
-        let staged = {
-            let given = self.staging_in.take();
-            let current = self.current()?;
-            let whole = current
-                .full_graph
-                .as_deref()
-                .or(current.source_graph.as_deref());
-            match given {
-                Some(given) if whole.is_some_and(|w| w.edges.len() == given.edges_before) => {
-                    (*given).clone()
+        let bounded = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.full_graph.is_some());
+        // ADR 0041 step e: a clean write to a bounded view edits the whole graph where it stands.
+        let mut undo = None;
+        let in_place = crate::patch::phases::time("stage.bounded", || self.bounded_apply(&patch));
+        let staged = match in_place {
+            Some(applied) => {
+                undo = Some(applied.undo);
+                applied.staged
+            }
+            None => {
+                let given = self.staging_in.take();
+                let current = self.current()?;
+                let whole = current
+                    .full_graph
+                    .as_deref()
+                    .or(current.source_graph.as_deref());
+                match given {
+                    Some(given) if whole.is_some_and(|w| w.edges.len() == given.edges_before) => {
+                        (*given).clone()
+                    }
+                    _ => crate::patch::phases::time("patch.stage", || {
+                        crate::patch::stage(current, &patch)
+                    })?,
                 }
-                _ => crate::patch::stage(current, &patch)?,
             }
         };
         if let Some(log) = self.staging_out.as_mut() {
             log.push(std::sync::Arc::new(staged.clone()));
         }
-        let stash = self.stash();
+        let planned = undo.is_some();
+        if bounded && !planned {
+            // The copying path validated the whole graph (or refused); what it made is a graph of its own.
+            self.unvalidated = None;
+        }
+        let mut stash = self.stash();
+        if let (Some(stash), Some(undo)) = (stash.as_mut(), undo.take()) {
+            stash.undo = Some(undo);
+        }
+        let in_place = stash.as_ref().is_some_and(|s| s.undo.is_some());
+        let ids = self.graph_ids.as_ref();
         let snapshot = self
             .snapshot
             .as_mut()
@@ -2171,9 +2356,11 @@ impl EngineSession {
             pending.edges_before = staged.edges_before;
         }
         pending.record(&staged);
+        // A patch `plan` did not read: the writes alone do not say how the view changed (`refresh_view` declines).
+        pending.unread |= !planned;
         // Provisional (#349): the selection of a bounded view evolves per patch, as when each patch is laid out at once.
         let mut left_out = 0;
-        if snapshot.full_graph.is_some() {
+        if bounded {
             let selection = pending.selection.get_or_insert_with(|| {
                 snapshot
                     .source_graph
@@ -2184,20 +2371,30 @@ impl EngineSession {
                     .map(|n| n.id.clone())
                     .collect()
             });
-            left_out = crate::patch::next_selection(
-                selection,
-                &staged.removed,
-                &staged.nodes_added,
-                &staged.nodes_moved,
-                &staged.source,
-                snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT),
-            );
+            let limit = snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT);
+            left_out = crate::patch::phases::time("patch.selection", || match ids {
+                Some(ids) if in_place => crate::patch::bounded::select_added(
+                    selection,
+                    &staged.nodes_added,
+                    &staged.source,
+                    ids,
+                    limit,
+                ),
+                _ => crate::patch::next_selection(
+                    selection,
+                    &staged.removed,
+                    &staged.nodes_added,
+                    &staged.nodes_moved,
+                    &staged.source,
+                    limit,
+                ),
+            });
         }
         snapshot.omitted_unresolved_edges =
             patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
         // Provisional (#349): on a bounded view the patch changes the whole graph; the selection's graph and structure stay
         // those of the drawing until the layout is made.
-        if snapshot.full_graph.is_some() {
+        if bounded {
             snapshot.full_graph = Some(staged.source);
         } else {
             snapshot.source_graph = Some(staged.source);
@@ -2206,7 +2403,13 @@ impl EngineSession {
         snapshot.revision = revision;
         self.columns = None;
         if !defer {
-            if let Err(error) = self.lay_out_pending() {
+            #[cfg(test)]
+            {
+                // A request refused after the edit (tests): the layout is refused, as one that fails is.
+                self.refuse_layout = in_place && crate::patch::bounded::forced_refusal();
+            }
+            let laid = self.lay_out_pending();
+            if let Err(error) = laid {
                 if let Some(stash) = stash {
                     self.unstash(stash);
                 }
@@ -2651,6 +2854,17 @@ impl EngineSession {
             return Err("queryWrite has no `view`: it answers a change, not rows".into());
         }
         let wants_defer = self.wants_defer(v)?;
+        // The id tables of the whole graph judge the change against the model without a copy of it (ADR 0041 step e). Only
+        // for a bounded session: the tables hold their graph weakly, and a weak reference keeps an unbounded session's
+        // patch from editing its graph in place (`fast::in_place`).
+        let tables = self.whole_trusted()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.full_graph.is_some());
+        if tables {
+            self.refresh_graph_ids();
+        }
         let snapshot = self
             .snapshot
             .as_ref()
@@ -2667,6 +2881,7 @@ impl EngineSession {
             Some(&self.content),
             &mut self.query_cache,
             &request,
+            self.graph_ids.as_ref().filter(|_| tables),
         )?;
         if answer["ok"] != json!(true) {
             return Ok(answer);
@@ -2874,7 +3089,28 @@ impl EngineSession {
         }
         // A patch that defers its layout changes the source graph, the structure and the revision only: those are put back
         // when the payload is refused, without a copy of the whole snapshot (#294).
-        let light = defer
+        // ADR 0041 step e: the patch of a bounded view is taken back by `patch_deferred` itself when its layout is refused (its stash
+        // and the undo log of the edit it made in place), a deferred one builds no scene, and nothing after the patch can be refused
+        // when the payload passes `Content::refusal` and the log has room: nothing is copied to be put back (a copy held beside the
+        // snapshot would hold the whole graph, which keeps the patch from editing it where it stands). A request that asks for a
+        // scene of the immediate layout, or whose payload can be refused, keeps the copy.
+        // (A deferred patch that changes no geometry and finds nothing pending is not staged by `patch_deferred`: the plain path
+        // builds the scene after the edit, and that can fail, so it asks for the copy.)
+        let stages_deferred = defer
+            && self.snapshot.as_ref().is_some_and(|s| {
+                serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())
+                    .is_ok_and(|p| self.pending.is_some() || !crate::patch::needs_no_layout(s, &p))
+            });
+        let bounded_bare = has_patch
+            && self.log.sequence < u64::MAX
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.full_graph.is_some())
+            && (!with_scene || stages_deferred)
+            && (!has_payload || self.content.refusal(&v["payload"]).is_ok());
+        let light = !bounded_bare
+            && defer
             && has_patch
             && self.snapshot.as_ref().is_some_and(|s| {
                 serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())
@@ -2889,29 +3125,33 @@ impl EngineSession {
         // (#487); a payload alone applies to the content all or nothing. The other cases keep the copy.
         // A scene is built after the edit, and can fail (as can any step after the session changed): a change that asks for one keeps
         // the copy. Hosts that write at scale ask for `scene: false`.
-        let bare = !light
-            && self.log.sequence < u64::MAX
-            && (!has_patch
-                || (!defer
-                    && !with_scene
-                    && self.pending.is_none()
-                    && self
-                        .snapshot
-                        .as_ref()
-                        .is_some_and(|s| s.full_graph.is_none())
-                    && (!has_payload || self.content.refusal(&v["payload"]).is_ok())));
-        let (snapshot, columns, pending, content) = if bare {
-            (SnapSlot::default(), None, None, None)
-        } else if light {
-            (SnapSlot::default(), None, None, Some(self.content.clone()))
-        } else {
-            (
-                self.snapshot.clone(),
-                self.columns.clone(),
-                self.pending.clone(),
-                Some(self.content.clone()),
-            )
-        };
+        let bare = bounded_bare
+            || !light
+                && self.log.sequence < u64::MAX
+                && (!has_patch
+                    || (!defer
+                        && !with_scene
+                        && self.pending.is_none()
+                        && self
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|s| s.full_graph.is_none())
+                        && (!has_payload || self.content.refusal(&v["payload"]).is_ok())));
+        let (snapshot, columns, pending, content) =
+            crate::patch::phases::time("change.rollback", || {
+                if bare {
+                    (SnapSlot::default(), None, None, None)
+                } else if light {
+                    (SnapSlot::default(), None, None, Some(self.content.clone()))
+                } else {
+                    (
+                        self.snapshot.clone(),
+                        self.columns.clone(),
+                        self.pending.clone(),
+                        Some(self.content.clone()),
+                    )
+                }
+            });
         let result = (|| -> Result<Value, String> {
             let mut answer = if has_patch {
                 let mut request = json!({"op": "patch", "patch": v["patch"].clone()});

@@ -1,0 +1,604 @@
+//! Tests of the write path of a bounded view (ADR 0041 step e, #487): a session that edits the whole graph where it stands and
+//! refreshes the view from what changed gives, request by request, the answers and the state of one that copies and restricts
+//! the whole graph (the switch `bounded::disable_for_tests`); a request refused after the edit leaves everything as it was.
+use super::bounded;
+use crate::engine_session::EngineSession;
+use serde_json::{json, Value};
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// A graph of `n` nodes in `roots` containers with `m` edges.
+fn graph(n: usize, roots: usize, m: usize, seed: u64) -> Value {
+    let mut rng = Rng(seed);
+    let mut nodes = Vec::new();
+    for r in 0..roots {
+        nodes
+            .push(json!({"id": format!("r{r}"), "kind": "module", "label": format!("module {r}")}));
+    }
+    for i in 0..n {
+        let parent = if i > roots && rng.below(4) == 0 {
+            format!("n{}", rng.below(i.min(roots)))
+        } else {
+            format!("r{}", i % roots)
+        };
+        nodes.push(json!({"id": format!("n{i}"), "kind": "fn", "label": format!("fn {i}"), "parentId": parent}));
+    }
+    let edges: Vec<Value> = (0..m)
+        .map(|e| {
+            let a = rng.below(n);
+            let b = rng.below(n);
+            json!({"id": format!("e{e}"), "kind": "calls", "source": format!("n{a}"), "target": format!("n{b}")})
+        })
+        .collect();
+    json!({"nodes": nodes, "edges": edges})
+}
+
+/// A bounded session (the view holds `limit` of the nodes), with some content.
+fn session(n: usize, limit: usize, seed: u64) -> EngineSession {
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": graph(n, 4, n * 2, seed), "limit": limit, "scene": false}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let rows: serde_json::Map<String, Value> = (0..n)
+        .step_by(3)
+        .map(|i| (format!("n{i}"), json!({"uid": i})))
+        .collect();
+    let a = s.run_value(&json!({"op": "payload", "set": {"nodes": rows}, "scene": false}));
+    assert_eq!(a["ok"], true, "{a}");
+    assert!(s.snapshot().unwrap().full_graph.is_some(), "a bounded view");
+    s
+}
+
+fn run_whole(s: &mut EngineSession, request: &Value) -> Value {
+    bounded::disable_for_tests(true);
+    let a = s.run_value(request);
+    bounded::disable_for_tests(false);
+    a
+}
+
+/// One write of a random stream: the shapes the path takes and the ones it declines, some of them refused.
+fn write(rng: &mut Rng, step: usize, n: usize) -> Value {
+    let node = |rng: &mut Rng| format!("n{}", rng.below(n + step));
+    let fresh = |what: &str| format!("{what}{step}");
+    let defer = if rng.below(3) == 0 {
+        json!("defer")
+    } else {
+        json!("now")
+    };
+    let patch = match rng.below(17) {
+        0 | 1 => {
+            json!({"nodes": [{"id": fresh("a"), "kind": "fn", "label": "a", "parentId": format!("r{}", rng.below(4))}]})
+        }
+        2 => json!({"nodes": [
+            {"id": fresh("p"), "kind": "module", "label": "p", "parentId": format!("r{}", rng.below(4))},
+            {"id": fresh("q"), "kind": "fn", "label": "q", "parentId": fresh("p")}],
+            "edges": [{"id": fresh("pe"), "kind": "calls", "source": fresh("q"), "target": node(rng)}]}),
+        3 | 4 => {
+            json!({"edges": [{"id": fresh("x"), "kind": "calls", "source": node(rng), "target": node(rng)}]})
+        }
+        5 => json!({"edges": [{"id": fresh("o"), "kind": "calls", "source": node(rng)}]}),
+        6 => json!({"removeEdges": [format!("e{}", rng.below(n * 2))]}),
+        7 => json!({"changeNodes": [{"id": node(rng), "label": fresh("l"), "kind": "fn2"}]}),
+        // Several removals at once (the one-pass path and the renumbered edge table), one of them naming an edge that is not there
+        // (refused), and a new node under a parent that the selection does not hold (the view lacks it).
+        11 | 12 => {
+            let at = rng.below(n * 2 - 8);
+            let mut ids: Vec<String> = (0..6).map(|k| format!("e{}", at + k)).collect();
+            if rng.below(4) == 0 {
+                ids.push(format!("nope{step}"));
+            }
+            json!({"removeEdges": ids})
+        }
+        13 => {
+            json!({"nodes": [{"id": fresh("o"), "kind": "fn", "label": "o", "parentId": format!("n{}", n - 1 - rng.below(8))}]})
+        }
+        // What the plan does not read, deferred or not: the attributes of an edge (no end changes), memberships.
+        14 => {
+            json!({"changeEdges": [{"id": format!("e{}", rng.below(n * 2)), "kind": fresh("k"), "weight": 5}]})
+        }
+        15 => {
+            json!({"memberships": {"dimensions": [{"id": "zone", "groups": [{"id": fresh("g"), "members": [node(rng), node(rng)]}]}]}})
+        }
+        // Declined shapes: a move, a removal, a changed end, a missing parent, a duplicate.
+        8 => json!({"changeNodes": [{"id": node(rng), "parentId": format!("r{}", rng.below(4))}]}),
+        9 => json!({"removeNodes": [node(rng)]}),
+        10 => {
+            json!({"changeEdges": [{"id": format!("e{}", rng.below(n * 2)), "target": node(rng)}]})
+        }
+        _ => match rng.below(3) {
+            0 => {
+                json!({"nodes": [{"id": fresh("m"), "kind": "fn", "label": "m", "parentId": "nowhere"}]})
+            }
+            1 => json!({"nodes": [{"id": "n1", "kind": "fn", "label": "dup"}]}),
+            _ => json!({"edges": [{"id": "e1", "kind": "calls", "source": "n1", "target": "n2"}]}),
+        },
+    };
+    match rng.below(4) {
+        0 => json!({"op": "patch", "patch": patch, "layout": defer, "scene": false}),
+        1 => json!({"op": "change", "patch": patch, "layout": defer, "scene": false}),
+        2 => json!({"op": "change", "patch": patch, "layout": defer, "scene": false,
+            "payload": {"set": {"nodes": {node(rng): {"uid": step}}}}}),
+        _ => json!({"op": "change", "patch": patch, "scene": false,
+            "payload": {"set": {"nodes": {fresh("a"): {"uid": step}}}}}),
+    }
+}
+
+fn state(s: &mut EngineSession) -> Value {
+    let layout = s.run_value(&json!({"op": "layout", "scene": false}));
+    assert_eq!(layout["ok"], true, "{layout}");
+    let exported = s.run_value(&json!({"op": "export"}));
+    let content = s.run_value(&json!({"op": "content"}));
+    json!({"snapshot": exported, "content": content})
+}
+
+/// The twin test: streams of writes on two bounded sessions, one that edits the whole graph in place and one that copies it,
+/// agree on every answer (a refusal included) and on the state after them.
+#[test]
+fn a_bounded_session_that_edits_in_place_answers_as_one_that_copies() {
+    let taken0 = crate::patch::bounded_edits();
+    let refreshed0 = crate::patch::bounded_refreshes();
+    for seed in 1..=12u64 {
+        let n = 60;
+        let mut fast = session(n, 20, seed);
+        let mut whole = session(n, 20, seed);
+        let mut rng = Rng(seed * 7919);
+        for step in 0..90 {
+            let request = write(&mut rng, step, n);
+            let a = fast.run_value(&request);
+            let b = run_whole(&mut whole, &request);
+            assert_eq!(a, b, "seed {seed} step {step}: {request}");
+            // The tables of the session are those of a fresh build, after every write, a refused one included.
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {request}"));
+            if step % 7 == 6 {
+                assert_eq!(
+                    state(&mut fast),
+                    state(&mut whole),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+        assert_eq!(state(&mut fast), state(&mut whole), "seed {seed}");
+        // The query index follows the same graph.
+        fast.verify_query_index().unwrap();
+        // And the next write is as any other: the tables of the session describe the graph it holds.
+        let next = json!({"op": "change", "scene": false, "patch": {"nodes": [{"id": "last", "kind": "fn", "label": "z", "parentId": "r0"}]},
+            "payload": {"set": {"nodes": {"last": {"uid": 1}}}}});
+        assert_eq!(fast.run_value(&next), run_whole(&mut whole, &next));
+        assert_eq!(state(&mut fast), state(&mut whole));
+    }
+    assert!(
+        crate::patch::bounded_edits() - taken0 > 150,
+        "the in-place path ran"
+    );
+    assert!(
+        crate::patch::bounded_refreshes() - refreshed0 > 40,
+        "the view was refreshed from the writes"
+    );
+}
+
+/// The write the tests below make: a node under a container and an edge to it.
+fn small() -> Value {
+    json!({"nodes": [{"id": "w1", "kind": "fn", "label": "w", "parentId": "r0"}],
+        "edges": [{"id": "we1", "kind": "calls", "source": "w1", "target": "n1"}]})
+}
+
+/// A request refused after the whole graph was edited in place (the hook of the in-place patch): the session, the change log and the
+/// content are as they were, and the next write goes through as on a session that never saw the refused one.
+#[test]
+fn a_write_refused_after_the_edit_leaves_a_bounded_session_as_it_was() {
+    for request in [
+        json!({"op": "patch", "patch": small(), "scene": false}),
+        json!({"op": "change", "patch": small(), "scene": false}),
+        json!({"op": "change", "patch": small(), "scene": false,
+            "payload": {"set": {"nodes": {"w1": {"uid": 1}}}}}),
+        json!({"op": "patch", "patch": small(), "layout": "now", "scene": false}),
+    ] {
+        let mut s = session(60, 20, 5);
+        let mut untouched = session(60, 20, 5);
+        // A write before the refused one, so that the id tables are made and the view mark is set.
+        let warm = json!({"op": "change", "scene": false, "patch": {"nodes": [{"id": "w0", "kind": "fn", "label": "w", "parentId": "r1"}]}});
+        assert_eq!(s.run_value(&warm)["ok"], true);
+        untouched.run_value(&warm);
+        let before = state(&mut s);
+        let taken = crate::patch::bounded_edits();
+        crate::patch::refuse_next_in_place_after_edit();
+        let refused = s.run_value(&request);
+        assert_eq!(refused["ok"], false, "{request}: {refused}");
+        assert_eq!(
+            crate::patch::bounded_edits(),
+            taken + 1,
+            "edited in place first"
+        );
+        let after = state(&mut s);
+        if after != before {
+            fn diff(path: &str, a: &Value, b: &Value) {
+                match (a, b) {
+                    (Value::Object(x), Value::Object(y)) => {
+                        for k in x.keys().chain(y.keys()) {
+                            diff(
+                                &format!("{path}.{k}"),
+                                x.get(k).unwrap_or(&Value::Null),
+                                y.get(k).unwrap_or(&Value::Null),
+                            );
+                        }
+                    }
+                    (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                        for (i, (p, q)) in x.iter().zip(y).enumerate() {
+                            diff(&format!("{path}[{i}]"), p, q);
+                        }
+                    }
+                    _ if a != b => eprintln!(
+                        "DIFF {path}: {} vs {}",
+                        a.to_string().chars().take(80).collect::<String>(),
+                        b.to_string().chars().take(80).collect::<String>()
+                    ),
+                    _ => {}
+                }
+            }
+            diff("", &after, &before);
+        }
+        assert_eq!(after, before, "{request}");
+        assert_eq!(state(&mut untouched), before);
+        // The log did not move, and the identical request goes through now, with the answer of the session that never refused it.
+        let again = s.run_value(&request);
+        assert_eq!(again["ok"], true, "{request}: {again}");
+        assert_eq!(again, untouched.run_value(&request));
+        assert_eq!(state(&mut s), state(&mut untouched));
+        s.verify_query_index().unwrap();
+    }
+}
+
+/// A deferred write is not refused after its edit (the layout is not made): it stays in place, and the layout that follows is the
+/// one of the copying path.
+#[test]
+fn deferred_writes_stay_in_place_and_lay_out_once() {
+    let mut fast = session(60, 20, 9);
+    let mut whole = session(60, 20, 9);
+    let taken = crate::patch::bounded_edits();
+    for step in 0..6 {
+        let request = json!({"op": "change", "layout": "defer", "scene": false,
+            "patch": {"nodes": [{"id": format!("d{step}"), "kind": "fn", "label": "d", "parentId": "r2"}],
+                "edges": [{"id": format!("de{step}"), "kind": "calls", "source": format!("d{step}"), "target": "n3"}],
+                "removeEdges": [format!("e{step}")]}});
+        assert_eq!(fast.run_value(&request), run_whole(&mut whole, &request));
+    }
+    assert_eq!(crate::patch::bounded_edits() - taken, 6);
+    assert_eq!(state(&mut fast), state(&mut whole));
+}
+
+/// The plan declines what the path does not take, and a graph that anything else holds: the answer is then the copying path's.
+#[test]
+fn a_held_graph_is_copied_not_edited() {
+    let mut s = session(60, 20, 11);
+    let mut whole = session(60, 20, 11);
+    let warm = json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "w0", "kind": "fn", "label": "w", "parentId": "r1"}]}});
+    s.run_value(&warm);
+    run_whole(&mut whole, &warm);
+    // A kept snapshot holds the whole graph.
+    let kept = s.run_value(&json!({"op": "keep"}));
+    assert_eq!(kept["ok"], true, "{kept}");
+    run_whole(&mut whole, &json!({"op": "keep"}));
+    let taken = crate::patch::bounded_edits();
+    let request = json!({"op": "patch", "patch": small(), "scene": false});
+    assert_eq!(s.run_value(&request), run_whole(&mut whole, &request));
+    assert_eq!(crate::patch::bounded_edits(), taken, "held: copied");
+    // The mark is for the view of the earlier drawing: the next layout restricts once more, then it is refreshed again.
+    let next = json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "w2", "kind": "fn", "label": "w", "parentId": "r1"}]}});
+    assert_eq!(s.run_value(&next), run_whole(&mut whole, &next));
+    assert_eq!(state(&mut s), state(&mut whole));
+}
+
+/// A reader that holds the published revision keeps the writer from editing the graph where it stands: the write goes beside it (a
+/// copy, as before), answers the same, and the reader's revision is not changed; with no reader the write is in place again.
+#[test]
+fn a_reader_on_the_revision_keeps_the_writer_beside_it() {
+    use crate::shared_sessions::SharedSessionStore;
+    use std::sync::mpsc::channel;
+    let store = SharedSessionStore::default();
+    // The host opts into the take-out (ADR 0041, decision 5): by default the writer builds beside the published revision.
+    store.set_in_place_from(0);
+    let id = store.open();
+    let import =
+        json!({"op": "import", "graph": graph(60, 4, 120, 3), "limit": 20, "scene": false});
+    assert!(store.run(id, &import.to_string()).contains("\"ok\":true"));
+    let mut alone = EngineSession::new();
+    alone.run_value(&import);
+    let change = |n: &str| {
+        json!({"op": "change", "scene": false,
+            "patch": {"nodes": [{"id": n, "kind": "fn", "label": "w", "parentId": "r0"}],
+                "edges": [{"id": format!("{n}e"), "kind": "calls", "source": n, "target": "n1"}]}})
+        .to_string()
+    };
+    let neighbours = r#"{"op":"neighbourhood","nodeId":"n1","depth":1}"#;
+    for warm in ["w0", "w1"] {
+        assert!(store.run(id, &change(warm)).contains("\"ok\":true"));
+        alone.run(&change(warm));
+    }
+    let taken = crate::patch::bounded_edits();
+    assert!(store.run(id, &change("w2")).contains("\"ok\":true"));
+    assert_eq!(
+        crate::patch::bounded_edits(),
+        taken + 1,
+        "no reader: in place"
+    );
+    alone.run(&change("w2"));
+    assert_eq!(
+        crate::patch::bounded_edits(),
+        taken + 2,
+        "a lone session: in place"
+    );
+    let (in_tx, in_rx) = channel();
+    let (go_tx, go_rx) = channel::<()>();
+    let store = &store;
+    std::thread::scope(|scope| {
+        // (Moved in, so that a failed assertion drops it and the holder is released.)
+        let go_tx = go_tx;
+        let holder = scope.spawn(move || {
+            store
+                .with_session_shared(id, |_| {
+                    in_tx.send(()).unwrap();
+                    go_rx.recv().unwrap_or(());
+                })
+                .unwrap()
+        });
+        in_rx.recv().unwrap();
+        let taken = crate::patch::bounded_edits();
+        let answer = store.run(id, &change("w3"));
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+        assert_eq!(
+            crate::patch::bounded_edits(),
+            taken,
+            "a reader holds it: beside"
+        );
+        alone.run(&change("w3"));
+        assert_eq!(store.run(id, neighbours), alone.run(neighbours));
+        go_tx.send(()).unwrap();
+        holder.join().unwrap();
+    });
+    let taken = crate::patch::bounded_edits();
+    assert!(store.run(id, &change("w4")).contains("\"ok\":true"));
+    assert_eq!(
+        crate::patch::bounded_edits(),
+        taken + 1,
+        "the reader is gone: in place"
+    );
+    alone.run(&change("w4"));
+    assert_eq!(store.run(id, neighbours), alone.run(neighbours));
+}
+
+/// By default (no take-out) a shared session writes beside the published revision, which holds the graph: the answers are those of a
+/// session that edits where it stands, the writes are not in place.
+#[test]
+fn a_shared_session_without_the_take_out_writes_beside_the_revision() {
+    use crate::shared_sessions::SharedSessionStore;
+    let store = SharedSessionStore::default();
+    let id = store.open();
+    let import =
+        json!({"op": "import", "graph": graph(60, 4, 120, 4), "limit": 20, "scene": false});
+    assert!(store.run(id, &import.to_string()).contains("\"ok\":true"));
+    let mut alone = EngineSession::new();
+    alone.run_value(&import);
+    let taken = crate::patch::bounded_edits();
+    for n in ["w0", "w1", "w2"] {
+        let request = json!({"op": "change", "scene": false,
+            "patch": {"nodes": [{"id": n, "kind": "fn", "label": "w", "parentId": "r0"}]}})
+        .to_string();
+        let answer = store.run(id, &request);
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+        alone.run(&request);
+    }
+    assert_eq!(
+        crate::patch::bounded_edits() - taken,
+        3,
+        "only the lone session edits in place"
+    );
+    let neighbours = r#"{"op":"neighbourhood","nodeId":"w1","depth":1}"#;
+    assert_eq!(store.run(id, neighbours), alone.run(neighbours));
+}
+
+/// `check_patch_ids` (the change of a `queryWrite` judged through the id tables) answers what `check_patch` answers, the reason of a
+/// refusal included, over random patches of the clean and of the declined shapes.
+#[test]
+fn the_check_through_the_tables_is_the_whole_graph_check() {
+    let mut s = session(60, 20, 13);
+    let snapshot = s.snapshot().unwrap().clone();
+    let ids = crate::content::GraphIds::new(snapshot.full_graph.as_ref().unwrap());
+    let mut rng = Rng(99);
+    let mut accepted = 0;
+    for step in 0..300 {
+        let request = write(&mut rng, step, 60);
+        let patch: arqlet_model::GraphPatch =
+            serde_json::from_value(request["patch"].clone()).unwrap();
+        let through = crate::patch::check_patch_ids(&snapshot, Some(&ids), &patch);
+        assert_eq!(
+            through,
+            crate::patch::check_patch(&snapshot, &patch),
+            "{request}"
+        );
+        accepted += usize::from(through.is_ok());
+    }
+    assert!(accepted > 100, "{accepted}");
+}
+
+/// `queryWrite` on a bounded session: creating, setting and deleting through the query, applied, gives the answers and the state of
+/// the copying path.
+#[cfg(feature = "query")]
+#[test]
+fn query_writes_on_a_bounded_session_are_those_of_the_copying_path() {
+    let mut fast = session(60, 20, 17);
+    let mut whole = session(60, 20, 17);
+    let requests = [
+        json!({"op": "queryWrite", "apply": true, "scene": false, "query": "CREATE (:fn {id: $id, label: 'q', parentId: 'r0'})", "params": {"id": "q1"}}),
+        json!({"op": "queryWrite", "apply": true, "scene": false, "query": "MATCH (a {id: $a}), (b {id: $b}) CREATE (a)-[:calls {id: $id}]->(b)", "params": {"id": "qe1", "a": "q1", "b": "n3"}}),
+        json!({"op": "queryWrite", "apply": true, "scene": false, "query": "MATCH (n {id: $id}) SET n.rank = 5", "params": {"id": "n4"}}),
+        json!({"op": "queryWrite", "apply": true, "scene": false, "query": "MATCH ()-[r {id: $id}]->() DELETE r", "params": {"id": "e3"}}),
+        json!({"op": "queryWrite", "apply": true, "scene": false, "query": "CREATE (:fn {id: 'n1', label: 'dup'})"}),
+        json!({"op": "queryWrite", "apply": true, "scene": false, "layout": "defer", "query": "CREATE (:fn {id: $id, label: 'q', parentId: 'r1'})", "params": {"id": "q2"}}),
+    ];
+    for request in requests {
+        let a = fast.run_value(&request);
+        let b = run_whole(&mut whole, &request);
+        assert_eq!(a, b, "{request}");
+    }
+    assert_eq!(state(&mut fast), state(&mut whole));
+    fast.verify_query_index().unwrap();
+}
+
+/// The twin check for a short script: every answer and the state after it equal those of the copying path.
+fn twin(script: &[Value]) -> (EngineSession, EngineSession) {
+    let mut fast = session(60, 20, 1);
+    let mut whole = session(60, 20, 1);
+    for (i, request) in script.iter().enumerate() {
+        let a = fast.run_value(request);
+        let b = run_whole(&mut whole, request);
+        assert_eq!(a, b, "step {i}: {request}");
+        fast.verify_graph_ids().unwrap();
+    }
+    assert_eq!(state(&mut fast), state(&mut whole));
+    (fast, whole)
+}
+
+fn clean(id: &str, parent: &str) -> Value {
+    json!({"nodes": [{"id": id, "kind": "fn", "label": "c", "parentId": parent}]})
+}
+
+/// A deferred `changeEdges` of an edge in the view (kind and weight, no end), then a clean deferred write, then the layout: the view
+/// shows the changed edge, as when the whole graph is restricted again (the refresh declines a patch that `plan` did not read).
+#[test]
+fn a_deferred_edge_change_before_a_clean_write_is_in_the_view() {
+    let mut probe = session(60, 20, 1);
+    let first = probe.run_value(&json!({"op": "export"}));
+    let edge = first["snapshot"]["graph"]["edges"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (mut fast, _) = twin(&[
+        json!({"op": "patch", "patch": clean("c0", "r0"), "layout": "now", "scene": false}),
+        json!({"op": "patch", "patch": {"changeEdges": [{"id": edge, "kind": "zzz", "weight": 5}]}, "layout": "defer", "scene": false}),
+        json!({"op": "patch", "patch": clean("c1", "r1"), "layout": "defer", "scene": false}),
+        json!({"op": "layout", "scene": false}),
+    ]);
+    let exported = fast.run_value(&json!({"op": "export"}));
+    let edges = exported["snapshot"]["graph"]["edges"].as_array().unwrap();
+    let shown = edges.iter().find(|e| e["id"] == json!(edge)).unwrap();
+    assert_eq!(shown["kind"], "zzz", "{shown}");
+    assert_eq!(shown["weight"], 5, "{shown}");
+}
+
+/// Memberships set by a deferred patch, then a clean write, then the layout: the shell of the view is the new one.
+#[test]
+fn deferred_memberships_before_a_clean_write_are_in_the_view() {
+    twin(&[
+        json!({"op": "patch", "patch": clean("c0", "r0"), "layout": "now", "scene": false}),
+        json!({"op": "patch", "patch": {"memberships": {"dimensions": [{"id": "zone", "groups": [{"id": "g", "members": ["n1", "n2"]}]}]}}, "layout": "defer", "scene": false}),
+        json!({"op": "patch", "patch": clean("c1", "r1"), "layout": "defer", "scene": false}),
+        json!({"op": "layout", "scene": false}),
+    ]);
+}
+
+/// A new node whose parent is a node outside the selection joins neither the view nor the selection's containers (the whole graph is
+/// restricted again to find out); the answers and the state are those of the copying path.
+#[test]
+fn a_new_node_under_a_parent_outside_the_selection_is_handled_as_the_copying_path() {
+    let (fast, _) = twin(&[
+        json!({"op": "patch", "patch": clean("c0", "r0"), "layout": "now", "scene": false}),
+        json!({"op": "patch", "patch": clean("far", "n58"), "layout": "now", "scene": false}),
+        json!({"op": "patch", "patch": clean("far2", "n57"), "layout": "defer", "scene": false}),
+        json!({"op": "patch", "patch": clean("c2", "r2"), "layout": "now", "scene": false}),
+    ]);
+    fast.verify_query_index().unwrap();
+}
+
+/// Several removals in one write (the one-pass path and the renumbered edge table) and a refusal after them: the tables, the graph
+/// and the log are as they were, and the next writes go through.
+#[test]
+fn several_removals_in_one_write_and_a_refusal_after_them() {
+    let removals = |from: usize| -> Value {
+        json!({"removeEdges": (0..7).map(|k| format!("e{}", from + k)).collect::<Vec<_>>()})
+    };
+    let mut s = session(60, 20, 3);
+    let mut twin_s = session(60, 20, 3);
+    let warm = json!({"op": "patch", "patch": clean("w0", "r1"), "layout": "now", "scene": false});
+    s.run_value(&warm);
+    run_whole(&mut twin_s, &warm);
+    let before = state(&mut s);
+    let taken = crate::patch::bounded_edits();
+    crate::patch::refuse_next_in_place_after_edit();
+    let request = json!({"op": "patch", "patch": removals(10), "layout": "now", "scene": false});
+    assert_eq!(s.run_value(&request)["ok"], false);
+    assert_eq!(
+        crate::patch::bounded_edits(),
+        taken + 1,
+        "edited, then undone"
+    );
+    s.verify_graph_ids().unwrap();
+    assert_eq!(state(&mut s), before);
+    for from in [10, 30, 50] {
+        let request =
+            json!({"op": "patch", "patch": removals(from), "layout": "now", "scene": false});
+        assert_eq!(s.run_value(&request), run_whole(&mut twin_s, &request));
+        s.verify_graph_ids().unwrap();
+    }
+    assert_eq!(state(&mut s), state(&mut twin_s));
+}
+
+/// A snapshot that `load` brings in is not validated: while its whole graph is the session's, a write takes the copying path,
+/// which refuses a corrupt graph as it always did; the graph it makes (valid) is then edited in place.
+#[test]
+fn a_loaded_graph_is_validated_before_it_is_edited_in_place() {
+    let mut source = session(60, 20, 2);
+    let snapshot = source.snapshot().unwrap().clone();
+    let corrupt = {
+        let mut snapshot = snapshot.clone();
+        let full = std::sync::Arc::make_mut(snapshot.full_graph.as_mut().unwrap());
+        let again = full.edges[0].clone();
+        full.edges.push(again);
+        snapshot
+    };
+    let request =
+        json!({"op": "patch", "patch": clean("l0", "r0"), "layout": "now", "scene": false});
+    let (mut fast, mut whole) = (EngineSession::new(), EngineSession::new());
+    fast.load(corrupt.clone());
+    whole.load(corrupt);
+    let taken = crate::patch::bounded_edits();
+    let a = fast.run_value(&request);
+    assert_eq!(a["ok"], false, "{a}");
+    assert_eq!(a, run_whole(&mut whole, &request));
+    assert_eq!(
+        crate::patch::bounded_edits(),
+        taken,
+        "refused by validation"
+    );
+    #[cfg(feature = "query")]
+    {
+        let write = json!({"op": "queryWrite", "apply": true, "scene": false,
+            "query": "CREATE (:fn {id: 'qq', label: 'q', parentId: 'r0'})"});
+        assert_eq!(fast.run_value(&write), run_whole(&mut whole, &write));
+    }
+    // A valid snapshot: the first write copies and validates, the next ones edit in place.
+    let (mut fast, mut whole) = (EngineSession::new(), EngineSession::new());
+    fast.load(snapshot.clone());
+    whole.load(snapshot);
+    let taken = crate::patch::bounded_edits();
+    for (i, parent) in ["r0", "r1", "r2"].into_iter().enumerate() {
+        let request = json!({"op": "patch", "patch": clean(&format!("v{i}"), parent), "layout": "now", "scene": false});
+        assert_eq!(fast.run_value(&request), run_whole(&mut whole, &request));
+    }
+    assert_eq!(crate::patch::bounded_edits(), taken + 2);
+    assert_eq!(state(&mut fast), state(&mut whole));
+}

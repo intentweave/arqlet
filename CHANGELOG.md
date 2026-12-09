@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
+  `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
+  tables, applied in place with an undo log, and the restricted view is refreshed from the writes. A deferred patch costs microseconds,
+  not the O(graph) copy (1M nodes: 0.5 to 0.9 s to 0.03 ms for an added node, edge or label; a deleted edge 0.87 s to 25 ms). An immediate
+  `patch` or `change` at 1M nodes: 0.7 to 2.4 s to 0.15 to 0.22 s (the layout of the 1010-node view is what remains); `queryWrite` creating a
+  node or an edge: 2.1 to 3.6 s to 0.33 s (p50 0.17 s); `benchmarks/results/write-bounded-20261209.md`. Answers are byte-identical to the
+  copying path (twin tests); a write refused after the edit leaves session, log and published revision as they were. Patches of another
+  shape, a graph a reader holds, a `queryWrite` delete and the first write after `load` (it validates the graph) still take the copy.
+
 - **Lens views: less memory (#488, provisional).** A lens definition is kept as its canonical text (shared by the registry and its
   views) and parsed when a request needs it; the first overview of a lens view no longer holds the lens's groups several times, and
   `openSource` reads `lenses` one definition at a time. 200k nodes, two lenses: the source 159 to 104 MB, the first overview's peak

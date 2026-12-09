@@ -311,7 +311,8 @@ fn main() {
                 "perWriteUs": round(write_ms * 1000. / count as f64), "commitMs": round(commit_ms),
                 "phasesMs": a["batch"]["phasesMs"], "netCounts": a["batch"]["net"]["counts"],
                 "netBytes": net_text.len(), "netSerialiseMs": round(serialise_ms),
-                "revisionBefore": before, "revisionAfter": a["batch"]["revision"]})
+                "revisionBefore": before, "revisionAfter": a["batch"]["revision"],
+                "phases": arqlet_runtime::patch::phases::take().iter().filter(|(_, t)| *t >= 2.).map(|(k, t)| format!("{k} {t:.1}")).collect::<Vec<_>>()})
         );
         if pi == 0 && std::env::var_os("FULL_ONE_BY_ONE").is_some() {
             // The same writes one by one on a second session built alike.

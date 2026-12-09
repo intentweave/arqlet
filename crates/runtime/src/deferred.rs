@@ -46,6 +46,10 @@ pub(crate) struct Pending {
     /// Provisional (#349): of a bounded view, the nodes the view has after the patches recorded so far (`next_selection`),
     /// set at the first patch from the drawing's selection.
     pub selection: Option<BTreeSet<String>>,
+    /// ADR 0041 step e: a patch since the drawing was staged the whole-graph way, not read by `patch::bounded::plan` (changed ends
+    /// or attributes of edges, memberships, anything else the net change above does not say). The view of the drawing is then not
+    /// brought up to date from the writes (`bounded::refresh_view` declines); the whole graph is restricted again.
+    pub unread: bool,
 }
 
 impl Pending {
@@ -69,6 +73,7 @@ impl Pending {
             edges_before,
             initial: None,
             selection: None,
+            unread: false,
         }
     }
 
