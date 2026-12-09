@@ -442,7 +442,7 @@ Status: PR 1 and PR 2 implemented: `packages/viewer`, `packages/engine-client`, 
 Cargo.toml, Cargo.lock           Rust workspace (unchanged)
 package.json, pnpm-workspace.yaml, pnpm-lock.yaml
 crates/                          Rust core, wasm, runtime (reference crate added in C0)
-presets/                         versioned preset definitions (data only)
+benchmarks/presets/              versioned option sets (data only; benchmark and test inputs)
 packages/
   viewer/          implemented, PR 1  scene rendering to SVG, navigation, selection display, shared scene helpers
   engine-client/   implemented, PR 1  WASM/worker access, scene requests, preset sequencing
@@ -454,7 +454,7 @@ examples/
   react-flow/      implemented, PR 1 consumer, moved here in PR 2
 ```
 
-Apps depend on packages; packages never import from apps or examples. Presets stay as data in `presets/`. Selecting and applying a preset is host or controller work.
+Apps depend on packages; packages never import from apps or examples. Presets stay as data in `benchmarks/presets/`. Selecting and applying a preset is host or controller work.
 
 ### 15.2 Responsibilities
 
@@ -469,7 +469,7 @@ Apps depend on packages; packages never import from apps or examples. Presets st
 
 - an import map in each HTML entry point mapping `@arqlet/*` to the package directory under a defined public path;
 - relative imports inside packages with explicit `.js` extensions;
-- the web server serving `packages/` and `presets/` at those paths, without exposing other repository files;
+- the web server serving `packages/` and `benchmarks/presets/` at those paths, without exposing other repository files;
 - worker and WASM URLs resolved relative to the module (`new URL(..., import.meta.url)`), with the WASM file still delivered from `generated/`.
 
 PR 1 proves this with tests: the browser entry points load, the worker starts, the WASM engine answers a scene request, and the React Flow example builds and renders against the same packages. Node tests resolve the same bare specifiers through the pnpm workspace links. If the manual delivery becomes more fragile than a build step, a small bundler is acceptable; that decision is made in PR 1 and recorded here.

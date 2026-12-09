@@ -75,7 +75,7 @@ def metrics(drawing):
 
 def run_input(name):
     graph = json.load(open(os.path.join(fl.ROOT, "benchmarks", "inputs", f"{name}.json")))
-    preset = json.load(open(os.path.join(fl.ROOT, "presets", "lesbar.json")))["configSet"]
+    preset = json.load(open(os.path.join(fl.ROOT, "benchmarks", "presets", "lesbar.json")))["configSet"]
     snap = fl.run({"op": "import", "graph": graph, "limit": 100})
     conf = fl.run({"op": "configure", "snapshot": snap, "expectedRevision": snap["revision"],
                    "expectedLayoutVersion": snap["layoutVersion"], "options": {"configSet": preset}})

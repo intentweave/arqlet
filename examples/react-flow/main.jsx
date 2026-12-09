@@ -7,6 +7,7 @@ import './style.css';
 import {routePath} from '@arqlet/viewer/scene.js';
 import {loadEngine,sceneOf} from '@arqlet/engine-client/engine.js';
 import {toReactFlow} from '@arqlet/viewer/react-flow.js';
+// applyPreset is deprecated (#499); the example still uses it until it is removed.
 import {applyPreset} from '@arqlet/engine-client/presets.js';
 import {openSceneView,reactFlowViewport} from '@arqlet/viewer/scene-view.js';
 import {bindSceneNavigation} from '@arqlet/viewer/scene-renderer.js';

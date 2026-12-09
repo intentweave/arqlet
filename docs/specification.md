@@ -798,7 +798,7 @@ This section is a draft from the agreement of 20.10.2026. Decisions in it are no
   options: optimize all combinations against each other (more expensive, but exhaustive), or offer
   a single "best" strategy based on measurements. The decision follows from measurements of the
   benefit-to-cost ratio of each option on the reference graphs (section 7); until then, the
-  presets are placeholders.
+  presets are placeholders. The preset files are benchmark and test inputs (`benchmarks/presets/`); `presetState` and `applyPreset` are deprecated (#499).
 - The default setting matches the previous behavior; its results remain byte-identical.
 - Options are part of the portable snapshot, so that backend and browser compute identically.
 
