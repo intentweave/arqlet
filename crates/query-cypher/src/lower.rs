@@ -186,11 +186,14 @@ fn check_ops(
             Op::Shortest(s) => {
                 let x = &s.expand;
                 read(x.from, there, arenas)?;
-                read(x.to, there, arenas)?;
-                for (_, e) in &x.props {
+                if x.to_bound {
+                    read(x.to, there, arenas)?;
+                }
+                for (_, e) in x.props.iter().chain(&x.to_props) {
                     check_expr(e, there, arenas)?;
                 }
                 there.insert(x.rel);
+                there.insert(x.to);
             }
             Op::Expand(x) => {
                 read(x.from, there, arenas)?;
@@ -282,7 +285,10 @@ fn mentioned(ops: &[Op], out: &mut BTreeSet<usize>) {
             Op::Shortest(s) => {
                 let x = &s.expand;
                 out.extend([x.from, x.rel, x.to]);
-                x.props.iter().for_each(|(_, e)| expr(e, out));
+                x.props
+                    .iter()
+                    .chain(&x.to_props)
+                    .for_each(|(_, e)| expr(e, out));
             }
             Op::Expand(x) => {
                 out.extend([x.from, x.rel, x.to]);
@@ -347,7 +353,7 @@ impl Lowering<'_> {
                 self.pattern(&m.pattern)?;
                 for predicate in &m.predicates {
                     let e = self.expr(*predicate)?;
-                    self.ops.push(Op::Filter(e));
+                    self.filter(e);
                 }
                 Ok(())
             }
@@ -358,7 +364,7 @@ impl Lowering<'_> {
                 let result = self.pattern(&m.pattern).and_then(|()| {
                     for predicate in &m.predicates {
                         let e = self.expr(*predicate)?;
-                        self.ops.push(Op::Filter(e));
+                        self.filter(e);
                     }
                     Ok(())
                 });
@@ -370,7 +376,7 @@ impl Lowering<'_> {
             }
             Operation::Filter(f) => {
                 let e = self.after(f.predicate)?;
-                self.ops.push(Op::Filter(e));
+                self.filter(e);
                 Ok(())
             }
             Operation::Unwind(u) => {
@@ -478,6 +484,42 @@ impl Lowering<'_> {
                     .next()
                     .unwrap_or("?")
             ))),
+        }
+    }
+
+    /// A `WHERE`: kept as a filter unless it is always true (#411). A condition that holds for every row (a constant such as
+    /// `1 = 1`, `x IS NOT NULL` of a variable the pattern binds to a node or relationship, or such a term of an `AND`) is
+    /// left out, so that it does not stand between the step and the projection that a fast plan needs to see.
+    fn filter(&mut self, e: Expr) {
+        let e = self.simplify(e);
+        if !matches!(e, Expr::Literal(Value::Bool(true))) {
+            self.ops.push(Op::Filter(e));
+        }
+    }
+
+    fn simplify(&self, e: Expr) -> Expr {
+        let truth = Expr::Literal(Value::Bool(true));
+        match e {
+            Expr::Binary(BinOp::And, a, b) => {
+                let (a, b) = (self.simplify(*a), self.simplify(*b));
+                match (a == truth, b == truth) {
+                    (true, _) => b,
+                    (_, true) => a,
+                    _ => Expr::Binary(BinOp::And, Box::new(a), Box::new(b)),
+                }
+            }
+            Expr::Compare(left, chain) => match (&*left, chain.as_slice()) {
+                (Expr::Literal(x), [(op, Expr::Literal(y))]) => match constant_cmp(*op, x, y) {
+                    Some(b) => Expr::Literal(Value::Bool(b)),
+                    None => Expr::Compare(left, chain),
+                },
+                _ => Expr::Compare(left, chain),
+            },
+            Expr::IsNull(inner, true) => match &*inner {
+                Expr::Slot(slot) if self.sure.contains(slot) => truth,
+                _ => Expr::IsNull(inner, true),
+            },
+            other => other,
         }
     }
 
@@ -592,6 +634,13 @@ impl Lowering<'_> {
                 true
             } else if self.bound.contains(&node_slots[r]) {
                 false
+            } else if self.seeked(&pattern.nodes[r])? > self.seeked(&pattern.nodes[l])? {
+                // Neither end is bound: start from the end that a property seek (an id, a parameter) pins down, as the
+                // mirrored spelling does. The rows are the same; only the order in which the search finds them may change
+                // (#411, finding 1).
+                self.start(&pattern.nodes[r], node_slots[r])?;
+                touched[r] = true;
+                false
             } else {
                 self.start(&pattern.nodes[l], node_slots[l])?;
                 touched[l] = true;
@@ -629,9 +678,13 @@ impl Lowering<'_> {
             };
             let to_bound = self.bound.contains(&node_slots[to]);
             let rel_bound = self.bound.contains(&rel_slot);
+            // A named variable-length relationship searched from the right end finds its edges from the right: the list the
+            // query sees is the pattern's, from the left node, so it is the reverse of the walk's (#411 review).
+            let turn_list = !from_left && hops.is_some() && rel.binding.is_some() && !rel_bound;
+            let walk_slot = if turn_list { self.fresh() } else { rel_slot };
             self.ops.push(Op::Expand(Expand {
                 from: node_slots[from],
-                rel: rel_slot,
+                rel: walk_slot,
                 to: node_slots[to],
                 direction,
                 types,
@@ -645,13 +698,26 @@ impl Lowering<'_> {
             }));
             touched[to] = true;
             self.bound.insert(node_slots[to]);
-            self.bound.insert(rel_slot);
+            self.bound.insert(walk_slot);
             if !self.in_optional {
                 self.sure.insert(node_slots[to]);
-                self.sure.insert(rel_slot);
+                self.sure.insert(walk_slot);
             }
-            rel_slots.push(rel_slot);
-            self.path_variable(pattern, rel_index, node_slots[from], rel_slot, !from_left);
+            if turn_list {
+                self.ops.push(Op::Project {
+                    items: vec![(
+                        Expr::Call(Function::Reverse, vec![Expr::Slot(walk_slot)]),
+                        rel_slot,
+                    )],
+                    distinct: false,
+                });
+                self.bound.insert(rel_slot);
+                if !self.in_optional {
+                    self.sure.insert(rel_slot);
+                }
+            }
+            rel_slots.push(walk_slot);
+            self.path_variable(pattern, rel_index, node_slots[from], walk_slot, !from_left);
         }
 
         for (i, node) in pattern.nodes.iter().enumerate() {
@@ -660,6 +726,18 @@ impl Lowering<'_> {
             }
         }
         Ok(())
+    }
+
+    /// How well a node pattern pins its node down for a scan to start there: 3 for an `id` that is a literal or a parameter,
+    /// 2 for another key with such a value, 1 for a label alone, 0 for nothing.
+    fn seeked(&self, node: &NodePattern) -> Result<u8, QueryError> {
+        let (label, props) = self.node_constraints(node)?;
+        Ok(props
+            .iter()
+            .filter(|(_, e)| matches!(e, Expr::Literal(_) | Expr::Param(_)))
+            .map(|(k, _)| if k == "id" { 3 } else { 2 })
+            .max()
+            .unwrap_or(u8::from(label.is_some())))
     }
 
     /// The path variable of the path that holds the relationship `rel_index`, if it has one: a projection of the path from
@@ -711,8 +789,36 @@ impl Lowering<'_> {
     ) -> Result<(), QueryError> {
         let rel = &pattern.relationships[0];
         let (l, r) = (rel.left, rel.right);
-        for i in [l, r] {
-            self.node(&pattern.nodes[i], node_slots[i])?;
+        // The search starts at an end that is bound already, or else at the one that a seek pins down (the left one when
+        // neither does); the other end is free and is reached by the one search (#411). Two bound ends, an end pinned by a seek, one variable on
+        // both ends, or a start on the right of a relationship variable the query names (its list would read the other
+        // way round) keep the search per pair of nodes.
+        let (l_bound, r_bound) = (
+            self.bound.contains(&node_slots[l]),
+            self.bound.contains(&node_slots[r]),
+        );
+        let from_left = if l_bound {
+            true
+        } else if r_bound {
+            false
+        } else {
+            self.seeked(&pattern.nodes[r])? <= self.seeked(&pattern.nodes[l])?
+        };
+        // An end that a seek pins down is a target: the search to it stops at its level, where a search for every end node
+        // would go on over everything the start reaches (point to point, `(a {id: $x})-[*]->(b {id: $y})`).
+        let other = if from_left { r } else { l };
+        let free_end = !(l_bound && r_bound)
+            && node_slots[l] != node_slots[r]
+            && (from_left || rel.binding.is_none())
+            && self.seeked(&pattern.nodes[other])? < 2;
+        let from_left = from_left || !free_end;
+        let (from, to) = if from_left { (l, r) } else { (r, l) };
+        if free_end {
+            self.node(&pattern.nodes[from], node_slots[from])?;
+        } else {
+            for i in [l, r] {
+                self.node(&pattern.nodes[i], node_slots[i])?;
+            }
         }
         let RelationshipLength::Variable { min, max } = rel.length else {
             return Err(QueryError::unsupported(
@@ -739,33 +845,42 @@ impl Lowering<'_> {
                 "shortestPath cannot name a relationship variable that is bound already",
             ));
         }
-        let direction = match rel.direction {
-            RelationshipDirection::LeftToRight => Direction::Out,
-            RelationshipDirection::RightToLeft => Direction::In,
+        let direction = match (rel.direction, from_left) {
+            (RelationshipDirection::LeftToRight, true)
+            | (RelationshipDirection::RightToLeft, false) => Direction::Out,
+            (RelationshipDirection::RightToLeft, true)
+            | (RelationshipDirection::LeftToRight, false) => Direction::In,
             _ => Direction::Both,
+        };
+        let (to_label, to_props) = if free_end {
+            self.node_constraints(&pattern.nodes[to])?
+        } else {
+            (None, Vec::new())
         };
         self.ops.push(Op::Shortest(Shortest {
             expand: Expand {
-                from: node_slots[l],
+                from: node_slots[from],
                 rel: rel_slot,
-                to: node_slots[r],
+                to: node_slots[to],
                 direction,
                 types,
                 props: self.props(rel.properties)?,
-                to_bound: true,
+                to_bound: !free_end,
                 rel_bound: false,
-                to_label: None,
-                to_props: Vec::new(),
+                to_label,
+                to_props,
                 distinct_from: Vec::new(),
                 hops: Some((min.unwrap_or(1), max)),
             },
             all: matches!(path.selector, PathSelector::ShortestGroups(_)),
         }));
         self.bound.insert(rel_slot);
+        self.bound.insert(node_slots[to]);
         if !self.in_optional {
             self.sure.insert(rel_slot);
+            self.sure.insert(node_slots[to]);
         }
-        self.path_variable(pattern, 0, node_slots[l], rel_slot, false);
+        self.path_variable(pattern, 0, node_slots[from], rel_slot, !from_left);
         Ok(())
     }
 
@@ -1213,6 +1328,26 @@ impl Lowering<'_> {
             })
             .collect()
     }
+}
+
+/// The result of comparing two literals of the same kind (integers, strings, booleans); `None` for anything else, which is left
+/// to the executor (floats, mixed kinds, null).
+fn constant_cmp(op: CmpOp, a: &Value, b: &Value) -> Option<bool> {
+    let ord = match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::String(x), Value::String(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        _ => return None,
+    };
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    Some(match op {
+        CmpOp::Eq => ord == Equal,
+        CmpOp::Ne => ord != Equal,
+        CmpOp::Lt => ord == Less,
+        CmpOp::Gt => ord == Greater,
+        CmpOp::Le => ord != Greater,
+        CmpOp::Ge => ord != Less,
+    })
 }
 
 fn cmp(op: ComparisonOperator) -> Result<CmpOp, QueryError> {
