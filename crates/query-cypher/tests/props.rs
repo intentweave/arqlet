@@ -654,6 +654,19 @@ fn first_k(src: &mut Source) -> Outcome {
         let (Ok((a, ..)), Ok((b, ..))) = (a, b) else {
             return Err(format!("{with}\n  on {g:?}\n  failed"));
         };
+        // `LIMIT 1` straight after a variable-length step keeps the first path of a breadth-first search (#313, see
+        // `first_path_decision`): one of the rows of the full run, and a row exactly when the full run has one.
+        if k == 1
+            && !walk
+            && explain(&lowered(&with)?, &g, &BTreeMap::new()).contains("first path of a LIMIT 1")
+        {
+            if a.len() != b.len().min(1) || a.first().is_some_and(|row| !b.contains(row)) {
+                return Err(format!(
+                    "{with}\n  on {g:?}\n  limited: {a:?}\n  all:     {b:?}"
+                ));
+            }
+            continue;
+        }
         if a != b[..k.min(b.len())] {
             return Err(format!(
                 "{with}\n  on {g:?}\n  limited: {a:?}\n  all:     {b:?}"

@@ -1024,6 +1024,12 @@ def cases():
     add("path-34", "spike", "MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN p", "supported", lambda g: [[path_json(g, n[::-1], e[::-1])] for (n, e) in trails(g, "dee", ("FOLLOWS", "KNOWS"), 1, 2)], ["p"], payload=P, note="walked from the bound right end, the value still reads from the left node")
     add("path-35", "spike", "MATCH p = (a:Person {name: 'Dee'})-->(b) RETURN p", "supported", lambda g: [[path_json(g, n, e)] for (n, e) in trails(g, "dee", (), 1, 1)], ["p"], payload=P, note="one relationship, one hop, as a value")
     add("path-36", "spike", "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:FOLLOWS]->(b) RETURN a.name, p", "supported", lambda g: [[q["name"], path_json(g, *trails(g, "dee", ("FOLLOWS",), 1, 1)[0]) if q["id"] == "dee" else None] for q in people(g)], ["a.name", "p"], payload=P, note="null where the OPTIONAL MATCH found nothing")
+    # #313: LIMIT 1 on a variable-length path keeps the first path of a breadth-first search (a path of the fewest edges to
+    # the first end that fits), and the edges of a reach set read through a path variable. The oracle takes the minimum over
+    # every trail it enumerates depth first, and the union of their edges, not the engine's search.
+    add("path-37", "spike", "MATCH p = (a:Person {name: 'Dee'})-[*1..4]-(b:Person {name: 'Cid'}) RETURN length(p) AS l LIMIT 1", "supported", lambda g: [[min(len(e) for (n, e) in trails(g, "dee", (), 1, 4, "both") if n[-1] == person_id(g, "Cid"))]], ["l"], payload=P, note="LIMIT 1 on a path in both directions: a path of the fewest edges between the two ends (#313), whichever one the search takes")
+    add("path-38", "spike", "MATCH p = (a:Person {name: 'Dee'})-[*1..3]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted({x for (n, e) in trails(g, "dee", (), 1, 3, "both") for x in e})], ["i"], ordered=True, payload=P, note="the edges of a reach set through the path variable: the same as UNWIND r (#313)")
+    add("path-39", "spike", "MATCH p = (a:Person {name: 'Dee'})-[*0..3]->(b) UNWIND relationships(p) AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len({x for (n, e) in trails(g, "dee", (), 0, 3) for x in e})), ["c"], payload=P, note="the same, counted, out direction with a minimum of 0")
     return C
 
 
