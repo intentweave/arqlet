@@ -677,10 +677,11 @@ fn weighted_inversions(
     }
     lows.clear();
     lows.extend(pairs.iter().map(|p| p.1));
-    lows.sort_by(f64::total_cmp);
+    lows.sort_unstable_by(f64::total_cmp);
     lows.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
     let rank_of = |v: f64| lows.partition_point(|&x| x < v - 1e-12);
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Unstable: equal places land in one group below, whatever their order.
+    pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     tree.clear();
     tree.resize(lows.len() + 1, 0);
     let add = |tree: &mut Vec<usize>, mut i: usize, w: usize| {

@@ -372,11 +372,6 @@ fn boundaries_of(sections: &[Section]) -> Vec<Boundary> {
         .collect()
 }
 
-fn between(value: &Lane, a: &Lane, b: &Lane) -> bool {
-    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-    lo < value && value < hi
-}
-
 /// The slots of a channel's assignments taken in `order`: each the lowest above every earlier one whose lane range (closed)
 /// overlaps its own, as a scan over the earlier ones finds it, by a range query over the lanes.
 pub(crate) fn slots_in_order(assignments: &mut [Assignment], order: &[usize]) -> usize {
@@ -413,57 +408,95 @@ pub(crate) fn slots_in_order(assignments: &mut [Assignment], order: &[usize]) ->
 
 pub(super) fn channel(area: String, rank: usize, mut assignments: Vec<Assignment>) -> Channel {
     assignments.sort_by(|a, b| a.edge.cmp(&b.edge));
+    let n = assignments.len();
+    // The lanes of the assignments as ranks among the channel's own lanes (the same order), so that the pair loop below,
+    // quadratic in the channel's assignments, compares integers: `from`, `to` and the closed range `(lo, hi)` of each.
+    let mut lanes: Vec<&Lane> = assignments.iter().flat_map(|a| [&a.from, &a.to]).collect();
+    lanes.sort_unstable();
+    lanes.dedup();
+    let lane_rank = |l: &Lane| lanes.binary_search(&l).expect("a lane of the channel") as u32;
+    let ends: Vec<[u32; 4]> = assignments
+        .iter()
+        .map(|a| {
+            let (f, t) = (lane_rank(&a.from), lane_rank(&a.to));
+            [f, t, f.min(t), f.max(t)]
+        })
+        .collect();
+    drop(lanes);
     let mut dependencies = Vec::new();
     let mut crossings = 0;
-    for (i, a) in assignments.iter().enumerate() {
-        for (j, b) in assignments.iter().enumerate().skip(i + 1) {
-            crossings += usize::from(a.from.cmp(&b.from) != a.to.cmp(&b.to));
-            let cost = |a: &Assignment, b: &Assignment| {
-                usize::from(between(&a.to, &b.from, &b.to))
-                    + usize::from(between(&b.from, &a.from, &a.to))
-            };
+    for (i, &[fa, ta, loa, hia]) in ends.iter().enumerate() {
+        for (j, &[fb, tb, lob, hib]) in ends.iter().enumerate().skip(i + 1) {
+            crossings += usize::from(fa.cmp(&fb) != ta.cmp(&tb));
+            // cost(a, b) = between(a.to, b's range) + between(b.from, a's range), and cost(b, a) likewise.
+            let ab = usize::from(lob < ta && ta < hib) + usize::from(loa < fb && fb < hia);
+            let ba = usize::from(loa < tb && tb < hia) + usize::from(lob < fa && fa < hib);
             // As `u32`: half the room of a pair of `usize`, and a channel's assignments are far fewer than 2^32.
-            match cost(a, b).cmp(&cost(b, a)) {
+            match ab.cmp(&ba) {
                 std::cmp::Ordering::Less => dependencies.push((i as u32, j as u32)),
                 std::cmp::Ordering::Greater => dependencies.push((j as u32, i as u32)),
                 std::cmp::Ordering::Equal => {}
             }
         }
     }
-    let mut incoming = vec![Vec::new(); assignments.len()];
-    let mut outgoing = vec![Vec::new(); assignments.len()];
+    // The dependency graph in two compressed lists: `incoming` of each node (in the order of `dependencies`), `outgoing`
+    // likewise, as offsets into one array each.
+    let mut incoming_at = vec![0usize; n + 1];
+    let mut outgoing_at = vec![0usize; n + 1];
     for &(a, b) in &dependencies {
-        incoming[b as usize].push(a as usize);
-        outgoing[a as usize].push(b as usize);
+        outgoing_at[a as usize + 1] += 1;
+        incoming_at[b as usize + 1] += 1;
     }
-    let mut indegree: Vec<_> = incoming.iter().map(Vec::len).collect();
-    let mut remaining: BTreeSet<usize> = (0..assignments.len()).collect();
-    let mut ready: BTreeSet<usize> = remaining
-        .iter()
-        .copied()
-        .filter(|&i| indegree[i] == 0)
+    for i in 0..n {
+        outgoing_at[i + 1] += outgoing_at[i];
+        incoming_at[i + 1] += incoming_at[i];
+    }
+    let mut incoming = vec![0u32; dependencies.len()];
+    let mut outgoing = vec![0u32; dependencies.len()];
+    {
+        let (mut ni, mut no) = (incoming_at.clone(), outgoing_at.clone());
+        for &(a, b) in &dependencies {
+            incoming[ni[b as usize]] = a;
+            ni[b as usize] += 1;
+            outgoing[no[a as usize]] = b;
+            no[a as usize] += 1;
+        }
+    }
+    let mut indegree: Vec<usize> = (0..n)
+        .map(|i| incoming_at[i + 1] - incoming_at[i])
         .collect();
-    let mut order = Vec::new();
+    // `remaining` as flags plus the lowest index not yet taken; `ready` the nodes without incoming dependencies, lowest first.
+    let mut remaining = vec![true; n];
+    let mut lowest = 0;
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<u32>> = (0..n as u32)
+        .filter(|&i| indegree[i as usize] == 0)
+        .map(std::cmp::Reverse)
+        .collect();
+    let mut order = Vec::with_capacity(n);
     let mut broken = Vec::new();
-    while !remaining.is_empty() {
-        let next = if let Some(next) = ready.pop_first() {
-            next
+    for _ in 0..n {
+        let next = if let Some(std::cmp::Reverse(next)) = ready.pop() {
+            next as usize
         } else {
-            let next = *remaining.first().expect("nonempty channel");
+            while !remaining[lowest] {
+                lowest += 1;
+            }
+            let next = lowest;
             broken.extend(
-                incoming[next]
+                incoming[incoming_at[next]..incoming_at[next + 1]]
                     .iter()
-                    .filter(|a| remaining.contains(a))
-                    .map(|&a| (a as u32, next as u32)),
+                    .filter(|&&a| remaining[a as usize])
+                    .map(|&a| (a, next as u32)),
             );
             next
         };
-        remaining.remove(&next);
-        for &to in &outgoing[next] {
-            if remaining.contains(&to) {
+        remaining[next] = false;
+        for &to in &outgoing[outgoing_at[next]..outgoing_at[next + 1]] {
+            let to = to as usize;
+            if remaining[to] {
                 indegree[to] -= 1;
                 if indegree[to] == 0 {
-                    ready.insert(to);
+                    ready.push(std::cmp::Reverse(to as u32));
                 }
             }
         }
@@ -718,6 +751,115 @@ mod tests {
     use super::*;
     use crate::layered_plan::AreaPlan;
     use serde_json::json;
+
+    /// The pair loop and the order of `channel` as they were before the lanes were compared as ranks (lane by lane, with
+    /// ordered sets): the reference of the equivalence test below.
+    fn channel_reference(area: String, rank: usize, mut assignments: Vec<Assignment>) -> Channel {
+        fn between(value: &Lane, a: &Lane, b: &Lane) -> bool {
+            let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+            lo < value && value < hi
+        }
+        assignments.sort_by(|a, b| a.edge.cmp(&b.edge));
+        let mut dependencies = Vec::new();
+        let mut crossings = 0;
+        for (i, a) in assignments.iter().enumerate() {
+            for (j, b) in assignments.iter().enumerate().skip(i + 1) {
+                crossings += usize::from(a.from.cmp(&b.from) != a.to.cmp(&b.to));
+                let cost = |a: &Assignment, b: &Assignment| {
+                    usize::from(between(&a.to, &b.from, &b.to))
+                        + usize::from(between(&b.from, &a.from, &a.to))
+                };
+                match cost(a, b).cmp(&cost(b, a)) {
+                    std::cmp::Ordering::Less => dependencies.push((i as u32, j as u32)),
+                    std::cmp::Ordering::Greater => dependencies.push((j as u32, i as u32)),
+                    std::cmp::Ordering::Equal => {}
+                }
+            }
+        }
+        let mut incoming = vec![Vec::new(); assignments.len()];
+        let mut outgoing = vec![Vec::new(); assignments.len()];
+        for &(a, b) in &dependencies {
+            incoming[b as usize].push(a as usize);
+            outgoing[a as usize].push(b as usize);
+        }
+        let mut indegree: Vec<_> = incoming.iter().map(Vec::len).collect();
+        let mut remaining: BTreeSet<usize> = (0..assignments.len()).collect();
+        let mut ready: BTreeSet<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&i| indegree[i] == 0)
+            .collect();
+        let mut order = Vec::new();
+        let mut broken = Vec::new();
+        while !remaining.is_empty() {
+            let next = if let Some(next) = ready.pop_first() {
+                next
+            } else {
+                let next = *remaining.first().expect("nonempty channel");
+                broken.extend(
+                    incoming[next]
+                        .iter()
+                        .filter(|a| remaining.contains(a))
+                        .map(|&a| (a as u32, next as u32)),
+                );
+                next
+            };
+            remaining.remove(&next);
+            for &to in &outgoing[next] {
+                if remaining.contains(&to) {
+                    indegree[to] -= 1;
+                    if indegree[to] == 0 {
+                        ready.insert(to);
+                    }
+                }
+            }
+            order.push(next);
+        }
+        let tracks = slots_in_order(&mut assignments, &order);
+        Channel {
+            area,
+            rank,
+            assignments,
+            dependencies: std::sync::Arc::new(dependencies),
+            broken_dependencies: std::sync::Arc::new(broken),
+            order,
+            tracks,
+            crossings,
+        }
+    }
+
+    #[test]
+    fn the_channel_of_ranked_lanes_equals_the_lane_by_lane_reference() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        // Few lanes against many assignments: ties of lanes, equal ranges and cyclic dependencies all occur.
+        for round in 0..300 {
+            let lanes = 2 + next(9);
+            let count = next(40) as usize;
+            let lane = |v: u64| Lane {
+                element: (v / 3) as usize,
+                port: (v % 3) as usize,
+            };
+            let assignments: Vec<Assignment> = (0..count)
+                .map(|k| Assignment {
+                    edge: format!("e{}", (k * 7 + round) % 97),
+                    from: lane(next(lanes)),
+                    to: lane(next(lanes)),
+                    slot: 0,
+                })
+                .collect();
+            assert_eq!(
+                channel("a".into(), 1, assignments.clone()),
+                channel_reference("a".into(), 1, assignments),
+                "round {round}"
+            );
+        }
+    }
 
     fn graph(mut nodes: serde_json::Value, mut edges: serde_json::Value) -> Graph {
         for node in nodes.as_array_mut().unwrap() {
