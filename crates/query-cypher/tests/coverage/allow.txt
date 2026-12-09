@@ -19,3 +19,6 @@ family=limit-is-a-prefix tier=nightly # finding: a query with LIMIT counts more 
 family=shortest-vs-order-limit-1 # walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPath is the fast spelling and the refusal or hint a user needs
 plan=shortest class=budget hi=unbounded tier=nightly # walk: allShortestPaths without a depth bound returns one row per pair of nodes of a component (and per path): the rows limit at 100k nodes, by what the query means (about 420 steps per node, linear)
 family=reversed-direction start=any end=any tier=nightly # walk: with neither end pinned the two spellings start at different nodes, and a LIMIT that stops the search early costs what the first start nodes happen to give
+plan=shortest class=budget dir=both tier=nightly # walk: a shortest path in both directions with both ends free returns one row per pair of nodes of a component (and per path): the rows limit at 100k nodes, by what the query means (about 480 steps per node, linear)
+plan=walk why=an-operation-after-the hi=unbounded class=budget tier=nightly # finding: the fused edge reach (UNWIND of the edges of the paths) is not used inside OPTIONAL MATCH
+plan=walk why=an-operation-after-the hi=unbounded class=heavy tier=nightly # finding: the fused edge reach (UNWIND of the edges of the paths) is not used inside OPTIONAL MATCH
