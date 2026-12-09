@@ -327,6 +327,8 @@ pub struct Tweak {
     pub rels_via_path: bool,
     /// Without `SKIP` and `LIMIT`.
     pub no_limit: bool,
+    /// The bound end of a shortest path as `WHERE b.id = 'n3'` instead of `{id: 'n3'}` (#429).
+    pub end_in_where: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -454,6 +456,7 @@ impl Case {
             }
             match kind {
                 "label" => format!("({name}:{label})"),
+                "bound" if t.end_in_where && name == "b" && shortest => format!("({name})"),
                 "bound" => format!("({name} {{id: '{bound}'}})"),
                 _ => format!("({name})"),
             }
@@ -475,6 +478,9 @@ impl Case {
         };
         let list = if has_p { "relationships(p)" } else { "r" };
         let mut conds: Vec<String> = Vec::new();
+        if t.end_in_where && shortest && self.get(END) == "bound" {
+            conds.push("b.id = 'n3'".to_string());
+        }
         match self.get(FILTER) {
             "prop" => conds.push("b.w >= 1".to_string()),
             "exists" => conds.push("EXISTS { MATCH (b)-[:K]->() }".to_string()),

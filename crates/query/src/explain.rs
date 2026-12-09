@@ -144,13 +144,13 @@ impl Cx<'_> {
                     let (name, how) = if sh.all {
                         (
                             "AllShortestPaths",
-                            "all paths of the minimal length, in the order of the parents from the end",
+                            "all paths of the minimal length, each once",
                         )
                     } else {
-                        ("ShortestPath", "one path, the first parent at every node")
+                        ("ShortestPath", "one path of the minimal length")
                     };
                     let stops = if x.to_bound {
-                        "stops at the level of the end node"
+                        "from both ends, the smaller frontier first, stops where they meet; rows that share an end read one search"
                     } else {
                         "one search from the start over everything it reaches, a free end node"
                     };

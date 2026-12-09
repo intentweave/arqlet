@@ -307,6 +307,18 @@ requests.push(
   ['overview filling the top level', {op: 'overview', graph: large, start: {...cutStart, fillTop: true}}],
   ['overview filling by id', {op: 'overview', graph: large, start: {nodes: cutPlaces, fill: packedIds.slice(0, 5)}}],
 );
+// A node budget (#490): the largest containers open level by level, the rest is collapsed (a disc for its content, its edges lifted);
+// 4 threads, with edge data, a container opened by `expand`, more roots than the budget, and a refinement continued by id.
+const budgeted = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'overview', graph: large, nodeBudget: 400}), maxBuffer: 1 << 30}).toString()).overview;
+const budgetedPlaces = Object.fromEntries(budgeted.ids.map((id, i) => [id, {x: budgeted.x[i], y: budgeted.y[i], r: budgeted.r[i],
+  ...(budgeted.parent[i] >= 0 ? {parent: budgeted.ids[budgeted.parent[i]]} : {})}]));
+requests.push(
+  ['overview within a node budget', {op: 'overview', graph: large, nodeBudget: 400}],
+  ['overview within a node budget, edge data, 4 threads', {op: 'overview', graph: large, nodeBudget: 400, edgeData: true, threads: 4}],
+  ['overview within a node budget, one container opened', {op: 'overview', graph: large, nodeBudget: 400, expand: [budgeted.ids[budgeted.cut.collapsed[0]], 'nope']}],
+  ['overview within a node budget below the roots', {op: 'overview', graph: large, nodeBudget: 3, edgeData: true}],
+  ['overview refined from a node budget, continued by id', {op: 'overview', graph: large, nodeBudget: 2000, start: {nodes: budgetedPlaces, carry: true}}],
+);
 // Switching between two partitions from the old places (#239): the leaves of every container in groups of the host,
 // then dealt otherwise and carried (4 threads, and within a budget that runs out; Louvain divides the large groups).
 const leaves = large.nodes.filter(n => !containers.has(n.id));

@@ -826,6 +826,10 @@ export interface OverviewSession {
     nodeId: string | string[],
     init?: {hops?: number; direction?: 'out' | 'in' | 'both'; edgeKinds?: string[]},
   ): Promise<ReadAnswer<GraphNeighbourhood>>;
+  /** Provisional (#490): `open` in pictures (`overviewProgressively`): the first within a node budget, then refinements; a later request of this session ends it. */
+  openProgressively(graph: Graph, request?: OverviewSessionRequest, init?: ProgressiveOverviewInit): Promise<OverviewAnswer>;
+  /** Provisional (#490): `layOut` in pictures (`overviewProgressively`). */
+  layOutProgressively(request?: OverviewSessionRequest, init?: ProgressiveOverviewInit): Promise<OverviewAnswer>;
   /** The last overview, or null. */
   readonly overview: OverviewAnswer['overview'] | null;
   /** Whether the graph stays in the engine. */
@@ -833,6 +837,49 @@ export interface OverviewSession {
   /** Ends the session and frees the graph in the engine. */
   close(): Promise<void>;
 }
+
+/**
+ * Provisional (#490): what `overviewProgressively` tells about each picture.
+ */
+export interface OverviewPictureInfo {
+  /** 0 for the first (cheapest) picture. */
+  step: number;
+  /** The whole overview: no node budget was left to cut (the last picture, or an earlier one the budget did not cut). */
+  final: boolean;
+  /** The nodes the picture shows, and how many the whole hierarchy has. */
+  shown?: number;
+  total?: number;
+}
+
+/** Provisional (#490): the options of `overviewProgressively` and of the sessions' `openProgressively` / `layOutProgressively`. */
+export interface ProgressiveOverviewInit {
+  /**
+   * The node budgets of the pictures before the whole one, in order (default `[2000]`: a picture of at most 2000 nodes, then the
+   * whole overview). Each is an `OverviewRequest.nodeBudget`; the whole picture follows the last one.
+   */
+  budgets?: number[];
+  /** Called with every accepted picture, the first one as soon as it is there. */
+  onPicture?(answer: OverviewAnswer, info: OverviewPictureInfo): void;
+  /** Return false to drop the remaining pictures (the call then answers `{ok: false, stale: true}`). Default: always true. */
+  isCurrent?(): boolean;
+  /**
+   * Whether to send `refines` (the layout version of the picture before) with every refinement, so the engine refuses it when its
+   * session has accepted another overview since. Default true; sessions without an engine-side session set it false.
+   */
+  versioned?: boolean;
+}
+
+/**
+ * Provisional (#490): an overview in pictures: a first one within a node budget (`nodeBudget`; the rest below collapsed containers is
+ * listed in the answer's `cut`), then refinements that continue by id (`start: {carry: true}`) up to the whole overview. `layOut` answers
+ * one overview request (an overview session's `layOut`, a lens view's `overview`). Resolves with the last accepted answer, or the first
+ * refused one (a stale refinement answers `stale: true`). Works the same on the WASM engine, the native adapter and a backend.
+ */
+export function overviewProgressively(
+  layOut: (request: OverviewSessionRequest) => Promise<OverviewAnswer>,
+  request?: OverviewSessionRequest,
+  init?: ProgressiveOverviewInit,
+): Promise<OverviewAnswer>;
 
 /** Creates an overview session on an engine `run`; `resident` as for `createSession`. */
 export function createOverviewSession(
