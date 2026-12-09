@@ -1,18 +1,40 @@
 # ADR 0041: Revisions as versions: readers on a published revision, one writer building the next beside it
 
 Date: 2026-12-09.
-Status: proposed. A design for the owner's decision; nothing is built. Provisional throughout.
+Status: proposed. The direction was reviewed by the owner (decisions on the open questions are recorded in section 10); nothing is built. Provisional throughout.
 Issues: [#491](https://github.com/intentweave/arqlet/issues/491) (reads wait behind a slow read), [#487](https://github.com/intentweave/arqlet/issues/487)
 (write path for bounded views, `change` and `queryWrite`), [#477](https://github.com/intentweave/arqlet/issues/477) (in-place removals, moves,
 `changeEdges`), [#249](https://github.com/intentweave/arqlet/issues/249) (throughput at ~1M, step 7: views per revision), [#488](https://github.com/intentweave/arqlet/issues/488)
-(memory per lens).
+(memory per lens), [#474](https://github.com/intentweave/arqlet/issues/474) (in-place patch, the undo log), [#446](https://github.com/intentweave/arqlet/issues/446)
+(storage adapter), [#447](https://github.com/intentweave/arqlet/issues/447) and [#448](https://github.com/intentweave/arqlet/issues/448) (open ends, partial graphs), [#475](https://github.com/intentweave/arqlet/issues/475)
+and [#425](https://github.com/intentweave/arqlet/issues/425) (view descriptor, lens in it), [#493](https://github.com/intentweave/arqlet/issues/493) (the batch writer), [#314](https://github.com/intentweave/arqlet/issues/314) (interned ids, CSR).
 
 Related: [ADR 0019](0019-engine-interface.md) (sessions, revisions), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (change log, write path W1),
 [ADR 0024](0024-concurrent-sessions-in-a-backend.md), [ADR 0030](0030-native-node-adapter.md) (sessions on libuv's pool),
 [ADR 0032](0032-partial-graph-sessions.md) (partial-graph sessions), [ADR 0033, addendum: concurrent reads](0033-addendum-concurrent-reads.md) (#353, #408),
 [ADR 0039](0039-cypher-writes-write-through.md) (writes as one change), [ADR 0040](0040-local-patch-path.md) (local patch path).
 
-## The design in one paragraph
+## Overview: two levels and a batch writer
+
+The use cases behind this ADR, stated generically:
+
+- **Read path.** The data lives in a persistent store (a relational database with a generic entity-relationship schema, the payload as `jsonb`, GIN
+  indexes). It is served by stateless server pods that scale on demand (Kubernetes), with precomputed lenses and interactively changed views,
+  and many sessions running in parallel.
+- **Write path.** Separate from the read path and multi-stage, and it can produce large graphs. It writes first into the in-memory graph store, so that
+  the expensive work in the persistent store (hashing, vectorisation) is not triggered on every write. Fast repeated writes must not create a
+  revision each; the store gets one consolidated change.
+
+The design has three parts, in the order in which they are needed:
+
+1. **Level 1** (sections 2 to 5): within one session or instance, MVCC with a single writer. Readers are never blocked; the writer publishes by a pointer swap.
+2. **The batch writer** (section 6): `begin`, `write`..., `commit` or `abort`. Many writes, one revision, one net change.
+3. **Level 2** (section 7): several readers and writers over a shared immutable base, each with a small overlay of its own; commit is optimistic against the
+   base revision. Level 2 is the "base plus delta overlay with compaction" approach (section 9, approach 3), with commit as compaction.
+
+Level 1 is the foundation and stands without the other two. The batch writer needs only the sole-owner in-place path and a net-change computation.
+
+## Level 1 in one paragraph
 
 Every write produces a new revision. A reader takes the current revision (`Arc<Revision>`) under a lock that is held for one clone of an `Arc`,
 and then reads it for as long as it likes: nothing ever changes it. A writer (one at a time) builds the next revision beside the current one,
@@ -96,7 +118,7 @@ So there are two ways to resolve it: keep readers out while a writer edits (toda
 when someone else holds the old data* (this ADR). The second needs sharing at a grain finer than the structure; `Arc::make_mut` on a
 `Vec<Node>` of 1M entries clones 130 MB.
 
-## 2. The design
+## 2. Level 1: the design within one session
 
 ```rust
 // Provisional sketch, not an API.
@@ -184,7 +206,7 @@ published pointer itself holds a reference, so *the writer is never the sole own
 node list on every write, readers or not. At 1M that is 130 MB for the nodes alone, against 5 to 16 ms today.
 
 Therefore step A keeps today's in-place path as a *hybrid*: the writer takes the in-place path when `Arc::strong_count` of the revision is 1
-(no reader holds it; checked under the `published` lock, which the in-place edit holds for the take only, see section 6, step a) and the
+(no reader holds it; checked under the `published` lock, which the in-place edit holds for the take only, see section 8, step a) and the
 copy-on-write path otherwise. That keeps today's cost when no one reads, and makes the cost with readers O(structure) instead of
 "readers wait". It is a stepping stone, not the end state: in the end state there is no in-place path and no `strong_count` test.
 
@@ -231,7 +253,7 @@ a sweep (`patch_stream`, `concurrent-reads.mjs`), not a claim.
   would receive a `NodeView` that iterates chunks, or a contiguous copy of the *view's* nodes (bounded, 11k) which they already work on.
   Nothing in layout needs the 1M-node list as one slice if it runs on the view; whole-source code paths (validate, index build, query scan)
   iterate chunk by chunk. This is the point where the design touches much code (all uses of `Graph::nodes` as a `Vec`); it is why chunking is
-  staged last and measured before it lands (section 6, step d).
+  staged last and measured before it lands (section 8, step d).
 - A chunk copy clones `K` nodes with four strings each (about 4 000 allocations at K = 1 024). Interned ids (ADR 0019, decision 4; `ids::Table`
   already avoids the id copies in the index) or `Arc<str>` fields would cut that; this ADR does not depend on it.
 - Removals and moves (#477) renumber positions today: an O(graph) rewrite of every chunk after the removed entry, which defeats the sharing. They need
@@ -245,7 +267,7 @@ a sweep (`patch_stream`, `concurrent-reads.mjs`), not a claim.
 For the common write (add nodes and edges, change properties/labels) at 1M: spine copies (about 25 KB), the touched chunks of nodes, edges, `parent`, `container`,
 `ends`, `children`, `degree` (about 0.4 MB at K = 1 024), a new tail on the id tables, a new overlay layer on the query index, a new `Revision`
 header, and the view-side work (selection, layout, drawing: bounded by `limit`, independent of the source). The old revision stays whole for
-its readers. Time is not claimed: that needs the sweep of section 6.
+its readers. Time is not claimed: that needs the sweep of section 8.
 
 ## 4. Interaction with caches
 
@@ -358,7 +380,97 @@ drops its `Arc`.
 - The in-place path of #474, which took a long time to make byte-identical, is retired in the end state, replaced by the same edits on a chunk
   that the writer owns after `Arc::make_mut`; the twin tests in `patch/fast_tests.rs` (stream and session twins) stay as the oracle.
 
-## 6. Staging
+## 6. The batch writer: `begin`, `write`..., `commit` or `abort`
+
+The write path of the second use case writes many times in quick succession (stages of a pipeline, a large import in parts) and wants one consolidated
+change at the end. One revision per write would make each write pay for a new `Revision` header, spine copies, a layout, a scene and carried caches, and
+would hand the persistent store a stream of changes of which many cancel out. Issue: [#493](https://github.com/intentweave/arqlet/issues/493).
+
+**Operations** (provisional names; each is a `dispatch` operation, so it runs in all three deployment modes):
+
+- `begin`: the writer takes the `writer` mutex and remembers the **start revision** (the published `Arc<Revision>`). A session has at most one open batch.
+- `write` (`patch`, `payload`, `change`, `queryWrite`) inside a batch: applied **in place** to the batch's private state, with no revision per write, and with
+  no layout, scene or index work per write: the same effect as `layout: "defer"` today (#294), and no `Revision` is made. The checks that
+  today run per write stay (ids exist or not, parents, validation of what is added).
+- `commit`: builds **one** revision from the batch state (the layout runs once, caches carried once), publishes it by the pointer swap, and returns the
+  **net change** against the start revision.
+- `abort`: drops the batch. When the writer is the sole owner of the structures it edited (no reader holds the start revision's data), the batch edited them
+  where they are and `abort` uses the undo log of #474 (`Undo`: replaced nodes, flipped containers, counts, tables as they were); otherwise the batch worked on
+  copies (chunks, after step d) and `abort` is simply "do not publish". Both end with the published revision as it was.
+
+**Readers during a batch.** They keep reading the last published revision (the start revision, until `commit`). They are never blocked by the batch, for
+as long as it takes.
+
+**Intermediate stages may read the uncommitted state.** A pipeline stage that runs inside the batch (the writer's own session handle) can
+read the batch state: `query`, `neighbourhood`, `details` against the working graph. These reads see the batch only; nobody else does. They are not answers of a published
+revision, and the optional revision field of section 10, decision 1 says `batch` for them.
+
+**The net change.** At `commit` the answer carries the difference between the start revision and the committed one, as a `GraphPatch` plus a content
+`payload` (the form `change` already takes, ADR 0039), computed so that **writes that cancel out vanish**: a node added and removed in the batch is not
+in it; a property set to a value and back to the original is not in it; a node changed twice appears once with the final values; an edge added and
+removed is absent. This is what goes to the persistent store, once. It is computed from the batch's own record of touched entities
+(the ids written, added or removed; the record doubles as the dirty set of the overlay in section 7): for each touched entity, compare the final state with its
+state in the start revision. Cost O(touched), not O(graph). The change log (`changes::ChangeLog`, ADR 0023) gets **one group** per commit, with one
+sequence number, so replicas and `changesSince` see the consolidated change.
+
+**Why this is cheap.** The batch is the sole-owner in-place path of #474/#249 with an undo log, extended from "one patch" to "a series of writes" and
+with the layout deferred; the net change is the new part. In the end state (step d, chunked tables) the in-place edits of a batch are `Arc::make_mut` on
+chunks the batch owns after their first touch (a chunk is copied once per batch, not once per write), and abort is the drop of the batch.
+
+**To settle in the issue.** Whether a second `begin` blocks or is refused (writers serialise today; the backend's time limit per message,
+ADR 0024, means a long batch needs a limit of its own); what a crash does (the batch is lost with the process, as a session is today); a limit on the batch
+state in bytes; and whether the layout at `commit` may be deferred as well (`layoutMode: "onDemand"`).
+
+## 7. Level 2: several readers and writers over a shared base
+
+Level 1 gives one writer per instance. The read path of the first use case runs many instances (pods) and many sessions on them, and the write path of the
+second runs beside it and separately. Level 2 adds what is missing without a second writer inside one instance: **several write paths are several overlays or
+instances, not several writers inside one instance.**
+
+**The base.** An immutable **base** per source revision: the source graph (chunked tables, index, tree, the precomputed lenses) as one `Arc<Base>`
+within a process. It comes from a precomputed snapshot or is loaded through the storage adapter (#446; partial loads, #448, are bases that are scoped
+and have open ends, #447). Many sessions share one base: that is already the shape of ADR 0033 (views over a shared source `Arc<Graph>`), here with a
+revision number on the base. Across processes the base can later be shared through `mmap` of the binary snapshot (not designed here; the in-memory layout would
+have to be stable and position-based, which interned ids (#314) and chunked tables are).
+
+**Read sessions hold a small overlay.** A session over a base keeps only its **view state** (the view descriptor, #475 and #425: toggles, filter,
+direction, lens definition) and what is derived from it (the drawing, view-sized: about 11k nodes and 22k routes at any source size, section 3.1).
+The source is not copied: a lens costs its view, not a copy of the source (#488).
+
+**Writers hold a private overlay.** A writer (a batch of section 6, or a long-lived write path) holds its **staged changes** over the base revision it
+started from: the touched chunks and tombstones of the chunked tables, the tails of the id tables, the index's overlay layer. Reads inside the writer see base plus overlay;
+nobody else does.
+
+**Commit is optimistic against the base revision, like rebasing a branch.**
+
+1. A writer commits with the base revision it started from and its net change (section 6).
+2. If the base is still current, the commit publishes the new base revision: base plus the overlay folded in. **Commit is compaction.**
+3. If another writer committed first, the **first commit wins**; the later one **re-applies its net change onto the new base**. A conflict arises only
+   when the same entity changed on both sides, found by a **version or hash check per entity** (the entity's version at the writer's base against its version in
+   the current base; a content hash where there is no version). **Disjoint subgraphs never conflict**, and a rebase without a conflict publishes without
+   re-running anything outside the net change.
+4. The conflict policy is a **product decision**: reject and retry (the default of the engine), last-writer-wins per field, or domain
+   resolution (a callback of the host). The engine detects and reports the conflicting entities; the host's policy decides (section 10, question 10).
+
+This reuses the checks that exist (`expectedRevision`, `expectedSequence`, `expectedSourceRevision` of ADR 0039) and adds a per-entity version: `revisionKey`
+(#354) is a whole-graph key; a per-entity version is new data (a counter per node and edge in a chunked column, or the hash of the entity's content;
+to be settled against what the persistent store keeps for the same purpose).
+
+**Stateless pods.** A pod holds no authority: it rebuilds a session from **the base revision plus the view descriptor** (#475, #425): get the base for
+revision R, apply the descriptor, lay out the view. Two pods given the same pair give the same answers (the answer depends on the revision and the
+descriptor only). Scaling pods needs no migration of session state; a session that moves to another pod rebuilds its view from the descriptor (one
+layout of the view, bounded by `limit`).
+
+**Warm start.** From a **precomputed binary snapshot per source revision, including the lenses**, not from the persistent store's rows. A snapshot is
+what `export` produces today (a `Snapshot` with its source graph); the precomputed form adds the structure and the index so that a pod does not
+rebuild them (in the 2026-11-18 measurements of #249: import 10.6 s at 1M, a session toggle 2.5 s, 1.6 GiB per session; the point is not to pay them per pod).
+A write path commits the consolidated change to the persistent store, and a producer builds the next base revision off the request path, from the
+store or from the committed in-memory revision. Which of the two is the source for the next base is the storage adapter's contract (#446), not decided here.
+
+**What level 2 does not do.** No distributed consensus, no several writers in one instance, no merging of conflicting values by the engine. The
+persistent store remains the authority between processes; the in-memory base is a derived, replaceable copy of it plus the changes not yet written.
+
+## 8. Staging
 
 Each step lands alone, with the default fingerprints byte-identical (`benchmarks/results/fingerprints-20261207-default-0.14.0.jsonl` and
 the others named in CLAUDE.md, "Layout options"), the tests green (`cargo test --workspace --locked`, in `ci-test` once for overflow), output identical for any thread
@@ -388,13 +500,28 @@ Steps (a) to (c) change no data structure's layout; (d) and (e) do.
   build, the layout of a 10 000-node view and a query scan, native and WASM, against the `Vec`; K chosen by sweep. Fingerprints identical at every substep.
 - **(e) Bounded views on the same path (#487 step 3).** The selection and the restricted view of a bounded session are updated from the write's delta
   (`next_selection`, `restrict`) with no scan of the source; `full_graph` is a chunked graph shared between revisions; `stage_bounded` and its clone go.
-  The one step that changes view logic, not only storage; it must give the same selection as the rescan for every write (the existing deferred and
+  Comes after (d) (owner's order). The one step that changes view logic, not only storage; it must give the same selection as the rescan for every write (the existing deferred and
   immediate twin tests), with `limit` rules unchanged. Gate: fingerprints of bounded views, the bounded-edits sweep.
+
+- **(b2) The batch writer (#493).** `begin`, `write`, `commit`, `abort` and the net change (section 6). It can come right after (b): it needs only the
+  sole-owner in-place path of #474 with its undo log (extended to a series of writes, layout deferred) and the net-change computation. Readers read the
+  published revision during a batch. Gate: a batch of writes ends in one revision and one change-log group; the net change of writes that cancel out is empty;
+  `abort` restores the session byte for byte (the twin tests of `patch/fast_tests.rs` extended to batches); fingerprints identical.
 
 (a) to (c) can ship without (d); then writes are O(structure) when a reader holds the revision, in-place otherwise, and reads never wait for a
 write. (d) is where "O(change × chunk) and not O(graph)" starts to hold with readers present.
 
-## 7. Alternatives considered
+**Level 2, later steps** (each needs (d); all provisional, to be split into issues when (d) is measured):
+
+- **(f) The immutable base per source revision (#446, #448, #475, #425).** `Arc<Base>` shared by sessions; sessions reduced to view state; a session rebuilt from
+  base revision plus view descriptor; the precomputed binary snapshot including lenses (warm start). Gate: two sessions built from the same pair answer
+  identically; memory per lens (#488) measured before and after.
+- **(g) Writer overlays and optimistic commit (#493, #446).** A private overlay per writer, per-entity versions, commit against the base revision, rebase of
+  the net change onto a newer base, conflicts reported by entity. Gate: disjoint writers never conflict; two writers on one entity conflict and the loser's net
+  change is returned intact; the policy hook is the host's.
+- **(h) Sharing the base across processes (`mmap`).** Only after (f) is measured and only if the per-pod memory of the base matters; not designed here.
+
+## 9. Alternatives considered
 
 **Keep the `RwLock`, with writers waiting for readers (the current design, #491's preferred option).** Fix the symptoms: build caches eagerly or
 under their own lock, size the libuv pool, encode outside the lock. It is cheap and keeps `detachable` and the in-place path as they are. It does
@@ -429,8 +556,9 @@ wrapper is a local change; the wrapper should exist so that this stays true.
    all of the layout code, and we need no concurrent writers. A bad fit here.
 3. **An immutable base with a delta overlay and compaction** (SQLite's WAL, with readers on a WAL mark and checkpoints; LSM trees). Writes are O(change); reads merge the
    base with the delta; compaction runs beside the readers. Chunked copy-on-write is close to this (the shared chunks are the base, the touched ones
-   the delta), and `ModelIndex` already is a CSR base with an overlay of rows. A read-side merge over a *separate* delta could be added later on top of the
-   design (for example for a long tail of tiny writes where copying a 130 KB chunk per write is too much); not proposed now.
+   the delta), and `ModelIndex` already is a CSR base with an overlay of rows. **Level 2 (section 7) is this approach**: an immutable base per source
+   revision, a private overlay per writer and a small overlay per read session, with **commit as compaction** (the overlay is folded into the next base
+   revision). Level 1 (chunked copy-on-write) is its in-process special case with the chunk as the unit.
 4. **Left-right or double buffering.** Two full copies, readers on one, the writer on the other, flip, replay the write on the second. Readers are wait-free
    and each write is O(change) twice, but memory doubles: 400 MB at 1M becomes 800 MB per session, and lenses (#488) would double again. Rejected for memory.
 5. **Keep the reader-writer lock with short critical sections.** The baseline above: simplest, and the state of things today.
@@ -438,25 +566,27 @@ wrapper is a local change; the wrapper should exist so that this stays true.
 Most embedded stores (SQLite, LMDB, Kuzu, LadybugDB) also have a single writer; so does this plan, and it matches the sequential acceptance of
 CLAUDE.md. Recommendation: 1, with 3 kept as a later option on top of it.
 
-## 8. Open questions for the owner
+## 10. Open questions: decisions of the owner's review, and what remains
 
-1. **Name the revision in read answers?** Today a read does not (it would change the bytes of every answer). With readers on older revisions it
-   would let a host see which revision it was answered from. Option: only on request (`withRevision: true`), default bytes unchanged.
-2. **Chunk size K and the unit of sharing.** Start at 1 024 entries? Or per container subtree (the unit of the layout) instead of by position? Position is simpler
-   and fits dense integer ids; subtree sharing fits locality of edits but needs stable subtree numbering.
-3. **Is `Content` (properties) part of the revision?** The ADR assumes yes (`Arc<Content>`, chunked like the graph, per-revision `content_revision`). The alternative is a
-   separate published pointer with its own number (as `contentRevision` already is), which lets a property write publish without a graph revision; at the price
-   of two pointers a read must take consistently.
-4. **Reads while a layout is pending (`layoutMode: "onDemand"`, #294).** Today `run_shared` refuses. Should the four reads (`query`, `neighbourhood`, `details`, `find`)
-   answer from the source graph of a revision whose drawing is behind (they read the graph, not the drawing), or does a pending revision stay unreadable?
-5. **A hybrid in-place path in step (a).** Is a possible 5 to 16 ms wait for a reader during the in-place edit acceptable until (d) lands, or should
-   (a) go without it and accept O(structure) copies on every write (130 to 410 MB at 1M, simpler, slower than today)?
-6. **Should WASM keep unchunked tables?** If chunking costs measurably in the browser, where there is no concurrency to gain, do we want a
-   compile-time choice (`K` infinite) or one type everywhere (one code path, one test matrix)?
-7. **Long readers.** A reader holding a revision for seconds pins it. Do we want a limit (a revision older than N writes is "expired" for new
-   long reads), a count in `heap_estimate`, or just document it? And do `keep`/`recall` marks (#148, `kept: Vec<(u64, Snapshot)>`) become cheap
-   revisions held by `Arc`, with their own limit?
-8. **Order of work against #477 and #487.** #487 step 3 (bounded views incremental) is useful independently of this ADR and could land first
-   (step e before d with unchunked tables). Do you want it that way?
-9. **Interned ids.** Chunk copies clone four strings per node. Do interned ids (ADR 0019 decision 4) come before step (d2), or is the clone cost accepted
-   until measured?
+Decisions from the owner's review of the first draft (numbers as in that draft):
+
+1. **Read answers name their revision as an optional field** (for example `withRevision: true`), so the default bytes stay unchanged. Reads inside a batch say `batch`.
+2. **Chunks are cut by position**, starting at K = 1 024 entries; the exact size is set by a sweep (section 3.3). Chunking by container subtree comes later, if at all.
+3. **`Content` is part of the revision.** A revision reuses the previous one's `Arc<Content>` when the write did not change it (shared, not copied).
+4. **Reads run while a layout is pending.** They read the last published revision, or an optionally chosen one: a revision the caller names, while it is still
+   held (a held revision is one a reader, a `keep` mark or a batch's start revision keeps alive; a revision that is gone is answered as unknown).
+5. **Proposed (the owner did not answer):** a reader wait of 5 to 16 ms during the in-place edit of step (a) is acceptable as a transition; step (d) removes it.
+6. **WASM keeps unchunked tables only if that is measurably faster.** Both variants mean more code to test, so this needs a measurement (in the gate of step d2) before any
+   second variant is kept.
+7. **Long readers that pin a revision are allowed**, limited by a budget (the work and byte budgets of ADR 0033's addendum) and cancellation. The `keep` and `recall`
+   marks (#148) become revisions held by `Arc`.
+8. **Order: steps (a) to (c) first, then (d). #487 step 3 (bounded views, step e) comes after chunking.** The batch writer (b2) can follow (b).
+9. **Interned ids come before step d2** (related to #314).
+
+Still open (new with level 2):
+
+10. **The conflict policy of an optimistic commit:** reject and retry, last-writer-wins per field, or domain resolution. A product decision; the engine
+    reports conflicts by entity in every case.
+11. **The per-entity version:** a counter column, a content hash, or the persistent store's own hash passed in with the change.
+12. **The source of the next base:** built from the persistent store or from the committed in-memory revision (the storage adapter's contract, #446).
+13. **Batch limits:** the bytes a batch may hold, the time it may stay open, and whether a second `begin` blocks or is refused.
