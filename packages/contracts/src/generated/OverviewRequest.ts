@@ -6,6 +6,7 @@ import type { OverBudget } from "./OverBudget";
 import type { OverviewIntent } from "./OverviewIntent";
 import type { OverviewLayoutOptions } from "./OverviewLayoutOptions";
 import type { OverviewStart } from "./OverviewStart";
+import type { OverviewVersion } from "./OverviewVersion";
 
 /**
  * Provisional (ADR 0018): a request of the `overview` operation. In a session `graph` may be left out after the
@@ -68,6 +69,22 @@ lens?: string,
  * is shifted rigidly after the layout); continues from the last overview by id as `start: {carry: true}` does.
  */
 focus?: string,
+/**
+ * Provisional (#490): a node budget. The overview shows at most this many nodes (largest containers opened first, level by
+ * level); what lies below a collapsed container is left out, and `Overview::cut` says what. Without it the whole
+ * hierarchy is laid out, as before. Not combined with `workBudget`, `start.fill`, `containerStats`, `edgeIds`, `shownBy` and `busRows`.
+ */
+nodeBudget?: number,
+/**
+ * Provisional (#490): containers (by id) to open whatever the budget says, with their ancestors; the drill-down into
+ * what `Overview::cut` lists as collapsed. `cut:rest` opens the roots a budget gathered. Needs `nodeBudget`.
+ */
+expand?: Array<string>,
+/**
+ * Provisional (#490), sessions only: the layout version (`Overview::version`) this request refines. The session refuses the
+ * request as stale (`stale: true`) when another overview was accepted since.
+ */
+refines?: OverviewVersion,
 /**
  * Worker threads (native only); the answer is the same for any number.
  */

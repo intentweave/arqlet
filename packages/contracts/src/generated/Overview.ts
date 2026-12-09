@@ -2,12 +2,14 @@
 import type { OverviewBusLine } from "./OverviewBusLine";
 import type { OverviewContainerStats } from "./OverviewContainerStats";
 import type { OverviewContinuation } from "./OverviewContinuation";
+import type { OverviewCut } from "./OverviewCut";
 import type { OverviewFill } from "./OverviewFill";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
+import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
 
 /**
@@ -126,4 +128,15 @@ references?: OverviewReferences,
  * Provisional (#355), for a request with `ignoredSamples`: how many ids each list of ignored ids had before it was
  * cut to its samples.
  */
-ignoredCounts?: OverviewIgnoredCounts, };
+ignoredCounts?: OverviewIgnoredCounts,
+/**
+ * Provisional (#490), for a request with `nodeBudget`: what the budget left out. The arrays above hold only what is shown;
+ * a collapsed container is one disc, and `expand` (by its id) opens it in a later request.
+ */
+cut?: OverviewCut,
+/**
+ * Provisional (#490), in a session's answer to a request with `nodeBudget`, `expand` or `refines`: the layout version of
+ * the session after this answer. A later request that names it in `refines` is applied only if no other overview was
+ * accepted since (else it is refused as stale).
+ */
+version?: OverviewVersion, };

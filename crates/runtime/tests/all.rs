@@ -146,6 +146,8 @@ mod overview;
 mod overview_355;
 #[path = "overview_budget.rs"]
 mod overview_budget;
+#[path = "overview_cut.rs"]
+mod overview_cut;
 #[path = "overview_fill.rs"]
 mod overview_fill;
 #[path = "overview_leftovers.rs"]

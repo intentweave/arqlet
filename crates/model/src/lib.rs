@@ -4587,6 +4587,65 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub ignored_counts: Option<OverviewIgnoredCounts>,
+    /// Provisional (#490), for a request with `nodeBudget`: what the budget left out. The arrays above hold only what is shown;
+    /// a collapsed container is one disc, and `expand` (by its id) opens it in a later request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cut: Option<OverviewCut>,
+    /// Provisional (#490), in a session's answer to a request with `nodeBudget`, `expand` or `refines`: the layout version of
+    /// the session after this answer. A later request that names it in `refines` is applied only if no other overview was
+    /// accepted since (else it is refused as stale).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<OverviewVersion>,
+}
+
+/// Provisional (#490): the layout version of a session's overview: `epoch` names the session's life (a new session, a new graph or a
+/// restore starts another, so a version of an earlier one is never taken for this one) and `n` counts its accepted overviews. Both are
+/// deterministic (a counter of sessions, never a clock or a random value).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewVersion {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub epoch: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub n: u64,
+}
+
+/// Provisional (#490): what the node budget of an overview request left out (`Overview::cut`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewCut {
+    /// The budget of the request: at most this many nodes are shown, unless `expand` asked for more.
+    pub budget: u32,
+    /// The nodes the whole hierarchy has (the graph's, its groups and the clusters the overview added).
+    pub total: u32,
+    /// The nodes the answer holds (the length of `ids`).
+    pub shown: u32,
+    /// The containers shown as one disc, as indices into `ids`, with how many nodes lie below each (`hidden`, same order).
+    /// Open one by naming its id in `expand`.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub collapsed: Vec<u32>,
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub hidden: Vec<u32>,
+    /// Edges left out because both ends lie inside the same collapsed container. Edges with one end inside are drawn to the
+    /// collapsed container (several of them as one edge with its weight in `edgeWeight`, with `edgeData`).
+    pub edges_inside: u32,
+    /// The index in `ids` of the container that holds the roots the budget left out (id `cut:rest`), when there were more
+    /// roots than the budget. Open it with `expand: ["cut:rest"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub rest: Option<u32>,
+    /// Bus lines the cut answer does not draw (they are left out of a cut answer). Omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub bus_lines_left_out: u32,
+    /// Ids in `expand` that name no container of the hierarchy (a leaf, or a node a later clustering does not have).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub expand_ignored: Vec<String>,
 }
 
 /// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.
@@ -5384,6 +5443,22 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub focus: Option<String>,
+    /// Provisional (#490): a node budget. The overview shows at most this many nodes (largest containers opened first, level by
+    /// level); what lies below a collapsed container is left out, and `Overview::cut` says what. Without it the whole
+    /// hierarchy is laid out, as before. Not combined with `workBudget`, `start.fill`, `containerStats`, `edgeIds`, `shownBy` and `busRows`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub node_budget: Option<u64>,
+    /// Provisional (#490): containers (by id) to open whatever the budget says, with their ancestors; the drill-down into
+    /// what `Overview::cut` lists as collapsed. `cut:rest` opens the roots a budget gathered. Needs `nodeBudget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub expand: Option<Vec<String>>,
+    /// Provisional (#490), sessions only: the layout version (`Overview::version`) this request refines. The session refuses the
+    /// request as stale (`stale: true`) when another overview was accepted since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub refines: Option<OverviewVersion>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]

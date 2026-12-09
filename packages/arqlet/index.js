@@ -2,7 +2,7 @@
 export {defaultWasmUrl, queryWasmUrl, loadEngine, sceneOf, createEngineWorker} from '@arqlet/engine-client/engine.js';
 export {createEngine} from '@arqlet/engine-client/wasm-client.js';
 export {createElkLayout} from '@arqlet/engine-client/elk.js';
-export {createSession, columnarSet, createOverviewSession, workerRun, workerRefineRun, httpRun} from '@arqlet/engine-client/session.js';
+export {createSession, columnarSet, createOverviewSession, overviewProgressively, workerRun, workerRefineRun, httpRun} from '@arqlet/engine-client/session.js';
 export {createViewController, sceneDiff, encodeBookmark, decodeBookmark, navigateScene} from '@arqlet/engine-client/view-controller.js';
 export {presetState, applyPreset} from '@arqlet/engine-client/presets.js';
 export {renderSvg} from '@arqlet/viewer/svg.js';

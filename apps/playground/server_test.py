@@ -130,6 +130,29 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":key,"request":{"op":"export"}}),(404,{"ok":False,"error":"Unknown session"}))
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
+    def test_a_backend_session_refines_an_overview_picture_by_its_version(self):
+        # Provisional (#490): the first picture within a node budget, a refinement by layout version, a stale one refused.
+        nodes=[];edges=[]
+        for t in range(3):
+            nodes.append({"id":f"t{t}","kind":"dir","label":f"t{t}"})
+            for l in range(12):
+                nodes.append({"id":f"t{t}/n{l}","kind":"fn","label":"n","parentId":f"t{t}"})
+                edges.append({"id":f"t{t}/e{l}","kind":"call","source":f"t{t}/n{l}","target":f"t{t}/n{(l+1)%12}"})
+        graph={"nodes":nodes,"edges":edges}
+        key=self.session({"session":"open"})[1]["session"]
+        options={"communities":0}
+        status,first=self.session({"session":key,"request":{"op":"overview","graph":graph,"options":options,"nodeBudget":4}})
+        self.assertEqual(status,200,first)
+        picture=first["overview"]
+        self.assertEqual((len(picture["ids"]),picture["cut"]["total"]),(3,39))
+        version=picture["version"]
+        status,second=self.session({"session":key,"request":{"op":"overview","options":options,"nodeBudget":20,"refines":version,"start":{"carry":True}}})
+        self.assertEqual(status,200,second);self.assertEqual(second["overview"]["version"]["epoch"],version["epoch"]);self.assertGreater(second["overview"]["version"]["n"],version["n"])
+        status,stale=self.session({"session":key,"request":{"op":"overview","options":options,"refines":version,"start":{"carry":True}}})
+        self.assertEqual(status,400);self.assertTrue(stale.get("stale"),stale)
+        status,whole=self.session({"session":key,"request":{"op":"overview","options":options,"refines":second["overview"]["version"],"start":{"carry":True}}})
+        self.assertEqual((status,len(whole["overview"]["ids"])),(200,39));self.assertNotIn("cut",whole["overview"])
+        self.assertEqual(self.session({"session":key,"close":True})[0],200)
     def views(self,payload):
         request=urllib.request.Request(self.url.replace("/api/op","/api/views"),json.dumps(payload).encode(),{"Content-Type":"application/json"})
         try:
