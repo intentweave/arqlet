@@ -214,7 +214,7 @@ where the registry held that definition. Now the lens can travel with the descri
 A lens definition is kept as its canonical text and key (`LensDef`, an `Arc` shared by the registry and the views of it) and parsed when a request needs the value; a lens view's overview
 takes it by value, so the request never holds a second copy of the groups, and `openSource` reads `lenses` one definition at a time. A lens view's `memory` answers its parts (`parts`).
 Closing a view or a source frees its structures (the live heap returns to the source's); the resident set may not follow without the allocator giving pages back, which `crates/node`
-tries after a close (`trimMemory`: glibc `malloc_trim`, macOS `malloc_zone_pressure_relief`; the core has no platform call). Measurements: `benchmarks/results/lens-memory-20261209.md`.
+offers on request, never on its own (`trimMemory`: glibc `malloc_trim`, macOS `malloc_zone_pressure_relief`; the core has no platform call). Measurements: `benchmarks/results/lens-memory-20261209.md`.
 
 ## Provisional and open
 

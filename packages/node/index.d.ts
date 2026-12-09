@@ -65,7 +65,7 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
   /**
    * Provisional (#488): gives the allocator's free pages back to the operating system (glibc `malloc_trim`, macOS
    * `malloc_zone_pressure_relief`), so that the process's resident set follows what was freed; `false` where the platform has no
-   * such call. Closing a view or a source does it already. The live heap (`heapBytes` of `memory`) falls without it.
+   * such call. Never done on its own (it runs on the caller's thread). The live heap (`heapBytes` of `memory`) falls without it.
    */
   trimMemory(): boolean;
   /** Provisional (ADR 0033 step 4, #368): what the view cache did (`source.cache(request)`). */

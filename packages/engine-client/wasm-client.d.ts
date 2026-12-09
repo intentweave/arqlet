@@ -24,6 +24,8 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
   openSource?: (graph: unknown, options?: OpenSourceOptions) => EngineSource<'sync'>;
   /** Provisional (#368): what the view cache did. */
   cacheStats?: () => CacheStats;
+  /** Provisional (#488): nothing to give back in WebAssembly (its linear memory only grows); always `false`, as the native engine's `trimMemory` on a platform without a trim. */
+  trimMemory?: () => boolean;
   openSession?: () => {
     /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
     run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;

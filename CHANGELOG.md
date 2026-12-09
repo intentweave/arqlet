@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Lens views: less memory (#488, provisional).** A lens definition is kept as its canonical text (shared by the registry and its
+  views) and parsed when a request needs it; the first overview of a lens view no longer holds the lens's groups several times, and
+  `openSource` reads `lenses` one definition at a time. 200k nodes, two lenses: the source 159 to 104 MB, the first overview's peak
+  above steady 303 and 356 to 97 and 110 MB (`benchmarks/results/lens-memory-20261209.md`). Answers are byte-identical. A lens view's
+  `memory` answers `parts` (estimated bytes by structure); the native module's `memory` answers `heapPeakBytes`; `@arqlet/node` has
+  `run.trimMemory()` (glibc and macOS; `false` elsewhere and in the WASM engine; never called on its own).
+
 ## 0.14.1 — 2026-12-07
 
 A packaging release: the npm packages of 0.14.0 were not published, because a test of `@arqlet/node` (`cache.test.mjs`)

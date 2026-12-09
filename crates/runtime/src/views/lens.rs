@@ -69,7 +69,9 @@ impl LensDef {
 
     /// The definition as a value (a parse of the kept text).
     pub fn to_value(&self) -> Value {
-        serde_json::from_str(&self.text).unwrap_or(Value::Null)
+        let parsed = serde_json::from_str(&self.text);
+        debug_assert!(parsed.is_ok(), "a lens definition's own text must parse");
+        parsed.unwrap_or(Value::Null)
     }
 
     /// The heap the definition holds.

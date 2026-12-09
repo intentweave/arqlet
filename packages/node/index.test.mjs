@@ -186,6 +186,23 @@ test('memory and release answer the module heap', {skip: skipNative}, async () =
   assert.ok(released.heapBytes > 0);
 });
 
+test('trimMemory answers whether the platform can trim, and closing frees the live heap (#488)', {skip: skipNative}, async () => {
+  const run = loadNativeEngine();
+  assert.equal(typeof run.trimMemory(), 'boolean');
+  const probe = await run.openSession();
+  const live = async () => (await probe.run({op: 'memory'})).heapBytes;
+  const before = await live();
+  const source = await run.openSource(graph(400), {lenses: {by: {groups: Object.fromEntries(Array.from({length: 400}, (_, i) => [`n${i}`, [`k${i % 7}`]]))}}});
+  const view = await source.openView({lens: 'by', overview: {options: {communities: 0}}});
+  const open = await live();
+  assert.ok(open > before);
+  assert.deepEqual(await view.close(), {ok: true});
+  assert.deepEqual(await source.close(), {ok: true});
+  run.trimMemory();
+  assert.ok(Math.abs((await live()) - before) < 200000, `the live heap returns to ${before}, is ${await live()}`);
+  await probe.close();
+});
+
 test('createSession runs on it, resident, and recycles to the WASM engine', {skip: skipWasm}, async () => {
   const run = loadNativeEngine();
   const session = createSession(run);

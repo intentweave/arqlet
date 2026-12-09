@@ -27,6 +27,9 @@ use std::sync::Arc;
 /// count of what is allocated and not freed, and does fall). On glibc this is `malloc_trim(0)`, on macOS
 /// `malloc_zone_pressure_relief`; elsewhere (Windows, musl) nothing is done. Only this host layer calls it: the core has no platform
 /// call. Answers whether the platform has such a call (not whether anything was returned).
+///
+/// # Safety
+/// Not an `unsafe fn`: the calls inside take no pointer from the caller and may run on any thread.
 fn trim_allocator() -> bool {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -268,30 +271,22 @@ impl NativeEngine {
         self.views.cache_stats()
     }
 
-    /// Provisional (#366): closes a view; answers whether it was open. The source stays. Its structures are freed at once; the
-    /// pages the allocator then holds are given back to the system (#488, `trim_memory`).
+    /// Provisional (#366): closes a view; answers whether it was open. The source stays. Its structures are freed at once (the
+    /// live heap falls); the allocator may keep the pages (#488: `trim_memory` asks it to give them back).
     #[napi]
     pub fn close_view(&self, id: u32) -> bool {
-        let closed = self.views.close_view(u64::from(id));
-        if closed {
-            trim_allocator();
-        }
-        closed
+        self.views.close_view(u64::from(id))
     }
 
-    /// Provisional (#366): closes a source and its views; answers whether it was open. Trims the allocator as `close_view`.
+    /// Provisional (#366): closes a source and its views; answers whether it was open.
     #[napi]
     pub fn close_source(&self, id: u32) -> bool {
-        let closed = self.views.close_source(u64::from(id));
-        if closed {
-            trim_allocator();
-        }
-        closed
+        self.views.close_source(u64::from(id))
     }
 
     /// Provisional (#488): gives the allocator's free pages back to the system (see `trim_allocator`); answers whether this
-    /// platform has such a call. Closing a view or a source does it already; this is for a host that dropped sessions or
-    /// released parts and wants the resident set to follow.
+    /// platform has such a call. Never done on its own (it runs on the caller's thread and can take long on a large heap); a host
+    /// that closed views, sources or sessions and wants the resident set to follow calls it.
     #[napi]
     pub fn trim_memory(&self) -> bool {
         trim_allocator()

@@ -197,7 +197,7 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   };
   run.sourcesAndViews = () => JSON.parse(engine.views());
   // Provisional (#488): gives the allocator's free pages back to the operating system (glibc `malloc_trim`, macOS
-  // `malloc_zone_pressure_relief`); `false` where the platform has no such call. Closing a view or a source does it already.
+  // `malloc_zone_pressure_relief`); `false` where the platform has no such call. Never done on its own (it runs on the caller's thread).
   run.trimMemory = () => engine.trimMemory();
   // Provisional (#368): what the view cache did.
   run.cacheStats = () => JSON.parse(engine.cacheStats());

@@ -184,6 +184,18 @@ fn main() {
         .map(String::from)
         .collect();
     let (graph, paths) = graph(nodes);
+    if std::env::var_os("LENS_MEMORY_PARSE").is_some() {
+        // The cost of reading a kept lens definition back as a value (what each overview of a lens view does once).
+        let definition = lens("both", &paths);
+        let kept = arqlet_runtime::views::LensDef::new(&definition);
+        let started = std::time::Instant::now();
+        let value = kept.to_value();
+        println!(
+            "{}",
+            json!({"nodes": nodes, "what": "LensDef::to_value", "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "textBytes": kept.heap_bytes(), "ok": value == definition || !value.is_null()})
+        );
+    }
     let lenses: Map<String, Value> = names.iter().map(|n| (n.clone(), lens(n, &paths))).collect();
     let line = |what: &str, extra: Value| {
         let mut row = json!({"nodes": nodes, "what": what,
