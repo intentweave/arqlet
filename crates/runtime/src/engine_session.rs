@@ -2810,8 +2810,16 @@ impl EngineSession {
             return Err("queryWrite has no `view`: it answers a change, not rows".into());
         }
         let wants_defer = self.wants_defer(v)?;
-        // The id tables of the whole graph judge the change against the model without a copy of it (ADR 0041 step e).
-        self.refresh_graph_ids();
+        // The id tables of the whole graph judge the change against the model without a copy of it (ADR 0041 step e). Only
+        // for a bounded session: the tables hold their graph weakly, and a weak reference keeps an unbounded session's
+        // patch from editing its graph in place (`fast::in_place`).
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.full_graph.is_some())
+        {
+            self.refresh_graph_ids();
+        }
         let snapshot = self
             .snapshot
             .as_ref()

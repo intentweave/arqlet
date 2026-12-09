@@ -259,7 +259,22 @@ pub(crate) fn apply(
         })
     };
     let edges = if !plan.removed.is_empty() {
-        Table::first(graph.edges.len(), |i| graph.edges[i].id.as_str()).0
+        // The slots of the table keep their place (a slot depends on the id only): the removed ids are marked gone and the
+        // positions behind them move down, with no id hashed but the new ones.
+        let kept = graph.edges.len() - plan.new_edges.len();
+        edge_table.renumbered(
+            graph.edges.len(),
+            kept,
+            |p| {
+                let below = plan.removed.partition_point(|&r| r < p);
+                if plan.removed.get(below) == Some(&p) {
+                    None
+                } else {
+                    Some(p - below)
+                }
+            },
+            |i| graph.edges[i].id.as_str(),
+        )
     } else if graph.edges.len() == edges_before {
         edge_table
     } else {

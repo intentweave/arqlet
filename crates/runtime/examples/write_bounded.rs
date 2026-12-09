@@ -171,6 +171,18 @@ fn request(kind: &str, route: &str, i: usize, n: usize) -> Value {
             let id = format!("{route}x{i}");
             json!({"op": "change", "patch": patch, "payload": {"set": {"nodes": {id: {"uid": i as i64}}}}, "scene": false})
         }
+        ("change", "mixed") => {
+            // The payload of the batch commit: the created nodes with theirs, and merge patches of set property writes.
+            let mut nodes = serde_json::Map::new();
+            for j in 0..300 {
+                nodes.insert(format!("{route}m{i}_{j}"), json!({"uid": j as i64}));
+            }
+            for j in 0..300 {
+                let at = (i * 1000 + j + 1500) * 7919 % n;
+                nodes.insert(format!("n{at}"), json!({"rank": (i + j) as i64}));
+            }
+            json!({"op": "change", "patch": patch, "payload": {"set": {"nodes": nodes}}, "scene": false})
+        }
         ("change", _) => json!({"op": "change", "patch": patch, "scene": false}),
         _ => unreachable!(),
     }
