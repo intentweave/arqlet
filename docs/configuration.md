@@ -71,7 +71,7 @@ The historical execution options below live in `LayoutOptions`. Authored regiona
 | `incrementalClearanceWidening` | bool | `false` | experimental; re-layout only widened areas and re-route affected edges during clearance widening. This can change the candidate geometry; common validation and published-key selection still apply. |
 | direction | `lr`, `tb`, `hybrid`, `shortest` | per graph | `shortest` picks, per area, the direction with the smallest endpoint-distance sum |
 
-Presets are defined in `presets/` (Preview, Grid, Readable, Quality); see `docs/config-sets.md`.
+Presets are defined in `presets/` (Preview, Grid, Readable, Quality, Auto; the playground no longer offers presets: it starts from the engine defaults and takes a `configSet` through its Advanced (JSON) section); see `docs/config-sets.md`.
 `LayoutOptions::default()` is the engine default and is not itself a preset. A preset applies its
 `configSet` and names the snapshot with `configId`; any other option change clears the name.
 

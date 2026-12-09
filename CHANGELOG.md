@@ -11,6 +11,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   above steady 303 and 356 to 97 and 110 MB (`benchmarks/results/lens-memory-20261209.md`). Answers are byte-identical. A lens view's
   `memory` answers `parts` (estimated bytes by structure); the native module's `memory` answers `heapPeakBytes`; `@arqlet/node` has
   `run.trimMemory()` (glibc and macOS; `false` elsewhere and in the WASM engine; never called on its own).
+- **Query: `LIMIT 1` on a variable-length path, and the edges of a reach set through a path variable (#313, provisional).**
+  `MATCH p = (a {id: $x})-[*1..8]-(b {id: $y}) RETURN p LIMIT 1` (any direction; `min` 0 or 1; only plain projections and
+  `WHERE` conditions on the nodes between the step and a `LIMIT 1`, no `SKIP`, `ORDER BY` or `DISTINCT`) takes the first path
+  of a breadth-first search that stops at the first end node that fits, where the depth-first walk could run out of budget
+  before it reached the end (a graph where it did: 20 000 000 steps and no answer against 85 050 steps; see
+  `benchmarks/results/query-traversal-313-20261209.md`). Which path `LIMIT 1` keeps is unspecified by the language without
+  an `ORDER BY`; it is now a path of the fewest edges to the first end node found (as `shortestPath` gives), no longer the
+  walk's first. A path that returns to its start comes from the walk, only when the search finds no other end. And `MATCH p = (a)-[*1..n]-(b) UNWIND
+  relationships(p) AS e RETURN DISTINCT ...` (a projection of `p` that nothing reads, then the `UNWIND`) goes breadth first as
+  `UNWIND r AS e` does, with the same rows. When the work budget stops a path walk, the error names `shortestPath` and
+  `UNWIND r AS e`, and the plan text names them for a step that walks. `min` 2 and more, a closed trail back to the start
+  and `LIMIT k` for `k` above 1 stay on the walk.
 
 ## 0.14.1 — 2026-12-07
 

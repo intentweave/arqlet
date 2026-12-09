@@ -11,5 +11,8 @@
     "@duckdb/node-api": "2.0.1-r.1",
     "@grafeo-db/js": "0.6.2",
     "@ladybugdb/core": "0.23.1"
+  },
+  "overrides": {
+    "cmake-js": "^9.0.0"
   }
 }
