@@ -1,0 +1,17 @@
+[package]
+name = "oracle-stores-relate-driver"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Evaluation driver for the store baseline (#452 step 3): Relate behind a JSON-lines pipe. Not part of the engine."
+
+# A crate of its own: not a member of the Arqlet workspace, with its own lock file.
+[workspace]
+
+[dependencies]
+relate = "=1.6.0"
+serde_json = "=1.0.157"
+
+[profile.release]
+opt-level = 3
