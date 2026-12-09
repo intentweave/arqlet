@@ -763,15 +763,27 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
             const {info, entry, revision} = await call(sourceId, {...use, ...init}, (entry, info) => ({info, entry, revision: entry.revision}));
             const rebound = entry !== bound;
             bound = entry;
-            if (rebound || revision !== seen || (info.how && !['unchanged', 'behind'].includes(info.how))) {
-              const forget = rebound || ['import', 'load', 'recovered'].includes(info.how);
+            let cleared = false;
+            let moved = rebound || revision !== seen || (info.how && !['unchanged', 'behind'].includes(info.how));
+            // A `use` callback may have imported into the shared session without moving the source revision: the clear of the
+            // log is then the only trace (the log says `resync`, or no longer knows the point).
+            if (!moved && sequence !== null) {
+              const log = await call(sourceId, {refresh: 'never'}, e => e.session.changesSince?.(sequence));
+              cleared = log !== undefined && (!log?.ok || log.resync === true);
+              moved = cleared;
+            }
+            if (moved) {
+              const forget = rebound || cleared || ['import', 'load', 'recovered'].includes(info.how);
               let resync = 'snapshot';
               // The log covers the gap when the session went on from the point the controller saw by logged changes alone.
               if (!forget && sequence !== null) {
                 const log = await call(sourceId, {refresh: 'never'}, e => e.session.changesSince?.(sequence));
-                if (log?.ok && !log.resync && Array.isArray(log.changes) && Number.isSafeInteger(log.sequence)) {
+                // A moved revision with no logged change is no gap the log covers (an engine that did not log it): the snapshot.
+                // A cancelled resync did not take the state, so `seen` and `sequence` stay and the snapshot is handed over.
+                if (log?.ok && !log.resync && Array.isArray(log.changes) && Number.isSafeInteger(log.sequence)
+                  && (revision === seen || log.changes.length > 0)) {
                   const done = await controller.resync();
-                  if (done.ok || done.cancelled) { resync = 'log'; sequence = log.sequence; }
+                  if (done.ok) { resync = 'log'; sequence = log.sequence; }
                 }
               }
               if (resync === 'snapshot') {

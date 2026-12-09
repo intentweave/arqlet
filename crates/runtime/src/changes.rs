@@ -27,6 +27,8 @@ pub struct ChangeLog {
     bytes: usize,
     /// The number up to which the log was cleared: changes up to it are not in the log any more.
     cleared_at: u64,
+    /// Whether the log was cleared (or started on) before: the first clear of a fresh log has no replica behind it.
+    was_cleared: bool,
 }
 
 impl ChangeLog {
@@ -75,12 +77,20 @@ impl ChangeLog {
         ChangeLog {
             sequence,
             cleared_at: sequence,
+            was_cleared: true,
             ..Default::default()
         }
     }
 
-    /// Forgets every group (a new graph: a replica has to resync); the sequence goes on.
+    /// Forgets every group (a new graph: a replica has to resync). A clear counts as a change: the sequence goes on by one,
+    /// so that a replica at the head (`since == sequence` before the clear) is behind `cleared_at` afterwards and resyncs
+    /// instead of being told "no changes" (#403: an import, a load or a released log leave the old head).
     pub fn clear(&mut self) {
+        // The first import into a fresh session (nothing logged, never cleared) has no replica behind it: the numbers stay.
+        if self.sequence > 0 || self.was_cleared {
+            self.sequence = self.sequence.saturating_add(1);
+        }
+        self.was_cleared = true;
         // A new list, so that the room of the old one is given back too.
         self.groups = VecDeque::new();
         self.bytes = 0;
