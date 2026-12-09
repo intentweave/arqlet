@@ -1,6 +1,7 @@
 //! Import, bounded view selection and revision-checked editing.
 #[cfg(test)]
 use arqlet_model::math::PortableMath;
+pub(crate) mod batch;
 pub mod bookmark;
 pub mod budget;
 /// Provisional (phase timings): the clock a host installs for `timings: true` (`arqlet_model::clock`).
@@ -8050,7 +8051,7 @@ mod tests {
     /// Every preset in the repository is a strict config set, applies, and names itself `<id>@<version>`.
     #[test]
     fn shipped_presets_parse_apply_and_are_named() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/presets");
         let mut seen = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -8915,7 +8916,7 @@ mod tests {
     #[test]
     fn refinement_never_publishes_a_worse_key_than_its_input() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let presets = root.join("presets");
+        let presets = root.join("benchmarks/presets");
         let graphs = [
             root.join("examples/fixtures/congestion-trap.json"),
             root.join("benchmarks/inputs/state-tcp.json"),
@@ -8985,7 +8986,7 @@ mod tests {
     /// A layout preset leaves the user's display preference alone; a direction change is a custom change.
     #[test]
     fn presets_keep_appearance_and_direction_changes_clear_the_name() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/presets");
         let preset: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("lesbar.json")).unwrap())
                 .unwrap();
@@ -9046,7 +9047,7 @@ mod tests {
     /// keeps the snapshot as it is (no new layout version).
     #[test]
     fn config_id_follows_config_sets_and_clears_on_custom_changes() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/presets");
         let preset: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("lesbar.json")).unwrap())
                 .unwrap();

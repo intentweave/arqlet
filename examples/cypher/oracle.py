@@ -5,7 +5,8 @@ Every expected result in `cases.jsonl` is computed here, in plain Python straigh
 engine involved. The queries are the claim; the Python functions are the independent reading of what they must return.
 
     python3 examples/cypher/oracle.py --write     # regenerate cases.jsonl
-    python3 examples/cypher/oracle.py --check     # fail if cases.jsonl or the graph hashes differ
+    python3 examples/cypher/oracle.py --check     # fail if cases.jsonl or the graph hashes differ, or a generated query
+                                                  # (generated.jsonl, #500) is answered differently by the engine
     python3 examples/cypher/oracle.py --summary   # counts per graph and status
 
 Data model (ADR 0021, M0): a node's properties are the virtual ones (`id`, `kind`, `label`, `parentId`) plus the payload
@@ -21,6 +22,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 OUT = os.path.join(HERE, "cases.jsonl")
 SUMS = os.path.join(HERE, "graphs", "SHA256SUMS")
 
@@ -1022,6 +1024,12 @@ def cases():
     add("path-34", "spike", "MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN p", "supported", lambda g: [[path_json(g, n[::-1], e[::-1])] for (n, e) in trails(g, "dee", ("FOLLOWS", "KNOWS"), 1, 2)], ["p"], payload=P, note="walked from the bound right end, the value still reads from the left node")
     add("path-35", "spike", "MATCH p = (a:Person {name: 'Dee'})-->(b) RETURN p", "supported", lambda g: [[path_json(g, n, e)] for (n, e) in trails(g, "dee", (), 1, 1)], ["p"], payload=P, note="one relationship, one hop, as a value")
     add("path-36", "spike", "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:FOLLOWS]->(b) RETURN a.name, p", "supported", lambda g: [[q["name"], path_json(g, *trails(g, "dee", ("FOLLOWS",), 1, 1)[0]) if q["id"] == "dee" else None] for q in people(g)], ["a.name", "p"], payload=P, note="null where the OPTIONAL MATCH found nothing")
+    # #313: LIMIT 1 on a variable-length path keeps the first path of a breadth-first search (a path of the fewest edges to
+    # the first end that fits), and the edges of a reach set read through a path variable. The oracle takes the minimum over
+    # every trail it enumerates depth first, and the union of their edges, not the engine's search.
+    add("path-37", "spike", "MATCH p = (a:Person {name: 'Dee'})-[*1..4]-(b:Person {name: 'Cid'}) RETURN length(p) AS l LIMIT 1", "supported", lambda g: [[min(len(e) for (n, e) in trails(g, "dee", (), 1, 4, "both") if n[-1] == person_id(g, "Cid"))]], ["l"], payload=P, note="LIMIT 1 on a path in both directions: a path of the fewest edges between the two ends (#313), whichever one the search takes")
+    add("path-38", "spike", "MATCH p = (a:Person {name: 'Dee'})-[*1..3]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS i ORDER BY i", "supported", lambda g: [[i] for i in sorted({x for (n, e) in trails(g, "dee", (), 1, 3, "both") for x in e})], ["i"], ordered=True, payload=P, note="the edges of a reach set through the path variable: the same as UNWIND r (#313)")
+    add("path-39", "spike", "MATCH p = (a:Person {name: 'Dee'})-[*0..3]->(b) UNWIND relationships(p) AS e RETURN count(DISTINCT e) AS c", "supported", lambda g: count(len({x for (n, e) in trails(g, "dee", (), 0, 3) for x in e})), ["c"], payload=P, note="the same, counted, out direction with a minimum of 0")
     return C
 
 
@@ -1078,10 +1086,18 @@ def main():
             bad.append("cases.jsonl differs from the oracle")
         if not os.path.exists(SUMS) or open(SUMS).read() != sums():
             bad.append("graphs/SHA256SUMS differs from the graph files")
+        # The generated queries (#500): the rows the engine gave on small random graphs, against the oracle's own answers
+        # computed from the graph and the query's spec (generated_check.py). The Rust test `coverage` writes the file.
+        import generated_check
+
+        generated = generated_check.check()
+        if generated:
+            print("\n".join(generated[:20]))
+            bad.append(f"generated.jsonl: {len(generated)} cases differ from the oracle")
         if bad:
             print("FAIL: " + "; ".join(bad))
             sys.exit(1)
-        print("ok: cases.jsonl and graphs/SHA256SUMS match")
+        print("ok: cases.jsonl, graphs/SHA256SUMS and generated.jsonl match")
     if a.summary or not (a.write or a.check):
         c = collections.Counter()
         for line in text.splitlines():

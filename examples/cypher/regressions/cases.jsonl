@@ -1,0 +1,44 @@
+{"id":"reg-var-limit1-out","note":"a variable-length path from a bound node, outwards, first end node only (#313)","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","proj":"ids","limit":"1"}}
+{"id":"reg-var-limit1-in","note":"the same inwards","dims":{"pat":"var","dir":"in","start":"bound","hi":"unbounded","proj":"ids","limit":"1"}}
+{"id":"reg-var-limit1-both","note":"the same, either direction","dims":{"pat":"var","dir":"both","start":"bound","hi":"unbounded","proj":"ids","limit":"1"}}
+{"id":"reg-var-limit1-bound-end","note":"the bound node on the right of the pattern, outwards from the free node","dims":{"pat":"var","dir":"out","end":"bound","hi":"unbounded","proj":"ids","limit":"1"}}
+{"id":"reg-var-limit1-bound-end-in","note":"the bound node on the right, inwards","dims":{"pat":"var","dir":"in","end":"bound","hi":"unbounded","proj":"ids","limit":"1"}}
+{"id":"reg-var-limit1-typed","note":"a typed variable-length path with a limit","dims":{"pat":"var","dir":"out","types":"K","start":"bound","hi":"unbounded","proj":"ids","limit":"1"}}
+{"id":"reg-edges-unwind-r","note":"the edge ids of the paths from a bound node, by UNWIND of the list (#404)","dims":{"pat":"var","dir":"out","start":"bound","hi":"3","proj":"edges"}}
+{"id":"reg-edges-unwind-r-unbounded","note":"the same without a depth","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","proj":"edges"}}
+{"id":"reg-edges-unwind-r-both","note":"the same in either direction","dims":{"pat":"var","dir":"both","start":"bound","hi":"unbounded","proj":"edges"}}
+{"id":"reg-edges-relationships-p","note":"the edge ids by relationships(p) of a path variable","dims":{"pat":"pathvar","dir":"out","start":"bound","hi":"3","proj":"edges"}}
+{"id":"reg-edges-relationships-p-unbounded","note":"the same without a depth","dims":{"pat":"pathvar","dir":"out","start":"bound","hi":"unbounded","proj":"edges"}}
+{"id":"reg-edges-relationships-p-both","note":"the same in either direction, ordered","dims":{"pat":"pathvar","dir":"both","start":"bound","hi":"unbounded","proj":"edges","order":"asc"}}
+{"id":"reg-edges-ordered-limit","note":"edge ids, ordered, cut","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","proj":"edges","order":"asc","limit":"3"}}
+{"id":"reg-reach-list","note":"a list of the nodes reached and their number, per start node (#314)","dims":{"pat":"var","dir":"out","start":"label","hi":"unbounded","proj":"reach","order":"asc"}}
+{"id":"reg-reach-list-bound","note":"the same from one node","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","proj":"reach"}}
+{"id":"reg-reach-list-both","note":"the same in either direction","dims":{"pat":"var","dir":"both","start":"bound","hi":"unbounded","proj":"reach"}}
+{"id":"reg-reach-list-typed","note":"the same over one edge type","dims":{"pat":"var","dir":"in","types":"K","start":"bound","hi":"unbounded","proj":"reach"}}
+{"id":"reg-reach-count-by","note":"the number of nodes reached per start node","dims":{"pat":"var","dir":"out","hi":"unbounded","proj":"countby","order":"asc"}}
+{"id":"reg-reach-count","note":"the number of nodes reached from one node","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","proj":"count"}}
+{"id":"reg-reach-count-min2","note":"the number of nodes at two hops or more (#313)","dims":{"pat":"var","dir":"out","start":"bound","lo":"2","hi":"unbounded","proj":"count"}}
+{"id":"reg-shortest-out","note":"the length of the shortest path between two bound nodes, outwards (#427)","dims":{"pat":"shortest","dir":"out","start":"bound","end":"bound","hi":"unbounded","proj":"len"}}
+{"id":"reg-shortest-in","note":"the same inwards","dims":{"pat":"shortest","dir":"in","start":"bound","end":"bound","hi":"unbounded","proj":"len"}}
+{"id":"reg-shortest-both","note":"the same, either direction","dims":{"pat":"shortest","dir":"both","start":"bound","end":"bound","hi":"unbounded","proj":"len"}}
+{"id":"reg-shortest-bounded","note":"a shortest path within a depth","dims":{"pat":"shortest","dir":"out","start":"bound","end":"bound","hi":"3","proj":"len"}}
+{"id":"reg-shortest-typed","note":"a shortest path over one edge type","dims":{"pat":"shortest","dir":"out","types":"K","start":"bound","end":"bound","hi":"unbounded","proj":"len"}}
+{"id":"reg-shortest-free-end","note":"shortest paths from one node to every node","dims":{"pat":"shortest","dir":"out","start":"bound","hi":"unbounded","proj":"pairs","order":"asc"}}
+{"id":"reg-allshortest-count","note":"the number of shortest paths between two nodes","dims":{"pat":"allshortest","dir":"out","start":"bound","end":"bound","hi":"unbounded","proj":"count"}}
+{"id":"reg-allshortest-edges","note":"the edges of all shortest paths","dims":{"pat":"allshortest","dir":"both","start":"bound","end":"bound","hi":"unbounded","proj":"edges"}}
+{"id":"reg-budget-reach","note":"a reach list under a small budget: a partial answer or overBudget, never both","budget":600,"dims":{"pat":"var","dir":"out","start":"label","hi":"unbounded","proj":"reach"}}
+{"id":"reg-budget-edges","note":"edge ids under a small budget","budget":300,"dims":{"pat":"var","dir":"both","start":"label","hi":"unbounded","proj":"edges"}}
+{"id":"reg-budget-count","note":"a count under a small budget","budget":500,"dims":{"pat":"var","dir":"out","hi":"unbounded","proj":"countby","order":"asc"}}
+{"id":"reg-budget-ids-ordered","note":"ordered ids under a small budget","budget":400,"dims":{"pat":"var","dir":"both","hi":"unbounded","proj":"ids","order":"desc"}}
+{"id":"reg-exists-prop","note":"EXISTS in the filter of a variable-length path (#415)","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","filter":"exists"}}
+{"id":"reg-exists-not","note":"NOT EXISTS in the filter","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","filter":"notexists"}}
+{"id":"reg-exists-many-starts","note":"EXISTS with a start node per label","dims":{"pat":"var","dir":"out","start":"label","hi":"unbounded","filter":"exists","proj":"count"}}
+{"id":"reg-exists-limit","note":"EXISTS and a limit","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","filter":"exists","limit":"1"}}
+{"id":"reg-exists-fixed","note":"EXISTS on a one-hop pattern","dims":{"pat":"fixed","dir":"out","filter":"exists","proj":"pairs"}}
+{"id":"reg-exists-both","note":"NOT EXISTS on an undirected variable-length path","dims":{"pat":"var","dir":"both","start":"bound","hi":"unbounded","filter":"notexists","proj":"count"}}
+{"id":"reg-path-filter","note":"a filter on the length of the path list (keeps the walk)","dims":{"pat":"var","dir":"out","start":"bound","hi":"3","filter":"pathlen"}}
+{"id":"reg-path-filter-p","note":"a filter on a path variable","dims":{"pat":"pathvar","dir":"out","start":"bound","hi":"3","filter":"pathlen","proj":"len"}}
+{"id":"reg-optional-var","note":"OPTIONAL MATCH of a variable-length path","dims":{"pat":"var","dir":"out","start":"bound","hi":"3","clause":"optional"}}
+{"id":"reg-with-var","note":"a variable-length path through WITH","dims":{"pat":"var","dir":"out","start":"bound","hi":"unbounded","clause":"with","proj":"count"}}
+{"id":"reg-fixed-pairs","note":"one hop, pairs","dims":{"pat":"fixed","dir":"both","proj":"pairs","order":"asc"}}
+{"id":"reg-min0","note":"a zero-length path matches the start node","dims":{"pat":"var","dir":"out","lo":"0","start":"bound","hi":"2","proj":"ids","order":"asc"}}

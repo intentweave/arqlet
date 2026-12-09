@@ -313,7 +313,7 @@ lexicographic verdict is an improvement. The default paths are unchanged.
 Still over budget at 30 s (Lesbar) and 120 s (Qualität): workflow-dag, synthetic-2k and layerweave-code. Those views
 need a faster routing search before Lesbar can be called readable there.
 
-**Profiles** are the presets in `presets/` (Vorschau, Raster, Lesbar, Qualität), shared with the browser app.
+**Profiles** are the presets in `benchmarks/presets/` (Vorschau, Raster, Lesbar, Qualität); the playground reads only `auto`, for the overview.
 They differ only in direction, placement, candidates, routing and search budget. Labels, node sizes, minimum
 port spacing and bundling are identical across the four. Earlier results named the profiles `preview`,
 `raster`, `readable` and `quality`; those ids are retired, and the old profile folder is removed.

@@ -17,7 +17,7 @@ use crate::plan::{
 };
 use crate::store::{Direction, EdgeRef, GraphStore, PropertyRange};
 use crate::value::{EdgeId, NodeId, Value};
-use crate::QueryError;
+use crate::{ErrorClass, QueryError};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -168,6 +168,7 @@ fn run_once(
     let run = Run {
         props_reach,
         edge_slot: Cell::new(None),
+        first_path: RefCell::new(None),
         exists_sets: RefCell::new(HashMap::new()),
         guard: Cell::new(false),
         mixed: Cell::new(false),
@@ -213,6 +214,10 @@ struct Run<'a> {
     /// While the expansion of an edge reach runs (#404): the slot its `UNWIND` binds. The step then binds one row per edge
     /// seen within the depth instead of one per path.
     edge_slot: Cell<Option<Slot>>,
+    /// Set by `rows_range` right before the variable-length step that is the first path of a `LIMIT 1` runs (#313, see
+    /// [`first_path_decision`]) with the `WHERE` conditions on the end node that the search tests; the step takes it (and
+    /// clears it) when it starts.
+    first_path: RefCell<Option<Vec<Expr>>>,
     /// Set when a step went breadth first by that rule: the dedups then keep what they merge, to notice `1` against `1.0`.
     guard: Cell<bool>,
     /// Set when a dedup or a group merged two values that are equal but not the same (`1` and `1.0`).
@@ -341,6 +346,13 @@ impl Run<'_> {
                 _ => None,
             };
             let reach = edge.is_none() && matches!(op, Op::Expand(_)) && self.reach_here(plan, i);
+            // The first path of a `LIMIT 1` (#313): a search that stops at the first end node, not a walk over the paths.
+            *self.first_path.borrow_mut() =
+                if edge.is_none() && !reach && matches!(op, Op::Expand(_)) {
+                    self.first_path_here(plan, i)
+                } else {
+                    None
+                };
             // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
             let (next, used) = match op {
                 Op::ScanNodes { slot, label, props } => {
@@ -391,11 +403,11 @@ impl Run<'_> {
                 }
                 Op::Expand(x) if self.partial && main => {
                     let first = !self.truncated.get();
-                    self.edge_slot.set(edge);
+                    self.edge_slot.set(edge.map(|(slot, _)| slot));
                     let out = self.expand_partial(x, rows, reach);
                     self.edge_slot.set(None);
                     let out = out?;
-                    let used = if edge.is_some() { 2 } else { 1 };
+                    let used = edge.map_or(1, |(_, used)| used);
                     if first {
                         // The first expansion: what follows it may run out of budget too (#406).
                         return self.tail_partial(plan, i + used, out, main);
@@ -404,10 +416,10 @@ impl Run<'_> {
                 }
                 Op::Expand(_) if edge.is_some() => {
                     // The edges of a reach set (#404): the expansion and the `UNWIND` of its list are one step.
-                    self.edge_slot.set(edge);
+                    self.edge_slot.set(edge.map(|(slot, _)| slot));
                     let out = self.apply_op(op, rows, false);
                     self.edge_slot.set(None);
-                    (out?, 2)
+                    (out?, edge.map_or(1, |(_, used)| used))
                 }
                 _ => (self.apply_op(op, rows, reach)?, 1),
             };
@@ -430,20 +442,32 @@ impl Run<'_> {
         false
     }
 
-    /// The slot of the `UNWIND` when the variable-length step at `i` and that `UNWIND` go breadth first as the edges of a
-    /// reach set (#404); notes when it is by the rule for end-node properties.
-    fn edge_reach_here(&self, plan: &Plan, i: usize) -> Option<Slot> {
-        let Some(Op::Unwind { slot, .. }) = plan.ops.get(i + 1) else {
+    /// The slot of the `UNWIND` and the number of operations the step takes (the step, an optional projection of its path,
+    /// the `UNWIND`) when the variable-length step at `i` and that `UNWIND` go breadth first as the edges of a reach set
+    /// (#404, #313); notes when it is by the rule for end-node properties.
+    fn edge_reach_here(&self, plan: &Plan, i: usize) -> Option<(Slot, usize)> {
+        let (at, _) = edge_reach_shape(plan, i)?;
+        let Some(Op::Unwind { slot, .. }) = plan.ops.get(at) else {
             return None;
         };
+        let used = at + 1 - i;
         if edge_reach_decision(plan, i, false).is_ok() {
-            return Some(*slot);
+            return Some((*slot, used));
         }
         if self.props_reach && edge_reach_decision(plan, i, true).is_ok() {
             self.guard.set(true);
-            return Some(*slot);
+            return Some((*slot, used));
         }
         None
+    }
+
+    /// Whether the variable-length step at `i` is the first path of a `LIMIT 1` (#313, see [`first_path_decision`]).
+    fn first_path_here(&self, plan: &Plan, i: usize) -> Option<Vec<Expr>> {
+        let steps = self.steps.get();
+        let one = |e: &Expr| matches!(self.count(e, "LIMIT"), Ok(1));
+        let ok = first_path_decision(plan, i, &one).is_ok();
+        self.steps.set(steps);
+        ok.then(|| first_path_filters(plan, i).into_iter().cloned().collect())
     }
 
     /// Whether a producer that has `found` rows stops (first-k, #413); then the rows are a prefix, and it says so.
@@ -1453,6 +1477,7 @@ impl Run<'_> {
         reach: bool,
         out: &mut Vec<Row>,
     ) -> Result<(), QueryError> {
+        let first_path = self.first_path.borrow_mut().take();
         for row in rows {
             let &Value::Node(from) = &row[x.from] else {
                 continue;
@@ -1480,7 +1505,12 @@ impl Run<'_> {
                         self.reach(x, row, from, min == 0, max, out)?;
                         continue;
                     }
-                    self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)?;
+                    if let (Some(filters), true) = (&first_path, min <= 1 && !x.rel_bound) {
+                        self.first_path(x, row, from, min == 0, max, filters, out)?;
+                        continue;
+                    }
+                    self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)
+                        .map_err(|e| self.walk_hint(e))?;
                 }
             }
         }
@@ -1831,6 +1861,115 @@ impl Run<'_> {
             path.pop();
         }
         Ok(())
+    }
+
+    /// The first path of a variable-length step of `min` 0 or 1 that a `LIMIT 1` keeps (#313, see [`first_path_decision`]):
+    /// a breadth-first search from the start node over the edges that fit, level by level in the order of the store, that
+    /// stops at the first node that fits the far end of the pattern (the start itself first, with `min` 0). The row is that
+    /// node with the path back along the first parent at every node, the one `shortestPath` gives. One step per edge looked
+    /// at and one per step back along a parent, so the work follows the search and not the number of paths.
+    ///
+    /// A path of the search is simple, so it uses no edge twice, and what fits an edge and the far end depends on the row
+    /// only: every node a walk of `1..=max` edges ends at is found by the search (at its distance, `<= max`). So no row
+    /// here means no row for the walk, except for the start node itself, which a walk reaches through a closed trail of one
+    /// or more edges: when the start fits the far end and `min` is 1 and the search found nothing else, the walk answers
+    /// (its first closed trail, not a shortest one). With such a start the search may also return a longer path to another
+    /// node where a closed trail back to the start is shorter; it is a path the walk finds too.
+    /// Unbounded `*` fails at the hop limit as `shortestPath` does, where the search is still going on.
+    #[allow(clippy::too_many_arguments)]
+    fn first_path(
+        &self,
+        x: &Expand,
+        row: &Row,
+        from: NodeId,
+        with_start: bool,
+        max: Option<u64>,
+        filters: &[Expr],
+        out: &mut Vec<Row>,
+    ) -> Result<(), QueryError> {
+        self.tick(1)?;
+        let ends = |node: NodeId| -> Result<bool, QueryError> {
+            if (x.to_bound && row[x.to] != Value::Node(node))
+                || !self.node_matches(node, &x.to_label, &x.to_props, row)?
+            {
+                return Ok(false);
+            }
+            if filters.is_empty() {
+                return Ok(true);
+            }
+            // The `WHERE` conditions after the step, which read the nodes and not the path: tested here, and again by their
+            // own operations on the row that is handed on.
+            let mut probe = row.clone();
+            probe[x.to] = Value::Node(node);
+            for filter in filters {
+                if truth(&self.eval(filter, &probe)?, "WHERE")? != Some(true) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        let start_ends = ends(from)?;
+        if with_start && start_ends {
+            return self.arrive(x, row, from, &[], true, out);
+        }
+        let mut parent: HashMap<u32, (EdgeId, NodeId)> = HashMap::new();
+        let mut seen: HashSet<u32> = HashSet::new(); // only to find a node seen before; never iterated
+        seen.insert(from.0);
+        let mut queue = vec![(from, 0u64)];
+        let mut next = 0;
+        while next < queue.len() {
+            let (node, depth) = queue[next];
+            next += 1;
+            if max == Some(depth) {
+                continue;
+            }
+            if max.is_none() && depth >= u64::from(self.limits.max_hops) {
+                let cap = self.limits.max_hops;
+                return Err(QueryError::limit(format!(
+                    "stopped: a path of an unbounded `*` is longer than {cap} edges (the hop limit)"
+                )));
+            }
+            let (start, len) = self.adj_range(node, x.direction);
+            for position in start..start + len {
+                let found = self.adj_edge(x.direction, position);
+                self.tick(1)?;
+                if !self.edge_fits(x, found.edge, row, &[])? || !seen.insert(found.other.0) {
+                    continue;
+                }
+                parent.insert(found.other.0, (found.edge, node));
+                if ends(found.other)? {
+                    let mut edges = Vec::new();
+                    let mut at = found.other;
+                    while at != from {
+                        self.tick(1)?;
+                        let (edge, before) = parent[&at.0];
+                        edges.push(edge);
+                        at = before;
+                    }
+                    edges.reverse();
+                    return self.arrive(x, row, found.other, &edges, true, out);
+                }
+                queue.push((found.other, depth + 1));
+            }
+        }
+        if start_ends && !with_start {
+            // Only a closed trail back to the start is left: the walk finds it (or none).
+            self.walk(x, row, from, &mut Vec::new(), 1, max, out)
+                .map_err(|e| self.walk_hint(e))?;
+        }
+        Ok(())
+    }
+
+    /// The error of a path walk that ran out of the work budget, with the spelling that does not walk every path.
+    fn walk_hint(&self, e: QueryError) -> QueryError {
+        if self.over_steps.get() && e.class == ErrorClass::Limit {
+            QueryError::limit(format!(
+                "{}; a variable-length path walks every path: use shortestPath((a)-[*..n]-(b)) for one path between two nodes, or UNWIND r AS e for the edges of a reach set",
+                e.message
+            ))
+        } else {
+            e
+        }
     }
 
     /// A variable-length step of `min` 0 or 1 whose paths nobody observes (see [`reach_only`]): breadth-first with a
@@ -3299,8 +3438,48 @@ pub(crate) fn reach_decision_with(plan: &Plan, i: usize, props: bool) -> Result<
     decide_rest(plan, i + 1, x.to, &[x.rel], props)
 }
 
-/// Whether the variable-length step at `i` and the `UNWIND` of its list of edges that follows it may go breadth first as
-/// the edges of a reach set (#404), with the reason when not. `props` as for [`reach_decision_with`].
+/// Where the `UNWIND` of the edges of the variable-length step at `i` is, and the slots that hold the path in between
+/// (#404, #313): `(index of the UNWIND, hidden slots)`. Two spellings: `MATCH (a)-[r*1..n]->(b) UNWIND r AS e`, the
+/// `UNWIND` right after the step; and `MATCH p = (a)-[*1..n]->(b) UNWIND relationships(p) AS e`, a projection of the path
+/// of the step (a single `pathOf` of the step's own start and list of edges) and then the `UNWIND` of its relationships.
+/// The path is the list of the same edges, so `e` runs over the same edges; the hidden slot `p` is not computed.
+pub(crate) fn edge_reach_shape(plan: &Plan, i: usize) -> Option<(usize, Vec<Slot>)> {
+    let Some(Op::Expand(x)) = plan.ops.get(i) else {
+        return None;
+    };
+    match plan.ops.get(i + 1)? {
+        Op::Unwind { expr, .. } if *expr == Expr::Slot(x.rel) => Some((i + 1, Vec::new())),
+        Op::Project {
+            items,
+            distinct: false,
+        } => {
+            let [(Expr::Call(Function::PathOf, args), path)] = items.as_slice() else {
+                return None;
+            };
+            let [Expr::Slot(from), Expr::Slot(rel), Expr::Literal(Value::Bool(_))] =
+                args.as_slice()
+            else {
+                return None;
+            };
+            if *from != x.from || *rel != x.rel {
+                return None;
+            }
+            let Some(Op::Unwind {
+                expr: Expr::Call(Function::Relationships, args),
+                ..
+            }) = plan.ops.get(i + 2)
+            else {
+                return None;
+            };
+            (args.as_slice() == [Expr::Slot(*path)]).then(|| (i + 2, vec![*path]))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the variable-length step `plan.ops[i]` and the `UNWIND` of its list of edges that follows it (see
+/// [`edge_reach_shape`]) may go breadth first as the edges of a reach set (#404), with the reason when not. `props` as for
+/// [`reach_decision_with`].
 pub(crate) fn edge_reach_decision(plan: &Plan, i: usize, props: bool) -> Result<(), &'static str> {
     let Op::Expand(x) = &plan.ops[i] else {
         return Err("not a variable-length step");
@@ -3308,12 +3487,14 @@ pub(crate) fn edge_reach_decision(plan: &Plan, i: usize, props: bool) -> Result<
     let Some((min, _)) = x.hops else {
         return Err("not a variable-length step");
     };
-    let Some(Op::Unwind { expr, slot }) = plan.ops.get(i + 1) else {
+    let Some((at, hidden)) = edge_reach_shape(plan, i) else {
+        return Err(
+            "no UNWIND of the list of edges (or of relationships(p) of the path) follows the step",
+        );
+    };
+    let Op::Unwind { slot, .. } = &plan.ops[at] else {
         return Err("no UNWIND follows the step");
     };
-    if *expr != Expr::Slot(x.rel) {
-        return Err("the UNWIND is not of the list of edges of the step");
-    }
     if min > 1 {
         return Err("min >= 2 (the edges of paths of at least two edges need the walk)");
     }
@@ -3326,11 +3507,88 @@ pub(crate) fn edge_reach_decision(plan: &Plan, i: usize, props: bool) -> Result<
     if plan
         .columns
         .iter()
-        .any(|c| c.slot == x.rel || c.slot == x.to)
+        .any(|c| c.slot == x.rel || c.slot == x.to || hidden.contains(&c.slot))
     {
-        return Err("the list of edges or the end node of the path is returned");
+        return Err("the list of edges, the path or the end node of the path is returned");
     }
-    decide_rest(plan, i + 2, *slot, &[x.rel, x.to], props)
+    let mut hide = vec![x.rel, x.to];
+    hide.extend(hidden);
+    decide_rest(plan, at + 1, *slot, &hide, props)
+}
+
+/// The `WHERE` conditions between the variable-length step `plan.ops[i]` and the `LIMIT` ([`first_path_decision`] has checked
+/// that they read neither the path nor anything computed after the step): the search for the first path tests them on each end node it finds.
+pub(crate) fn first_path_filters(plan: &Plan, i: usize) -> Vec<&Expr> {
+    plan.ops[i + 1..]
+        .iter()
+        .take_while(|op| !matches!(op, Op::Limit(_)))
+        .filter_map(|op| match op {
+            Op::Filter(e) => Some(e),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the variable-length step `plan.ops[i]` is the first path of a `LIMIT 1` (#313), with the reason when not: a
+/// query that wants one path between two nodes (or from a node to the first one that fits) and not the order of a walk.
+/// All of:
+///
+/// - `min` is 0 or 1, the list of edges is not bound already and the step is the only relationship of its `MATCH`
+///   (`distinct_from` is empty);
+/// - what follows it is `WHERE` conditions that read neither the list of edges nor a value computed after the step (they
+///   decide on the start and end nodes, so the search tests them) and projections without `DISTINCT`, then the `LIMIT` at once (no `SKIP`, no `ORDER BY`, no later
+///   filter, no aggregation: nothing may choose among the paths or drop the first one), and that `LIMIT` is 1 (`one`
+///   says so for an expression).
+///
+/// The row is then the first of the search, a path of the fewest edges to the first end node that fits (the one
+/// `shortestPath` gives), and no longer the first of the depth-first walk. Without an `ORDER BY` the language leaves the
+/// order of the rows open, and which path `LIMIT 1` keeps is not specified; the choice is deterministic (the store's order).
+/// The rows of the query and their number otherwise do not change: one row for the first start node that has a path, none
+/// when no start node has one. Exception: a start that fits the far end through a closed trail (see [`Run::first_path`]).
+pub(crate) fn first_path_decision(
+    plan: &Plan,
+    i: usize,
+    one: &dyn Fn(&Expr) -> bool,
+) -> Result<(), &'static str> {
+    let Some(Op::Expand(x)) = plan.ops.get(i) else {
+        return Err("not a variable-length step");
+    };
+    let Some((min, _)) = x.hops else {
+        return Err("not a variable-length step");
+    };
+    if min > 1 {
+        return Err("min >= 2 (the first path of the search may be shorter than the minimum)");
+    }
+    if x.rel_bound {
+        return Err("the list of edges is bound already");
+    }
+    if !x.distinct_from.is_empty() {
+        return Err("the pattern has another relationship (edges must differ within it)");
+    }
+    // The slots the step's own list of edges and the projections after it bind: a condition may not read them (the search
+    // tests the conditions on an end node before any path exists).
+    let mut bound = vec![x.rel];
+    for op in &plan.ops[i + 1..] {
+        match op {
+            Op::Filter(e) => {
+                let mut reads = false;
+                expr_slots(e, &mut |s| reads |= bound.contains(&s));
+                if reads {
+                    return Err("a filter reads the path or a value computed after the step");
+                }
+            }
+            Op::Project {
+                items,
+                distinct: false,
+            } => bound.extend(items.iter().map(|(_, slot)| *slot)),
+            Op::Limit(e) if one(e) => return Ok(()),
+            Op::Limit(_) => return Err("the LIMIT is not 1"),
+            _ => {
+                return Err("an operation between the step and a LIMIT 1 is not a plain projection")
+            }
+        }
+    }
+    Err("no LIMIT 1 after the step")
 }
 
 /// The part of [`reach_decision_with`] after the step: whether the operations from `plan.ops[from]` on leave the rows of

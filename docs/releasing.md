@@ -31,6 +31,15 @@ Not published: `arqlet-wasm` (its output ships in `@arqlet/engine-client`), `arq
    when anything breaks, an *Upgrading from* section; keep an empty *Unreleased* above it. Update the version in
    `README.md` (status line and the `arqlet = "x.y"` dependency) and the packaging row of `docs/specification.md`.
 4. Run the checks in `CLAUDE.md` and `sh apps/playground/build.sh examples/fixtures/small.json`.
+5. Regenerate and review the query support matrix (`docs/query-support-matrix.md`, #500): run
+   `ARQLET_PIN=1 cargo test --profile fast -p arqlet-query-cypher --test coverage` and read the diff of the matrix (and of
+   `examples/cypher/generated.jsonl`, then `python3 examples/cypher/oracle.py --check`). It is a release gate: the shapes with
+   a fast plan may only go up (`MIN_FAST_*` in `crates/query-cypher/tests/coverage/main.rs`: raise them with the matrix), a
+   shape that is not linear is either fixed or listed with its reason in `crates/query-cypher/tests/coverage/allow.txt`, and a
+   `finding:` line there is a known cliff that the release notes name or that is fixed first. The nightly workflow
+   `query-coverage.yml` (3-way, 100k nodes) must be green on the release commit; its matrix is an artifact of the run.
+   The Python oracle checks the pairwise cases (`generated.jsonl`); the nightly 3-way cases are checked against the forced
+   path walk only.
 
 ## Minimum Rust version
 

@@ -5,6 +5,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`. Resident session only, through the raw `run` of an `EngineSession`; `server.py` passes it to sessions (its allow-list covers every op the dispatcher knows), but it is not yet in the engine-client, the playground UI, platform parity or the deployment modes. `commit` lays out through `change` unless the session is in on-demand mode or `layout` is passed. While a batch is open only reads and `batch` run.
+- **Presets deprecated (#499).** `presetState` and `applyPreset` (`@arqlet/engine-client/presets.js`, re-exported by `arqlet`) are marked `@deprecated` and stay for this release; a later release removes them. The five preset files moved from `presets/` to `benchmarks/presets/` as benchmark and test inputs (ids and versions unchanged, so results files that name a preset keep their meaning); the cluster overview of the playground still reads `auto` from there through `generated/presets/index.json`.
+
+- **Query: `LIMIT 1` on a variable-length path, and the edges of a reach set through a path variable (#313, provisional).**
+  `MATCH p = (a {id: $x})-[*1..8]-(b {id: $y}) RETURN p LIMIT 1` (any direction; `min` 0 or 1; only plain projections and
+  `WHERE` conditions on the nodes between the step and a `LIMIT 1`, no `SKIP`, `ORDER BY` or `DISTINCT`) takes the first path
+  of a breadth-first search that stops at the first end node that fits, where the depth-first walk could run out of budget
+  before it reached the end (a graph where it did: 20 000 000 steps and no answer against 85 050 steps; see
+  `benchmarks/results/query-traversal-313-20261209.md`). Which path `LIMIT 1` keeps is unspecified by the language without
+  an `ORDER BY`; it is now a path of the fewest edges to the first end node found (as `shortestPath` gives), no longer the
+  walk's first. A path that returns to its start comes from the walk, only when the search finds no other end. And `MATCH p = (a)-[*1..n]-(b) UNWIND
+  relationships(p) AS e RETURN DISTINCT ...` (a projection of `p` that nothing reads, then the `UNWIND`) goes breadth first as
+  `UNWIND r AS e` does, with the same rows. When the work budget stops a path walk, the error names `shortestPath` and
+  `UNWIND r AS e`, and the plan text names them for a step that walks. `min` 2 and more, a closed trail back to the start
+  and `LIMIT k` for `k` above 1 stay on the walk.
+
 ## 0.14.1 — 2026-12-07
 
 A packaging release: the npm packages of 0.14.0 were not published, because a test of `@arqlet/node` (`cache.test.mjs`)

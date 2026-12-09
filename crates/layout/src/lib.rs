@@ -12636,7 +12636,7 @@ mod flat_tests {
         )
         .unwrap();
         let preset: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(root.join("presets/lesbar.json")).unwrap(),
+            &std::fs::read_to_string(root.join("benchmarks/presets/lesbar.json")).unwrap(),
         )
         .unwrap();
         let config: ConfigSet = serde_json::from_value(preset["configSet"].clone()).unwrap();
@@ -12679,7 +12679,7 @@ mod flat_tests {
         )
         .unwrap();
         let preset: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(root.join("presets/lesbar.json")).unwrap(),
+            &std::fs::read_to_string(root.join("benchmarks/presets/lesbar.json")).unwrap(),
         )
         .unwrap();
         let config: ConfigSet = serde_json::from_value(preset["configSet"].clone()).unwrap();

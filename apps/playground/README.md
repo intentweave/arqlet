@@ -217,12 +217,34 @@ Matching scale is optional; panning stays independent. A different visible graph
 is reported. Options can be expanded. The page does not compute a layout again and shows no
 historical timings; the benchmark reports remain authoritative for those.
 
-## Presets
+## Theme
 
-The selector shows the preset the view is in (`configId` = `<id>@<version>`). An older version
-or a manual change shows "Custom". Applying runs through `packages/engine-client/presets.js`: the
-direction first, then the config set. If the first step fails or the view has changed, the second
-is not sent. The React reference uses the same logic.
+All four pages (`index.html`, `compare.html`, `overview.html`, `demand.html`) link `theme.css`: one palette for
+panels, controls, the status bar and the canvas background, taken from the tokens of the viewer's default theme
+(`DEFAULT_THEME` in `packages/viewer/style.js`), so that the chrome and the drawing share their colours.
+`theme.test.mjs` fails when a value drifts. The style presets of the drawing (Light, Metro, By kind) still
+change the scene colours; the `--arqlet-*` custom properties of `themeFromCss` are deliberately not set by
+the page, because they would override those presets.
+
+## Import options and level of detail
+
+The options that change what an import shows (node budget, communities, hubs, pack components, domain
+groups, level of detail, local toggle) are behind the "Import options" disclosure of the toolbar; a change
+loads the example again. Level of detail is **auto** by default: an import of more than 1000 nodes
+(`LOD_AUTO_NODES` in `app.js`, counted after the import limit, so the 40-node default view never reaches it)
+starts with every container collapsed (`levelOfDetail: {depth: 0}`, the choice "all"); smaller imports start
+open. Auto does nothing when the example brings its own `levelOfDetail` in its options; it combines with
+communities, domain groups and pack components like an explicit depth. "Off" never collapses, "all", "from depth 1" and "from depth 2" always apply. The threshold follows the first-view
+budget of `levelOfDetail.nodes` in `docs/configuration.md`; it is a usability default, not a measured
+optimum. The engine's own tiers (`levelOfDetail.detail`, #460) are separate and not set by the page.
+
+Removed from the page: the "Global layering" checkbox (`globalLayering` stays an engine option; it measured
+worse than the per-area layout and runs only in the legacy pipeline, ADR 0027) and the whole "Profile" preset selector (the owner's decision on #394). The page starts from the engine
+defaults, with no preset applied. A `configSet` can still be tried in the "Advanced (JSON)" section of the Layout
+settings, for example `{"configSet": {...}}`, which `configure` applies and which names the snapshot with its
+`configId`; any other option change clears that name. The preset files (`benchmarks/presets/`) stay as benchmark and test inputs, and
+`packages/engine-client/presets.js` is deprecated (#499); the cluster overview still reads the preset `auto` from
+`generated/presets/index.json`, which `build.sh` writes.
 
 ## Routes and bundling
 
