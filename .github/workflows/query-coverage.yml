@@ -1,0 +1,49 @@
+name: Query coverage (nightly)
+# Issue #500, part of #411. The pull request tier is the test `coverage` of arqlet-query-cypher inside the workspace tests of
+# ci.yml (pairwise, small graphs, cliff check at 1k and 10k nodes). This is the nightly tier: 3-way coverage of the query
+# grammar, four small graphs per case, and the cliff check at 1k, 10k and 100k nodes, counted in steps (never wall time, so a
+# failure is a regression and not noise). It fails on a wrong answer, on a spelling pair that costs more than its bound, on a
+# shape that is not linear and not listed in tests/coverage/allow.txt, and on a ratchet that went down. It uploads the matrix.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  # A change of the nightly workflow itself is tried on its pull request.
+  pull_request:
+    paths:
+      - '.github/workflows/query-coverage.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-test-query-coverage
+          cache-on-failure: true
+      # Profile `ci-test`: optimised, with the overflow checks of the debug profile (CLAUDE.md).
+      - name: Nightly tier (3-way, 100k nodes)
+        env:
+          ARQLET_COVERAGE_TIER: nightly
+          ARQLET_COVERAGE_TIMES: '1'
+          ARQLET_MATRIX_OUT: ${{ runner.temp }}/query-support-matrix-nightly.md
+        run: cargo +stable test -p arqlet-query-cypher --locked --profile ci-test --test coverage -- --nocapture
+      - name: The matrix of the nightly tier
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/query-support-matrix-nightly.md" ]; then
+            sed -n '/^## Summary/,/^## Generated shapes/p' "$RUNNER_TEMP/query-support-matrix-nightly.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: query-support-matrix-nightly
+          path: ${{ runner.temp }}/query-support-matrix-nightly.md
+          if-no-files-found: ignore
