@@ -290,8 +290,8 @@ pub fn execute(
 /// so the answer has the query's own shape (projection, sort, aggregation) over what was found; a count or a list is of
 /// what was found, not complete. For a given budget the answer is the same every time. Everything else is the error as
 /// before: the hop limit of an unbounded `*`, an error of the query itself, a budget that runs out in another operation, in a
-/// second expansion after the cut, in a branch of `UNION` or `OPTIONAL MATCH`, or inside an `EXISTS` (also one evaluated by
-/// the expansion's own filter). A query that stays within its budget gives exactly the result of `execute`, with `false`.
+/// second expansion after the cut, or in a branch of `UNION` or `OPTIONAL MATCH`. A budget that runs out inside an `EXISTS`
+/// is a cut of the step or filter that evaluates it (#424). A query that stays within its budget gives exactly the result of `execute`, with `false`.
 pub fn execute_partial(
     plan: &Plan,
     store: &dyn GraphStore,
@@ -503,11 +503,15 @@ impl Run<'_> {
             if let Some((end, need)) = self.first_k(plan) {
                 let mut cap = need.saturating_mul(2).max(8);
                 // An attempt that stops at the cap and finds too few rows is run again with a larger cap, so what it did is
-                // paid twice (#411). Once eight times the cap would reach the nodes the first scan can produce, the run is
+                // paid twice (#411). Once eight times the cap would reach the nodes the first scan can produce, and the whole
+                // run is estimated to fit well within the budget (its walks are short: see `Run::whole_run_fits`), the run is
                 // the whole one (no cap): the attempts before it then each took at most an eighth of the scan's rows, and
-                // together a tenth or so more of the work than the run without `LIMIT` (where the first nodes cost what
-                // the others do; measured in `benchmarks/results/query-findings-2-20261210.md`).
-                let first_scan = self.first_scan_size(plan);
+                // together a tenth or so more of the work than the run without `LIMIT` (where the first nodes cost what the
+                // others do; measured in `benchmarks/results/query-findings-2-20261210.md`). Where the paths of one start
+                // can be many (a long walk), the cap stays: it is what stops the walk.
+                let first_scan = self
+                    .first_scan_size(plan)
+                    .filter(|&n| self.whole_run_fits(plan, end, n));
                 let prefix = loop {
                     if first_scan.is_some_and(|n| cap.saturating_mul(8) >= n) {
                         cap = usize::MAX;
@@ -542,6 +546,41 @@ impl Run<'_> {
                 .unwrap_or(self.store.node_count()),
             None => self.store.node_count(),
         })
+    }
+
+    /// Whether the operations `plan.ops[..end]`, started from `n` rows of the first scan, cost at most an eighth of the
+    /// work budget by a pessimistic count (each expansion multiplies the rows by the average degree of the store, a
+    /// variable-length one by the sum of its powers up to its depth, the hop limit for an unbounded `*`). Integer arithmetic
+    /// that saturates, so the answer is the same on every platform.
+    fn whole_run_fits(&self, plan: &Plan, end: usize, n: usize) -> bool {
+        let nodes = self.store.node_count().max(1) as u128;
+        let degree = (self.store.edge_count() as u128).div_ceil(nodes).max(1);
+        let mut cost = n as u128;
+        for op in &plan.ops[..end] {
+            let Op::Expand(x) = op else { continue };
+            let d = if x.direction == Direction::Both {
+                degree * 2
+            } else {
+                degree
+            };
+            let factor = match x.hops {
+                None => d,
+                Some((_, max)) => {
+                    let depth = max.map_or(self.limits.max_hops, |m| m.min(self.limits.max_hops));
+                    let (mut layer, mut sum) = (1u128, 1u128);
+                    for _ in 0..depth {
+                        layer = layer.saturating_mul(d);
+                        sum = sum.saturating_add(layer);
+                        if sum > u128::from(u64::MAX) {
+                            break;
+                        }
+                    }
+                    sum
+                }
+            };
+            cost = cost.saturating_mul(factor);
+        }
+        cost <= u128::from(self.limits.max_steps / 8)
     }
 
     /// Where the first-k run of `plan` ends and how many rows it needs (`skip + limit`), or `None` when it does not apply or
