@@ -1055,6 +1055,10 @@ await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // co
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
   `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with
   that reason. `openView({lens})` takes no `limit` or `options` (the options are the lens's and the overview request's).
+  A lens view's `memory` answers `parts` (provisional, #488: estimated heap bytes by structure; keys `hierarchy`, `groupedSource`, `places`,
+  `drawingText`, `lensDefinition`, `overviewRequest`, `hierarchyKey`, `lastOptions`, `overviewGraph`, `sessionLenses`, `snapshotAndRest`, `queryCache`;
+  the set may change). The native module's `memory` adds `heapPeakBytes`. Closing frees the structures; the process's RSS may stay (allocator):
+  `run.trimMemory()` of `@arqlet/node` asks for the pages back (never done on its own).
 - **Reads on a lens view (provisional, #376).** `view.find({query, key?, limit?, nodeKinds?, maxSteps?, overBudget?})` and `view.details({nodeId | edgeId, ...})` have the request and
   the answer (`FindAnswer`, `DetailsAnswer` of `@arqlet/contracts`) of the layered reads, in the lens's terms, from the view's last overview and the source's graph and content: every item of the lens is
   a match (the source's nodes with their ids, labels and kinds; the lens's groups, whose ids are the clusters' ids, kind `group`; references, kind `reference`; communities the overview added, kind `community`);

@@ -13,11 +13,52 @@
 //! bounded import: the source graph is the session's `fullGraph`). One JSON line per measure on stdout.
 use arqlet_model::{Graph, LayoutOptions, LevelOfDetail};
 use arqlet_runtime::engine_session::EngineSession;
+use arqlet_runtime::shared_sessions::SharedSessionStore;
 use serde_json::{json, Value};
 use std::time::Instant;
 
 const SEED: u64 = 493;
 const KINDS: usize = 10;
+
+/// The session of the measurement: alone, or inside a `SharedSessionStore` (`SHARED=1`, ADR 0041 (a): the request goes through the
+/// store's `run`, so a batch write is a non-write request of a shared session and a commit publishes the new revision).
+enum Host {
+    Plain(EngineSession),
+    Shared(SharedSessionStore, u64),
+}
+
+impl Host {
+    fn new(session: EngineSession) -> Host {
+        if std::env::var_os("SHARED").is_none() {
+            return Host::Plain(session);
+        }
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store
+            .with_session(id, |slot| *slot = session)
+            .expect("session");
+        Host::Shared(store, id)
+    }
+
+    fn run_value(&mut self, request: &Value) -> Value {
+        match self {
+            Host::Plain(s) => s.run_value(request),
+            Host::Shared(store, id) => {
+                serde_json::from_str(&store.run(*id, &request.to_string())).expect("answer")
+            }
+        }
+    }
+
+    fn digest(&mut self) -> String {
+        let digest = |s: &mut EngineSession| {
+            arqlet_model::source_digest(s.snapshot().unwrap().whole_graph())
+        };
+        match self {
+            Host::Plain(s) => digest(s),
+            Host::Shared(store, id) => store.with_session(*id, digest).expect("session").0,
+        }
+    }
+}
 
 fn next(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -206,7 +247,7 @@ fn main() {
         "{}",
         json!({"measure": "environment", "size": n, "seed": SEED, "samples": samples, "pipelines": pipelines, "bulks": bulks})
     );
-    let mut s = setup(n);
+    let mut s = Host::new(setup(n));
 
     // 1. The cost of one write inside a batch, by kind (the batch is aborted: nothing is committed).
     let per_kind = 10_000;
@@ -281,10 +322,7 @@ fn main() {
                 assert_eq!(a["ok"], true, "{a}");
             }
             let one_ms = ms(t);
-            let digest = |s: &mut EngineSession| {
-                arqlet_model::source_digest(s.snapshot().unwrap().whole_graph())
-            };
-            let (da, db) = (digest(&mut s), digest(&mut other));
+            let (da, db) = (s.digest(), Host::Plain(other).digest());
             println!(
                 "{}",
                 json!({"size": n, "measure": "pipeline_one_by_one", "writes": count, "totalMs": round(one_ms),

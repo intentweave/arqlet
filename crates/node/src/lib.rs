@@ -22,6 +22,44 @@ use napi::{Env, Task};
 use napi_derive::napi;
 use std::sync::Arc;
 
+/// Provisional (#488): gives the allocator's free pages back to the operating system, where the platform has a call for it. Freed
+/// memory stays in the process's resident set until the allocator returns it (the live heap, `heapBytes`, is the engine's own
+/// count of what is allocated and not freed, and does fall). On glibc this is `malloc_trim(0)`, on macOS
+/// `malloc_zone_pressure_relief`; elsewhere (Windows, musl) nothing is done. Only this host layer calls it: the core has no platform
+/// call. Answers whether the platform has such a call (not whether anything was returned).
+///
+/// # Safety
+/// Not an `unsafe fn`: the calls inside take no pointer from the caller and may run on any thread.
+fn trim_allocator() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: `malloc_trim` is glibc's documented call; it takes no pointer and may be called from any thread.
+        unsafe {
+            malloc_trim(0);
+        }
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means all zones; a goal of 0 means as much as can be returned. Documented in `<malloc/malloc.h>`,
+        // callable from any thread.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+        true
+    }
+    #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
+    {
+        false
+    }
+}
+
 /// A panic inside the engine becomes an error answer instead of unwinding into Node (which would abort the process).
 fn guarded(work: impl FnOnce() -> String) -> String {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
@@ -233,7 +271,8 @@ impl NativeEngine {
         self.views.cache_stats()
     }
 
-    /// Provisional (#366): closes a view; answers whether it was open. The source stays.
+    /// Provisional (#366): closes a view; answers whether it was open. The source stays. Its structures are freed at once (the
+    /// live heap falls); the allocator may keep the pages (#488: `trim_memory` asks it to give them back).
     #[napi]
     pub fn close_view(&self, id: u32) -> bool {
         self.views.close_view(u64::from(id))
@@ -243,6 +282,14 @@ impl NativeEngine {
     #[napi]
     pub fn close_source(&self, id: u32) -> bool {
         self.views.close_source(u64::from(id))
+    }
+
+    /// Provisional (#488): gives the allocator's free pages back to the system (see `trim_allocator`); answers whether this
+    /// platform has such a call. Never done on its own (it runs on the caller's thread and can take long on a large heap); a host
+    /// that closed views, sources or sessions and wants the resident set to follow calls it.
+    #[napi]
+    pub fn trim_memory(&self) -> bool {
+        trim_allocator()
     }
 
     /// Provisional (#366): the open sources and views: `{"ok": true, "sources": [ids], "views": [{view, source}], "bytes": n,
@@ -436,12 +483,20 @@ fn bytes_of(column: &arqlet_runtime::columns::Column<'_>) -> Vec<u8> {
 /// `release`, as the WASM adapter does; there is no linear memory natively, so `linearMemoryBytes` is absent.
 struct Counting;
 static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The highest `LIVE` since the last `memory` or `release` answer (reported as `heapPeakBytes`, then reset to the live heap).
+static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn grew(by: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = LIVE.fetch_add(by, Relaxed) + by;
+    PEAK.fetch_max(now, Relaxed);
+}
 
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         let p = std::alloc::System.alloc(layout);
         if !p.is_null() {
-            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+            grew(layout.size());
         }
         p
     }
@@ -449,7 +504,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         let p = std::alloc::System.alloc_zeroed(layout);
         if !p.is_null() {
-            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+            grew(layout.size());
         }
         p
     }
@@ -461,7 +516,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         let q = std::alloc::System.realloc(p, layout, size);
         if !q.is_null() {
             if size >= layout.size() {
-                LIVE.fetch_add(size - layout.size(), std::sync::atomic::Ordering::Relaxed);
+                grew(size - layout.size());
             } else {
                 LIVE.fetch_sub(layout.size() - size, std::sync::atomic::Ordering::Relaxed);
             }
@@ -475,5 +530,11 @@ static ALLOCATOR: Counting = Counting;
 
 fn with_heap(request: &str, answer: String) -> String {
     let live = LIVE.load(std::sync::atomic::Ordering::Relaxed);
-    arqlet_runtime::memory::with_adapter_heap(request, answer, live, None)
+    if !arqlet_runtime::memory::is_memory_answer(request, &answer) {
+        return answer;
+    }
+    let peak = PEAK
+        .swap(live, std::sync::atomic::Ordering::Relaxed)
+        .max(live);
+    arqlet_runtime::memory::with_adapter_heap_peak(request, answer, live, Some(peak), None)
 }

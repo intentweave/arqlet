@@ -73,6 +73,15 @@ The loader looks for the module in this order:
 3. `arqlet.<platform>-<arch>.node` beside `index.js`;
 4. the platform package `@arqlet/node-<key>`, installed with this package.
 
+## Memory: `trimMemory()` (provisional, #488)
+
+Closing a view, a source or a session frees its structures at once (the live heap, `heapBytes` of a `memory` request, falls), but the
+allocator may keep the pages, so the process's resident set (RSS) can stay where it was. `run.trimMemory()` asks it to give free pages
+back to the operating system (glibc `malloc_trim`, macOS `malloc_zone_pressure_relief`) and answers whether the platform has such a
+call (`false` on Windows, musl and in the WASM engine). It runs on the calling thread and can take long on a large heap, so it is never
+done on its own. Measured: on macOS it did not lower the footprint (`benchmarks/results/lens-memory-20261209.md`); glibc is not measured.
+Lowering the peaks (what the allocator keeps is the high-water mark) is what helped.
+
 ## Accepted gaps (ADR 0030, section 8)
 
 - **Progressive publications are not delivered.** `refineProgressive` answers with its final result only, as the WASM

@@ -1,7 +1,7 @@
 # ADR 0041: Revisions as versions: readers on a published revision, one writer building the next beside it
 
 Date: 2026-12-09.
-Status: accepted (2026-12-09) as the direction; decision 5 and the open items 10 to 17 of section 10 stay open and are decided per step. Nothing is built yet; the batch writer MVP (#493) is the first step. Provisional throughout.
+Status: accepted (2026-12-09) as the direction; decision 5 is decided (readers never wait by default); the open items 10 to 17 of section 10 stay open and are decided per step. Nothing is built yet; the batch writer MVP (#493) is the first step. Provisional throughout.
 Issues: [#491](https://github.com/intentweave/arqlet/issues/491) (reads wait behind a slow read), [#487](https://github.com/intentweave/arqlet/issues/487)
 (write path for bounded views, `change` and `queryWrite`), [#477](https://github.com/intentweave/arqlet/issues/477) (in-place removals, moves,
 `changeEdges`), [#249](https://github.com/intentweave/arqlet/issues/249) (throughput at ~1M, step 7: views per revision), [#488](https://github.com/intentweave/arqlet/issues/488)
@@ -655,7 +655,7 @@ Decisions from the owner's review of the first draft (numbers as in that draft):
 3. **`Content` is part of the revision.** A revision reuses the previous one's `Arc<Content>` when the write did not change it (shared, not copied).
 4. **Reads run while a layout is pending.** They read the last published revision, or an optionally chosen one: a revision the caller names, while it is still
    held (a held revision is one a reader, a `keep` mark or a batch's start revision keeps alive; a revision that is gone is answered as unknown).
-5. **Proposed (the owner did not answer):** a reader wait of 5 to 16 ms during the in-place edit of step (a) is acceptable as a transition; step (d) removes it.
+5. **Decided (2026-12-09): by default readers never wait.** The writer builds beside the published revision (copy on write); the in-place take-out is opt-in per host (`SharedSessionStore::set_in_place_from`, for example for write-only sessions). A take-out of only the edit, not the layout, is a follow-up issue. Measured copy cost: `benchmarks/results/publish-pointer-20261209.md`.
 6. **WASM keeps unchunked tables only if that is measurably faster.** Both variants mean more code to test, so this needs a measurement (in the gate of step d2) before any
    second variant is kept.
 7. **Long readers that pin a revision are allowed**, limited by a budget (the work and byte budgets of ADR 0033's addendum) and cancellation. The `keep` and `recall`
