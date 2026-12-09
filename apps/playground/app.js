@@ -16,7 +16,6 @@ import {describeDetails} from './details-text.js';
 import {placementOnBorder,positionOnBorder} from './port-drag.js';
 import {nearResizeCorner,resizedLeaf} from './resize.js';
 import {GeometryReports,labelSize} from './geometry.js';
-import {presetState,applyPreset} from '@arqlet/engine-client/presets.js';
 import {routeDetails,routeConflictsOf} from '@arqlet/viewer/routes.js';
 import {evaluateSnapshot} from './comparison.js';
 import {withAggregatedWeights} from './aggregation.js';
@@ -361,12 +360,7 @@ function draw(fit=false){
  $('shape-select').disabled=!!pending||!shapeable;
  if(shapeable)$('shape-select').value=snapshot.graph.nodes.find(n=>n.id===selected)?.shape??'rect';
  $('geometry').textContent=(snapshot.geometryIssues??[]).length?`${snapshot.geometryIssues.length} geometry conflicts: ${snapshot.geometryIssues.slice(0,4).map(i=>i.kind+' ('+i.nodeIds.join(', ')+')').join('; ')}`:'Node geometry checked: no conflicts.';
- const {preset:active,stale}=presetState(snapshot,presets);
- // A snapshot without options uses the engine defaults; that is not a custom change.
- const defaults=!active&&!stale&&!Object.keys(snapshot.options??{}).length;
- $('profile').value=active?.id??(defaults?'__default__':'__custom__');
- $('profile-info').textContent=active?`${active.description} Indicative budget ${Math.round(active.budgetMs/1000)} s; in the browser without a time limit, interrupted only on cancel.`:defaults?'Engine defaults: no profile applied. Choose a profile to apply one.':stale?'This profile is from another version; its rules no longer apply. Custom options: no longer match a profile.':'Custom options: no longer match a profile.';
- $('refine').disabled=!!pending||!!curation||active?.refine===false;
+ $('refine').disabled=!!pending||!!curation;
  $('structured').disabled=!!pending||!!curation;
  {const lines=(snapshot.graph.buses??[]).filter(b=>b.taps?.length&&(snapshot.busLines?.[b.id]||b.edges?.length));$('stats').textContent=`${snapshot.graph.nodes.length+lines.length}/${(snapshot.sourceGraph??snapshot.graph).nodes.length} visible nodes${lines.length?` (${lines.length} bus line${lines.length===1?'':'s'})`:''} · ${snapshot.graph.edges.length+lines.filter(b=>!b.edges?.length).reduce((n,b)=>n+b.taps.length,0)} connections · Revision ${snapshot.revision} · Layout ${snapshot.layoutVersion??0}`;}$('save').disabled=false;$('bundle').value=snapshot.options?.bundling==='complete'?'complete':'none';
  if($('measure').checked)setTimeout(measureNodes,30);
@@ -918,25 +912,6 @@ $('initial-collapse').onchange=()=>{$('example-info').textContent='';reset();};
 // Scene geometry comes from the engine; the demo waits for it before the first draw.
 let sceneRun=null;
 const sceneEngine=loadEngine('./generated/arqlet.wasm').then(run=>{sceneRun=run;});
-// Presets are versioned config sets with run policy (presets/*.json, indexed by build.sh). The selector
-// shows the preset the snapshot is in; any change outside a preset clears its configId and shows
-// "Custom". A preset applies its direction first, then its config set.
-const presets=new Map();
-fetch('./generated/presets/index.json',{cache:'no-store'}).then(r=>r.ok?r.json():[]).then(list=>{
- for(const preset of list){presets.set(preset.id,preset);const option=document.createElement('option');option.value=preset.id;option.textContent=preset.title;$('profile').append(option);}
- const custom=document.createElement('option');custom.value='__custom__';custom.disabled=true;custom.textContent='Custom';$('profile').append(custom);
- if(snapshot)draw();
-}).catch(()=>{});
-// The configId is "<preset id>@<version>"; a snapshot with no configId has custom options.
-$('profile').onchange=async()=>{
- const preset=presets.get($('profile').value);
- if(!preset||!snapshot||pending)return;
- const started=epoch;
- const result=await applyPreset({preset,snapshot,stillCurrent:()=>epoch===started&&!pending,
-   run:request=>edit({...request,snapshot:request.snapshot},{busy:'Applying preset …',fit:true,chained:true})});
- if(result.ok){draw(true);scheduleRefinement();status(`Preset "${preset.title}" applied`);}
- else{status(result.error);draw();}
-};
 // The view link in the address is opened once, after the first load.
 let linkOpened=false;
 async function reset(){
@@ -1171,7 +1146,7 @@ $('inspector-pin').onclick=async()=>{
 };
 $('mode').onchange=()=>{$('refine').textContent=refineLabels[mode()];reset();};
 // Detail settings: the effective options (snapshot options completed by the engine defaults) are shown, and each
-// change is one configure patch. The engine clears the profile name for any change outside a profile.
+// change is one configure patch. The engine clears a config set's name (configId) for any change outside it.
 let optionDefaults=null;
 function effectiveOptions(){
  const base=optionDefaults??{};const given=snapshot?.options??{};
@@ -1290,7 +1265,7 @@ for(const k of OBJECTIVES){
  $(`down-${k}`).onclick=()=>moveObjective(k,1);
 }
 
-// One detail change. Unchanged values send nothing, so a no-op does not clear the profile.
+// One detail change. Unchanged values send nothing, so a no-op does not clear the config set's name.
 function setOption(patch,label){
  if(!snapshot||pending||curation){syncDetails();return;}
  const current=effectiveOptions();
@@ -1414,7 +1389,7 @@ execute('edit',{op:'optionDefaults'}).then(reply=>{if(reply.ok){optionDefaults=r
 $('refine').textContent=refineLabels[mode()];reset();
 
 function cancelRefinement(){clearTimeout(refineTimer);refineTimer=null;viewController.cancelRefinement();if(structuring)structuring.abort();structuring=null;}
-function scheduleRefinement(){clearTimeout(refineTimer);if(snapshot&&!curation&&$('auto').checked&&presetState(snapshot,presets).preset?.refine!==false)refineTimer=setTimeout(refine,350);}
+function scheduleRefinement(){clearTimeout(refineTimer);if(snapshot&&!curation&&$('auto').checked)refineTimer=setTimeout(refine,350);}
 // Why a refinement stopped early; the published result is always the last complete candidate.
 const STOP_TEXT={workBudget:'Work limit reached: last complete result.',timeBudget:'Time limit reached: last complete result.',cancelled:'Cancelled: last complete result.'};
 // Results that arrive for a view that has changed since (or for a job that a newer one superseded) are not applied. They are counted

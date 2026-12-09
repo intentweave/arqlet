@@ -22,10 +22,9 @@ rm -f apps/playground/generated/snapshot.json
 target/fast/snapshot "$input" apps/playground/generated/snapshot.json 40
 # Browser-only mode imports this copy; the caller's input is only read.
 cp "$input" apps/playground/generated/graph.json
-# Presets for both UIs: versioned config sets with run policy. One index holds the full documents,
-# in the order the selector shows them.
+# The cluster overview (overview.js) reads the preset `auto` from this index; the layout page has no preset selector.
 mkdir -p apps/playground/generated/presets
-python3 -c "import json; order=['vorschau','raster','lesbar','auto']; docs={d['id']:d for d in (json.load(open(f'presets/{n}.json')) for n in order)}; json.dump([docs[n] for n in order], open('apps/playground/generated/presets/index.json','w'), indent=1)"
+python3 -c "import json; order=['auto']; docs={d['id']:d for d in (json.load(open(f'presets/{n}.json')) for n in order)}; json.dump([docs[n] for n in order], open('apps/playground/generated/presets/index.json','w'), indent=1)"
 # Web-app examples: deterministic datasets from benchmarks/generate.py. Not written to the manifest.
 python3 benchmarks/generate.py --demo-out apps/playground/generated/examples --no-manifest > /dev/null
 # A flat call graph (no containers): the case for communities (option `communities`).

@@ -239,15 +239,12 @@ budget of `levelOfDetail.nodes` in `docs/configuration.md`; it is a usability de
 optimum. The engine's own tiers (`levelOfDetail.detail`, #460) are separate and not set by the page.
 
 Removed from the page: the "Global layering" checkbox (`globalLayering` stays an engine option; it measured
-worse than the per-area layout and runs only in the legacy pipeline, ADR 0027) and the preset "Quality" (a
-120 s budget, otherwise Readable with a deeper search; `presets/qualitaet.json` stays for the benchmarks).
-
-## Presets
-
-The selector shows the preset the view is in (`configId` = `<id>@<version>`). An older version
-or a manual change shows "Custom". Applying runs through `packages/engine-client/presets.js`: the
-direction first, then the config set. If the first step fails or the view has changed, the second
-is not sent. The React reference uses the same logic.
+worse than the per-area layout and runs only in the legacy pipeline, ADR 0027) and the whole "Profile" preset selector (the owner's decision on #394). The page starts from the engine
+defaults, with no preset applied. A `configSet` can still be tried in the "Advanced (JSON)" section of the Layout
+settings, for example `{"configSet": {...}}`, which `configure` applies and which names the snapshot with its
+`configId`; any other option change clears that name. The preset files (`presets/`) and
+`packages/engine-client/presets.js` stay for now; the cluster overview still reads the preset `auto` from
+`generated/presets/index.json`, which `build.sh` writes.
 
 ## Routes and bundling
 

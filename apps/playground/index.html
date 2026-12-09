@@ -157,7 +157,6 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
   <label class="tool" title="Split: the backend precomputes and the browser edits. Browser only: the WASM engine imports and optimizes. Backend only: every operation runs in the backend.">Mode <select id="mode"><option value="split">Split</option><option value="browser">Browser only</option><option value="backend">Backend only</option></select></label>
   <button id="reset" title="Reload the example in the selected mode">Reload</button>
   <span class="sep" aria-hidden="true"></span>
-  <label class="tool">Profile <select id="profile"><option value="__default__" disabled>Engine defaults</option></select></label>
   <label class="check tool" title="Optimize the whole view after every change"><input id="auto" type="checkbox" checked> Auto-optimize</label>
   <button id="refine" class="primary" title="Optimize the whole view now">Optimize</button>
   <button id="structured" title="Optimize the parts of the view separately and compose them">Structured</button>
@@ -235,7 +234,6 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
 
 <details class="section" open><summary>Optimization</summary><div class="body">
  <p id="backend" role="status">After local changes the view is optimized.</p>
- <p id="profile-info" class="hint" role="status"></p>
  <details id="structure-report" hidden><summary>Structured optimization report</summary><p id="structure-summary" role="status"></p><ul id="structure-parts"></ul></details>
 </div></details>
 
@@ -249,7 +247,7 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
 </div></details>
 
 <details class="section" open><summary>Layout settings (whole view)</summary><div class="body">
- <p class="hint">A change here switches the profile to “Custom”. Each container can override direction, strategy, routing and size in the containment tree.</p>
+ <p class="hint">The page starts from the engine defaults; a configSet can be applied in Advanced (JSON) below. Each container can override direction, strategy, routing and size in the containment tree.</p>
  <details><summary>Ordering</summary><div class="group">
   <fieldset><legend>Ordering strategies</legend>
    <label class="check"><input id="cand-1" type="checkbox"> Forward · barycenter</label>

@@ -1,7 +1,6 @@
 import {bindNavigation} from '@arqlet/viewer/navigation.js';
 import {evaluateSnapshot} from './comparison.js';
 import {withAggregatedWeights} from './aggregation.js';
-import {presetState,applyPreset} from '@arqlet/engine-client/presets.js';
 import {routeDetails,routeConflictsOf} from '@arqlet/viewer/routes.js';
 import {renderSvg} from '@arqlet/viewer/svg.js';
 import {createStyle,themeFromCss,STYLE_PRESETS} from '@arqlet/viewer/style.js';
@@ -23,7 +22,8 @@ import {renderContainmentTree,settingsElementOf,layoutFieldsElementOf} from '../
 const initial=JSON.parse(readFileSync(new URL('./generated/snapshot.json',import.meta.url)));
 const graph=JSON.parse(readFileSync(new URL('./generated/graph.json',import.meta.url)));
 const exampleIndex=JSON.parse(readFileSync(new URL('./generated/examples/index.json',import.meta.url)));
-const presetIndex=JSON.parse(readFileSync(new URL('./generated/presets/index.json',import.meta.url)));
+// The page has no preset selector; a config set is applied through the options JSON (as `configure` takes it).
+const lesbarConfigSet=JSON.parse(readFileSync(new URL('../../presets/lesbar.json',import.meta.url))).configSet;
 const engine=await createEngine(readFileSync(new URL('./generated/arqlet.wasm',import.meta.url)));
 class Element{
  constructor(){this.children=[];this.value='';this.checked=false;this.disabled=false;this.clientWidth=1200;this.clientHeight=800;this.textContent='';this.dataset={};this.style={};this.tabIndex=0;}
@@ -69,7 +69,7 @@ const listeners={};
 const sceneViews=[];let sceneNavigation=null;
 const fakeSceneView=async(host,scene,options)=>{const v={backend:'webgl2',layer:'far',host,options,scenes:[scene],states:[options.state],destroyed:false,view:{centreX:0,centreY:0,scale:1},
  setScene(next){this.scenes.push(next);},setState(state){this.states.push(state);},fit(){this.fitted=true;},resize(){},setView(view){this.view=view;},pick:()=>v.nextPick,destroy(){this.destroyed=true;}};sceneViews.push(v);return v;};
-const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,presetState,applyPreset,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
+const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
  setTimeout:fn=>{timers.set(++tid,fn);return tid;},clearTimeout:id=>timers.delete(id),
  fetch:async(url,options)=>{
    if(url.includes('snapshot.json')){latest=structuredClone(initial);return {ok:true,json:async()=>structuredClone(initial)};}
@@ -77,7 +77,6 @@ const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneVie
    if(url==='/api/op'){const request=JSON.parse(options.body);backendOps.push(request.op);if(request.op==='refine')backendCalls++;const result=engine(request);if(result.ok&&result.snapshot)latest=result.snapshot;return {ok:result.ok,json:async()=>result};}
    if(url==='./generated/examples/index.json')return {ok:true,json:async()=>structuredClone(exampleIndex)};
    if(url==='./generated/arqlet.wasm')return {ok:true,arrayBuffer:async()=>readFileSync(new URL('./generated/arqlet.wasm',import.meta.url))};
-   if(url==='./generated/presets/index.json')return {ok:true,json:async()=>structuredClone(presetIndex)};
    if(url.startsWith('./generated/examples/'))return {ok:true,json:async()=>JSON.parse(readFileSync(new URL(url.slice(2),import.meta.url),'utf8'))};
    throw Error(`Unexpected fetch ${url}`);
  }};
@@ -450,22 +449,17 @@ if(exampleIndex.some(e=>e.name==='memberships')){
   console.log(`Membership hulls passed: 9 groups over 3 dimensions in ${drawn.membershipHulls.length} clean pieces (rectangle) and ${polygons.membershipHulls.length} (polygon), boxes and routes unchanged.`);
 }else console.log('Membership hulls skipped: the memberships example is not built.');
 
-// Options: preset and bundling go through `configure`; the page reflects bundling from the snapshot.
+// Options: a config set (through the options JSON) and bundling go through `configure`; the page reflects them from the snapshot.
 get('mode').value='split';get('mode').onchange();await flush();
-// Presets: applying one names the snapshot with its configId; a custom change clears the name.
-get('profile').value='raster';get('profile').onchange();await flush();
-assert.deepEqual(latest.options.candidates,[1]);assert.equal(latest.options.configId,'raster@1');
-assert.equal(get('profile').value,'raster');assert.equal(get('refine').disabled,false,'raster refines');
+// Config sets: applying one names the snapshot with its configId; a custom change clears the name. (The page has no preset
+// selector since #394; the direction step of a preset is not part of this path.)
+get('options-json').value=JSON.stringify({configSet:lesbarConfigSet});get('apply-options').click();await flush();
+assert.equal(latest.options.configId,'lesbar@1');assert.equal(get('refine').disabled,false);
 get('bundle').value='complete';get('bundle').onchange();await flush();
-assert.equal(latest.options.bundling,'complete');assert.equal(latest.options.configId,undefined,'a custom change is not a preset');
-assert.equal(get('profile').value,'__custom__',"the selector shows 'Custom'");
-get('profile').value='vorschau';get('profile').onchange();await flush();
-assert.equal(latest.options.configId,'vorschau@1');assert.equal(get('refine').disabled,true,'vorschau has no refinement');
-assert.ok(get('profile-info').textContent.includes('budget'),'the budget is shown as indicative');
-get('profile').value='lesbar';get('profile').onchange();await flush();
-assert.equal(latest.options.configId,'lesbar@1');assert.equal(latest.graph.defaultDirection,'auto','the preset direction is applied first');
-assert.equal(get('refine').disabled,false);
-console.log('Presets passed: named configs apply via direction then configure; custom changes show Custom; preview does not refine.');
+assert.equal(latest.options.bundling,'complete');assert.equal(latest.options.configId,undefined,'a custom change is not a config set');
+get('options-json').value=JSON.stringify({configSet:lesbarConfigSet});get('apply-options').click();await flush();
+assert.equal(latest.options.configId,'lesbar@1');
+console.log('Config sets passed: a configSet applies through the options JSON; custom changes clear its name.');
 
 // Detail settings mirror the profile. These checks read the options, the source and the form, not a refined layout,
 // so their scheduled refinements are dropped rather than run: a profile refinement takes about 50 s on the demo view.
@@ -477,12 +471,11 @@ assert.equal(Number(get('track-spacing').value),6,'the profile value is shown in
 get('routing-clearance').value='24';get('routing-clearance').onchange();await quiet();
 assert.equal(latest.options.routingClearance,24);
 assert.equal(latest.options.configId,undefined,'a detail change makes the profile custom');
-assert.equal(get('profile').value,'__custom__');
 assert.equal(get('routing-engine').value,'channel','the other details stay as they were');
 assert.equal(get('free-placement').checked,true,'the other details stay as they were');
 assert.equal(Number(get('track-spacing').value),6,'the other details stay as they were');
 // An unchanged value sends nothing, so it does not clear the profile.
-get('profile').value='lesbar';get('profile').onchange();await quiet();
+get('options-json').value=JSON.stringify({configSet:lesbarConfigSet});get('apply-options').click();await quiet();
 const before=latest.revision;
 get('routing-clearance').value='0';get('routing-clearance').onchange();await quiet();
 assert.equal(latest.options.configId,'lesbar@1','an unchanged value keeps the profile');
@@ -493,7 +486,6 @@ const leafId=initial.graph.nodes.find(n=>!initial.graph.nodes.some(c=>c.parentId
 runInNewContext(`selected=${JSON.stringify(leafId)}`,context);runInNewContext('draw()',context);
 get('pin-node').click();await quiet();
 assert.ok(latest.options.pins[leafId],'the pin is stored in the snapshot options');
-assert.equal(get('profile').value,'__custom__','a pin is a custom change');
 get('unpin-node').click();await quiet();
 assert.equal(latest.options.pins?.[leafId],undefined,'unpinning removes the pin');
 // Canvas controls: a container's pin control fixes its position in its parent's frame, and pressing it again releases

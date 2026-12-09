@@ -97,7 +97,7 @@ direction overrides and collapse states are preserved when applying. A profile I
 identifier of the config file, not a stored provenance record in the snapshot. An export with
 `from_options` is a config set, not a complete snapshot.
 
-Presets: `presets/*.json` contains five versioned presets (Preview, Grid, Readable, Quality, Auto); the playground's selector omits Quality. A layout
+Presets: `presets/*.json` contains five versioned presets (Preview, Grid, Readable, Quality, Auto); the playground has no preset selector (#394); a config set is applied there through Advanced (JSON). A layout
 preset sets no appearance option: the user's port display is preserved (`appearance` is optional in the
 config set). A direction change outside a preset clears the identifier, as does any other option change.
 Applying a preset consists of two operations (direction, then config set); this is an intermediate state.
