@@ -82,6 +82,7 @@ export * from './OverviewBusLine';
 export * from './OverviewConfig';
 export * from './OverviewContainerStats';
 export * from './OverviewContinuation';
+export * from './OverviewCut';
 export * from './OverviewFill';
 export * from './OverviewIgnoredCounts';
 export * from './OverviewIntent';

@@ -216,6 +216,35 @@ takes it by value, so the request never holds a second copy of the groups, and `
 Closing a view or a source frees its structures (the live heap returns to the source's); the resident set may not follow without the allocator giving pages back, which `crates/node`
 offers on request, never on its own (`trimMemory`: glibc `malloc_trim`, macOS `malloc_zone_pressure_relief`; the core has no platform call). Measurements: `benchmarks/results/lens-memory-20261209.md`.
 
+### 10. First picture: a node budget and pictures in steps (built, #490; provisional)
+
+The first overview of a large graph (a lens overview, or an as-is view with many roots) costs time in proportion to every node: measured
+(`benchmarks/results/first-overview-20261209.md`) the arrangement of the lowest containers is about nine tenths of it, the hierarchy and
+the answer's arrays the rest. Two opt-in request fields change that; a request without them is answered as before.
+
+- **`nodeBudget: N`.** At most `N` nodes are laid out and answered. The rule is a function of the hierarchy alone (so the same for any thread
+  count and on every host): containers named in `expand` are open, with their ancestors; the rest open level by level from the top, largest
+  first (most nodes below, then index), while their children still fit; a container that stays shut is one disc, sized for what it would hold
+  (`(nodeRadius + gap/2) * sqrt((below + 1) / 0.6)`), and nothing below it is arranged. With more roots than `N` the `N - 1` largest stay and the
+  others are gathered in one container `cut:rest` (label `+k more`, kind `aggregate`). The answer holds the shown nodes only. Edges between shown
+  nodes are unchanged; an edge with an end below a shut container goes to that container (several of the same direction become one, with their sum in
+  `edgeWeight` when `edgeData` is on; the way back stays a separate edge); edges inside one shut container are counted. `links` keep the pairs of shown
+  siblings. `cut` says what was left out: `budget`, `total`, `shown`, `collapsed` (indices) with `hidden` (nodes below each), `edgesInside`, `rest`,
+  `expandIgnored`. `expand: [ids]` is the drill-down: it opens those containers whatever the budget says (so a client expands what `hidden` shows to
+  be small). Refused together with `workBudget`, `start.fill`, `containerStats`, `edgeIds`, `shownBy` and `busRows`; bus lines are left out of a cut
+  answer (counted in `cut.busLinesLeftOut`).
+- **Pictures and versions.** A session counts its accepted overviews (`version`, in the answer to a request with `nodeBudget`, `expand` or
+  `refines`). A refinement names the version it refines (`refines: v`); if another overview was accepted since, it is refused with `stale: true` and
+  nothing is applied. A refinement continues the shown picture by id (`start: {carry: true}`; nodes a budget left out carry no place, and a session
+  keeps -1 as their radius). The client helper `overviewProgressively(layOut, request, {budgets, onPicture, isCurrent})` and the overview session's
+  `openProgressively` / `layOutProgressively` (`@arqlet/engine-client`, typed in `session.d.ts`) run the ladder: a picture within each budget, then the whole
+  overview; a newer request of the session, `isCurrent() === false` or a stale answer end it. It goes through `dispatch` and the session only, so it is the
+  same on the WASM engine, the native adapter and a backend session (`/api/session`); a client without an engine-side session (it sends the graph with every
+  request) leaves `refines` out and relies on its own request counter.
+- **Not done.** The hierarchy and the answer's per-node arrays are still built for every node before the cut (about a third of a second at 200k nodes, in the
+  measurement), so the first picture has a floor in the size of the graph; cancellation inside a running arrangement (between containers) is not added; a
+  cut answer has no `positionsOnly` form; the layered view of an import has its own tiers (#460, #481) and is not changed here.
+
 ## Provisional and open
 
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.

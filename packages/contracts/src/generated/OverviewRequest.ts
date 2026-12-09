@@ -69,6 +69,22 @@ lens?: string,
  */
 focus?: string,
 /**
+ * Provisional (#490): a node budget. The overview shows at most this many nodes (largest containers opened first, level by
+ * level); what lies below a collapsed container is left out, and `Overview::cut` says what. Without it the whole
+ * hierarchy is laid out, as before. Not combined with `workBudget`, `start.fill`, `containerStats`, `edgeIds`, `shownBy` and `busRows`.
+ */
+nodeBudget?: number,
+/**
+ * Provisional (#490): containers (by id) to open whatever the budget says, with their ancestors; the drill-down into
+ * what `Overview::cut` lists as collapsed. `cut:rest` opens the roots a budget gathered. Needs `nodeBudget`.
+ */
+expand?: Array<string>,
+/**
+ * Provisional (#490), sessions only: the layout version (`Overview::version`) this request refines. The session refuses the
+ * request as stale (`stale: true`) when another overview was accepted since.
+ */
+refines?: number,
+/**
  * Worker threads (native only); the answer is the same for any number.
  */
 threads?: number, };

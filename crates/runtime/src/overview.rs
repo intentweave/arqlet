@@ -14,6 +14,7 @@ use arqlet_model::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cut;
 mod reads;
 
 /// The largest graph the operation accepts (nodes). A guard against unbounded requests, not a measured limit.
@@ -482,8 +483,10 @@ fn movement_of(
     x: &[f64],
     y: &[f64],
     root_radius: f64,
+    plan: Option<&cut::Plan>,
 ) -> OverviewMovement {
     let mut moves: Vec<f64> = (0..given.min(h.real))
+        .filter(|&i| plan.is_none_or(|p| p.shown(i)))
         .filter_map(|i| {
             let p = places.get(&h.ids[i])?;
             Some((x[i] - p.x).hypot(y[i] - p.y))
@@ -692,6 +695,11 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     let work = work_of(v)?;
     let mut budget = budget_of(work);
     let (graph, h, from_places) = hierarchy_of(&graph, None, v, &options, &mut budget)?;
+    if v.get("refines").is_some_and(|r| !r.is_null()) {
+        return Err(
+            "Overview refines needs a session: a request without one has no earlier picture".into(),
+        );
+    }
     lay_out(
         &graph,
         &h,
@@ -701,7 +709,11 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         threads,
         work.map(|w| (w, budget)),
     )
+    .map(|(overview, _)| overview)
 }
+
+/// Provisional (#490): the start of the error of a request whose `refines` names a layout version the session has left.
+const STALE_REFINEMENT: &str = "Stale refinement";
 
 /// Provisional (ADR 0034): the request with what its `lens` defines. `lenses` maps a name to a lens, `{groups?, options?,
 /// configSet?, intent?}` (nothing else); `lens` picks one (from this request's `lenses`, else `known`, those the session
@@ -1179,7 +1191,17 @@ fn lay_out(
     options: &OverviewOptions,
     threads: usize,
     work: Option<(WorkRequest, Budget)>,
-) -> Result<Overview, String> {
+) -> Result<(Overview, Option<Places>), String> {
+    // Provisional (#490): a node budget lays out the nodes it shows; more roots than the budget are wrapped first.
+    let cutting = cut::request_of(v)?;
+    let wrapped;
+    let h = match cutting.as_ref().and_then(|c| c.wrapped(h)) {
+        Some(w) => {
+            wrapped = w;
+            &wrapped
+        }
+        None => h,
+    };
     let (refuse, mut budget) = match work {
         Some((request, budget)) => (request.refuse, Some(budget)),
         None => (false, None),
@@ -1191,6 +1213,7 @@ fn lay_out(
     let cut = budget.as_ref().is_some_and(|b| !b.unclustered.is_empty());
     let (mut hints, continuation, ignored) = hints_of(v, h, from_places, cut, options)?;
     let carried = continuation.as_ref().is_some_and(|c| c.carried.is_some());
+    let plan = cutting.map(|c| c.plan(h, options, &mut hints));
     let mut packed: Vec<i64> = Vec::new();
     // What became of the containers to fill (#235).
     let (mut filled, mut unfit): (Vec<i64>, Vec<(i64, f64)>) = (Vec::new(), Vec::new());
@@ -1219,7 +1242,13 @@ fn lay_out(
         }
     }
     let options = &options;
-    let levels = overview::levels(&h);
+    let mut levels = overview::levels(&h);
+    if let Some(plan) = &plan {
+        for level in &mut levels {
+            level.retain(|&c| plan.arranges(c));
+        }
+        levels.retain(|level| !level.is_empty());
+    }
     let mut arrangements: BTreeMap<Container, Arrangement> = BTreeMap::new();
     for level in &levels {
         let radius = overview::radii(&h, &arrangements, &options, &hints);
@@ -1372,15 +1401,25 @@ fn lay_out(
     let root_radius = round(o.root_radius);
     let shown_by = flag_of(v, "shownBy")?.then(|| shown_by_of(h, &kinds, &kind, &representation));
     let movement = match from_places {
-        Some((places, _, given)) if carried => {
-            Some(movement_of(h, places, *given, &x, &y, root_radius))
-        }
+        Some((places, _, given)) if carried => Some(movement_of(
+            h,
+            places,
+            *given,
+            &x,
+            &y,
+            root_radius,
+            plan.as_ref(),
+        )),
         _ => None,
     };
     // `focus` (ADR 0034): the anchor holds when the focus node is where it was; else say how far it moved.
     let (focus_held, focus_displacement) = match (focus_of(v)?, from_places) {
         (Some(focus), Some((places, _, _))) => {
-            let at = h.ids.iter().position(|id| *id == focus);
+            let at = h
+                .ids
+                .iter()
+                .position(|id| *id == focus)
+                .filter(|&i| plan.as_ref().is_none_or(|p| p.shown(i)));
             match (at, places.get(&focus)) {
                 (Some(at), Some(place)) => {
                     let d = round((x[at] - place.x).hypot(y[at] - place.y));
@@ -1453,11 +1492,15 @@ fn lay_out(
         shown_by,
         references,
         ignored_counts: None,
+        cut: None,
+        version: None,
     };
     if let Some(samples) = ignored_samples {
         compact_ignored(&mut overview, samples);
     }
-    Ok(overview)
+    // The nodes the budget left out leave the answer; a session keeps the places of all of them (radius -1 for those).
+    let full = plan.map(|plan| plan.apply(&mut overview, h, levels.len(), edge_data));
+    Ok((overview, full))
 }
 
 /// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
@@ -1645,6 +1688,10 @@ pub struct OverviewSession {
     /// Provisional (#430): the ids and parents of the clusters a restored session continues from while it has built no
     /// hierarchy yet (`restore`); `places_to_carry` reads them as it reads the hierarchy's. Dropped when a hierarchy is built.
     restored: Option<(overview::Ids, Vec<Option<usize>>)>,
+    /// Provisional (#490): the layout version (it counts the accepted overviews of this session), and whether the last one was cut by
+    /// a node budget (its places then hold -1 as the radius of the nodes it left out).
+    version: u64,
+    last_cut: bool,
 }
 
 impl OverviewSession {
@@ -1778,6 +1825,9 @@ impl OverviewSession {
                 json!({"ok": true, "overview": OverviewPositions::of(overview)})
             }
             Ok((overview, _)) => json!({"ok": true, "overview": overview}),
+            Err(e) if e.starts_with(STALE_REFINEMENT) => {
+                json!({"ok": false, "stale": true, "error": e})
+            }
             Err(e) => json!({"ok": false, "error": e}),
         }
     }
@@ -1868,9 +1918,11 @@ impl OverviewSession {
         let (Some((ids, parent)), Some((_, last, _))) = (clusters, &self.last) else {
             return Err("No overview to continue from: lay out without start first.".into());
         };
+        // A node a node budget left out (radius -1) has no place to carry.
         let nodes: serde_json::Map<String, Value> = ids
             .iter()
             .enumerate()
+            .filter(|&(i, _)| last.r[i] >= 0.)
             .map(|(i, id)| {
                 let mut place = json!({"x": last.x[i], "y": last.y[i], "r": last.r[i]});
                 if let Some(p) = parent[i] {
@@ -1892,6 +1944,21 @@ impl OverviewSession {
         own: Option<(&str, Value)>,
     ) -> Result<(Overview, bool), String> {
         let options = options_of(v)?;
+        // Provisional (#490): a refinement of a picture the session has since left is refused, not applied.
+        let refines = match v.get("refines") {
+            None | Some(Value::Null) => None,
+            Some(r) => Some(
+                r.as_u64()
+                    .ok_or("Overview refines must be a layout version")?,
+            ),
+        };
+        if let Some(r) = refines.filter(|&r| r != self.version) {
+            return Err(format!(
+                "{STALE_REFINEMENT}: the request refines layout version {r}, the session is at {}",
+                self.version
+            ));
+        }
+        let versioned = refines.is_some() || v.get("nodeBudget").is_some_and(|b| !b.is_null());
         let has_graph = graph.is_some() || v.get("graph").is_some();
         let new_graph = match graph {
             Some(graph) => Some(checked_arc(graph)?),
@@ -1978,6 +2045,12 @@ impl OverviewSession {
         }
         if let Some(start) = request.get_mut("start").and_then(Value::as_object_mut) {
             if !start.contains_key("x") && !start.contains_key("nodes") {
+                if self.last_cut {
+                    return Err(
+                        "The last overview was cut by a node budget: continue it with start.carry."
+                            .into(),
+                    );
+                }
                 let last =
                     match (&new_graph, &self.last) {
                         (None, Some((clusters, last, _))) if *clusters == key => last,
@@ -1996,7 +2069,7 @@ impl OverviewSession {
                 }
             }
         }
-        let overview = lay_out(
+        let (mut overview, full) = lay_out(
             grouped,
             h,
             from_places,
@@ -2005,6 +2078,7 @@ impl OverviewSession {
             threads,
             work.map(|w| (w, budget)),
         )?;
+        let cut_now = full.is_some();
         // The same clusters as the last overview of this session: its ids, labels, parents, kinds, edges and links hold,
         // and so do the edges' data and the containers' stats (#236, of the hierarchy alone), which the host has when that
         // answer was asked with the same flags.
@@ -2015,6 +2089,8 @@ impl OverviewSession {
             flag_of(v, "shownBy")?,
         );
         let same_clusters = new_graph.is_none()
+            && !cut_now
+            && !self.last_cut
             && self
                 .last
                 .as_ref()
@@ -2026,11 +2102,11 @@ impl OverviewSession {
         // Accepted: keep what the next request builds on.
         let last = (
             key.clone(),
-            Places {
+            full.unwrap_or_else(|| Places {
                 x: overview.x.clone(),
                 y: overview.y.clone(),
                 r: overview.r.clone(),
-            },
+            }),
             edge_data,
         );
         if let Some((g, h, from_places)) = built {
@@ -2045,6 +2121,11 @@ impl OverviewSession {
             self.lenses = new_lenses;
         }
         self.last = Some(last);
+        self.last_cut = cut_now;
+        self.version += 1;
+        if versioned {
+            overview.version = Some(self.version);
+        }
         Ok((overview, same_clusters))
     }
 }

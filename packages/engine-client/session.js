@@ -1306,6 +1306,43 @@ const clustersOf = (options, lens, lenses) => {
  * Without a resident session the graph and the last positions stay here and are sent
  * along; the answers are the same. A new `open` overtakes what is still under way (`{ok: false, stale: true}`).
  */
+/**
+ * Provisional (#490): an overview in pictures. `layOut(request)` answers one overview request (an overview session's `layOut`, a lens
+ * view's `overview`, anything with that shape). The first picture is the request with `nodeBudget: budgets[0]`; each further one
+ * continues the last by id (`start: {carry: true}`) with the next budget, and `refines` names the layout version of the picture before it,
+ * so the engine refuses a refinement of a picture another overview has replaced (`stale: true`); the last picture has no budget and is
+ * the whole overview. A budget that shows everything ends it early. `onPicture(answer, {step, final, shown, total})` is called with every
+ * accepted picture; `isCurrent()` (default: always) lets the host drop the remaining steps, which then answer `{ok: false, stale: true}`.
+ * Resolves with the last answer (the first refused one on a failure).
+ */
+export async function overviewProgressively(layOut, request = {}, {budgets = [2000], onPicture, isCurrent = () => true, versioned = true} = {}) {
+  let version, last = null;
+  const steps = [...budgets, null];
+  for (let step = 0; step < steps.length; step++) {
+    if (!isCurrent()) return {ok: false, stale: true, error: 'Another overview overtook this refinement.'};
+    const budget = steps[step];
+    const {nodeBudget: _own, expand, refines: _refines, ...rest} = request;
+    const asked = {...rest};
+    if (budget !== null) {
+      asked.nodeBudget = budget;
+      if (expand) asked.expand = expand;
+    }
+    if (step > 0) {
+      asked.start = {...(request.start ?? {}), carry: true};
+      if (versioned && version !== undefined) asked.refines = version;
+    }
+    const answer = await layOut(asked);
+    if (!answer.ok) return answer;
+    last = answer;
+    version = answer.overview?.version;
+    const cut = answer.overview?.cut;
+    const complete = budget === null || !cut || (cut.collapsed.length === 0 && cut.rest === undefined);
+    onPicture?.(answer, {step, final: complete, shown: cut?.shown ?? answer.overview?.ids?.length, total: cut?.total ?? answer.overview?.ids?.length});
+    if (complete) break;
+  }
+  return last;
+}
+
 export function createOverviewSession(run, {resident: wanted = 'auto', columns = false} = {}) {
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
@@ -1317,12 +1354,19 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
   let byPlaces = false;
   // The lenses (name → groups) the last request that gave `lenses` registered; the engine's session keeps them too.
   let lenses = null;
+  // Provisional (#490): the pictures asked for so far; a progressive overview stops when a newer one (or any later `layOut` by
+  // the host through them) was asked.
+  let pictures = 0;
   const clustersAsked = request => clustersOf(request.options, request.lens, request.lenses ?? lenses);
 
   const send = async given => {
     // The registered lenses go along with every request that names a lens: an engine that forgot its session (a release
     // of the overview, a restart) is told again, so resident and sent-along sessions behave the same.
-    const lensed = given.lens && !given.lenses && lenses ? {...given, lenses} : given;
+    // `refines` (#490) is checked by a session in the engine; an engine given the graph with every request has none, and the
+    // generation below rejects the stale one.
+    const {refines: _refines, ...unversioned} = given;
+    const sent0 = resident ? given : unversioned;
+    const lensed = sent0.lens && !sent0.lenses && lenses ? {...sent0, lenses} : sent0;
     // A focus continues from the last overview by id, as the engine's session does.
     const request = lensed.focus && !lensed.start ? {...lensed, start: {carry: true}} : lensed;
     if (resident) {
@@ -1416,12 +1460,33 @@ export function createOverviewSession(run, {resident: wanted = 'auto', columns =
   return {
     /** Lays out `graph` with `request` (`options`, `intent`, `configSet`, `radii`, `threads`). */
     open(newGraph, request = {}) {
+      pictures++;
       started = true;
       return enqueue({...request, op: 'overview', graph: newGraph}, true);
+    },
+    /** Provisional (#490): `open` in pictures (`overviewProgressively`): the first one within a node budget, then refinements. */
+    openProgressively(newGraph, request = {}, init = {}) {
+      const mine = ++pictures;
+      let first = true;
+      const lay = asked => {
+        if (!first) return enqueue({...asked, op: 'overview'}, false);
+        first = false;
+        started = true;
+        return enqueue({...asked, op: 'overview', graph: newGraph}, true);
+      };
+      return overviewProgressively(lay, request, {versioned: resident, ...init, isCurrent: () => mine === pictures && (init.isCurrent?.() ?? true)});
+    },
+    /** Provisional (#490): `layOut` in pictures (`overviewProgressively`). A later `open`, `layOut` or progressive request ends it. */
+    layOutProgressively(request = {}, init = {}) {
+      if (!started) return Promise.resolve({ok: false, error: 'No graph yet: open one first.'});
+      const mine = ++pictures;
+      const lay = asked => enqueue({...asked, op: 'overview'}, false);
+      return overviewProgressively(lay, request, {versioned: resident, ...init, isCurrent: () => mine === pictures && (init.isCurrent?.() ?? true)});
     },
     /** Lays out the graph again; `start` without positions continues from the last overview. */
     layOut(request = {}) {
       if (!started) return Promise.resolve({ok: false, error: 'No graph yet: open one first.'});
+      pictures++;
       const {graph: _ignored, ...rest} = request;
       return enqueue({...rest, op: 'overview'}, false);
     },

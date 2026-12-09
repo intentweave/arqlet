@@ -15,6 +15,7 @@ use arqlet_model::{Edge, Graph};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod continuation;
+pub mod cut;
 mod leiden;
 pub use arqlet_model::CommunityAlgorithm;
 pub use continuation::{carry, clusters_by_id, clusters_by_id_within, continue_by_id};
