@@ -233,7 +233,8 @@ groups, level of detail, local toggle) are behind the "Import options" disclosur
 loads the example again. Level of detail is **auto** by default: an import of more than 1000 nodes
 (`LOD_AUTO_NODES` in `app.js`, counted after the import limit, so the 40-node default view never reaches it)
 starts with every container collapsed (`levelOfDetail: {depth: 0}`, the choice "all"); smaller imports start
-open. "Off" never collapses, "all", "from depth 1" and "from depth 2" always apply. The threshold follows the first-view
+open. Auto does nothing when the example brings its own `levelOfDetail` in its options; it combines with
+communities, domain groups and pack components like an explicit depth. "Off" never collapses, "all", "from depth 1" and "from depth 2" always apply. The threshold follows the first-view
 budget of `levelOfDetail.nodes` in `docs/configuration.md`; it is a usability default, not a measured
 optimum. The engine's own tiers (`levelOfDetail.detail`, #460) are separate and not set by the page.
 

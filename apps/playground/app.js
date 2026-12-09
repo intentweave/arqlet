@@ -878,7 +878,9 @@ async function loadInitial(){
  // Level of detail "auto": a bigger import (more than LOD_AUTO_NODES nodes after the limit) starts with every container
  // collapsed (depth 0, "all"); the user opens what they need. A smaller one starts open. A depth the user chose wins.
  const importedNodes=Math.min(limit,projected.graph.nodes.length);
- const collapseFirst=lodChoice==='auto'?(importedNodes>LOD_AUTO_NODES?'0':''):lodChoice;
+ // An example's own levelOfDetail (in its options) is kept: auto does nothing then. Auto combines with communities, domain
+ // groups and pack components as an explicit depth does.
+ const collapseFirst=lodChoice==='auto'?(importedNodes>LOD_AUTO_NODES&&!projected.options?.levelOfDetail?'0':''):lodChoice;
  const extra={...(budget>0?{visibleNodeBudget:budget}:{}),...(communities>0?{communities}:{}),...(packed?{packComponents:{}}:{}),...(communities>0&&Number($('hub-links').value)>0?{communityHubs:{minLinks:Math.round(Number($('hub-links').value))}}:{}),
   ...(domainGroups&&groups?{groups}:{}),...(collapseFirst!==''?{levelOfDetail:{depth:Number(collapseFirst)}}:{}),...($('local-toggle').checked?{localToggle:true}:{})};
  // Live mode animates from scratch: the import keeps the stress placement (no forces) and turns force-directed behaviour
