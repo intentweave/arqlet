@@ -1,0 +1,20 @@
+/* The playground's theme, shared by every page (index, compare, overview, demand).
+   The colours are the tokens of the viewer's default theme (packages/viewer/style.js, DEFAULT_THEME), so that the
+   panels, controls and dialogs sit in the same palette as the drawing. theme.test.mjs fails when a value drifts.
+   Not set as --arqlet-* properties on purpose: themeFromCss would then override the style presets (Light, Metro). */
+:root{
+  --bg:#0e1520;           /* the page and the canvas behind the drawing */
+  --panel:#142133;        /* DEFAULT_THEME.frameFill: panels, header, status bar */
+  --raised:#24364b;       /* leafFill: controls */
+  --line:#344961;         /* frameStroke: borders and separators */
+  --control:#4c6682;      /* leafStroke: control borders */
+  --text:#edf5ff;         /* text */
+  --muted:#9eb8d1;        /* title: secondary text */
+  --accent:#90e4c3;       /* selectedStroke: links, focus, the selection */
+  --select:#245e50;       /* selectedFill: the selected row, primary buttons */
+  --invalid:#f08f80;      /* invalid: errors and conflicts */
+  --warn:#edc477;         /* crossing: warnings */
+  --hover:#7fb4ff;        /* hover */
+  color-scheme:dark;
+  font:13px/1.45 system-ui,sans-serif;color:var(--text);background:var(--bg);
+}
