@@ -125,6 +125,8 @@ export async function createEngine(bytes,{onPublish}={}) {
         close:()=>Boolean(api.lw_source_close(id)),
       };
     };
+    // Provisional (#488): WebAssembly never gives linear memory back, and there is no allocator to ask; as the native `trimMemory`, `false` says so.
+    run.trimMemory=()=>false;
     if(api.lw_cache_stats){
       run.cacheStats=()=>{
         const packed=api.lw_cache_stats();const out=Number(packed & 0xffffffffn),len=Number(packed >> 32n);

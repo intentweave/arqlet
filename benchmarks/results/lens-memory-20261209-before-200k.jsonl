@@ -1,0 +1,8 @@
+{"nodes":200000,"what":"before opening","heapMB":0,"peakMB":0,"rssMB":1.9}
+{"nodes":200000,"what":"source opened","heapMB":159.3,"peakMB":537,"rssMB":745.5,"edges":300000}
+{"nodes":200000,"what":"lens tree opened","heapMB":159.3,"peakMB":201.5,"rssMB":752.9}
+{"nodes":200000,"what":"lens tree laid out","heapMB":217,"peakMB":519.8,"rssMB":505.1,"ms":16068,"estimated":60496314}
+{"nodes":200000,"what":"lens both opened","heapMB":217,"peakMB":272.2,"rssMB":555.3}
+{"nodes":200000,"what":"lens both laid out","heapMB":279.3,"peakMB":635,"rssMB":698.7,"ms":17161,"estimated":65303586}
+{"nodes":200000,"what":"lens views closed","heapMB":159.3,"peakMB":279.3,"rssMB":719.7}
+{"nodes":200000,"what":"source closed","heapMB":0,"peakMB":159.3,"rssMB":674.5}

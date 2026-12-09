@@ -424,6 +424,21 @@ impl EngineSession {
         self.heap_estimate_rest_beside(shared) + self.query_cache.heap_bytes_unshared()
     }
 
+    /// Provisional (#488): the parts of a lens view's session beside its source's graph, by name: the overview session's
+    /// own, the rest of the session (snapshot, kept snapshots, content) and the query structures.
+    pub(crate) fn lens_heap_parts(
+        &self,
+        shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+    ) -> Vec<(&'static str, usize)> {
+        let mut parts = self.overview.heap_parts_beside(shared);
+        parts.push((
+            "snapshotAndRest",
+            self.heap_estimate_rest_beside(shared) - self.overview.heap_estimate_beside(shared),
+        ));
+        parts.push(("queryCache", self.query_cache.heap_bytes_unshared()));
+        parts
+    }
+
     /// Starts the session on a snapshot (a hand-over from another engine, or a saved one).
     pub fn load(&mut self, snapshot: Snapshot) {
         self.weight_rest.set(None);
@@ -499,12 +514,13 @@ impl EngineSession {
         &mut self,
         request: &Value,
         graph: Option<std::sync::Arc<arqlet_model::Graph>>,
+        lens: Option<(&str, Value)>,
     ) -> Value {
         let threads = request["threads"]
             .as_u64()
             .unwrap_or(1)
             .clamp(1, crate::MAX_THREADS as u64) as usize;
-        let answer = self.overview.run_arc(request, graph, threads);
+        let answer = self.overview.run_arc_lens(request, graph, threads, lens);
         // The caller hands the lens with every request: the session keeps none of it.
         self.overview.forget_lenses();
         answer

@@ -429,8 +429,8 @@ if (node) {
     }
   }
   // The session's memory estimate, against the native binary's session of the same requests (the module's own heap count,
-  // `heapBytes`, is the adapter's and left out).
-  const memory = (await session.text('{"op":"memory"}')).replace(/,"heapBytes":\d+/, '');
+  // `heapBytes` and `heapPeakBytes`, is the adapter's and left out).
+  const memory = (await session.text('{"op":"memory"}')).replace(/,"heapBytes":\d+/, '').replace(/,"heapPeakBytes":\d+/, '');
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request})), {session: 1, request: {op: 'memory'}}];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
     .toString().trim().split('\n').at(-1);

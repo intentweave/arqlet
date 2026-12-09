@@ -42,7 +42,7 @@ impl SharedViewStore {
                 guard
                     .lenses()
                     .iter()
-                    .map(|(n, d)| (n.clone(), (**d).clone()))
+                    .map(|(n, d)| (n.clone(), d.to_value()))
                     .collect::<std::collections::BTreeMap<_, _>>(),
             ),
             Err(_) => return failed("source"),
@@ -183,5 +183,92 @@ impl SharedViewStore {
         }
         answer["views"] = Value::Array(opened);
         Some(answer.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::{canonical, LensDef};
+    use std::sync::Weak;
+
+    fn graph() -> Value {
+        let nodes: Vec<Value> = (0..24)
+            .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+            .collect();
+        let edges: Vec<Value> = (0..24)
+            .map(|i| json!({"id": format!("e{i}"), "kind": "call", "source": format!("n{i}"), "target": format!("n{}", (i * 5 + 1) % 24)}))
+            .collect();
+        json!({"nodes": nodes, "edges": edges})
+    }
+
+    /// #488: a closed lens view leaves no strong reference to its structures (the view, its overview session with the hierarchy, the
+    /// lens definition it was opened with, the source's graph), and a closed source leaves none to the source, its graph or its lenses.
+    #[test]
+    fn a_closed_lens_view_and_source_leave_no_strong_references() {
+        let store = SharedViewStore::with_limit(None);
+        let groups: serde_json::Map<String, Value> = (0..24)
+            .map(|i| (format!("n{i}"), json!([format!("g{}", i % 4)])))
+            .collect();
+        let opened = parse_answer(&store.open_source(
+            &json!({"graph": graph(), "lenses": {"by4": {"groups": groups}}}).to_string(),
+        ));
+        assert_eq!(opened["ok"], json!(true), "{opened}");
+        let source = opened["source"].as_u64().unwrap();
+        let (source_weak, graph_weak, lens_weak): (
+            Weak<RwLock<Source>>,
+            Weak<arqlet_model::Graph>,
+            Weak<LensDef>,
+        ) = {
+            let book = store.book();
+            let source = &book.sources[&source].source;
+            let guard = source.read().unwrap();
+            (
+                Arc::downgrade(source),
+                Arc::downgrade(&guard.graph_shared()),
+                Arc::downgrade(&guard.lenses()["by4"]),
+            )
+        };
+        let graph_strong_alone = graph_weak.strong_count();
+
+        let mut views: Vec<(u64, Weak<RwLock<View>>)> = Vec::new();
+        for _ in 0..2 {
+            let view = parse_answer(&store.open_view(
+                source,
+                &json!({"lens": "by4", "overview": {"options": {"communities": 0}}}).to_string(),
+            ));
+            assert_eq!(view["ok"], json!(true), "{view}");
+            let id = view["view"].as_u64().unwrap();
+            let weak = Arc::downgrade(&store.book().views[&id].view);
+            views.push((id, weak));
+        }
+        // The views share the source's graph and its lens definition (no copy), and hold them while open.
+        assert!(graph_weak.strong_count() > graph_strong_alone);
+        assert_eq!(lens_weak.strong_count(), 3);
+        for (id, weak) in &views {
+            assert!(weak.upgrade().is_some());
+            assert!(store.close_view(*id));
+            assert_eq!(weak.strong_count(), 0, "view {id} is still referenced");
+        }
+        // Closed: back to what the source alone holds.
+        assert_eq!(graph_weak.strong_count(), graph_strong_alone);
+        assert_eq!(lens_weak.strong_count(), 1);
+        assert_eq!(source_weak.strong_count(), 1);
+
+        assert!(store.close_source(source));
+        assert_eq!(source_weak.strong_count(), 0);
+        assert_eq!(graph_weak.strong_count(), 0);
+        assert_eq!(lens_weak.strong_count(), 0);
+        assert_eq!(store.bytes(), 0);
+    }
+
+    /// #488: a lens definition is kept as its canonical text, and reading it back gives the value it was made from.
+    #[test]
+    fn a_lens_definition_round_trips_through_its_text() {
+        let given = json!({"options": {"gap": 1.0, "communities": 0}, "groups": {"b": [["x", {"id": "m", "label": "M"}]], "a": ["y"]}, "depth": 2});
+        let kept = LensDef::new(&given);
+        assert_eq!(kept.to_value(), canonical(&given));
+        assert_eq!(kept.key(), Source::lens_key(&given));
+        assert!(kept.heap_bytes() > 0);
     }
 }
