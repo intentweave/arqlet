@@ -59,3 +59,21 @@ copy of the snapshot's view-sized parts and, above all, keeps the patch off the 
 index (5 to 16 ms at 1M in `patch-in-place-20261207.md`). A measurement that isolates it needs a view whose layout is cheap (a small view over a large
 source), which the bounded path does not allow yet: a bounded view (`fullGraph`) still takes the rollback copy and the old path (#487, step e).
 The in-place path is shown by test (`a_change_with_a_sole_owner_takes_the_in_place_path`), not by these numbers.
+
+## Batch writes on a shared session (#493 with ADR 0041 (a))
+
+`cargo run --profile fast -p arqlet-runtime --example batch_bench -- 100000 1000,10000 1000` against the same with `SHARED=1` (the
+requests go through `SharedSessionStore::run`; the driver's request serialisation and answer parsing are inside the timing).
+Same machine and build, 100000 nodes, indicative (the machine was loaded), per write by kind, from 10000 writes of an aborted batch:
+
+| kind | alone, us | shared, before the fix, us | shared, us |
+|---|---|---|---|
+| add_node | 0.81 | 906 | 4.1 |
+| add_edge | 1.04 | 1351 | 4.4 |
+| set_property | 1.20 | 964 | 3.9 |
+| delete_edge | 0.92 | 956 | 3.3 |
+
+The first shared run weighed the whole session again after every `batch write` (about 1 ms at 100k nodes): `batch` was not
+among the requests that leave the weight as it was. `write` and `abort` now do (`keeps_weight`). The remaining 2 to 3 us are the
+store's lock, book and key checks plus the driver's JSON text. `begin` costs about 1 ms (it weighs, and may make the id tables), a
+commit of 1000 or 10000 writes 62 and 95 ms shared against 57 and 83 ms alone. `batch` stays out of the in-place list of `run`.

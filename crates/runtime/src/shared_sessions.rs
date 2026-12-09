@@ -592,7 +592,10 @@ impl SharedSessionStore {
             }
         }
         // Only a request that can take the in-place path takes the published revision out (and so keeps readers waiting for it);
-        // any other write builds beside the revision and publishes at its end.
+        // any other write builds beside the revision and publishes at its end. `batch` is not in the list: its list is per operation, so
+        // every `batch write` (about a microsecond, nothing but the open batch changes) would take the revision out and keep readers
+        // waiting, and a `commit` that fails re-opens the batch after `change` may have taken the revision (the session is whole, but
+        // only because `change` restores it; that is not worth a wait per write). A commit builds beside the revision and publishes once.
         let write = matches!(
             crate::protocol::peek_field(request, "op")
                 .as_ref()
@@ -1469,6 +1472,71 @@ mod tests {
         }
         store.run(id, &change("w1"));
         assert_eq!(store.publish_stats(id).unwrap().0, published + 1);
+    }
+
+    /// A revision that a reader still holds is weighed beside the session's own (the book counts the copy), so the byte limit
+    /// sees it, and the weight falls again once the reader is gone and the next write is weighed.
+    #[test]
+    fn a_revision_held_by_a_reader_counts_in_the_book() {
+        let (plain, plain_id, _) = opened(60);
+        plain.run(plain_id, &change("w0"));
+        plain.run(plain_id, &change("w1"));
+        let without = plain.bytes();
+        let (store, id, _) = opened(60);
+        store.run(id, &change("w0"));
+        let held = store
+            .with_session_shared(id, |_| {
+                store.run(id, &change("w1"));
+                store.bytes()
+            })
+            .unwrap();
+        assert!(held > without, "held {held} against {without}");
+        store.run(id, &change("w2"));
+        assert!(store.bytes() < held, "{} against {held}", store.bytes());
+    }
+
+    /// #493 with ADR 0041 (a): during a batch the readers answer from the published revision (the batch is not in it), `begin`,
+    /// `write` and `abort` publish nothing, and `commit` publishes once. (`batch` stays out of the in-place list: see `run`.)
+    #[test]
+    fn a_batch_publishes_once_at_its_commit() {
+        let (store, id, _) = opened(300);
+        let published = || store.publish_stats(id).unwrap().0;
+        let revision = || {
+            let a: serde_json::Value =
+                serde_json::from_str(&store.run(id, r#"{"op":"export","omitSource":true}"#))
+                    .unwrap();
+            a["snapshot"]["revision"].as_u64().unwrap()
+        };
+        let node = |name: &str| {
+            format!(
+                r#"{{"op":"batch","action":"write","patch":{{"nodes":[{{"id":"{name}","kind":"service","label":"X"}}],"edges":[{{"id":"e{name}","kind":"calls","source":"n1","target":"{name}"}}]}}}}"#
+            )
+        };
+        let ok = |answer: String| {
+            assert!(answer.contains("\"ok\":true"), "{answer}");
+            answer
+        };
+        let (start, before) = (revision(), published());
+        let read_before = store.run(id, NEIGHBOURS);
+        // An aborted batch publishes nothing.
+        ok(store.run(id, r#"{"op":"batch","action":"begin"}"#));
+        ok(store.run(id, &node("b0")));
+        assert_eq!(published(), before);
+        assert_eq!(store.run(id, NEIGHBOURS), read_before);
+        ok(store.run(id, r#"{"op":"batch","action":"abort"}"#));
+        assert_eq!((published(), revision()), (before, start));
+        // A committed one publishes once, and only at its commit.
+        ok(store.run(id, r#"{"op":"batch","action":"begin"}"#));
+        for name in ["b1", "b2", "b3"] {
+            ok(store.run(id, &node(name)));
+        }
+        assert_eq!((published(), revision()), (before, start));
+        assert_eq!(store.run(id, NEIGHBOURS), read_before);
+        ok(store.run(id, r#"{"op":"batch","action":"commit","scene":false}"#));
+        assert_eq!(published(), before + 1);
+        assert!(revision() > start);
+        assert_ne!(store.run(id, NEIGHBOURS), read_before);
+        assert_eq!(published(), before + 1);
     }
 
     /// Item 6: a write that panics while it holds the revision out does not leave readers waiting, and nothing publishes the session

@@ -810,10 +810,16 @@ impl EngineSession {
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
         if input.len() > 1 << 16
             || self.pending.is_some()
-            || !reads_only(
+            || !keeps_weight(
                 crate::protocol::peek_field(input, "op")
                     .as_ref()
                     .and_then(Value::as_str),
+                || {
+                    crate::protocol::peek_field(input, "action")
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                },
             )
         {
             self.weight_rest.set(None);
@@ -1101,7 +1107,9 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
-        if !reads_only(v["op"].as_str()) || self.pending.is_some() {
+        if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
+            || self.pending.is_some()
+        {
             self.weight_rest.set(None);
         }
         if !keeps_query_index(v["op"].as_str()) {
@@ -3015,6 +3023,15 @@ fn keeps_query_index(op: Option<&str>) -> bool {
             op,
             Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index" | "batch")
         )
+}
+
+/// Whether a request leaves the weight of the session's parts (`weight_rest`) as it was: a read, and the `batch` requests that
+/// only fill or drop the open batch (`write`, `abort`: they read the graph and change nothing else; the batch itself is not part
+/// of the weight). Without this a batch write on a shared session weighed the whole session again (about 1 ms at 100k nodes,
+/// against 1 us for the write). `begin` and `commit` weigh again (they may make the id tables or change the session).
+fn keeps_weight(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
+    reads_only(op)
+        || (op == Some("batch") && matches!(action().as_deref(), Some("write" | "abort")))
 }
 
 /// Provisional (#318): the operations known to leave the source graph and the content as they are; the session keeps the
