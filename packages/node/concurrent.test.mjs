@@ -150,6 +150,31 @@ test('a read running on the pool stops when its signal is aborted, and the sessi
   assert.ok(a.cancelled === undefined || a.cancelled === true);
 });
 
+test('cold reads in flight together after a change answer as one after the other and take no exclusive way (#491)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const n = 3000;
+  const session = await engine.openSession();
+  const serial = await engine.openSession();
+  const import_ = {op: 'import', graph: graph(n), limit: 300};
+  await session.run(import_);
+  await serial.run(import_);
+  const patch = {op: 'patch', scene: false, patch: {nodes: [{id: 'extra', kind: 'service', label: 'Extra'}], edges: [{id: 'ex', kind: 'calls', source: 'n1', target: 'extra'}]}};
+  await session.run(patch);
+  await serial.run(patch);
+  const requests = [
+    ...reads(n).slice(0, 40),
+    {op: 'query', query: "MATCH (a {id: 'n1'})-[:calls*1..4]->(b) RETURN count(DISTINCT b) AS c"},
+    {op: 'query', query: 'MATCH (n) RETURN count(n) AS c'},
+  ];
+  const expected = [];
+  for (const r of requests) expected.push(await serial.text(JSON.stringify(r)));
+  const before = engine.exclusiveReads();
+  // The first reads after the change find the structures missing; all are sent at once.
+  const got = await Promise.all(requests.map(r => session.text(JSON.stringify(r))));
+  assert.deepEqual(got, expected);
+  assert.equal(engine.exclusiveReads(), before);
+});
+
 test('a request that is long in bytes but short in characters is not taken for a short read', {skip}, async () => {
   const engine = loadNativeEngine();
   const session = await engine.openSession();

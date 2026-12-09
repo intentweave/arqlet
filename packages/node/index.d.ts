@@ -51,6 +51,8 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
   text(request: string): Promise<string>;
   openSession(): Promise<NativeSession>;
   sessions(): SessionList;
+  /** Provisional (#491): how many reads took the engine's exclusive way so far (a measurement). */
+  exclusiveReads(): number;
   /**
    * Provisional (ADR 0033 step 2, #366): opens a source on a graph: the graph, its read structures and its content once, with any
    * number of views (`source.openView({limit, options})`) that hold only their own drawing. Reads of one view and of different
