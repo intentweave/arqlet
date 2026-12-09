@@ -19,3 +19,11 @@
 {"nodes":1000000,"degree":3,"shape":"200-starts-one-end","rows":200,"stepsOneSided":202430731,"stepsBidirectionalAndGrouped":518475,"msOneSided":38062.28,"msBidirectionalAndGrouped":185.67}
 {"nodes":1000000,"degree":3,"shape":"one-start-200-ends","rows":200,"stepsOneSided":201927625,"stepsBidirectionalAndGrouped":517941,"msOneSided":50377.59,"msBidirectionalAndGrouped":105.41}
 {"nodes":1000000,"degree":3,"shape":"where-end","rows":1,"stepsFreeEndFilter":56693541,"stepsPinnedByWhere":2276,"msFreeEndFilter":7144.34,"msPinnedByWhere":1.22}
+{"graph":"chain","nodes":10000,"direction":"undirected","function":"shortestPath","pairs":1,"stepsOneSided":60000,"stepsBidirectional":60001,"msOneSided":2.10,"msBidirectional":2.95}
+{"graph":"chain","nodes":10000,"direction":"undirected","function":"allShortestPaths","pairs":1,"stepsOneSided":60000,"stepsBidirectional":60001,"msOneSided":1.85,"msBidirectional":2.02}
+{"graph":"chain","nodes":10000,"direction":"directed","function":"shortestPath","pairs":1,"stepsOneSided":50002,"stepsBidirectional":50004,"msOneSided":2.03,"msBidirectional":1.92}
+{"graph":"chain","nodes":10000,"direction":"directed","function":"allShortestPaths","pairs":1,"stepsOneSided":50002,"stepsBidirectional":50004,"msOneSided":2.05,"msBidirectional":2.02}
+{"graph":"chain","nodes":100000,"direction":"undirected","function":"shortestPath","pairs":1,"stepsOneSided":600000,"stepsBidirectional":600001,"msOneSided":23.17,"msBidirectional":24.75}
+{"graph":"chain","nodes":100000,"direction":"undirected","function":"allShortestPaths","pairs":1,"stepsOneSided":600000,"stepsBidirectional":600001,"msOneSided":24.78,"msBidirectional":24.10}
+{"graph":"chain","nodes":100000,"direction":"directed","function":"shortestPath","pairs":1,"stepsOneSided":500002,"stepsBidirectional":500004,"msOneSided":24.03,"msBidirectional":24.82}
+{"graph":"chain","nodes":100000,"direction":"directed","function":"allShortestPaths","pairs":1,"stepsOneSided":500002,"stepsBidirectional":500004,"msOneSided":22.96,"msBidirectional":24.10}
