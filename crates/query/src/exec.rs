@@ -502,7 +502,16 @@ impl Run<'_> {
         if start == 0 && !self.partial && self.nested.get() == 0 && self.cap.get() == usize::MAX {
             if let Some((end, need)) = self.first_k(plan) {
                 let mut cap = need.saturating_mul(2).max(8);
+                // An attempt that stops at the cap and finds too few rows is run again with a larger cap, so what it did is
+                // paid twice (#411). Once eight times the cap would reach the nodes the first scan can produce, the run is
+                // the whole one (no cap): the attempts before it then each took at most an eighth of the scan's rows, and
+                // together a tenth or so more of the work than the run without `LIMIT` (where the first nodes cost what
+                // the others do; measured in `benchmarks/results/query-findings-2-20261210.md`).
+                let first_scan = self.first_scan_size(plan);
                 let prefix = loop {
+                    if first_scan.is_some_and(|n| cap.saturating_mul(8) >= n) {
+                        cap = usize::MAX;
+                    }
                     self.cap.set(cap);
                     self.cap_hit.set(false);
                     let found = self.rows_range(plan, 0, end, rows.clone(), main);
@@ -517,6 +526,22 @@ impl Run<'_> {
             }
         }
         self.rows_range(plan, start, plan.ops.len(), rows, main)
+    }
+
+    /// An upper bound of the rows the first scan of `plan` can hand on: the nodes of its label, or all nodes; `None` when the
+    /// plan does not start with a scan.
+    fn first_scan_size(&self, plan: &Plan) -> Option<usize> {
+        let Some(Op::ScanNodes { label, .. }) = plan.ops.first() else {
+            return None;
+        };
+        Some(match label {
+            Some(l) => self
+                .store
+                .label_counts()
+                .and_then(|counts| counts.into_iter().find(|(k, _)| k == l).map(|(_, n)| n))
+                .unwrap_or(self.store.node_count()),
+            None => self.store.node_count(),
+        })
     }
 
     /// Where the first-k run of `plan` ends and how many rows it needs (`skip + limit`), or `None` when it does not apply or
@@ -1763,7 +1788,7 @@ impl Run<'_> {
                         continue;
                     }
                     self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)
-                        .map_err(|e| self.walk_hint(e))?;
+                        .map_err(|e| self.walk_hint(e, min >= 2))?;
                 }
             }
         }
@@ -2529,16 +2554,23 @@ impl Run<'_> {
         if start_ends && !with_start {
             // Only a closed trail back to the start is left: the walk finds it (or none).
             self.walk(x, row, from, &mut Vec::new(), 1, max, out)
-                .map_err(|e| self.walk_hint(e))?;
+                .map_err(|e| self.walk_hint(e, false))?;
         }
         Ok(())
     }
 
-    /// The error of a path walk that ran out of the work budget, with the spelling that does not walk every path.
-    fn walk_hint(&self, e: QueryError) -> QueryError {
+    /// The error of a path walk that ran out of the work budget, with the spelling that does not walk every path. A
+    /// minimum of 2 or more (`min_two`) is no reach set: an end node one edge away or the start itself needs a trail of at
+    /// least two edges that does not repeat an edge, which no search over (node, depth) decides (#411).
+    fn walk_hint(&self, e: QueryError, min_two: bool) -> QueryError {
         if self.over_steps.get() && e.class == ErrorClass::Limit {
+            let more = if min_two {
+                "; a minimum of 2 or more is not a reach set (a trail may not repeat an edge): bound the depth (`*2..n`), or use `*1..n` where the ends one edge away may be included"
+            } else {
+                ""
+            };
             QueryError::limit(format!(
-                "{}; a variable-length path walks every path: use shortestPath((a)-[*..n]-(b)) for one path between two nodes, or UNWIND r AS e for the edges of a reach set",
+                "{}; a variable-length path walks every path: use shortestPath((a)-[*..n]-(b)) for one path between two nodes, or UNWIND r AS e for the edges of a reach set{more}",
                 e.message
             ))
         } else {

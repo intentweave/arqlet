@@ -5,7 +5,7 @@
 //! Two graphs: the cliff graph of the coverage tests (components of twenty nodes, two out-edges per node; `MemStore::components`)
 //! at 1000 and 10000 nodes, and a seeded pseudo-random graph with three out-edges per node (splitmix64 in `u64`, the same on
 //! every platform) at 100000 nodes. Steps are the executor's deterministic work counter; a query that runs out of
-//! 20M steps prints `budget`. Each line: finding, graph size, plan (the first words of `EXPLAIN`'s step line) and steps.
+//! 5M steps prints `budget`. Each line: finding, graph size, plan (the first words of `EXPLAIN`'s step line) and steps.
 
 #[path = "coverage/store.rs"]
 mod store;
@@ -44,6 +44,10 @@ fn random(n: usize, seed: u64) -> MemStore {
 }
 
 fn measure(name: &str, g: &MemStore, q: &str) {
+    // `ARQLET_BENCH_ONLY=text` runs the lines whose name contains the text.
+    if std::env::var("ARQLET_BENCH_ONLY").is_ok_and(|only| !name.contains(&only)) {
+        return;
+    }
     let plan = match lower(q) {
         Ok(p) => p,
         Err(e) => {
@@ -52,13 +56,19 @@ fn measure(name: &str, g: &MemStore, q: &str) {
         }
     };
     let text = explain(&plan, g, &BTreeMap::new());
-    let kind = ["first path", "bfs-edges", "breadth-first", "path walk", "shortest"]
-        .iter()
-        .find(|k| text.contains(**k))
-        .copied()
-        .unwrap_or("-");
+    let kind = [
+        "first path",
+        "bfs-edges",
+        "breadth-first",
+        "path walk",
+        "shortest",
+    ]
+    .iter()
+    .find(|k| text.contains(**k))
+    .copied()
+    .unwrap_or("-");
     let limits = Limits {
-        max_steps: 20_000_000,
+        max_steps: 5_000_000,
         max_rows: 2_000_000,
         ..Limits::default()
     };
@@ -110,6 +120,38 @@ fn findings() {
         (
             "no limit, distinct ids",
             "MATCH (a)-[r*1..3]->(b) RETURN DISTINCT b.id AS v",
+        ),
+        (
+            "limit 3, distinct size(r) (g188)",
+            "MATCH (a:A)<-[r:K*0..2]-(b:B) WHERE 1 = 1 WITH a, b, r RETURN DISTINCT size(r) AS v LIMIT 3",
+        ),
+        (
+            "no limit, distinct size(r) (g188)",
+            "MATCH (a:A)<-[r:K*0..2]-(b:B) WHERE 1 = 1 WITH a, b, r RETURN DISTINCT size(r) AS v",
+        ),
+        (
+            "limit 1, not exists (g299)",
+            "MATCH (a)-[r*2..3]->(b) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT b.id AS v LIMIT 1",
+        ),
+        (
+            "no limit, not exists (g299)",
+            "MATCH (a)-[r*2..3]->(b) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT b.id AS v",
+        ),
+        (
+            "limit 5, walk with filter",
+            "MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 0 AND b.w = 2 RETURN a.id AS s, b.id AS v LIMIT 5",
+        ),
+        (
+            "no limit, walk with filter",
+            "MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 0 AND b.w = 2 RETURN a.id AS s, b.id AS v",
+        ),
+        (
+            "limit 1, rare end",
+            "MATCH (a)-[r]->(b {id: 'n77'}) RETURN a.id AS s LIMIT 1",
+        ),
+        (
+            "no limit, rare end",
+            "MATCH (a)-[r]->(b {id: 'n77'}) RETURN a.id AS s",
         ),
         (
             "limit 1, path ends",

@@ -5,20 +5,17 @@
 # begins with `walk:` is a walk that is expensive by what it means (it counts paths), listed as known.
 
 # Shapes
-plan=walk why=min-2-edge-uniqueness hi=unbounded # finding: min >= 2 with no depth bound walks every path
+plan=walk why=min-2-edge-uniqueness hi=unbounded # walk: min >= 2 with no depth bound: the trails of at least two edges that repeat no edge are not a function of (node, depth); an end one edge away, or the start, needs a search per first edge, so it walks every path (the error says how to bound it) (#411, decided: not built)
 plan=walk why=a-projection-reads-the hi=unbounded tier=nightly # finding: the edges of a path by relationships(p) (or size(r)) walk every path; UNWIND r has the fused breadth-first plan
 plan=walk why=min-2-edge-uniqueness hi=3 class=budget tier=nightly # walk: min >= 2 over every edge-unique path of a depth of 3 in both directions: the number of paths, not the nodes and edges touched
 plan=walk why=a-projection-reads-the hi=3 class=budget tier=nightly # walk: a projection that reads the list of edges counts every path of a depth of 3
 plan=walk why=a-filter-reads-the hi=unbounded tier=nightly # walk: a filter on the list of edges walks every edge-unique path without a depth bound
 plan=walk why=non-id-projection-a hi=unbounded tier=nightly # walk: a projection of something other than an id walks every edge-unique path without a depth bound
 
-plan=walk why=an-operation-after-the hi=unbounded tier=pr # finding: an operation between the step and its projection (UNWIND after a filter) keeps the path walk
+plan=walk why=an-operation-after-the hi=unbounded tier=pr # walk: UNWIND of the edges behind a filter on the end node keeps only the edges of trails that end at a matching node, which is no function of the nodes reached (a trail may not repeat an edge): the walk decides it (#411, decided: not built)
 
 # Spellings
-family=limit-is-a-prefix tier=nightly # finding: a query with LIMIT counts more steps than the same query without it (seen on the path walk and on a one-hop pattern behind WITH)
 family=shortest-vs-order-limit-1 # walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPath is the fast spelling and the refusal or hint a user needs
 plan=shortest class=budget hi=unbounded tier=nightly # walk: allShortestPaths without a depth bound returns one row per pair of nodes of a component (and per path): the rows limit at 100k nodes, by what the query means (about 420 steps per node, linear)
 family=reversed-direction start=any end=any tier=nightly # walk: with neither end pinned the two spellings start at different nodes, and a LIMIT that stops the search early costs what the first start nodes happen to give
 plan=shortest class=budget dir=both tier=nightly # walk: a shortest path in both directions with both ends free returns one row per pair of nodes of a component (and per path): the rows limit at 100k nodes, by what the query means (about 480 steps per node, linear)
-plan=walk why=an-operation-after-the hi=unbounded class=budget tier=nightly # finding: the fused edge reach (UNWIND of the edges of the paths) is not used inside OPTIONAL MATCH
-plan=walk why=an-operation-after-the hi=unbounded class=heavy tier=nightly # finding: the fused edge reach (UNWIND of the edges of the paths) is not used inside OPTIONAL MATCH

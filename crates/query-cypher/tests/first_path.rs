@@ -549,7 +549,11 @@ fn limit_one_between_two_named_nodes_is_searched_from_both_ends() {
                     assert_eq!(len(&row[0]), len(&want[0][0]), "{q}");
                     assert_eq!(len(&one[0][0]), len(&want[0][0]), "{q}");
                     let (nodes, _) = path_of(&row[0]);
-                    assert_eq!((nodes[0], *nodes.last().unwrap()), (NodeId(a), NodeId(b)), "{q}");
+                    assert_eq!(
+                        (nodes[0], *nodes.last().unwrap()),
+                        (NodeId(a), NodeId(b)),
+                        "{q}"
+                    );
                 }
                 assert!(
                     two_steps * 4 < one_steps || one_steps < 2_000,

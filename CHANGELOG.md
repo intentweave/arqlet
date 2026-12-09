@@ -5,6 +5,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: findings of #411, batch 4, and partial answers inside `EXISTS` (#424, provisional).** Changed answers (details in the
+  ADR 0021 addendum "Batch 4"; steps in `benchmarks/results/query-findings-2-20261210.md`):
+  - `overBudget: "answer"`: a budget that runs out inside an `EXISTS` is now a cut (`truncated: true`), no longer a limit error, so a
+    larger budget never answers less. Without `overBudget` nothing changes.
+  - `OPTIONAL MATCH (a)-[r*..]->(b) UNWIND r AS e` (also `relationships(p)`) is planned as the plain `MATCH`: the same rows (a start
+    without a path unwinds to nothing), breadth first where the plain match is (26 765 steps against the budget at 1 000 nodes).
+  - `LIMIT 1` between two nodes named by id (or bound) searches from both ends, a path of the fewest edges as before, though which
+    of several shortest paths it returns may differ (100 000 nodes: 1 051 steps against 78 751). A `LIMIT` that cannot be satisfied costs
+    about a tenth more than the query without it (up to 2.3 times before).
+  - `WHERE` conditions made of `NOT`, `OR` and `XOR` of constants are folded like `AND` (the plan loses a filter, the rows do not change).
+  - Decided, not built: `min >= 2` without a depth bound and `UNWIND r` behind a filter on the end node stay on the path walk; the
+    budget error of a walk of `min >= 2` now says how to bound it.
+
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
   tables, applied in place with an undo log, and the restricted view is refreshed from the writes. A deferred patch costs microseconds,
