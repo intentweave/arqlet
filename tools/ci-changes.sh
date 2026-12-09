@@ -14,6 +14,7 @@ while IFS= read -r f; do
   [ -n "$f" ] || continue
   seen=yes
   case "$f" in
+    docs/query-support-matrix.md) rust=true ;;
     docs/*|*.md|benchmarks/results/*) continue ;;
     examples/fixtures/*|examples/cypher/*|packages/viewer/fixtures/*|packages/contracts/src/generated/*) rust=true ;;
     packages/*|apps/*|examples/*|tests/*|pnpm-lock.yaml|pnpm-workspace.yaml|package.json) ;;
