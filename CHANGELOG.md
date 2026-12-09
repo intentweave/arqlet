@@ -13,7 +13,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   revision keeps the index and drops the results; a revision that changes the graph starts new derived data (rebuilt lazily; no incremental carry over structural patches yet). `exportLenses({full, derived})` carries the
   index and the kept small pictures (up to 2000 shown nodes unless `whole`) as an optional `derived` object (`derivedExport` reports it); without it the set is byte-identical.
   `openSource({lensSet})` checks it against the engine version, the source digest, the shape of every part and a checksum, and discards all of it with a reason
-  (`derived.discarded`) otherwise. Answers are unchanged (tests `overview_index::`); measurements in `benchmarks/results/overview-index-20261210.md`.
+  (`derived.discarded`) otherwise. Answers are unchanged (tests `overview_index::`); measured as single runs under load (native `fast` build, no WASM): a lens view's `focus` takes 19 to 54 % less time than before the index (40k to 1M nodes); the cold first picture is not faster; a set with `derived` is 22 to 27 % larger and its first picture after loading takes 44, 324 and 1,302 ms against 293, 982 and 10,145 ms at 40k, 200k and 1M (`benchmarks/results/overview-index-20261210.md`).
 
 - **Overviews: the first-picture floor measured, and a result cache for identical requests (#513, #489, provisional).** An overview session (an engine
   session's, each lens view's) keeps the result of the layout phase of up to 4 requests (256 MiB estimated, least recently used out first) under a key of everything
