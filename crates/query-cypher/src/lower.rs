@@ -80,6 +80,7 @@ fn single(hir: &HirQuery) -> Result<Plan, QueryError> {
         grouped: Vec::new(),
         distinct_return: false,
         return_columns: None,
+        pins: Vec::new(),
     };
     for part in &hir.parts {
         lowering.aliases.clear();
@@ -341,6 +342,10 @@ struct Lowering<'a> {
     distinct_return: bool,
     /// The columns of the last `RETURN`, in output order.
     return_columns: Option<Vec<BindingId>>,
+    /// While a `MATCH` with `shortestPath` or `allShortestPaths` is lowered: the equalities of its `WHERE` between a property
+    /// of a node variable and a literal or a parameter, `b.id = $y` (#429). They pin the end node like `{id: $y}` does, so
+    /// that the search is point to point; the `WHERE` stays as it was.
+    pins: Vec<(usize, String, Expr)>,
 }
 
 /// The label and the `{key: value}` constraints of a node pattern.
@@ -350,7 +355,10 @@ impl Lowering<'_> {
     fn op(&mut self, op: &Operation) -> Result<(), QueryError> {
         match op {
             Operation::Match(m) => {
-                self.pattern(&m.pattern)?;
+                self.pin(&m.pattern, &m.predicates)?;
+                let result = self.pattern(&m.pattern);
+                self.pins.clear();
+                result?;
                 for predicate in &m.predicates {
                     let e = self.expr(*predicate)?;
                     self.filter(e);
@@ -361,7 +369,10 @@ impl Lowering<'_> {
                 // Its operations run as a sub-plan per row; its WHERE belongs to it, not to the rows around it.
                 let outer = std::mem::take(&mut self.ops);
                 let was = std::mem::replace(&mut self.in_optional, true);
-                let result = self.pattern(&m.pattern).and_then(|()| {
+                let result = self.pin(&m.pattern, &m.predicates);
+                let result = result.and_then(|()| self.pattern(&m.pattern));
+                self.pins.clear();
+                let result = result.and_then(|()| {
                     for predicate in &m.predicates {
                         let e = self.expr(*predicate)?;
                         self.filter(e);
@@ -553,7 +564,62 @@ impl Lowering<'_> {
                 ))
             }
         };
-        Ok((label, self.props(node.properties)?))
+        let mut props = self.props(node.properties)?;
+        if let Some(binding) = node.binding {
+            for (slot, key, value) in &self.pins {
+                if *slot == binding.0 && !props.iter().any(|(k, _)| k == key) {
+                    props.push((key.clone(), value.clone()));
+                }
+            }
+        }
+        Ok((label, props))
+    }
+
+    /// For a pattern with a path selector: the conjunctive equalities of its `WHERE` that read a property of a node of the
+    /// pattern against a literal or a parameter (#429), left in `self.pins`. Only the terms of an `AND` chain count, never
+    /// one under `OR`, `NOT` or `XOR`, and the filter itself is kept, so the rows are the ones the filter keeps either way.
+    fn pin(&mut self, pattern: &GraphPattern, predicates: &[ExprId]) -> Result<(), QueryError> {
+        self.pins.clear();
+        if pattern
+            .paths
+            .iter()
+            .all(|p| p.selector == PathSelector::All)
+        {
+            return Ok(());
+        }
+        let nodes: BTreeSet<usize> = pattern
+            .nodes
+            .iter()
+            .filter_map(|n| n.binding.map(|b| b.0))
+            .collect();
+        let mut stack: Vec<Expr> = Vec::new();
+        for predicate in predicates {
+            stack.push(self.expr(*predicate)?);
+        }
+        while let Some(e) = stack.pop() {
+            match e {
+                Expr::Binary(BinOp::And, a, b) => {
+                    stack.push(*b);
+                    stack.push(*a);
+                }
+                Expr::Compare(left, chain) if chain.len() == 1 && chain[0].0 == CmpOp::Eq => {
+                    let right = chain.into_iter().next().expect("one link").1;
+                    for (property, value) in [(&*left, &right), (&right, &*left)] {
+                        if let (Expr::Property(base, key), Expr::Literal(_) | Expr::Param(_)) =
+                            (property, value)
+                        {
+                            if let Expr::Slot(slot) = **base {
+                                if nodes.contains(&slot) {
+                                    self.pins.push((slot, key.clone(), value.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// The `{key: value}` constraints of a node or relationship pattern.
@@ -1128,6 +1194,7 @@ impl Lowering<'_> {
             grouped: Vec::new(),
             distinct_return: false,
             return_columns: None,
+            pins: Vec::new(),
         }
     }
 
@@ -1444,6 +1511,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         grouped: Vec::new(),
         distinct_return: false,
         return_columns: None,
+        pins: Vec::new(),
     };
     for op in &ops[..first] {
         lowering.op(op)?;

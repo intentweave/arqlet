@@ -395,9 +395,10 @@ fn limit_one_in_both_directions_stops_at_the_first_path_where_the_walk_runs_out_
     let (s, sp_steps) = run(&sp, &g, Limits::default());
     assert_eq!(s.unwrap(), vec![vec![Value::Int(edges.len() as i64)]]);
     assert_eq!(edges.len(), 6);
-    // The search looks at the edges of the levels it needs once: the cost of shortestPath, and a small part of the budget.
+    // The first path looks at the edges of the levels it needs once, from the start (a small part of the budget);
+    // shortestPath between two bound ends meets in the middle (#429), so it costs no more than that.
     assert!(
-        steps <= sp_steps + 8,
+        sp_steps <= steps + 8,
         "{steps} steps (shortestPath {sp_steps})"
     );
     assert!(steps < walk_steps / 20, "{steps} against {walk_steps}");

@@ -49,3 +49,6 @@
 {"id":"reg-optional-reach","note":"a variable-length step in OPTIONAL MATCH, ends as ids (#411)","dims":{"pat":"var","dir":"out","clause":"optional","proj":"ids","distinct":"yes","hi":"unbounded"}}
 {"id":"reg-optional-pathvar-reach","note":"an unread path variable in OPTIONAL MATCH (#411)","dims":{"pat":"pathvar","dir":"in","clause":"optional","start":"bound","proj":"count","distinct":"yes","hi":"3"}}
 {"id":"reg-redundant-where-reach","note":"a WHERE that is always true keeps the reach plan (#411)","dims":{"pat":"var","dir":"out","filter":"redundant","proj":"reach","hi":"3"}}
+{"id":"reg-shortest-end-where","note":"shortestPath between two nodes, the end given by WHERE b.id = '...' as well as by {id: '...'} (end-in-where family, #429)","dims":{"pat":"shortest","dir":"both","types":"K|L","start":"bound","end":"bound","hi":"3","proj":"len"}}
+{"id":"reg-allshortest-end-where","note":"allShortestPaths between two nodes with the end in a WHERE, one direction, the paths listed (#429)","dims":{"pat":"allshortest","dir":"out","start":"bound","end":"bound","hi":"unbounded","proj":"pairs"}}
+{"id":"reg-allshortest-in-bounded","note":"allShortestPaths inwards within a depth, counted (#429)","dims":{"pat":"allshortest","dir":"in","start":"bound","end":"bound","hi":"3","proj":"count"}}

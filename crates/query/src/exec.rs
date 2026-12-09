@@ -64,6 +64,205 @@ pub struct ResultSet {
 
 type Row = Vec<Value>;
 
+thread_local! {
+    static ONE_SIDED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The reference of the tests (#429), not a feature (cargo feature `test-hooks`, off by default): with `on`, point-to-point `shortestPath` and `allShortestPaths` in
+/// queries run on this thread search from the start alone, one search per pair, as they did before the bidirectional
+/// search, and share no search between rows. The answers are the same, the steps are what the bidirectional gain is
+/// measured against.
+#[doc(hidden)]
+#[cfg(feature = "test-hooks")]
+pub fn one_sided_shortest_reference(on: bool) {
+    ONE_SIDED.with(|c| c.set(on));
+}
+
+/// The parents of a breadth-first search for shortest paths: per node reached, the edges that reach it and the node before.
+type Parents = HashMap<NodeId, Vec<(EdgeId, NodeId)>>;
+
+/// When a one-sided search for shortest paths may stop before it has run out of nodes (#429).
+#[derive(Clone, Copy)]
+enum Stop<'a> {
+    Never,
+    /// Once every node of the set is reached.
+    All(&'a HashSet<NodeId>),
+}
+
+/// One side of the bidirectional search for the shortest paths between two nodes.
+struct Side {
+    direction: Direction,
+    dist: HashMap<NodeId, u64>,
+    parents: Parents,
+    frontier: Vec<NodeId>,
+    depth: u64,
+}
+
+impl Side {
+    fn new(root: NodeId, direction: Direction) -> Side {
+        Side {
+            direction,
+            dist: HashMap::from([(root, 0)]),
+            parents: HashMap::new(),
+            frontier: vec![root],
+            depth: 0,
+        }
+    }
+}
+
+/// The direction the other way round (an edge read from its other end).
+fn reversed(direction: Direction) -> Direction {
+    match direction {
+        Direction::Out => Direction::In,
+        Direction::In => Direction::Out,
+        Direction::Both => Direction::Both,
+    }
+}
+
+/// A group is rows with the same bound start (or the same bound end), at least this many.
+const SHARED_MIN: usize = 2;
+
+/// The searches that several rows of one `Shortest` share (#429): rows with the same bound start (a search forward that
+/// stops once it has reached all their ends), rows with the same bound end (a search backward, stopping at all their
+/// starts), and rows of a free end with the same start. A group first runs the bidirectional search per row; once those
+/// have cost as much as a search over the whole graph could (twice the number of edges), the rest of the group is read off
+/// one search that stops when it has reached them all: never much more than twice the cheaper of the two. Planned over the rows of the step before it runs; only when the
+/// relationship's properties read nothing from the row, so that the edges that fit do not depend on it.
+struct SharedSearches {
+    /// Rows per start and per end (pairs of two different nodes), and per start for a free end.
+    by_from: HashMap<NodeId, usize>,
+    by_to: HashMap<NodeId, usize>,
+    /// Per group (the node of the search, forward or not): the ends not answered yet, each with the number of rows that
+    /// still need it (a row answered per pair is taken out), and the rows left. The shared search runs for these only.
+    targets: HashMap<(NodeId, bool), HashMap<NodeId, usize>>,
+    rows: HashMap<(NodeId, bool), usize>,
+    found: HashMap<(NodeId, bool), Parents>,
+    /// The steps the bidirectional searches of a group have cost so far.
+    spent: HashMap<(NodeId, bool), u64>,
+    /// The search of a free end, kept for a start that comes again.
+    free: HashMap<NodeId, std::rc::Rc<(Parents, Vec<NodeId>)>>,
+}
+
+impl SharedSearches {
+    fn plan(s: &Shortest, rows: &[Row]) -> SharedSearches {
+        let x = &s.expand;
+        let mut shared = SharedSearches {
+            by_from: HashMap::new(),
+            by_to: HashMap::new(),
+            targets: HashMap::new(),
+            rows: HashMap::new(),
+            found: HashMap::new(),
+            spent: HashMap::new(),
+            free: HashMap::new(),
+        };
+        if !x
+            .props
+            .iter()
+            .all(|(_, e)| matches!(e, Expr::Literal(_) | Expr::Param(_)))
+        {
+            return shared;
+        }
+        let ends = |row: &Row| match (&row[x.from], x.to_bound.then(|| &row[x.to])) {
+            (Value::Node(from), Some(Value::Node(to))) if from != to => Some((*from, Some(*to))),
+            (Value::Node(from), None) => Some((*from, None)),
+            _ => None,
+        };
+        for row in rows {
+            match ends(row) {
+                Some((from, Some(to))) => {
+                    *shared.by_from.entry(from).or_insert(0) += 1;
+                    *shared.by_to.entry(to).or_insert(0) += 1;
+                }
+                Some((from, None)) => *shared.by_from.entry(from).or_insert(0) += 1,
+                None => {}
+            }
+        }
+        for row in rows {
+            if let Some((from, Some(to))) = ends(row) {
+                if let Some((key, forward)) = shared.group_of(from, to) {
+                    let end = if forward { to } else { from };
+                    shared
+                        .targets
+                        .entry((key, forward))
+                        .or_default()
+                        .entry(end)
+                        .and_modify(|n| *n += 1)
+                        .or_insert(1);
+                    *shared.rows.entry((key, forward)).or_insert(0) += 1;
+                }
+            }
+        }
+        shared
+    }
+
+    /// The group of a pair: the start when enough rows share it, else the end when enough rows share it. The node of the
+    /// search, and whether it runs forward (from the start).
+    fn group_of(&self, from: NodeId, to: NodeId) -> Option<(NodeId, bool)> {
+        if self.by_from.get(&from).copied().unwrap_or(0) >= SHARED_MIN {
+            Some((from, true))
+        } else if self.by_to.get(&to).copied().unwrap_or(0) >= SHARED_MIN {
+            Some((to, false))
+        } else {
+            None
+        }
+    }
+
+    /// Whether the rest of the group is read off one search: it exists, or the searches per row cost `limit` already.
+    fn shared(&self, key: NodeId, forward: bool, limit: u64) -> bool {
+        self.found.contains_key(&(key, forward))
+            || self.spent.get(&(key, forward)).copied().unwrap_or(0) >= limit
+    }
+
+    fn spend(&mut self, key: NodeId, forward: bool, steps: u64) {
+        *self.spent.entry((key, forward)).or_insert(0) += steps;
+    }
+
+    /// The ends of the group that no row has been answered for yet.
+    fn targets(&self, key: NodeId, forward: bool) -> HashSet<NodeId> {
+        self.targets[&(key, forward)].keys().copied().collect()
+    }
+
+    fn put(&mut self, key: NodeId, forward: bool, parents: Parents) {
+        self.found.insert((key, forward), parents);
+    }
+
+    fn get(&self, key: NodeId, forward: bool) -> &Parents {
+        &self.found[&(key, forward)]
+    }
+
+    /// A row of the group has been answered, per pair or from the shared search; the last one frees the search, and an end
+    /// that no row needs any more is not waited for.
+    fn done(&mut self, key: NodeId, forward: bool, end: NodeId) {
+        let ends = self.targets.get_mut(&(key, forward)).expect("a group");
+        if let Some(n) = ends.get_mut(&end) {
+            *n -= 1;
+            if *n == 0 {
+                ends.remove(&end);
+            }
+        }
+        let left = self.rows.get_mut(&(key, forward)).expect("a group row");
+        *left -= 1;
+        if *left == 0 {
+            self.found.remove(&(key, forward));
+        }
+    }
+
+    /// Whether a free-end start comes again in the rows (its search is kept).
+    fn repeats(&self, from: NodeId) -> bool {
+        self.by_from.get(&from).copied().unwrap_or(0) >= 2
+    }
+
+    /// A row of a free end has been read; the last row of that start frees its search.
+    fn left(&mut self, from: NodeId) {
+        if let Some(n) = self.by_from.get_mut(&from) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.free.remove(&from);
+            }
+        }
+    }
+}
+
 /// Runs `plan` over `store`. `params` are the values of the `$name` parameters.
 pub fn execute(
     plan: &Plan,
@@ -519,6 +718,20 @@ impl Run<'_> {
 
     /// A constant (a literal or a parameter) that is a string, for an id seek; `None` for anything else, so that the scan
     /// decides (it also owns every error a bad parameter gives).
+    /// The nodes whose `id` is the string that the first property of a node pattern, `{id: <expression of the row>}`, has for
+    /// this row, ascending (#429); `None` when the pattern's first property is not an `id`, the row's value is not a string, or
+    /// the store cannot seek, so that the scan decides.
+    fn row_id_seek(&self, props: &[(String, Expr)], row: &Row) -> Option<Vec<NodeId>> {
+        let (key, expr) = props.first()?;
+        if key != "id" {
+            return None;
+        }
+        match self.eval(expr, row) {
+            Ok(Value::String(id)) => self.store.nodes_by_id(&id),
+            _ => None,
+        }
+    }
+
     fn anchor_string(&self, expr: &Expr) -> Option<String> {
         if !matches!(expr, Expr::Literal(_) | Expr::Param(_)) {
             return None;
@@ -616,6 +829,27 @@ impl Run<'_> {
             // No index to use: the scan as it was.
             let mut out = Vec::new();
             for row in &rows {
+                // An `id` that the row decides (`UNWIND $ids AS x MATCH (a {id: x})`, #429) is a seek for this row, where a
+                // scan would read every node for each of them: the same nodes in the same order, as the checks below see.
+                if let Some(found) = self.row_id_seek(props, row) {
+                    self.tick(1)?;
+                    // The scan asks `capped` at every node, so a row that finds no node still marks the cap as hit.
+                    if found.is_empty() && n > 0 && self.capped(out.len()) {
+                        return Ok((out, 1));
+                    }
+                    for node in found {
+                        if self.capped(out.len()) {
+                            return Ok((out, 1));
+                        }
+                        self.tick(1)?;
+                        if self.node_matches(node, label, props, row)? {
+                            let mut next = row.clone();
+                            next[slot] = Value::Node(node);
+                            out.push(next);
+                        }
+                    }
+                    continue;
+                }
                 for i in 0..n {
                     if self.capped(out.len()) {
                         return Ok((out, 1));
@@ -1388,8 +1622,9 @@ impl Run<'_> {
             }
             Op::Shortest(s) => {
                 let mut out = Vec::new();
+                let mut shared = SharedSearches::plan(s, &rows);
                 for row in &rows {
-                    self.shortest(s, row, &mut out)?;
+                    self.shortest(s, row, &mut shared, &mut out)?;
                 }
                 Ok(out)
             }
@@ -1546,7 +1781,13 @@ impl Run<'_> {
     /// the choice depends on the store's edge order only. `allShortestPaths` gives every path of the minimal length, in
     /// the order of the parents of the end node, then of the parents of those, and so on back to the start (the first
     /// parent first), which is the lexicographic order of the choices made from the end.
-    fn shortest(&self, s: &Shortest, row: &Row, out: &mut Vec<Row>) -> Result<(), QueryError> {
+    fn shortest(
+        &self,
+        s: &Shortest,
+        row: &Row,
+        shared: &mut SharedSearches,
+        out: &mut Vec<Row>,
+    ) -> Result<(), QueryError> {
         let x = &s.expand;
         let (min, _) = x.hops.unwrap_or((1, None));
         let Value::Node(from) = row[x.from] else {
@@ -1574,16 +1815,72 @@ impl Run<'_> {
                     Ok(())
                 };
             }
-            let (parents, _) = self.shortest_search(s, row, from, Some(to))?;
-            if parents.contains_key(&to) {
-                self.shortest_paths(s, &parents, from, to, &mut |edges| push(out, to, edges))?;
+            // Many ends of one start, or many starts of one end (a batch): one search for the group, stopping when it has
+            // reached them all, and the paths read off it for each row.
+            if ONE_SIDED.with(Cell::get) {
+                let ends = HashSet::from([to]);
+                let (parents, _) =
+                    self.shortest_search(s, row, from, x.direction, Stop::All(&ends))?;
+                if parents.contains_key(&to) {
+                    self.shortest_paths(s, &parents, from, to, true, &mut |edges| {
+                        push(out, to, edges)
+                    })?;
+                }
+                return Ok(());
+            }
+            let group = shared.group_of(from, to);
+            let limit = 2 * self.store.edge_count() as u64;
+            if let Some((key, forward)) = group.filter(|&(k, f)| shared.shared(k, f, limit)) {
+                if !shared.found.contains_key(&(key, forward)) {
+                    let ends = shared.targets(key, forward);
+                    let direction = if forward {
+                        x.direction
+                    } else {
+                        reversed(x.direction)
+                    };
+                    let (parents, _) =
+                        self.shortest_search(s, row, key, direction, Stop::All(&ends))?;
+                    shared.put(key, forward, parents);
+                }
+                let parents = shared.get(key, forward);
+                let (root, end) = if forward { (from, to) } else { (to, from) };
+                if parents.contains_key(&end) {
+                    self.shortest_paths(s, parents, root, end, forward, &mut |edges| {
+                        push(out, to, edges)
+                    })?;
+                }
+                shared.done(key, forward, if forward { to } else { from });
+                return Ok(());
+            }
+            let before = self.steps.get();
+            self.shortest_between(s, row, from, to, &mut |edges| push(out, to, edges))?;
+            if let Some((key, forward)) = group {
+                shared.spend(key, forward, self.steps.get() - before);
+                shared.done(key, forward, if forward { to } else { from });
             }
             return Ok(());
         }
         // A free end node: one search from the start gives the shortest paths to every node it reaches (#411), in the order
         // the search finds them (the start itself first, for a minimum of 0), where one search per pair of nodes would
-        // give the same rows at the cost of the whole graph for every start.
-        let (parents, order) = self.shortest_search(s, row, from, None)?;
+        // give the same rows at the cost of the whole graph for every start. A start that repeats in the rows (a batch
+        // with the same id twice) is searched once.
+        let found = match shared.free.get(&from) {
+            Some(found) => found.clone(),
+            None => {
+                let found = std::rc::Rc::new(self.shortest_search(
+                    s,
+                    row,
+                    from,
+                    x.direction,
+                    Stop::Never,
+                )?);
+                if shared.repeats(from) {
+                    shared.free.insert(from, found.clone());
+                }
+                found
+            }
+        };
+        let (parents, order) = (&found.0, &found.1);
         let candidates = (min == 0)
             .then_some(from)
             .into_iter()
@@ -1595,33 +1892,169 @@ impl Run<'_> {
             if to == from {
                 push(out, to, Vec::new())?;
             } else {
-                self.shortest_paths(s, &parents, from, to, &mut |edges| push(out, to, edges))?;
+                self.shortest_paths(s, parents, from, to, true, &mut |edges| {
+                    push(out, to, edges)
+                })?;
+            }
+        }
+        shared.left(from);
+        Ok(())
+    }
+
+    /// The shortest paths between two nodes that differ (point to point), by a breadth-first search from both ends that
+    /// always grows the side whose frontier has fewer edges to look at, a whole level at a time, and stops at the level
+    /// where they meet: the work follows about `2 * b^(d/2)` edges for branching `b` and distance `d`, where a search from
+    /// the start alone looks at about `b^d` (#429). The backward side follows the edges the other way round. The nodes where
+    /// they meet are those of the level just grown that the other side has reached; every shortest path goes through
+    /// exactly one of them at the same position, so the paths are, for each meeting node, every forward path to it followed
+    /// by every backward path from it (for `shortestPath` the first meeting node, one path of each side), without repeats.
+    /// One step per edge looked at, as in [`Run::shortest_search`]. A side that has run out of nodes, or a total of the
+    /// maximum edges without a meeting, ends it with no path; an unbounded `*` that needs more edges than the hop limit is
+    /// the limit error.
+    fn shortest_between(
+        &self,
+        s: &Shortest,
+        row: &Row,
+        from: NodeId,
+        to: NodeId,
+        found: &mut dyn FnMut(Vec<EdgeId>) -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
+        let x = &s.expand;
+        let (_, max) = x.hops.unwrap_or((1, None));
+        let mut fwd = Side::new(from, x.direction);
+        let mut bwd = Side::new(to, reversed(x.direction));
+        let meeting = loop {
+            if fwd.frontier.is_empty() || bwd.frontier.is_empty() {
+                return Ok(());
+            }
+            let total = fwd.depth + bwd.depth;
+            match max {
+                Some(m) if total >= u64::from(m) => return Ok(()),
+                None if total >= u64::from(self.limits.max_hops) => {
+                    let cap = self.limits.max_hops;
+                    return Err(QueryError::limit(format!(
+                        "stopped: a path of an unbounded `*` is longer than {cap} edges (the hop limit)"
+                    )));
+                }
+                _ => {}
+            }
+            let forward = self.frontier_cost(&fwd) <= self.frontier_cost(&bwd);
+            let hits = if forward {
+                self.grow(s, row, &mut fwd, &bwd.dist)?
+            } else {
+                self.grow(s, row, &mut bwd, &fwd.dist)?
+            };
+            if !hits.is_empty() {
+                break hits;
+            }
+        };
+        for meet in meeting {
+            let mut behind: Vec<Vec<EdgeId>> = Vec::new();
+            self.paths_back(s, &bwd.parents, to, meet, false, &mut |edges| {
+                behind.push(edges);
+                Ok(())
+            })?;
+            self.paths_back(s, &fwd.parents, from, meet, true, &mut |edges| {
+                for later in &behind {
+                    self.tick(1)?;
+                    let mut whole = edges.clone();
+                    whole.extend_from_slice(later);
+                    found(whole)?;
+                }
+                Ok(())
+            })?;
+            if !s.all {
+                break;
             }
         }
         Ok(())
     }
 
-    /// The breadth-first search of [`Run::shortest`]: the parents of every node reached (the edge and the node before it;
-    /// all of them at the node's own level for `all`), and the nodes reached in the order found. With a `target` it stops
-    /// at the level that reaches it (for one path: at the moment it does).
-    #[allow(clippy::type_complexity)]
+    /// How many edges the next level of a side looks at.
+    fn frontier_cost(&self, side: &Side) -> usize {
+        side.frontier
+            .iter()
+            .map(|&n| self.adj_range(n, side.direction).1)
+            .sum()
+    }
+
+    /// One level of a side of [`Run::shortest_between`]: each node reached first over an edge that fits keeps the edge and
+    /// the node it came from (all of those of its own level for `all`). Returns the new nodes that `other` has reached
+    /// (for one path, stops at the first).
+    fn grow(
+        &self,
+        s: &Shortest,
+        row: &Row,
+        side: &mut Side,
+        other: &HashMap<NodeId, u64>,
+    ) -> Result<Vec<NodeId>, QueryError> {
+        let x = &s.expand;
+        side.depth += 1;
+        let depth = side.depth;
+        let mut hits = Vec::new();
+        let mut next = Vec::new();
+        'level: for &node in &side.frontier {
+            let (start, len) = self.adj_range(node, side.direction);
+            for position in start..start + len {
+                let edge = self.adj_edge(side.direction, position);
+                self.tick(1)?;
+                match side.dist.get(&edge.other) {
+                    Some(&d) if d < depth => continue,
+                    Some(_) if !s.all => continue,
+                    _ => {}
+                }
+                if !self.edge_fits(x, edge.edge, row, &[])? {
+                    continue;
+                }
+                match side.dist.get(&edge.other) {
+                    None => {
+                        side.dist.insert(edge.other, depth);
+                        side.parents.insert(edge.other, vec![(edge.edge, node)]);
+                        next.push(edge.other);
+                        if other.contains_key(&edge.other) {
+                            hits.push(edge.other);
+                            if !s.all {
+                                break 'level;
+                            }
+                        }
+                    }
+                    Some(_) => side
+                        .parents
+                        .get_mut(&edge.other)
+                        .expect("a node with a distance has parents")
+                        .push((edge.edge, node)),
+                }
+            }
+        }
+        side.frontier = next;
+        Ok(hits)
+    }
+
+    /// The breadth-first search of [`Run::shortest`] from `from` over edges in `direction`: the parents of every node reached
+    /// (the edge and the node before it; all of them at the node's own level for `all`), and the nodes reached in the order
+    /// found. With [`Stop::All`] it stops once it has reached every node of the set (for one path: at the moment the last is
+    /// reached; for `all`: at the end of that level, so the parents of the targets are complete).
     fn shortest_search(
         &self,
         s: &Shortest,
         row: &Row,
         from: NodeId,
-        target: Option<NodeId>,
-    ) -> Result<(HashMap<NodeId, Vec<(EdgeId, NodeId)>>, Vec<NodeId>), QueryError> {
+        direction: Direction,
+        stop: Stop,
+    ) -> Result<(Parents, Vec<NodeId>), QueryError> {
         let x = &s.expand;
         let (_, max) = x.hops.unwrap_or((1, None));
-        let mut parents: HashMap<NodeId, Vec<(EdgeId, NodeId)>> = HashMap::new();
+        let mut parents: Parents = HashMap::new();
         let mut dist: HashMap<NodeId, u64> = HashMap::new();
         let mut order: Vec<NodeId> = Vec::new();
         dist.insert(from, 0);
+        let mut left = match stop {
+            Stop::All(targets) => targets.len(),
+            Stop::Never => usize::MAX,
+        };
         let mut frontier = vec![from];
         let mut depth = 0u64;
-        let mut reached = false;
-        while !frontier.is_empty() && !reached && max.is_none_or(|m| depth < u64::from(m)) {
+        while !frontier.is_empty() && left > 0 && max.is_none_or(|m| depth < u64::from(m)) {
             if max.is_none() && depth >= u64::from(self.limits.max_hops) {
                 let cap = self.limits.max_hops;
                 return Err(QueryError::limit(format!(
@@ -1631,9 +2064,9 @@ impl Run<'_> {
             depth += 1;
             let mut next = Vec::new();
             'level: for &node in &frontier {
-                let (start, len) = self.adj_range(node, x.direction);
+                let (start, len) = self.adj_range(node, direction);
                 for position in start..start + len {
-                    let found = self.adj_edge(x.direction, position);
+                    let found = self.adj_edge(direction, position);
                     self.tick(1)?;
                     match dist.get(&found.other) {
                         Some(&d) if d < depth => continue,
@@ -1649,10 +2082,12 @@ impl Run<'_> {
                             parents.insert(found.other, vec![(found.edge, node)]);
                             next.push(found.other);
                             order.push(found.other);
-                            if Some(found.other) == target {
-                                reached = true;
-                                if !s.all {
-                                    break 'level;
+                            if let Stop::All(targets) = stop {
+                                if targets.contains(&found.other) {
+                                    left -= 1;
+                                    if left == 0 && !s.all {
+                                        break 'level;
+                                    }
                                 }
                             }
                         }
@@ -1668,30 +2103,49 @@ impl Run<'_> {
         Ok((parents, order))
     }
 
-    /// The paths from `from` to `to` (one, or all of the minimal length) read off the parents of [`Run::shortest_search`],
-    /// from the end back, each as a list of edges from the start.
+    /// The paths between `root` (where the search started) and `end` (one, or all of the minimal length) read off the
+    /// parents of [`Run::shortest_search`], each as a list of edges: from `root` to `end` when `from_start`, else from `end`
+    /// to `root` (a search that ran over the edges the other way round).
     fn shortest_paths(
         &self,
         s: &Shortest,
-        parents: &HashMap<NodeId, Vec<(EdgeId, NodeId)>>,
-        from: NodeId,
-        to: NodeId,
+        parents: &Parents,
+        root: NodeId,
+        end: NodeId,
+        from_start: bool,
+        found: &mut dyn FnMut(Vec<EdgeId>) -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
+        self.paths_back(s, parents, root, end, from_start, found)
+    }
+
+    /// The paths from `node` back along the parents to `root`, each as a list of edges: from `root` to `node` when
+    /// `from_root` (the parents of a search that started at `root`), else from `node` to `root` (the parents of a search
+    /// that ran from `root` over the edges the other way round). One step per parent followed and per path.
+    fn paths_back(
+        &self,
+        s: &Shortest,
+        parents: &Parents,
+        root: NodeId,
+        node: NodeId,
+        from_root: bool,
         found: &mut dyn FnMut(Vec<EdgeId>) -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
         let mut path: Vec<EdgeId> = Vec::new();
-        let mut stack: Vec<(NodeId, usize)> = vec![(to, 0)];
+        let mut stack: Vec<(NodeId, usize)> = vec![(node, 0)];
         while let Some(top) = stack.last_mut() {
-            let node = top.0;
-            if node == from {
+            let at = top.0;
+            if at == root {
                 let mut edges = path.clone();
-                edges.reverse();
+                if from_root {
+                    edges.reverse();
+                }
                 self.tick(1)?;
                 found(edges)?;
                 stack.pop();
                 path.pop();
                 continue;
             }
-            let options = &parents[&node];
+            let options = &parents[&at];
             if top.1 >= options.len() || (!s.all && top.1 >= 1) {
                 stack.pop();
                 path.pop();
