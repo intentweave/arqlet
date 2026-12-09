@@ -192,7 +192,8 @@ fn a_structured_cluster_gets_its_radius_and_a_continuation_keeps_the_rest() {
 fn decisions_and_rules_are_engine_values() {
     let graph = hierarchical(2, 2, 4);
     // A shipped preset's config set, with rules for the overview added.
-    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let preset: Value =
+        serde_json::from_str(include_str!("../../../benchmarks/presets/auto.json")).unwrap();
     let mut config = preset["configSet"].clone();
     config["overview"] =
         json!({"rules": {"file": "structured", "module": "collapsed"}, "auto": false});
@@ -372,7 +373,8 @@ fn the_overview_takes_groups_and_a_level_of_detail() {
         {"id": "b", "kind": "service", "label": "B"},
         {"id": "c", "kind": "service", "label": "C"}
     ], "edges": [{"id": "e", "kind": "e", "source": "a", "target": "b"}]});
-    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let preset: Value =
+        serde_json::from_str(include_str!("../../../benchmarks/presets/auto.json")).unwrap();
     let mut config = preset["configSet"].clone();
     config["overview"] = json!({"levelOfDetail": {"depth": 0, "kinds": ["group"]}});
     let out: Value = serde_json::from_str(&dispatch(

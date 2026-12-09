@@ -26,7 +26,7 @@ def run(request):
 
 def lesbar_snapshot():
     graph = json.load(open(os.path.join(ROOT, "benchmarks", "inputs", "state-tcp.json")))
-    preset = json.load(open(os.path.join(ROOT, "presets", "lesbar.json")))["configSet"]
+    preset = json.load(open(os.path.join(ROOT, "benchmarks", "presets", "lesbar.json")))["configSet"]
     snap = run({"op": "import", "graph": graph, "limit": 100})
     return run({"op": "configure", "snapshot": snap, "expectedRevision": snap["revision"],
                 "expectedLayoutVersion": snap["layoutVersion"], "options": {"configSet": preset}})

@@ -51,7 +51,8 @@ fn a_lens_is_its_groups() {
 
 #[test]
 fn a_lens_is_groups_options_and_representation_together() {
-    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let preset: Value =
+        serde_json::from_str(include_str!("../../../benchmarks/presets/auto.json")).unwrap();
     let mut config = preset["configSet"].clone();
     config["overview"] = json!({"rules": {"group": "collapsed"}});
     let lens = json!({"groups": modules(), "options": {"communities": 0, "gap": 12.0},

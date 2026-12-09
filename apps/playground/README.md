@@ -242,8 +242,8 @@ Removed from the page: the "Global layering" checkbox (`globalLayering` stays an
 worse than the per-area layout and runs only in the legacy pipeline, ADR 0027) and the whole "Profile" preset selector (the owner's decision on #394). The page starts from the engine
 defaults, with no preset applied. A `configSet` can still be tried in the "Advanced (JSON)" section of the Layout
 settings, for example `{"configSet": {...}}`, which `configure` applies and which names the snapshot with its
-`configId`; any other option change clears that name. The preset files (`presets/`) and
-`packages/engine-client/presets.js` stay for now; the cluster overview still reads the preset `auto` from
+`configId`; any other option change clears that name. The preset files (`benchmarks/presets/`) stay as benchmark and test inputs, and
+`packages/engine-client/presets.js` is deprecated (#499); the cluster overview still reads the preset `auto` from
 `generated/presets/index.json`, which `build.sh` writes.
 
 ## Routes and bundling
