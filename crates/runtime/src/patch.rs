@@ -1395,6 +1395,7 @@ pub fn check_patch(snapshot: &Snapshot, patch: &GraphPatch) -> Result<(), String
 /// accepted by the whole-graph path (the plan makes the same checks on what the patch touches, and the rest of the graph passed
 /// them when it was imported), so it needs neither a copy nor a validation of the graph; any other patch, and a session without
 /// tables, takes `check_patch`, which gives the reason.
+#[cfg_attr(not(feature = "query"), allow(dead_code))]
 pub(crate) fn check_patch_ids(
     snapshot: &Snapshot,
     ids: Option<&crate::content::GraphIds>,

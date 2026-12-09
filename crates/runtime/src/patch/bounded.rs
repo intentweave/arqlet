@@ -245,11 +245,7 @@ pub(crate) fn apply(
         }
     }
     if !plan.removed.is_empty() {
-        let list = &mut *graph.edges;
-        for &at in plan.removed.iter().rev() {
-            undo.removed.push((at, list.remove(at)));
-        }
-        undo.removed.reverse();
+        take_edges(&mut graph.edges, &plan.removed, &mut undo.removed);
     }
     graph.nodes.extend(plan.new_nodes.iter().cloned());
     graph
@@ -294,15 +290,52 @@ pub(crate) fn apply(
 
 /// Whether the next in-place edit is to be refused after it (tests: the hook of the unbounded in-place patch,
 /// `refuse_next_in_place_after_edit`).
+#[cfg(test)]
 pub(crate) fn forced_refusal() -> bool {
-    #[cfg(test)]
-    {
-        super::fast::REFUSE_AFTER_EDIT.with(std::cell::Cell::take)
+    super::fast::REFUSE_AFTER_EDIT.with(std::cell::Cell::take)
+}
+
+/// Takes the edges at `positions` (ascending) out of `list`, in order, into `out`. A few come out by `remove`; many by one pass (each
+/// `remove` moves the tail of the list, so a patch of hundreds of removals would move it hundreds of times).
+fn take_edges(list: &mut Vec<Edge>, positions: &[usize], out: &mut Vec<(usize, Edge)>) {
+    if positions.len() <= 4 {
+        for &at in positions.iter().rev() {
+            out.push((at, list.remove(at)));
+        }
+        out.reverse();
+        return;
     }
-    #[cfg(not(test))]
-    {
-        false
+    let old = std::mem::take(list);
+    list.reserve(old.len() - positions.len());
+    let mut next = positions.iter().copied().peekable();
+    for (i, edge) in old.into_iter().enumerate() {
+        if next.peek() == Some(&i) {
+            next.next();
+            out.push((i, edge));
+        } else {
+            list.push(edge);
+        }
     }
+}
+
+/// The inverse of `take_edges`: puts the edges back at their positions (ascending).
+fn put_edges(list: &mut Vec<Edge>, removed: Vec<(usize, Edge)>) {
+    if removed.len() <= 4 {
+        for (at, edge) in removed {
+            list.insert(at, edge);
+        }
+        return;
+    }
+    let old = std::mem::take(list);
+    list.reserve(old.len() + removed.len());
+    let mut kept = old.into_iter();
+    for (at, edge) in removed {
+        while list.len() < at {
+            list.push(kept.next().expect("the edges before a removed one"));
+        }
+        list.push(edge);
+    }
+    list.extend(kept);
 }
 
 /// Puts `graph` (the edited whole graph, given back by the snapshot) as it was before `apply`: the same list of nodes and edges
@@ -311,9 +344,7 @@ pub(crate) fn revert(edited: Arc<Graph>, undo: Undo) -> (Arc<Graph>, GraphIds) {
     let mut graph = Arc::try_unwrap(edited).unwrap_or_else(|shared| (*shared).clone());
     graph.nodes.truncate(undo.nodes);
     graph.edges.truncate(undo.edges);
-    for (at, edge) in undo.removed {
-        graph.edges.insert(at, edge);
-    }
+    put_edges(&mut graph.edges, undo.removed);
     for (at, node) in undo.replaced {
         graph.nodes[at] = node;
     }
@@ -433,4 +464,51 @@ pub(crate) fn refresh_view(
     view.edges
         .extend(added.into_iter().map(|p| full.edges[p].clone()));
     Some(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(n: usize) -> Vec<Edge> {
+        (0..n)
+            .map(|i| Edge {
+                id: format!("e{i}"),
+                kind: "k".into(),
+                source: "a".into(),
+                target: Some("b".into()),
+                weight: None,
+            })
+            .collect()
+    }
+
+    /// Removing edges by position and putting them back gives the list again, for few and for many removals.
+    #[test]
+    fn taking_edges_out_and_putting_them_back_is_the_identity() {
+        for positions in [
+            vec![],
+            vec![0],
+            vec![9],
+            vec![2, 5],
+            vec![0, 1, 2, 3, 4],
+            vec![0, 3, 4, 8, 9],
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            (0..10).collect(),
+        ] {
+            let before = list(10);
+            let mut edges = before.clone();
+            let mut out = Vec::new();
+            take_edges(&mut edges, &positions, &mut out);
+            assert_eq!(out.iter().map(|(at, _)| *at).collect::<Vec<_>>(), positions);
+            assert!(out.iter().all(|(at, e)| e.id == format!("e{at}")));
+            assert_eq!(edges.len(), 10 - positions.len());
+            assert!(edges.iter().all(|e| !out.iter().any(|(_, o)| o.id == e.id)));
+            put_edges(&mut edges, out);
+            assert_eq!(
+                edges.iter().map(|e| &e.id).collect::<Vec<_>>(),
+                before.iter().map(|e| &e.id).collect::<Vec<_>>(),
+                "{positions:?}"
+            );
+        }
+    }
 }

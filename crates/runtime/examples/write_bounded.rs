@@ -145,6 +145,16 @@ fn request(kind: &str, route: &str, i: usize, n: usize) -> Value {
             json!({"changeNodes": [{"id": format!("n{ia}"), "label": format!("{route}l{i}")}]})
         }
         "set_property" => Value::Null,
+        // What the batch commit applies (#493): 1000 writes in one patch, 3 nodes, 2 edges, 1 deleted edge, 1 relabel per 10.
+        "mixed" => {
+            let at = |j: usize| (i * 1000 + j) * 7919 % n;
+            json!({
+                "nodes": (0..300).map(|j| json!({"id": format!("{route}m{i}_{j}"), "kind": "kind1", "label": "x", "parentId": format!("c{}", j % KINDS)})).collect::<Vec<_>>(),
+                "edges": (0..200).map(|j| json!({"id": format!("{route}me{i}_{j}"), "kind": "calls", "source": format!("n{}", at(j)), "target": format!("n{}", at(j + 500))})).collect::<Vec<_>>(),
+                "removeEdges": (0..100).map(|j| format!("e{}", 2 * ((i * 100 + j) * 97 % half) + 1)).collect::<Vec<_>>(),
+                "changeNodes": (0..100).map(|j| json!({"id": format!("n{}", at(j + 900)), "label": format!("m{i}_{j}")})).collect::<Vec<_>>(),
+            })
+        }
         _ => unreachable!(),
     };
     let payload = json!({"nodes": {format!("n{a}"): {"rank": i as i64}}});
@@ -241,7 +251,11 @@ fn main() {
             "relabel",
             "relabel_in_view",
             "set_property",
+            "mixed",
         ] {
+            if route != "change" && kind == "mixed" {
+                continue;
+            }
             if route == "patch_defer" && kind == "set_property" {
                 continue;
             }
