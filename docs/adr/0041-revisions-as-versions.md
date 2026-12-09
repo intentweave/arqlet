@@ -18,19 +18,22 @@ Related: [ADR 0019](0019-engine-interface.md) (sessions, revisions), [ADR 0023](
 
 The use cases behind this ADR, stated generically:
 
-- **Read path.** The data lives in a persistent store (a relational database with a generic entity-relationship schema, the payload as `jsonb`, GIN
-  indexes). It is served by stateless server pods that scale on demand (Kubernetes), with precomputed lenses and interactively changed views,
-  and many sessions running in parallel.
-- **Write path.** Separate from the read path and multi-stage, and it can produce large graphs. It writes first into the in-memory graph store, so that
-  the expensive work in the persistent store (hashing, vectorisation) is not triggered on every write. Fast repeated writes must not create a
-  revision each; the store gets one consolidated change.
+1. **Read path.** The data lives in a persistent store. It is served by stateless server pods that scale on demand, with precomputed lenses and
+   interactively changed views, and many sessions running in parallel.
+2. **Write path.** Separate from the read path, multi-stage, and it can produce large graphs. It writes first into the in-memory graph store, so that the
+   expensive work of the persistent store (it derives data when it is written to, for example hashes and vectors) is not triggered on every write. Fast
+   repeated writes must not create a revision each; the store gets one consolidated change.
+3. **Mixed read and write in the same session.** Fast writes and readers on one session, for other customers. This is the case level 1 serves directly.
+   It may later also apply to the current project, if it works well there.
 
 The design has three parts, in the order in which they are needed:
 
 1. **Level 1** (sections 2 to 5): within one session or instance, MVCC with a single writer. Readers are never blocked; the writer publishes by a pointer swap.
-2. **The batch writer** (section 6): `begin`, `write`..., `commit` or `abort`. Many writes, one revision, one net change.
-3. **Level 2** (section 7): several readers and writers over a shared immutable base, each with a small overlay of its own; commit is optimistic against the
-   base revision. Level 2 is the "base plus delta overlay with compaction" approach (section 9, approach 3), with commit as compaction.
+2. **The batch writer** (section 6): `begin`, `write`..., `commit` or `abort`. Many writes, one revision, one net change, and the stage-boundary flow
+   to the persistent store.
+3. **Level 2** (section 7): a shared immutable base, small overlays for read sessions, and **scope-partitioned writers** for the parallel pipelines of the
+   write path (the main mechanism); optimistic commit with a per-entity check stays as the general fallback for overlapping writers (use case 3).
+   Level 2 is the "base plus delta overlay with compaction" approach (section 9, approach 3), with commit as compaction.
 
 Level 1 is the foundation and stands without the other two. The batch writer needs only the sole-owner in-place path and a net-change computation.
 
@@ -382,7 +385,7 @@ drops its `Arc`.
 
 ## 6. The batch writer: `begin`, `write`..., `commit` or `abort`
 
-The write path of the second use case writes many times in quick succession (stages of a pipeline, a large import in parts) and wants one consolidated
+The write path writes many times in quick succession (stages of a pipeline, a large import in parts) and wants one consolidated
 change at the end. One revision per write would make each write pay for a new `Revision` header, spine copies, a layout, a scene and carried caches, and
 would hand the persistent store a stream of changes of which many cancel out. Issue: [#493](https://github.com/intentweave/arqlet/issues/493).
 
@@ -390,85 +393,155 @@ would hand the persistent store a stream of changes of which many cancel out. Is
 
 - `begin`: the writer takes the `writer` mutex and remembers the **start revision** (the published `Arc<Revision>`). A session has at most one open batch.
 - `write` (`patch`, `payload`, `change`, `queryWrite`) inside a batch: applied **in place** to the batch's private state, with no revision per write, and with
-  no layout, scene or index work per write: the same effect as `layout: "defer"` today (#294), and no `Revision` is made. The checks that
-  today run per write stay (ids exist or not, parents, validation of what is added).
+  no layout, scene or index work per write: the same effect as `layout: "defer"` today (#294). The checks that today run per write stay (ids exist or not,
+  parents, validation of what is added).
 - `commit`: builds **one** revision from the batch state (the layout runs once, caches carried once), publishes it by the pointer swap, and returns the
-  **net change** against the start revision.
+  **net change** against the start revision (6.2).
 - `abort`: drops the batch. When the writer is the sole owner of the structures it edited (no reader holds the start revision's data), the batch edited them
   where they are and `abort` uses the undo log of #474 (`Undo`: replaced nodes, flipped containers, counts, tables as they were); otherwise the batch worked on
   copies (chunks, after step d) and `abort` is simply "do not publish". Both end with the published revision as it was.
 
-**Readers during a batch.** They keep reading the last published revision (the start revision, until `commit`). They are never blocked by the batch, for
-as long as it takes.
+**Readers during a batch** keep reading the last published revision (the start revision, until `commit`), for as long as the batch takes; they are never blocked.
+**Intermediate stages may read the uncommitted state**: a stage that runs inside the batch (the writer's own handle) can run `query`, `neighbourhood`,
+`details` against the working graph. These reads see the batch only; they are not answers of a published revision, and the optional revision field of section 10,
+decision 1 says `batch` for them.
 
-**Intermediate stages may read the uncommitted state.** A pipeline stage that runs inside the batch (the writer's own session handle) can
-read the batch state: `query`, `neighbourhood`, `details` against the working graph. These reads see the batch only; nobody else does. They are not answers of a published
-revision, and the optional revision field of section 10, decision 1 says `batch` for them.
+**Why this is cheap.** The batch is the sole-owner in-place path of #474/#249 with an undo log, extended from "one patch" to "a series of writes" with the
+layout deferred. In the end state (step d, chunked tables) the in-place edits of a batch are `Arc::make_mut` on chunks the batch owns after their first touch (a
+chunk is copied once per batch, not once per write), and abort is the drop of the batch.
 
-**The net change.** At `commit` the answer carries the difference between the start revision and the committed one, as a `GraphPatch` plus a content
-`payload` (the form `change` already takes, ADR 0039), computed so that **writes that cancel out vanish**: a node added and removed in the batch is not
-in it; a property set to a value and back to the original is not in it; a node changed twice appears once with the final values; an edge added and
-removed is absent. This is what goes to the persistent store, once. It is computed from the batch's own record of touched entities
-(the ids written, added or removed; the record doubles as the dirty set of the overlay in section 7): for each touched entity, compare the final state with its
-state in the start revision. Cost O(touched), not O(graph). The change log (`changes::ChangeLog`, ADR 0023) gets **one group** per commit, with one
-sequence number, so replicas and `changesSince` see the consolidated change.
+### 6.1 Why not everything can stay in memory: the stage-boundary flow
 
-**Why this is cheap.** The batch is the sole-owner in-place path of #474/#249 with an undo log, extended from "one patch" to "a series of writes" and
-with the layout deferred; the net change is the new part. In the end state (step d, chunked tables) the in-place edits of a batch are `Arc::make_mut` on
-chunks the batch owns after their first touch (a chunk is copied once per batch, not once per write), and abort is the drop of the batch.
+A pipeline stage cannot be followed by the next one on the in-memory graph alone. The persistent store **derives data when it writes** (hashes, vectors),
+and the next stage needs that data for **cross-relations**, first inside the subgraph and later in the large graph. So the batch built in memory is written
+**once** into the store, and the engine must be built to make that one write as small and as cheap as possible. The flow of one stage boundary:
 
-**To settle in the issue.** Whether a second `begin` blocks or is refused (writers serialise today; the backend's time limit per message,
-ADR 0024, means a long batch needs a limit of its own); what a crash does (the batch is lost with the process, as a session is today); a limit on the batch
-state in bytes; and whether the layout at `commit` may be deferred as well (`layoutMode: "onDemand"`).
+1. **The stage writes deltas into its overlay**, in place, with no revision per write (this section, `begin` and `write`).
+2. **Commit produces the net change**, coalesced in memory at O(touched) (6.2).
+3. **The host writes the net change once into the persistent store, in bulk.** The store computes the derived data (hashes, vectors) once per entity.
+   This is host side and not engine code; the engine's part is the shape of the net change (6.2) and its size.
+4. **The derived properties come back as one bulk property patch** (6.3): a property-only fast path with no layout and no structural change.
+5. **The next base is built by compaction in memory**: the previous base, plus the merged overlays, plus the derived properties. **Nothing is reloaded from
+   the store** (7.4).
 
-## 7. Level 2: several readers and writers over a shared base
+### 6.2 The net change
 
-Level 1 gives one writer per instance. The read path of the first use case runs many instances (pods) and many sessions on them, and the write path of the
-second runs beside it and separately. Level 2 adds what is missing without a second writer inside one instance: **several write paths are several overlays or
-instances, not several writers inside one instance.**
+At `commit` the answer carries the difference between the start revision and the committed one, computed from the batch's own record of touched
+entities (the ids written, added or removed; the record doubles as the dirty set of the overlay of section 7): for each touched entity, compare the final
+state with its state in the start revision. Cost O(touched), not O(graph). It is coalesced in two ways:
 
-**The base.** An immutable **base** per source revision: the source graph (chunked tables, index, tree, the precomputed lenses) as one `Arc<Base>`
-within a process. It comes from a precomputed snapshot or is loaded through the storage adapter (#446; partial loads, #448, are bases that are scoped
-and have open ends, #447). Many sessions share one base: that is already the shape of ADR 0033 (views over a shared source `Arc<Graph>`), here with a
-revision number on the base. Across processes the base can later be shared through `mmap` of the binary snapshot (not designed here; the in-memory layout would
-have to be stable and position-based, which interned ids (#314) and chunked tables are).
+- **Structural coalescing.** An entity created and then deleted in the batch vanishes; several sets on one field become one; a value set and set back to the
+  original is not in the change; a node changed twice appears once with its final values; an edge added and removed is absent.
+- **Payload as one merge patch per entity.** Changes to the payload (the properties of the content) of an entity are coalesced into **one merge patch per
+  entity**, with the semantics of a merge patch (an object merges key by key, `null` removes a key, a value replaces; the exact format is open question 15). The
+  store applies the merge patch. **Payload that was not loaded never has to be read back** to make it: a merge patch needs the keys that changed, not the entity's
+  payload. Entities **created in the batch** carry their **full payload**, which is already in the overlay.
 
-**Read sessions hold a small overlay.** A session over a base keeps only its **view state** (the view descriptor, #475 and #425: toggles, filter,
-direction, lens definition) and what is derived from it (the drawing, view-sized: about 11k nodes and 22k routes at any source size, section 3.1).
-The source is not copied: a lens costs its view, not a copy of the source (#488).
+The result has the form `change` already takes (a `GraphPatch` plus a content `payload`, ADR 0039), with merge-patch payload parts, and goes into the change log
+(`changes::ChangeLog`, ADR 0023) as **one group** with one sequence number, so replicas and `changesSince` see the consolidated change.
 
-**Writers hold a private overlay.** A writer (a batch of section 6, or a long-lived write path) holds its **staged changes** over the base revision it
-started from: the touched chunks and tombstones of the chunked tables, the tails of the id tables, the index's overlay layer. Reads inside the writer see base plus overlay;
-nobody else does.
+**Alternative: coalescing on the store side with in-memory only operation logs.** The engine would keep an operation log per batch and hand it over; the store (or the host)
+folds it. It is simpler for the engine: no net-change computation and no merge-patch format. But it needs either a full payload reload (the store
+side reads the entity's payload, applies the operations, writes it back) or store-side merging of operation logs, and the **next stage then has to reload** what
+the store derived or changed, because the engine's overlay holds operations, not final state. It also sends the store a log of which many operations cancel
+out. **Recommendation: coalesce in memory, with merge patches.** The engine holds the final state of every touched entity anyway (the overlay is that state); the extra
+work is the comparison with the start revision, O(touched); and the store gets the smallest change it can apply, and the engine can build the next base without a reload.
 
-**Commit is optimistic against the base revision, like rebasing a branch.**
+### 6.3 The bulk property patch (derived properties)
 
-1. A writer commits with the base revision it started from and its net change (section 6).
-2. If the base is still current, the commit publishes the new base revision: base plus the overlay folded in. **Commit is compaction.**
-3. If another writer committed first, the **first commit wins**; the later one **re-applies its net change onto the new base**. A conflict arises only
-   when the same entity changed on both sides, found by a **version or hash check per entity** (the entity's version at the writer's base against its version in
-   the current base; a content hash where there is no version). **Disjoint subgraphs never conflict**, and a rebase without a conflict publishes without
-   re-running anything outside the net change.
-4. The conflict policy is a **product decision**: reject and retry (the default of the engine), last-writer-wins per field, or domain
-   resolution (a callback of the host). The engine detects and reports the conflicting entities; the host's policy decides (section 10, question 10).
+What the store derived comes back as **one bulk property patch**: for a set of entities, a set of property keys and values (hashes, vectors, other derived
+properties). It is applied as a **property-only fast path**: the structure is not touched, no layout runs (no box or route depends on a property that the patch
+sets, unless a lens or filter reads that key: then the existing rules decide, as for `payload` today), the query index is carried (the property indexes of the keys
+that changed are the only part that moves, `carry_columns`), and the change is one revision (or, inside the next batch, part of its overlay) with one log group.
+Which keys the store returns (their identity) is open question 16.
 
-This reuses the checks that exist (`expectedRevision`, `expectedSequence`, `expectedSourceRevision` of ADR 0039) and adds a per-entity version: `revisionKey`
-(#354) is a whole-graph key; a per-entity version is new data (a counter per node and edge in a chunked column, or the hash of the entity's content;
-to be settled against what the persistent store keeps for the same purpose).
+### 6.4 Optimisation targets
 
-**Stateless pods.** A pod holds no authority: it rebuilds a session from **the base revision plus the view descriptor** (#475, #425): get the base for
-revision R, apply the descriptor, lay out the view. Two pods given the same pair give the same answers (the answer depends on the revision and the
-descriptor only). Scaling pods needs no migration of session state; a session that moves to another pod rebuilds its view from the descriptor (one
-layout of the view, bounded by `limit`).
+What this flow makes the engine's costs. Each one is measured before and after, on the same machine, before a claim is made (CLAUDE.md, Benchmarks):
 
-**Warm start.** From a **precomputed binary snapshot per source revision, including the lenses**, not from the persistent store's rows. A snapshot is
-what `export` produces today (a `Snapshot` with its source graph); the precomputed form adds the structure and the index so that a pod does not
-rebuild them (in the 2026-11-18 measurements of #249: import 10.6 s at 1M, a session toggle 2.5 s, 1.6 GiB per session; the point is not to pay them per pod).
-A write path commits the consolidated change to the persistent store, and a producer builds the next base revision off the request path, from the
-store or from the committed in-memory revision. Which of the two is the source for the next base is the storage adapter's contract (#446), not decided here.
+- **delta write throughput into an overlay**: the cost per operation of `write` inside a batch;
+- **net-change extraction at O(touched)**: the commit's cost against the number of entities touched, not against the graph;
+- **the size and shape of the net-change output for one bulk write**: bytes per entity, merge patches against full payloads, the cost of serialising it;
+- **ingesting the derived properties as one bulk property patch**: cost per entity of the property-only fast path;
+- **base compaction without reload**: the cost of folding the merged overlays and the derived properties into the next base.
 
-**What level 2 does not do.** No distributed consensus, no several writers in one instance, no merging of conflicting values by the engine. The
-persistent store remains the authority between processes; the in-memory base is a derived, replaceable copy of it plus the changes not yet written.
+**To settle in the issue (#493).** Whether a second `begin` blocks or is refused (writers serialise today; the backend's time limit per message, ADR 0024,
+means a long batch needs a limit of its own); what a crash does (the batch is lost with the process, as a session is today); a limit on the batch state in bytes
+(open question 17); whether the layout at `commit` may be deferred as well (`layoutMode: "onDemand"`).
+
+## 7. Level 2: scope-partitioned writers over a shared base
+
+Level 1 gives one writer per instance. The read path runs many instances (pods) and many sessions on them, and the write path runs beside it and
+separately. Level 2 adds what is missing **without a second writer inside one instance**: several write paths are several overlays or instances.
+
+### 7.1 The write path as the owner describes it
+
+- **Structure.** One (sub)graph. Several parallel pipelines write into it, in stages.
+- **Early stages.** Each pipeline writes only its own **exclusive scope**, so the scopes of the pipelines are disjoint. Each pipeline writes a new revision,
+  preferably as a **delta: the revision is an overlay** on the base it started from.
+- **Later stages.** Writes go across the whole subgraph, mainly cross-relations, with at most controlled parallelism.
+- **Start from a cached model.** A pipeline starts on a **base revision held in memory**, not by reloading from the store.
+
+### 7.2 The main mechanism: scope-partitioned writers
+
+Because the early stages are disjoint by construction, the design uses that fact instead of detecting conflicts after the fact:
+
+- **A writer declares its scope**: a set of containers, a subtree, or a set of ids (how: open question 14). The scope is fixed for the batch.
+- **Writes outside the scope are refused at write time**, with an error that names the entity and the scope (a refused write changes nothing: the overlay
+  is as it was). A write that adds an entity under a container of the scope is in scope; an edge is in scope when both its ends are (cross-scope edges belong to
+  the later, cross-scope stages).
+- **Disjoint overlays merge by union.** Scopes are disjoint, so the touched entities are disjoint, and merging is the union of the overlays: no check, no
+  rebase, no conflict. The chunked tables of step (d) make this cheap, because overlays over the same base touch their own chunks or tombstones and the
+  union is a per-chunk merge; where two overlays touch the same chunk (positions are cut by position, not by scope) the merge is per entry, and still needs
+  no conflict check, because the scopes say that the entries differ.
+- **Cross-scope stages run serially**, or with scopes that are coordinated explicitly by the host (a later stage may partition by a different key, for
+  example by relation type or by the target's scope; the engine checks only that the declared scopes of concurrent writers are disjoint, and refuses a `begin`
+  whose scope overlaps a scope that is open).
+
+Several writers in parallel are therefore several instances of the batch writer of section 6, each with its own scope and overlay, over the same base. Inside one
+instance there is still one writer at a time (level 1); the parallel writers are separate overlays, which may be run by separate threads or processes, and
+whose commits fold into the next base one after the other (7.4).
+
+### 7.3 The general fallback: optimistic commit
+
+For **overlapping writers** (use case 3, mixed read and write for other customers; any writer without a declared scope), the fallback is **optimistic
+commit against the base revision, like rebasing a branch**:
+
+1. A writer commits with the base revision it started from and its net change (6.2).
+2. If the base is still current, the commit publishes the new base revision (7.4).
+3. If another writer committed first, the **first commit wins**; the later one **re-applies its net change onto the new base**. A conflict arises only when the same
+   entity changed on both sides, found by a **version or hash check per entity** (the entity's version at the writer's base against its version in the current
+   base). Disjoint subgraphs never conflict.
+4. The conflict policy is a **product decision**: reject and retry (the default of the engine), last-writer-wins per field, or domain resolution (a
+   callback of the host). The engine detects and reports the conflicting entities; the host's policy decides (open question 10).
+
+This reuses the checks that exist (`expectedRevision`, `expectedSequence`, `expectedSourceRevision` of ADR 0039) and adds a per-entity version (open question 11).
+It is not the main path of the write pipelines: they do not need it, and it costs a version per entity.
+
+### 7.4 The base, the overlays and compaction
+
+- **The base.** An immutable **base** per source revision: the source graph (chunked tables, index, tree, the precomputed lenses) as one `Arc<Base>` within a
+  process. It comes from a precomputed snapshot or is loaded through the storage adapter (#446; partial loads, #448, are bases that are scoped and have open
+  ends, #447). Many sessions share one base: that is already the shape of ADR 0033 (views over a shared source `Arc<Graph>`), here with a revision number on the
+  base. Across processes it can later be shared through `mmap` of the binary snapshot (not designed here; the layout would have to be position-based, which interned
+  ids (#314) and chunked tables are).
+- **Read sessions hold a small overlay**: their view state (the view descriptor, #475 and #425: toggles, filter, direction, lens definition) and what is derived
+  from it (the drawing, view-sized: about 11k nodes and 22k routes at any source size, section 3.1). A lens costs its view, not a copy of the source (#488).
+- **Writers hold a private overlay**: the staged changes over the base revision they started from (the touched chunks and tombstones, the tails of the id tables,
+  the index's overlay layer). Reads inside the writer see base plus overlay; nobody else does.
+- **Compaction builds the next base in memory.** The next base is the previous base plus the **merged overlays** plus the **derived properties** (6.3). Nothing is
+  reloaded from the persistent store; **commit is compaction**. A stage boundary (6.1) is: overlays commit, the host writes the net changes to the store, the derived
+  properties come back, the next base is compacted from them, and the next stage starts on it.
+- **Stateless pods** hold no authority: a pod rebuilds a session from **the base revision plus the view descriptor** (#475, #425): get the base for revision R, apply
+  the descriptor, lay out the view. Two pods given the same pair give the same answers. A session that moved to another pod rebuilds its view from the descriptor (one
+  layout of the view, bounded by `limit`).
+- **Warm start** comes from a **precomputed binary snapshot per source revision, including the lenses**, not from the persistent store's rows. A snapshot is what
+  `export` produces today; the precomputed form adds the structure and the index so that a pod does not rebuild them (in the 2026-11-18 measurements of #249:
+  import 10.6 s at 1M, a session toggle 2.5 s, 1.6 GiB per session). A producer builds the next base off the request path, from the store or from the committed
+  in-memory revision (open question 12; the storage adapter's contract, #446).
+
+**What level 2 does not do.** No distributed consensus, no several writers in one instance, no merging of conflicting values by the engine. The persistent store
+remains the authority between processes; the in-memory base is a derived, replaceable copy of it plus the changes not yet written.
 
 ## 8. Staging
 
@@ -505,20 +578,27 @@ Steps (a) to (c) change no data structure's layout; (d) and (e) do.
 
 - **(b2) The batch writer (#493).** `begin`, `write`, `commit`, `abort` and the net change (section 6). It can come right after (b): it needs only the
   sole-owner in-place path of #474 with its undo log (extended to a series of writes, layout deferred) and the net-change computation. Readers read the
-  published revision during a batch. Gate: a batch of writes ends in one revision and one change-log group; the net change of writes that cancel out is empty;
-  `abort` restores the session byte for byte (the twin tests of `patch/fast_tests.rs` extended to batches); fingerprints identical.
+  published revision during a batch. Gates: a batch of writes ends in one revision and one change-log group; the **net change is coalesced** (create then delete
+  vanishes, several sets on a field become one, one **merge patch per entity**, full payload for created entities) and its size and extraction time are
+  measured against the number of touched entities (O(touched)); the **bulk property patch** applies as a property-only fast path (no layout, no structural
+  change) and gives the same state as the same properties set one by one; `abort` restores the session byte for byte (the twin tests of
+  `patch/fast_tests.rs` extended to batches); fingerprints identical.
 
 (a) to (c) can ship without (d); then writes are O(structure) when a reader holds the revision, in-place otherwise, and reads never wait for a
 write. (d) is where "O(change × chunk) and not O(graph)" starts to hold with readers present.
 
 **Level 2, later steps** (each needs (d); all provisional, to be split into issues when (d) is measured):
 
-- **(f) The immutable base per source revision (#446, #448, #475, #425).** `Arc<Base>` shared by sessions; sessions reduced to view state; a session rebuilt from
-  base revision plus view descriptor; the precomputed binary snapshot including lenses (warm start). Gate: two sessions built from the same pair answer
-  identically; memory per lens (#488) measured before and after.
-- **(g) Writer overlays and optimistic commit (#493, #446).** A private overlay per writer, per-entity versions, commit against the base revision, rebase of
-  the net change onto a newer base, conflicts reported by entity. Gate: disjoint writers never conflict; two writers on one entity conflict and the loser's net
-  change is returned intact; the policy hook is the host's.
+- **(f) The immutable base per source revision, and compaction (#446, #448, #475, #425).** `Arc<Base>` shared by sessions; sessions reduced to view state; a
+  session rebuilt from base revision plus view descriptor; the precomputed binary snapshot including lenses (warm start). **Base compaction** (the previous base
+  plus merged overlays plus derived properties, without reload) is part of this step, or its own step (f2) if (f) is too large: gate, the compacted base answers
+  identically to a base built fresh from the same final graph (twin test), and memory per lens (#488) is measured before and after.
+- **(g) Scope-partitioned overlays (#493, #446).** Several batch writers over one base, each with a declared scope and a private overlay; writes outside the
+  scope refused at write time; disjoint overlays merged by union with no conflict check. Gates: overlays of disjoint scopes merge to the state that the same writes
+  give when applied serially in any order (twin test); a write outside the scope is refused and changes nothing; the result is identical for any thread count.
+- **(g2) Optimistic commit with a per-entity check.** The general fallback for overlapping writers: commit against the base revision, rebase of the net change
+  onto a newer base, conflicts reported by entity, the policy hook of the host. Gates: disjoint writers never conflict; two writers on one entity conflict and the
+  loser's net change is returned intact.
 - **(h) Sharing the base across processes (`mmap`).** Only after (f) is measured and only if the per-pod memory of the base matters; not designed here.
 
 ## 9. Alternatives considered
@@ -550,7 +630,7 @@ wrapper is a local change; the wrapper should exist so that this stays true.
    commits by publishing a new root; readers pin the root they started with and are wait-free; space of old versions is reclaimed once no reader
    pins them. This is the design of this ADR; our "tree" is the chunk spine, which is shallower than a B+tree (one level) because our positions are dense integers.
 2. **Update in place with version chains or undo deltas, snapshot timestamps and garbage collection** (the delta chains of Memgraph, the undo buffers of DuckDB and HyPer,
-   tuple versions with vacuum in PostgreSQL, the multi-version concurrency control of Kuzu and LadybugDB). Writes are cheap and concurrent writers are possible,
+   tuple versions with vacuum in relational databases, the multi-version concurrency control of Kuzu and LadybugDB). Writes are cheap and concurrent writers are possible,
    but every read must check, per record, which version is visible to its timestamp, and old versions are collected later. Our layout and query hot
    loops read plain arrays and slices (positions, `ends`, CSR rows); a visibility check on every element would slow every traversal and touch
    all of the layout code, and we need no concurrent writers. A bad fit here.
@@ -583,10 +663,19 @@ Decisions from the owner's review of the first draft (numbers as in that draft):
 8. **Order: steps (a) to (c) first, then (d). #487 step 3 (bounded views, step e) comes after chunking.** The batch writer (b2) can follow (b).
 9. **Interned ids come before step d2** (related to #314).
 
-Still open (new with level 2):
+Still open (new with level 2 and the write path):
 
-10. **The conflict policy of an optimistic commit:** reject and retry, last-writer-wins per field, or domain resolution. A product decision; the engine
-    reports conflicts by entity in every case.
-11. **The per-entity version:** a counter column, a content hash, or the persistent store's own hash passed in with the change.
+10. **The conflict policy of an optimistic commit** (g2, overlapping writers): reject and retry, last-writer-wins per field, or domain resolution. A product
+    decision; the engine reports conflicts by entity in every case.
+11. **The per-entity version** (g2 only): a counter column, a content hash, or the persistent store's own hash passed in with the change.
 12. **The source of the next base:** built from the persistent store or from the committed in-memory revision (the storage adapter's contract, #446).
-13. **Batch limits:** the bytes a batch may hold, the time it may stay open, and whether a second `begin` blocks or is refused.
+13. **Several writers in one instance:** not proposed (level 2 uses overlays and instances). Confirm that scope-partitioned writers on separate threads of one process are
+    several overlays, each committed one at a time, and not a relaxation of the single writer of level 1.
+14. **How a scope is declared and enforced:** a set of containers, a subtree (a root container), or an id set; whether a scope is checked by walking up the parent
+    chain of the entity written (O(depth)), by a precomputed membership of the chunked tables, or by the id set; and how an edge between two scopes is classified.
+15. **The format of the merge patch:** JSON Merge Patch (RFC 7386) semantics (objects merge, `null` removes, everything else replaces) is the proposal. Its
+    known limits (arrays replace whole; a stored `null` cannot be told from a removed key) need a decision, or an explicit format (a list of `set`/`unset` per
+    entity) that has neither limit.
+16. **The identity of derived properties:** which keys the store returns, whether the engine knows them in advance (a declared set, so that the bulk property patch can
+    be checked and the property indexes prepared) or accepts any key, and whether derived values are marked as such in the content.
+17. **Batch limits:** the bytes a batch may hold, the time it may stay open, and whether a second `begin` blocks or is refused.
