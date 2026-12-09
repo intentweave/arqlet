@@ -139,7 +139,8 @@ fn main() {
                     serde_json::from_str(&store.view_run(view, r#"{"op":"memory"}"#)).unwrap();
                 let _ = arqlet_model::clock::take_marks();
                 let mut c = m["overviewCache"].clone();
-                c["estimatedBytes"] = m["parts"]["resultCache"].clone();
+                c["estimatedBytes"] = m["sharedDerived"]["resultCache"].clone();
+                c["indexBytes"] = m["sharedDerived"]["hierarchyIndex"].clone();
                 c
             };
             let mut ask = |what: &str, r: &Value| -> Value {

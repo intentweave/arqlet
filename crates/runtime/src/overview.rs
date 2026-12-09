@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cache;
+mod derived;
+pub use derived::RevisionDerived;
 mod cut;
 mod reads;
 
@@ -711,7 +713,17 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     }
     let work = work_of(v)?;
     let mut budget = budget_of(work);
-    let (graph, h, from_places) = hierarchy_of(&graph, None, v, &options, &mut budget)?;
+    // A one-off request keeps nothing: its own derived data is dropped with it.
+    let graph = std::sync::Arc::new(graph);
+    let key = hierarchy_key(v, &options);
+    let (graph, h, from_places) = hierarchy_of(
+        &graph,
+        &derived::RevisionDerived::default(),
+        &key,
+        v,
+        &options,
+        &mut budget,
+    )?;
     lay_out(
         &graph,
         &h,
@@ -1095,15 +1107,17 @@ fn compact_key(mut key: Value) -> Value {
     key
 }
 
-/// The graph with the groups the data gives, and its cluster hierarchy: with `start.nodes`, the clusters of those
-/// places continue (`clusters_by_id`). Louvain runs within `budget` (#211).
-fn hierarchy_of(
-    graph: &Graph,
-    shared: Option<&std::sync::Arc<Graph>>,
-    v: &Value,
-    options: &OverviewOptions,
-    budget: &mut Budget,
-) -> Result<(Grouped, overview::Hierarchy, Option<FromPlaces>), String> {
+/// Provisional (#513, ADR 0034 section 12): what the hierarchy index keeps per lens: the graph with the groups the data gives (`Grouped`,
+/// shared) and its *base* hierarchy, the containment before communities, satellites and places. `given` is the number of nodes the graph had
+/// before the groups (the buses expanded).
+pub(crate) struct Base {
+    grouped: std::sync::Arc<Grouped>,
+    h: std::sync::Arc<overview::Hierarchy>,
+    given: usize,
+}
+
+/// The graph with the groups the data gives and its base hierarchy (what `hierarchy_of` builds first, and what the index keeps).
+fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> {
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
@@ -1150,17 +1164,12 @@ fn hierarchy_of(
         .get("compressGroups")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // Hubs: left out of Louvain, so that one hub does not pull its container into one community.
-    let hubs: arqlet_model::CommunityHubs = match v["options"].get("hubs") {
-        Some(h) => serde_json::from_value(h.clone())
-            .map_err(|e| format!("Overview option hubs must be {{minLinks?, nodes?}}: {e}"))?,
-        None => Default::default(),
-    };
     // #147: buses given as data (`Graph.buses` with taps) are nodes of shape `busLine` with one edge per tap, as the
     // layout and `trace` see them, so the overview draws their bus lines too.
+    let t_groups = arqlet_model::clock::now();
     let expanded = arqlet_layout::with_bus_nodes(graph);
     let given = expanded.as_ref().unwrap_or(graph).nodes.len();
-    let (graph, _) = arqlet_layout::communities::with_group_references(
+    let (with_groups, _) = arqlet_layout::communities::with_group_references(
         expanded.as_ref().unwrap_or(graph),
         &groups,
         &others,
@@ -1168,11 +1177,68 @@ fn hierarchy_of(
     )?;
     // The groups are in the graph now: do not hold them through the clustering (#488).
     drop((groups, others));
-    let base = overview::hierarchy(&graph);
+    arqlet_model::clock::mark("hierGroups", t_groups);
+    let t_base = arqlet_model::clock::now();
+    let mut h = overview::hierarchy(&with_groups);
+    arqlet_model::clock::mark("hierBase", t_base);
+    let t_share = arqlet_model::clock::now();
+    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph));
+    arqlet_model::clock::mark("hierShare", t_share);
+    Ok(Base {
+        grouped: std::sync::Arc::new(grouped),
+        h: std::sync::Arc::new(h),
+        given,
+    })
+}
+
+/// The ids of `h` named by index in the shared graph of `grouped`, when it shares one (the hierarchies made from the base keep what the base has).
+fn share_ids(grouped: &Grouped, h: &mut overview::Hierarchy) {
+    if let Grouped::Shared { base, .. } = grouped {
+        h.ids.share(base);
+    }
+}
+
+type Built = (
+    std::sync::Arc<Grouped>,
+    std::sync::Arc<overview::Hierarchy>,
+    Option<FromPlaces>,
+);
+
+/// The graph with the groups the data gives, and its cluster hierarchy: with `start.nodes`, the clusters of those
+/// places continue (`clusters_by_id`). Louvain runs within `budget` (#211).
+///
+/// Provisional (#513, ADR 0034 section 12): from the revision's hierarchy index. The graph with its groups and its base hierarchy
+/// are built once per lens and kept (`derived`); a request without places takes the kept hierarchy of its options whole, and one with
+/// places clones the base and clusters it from them. The hierarchy built is the one the same steps gave before the index.
+fn hierarchy_of(
+    graph: &std::sync::Arc<Graph>,
+    derived: &derived::RevisionDerived,
+    key: &Value,
+    v: &Value,
+    options: &OverviewOptions,
+    budget: &mut Budget,
+) -> Result<Built, String> {
+    let base_key =
+        json!({"groups": key["groups"], "compressGroups": key["compressGroups"]}).to_string();
+    let base = match derived.base(&base_key) {
+        Some(base) => base,
+        None => {
+            let base = std::sync::Arc::new(build_base(graph, v)?);
+            derived.put_base(base_key, base.clone());
+            base
+        }
+    };
+    // Hubs: left out of Louvain, so that one hub does not pull its container into one community.
+    let hubs: arqlet_model::CommunityHubs = match v["options"].get("hubs") {
+        Some(h) => serde_json::from_value(h.clone())
+            .map_err(|e| format!("Overview option hubs must be {{minLinks?, nodes?}}: {e}"))?,
+        None => Default::default(),
+    };
     let hubs = crate::hubs_of(&hubs);
     if let Some(places) = places_of(v)? {
-        let (h, kept) = overview::clusters_by_id_within(
-            base,
+        let t_clusters = arqlet_model::clock::now();
+        let (mut h, kept) = overview::clusters_by_id_within(
+            (*base.h).clone(),
             &places,
             options.communities,
             &hubs,
@@ -1180,13 +1246,26 @@ fn hierarchy_of(
             options.satellites,
             budget,
         )?;
-        let mut h = h;
-        let grouped = Grouped::sharing(graph, &mut h, shared);
-        return Ok((grouped, h, Some((places, kept, given))));
+        arqlet_model::clock::mark("hierClusters", t_clusters);
+        share_ids(&base.grouped, &mut h);
+        return Ok((
+            base.grouped.clone(),
+            std::sync::Arc::new(h),
+            Some((places, kept, base.given)),
+        ));
     }
-    let h = overview::with_satellites(
+    let fresh_key = key.to_string();
+    if let Some((h, clustering)) = derived
+        .fresh(&fresh_key)
+        .filter(|(_, clustering)| *clustering <= budget.limit)
+    {
+        budget.accept("clustering", clustering);
+        return Ok((base.grouped.clone(), h, None));
+    }
+    let t_clusters = arqlet_model::clock::now();
+    let mut h = overview::with_satellites(
         overview::with_communities_within(
-            base,
+            (*base.h).clone(),
             options.communities,
             &hubs,
             &options.detection,
@@ -1194,9 +1273,19 @@ fn hierarchy_of(
         )?,
         options.satellites,
     )?;
-    let mut h = h;
-    let grouped = Grouped::sharing(graph, &mut h, shared);
-    Ok((grouped, h, None))
+    arqlet_model::clock::mark("hierClusters", t_clusters);
+    share_ids(&base.grouped, &mut h);
+    // Neither communities nor satellites added a cluster: the base itself (one hierarchy held, not two).
+    let h = if h.ids.len() == base.h.ids.len() && h.parent == base.h.parent {
+        base.h.clone()
+    } else {
+        std::sync::Arc::new(h)
+    };
+    // Only a complete clustering is kept: a hierarchy with containers the budget left unsplit is not the one a request without budget gets.
+    if !budget.exhausted {
+        derived.put_fresh(fresh_key, h.clone(), budget.clustering);
+    }
+    Ok((base.grouped.clone(), h, None))
 }
 
 /// Lays out a hierarchy (of `graph`, with its groups) as the request `v` says (options, hints, representation). With a
@@ -1707,7 +1796,12 @@ pub struct OverviewSession {
     graph: Option<std::sync::Arc<Graph>>,
     /// The options the hierarchy depends on, the graph with its groups, the hierarchy, and whether its clusters are
     /// those of places by id (`start.nodes`) instead of the graph's own.
-    hierarchy: Option<(Value, Grouped, overview::Hierarchy, bool)>,
+    hierarchy: Option<(
+        Value,
+        std::sync::Arc<Grouped>,
+        std::sync::Arc<overview::Hierarchy>,
+        bool,
+    )>,
     /// The clustering work of that hierarchy (#211), charged again when a request with a work budget reuses it, and
     /// whether its clustering was complete (a hierarchy with containers the budget left unsplit is not reused).
     clustering: (u64, bool),
@@ -1727,21 +1821,34 @@ pub struct OverviewSession {
     /// The epoch of that version (0: none yet); see `arqlet_model::OverviewVersion`.
     epoch: u64,
     last_cut: bool,
-    /// Provisional (#513): the results of the layout phase for requests this session answered, by what that phase reads
-    /// (`cache`); dropped with the graph it belongs to.
-    results: cache::Cache<Option<Places>>,
+    /// Provisional (#513, ADR 0034 section 12): what is derived from the revision of the graph this session holds (the hierarchy index and the
+    /// results of the layout phase), shared with the other holders of that revision; a graph handed over with its own derived data
+    /// (`derived_shared`: a lens view's source) is counted with the source, not with the session.
+    derived: std::sync::Arc<derived::RevisionDerived>,
+    derived_shared: bool,
+    /// What this session's own lookups of the result cache found (the cache is shared, so its own counters are of every holder).
+    cache_hits: u64,
+    cache_misses: u64,
 }
 
 impl OverviewSession {
     /// Provisional (#513): drops the kept results (the session's revision moved).
     pub fn drop_results(&mut self) {
-        self.results.clear();
+        self.derived.clear_results();
+    }
+
+    /// Provisional (#513): the derived data this session reads and fills (shared with the other views of its revision, when it was handed one).
+    pub fn derived(&self) -> &std::sync::Arc<derived::RevisionDerived> {
+        &self.derived
     }
 
     /// Provisional (#513): what the result cache holds and has served: (entries, hits, misses).
     pub fn result_cache_stats(&self) -> (usize, u64, u64) {
-        let (hits, misses) = self.results.counts();
-        (self.results.len(), hits, misses)
+        (
+            self.derived.result_stats().0,
+            self.cache_hits,
+            self.cache_misses,
+        )
     }
 
     /// The heap the overview session holds: its graph, the graph with its groups and the last answer (estimated, see
@@ -1757,10 +1864,12 @@ impl OverviewSession {
             .filter(|g| !shared.is_some_and(|s| std::sync::Arc::ptr_eq(s, g)))
             .map_or(0, |g| crate::memory::graph(g))
             + self.hierarchy.as_ref().map_or(0, |(options, graph, h, _)| {
-                crate::memory::value(options) + graph.heap_bytes() + crate::memory::hierarchy(h)
+                crate::memory::value(options)
+                    + Self::alone(graph, |g| g.heap_bytes())
+                    + Self::alone(h, |h| crate::memory::hierarchy(h))
             })
             + self.lenses.as_ref().map_or(0, crate::memory::value)
-            + self.results.heap_bytes()
+            + self.derived_heap()
             + self
                 .last
                 .as_ref()
@@ -1776,8 +1885,8 @@ impl OverviewSession {
             self.hierarchy.as_ref().map_or((0, 0, 0), |(o, g, h, _)| {
                 (
                     crate::memory::value(o),
-                    g.heap_bytes(),
-                    crate::memory::hierarchy(h),
+                    Self::alone(g, |g| g.heap_bytes()),
+                    Self::alone(h, |h| crate::memory::hierarchy(h)),
                 )
             });
         let (last, places) = self.last.as_ref().map_or((0, 0), |(a, b, _)| {
@@ -1800,8 +1909,39 @@ impl OverviewSession {
             ),
             ("lastOptions", last),
             ("places", places),
-            ("resultCache", self.results.heap_bytes()),
+            ("resultCache", self.derived_results_heap()),
+            ("hierarchyIndex", self.derived_index_heap()),
         ]
+    }
+
+    /// An object held by this session alone is counted with it; one that the hierarchy index or another view holds too is counted once, by the
+    /// holder of the derived data (an estimate: an object the index dropped while a session still holds it is counted by that session).
+    fn alone<T>(held: &std::sync::Arc<T>, heap: impl Fn(&T) -> usize) -> usize {
+        if std::sync::Arc::strong_count(held) == 1 {
+            heap(held)
+        } else {
+            0
+        }
+    }
+
+    fn derived_results_heap(&self) -> usize {
+        if self.derived_shared {
+            0
+        } else {
+            self.derived.results_bytes()
+        }
+    }
+
+    fn derived_index_heap(&self) -> usize {
+        if self.derived_shared {
+            0
+        } else {
+            self.derived.index_bytes()
+        }
+    }
+
+    fn derived_heap(&self) -> usize {
+        self.derived_results_heap() + self.derived_index_heap()
     }
 
     /// Whether the session has a graph for an overview.
@@ -1854,6 +1994,20 @@ impl OverviewSession {
         &mut self,
         v: &Value,
         graph: Option<std::sync::Arc<Graph>>,
+        threads: usize,
+        own: Option<(&str, Value)>,
+    ) -> Value {
+        self.run_arc_derived(v, graph.map(|g| (g, None)), threads, own)
+    }
+
+    /// Provisional (#513): `run_arc_lens` where the graph comes with the derived data of its revision (a source's), which the session then shares.
+    pub fn run_arc_derived(
+        &mut self,
+        v: &Value,
+        graph: Option<(
+            std::sync::Arc<Graph>,
+            Option<std::sync::Arc<derived::RevisionDerived>>,
+        )>,
         threads: usize,
         own: Option<(&str, Value)>,
     ) -> Value {
@@ -1910,7 +2064,12 @@ impl OverviewSession {
 
     /// Provisional (#430): the session of `export_state` again on `graph` (the graph the state was made on; the caller checks it).
     /// The hierarchy is built by the next request; places and clusters of the state serve a request that continues from them.
-    pub fn restore(&mut self, graph: std::sync::Arc<Graph>, state: &Value) -> Result<(), String> {
+    pub fn restore(
+        &mut self,
+        graph: std::sync::Arc<Graph>,
+        derived: Option<std::sync::Arc<derived::RevisionDerived>>,
+        state: &Value,
+    ) -> Result<(), String> {
         let bad = || "The overview state of the snapshot is not valid".to_string();
         let graph = checked_arc(graph)?;
         let flags = state["flags"].as_array().ok_or_else(bad)?;
@@ -1942,7 +2101,10 @@ impl OverviewSession {
         self.hierarchy = None;
         self.clustering = (0, false);
         self.columns = None;
-        self.results.clear();
+        // The derived data is of the graph given: the revision's own when it comes with one (a lens view), else a new one.
+        self.derived_shared = derived.is_some();
+        self.derived = derived.unwrap_or_default();
+        self.derived.clear_results();
         self.last = Some((compact_key(state["key"].clone()), last, flags));
         self.restored = Some((ids.into(), parents));
         // Another life of the session: versions handed out before are stale. Its last overview is not known to be cut.
@@ -2000,7 +2162,10 @@ impl OverviewSession {
     fn overview(
         &mut self,
         v: &Value,
-        graph: Option<std::sync::Arc<Graph>>,
+        graph: Option<(
+            std::sync::Arc<Graph>,
+            Option<std::sync::Arc<derived::RevisionDerived>>,
+        )>,
         threads: usize,
         own: Option<(&str, Value)>,
     ) -> Result<(Overview, bool), String> {
@@ -2022,16 +2187,20 @@ impl OverviewSession {
         let versioned = refines.is_some() || v.get("nodeBudget").is_some_and(|b| !b.is_null());
         let has_graph = graph.is_some() || v.get("graph").is_some();
         let t_graph = arqlet_model::clock::now();
-        let new_graph = match graph {
-            Some(graph) => Some(checked_arc(graph)?),
-            None if has_graph => Some(std::sync::Arc::new(graph_of(v)?)),
-            None => None,
+        let (new_graph, handed) = match graph {
+            Some((graph, derived)) => (Some(checked_arc(graph)?), derived),
+            None if has_graph => (Some(std::sync::Arc::new(graph_of(v)?)), None),
+            None => (None, None),
         };
         arqlet_model::clock::mark("graphCheck", t_graph);
-        // The results belong to the graph they were laid out on (#513): another graph, another source revision.
-        if new_graph.is_some() {
-            self.results.clear();
-        }
+        // What is derived from a graph (the hierarchy index and the results) belongs to that graph (#513): another graph, another revision, other
+        // derived data; the session takes it over when the request is accepted.
+        let derived_shared = handed.is_some();
+        let derived = match (&new_graph, handed) {
+            (Some(_), Some(handed)) => handed,
+            (Some(_), None) => std::sync::Arc::new(derived::RevisionDerived::default()),
+            (None, _) => self.derived.clone(),
+        };
         let graph = match (&new_graph, &self.graph) {
             (Some(g), _) | (None, Some(g)) => g,
             (None, None) => {
@@ -2097,7 +2266,7 @@ impl OverviewSession {
             None
         } else {
             let t = arqlet_model::clock::now();
-            let built = hierarchy_of(graph, Some(graph), v, &options, &mut budget)?;
+            let built = hierarchy_of(graph, &derived, &key, v, &options, &mut budget)?;
             arqlet_model::clock::mark("hierarchy", t);
             Some(built)
         };
@@ -2168,7 +2337,14 @@ impl OverviewSession {
         });
         arqlet_model::clock::mark("cacheKey", t_key);
         let t_get = arqlet_model::clock::now();
-        let served = cache_key.and_then(|k| self.results.get(k));
+        let served = cache_key.and_then(|k| derived.result(k));
+        if cache_key.is_some() {
+            if served.is_some() {
+                self.cache_hits += 1;
+            } else {
+                self.cache_misses += 1;
+            }
+        }
         arqlet_model::clock::mark("cacheGet", t_get);
         let (mut overview, full) = match served {
             Some(served) => served,
@@ -2189,7 +2365,7 @@ impl OverviewSession {
                     let bytes = cache::overview_bytes(&laid.0)
                         + laid.1.as_ref().map_or(0, Places::heap_bytes);
                     if cache::Cache::<Option<Places>>::admits(bytes) {
-                        self.results.put(k, laid.0.clone(), laid.1.clone(), bytes);
+                        derived.put_result(k, laid.0.clone(), laid.1.clone(), bytes);
                     }
                     arqlet_model::clock::mark("cacheStore", t);
                 }
@@ -2235,6 +2411,8 @@ impl OverviewSession {
         let new_graph_given = new_graph.is_some();
         if let Some(g) = new_graph {
             self.graph = Some(g);
+            self.derived = derived;
+            self.derived_shared = derived_shared;
         }
         if new_lenses.is_some() {
             self.lenses = new_lenses;
@@ -2280,7 +2458,7 @@ mod tests {
         );
         assert_eq!(answer["ok"], json!(true), "{answer}");
         let (_, grouped, h, _) = session.hierarchy.as_ref().unwrap();
-        match grouped {
+        match &**grouped {
             Grouped::Shared { tail, resolved, .. } => {
                 assert_eq!((tail.len(), resolved.len()), (3, 30));
             }

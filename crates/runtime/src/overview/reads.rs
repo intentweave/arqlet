@@ -25,7 +25,7 @@ impl OverviewSession {
     /// The hierarchy and the last places of the view's last overview, for a read in the lens's terms.
     fn lens_state(&self) -> Result<(&Grouped, &overview::Hierarchy, &Places), String> {
         match (&self.hierarchy, &self.last) {
-            (Some((_, grouped, h, _)), Some((_, places, _))) => Ok((grouped, h, places)),
+            (Some((_, grouped, h, _)), Some((_, places, _))) => Ok((&**grouped, &**h, places)),
             _ => Err("The view has no overview yet: send an `overview` request first".into()),
         }
     }

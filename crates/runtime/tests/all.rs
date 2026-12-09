@@ -152,6 +152,8 @@ mod overview_cache;
 mod overview_cut;
 #[path = "overview_fill.rs"]
 mod overview_fill;
+#[path = "overview_index.rs"]
+mod overview_index;
 #[path = "overview_leftovers.rs"]
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
