@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overviews: a hierarchy index per revision, a shared result cache, derived data in the lens set (#513, ADR 0034 section 12, provisional).** What the
+  overview derives from a revision of the graph (the graph with a lens's groups, its base hierarchy, the hierarchies of the cluster options, and the result
+  cache of the layout phase) is one `RevisionDerived` per graph, shared by `Arc` by the lens views of a source (a separate type, never part of `Graph`). A
+  request without places takes the kept hierarchy; `focus`, `carry` and `expand` clone the base and cluster it from the places instead of reading the graph and
+  adding the groups again. Views of one lens share one index and each other's results; it is counted once, with the source (`memory`: `sharedDerived`, a view's `parts.hierarchyIndex`). A content-only
+  revision keeps the index and drops the results; a revision that changes the graph starts new derived data (rebuilt lazily; no incremental carry over structural patches yet). `exportLenses({full, derived})` carries the
+  index and the kept small pictures (up to 2000 shown nodes unless `whole`) as an optional `derived` object (`derivedExport` reports it); without it the set is byte-identical.
+  `openSource({lensSet})` checks it against the engine version, the source digest, the shape of every part and a checksum, and discards all of it with a reason
+  (`derived.discarded`) otherwise. Answers are unchanged (tests `overview_index::`); measurements in `benchmarks/results/overview-index-20261210.md`.
+
 - **Overviews: the first-picture floor measured, and a result cache for identical requests (#513, #489, provisional).** An overview session (an engine
   session's, each lens view's) keeps the result of the layout phase of up to 4 requests (256 MiB estimated, least recently used out first) under a key of everything
   that phase reads, and answers an identical request without it, byte for byte as recomputing (tests `overview_cache::`). It is dropped with the graph, a restore,
