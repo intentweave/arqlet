@@ -6234,6 +6234,10 @@ fn compute_once(
                 let boxes = view_boxes(graph);
                 run.search.second_gate = Some((crossings, boxes));
                 if gate == arqlet_model::detail::SecondGate::Simplify
+                    && options
+                        .level_of_detail
+                        .as_ref()
+                        .is_some_and(|l| l.second_gate_stop)
                     && tier == arqlet_model::detail::DetailTier::Auto
                     && arqlet_model::detail::second_estimate_us(crossings, boxes) > target_us
                 {

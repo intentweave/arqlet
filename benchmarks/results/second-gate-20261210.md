@@ -89,6 +89,7 @@ view the options give), rows `auto*` and `flat*-warn` the tier `auto` with `warn
 
 ## Not done
 
+- **Idle-machine times are unknown.** No row says how long a layout took on an idle machine; the estimates are counts through the issue's constants, not measurements.
 - Calibration of the constants on an idle machine, native and WASM (open in #481).
 - A timing: nothing above says how long a layout took, and nothing about the stopped layout's saving (the issue's 52 %).
 - WASM rows. The default path: with the option off the gate is not asked for, and the 15 default fingerprints were checked

@@ -2651,6 +2651,12 @@ pub struct LevelOfDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub detail_second_gate: Option<detail::SecondGate>,
+    /// Runtime only (never serialized): set by the runtime around the layout of a first import that may be prepared again
+    /// (`simplify`), so that the second gate stops only there. A recompute with no earlier drawing (a toggle that falls back, a
+    /// deferred layout, a sub-layout of a container) leaves it unset and the gate only warns.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub second_gate_stop: bool,
 }
 
 impl LevelOfDetail {

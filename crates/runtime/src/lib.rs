@@ -2239,12 +2239,30 @@ pub(crate) fn layout_prepared_keeping(
     let Some(retry) = prepared.retry() else {
         return lay_out_prepared(prepared);
     };
+    let mut prepared = prepared;
+    // The gate may stop only this layout, the first of the import, which is prepared again here: the flag is set around it
+    // and taken off whatever comes back (a deferred import keeps its options, a snapshot records them).
+    set_gate_stop(&mut prepared, true);
     match lay_out_prepared(prepared) {
-        Err((error, prepared)) => match arqlet_layout::parse_second_gate_over(&error) {
-            Some(counts) => second_try(prepared, &retry, counts),
-            None => Err((error, prepared)),
-        },
-        laid => laid,
+        Err((error, mut prepared)) => {
+            set_gate_stop(&mut prepared, false);
+            match arqlet_layout::parse_second_gate_over(&error) {
+                Some(counts) => second_try(prepared, &retry, counts),
+                None => Err((error, prepared)),
+            }
+        }
+        Ok((mut snapshot, stages)) => {
+            if let Some(level) = snapshot.options.level_of_detail.as_mut() {
+                level.second_gate_stop = false;
+            }
+            Ok((snapshot, stages))
+        }
+    }
+}
+
+fn set_gate_stop(prepared: &mut PreparedImport, on: bool) {
+    if let Some(level) = prepared.layout_options_mut().level_of_detail.as_mut() {
+        level.second_gate_stop = on;
     }
 }
 

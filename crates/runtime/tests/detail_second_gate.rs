@@ -5,6 +5,7 @@
 //! alone, so the answers are the same on every run.
 use arqlet_model::detail;
 use arqlet_runtime::dispatch;
+use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 
 struct Rng(u64);
@@ -206,4 +207,95 @@ fn a_gate_without_a_tier_is_ignored() {
     let snapshot = import(&graph, &level);
     assert!(second(&snapshot).is_null());
     assert!(notes(&snapshot).is_empty());
+}
+
+fn ok(answer: Value) -> Value {
+    assert_eq!(answer["ok"], json!(true), "{}", answer["error"]);
+    answer
+}
+
+/// `flat` with the first eight packages inside a container, so that a toggle has something to fold.
+fn with_container(packages: usize) -> Value {
+    let mut graph = flat(packages, 2, 11);
+    for node in graph["nodes"].as_array_mut().unwrap().iter_mut().take(8) {
+        node["parentId"] = json!("box");
+    }
+    graph["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "box", "kind": "package", "label": "box"}));
+    graph
+}
+
+#[test]
+fn simplify_stops_only_the_first_layout_of_an_import_not_a_toggle_an_add_or_a_deferred_layout() {
+    let graph = with_container(1200);
+    let opts = options("auto", 105, Some("simplify"));
+    let mut s = EngineSession::new();
+    ok(s.run_value(
+        &json!({"op": "import", "graph": graph, "limit": 10000, "options": opts, "scene": false}),
+    ));
+    let first = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    // The import itself is prepared again: the gate is live where it is meant to be.
+    assert!(
+        !second(&first)["stoppedEstimateMs"].is_null(),
+        "{} {}",
+        first["detail"],
+        first["layoutDiagnostics"]
+    );
+    assert!(!first["options"].to_string().contains("secondGateStop"));
+    // A toggle, an add and a full recompute that have no earlier drawing never come back as the gate's error.
+    for request in [
+        json!({"op": "toggle", "nodeId": "box"}),
+        json!({"op": "toggle", "nodeId": "box"}),
+        json!({"op": "patch", "patch": {"nodes": [{"id": "added", "kind": "package", "label": "added"}],
+            "edges": [{"id": "ae", "kind": "calls", "source": "added", "target": "p100"}]}}),
+    ] {
+        let answer = s.run_value(&request);
+        // A toggle may be refused for its own reasons (the tier folded that container); never with the gate's error.
+        let error = answer["error"].as_str().unwrap_or_default();
+        assert!(!error.contains("second gate"), "{request}: {error}");
+        if request["op"] == "patch" {
+            assert_eq!(answer["ok"], json!(true), "{request}: {error}");
+        }
+    }
+    // A deferred import: the layout is made by the first request that needs the drawing, with the same gate.
+    let mut deferred = EngineSession::new();
+    ok(deferred.run_value(&json!({"op": "layoutMode", "mode": "onDemand"})));
+    ok(deferred.run_value(
+        &json!({"op": "import", "graph": graph, "limit": 10000, "options": opts, "scene": false}),
+    ));
+    ok(deferred.run_value(&json!({"op": "scene"})));
+    let toggled = deferred.run_value(&json!({"op": "toggle", "nodeId": "box"}));
+    assert!(!toggled["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("second gate"));
+}
+
+#[test]
+fn the_second_report_and_its_refinement_are_the_same_for_any_thread_count() {
+    let graph = flat(300, 3, 11);
+    for gate in ["warn", "simplify"] {
+        let snapshot = import(&graph, &options("auto", 40, Some(gate)));
+        assert!(second(&snapshot).is_object(), "{gate}");
+        assert_eq!(snapshot, import(&graph, &options("auto", 40, Some(gate))));
+        let refine = |threads: u32| -> Value {
+            serde_json::from_str(&dispatch(
+                &json!({"op": "refine", "snapshot": snapshot, "threads": threads,
+                    "expectedRevision": snapshot["revision"],
+                    "expectedLayoutVersion": snapshot["layoutVersion"].as_u64().unwrap_or(0)})
+                .to_string(),
+            ))
+            .unwrap()
+        };
+        let (one, four) = (refine(1), refine(4));
+        assert_eq!(one["ok"], json!(true), "{}", one["error"]);
+        assert_eq!(one["snapshot"], four["snapshot"], "{gate}");
+        assert_eq!(
+            second(&one["snapshot"]),
+            second(&snapshot),
+            "{gate}: the report survives the refinement"
+        );
+    }
 }

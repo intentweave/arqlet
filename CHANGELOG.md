@@ -11,8 +11,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (`Snapshot.detail.second`, a layout diagnostic) or, with `auto`, stops and prepares the view again once with a tighter target.
   The constants are the issue's and not calibrated (an idle-machine calibration for native and WASM is open). On 14 views the first
   gate accepted, the second estimate was 1.11 to 1.75 times the first in 6 and over the target in all 6
-  (`benchmarks/results/second-gate-20261210.md`). Off by default and omitted when off: the default answers and the 15 default
-  fingerprints are unchanged.
+  (`benchmarks/results/second-gate-20261210.md`). Off by default and omitted when off: 14 of the 15 default
+  fingerprints are identical, `layerweave-code` is not comparable on the checkout this was measured on (a different graph).
+  The gate stops a layout only for the first layout of an import (`simplify` on a toggle, an add or a sub-layout only warns).
+  An engine change log counts a clear (import, `load`, a released log) as a change: `changesSince` at the old head now says
+  `resync`, so a controller resyncing from the log (#403) does not miss a new graph.
 
 - **Source cache views: a lighter controller resync (#403, provisional).** `cache.view(id).refresh()` no longer hands the controller the
   whole `exportSnapshot()` (an export, a parse and a `load` back into the same session) when the session's change log covers the gap
