@@ -13,10 +13,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
     without a path unwinds to nothing), breadth first where the plain match is (26 765 steps against the budget at 1 000 nodes).
   - `LIMIT 1` between two nodes named by id (or bound) searches from both ends, a path of the fewest edges as before, though which
     of several shortest paths it returns may differ (100 000 nodes: 1 051 steps against 78 751). A `LIMIT` that cannot be satisfied costs
-    about a tenth more than the query without it (up to 2.3 times before).
+    about a tenth more than the query without it (up to 2.3 times before) when the run is a scan, expansions and filters; a second scan
+    (cartesian product), `UNWIND` and an `EXISTS` filter keep the cap and cost up to twice the query without `LIMIT`, as before.
   - `WHERE` conditions made of `NOT`, `OR` and `XOR` of constants are folded like `AND` (the plan loses a filter, the rows do not change).
   - Decided, not built: `min >= 2` without a depth bound and `UNWIND r` behind a filter on the end node stay on the path walk; the
-    budget error of a walk of `min >= 2` now says how to bound it.
+    budget error of a walk of `min >= 2` now says how to bound it. To be plain: the coverage test's allow lines for these walks
+    (`min >= 2` without a depth bound, `UNWIND` behind a filter on the end node, and the `OPTIONAL MATCH` `UNWIND` lines, four
+    lines in all) changed from "finding" to "walk, decided: not built". They are no longer listed as open findings.
 
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id

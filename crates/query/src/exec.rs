@@ -509,12 +509,15 @@ impl Run<'_> {
                 // together a tenth or so more of the work than the run without `LIMIT` (where the first nodes cost what the
                 // others do; measured in `benchmarks/results/query-findings-2-20261210.md`). Where the paths of one start
                 // can be many (a long walk), the cap stays: it is what stops the walk.
-                let first_scan = self
-                    .first_scan_size(plan)
-                    .filter(|&n| self.whole_run_fits(plan, end, n));
+                let first_scan = self.first_scan_size(plan);
+                let mut fits = None;
                 let prefix = loop {
-                    if first_scan.is_some_and(|n| cap.saturating_mul(8) >= n) {
-                        cap = usize::MAX;
+                    if cap != usize::MAX && first_scan.is_some_and(|n| cap.saturating_mul(8) >= n) {
+                        // Decided only here, where it matters: it reads every node's edges once.
+                        let n = first_scan.unwrap_or(0);
+                        if *fits.get_or_insert_with(|| self.whole_run_fits(plan, end, n)) {
+                            cap = usize::MAX;
+                        }
                     }
                     self.cap.set(cap);
                     self.cap_hit.set(false);
@@ -548,20 +551,58 @@ impl Run<'_> {
         })
     }
 
-    /// Whether the operations `plan.ops[..end]`, started from `n` rows of the first scan, cost at most an eighth of the
-    /// work budget by a pessimistic count (each expansion multiplies the rows by the average degree of the store, a
-    /// variable-length one by the sum of its powers up to its depth, the hop limit for an unbounded `*`). Integer arithmetic
-    /// that saturates, so the answer is the same on every platform.
+    /// Whether the operations `plan.ops[..end]`, started from `n` rows of the first scan, cost at most an eighth of the work
+    /// budget by this count: every expansion multiplies the rows by the largest number of edges any node lists in its direction
+    /// (the maximum degree, read from the store once, one read of each node's edges that is not counted as steps), a variable-length one by the sum of its
+    /// powers up to its depth (the hop limit for an unbounded `*`). The rows and walks are then bounded, so a hub cannot
+    /// exceed it; the steps per row are a constant of the operation, so the comparison with the budget is still an estimate.
+    /// It says `false` unless `plan.ops[..end]` holds only the first `ScanNodes` and `Expand`, `CheckNode`, `Project`,
+    /// `Distinct` and a `Filter` without `EXISTS`: a second scan (a cartesian product), an `UNWIND` (a list of any length) or an
+    /// `EXISTS` (a search per row) is work the count does not include, so such a run keeps its cap. Integer arithmetic that
+    /// saturates, so the answer is the same on every platform.
     fn whole_run_fits(&self, plan: &Plan, end: usize, n: usize) -> bool {
-        let nodes = self.store.node_count().max(1) as u128;
-        let degree = (self.store.edge_count() as u128).div_ceil(nodes).max(1);
+        let mut scans = 0;
+        for op in &plan.ops[..end] {
+            let counted = match op {
+                Op::ScanNodes { .. } => {
+                    scans += 1;
+                    scans == 1
+                }
+                Op::Filter(e) => !expr_has_exists(e),
+                Op::Expand(_) | Op::CheckNode { .. } | Op::Project { .. } | Op::Distinct(_) => true,
+                _ => false,
+            };
+            if !counted {
+                return false;
+            }
+        }
+        // The largest degree in each direction an expansion uses (one read of every node's edges for all of them).
+        let wanted = |d: Direction| {
+            plan.ops[..end]
+                .iter()
+                .any(|op| matches!(op, Op::Expand(x) if x.direction == d))
+        };
+        let dirs = [Direction::Out, Direction::In, Direction::Both].map(|d| (d, wanted(d)));
+        let mut degrees = [1u128; 3];
+        if dirs.iter().any(|(_, w)| *w) {
+            let mut edges = Vec::new();
+            for i in 0..self.store.node_count() {
+                for (k, (d, w)) in dirs.iter().enumerate() {
+                    if *w {
+                        edges.clear();
+                        self.store.edges_into(NodeId(i as u32), *d, &mut edges);
+                        degrees[k] = degrees[k].max(edges.len() as u128);
+                    }
+                }
+            }
+        }
         let mut cost = n as u128;
         for op in &plan.ops[..end] {
             let Op::Expand(x) = op else { continue };
-            let d = if x.direction == Direction::Both {
-                degree * 2
-            } else {
-                degree
+            let d = match x.direction {
+                Direction::Out => degrees[0],
+                Direction::In => degrees[1],
+                Direction::Both => degrees[2],
             };
             let factor = match x.hops {
                 None => d,
@@ -3997,6 +4038,16 @@ pub(crate) fn first_k_range(plan: &Plan) -> Option<(usize, &Expr)> {
     let producer = |o: &Op| matches!(o, Op::ScanNodes { .. } | Op::Expand(_));
     (end > 0 && plan.ops[..end].iter().all(streams) && plan.ops[..end].iter().any(producer))
         .then_some((end, limit))
+}
+
+/// Whether `e` holds an `EXISTS` anywhere.
+fn expr_has_exists(e: &Expr) -> bool {
+    if matches!(e, Expr::Exists(_)) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found = found || expr_has_exists(c));
+    found
 }
 
 /// Whether the first operations of `plan` are `MATCH (a)-[r]->(b) RETURN count(*)` (also `<-`, and `count(r)`, `count(a)`,

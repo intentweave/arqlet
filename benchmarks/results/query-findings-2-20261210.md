@@ -51,17 +51,40 @@ first scan, the run is the whole one.
 | query (1 000 nodes) | no `LIMIT` | `LIMIT` before | `LIMIT` after |
 |---|---|---|---|
 | g188 `(a:A)<-[r:K*0..2]-(b:B) ... RETURN DISTINCT size(r) AS v` (LIMIT 3) | 7 670 | 15 304 | 8 085 |
-| g299 `(a)-[r*2..3]->(b) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT b.id AS v` (LIMIT 1) | 59 660 | 119 400 | 59 909 |
+| g299 `(a)-[r*2..3]->(b) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT b.id AS v` (LIMIT 1) | 59 660 | 119 400 | 119 400 (keeps the cap, see below) |
 
 | query (10 000 nodes) | no `LIMIT` | `LIMIT` after |
 |---|---|---|
-| g188 | 77 783 | 85 417 |
-| g299 | 600 142 | 604 376 |
+| g188 | 77 783 | 109 068 |
+| g299 | 600 142 | 849 227 (keeps the cap) |
 
 A `LIMIT` that is satisfied early stops early as before: `LIMIT 5` of a walk with a filter 216 steps against 45 432 (1 000 nodes)
 and 458 670 (10 000 nodes); `LIMIT 3` of `DISTINCT b.id` over `*1..3` 38 steps against 30 922 and 312 211. The family
-`limit-is-a-prefix` of the coverage test now allows a quarter more steps than the query without `LIMIT` (plus 200), and its
-nightly allow line is gone. It is not zero: the attempts that stop at the cap are paid before the whole run.
+`limit-is-a-prefix` of the coverage test now allows a quarter more steps than the query without `LIMIT` (plus 200). It is not zero: the attempts that stop at the cap are paid before the whole run. Its nightly allow line stays, for
+the plans that keep the cap (g299 with `EXISTS`); g188 is within the bound again in the nightly tier. At 10 000 nodes g188 keeps
+the cap in this driver (the count with the largest in-degree does not fit an eighth of its budget): 109 068 against 77 783.
+
+The switch to the whole run is conditional, and where it does not apply the run keeps the cap (so it costs what it did before this
+change, up to twice the query without `LIMIT`). `Run::whole_run_fits` says yes only when the operations before the `LIMIT` are the
+first scan, expansions, node checks, `RETURN`/`WITH` projections, `DISTINCT` and `WHERE` without `EXISTS`, and the count (rows times
+the largest degree of any node in the direction the expansion follows, which a hub cannot exceed; a variable-length step by the sum of its powers) is within an eighth of
+the budget. Cartesian products (a second `MATCH` scan), `UNWIND` and `EXISTS` filters keep the cap: the count does not include
+their work, and an uncapped `MATCH (a) MATCH (b) RETURN a.id, b.id LIMIT 1000` on 3 000 nodes builds 9M rows and runs into the row
+limit. That is why the g299 line above (`NOT EXISTS`) is not improved, and the coverage test checks it against twice the query
+without `LIMIT`. `crates/query-cypher/tests/limit_cost.rs` (`a_limit_over_work_the_estimate_does_not_count_keeps_the_cap`) pins
+steps and rows of `origin/main` for these shapes on a ring and a star of 3 000 nodes (a hub of degree 2 999 beside an average
+degree of 2); steps are equal to those of `origin/main`:
+
+| query (3 000 nodes) | rows | steps |
+|---|---|---|
+| ring: `MATCH (a) MATCH (b) ... LIMIT 1000` | 1 000 | 6 000 |
+| ring: `MATCH (a) MATCH (b) ... LIMIT 3000` | 3 000 | 15 000 |
+| ring: `MATCH (a) UNWIND [500 items] AS x ... LIMIT 1000` | 1 000 | 2 002 000 |
+| ring: `WHERE EXISTS { MATCH (b)-[]->()-[]->() } ... LIMIT 1000` | 1 000 | 14 000 |
+| star: `(a)-[r]->(b)-[q]->(c) ... LIMIT 1000` | 1 000 | 8 000 |
+| star: `(a)-[*1..3]->(b) ... LIMIT 1000` | 1 000 | 8 001 |
+
+The maximum degree is read from the store once, at the moment the cap would switch (a read of each node's edges, not counted as steps).
 
 ## `LIMIT 1` first path from both ends
 
