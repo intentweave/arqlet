@@ -7,7 +7,7 @@ the base for every input measured; no option was added. Raw rows: [layout-slow-p
 
 Apple M3 (8 cores), macOS 26, **shared and heavily loaded** (1-minute load 6 to 48 while measuring; other agents were building
 and testing), rustc 1.99.0, `cargo build --release` (thin LTO), `layout-command` of the base `a510c61` and of the same tree with the
-changes below. The layout is single-threaded. Times are **user CPU seconds** of one process (`/usr/bin/time`); load inflates
+changes below (commit `1d6bdfe` on branch `layout-slow-paths`, PR #506). The layout is single-threaded. Times are **user CPU seconds** of one process (`/usr/bin/time`); load inflates
 them by up to 2 to 3 times (the same base run took 16 s, 27 s and 42 s at 50k), so the table gives the minimum of three runs
 (runs alternate base and new) and, for the largest view, two pairs of runs started at the same moment (the same load for both).
 Treat every figure as indicative.
