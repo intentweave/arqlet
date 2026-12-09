@@ -30,8 +30,32 @@ fn ports_of(
     edges: &BTreeMap<String, (String, String)>,
 ) -> BTreeMap<String, Ports> {
     let mut out: BTreeMap<String, Ports> = BTreeMap::new();
-    // By area, the ids of its ranks (built when an area is first the parent of a container).
-    let mut members: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    // By area, the containers that may stand in it (the ones with border or side nodes and a plan of their own), and then
+    // the ones among them that its ranks hold. Only these ids are looked up, so no set of all ranked ids is built.
+    let mut candidates: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (container, inner) in plans {
+        if inner.borders.is_empty() && inner.sides.is_empty() {
+            continue;
+        }
+        let Some(area) = parent_of.get(container) else {
+            continue;
+        };
+        if plans.contains_key(area) {
+            candidates
+                .entry(area.as_str())
+                .or_default()
+                .insert(container.as_str());
+        }
+    }
+    let mut held: BTreeSet<&str> = BTreeSet::new();
+    for (area, wanted) in &candidates {
+        for id in plans[*area].ranks.iter().flatten() {
+            if wanted.contains(id.as_str()) {
+                held.insert(id.as_str());
+            }
+        }
+    }
+    drop(candidates);
     for (container, inner) in plans {
         // A container of another axis meets its parent at its side nodes (ADR 0017) instead of border nodes.
         let sides = !inner.sides.is_empty();
@@ -44,9 +68,6 @@ fn ports_of(
         let Some(outer) = plans.get(area) else {
             continue;
         };
-        let held = members
-            .entry(area.as_str())
-            .or_insert_with(|| outer.ranks.iter().flatten().map(String::as_str).collect());
         if !held.contains(container.as_str()) {
             continue;
         }
@@ -920,10 +941,13 @@ fn model_of(
         elem_index.push(index);
     }
     // The containers' ports, in the numbers of both areas. The first area (in key order) that holds an element in a rank.
+    // Only the containers that have ports are looked up (not every ranked id).
     let mut holder: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, plan) in plans.values().enumerate() {
         for id in plan.ranks.iter().flatten() {
-            holder.entry(id.as_str()).or_insert(i);
+            if ports.contains_key(id.as_str()) {
+                holder.entry(id.as_str()).or_insert(i);
+            }
         }
     }
     for (container, p) in ports {
@@ -1226,6 +1250,22 @@ mod tests {
                 between[r].push(k);
             }
         }
+        // Some areas meet their parent at side nodes (ADR 0017) instead of border nodes: elements on a side, with a child.
+        let side_ports = rng.next(3) == 0;
+        let mut side = vec![None; n];
+        let mut side_child = vec![None; n];
+        if side_ports {
+            for x in 0..n {
+                side[x] = match rng.next(3) {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                };
+                if side[x].is_some() {
+                    side_child[x] = Some(rng.next(n) as u32);
+                }
+            }
+        }
         areas.push(Area {
             elems: (0..n).map(|i| format!("e{i}")).collect(),
             container: vec![None; n],
@@ -1240,9 +1280,9 @@ mod tests {
             leaving: BTreeMap::new(),
             entering: BTreeMap::new(),
             far: BTreeMap::new(),
-            side: vec![None; n],
-            side_child: vec![None; n],
-            side_ports: false,
+            side,
+            side_child,
+            side_ports,
             fixed: BTreeMap::new(),
             changed: Vec::new(),
         });
