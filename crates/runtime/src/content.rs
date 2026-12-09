@@ -101,6 +101,31 @@ impl GraphIds {
         self.edges.get(id, |p| graph.edges[p].id.as_str())
     }
 
+    /// Tests: whether the tables are those of a fresh `GraphIds::new` for `graph` (every id at its position, and no other id).
+    #[cfg(test)]
+    pub(crate) fn agrees_with(&self, graph: &Graph) -> Result<(), String> {
+        if self.nodes.live() != graph.nodes.len() || self.edges.live() != graph.edges.len() {
+            return Err(format!(
+                "ids: {} nodes and {} edges in the tables, {} and {} in the graph",
+                self.nodes.live(),
+                self.edges.live(),
+                graph.nodes.len(),
+                graph.edges.len()
+            ));
+        }
+        for (i, n) in graph.nodes.iter().enumerate() {
+            if self.node_position(graph, &n.id) != Some(i) {
+                return Err(format!("node {} is not at {i}", n.id));
+            }
+        }
+        for (i, e) in graph.edges.iter().enumerate() {
+            if self.edge_position(graph, &e.id) != Some(i) {
+                return Err(format!("edge {} is not at {i}", e.id));
+            }
+        }
+        Ok(())
+    }
+
     /// Heap bytes of the tables.
     pub fn heap_bytes(&self) -> usize {
         self.nodes.heap_bytes() + self.edges.heap_bytes()

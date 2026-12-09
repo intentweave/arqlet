@@ -324,6 +324,8 @@ fn main() {
             continue;
         }
         let count = times.len() as f64;
+        // The first write of the kind (the session's first write of all, for the first kind of a run, builds the id tables).
+        let first = times[0];
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let phases: BTreeMap<&str, f64> = phases
             .into_iter()
@@ -333,7 +335,7 @@ fn main() {
             "{}",
             json!({"size": n, "measure": "write", "route": route, "kind": kind, "writes": times.len(),
                 "meanMs": round(times.iter().sum::<f64>() / count), "p50Ms": round(times[times.len() / 2]),
-                "maxMs": round(*times.last().unwrap()), "phasesMeanMs": phases})
+                "maxMs": round(*times.last().unwrap()), "firstMs": round(first), "phasesMeanMs": phases})
         );
     }
     let a = s.run_value(&json!({"op": "layout", "scene": false}));

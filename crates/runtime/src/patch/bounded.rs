@@ -420,6 +420,7 @@ pub(crate) fn refresh_view(
     selection: &BTreeSet<String>,
 ) -> Option<Graph> {
     if disabled()
+        || pending.unread
         || !pending.removed.is_empty()
         || !pending.moved.is_empty()
         || !pending.edges.re_ended().is_empty()

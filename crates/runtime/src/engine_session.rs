@@ -126,6 +126,10 @@ pub struct EngineSession {
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
+    /// ADR 0041 step e: the whole graph of a bounded view that `load` or `load_text` brought in and nothing has validated since
+    /// (those do not validate `fullGraph`). The in-place path and the pre-check through the id tables assume a valid graph, so
+    /// they decline while this is the session's `full_graph`; the copying path validates, and its result is another graph.
+    unvalidated: Option<std::sync::Weak<arqlet_model::Graph>>,
     /// Provisional (#354): the host's key for the content of the source graph (`revisionKey`), valid while the source graph is
     /// the one it was recorded for.
     revision_key: Option<RevisionKey>,
@@ -307,6 +311,21 @@ impl EngineSession {
             Some(snapshot) => self.query_cache.verify(snapshot, &self.content),
             None => Ok(()),
         }
+    }
+
+    /// Tests: the id tables the session keeps for its whole graph (if it keeps any for the graph it has) equal a fresh build.
+    #[cfg(test)]
+    pub(crate) fn verify_graph_ids(&self) -> Result<(), String> {
+        let (Some(ids), Some(arc)) = (
+            self.graph_ids.as_ref(),
+            self.snapshot.as_ref().and_then(|s| s.whole_arc()),
+        ) else {
+            return Ok(());
+        };
+        if !ids.describes(arc) {
+            return Ok(());
+        }
+        ids.agrees_with(arc)
     }
 
     /// Provisional (#352; tests and debugging): `neighbourhood`, `details` and `find` answered over the whole graph, by the
@@ -519,6 +538,7 @@ impl EngineSession {
     pub fn load(&mut self, snapshot: Snapshot) {
         self.weight_rest.set(None);
         self.query_cache.clear();
+        self.unvalidated = snapshot.full_graph.as_ref().map(std::sync::Arc::downgrade);
         self.snapshot.set(snapshot);
         self.columns = None;
         self.pending = None;
@@ -997,6 +1017,11 @@ impl EngineSession {
             full.shrink_to_fit();
             load.snapshot.full_graph = Some(std::sync::Arc::new(full));
         }
+        self.unvalidated = load
+            .snapshot
+            .full_graph
+            .as_ref()
+            .map(std::sync::Arc::downgrade);
         self.snapshot.set(load.snapshot);
         self.columns = None;
         self.pending = None;
@@ -2154,7 +2179,8 @@ impl EngineSession {
         })
     }
 
-    /// Puts back what `stash` took (the columns, derived from the snapshot, are not restored: a host asks for them again).
+    /// Puts back what `stash` took (a first layout that a pending import made before the failure stays: the pending first layout is
+    /// restored with it and is made again from the same inputs when needed, giving the same drawing; the columns, derived from the snapshot, are not restored: a host asks for them again).
     fn unstash(&mut self, stash: Stash) {
         if let Some(s) = self.snapshot.as_mut() {
             match stash.undo {
@@ -2178,6 +2204,17 @@ impl EngineSession {
         self.columns = None;
     }
 
+    /// Whether the whole graph of a bounded view is one that passed `validate` (it is not while it is what `load` brought in).
+    fn whole_trusted(&self) -> bool {
+        match (&self.unvalidated, self.snapshot.as_ref()) {
+            (Some(loaded), Some(s)) => s
+                .full_graph
+                .as_ref()
+                .is_none_or(|g| !std::sync::Weak::ptr_eq(loaded, &std::sync::Arc::downgrade(g))),
+            _ => true,
+        }
+    }
+
     /// ADR 0041 step e: the patch applied to the whole graph of a bounded view where it stands (`patch::bounded`), when it is of
     /// the clean shape and nothing else holds the graph; `None` (nothing changed) otherwise. The id tables of the session follow the
     /// edit, and so does the count of ids with content that the graph lacks.
@@ -2185,7 +2222,7 @@ impl EngineSession {
         &mut self,
         patch: &arqlet_model::GraphPatch,
     ) -> Option<crate::patch::bounded::Applied> {
-        if self.staging_in.is_some() || self.staging_out.is_some() {
+        if self.staging_in.is_some() || self.staging_out.is_some() || !self.whole_trusted() {
             return None;
         }
         let snapshot = self.snapshot.as_ref()?;
@@ -2291,6 +2328,11 @@ impl EngineSession {
         if let Some(log) = self.staging_out.as_mut() {
             log.push(std::sync::Arc::new(staged.clone()));
         }
+        let planned = undo.is_some();
+        if bounded && !planned {
+            // The copying path validated the whole graph (or refused); what it made is a graph of its own.
+            self.unvalidated = None;
+        }
         let mut stash = self.stash();
         if let (Some(stash), Some(undo)) = (stash.as_mut(), undo.take()) {
             stash.undo = Some(undo);
@@ -2314,6 +2356,8 @@ impl EngineSession {
             pending.edges_before = staged.edges_before;
         }
         pending.record(&staged);
+        // A patch `plan` did not read: the writes alone do not say how the view changed (`refresh_view` declines).
+        pending.unread |= !planned;
         // Provisional (#349): the selection of a bounded view evolves per patch, as when each patch is laid out at once.
         let mut left_out = 0;
         if bounded {
@@ -2813,11 +2857,12 @@ impl EngineSession {
         // The id tables of the whole graph judge the change against the model without a copy of it (ADR 0041 step e). Only
         // for a bounded session: the tables hold their graph weakly, and a weak reference keeps an unbounded session's
         // patch from editing its graph in place (`fast::in_place`).
-        if self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.full_graph.is_some())
-        {
+        let tables = self.whole_trusted()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.full_graph.is_some());
+        if tables {
             self.refresh_graph_ids();
         }
         let snapshot = self
@@ -2836,7 +2881,7 @@ impl EngineSession {
             Some(&self.content),
             &mut self.query_cache,
             &request,
-            self.graph_ids.as_ref(),
+            self.graph_ids.as_ref().filter(|_| tables),
         )?;
         if answer["ok"] != json!(true) {
             return Ok(answer);
@@ -3049,13 +3094,20 @@ impl EngineSession {
         // when the payload passes `Content::refusal` and the log has room: nothing is copied to be put back (a copy held beside the
         // snapshot would hold the whole graph, which keeps the patch from editing it where it stands). A request that asks for a
         // scene of the immediate layout, or whose payload can be refused, keeps the copy.
+        // (A deferred patch that changes no geometry and finds nothing pending is not staged by `patch_deferred`: the plain path
+        // builds the scene after the edit, and that can fail, so it asks for the copy.)
+        let stages_deferred = defer
+            && self.snapshot.as_ref().is_some_and(|s| {
+                serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())
+                    .is_ok_and(|p| self.pending.is_some() || !crate::patch::needs_no_layout(s, &p))
+            });
         let bounded_bare = has_patch
             && self.log.sequence < u64::MAX
             && self
                 .snapshot
                 .as_ref()
                 .is_some_and(|s| s.full_graph.is_some())
-            && (defer || !with_scene)
+            && (!with_scene || stages_deferred)
             && (!has_payload || self.content.refusal(&v["payload"]).is_ok());
         let light = !bounded_bare
             && defer

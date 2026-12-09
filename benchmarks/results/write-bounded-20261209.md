@@ -44,7 +44,7 @@ touched by this step.
 | patch | set_property | 1.31 (0.003) | 0.005 (0.003) | 38.3 (0.006) | 0.005 (0.003) |
 | patch_defer | add_node | 29.9 (30.3) | 0.036 (0.029) | 548 (547) | 0.207 (0.024) |
 | patch_defer | add_edge | 51.6 (51.1) | 0.036 (0.031) | 692 (699) | 0.03 (0.025) |
-| patch_defer | delete_edge | 73.5 (72.7) | 3.78 (3.66) | 870 (858) | 49.5 (49.4) |
+| patch_defer | delete_edge | 73.5 (72.7) | 3.78 (3.66) | 870 (858) | 49.5 (49.4), final code 25 (24) |
 | patch_defer | relabel | 28.9 (28.5) | 0.033 (0.03) | 493 (493) | 0.036 (0.025) |
 | change | add_node | 251 (242) | 191 (191) | 892 (885) | 157 (156) |
 | change | add_edge | 286 (290) | 191 (191) | 1.34e+03 (925) | 158 (155) |
@@ -53,7 +53,7 @@ touched by this step.
 | change | set_property | 1.28 (0.006) | 0.005 (0.003) | 56.4 (0.008) | 0.012 (0.009) |
 | queryWrite | add_node | 234 (223) | 229 (231) | 3.58e+03 (3.53e+03) | 329 (177) |
 | queryWrite | add_edge | 268 (265) | 242 (236) | 2.13e+03 (2.31e+03) | 324 (173) |
-| queryWrite | set_property | 5.94 (2.14) | 13.4 (8.93) | 309 (132) | 246 (128) |
+| queryWrite | set_property | 5.94 (2.14) | 13.4 (8.93), see below | 309 (132) | 246 (128) |
 | queryWrite | delete_edge | 1.6e+03 (1.66e+03) | 474 (482) | 4.07e+03 (3.83e+03) | 2.68e+03 (2.61e+03) |
 
 
@@ -63,7 +63,8 @@ Notes on the table:
   of the whole graph is copied or validated, the edit is O(change) (the id tables get a tail, they are not rebuilt). A deleted edge is
   O(edges) (the list closes the gap, the edge table is renumbered with no id hashed): 870 ms before, 49 ms in the first version of the
   branch (the table rebuilt), **25 ms** with one pass for many removals and `Table::renumbered` (run `1M-delete-after` in the jsonl).
-  The 100k and 1M rows of the table are of the first version for deletes.
+  The delete rows of the table (`patch`, `patch_defer`, `change`, `queryWrite`) are of the first version; only the `patch_defer` row
+  was measured again with the final code (25 ms at 1M).
 - **Immediate writes** (`patch`, `change`): the O(graph) part (copy and validation, 0.4 to 2 s at 1M) is gone; what remains is the layout
   of the view (150 to 220 ms here), the restriction and the write. 1M: 0.7 to 2.4 s down to 0.15 to 0.22 s. At 100k the saving is the
   40 to 100 ms of copy and validation, which the load of the run (view layout 150 to 600 ms) hides.
@@ -71,6 +72,8 @@ Notes on the table:
   `set_property` is dominated by the query itself (p50 128 ms before and after); `delete_edge` 4.1 s down to 2.7 s and **still takes the
   copy** (`stage.whole` 928 ms: copy 43 ms, validation 486 ms; see below).
 - `set_property` through `payload` or `change` (no patch) is untouched by this step; the first sample of each run carries one-off costs.
+- `queryWrite set_property` at 100k, 5.9 to 13.4 ms in the table, is noise of a 10-sample run (one slow first sample builds the query
+  index: 38 ms). Measured again with 30 samples, both builds at 100k: before mean 7.4 (p50 5.6), after mean 5.8 (p50 4.6); no slowdown.
 
 ## The mixed commit (what a batch commit applies, as one patch)
 
@@ -79,13 +82,19 @@ mean of 6: before 289 ms (`stage.whole` 80 ms, layout 174 ms), after **194 ms** 
 payload: before 420 ms (`stage.whole` 125 ms), after 274 ms (`stage.bounded` 18 ms). At 1M, after only (the removals dominate):
 `stage.bounded` 461 ms with the edge table rebuilt, **194 ms** with it renumbered and one pass for the removals (layout 300 to 450 ms).
 
-## The batch commit (`batch_bench`, the fixed O(graph) cost of the MVP)
+## The batch commit (`batch_bench`): this step does not apply to it
 
-**Not improved.** `batch_bench`, both builds at the same time, on a loaded machine (load 30 to 90): commit of 1 000 writes, 100k: before
-184 ms, after 203 ms; 1M: before 1 989 ms, after 1 867 ms (the quiet run of the MVP gave 59 ms and 629 ms). Two causes, from the
-`mixed` rows and the code, not separately measured: the commit is the first write of a fresh session, so it builds the id tables of the
-whole graph (hashing 3.2M ids at 1M, about the cost of the validation it saves), and its 100 removed edges are O(edges). A session that
-writes more than once pays the tables once. Building them at `begin` or at import would move the cost, not remove it.
+The batch commit of the MVP (`batch_bench`: 59 ms at 100k, 629 ms at 1M when quiet) is **not on a bounded session**. `batch_bench`
+imports with `limit 1000`, but its session has no `full_graph`: the phases of its commit (a `phases` field now printed per pipeline) are
+`stage.incremental` 310 to 370 ms, `apply.clone`, `apply.restructure`, `project` at 1M, the unbounded patch path, which this step does
+not touch. Both builds at the same time on a loaded machine: commit of 1 000 writes, 100k before 74 ms and after 137 ms, 1M before 1 270 ms
+and after 1 244 ms; the second commit on the same session (10 000 writes), 100k 121 and 157 ms, 1M 1 200 and 1 149 ms. The differences
+at 100k are of the noise of this run (the same commit measured 56 to 184 ms in other runs). So no claim about the batch commit is made
+here; the commit of a bounded session is the `mixed` rows above (a patch and payload shaped like a batch's net change).
+
+First write against later ones, on a bounded session loaded with `load` (as the driver does): the first `mixed` write took 1 917 ms at 1M
+against a p50 of 278 ms, because the first write after `load` validates the whole graph through the copying path (`stage.whole` about
+1.3 s) and builds the id tables. A session that is imported pays neither (`import` records a validated graph).
 
 ## What still takes the copy, and why
 
@@ -98,7 +107,10 @@ writes more than once pays the tables once. Building them at `begin` or at impor
   it and the layout is immediate) there is none, and a refusal after an in-place edit is undone from the undo log.
 - The layout of the view is O(view) on every immediate write (a skip would not be byte-identical: warm start and organic areas), and the
   new revision's snapshot structures are copied on write, O(view).
-- The first write of a session builds the id tables (O(graph), once).
+- The first write after `load` or `load_text`: the whole graph of those is not validated, so the write copies and validates it (the
+  pre-check of `queryWrite` too); the graph that makes is trusted. Every first write builds the id tables (O(graph), once).
+- A patch since the drawing that the plan does not read (`changeEdges`, memberships, deferred) makes the refresh of the view decline: the
+  whole graph is restricted again for that layout.
 
 ## Checks
 

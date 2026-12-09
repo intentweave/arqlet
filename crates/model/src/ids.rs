@@ -313,6 +313,17 @@ impl Table {
         of(&self.repr) + self.tail.as_ref().map_or(0, |(_, t)| of(t))
     }
 
+    /// How many ids the table holds (slots in use, the tail's included, those marked gone not counted); for tests and checks.
+    pub fn live(&self) -> usize {
+        let of = |r: &Repr| match r {
+            Repr::Hashed { slots, .. } => {
+                slots.iter().filter(|s| s.1 != EMPTY && s.1 != GONE).count()
+            }
+            Repr::Sorted(order) => order.len(),
+        };
+        of(&self.repr) + self.tail.as_ref().map_or(0, |(_, t)| of(t))
+    }
+
     /// The positions of the distinct ids (the first of each) ordered by id; for a caller that needs the order of ids.
     pub fn positions_by_id<'s>(&self, len: usize, id_of: impl Fn(usize) -> &'s str) -> Vec<usize> {
         let (sorted, _) = sort_positions(len, &id_of, Keep::First);
