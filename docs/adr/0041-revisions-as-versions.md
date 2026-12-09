@@ -673,9 +673,9 @@ Still open (new with level 2 and the write path):
     several overlays, each committed one at a time, and not a relaxation of the single writer of level 1.
 14. **How a scope is declared and enforced:** a set of containers, a subtree (a root container), or an id set; whether a scope is checked by walking up the parent
     chain of the entity written (O(depth)), by a precomputed membership of the chunked tables, or by the id set; and how an edge between two scopes is classified.
-15. **The format of the merge patch:** JSON Merge Patch (RFC 7386) semantics (objects merge, `null` removes, everything else replaces) is the proposal. Its
-    known limits (arrays replace whole; a stored `null` cannot be told from a removed key) need a decision, or an explicit format (a list of `set`/`unset` per
-    entity) that has neither limit.
+15. **The format of the merge patch (decided by the owner):** JSON Merge Patch (RFC 7386) semantics: objects merge, `null` removes, everything else replaces;
+    arrays are replaced whole. This is enough for the start. A finer format (for example per-element array operations, or explicit `set`/`unset` that keeps a stored
+    `null`) may follow later, behind its own option.
 16. **The identity of derived properties:** which keys the store returns, whether the engine knows them in advance (a declared set, so that the bulk property patch can
     be checked and the property indexes prepared) or accepts any key, and whether derived values are marked as such in the content.
 17. **Batch limits:** the bytes a batch may hold, the time it may stay open, and whether a second `begin` blocks or is refused.
