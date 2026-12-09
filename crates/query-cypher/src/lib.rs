@@ -275,7 +275,8 @@ fn pattern_support(pattern: &GraphPattern, nested: bool) -> Result<(), QueryErro
     };
     let reason = if pattern.paths.iter().any(|p| !supported_selector(p)) {
         "only shortestPath and allShortestPaths (ANY SHORTEST, ALL SHORTEST) are supported as path selectors; ANY, SHORTEST k \
-         and SHORTEST k GROUPS are not (ADR 0021, Later)"
+         and SHORTEST k GROUPS are not (ADR 0021, Later). Use `shortestPath((a)-[*..n]->(b))` for one shortest path, or \
+         `allShortestPaths` for all of them"
     } else if nested && pattern.paths.iter().any(selected) {
         "shortestPath and allShortestPaths are not supported inside EXISTS or a pattern predicate (ADR 0021, Later)"
     } else if pattern.paths.iter().any(selected) && !shortest_shape(pattern) {
@@ -287,20 +288,25 @@ fn pattern_support(pattern: &GraphPattern, nested: bool) -> Result<(), QueryErro
         .iter()
         .any(|p| p.mode.is_some_and(|m| m != PathMode::Trail))
     {
-        "the path modes WALK and ACYCLIC are not supported; a pattern matches trails"
+        "the path modes WALK and ACYCLIC are not supported; a pattern matches trails (no edge twice). To ask whether a node \
+         is reachable, use `RETURN DISTINCT b` over a variable-length step `(a)-[*1..n]->(b)`"
     } else if !pattern.quantified.is_empty() {
-        "quantified paths and path patterns are not supported yet (ADR 0021, Later)"
+        "quantified paths and path patterns are not supported yet (ADR 0021, Later). For one relationship, write the \
+         variable-length step instead: `(a)-[:T*1..3]->(b)` for `(a)-[:T]->{1,3}(b)`"
     } else if pattern.nodes.iter().any(|n| n.predicate.is_some())
         || pattern.relationships.iter().any(|r| r.predicate.is_some())
     {
-        "WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later)"
+        "WHERE inside a node or relationship pattern is not supported yet (ADR 0021, Later). Put the condition in the WHERE \
+         of the MATCH after the pattern (`MATCH (a)-[r:T]->(b) WHERE r.w > 0`); equality can also go in the property map \
+         (`{w: 1}`)"
     } else if pattern
         .paths
         .iter()
         .any(|p| p.binding.is_some() && (nested || p.relationships.len() != 1))
     {
         "a path variable is supported for a pattern of exactly one relationship (`p = (a)-[r:T*1..3]->(b)`), outside \
-         EXISTS and pattern predicates (ADR 0021, Later)"
+         EXISTS and pattern predicates (ADR 0021, Later). Name the relationships and nodes instead of the path, or split a \
+         longer pattern into several MATCH clauses"
     } else {
         return Ok(());
     };
