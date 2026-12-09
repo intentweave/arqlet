@@ -287,13 +287,16 @@ mod tests {
         // The views share the source's graph and its lens definition (no copy), and hold them while open.
         assert!(graph_weak.strong_count() > graph_strong_alone);
         assert_eq!(lens_weak.strong_count(), 3);
+        let graph_with_views = graph_weak.strong_count();
         for (id, weak) in &views {
             assert!(weak.upgrade().is_some());
             assert!(store.close_view(*id));
             assert_eq!(weak.strong_count(), 0, "view {id} is still referenced");
         }
-        // Closed: back to what the source alone holds.
-        assert_eq!(graph_weak.strong_count(), graph_strong_alone);
+        // Closed: what the source alone holds. Since #513 that includes the revision's derived data (the hierarchy index keeps the graph
+        // with its groups, which holds the graph), which the source owns and drops with it (checked below).
+        assert!(graph_weak.strong_count() >= graph_strong_alone);
+        assert!(graph_weak.strong_count() < graph_with_views);
         assert_eq!(lens_weak.strong_count(), 1);
         assert_eq!(source_weak.strong_count(), 1);
 

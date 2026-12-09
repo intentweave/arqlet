@@ -21,7 +21,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `release` of `overview`, an engine session's write, import, load, diff or batch, and when a lens view catches up with another source revision; a stale `refines` is
   refused before it is asked; its estimate is in `memory` (`parts.overview`, a lens view's `parts.resultCache`, and `overviewCache` with entries, hits and misses). Answers are
   unchanged. Measured as single runs under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
-  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. A hierarchy index is not built. `arqlet_model::clock::mark` records phase marks for measurements.
+  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. The hierarchy index followed (entry above). `arqlet_model::clock::mark` records phase marks for measurements.
 
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
