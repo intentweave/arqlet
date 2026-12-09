@@ -16,8 +16,8 @@
 //! can seek, never on the machine: it is the same natively and in WASM. Variables are slots (`s0`, `s1`, …).
 
 use crate::exec::{
-    edge_reach_decision, exists_decision, exists_multi_decision, id_conjunct, later_filter,
-    reach_decision, reach_decision_with,
+    edge_reach_decision, edge_reach_shape, exists_decision, exists_multi_decision,
+    first_path_decision, id_conjunct, later_filter, reach_decision, reach_decision_with,
 };
 use crate::plan::{AggFunc, BinOp, CmpOp, Exists, Expand, Expr, Function, Op, Plan, Slot, SortKey};
 use crate::store::{Direction, GraphStore, PropertyRange, SeekProbe};
@@ -159,10 +159,7 @@ impl Cx<'_> {
                     self.exists_in(e, depth + 1, out);
                 }
                 Op::Unwind { expr: e, slot } => {
-                    let fused = mode == Mode::Rows
-                        && i > 0
-                        && matches!(plan.ops[i - 1], Op::Expand(_))
-                        && edge_reach_decision(plan, i - 1, true).is_ok();
+                    let fused = mode == Mode::Rows && fused_into_step(plan, i);
                     let note = if fused {
                         " (fused into the step above)"
                     } else {
@@ -175,9 +172,14 @@ impl Cx<'_> {
                         .iter()
                         .map(|(e, s)| format!("{} AS s{s}", expr(e)))
                         .collect();
+                    let note = if mode == Mode::Rows && fused_into_step(plan, i) {
+                        " (fused into the step above: the path is not built)"
+                    } else {
+                        ""
+                    };
                     let _ = writeln!(
                         out,
-                        "{ind}Project{} [{}]",
+                        "{ind}Project{} [{}]{note}",
                         if *distinct { " DISTINCT" } else { "" },
                         list.join(", ")
                     );
@@ -359,7 +361,16 @@ impl Cx<'_> {
                 }
                 how
             }
-            Err(why) => format!("path walk (edge-unique DFS): {why}"),
+            Err(why) => {
+                let one = |e: &Expr| matches!(self.constant(e), Some(Value::Int(1)));
+                if mode == Mode::Rows && first_path_decision(plan, i, &one).is_ok() {
+                    "first path of a LIMIT 1 (breadth-first search, stops at the first end node that fits; the path is one of the fewest edges, as shortestPath gives, not the walk's first)".to_string()
+                } else {
+                    format!(
+                        "path walk (edge-unique DFS): {why}; one path between two nodes is shortestPath((a)-[*..n]-(b)), the edges of a reach set UNWIND r AS e"
+                    )
+                }
+            }
         };
         let cap = if max.is_none() && decision.is_err() {
             "; unbounded `*` stops at the hop limit"
@@ -793,6 +804,17 @@ fn expr(e: &Expr) -> String {
         Expr::Exists(_) => "EXISTS{…}".into(),
         _ => "…".into(),
     }
+}
+
+/// Whether `plan.ops[i]` is a projection of a path or an `UNWIND` that the breadth-first reach of the edges takes into the
+/// variable-length step before it (#404, #313).
+fn fused_into_step(plan: &Plan, i: usize) -> bool {
+    (1..=2).any(|back| {
+        i >= back
+            && matches!(plan.ops[i - back], Op::Expand(_))
+            && edge_reach_shape(plan, i - back).is_some_and(|(at, _)| at >= i)
+            && edge_reach_decision(plan, i - back, true).is_ok()
+    })
 }
 
 #[cfg(test)]
