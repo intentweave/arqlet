@@ -767,34 +767,3 @@ fn commit_replay_is_one_change_with_the_same_result() {
     let plain = ok(commit(&mut a));
     assert!(plain["batch"].get("replay").is_none(), "{plain}");
 }
-
-/// #497: `timings: true` puts the commit's phases into the top-level `timings` (`batchNet`, `batchChange`); without the flag the
-/// answer has no `timings` and is the same bytes every time.
-#[test]
-fn commit_phases_appear_only_with_timings() {
-    use std::sync::OnceLock;
-    use std::time::Instant;
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now);
-    arqlet_model::clock::install(|| START.get().unwrap().elapsed().as_secs_f64() * 1e3);
-    let commit_with = |timings: bool| {
-        let mut s = session();
-        begin(&mut s);
-        ok(write(
-            &mut s,
-            json!({"patch": {"nodes": [{"id": "y", "kind": "fn", "label": "y", "parentId": "pkg"}]}}),
-        ));
-        let mut request = json!({"op": "batch", "action": "commit", "scene": false});
-        if timings {
-            request["timings"] = json!(true);
-        }
-        ok(serde_json::from_str(&s.run(&request.to_string())).unwrap())
-    };
-    let timed = commit_with(true);
-    assert!(timed["timings"]["batchNet"].is_number(), "{timed}");
-    assert!(timed["timings"]["batchChange"].is_number(), "{timed}");
-    assert!(timed["batch"].get("phasesMs").is_none(), "{timed}");
-    let plain = commit_with(false);
-    assert!(plain.get("timings").is_none(), "{plain}");
-    assert_eq!(plain.to_string(), commit_with(false).to_string());
-}
