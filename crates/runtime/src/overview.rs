@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod cache;
 mod derived;
+mod export;
 pub use derived::RevisionDerived;
+pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
 mod cut;
 mod reads;
 
@@ -1224,7 +1226,7 @@ fn hierarchy_of(
         Some(base) => base,
         None => {
             let base = std::sync::Arc::new(build_base(graph, v)?);
-            derived.put_base(base_key, base.clone());
+            derived.put_base(base_key.clone(), base.clone());
             base
         }
     };
@@ -1283,7 +1285,7 @@ fn hierarchy_of(
     };
     // Only a complete clustering is kept: a hierarchy with containers the budget left unsplit is not the one a request without budget gets.
     if !budget.exhausted {
-        derived.put_fresh(fresh_key, h.clone(), budget.clustering);
+        derived.put_fresh(fresh_key, base_key, h.clone(), budget.clustering);
     }
     Ok((base.grouped.clone(), h, None))
 }
@@ -2103,8 +2105,8 @@ impl OverviewSession {
         self.columns = None;
         // The derived data is of the graph given: the revision's own when it comes with one (a lens view), else a new one.
         self.derived_shared = derived.is_some();
+        // A revision's own data is not emptied by a view that restores onto it: other views and a snapshot's pictures are served from it.
         self.derived = derived.unwrap_or_default();
-        self.derived.clear_results();
         self.last = Some((compact_key(state["key"].clone()), last, flags));
         self.restored = Some((ids.into(), parents));
         // Another life of the session: versions handed out before are stale. Its last overview is not known to be cut.

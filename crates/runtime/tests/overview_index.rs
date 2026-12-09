@@ -324,3 +324,157 @@ fn lens_views_share_the_derived_data_of_the_source_revision() {
             > 0
     );
 }
+
+fn lens_source(store: &SharedViewStore) -> (u64, u64) {
+    let opened = parse(&store.open_source(
+        &json!({"graph": graph(3, 3, 6), "lenses": {"tops": {"groups": groups(1), "options": {"communities": 0}}}})
+            .to_string(),
+    ));
+    let source = opened["source"].as_u64().unwrap();
+    let view = parse(&store.open_view(source, &json!({"lens": "tops"}).to_string()))["view"]
+        .as_u64()
+        .unwrap();
+    (source, view)
+}
+
+fn ask(store: &SharedViewStore, view: u64, extra: Value) -> Value {
+    let mut r = json!({"op": "overview", "nodeBudget": 8});
+    for (k, v) in extra.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    ok(parse(&store.view_run(view, &r.to_string())))
+}
+
+fn without_version(answer: &Value) -> Value {
+    let mut o = answer["overview"].clone();
+    o["version"] = Value::Null;
+    o
+}
+
+fn export(store: &SharedViewStore, source: u64, extra: Value) -> String {
+    let mut r = json!({"op": "exportLenses", "full": true});
+    for (k, v) in extra.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    store.source_run(source, &r.to_string())
+}
+
+/// The snapshot carries the index and the pictures only when asked; a set opened from it takes them and answers what a set without them answers.
+#[test]
+fn a_lens_set_carries_the_index_and_pictures_and_opens_with_them() {
+    let store = SharedViewStore::default();
+    let (source, view) = lens_source(&store);
+    let first = ask(&store, view, json!({}));
+    let focus = ask(&store, view, json!({"focus": "t1"}));
+    // Without the option the set is as it was: no `derived`, and the same bytes twice.
+    let plain = export(&store, source, json!({}));
+    assert_eq!(plain, export(&store, source, json!({})));
+    let plain = parse(&plain);
+    assert_eq!(plain["ok"], json!(true), "{plain}");
+    assert!(plain["snapshot"].get("derived").is_none());
+    assert!(plain.get("derivedExport").is_none());
+    let with = parse(&export(&store, source, json!({"derived": true})));
+    assert_eq!(with["ok"], json!(true), "{with}");
+    assert_eq!(with["derivedExport"]["bases"], json!(1), "{with}");
+    assert!(with["derivedExport"]["pictures"].as_u64().unwrap() >= 1);
+    let mut stripped = with["snapshot"].clone();
+    let carried = stripped.as_object_mut().unwrap().remove("derived").unwrap();
+    assert_eq!(stripped, plain["snapshot"]);
+    assert_eq!(carried["digest"], plain["snapshot"]["source"]["digest"]);
+    assert_eq!(carried["engine"], json!(arqlet_model::ENGINE_VERSION));
+
+    // Opened from the set with the derived data: taken, and the first picture of a new view is served without a layout (a hit) and equals the old one.
+    let other = SharedViewStore::default();
+    let opened = parse(&other.open_source(&json!({"lensSet": with["snapshot"]}).to_string()));
+    assert_eq!(opened["ok"], json!(true), "{opened}");
+    assert_eq!(opened["derived"]["taken"]["bases"], json!(1), "{opened}");
+    let sid = opened["source"].as_u64().unwrap();
+    let again = parse(&other.open_view(sid, &json!({"lens": "tops"}).to_string()))["view"]
+        .as_u64()
+        .unwrap();
+    let got = ask(&other, again, json!({}));
+    assert_eq!(without_version(&got), without_version(&first));
+    let memory = parse(&other.view_run(again, r#"{"op":"memory"}"#));
+    assert_eq!(
+        memory["overviewCache"]["hits"],
+        json!(1),
+        "a stored picture: {memory}"
+    );
+    let got = ask(&other, again, json!({"focus": "t1"}));
+    assert_eq!(without_version(&got), without_version(&focus));
+
+    // The same set without the derived data gives the same answers (nothing depends on it).
+    let bare = SharedViewStore::default();
+    let opened = parse(&bare.open_source(&json!({"lensSet": plain["snapshot"]}).to_string()));
+    assert!(opened.get("derived").is_none());
+    let sid = opened["source"].as_u64().unwrap();
+    let v = parse(&bare.open_view(sid, &json!({"lens": "tops"}).to_string()))["view"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        without_version(&ask(&bare, v, json!({}))),
+        without_version(&first)
+    );
+}
+
+/// Derived data that does not match is discarded with the reason, whole: another engine version, another graph, a damaged index or a part that is
+/// not a part. The set still opens and the answers are those of a set without it.
+#[test]
+fn derived_data_that_does_not_match_is_discarded_explicitly() {
+    let store = SharedViewStore::default();
+    let (source, view) = lens_source(&store);
+    let first = ask(&store, view, json!({}));
+    let with = parse(&export(&store, source, json!({"derived": true})));
+    type Change = Box<dyn Fn(&mut Value)>;
+    let tamper: Vec<(&str, Change)> = vec![
+        ("engine", Box::new(|d| d["engine"] = json!("0.0.1"))),
+        (
+            "digest",
+            Box::new(|d| d["digest"] = json!("0000000000000000")),
+        ),
+        (
+            "checksum",
+            Box::new(|d| d["index"]["bases"][0]["hierarchy"]["parent"][3] = json!(0)),
+        ),
+        (
+            "shape",
+            Box::new(|d| d["index"]["bases"][0]["hierarchy"]["parent"] = json!([1, 2])),
+        ),
+        (
+            "key",
+            Box::new(|d| d["pictures"][0]["key"] = json!(["zz", "00"])),
+        ),
+    ];
+    for (what, change) in tamper {
+        let mut set = with["snapshot"].clone();
+        change(&mut set["derived"]);
+        let other = SharedViewStore::default();
+        let opened = parse(&other.open_source(&json!({"lensSet": set}).to_string()));
+        assert_eq!(opened["ok"], json!(true), "{what}: {opened}");
+        let reason = opened["derived"]["discarded"]["reason"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{what}: not discarded: {opened}"));
+        assert!(!reason.is_empty());
+        let sid = opened["source"].as_u64().unwrap();
+        let v = parse(&other.open_view(sid, &json!({"lens": "tops"}).to_string()))["view"]
+            .as_u64()
+            .unwrap();
+        // Nothing of it was applied: the first request builds and lays out.
+        let memory = parse(&other.view_run(v, r#"{"op":"memory"}"#));
+        assert_eq!(
+            memory["sharedDerived"]["hierarchyIndex"],
+            json!(0),
+            "{what}"
+        );
+        assert_eq!(memory["sharedDerived"]["resultCache"], json!(0), "{what}");
+        assert_eq!(
+            without_version(&ask(&other, v, json!({}))),
+            without_version(&first)
+        );
+        let memory = parse(&other.view_run(v, r#"{"op":"memory"}"#));
+        assert_eq!(memory["overviewCache"]["hits"], json!(0), "{what}");
+    }
+    // A request for derived data that is not one is refused.
+    let refused = parse(&export(&store, source, json!({"derived": "yes"})));
+    assert_eq!(refused["ok"], json!(false));
+}

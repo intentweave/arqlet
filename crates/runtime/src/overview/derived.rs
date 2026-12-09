@@ -18,6 +18,8 @@ pub(super) const MAX_FRESH: usize = 8;
 
 struct Fresh {
     key: String,
+    /// The key of the base it was made on.
+    base: String,
     h: Arc<Hierarchy>,
     /// The clustering work that built it (charged again when a request with a work budget takes it).
     clustering: u64,
@@ -107,13 +109,14 @@ impl RevisionDerived {
         }
     }
 
-    pub(super) fn put_fresh(&self, key: String, h: Arc<Hierarchy>, clustering: u64) {
+    pub(super) fn put_fresh(&self, key: String, base: String, h: Arc<Hierarchy>, clustering: u64) {
         let mut index = lock(&self.index);
         index.tick += 1;
         let used = index.tick;
         index.fresh.retain(|f| f.key != key);
         index.fresh.push(Fresh {
             key,
+            base,
             h,
             clustering,
             used,
@@ -219,11 +222,18 @@ impl RevisionDerived {
             .collect()
     }
 
-    pub(super) fn all_fresh(&self) -> Vec<(String, Arc<Hierarchy>, u64)> {
+    pub(super) fn all_fresh(&self) -> Vec<(String, String, Arc<Hierarchy>, u64)> {
         lock(&self.index)
             .fresh
             .iter()
-            .map(|f| (f.key.clone(), f.h.clone(), f.clustering))
+            .map(|f| (f.key.clone(), f.base.clone(), f.h.clone(), f.clustering))
             .collect()
+    }
+}
+
+impl RevisionDerived {
+    /// The kept results as a snapshot may carry them (see `export`).
+    pub(super) fn with_results<R>(&self, f: impl FnOnce(&cache::Cache<Option<Places>>) -> R) -> R {
+        f(&lock(&self.results))
     }
 }

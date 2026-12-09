@@ -133,6 +133,32 @@ impl Source {
         self.graph()
     }
 
+    /// Provisional (#513, ADR 0034 section 12): the derived data of the source's current graph as the text of a snapshot's `derived` object.
+    pub(crate) fn derived_export(
+        &self,
+        what: &crate::overview::DerivedExport,
+    ) -> Result<(String, crate::overview::ExportReport), String> {
+        let graph = self.graph();
+        self.derived().export_text(
+            &graph,
+            arqlet_model::ENGINE_VERSION,
+            &self.digest(),
+            self.revision,
+            what,
+        )
+    }
+
+    /// Provisional (#513): reads a snapshot's `derived` object into the derived data of the source's current graph, checked against the engine version
+    /// and the source's digest; the reason is the error, and nothing is applied then.
+    pub(crate) fn derived_import(
+        &self,
+        text: &str,
+    ) -> Result<crate::overview::ExportReport, String> {
+        let graph = self.graph();
+        self.derived()
+            .import_text(&graph, arqlet_model::ENGINE_VERSION, &self.digest(), text)
+    }
+
     /// The registered lenses, name to definition.
     pub fn lenses(&self) -> &std::collections::BTreeMap<String, Arc<LensDef>> {
         &self.lenses

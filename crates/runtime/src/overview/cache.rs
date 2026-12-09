@@ -25,6 +25,16 @@ pub(super) const MAX_BYTES: usize = 256 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Key(u64, u64);
 
+impl Key {
+    pub(super) fn parts(self) -> (u64, u64) {
+        (self.0, self.1)
+    }
+
+    pub(super) fn from_parts(a: u64, b: u64) -> Key {
+        Key(a, b)
+    }
+}
+
 pub(super) struct Hasher {
     a: u64,
     b: u64,
@@ -227,6 +237,15 @@ impl<P: Clone> Cache<P> {
                 .expect("an entry to drop");
             self.entries.remove(oldest);
         }
+    }
+
+    /// The kept results, least recently used first (what a snapshot may carry): key, overview, what a cut answer keeps beside it.
+    pub(super) fn entries(&self) -> Vec<(Key, &Overview, &P)> {
+        let mut all: Vec<&Entry<P>> = self.entries.iter().collect();
+        all.sort_by_key(|e| e.used);
+        all.into_iter()
+            .map(|e| (e.key, &e.overview, &e.places))
+            .collect()
     }
 
     pub(super) fn clear(&mut self) {
