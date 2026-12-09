@@ -6,120 +6,22 @@ use arqlet_runtime::shared_views::SharedViewStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn graph(tops: usize, mids: usize, leaves: usize) -> Value {
-    let mut nodes = Vec::new();
-    let mut edges = Vec::new();
-    for t in 0..tops {
-        nodes.push(json!({"id": format!("t{t}"), "kind": "dir", "label": format!("t{t}")}));
-        for m in 0..mids {
-            let mid = format!("t{t}/m{m}");
-            nodes
-                .push(json!({"id": mid, "kind": "dir", "label": mid, "parentId": format!("t{t}")}));
-            for l in 0..leaves {
-                nodes.push(json!({"id": format!("{mid}/n{l}"), "kind": "fn", "label": "n", "parentId": mid}));
-                edges.push(json!({"id": format!("{mid}/e{l}"), "kind": "call",
-                    "source": format!("{mid}/n{l}"), "target": format!("{mid}/n{}", (l + 1) % leaves)}));
-            }
-            if m > 0 {
-                edges.push(
-                    json!({"id": format!("{mid}/up"), "kind": "call", "source": format!("{mid}/n0"),
-                    "target": format!("t{t}/m{}/n1", m - 1)}),
-                );
-            }
-        }
-        edges.push(
-            json!({"id": format!("t{t}/x"), "kind": "call", "source": format!("t{t}/m0/n0"),
-            "target": format!("t{}/m0/n2", (t + 1) % tops)}),
-        );
-    }
-    edges.push(json!({"id": "self", "kind": "call", "source": "t0/m0/n0", "target": "t0/m0/n0"}));
-    edges.push(json!({"id": "par1", "kind": "call", "source": "t0/m0/n0", "target": "t1/m0/n0"}));
-    edges.push(json!({"id": "par2", "kind": "call", "source": "t0/m0/n0", "target": "t1/m0/n0"}));
-    edges.push(json!({"id": "back", "kind": "call", "source": "t1/m0/n0", "target": "t0/m0/n0"}));
-    json!({"nodes": nodes, "edges": edges})
-}
-
-/// Leaves grouped by their top folder, or by their top and mid folder.
-fn groups(by: usize) -> Value {
-    let g = graph(3, 3, 6);
-    let mut map = serde_json::Map::new();
-    for n in g["nodes"].as_array().unwrap() {
-        let id = n["id"].as_str().unwrap();
-        if id.contains("/n") {
-            let mut parts = id.split('/');
-            let (t, m) = (parts.next().unwrap(), parts.next().unwrap());
-            map.insert(
-                id.into(),
-                if by == 0 {
-                    json!([format!("g-{t}")])
-                } else {
-                    json!([format!("g-{t}"), format!("{t}-{m}")])
-                },
-            );
-        }
-    }
-    Value::Object(map)
-}
-
-fn request(options: Value, extra: Value) -> Value {
-    let mut r = json!({"op": "overview", "options": options});
-    for (k, v) in extra.as_object().unwrap() {
-        r[k] = v.clone();
-    }
-    r
-}
-
-fn ok(answer: Value) -> Value {
-    assert_eq!(answer["ok"], json!(true), "{answer}");
-    answer
-}
-
-fn text(mut answer: Value) -> String {
-    if answer["overview"]["version"]["epoch"].is_number() {
-        answer["overview"]["version"]["epoch"] = json!(0);
-    }
-    answer.to_string()
-}
-
-fn sequence(options: &Value) -> Vec<Value> {
-    let o = || options.clone();
-    let mut first = request(o(), json!({}));
-    first["graph"] = graph(3, 3, 6);
-    vec![
-        first,
-        request(o(), json!({})),
-        request(o(), json!({"focus": "t1/m1/n2"})),
-        request(o(), json!({"focus": "t1/m1/n2"})),
-        request(o(), json!({"focus": "t1/m1/n2"})),
-        request(o(), json!({"focus": "t2/m0/n1"})),
-        request(o(), json!({})),
-        request(o(), json!({"nodeBudget": 8})),
-        request(
-            o(),
-            json!({"start": {"carry": true}, "nodeBudget": 12, "expand": ["t0"]}),
-        ),
-        request(o(), json!({})),
-        request(o(), json!({"edgeData": true, "containerStats": true})),
-        request(o(), json!({"workBudget": 100000})),
-    ]
-}
+include!("overview_cases.rs");
 
 /// The same sequence in a session that keeps its index and results and in one that forgets both before every request, for options that
 /// give no clusters of their own, communities, satellites, hubs, and a lens's groups.
 #[test]
 fn answers_with_the_index_are_byte_identical_to_building_the_hierarchy_again() {
-    let all = [
-        json!({"communities": 0}),
-        json!({"communities": 4}),
-        json!({"communities": 4, "satellites": 0.3}),
-        json!({"communities": 0, "groups": groups(0)}),
-        json!({"communities": 0, "groups": groups(1), "compressGroups": true}),
-        json!({"communities": 4, "groups": groups(1), "hubs": {"minLinks": 3}}),
-    ];
-    for options in all {
+    let all = option_sets();
+    // Graphs with a bus given as data: the index is kept for the lens without groups only when the hierarchy shares the graph, and the answers are the same either way.
+    let cases = all
+        .iter()
+        .map(|o| (graph(3, 3, 6), o.clone(), false))
+        .chain(all.iter().map(|o| (graph_with_bus(), o.clone(), true)));
+    for (g, options, bus) in cases {
         let mut kept = OverviewSession::default();
         let mut forgetful = OverviewSession::default();
-        for (i, r) in sequence(&options).iter().enumerate() {
+        for (i, r) in sequence_on(g, &options).iter().enumerate() {
             let got = kept.run(r, 1);
             forgetful.drop_results();
             forgetful.derived().clear_index();
@@ -133,9 +35,42 @@ fn answers_with_the_index_are_byte_identical_to_building_the_hierarchy_again() {
             ok(got);
         }
         let (bases, fresh, hits, _) = kept.derived().index_stats();
-        assert_eq!(bases, 1, "{options}");
+        assert_eq!(bases, 1, "{options} bus {bus}");
         assert!(fresh <= 1, "{options}");
-        assert!(hits > 0, "the index was never used: {options}");
+        assert!(hits > 0, "the index was never used: {options} bus {bus}");
+    }
+}
+
+/// A request with a work budget that runs out is answered from what the budget allows and keeps no hierarchy of it: the index has the base and
+/// no clustered hierarchy, and an unbudgeted request after it answers what a session that never saw the budgeted one answers.
+#[test]
+fn a_hierarchy_cut_short_by_a_work_budget_is_not_kept() {
+    for options in [
+        json!({"communities": 4}),
+        json!({"communities": 4, "groups": groups(1)}),
+    ] {
+        let mut graph_request = request(options.clone(), json!({"workBudget": 1}));
+        graph_request["graph"] = graph(3, 3, 6);
+        let mut session = OverviewSession::default();
+        let cut = ok(session.run(&graph_request, 1));
+        assert_eq!(cut["overview"]["work"]["limited"], json!(true), "{cut}");
+        let (bases, fresh, _, _) = session.derived().index_stats();
+        assert_eq!(
+            (bases, fresh),
+            (1, 0),
+            "{options}: the fresh entry is stored"
+        );
+        // Not stored as a result either, so the next request lays out again.
+        assert_eq!(session.derived().result_stats().0, 0, "{options}");
+        let later = session.run(&request(options.clone(), json!({})), 1);
+        let mut other = OverviewSession::default();
+        let mut fresh_request = request(options.clone(), json!({}));
+        fresh_request["graph"] = graph(3, 3, 6);
+        let want = other.run(&fresh_request, 1);
+        assert_eq!(text(later), text(want), "{options}");
+        // The complete clustering is kept now (and a budgeted request that fits takes it).
+        let (_, fresh, _, _) = session.derived().index_stats();
+        assert_eq!(fresh, 1, "{options}");
     }
 }
 

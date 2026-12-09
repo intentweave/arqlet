@@ -6,7 +6,9 @@ from `/usr/bin/time -l`; then one line per phase or request with its marks).
 
 Machine: Apple M3, 8 cores, 16 GB, macOS (arm64), Rust `fast` profile (target/fast, no LTO), one thread. Data: the synthetic lens graph of
 `overview_floor` (three container levels, 1.5 edges per node, fixed seed; 40,000, 200,000 and 1,000,000 nodes), `nodeBudget: 2000`,
-`communities: 0`. Builds: "index" is this branch at `3d76e71c`; "base" is `origin/main` at `d2750834` (before the index, with the result
+`communities: 0`. Builds: "index" is the code of commit `3d76e71c` of this branch (the driver writes it into the `build` field of every `run` line; the results commit
+`a2ec9142` after it changes no code, and the review fixes after that, which check a loaded set more strictly, share the cached results by handle and
+widen the keys to 128 bits, were **not** measured again); "base" is `origin/main` at `d2750834` (before the index, with the result
 cache of #519), built from a separate worktree with the same profile.
 
 **The machine was not idle.** Load average before the runs (1, 5, 15 minutes): 22 to 24, 31 to 39, 50 to 58 for every run (other agents were
@@ -26,6 +28,12 @@ Not measured: WASM (no WASM timing was taken), carry and expand (only focus), an
 | of which hierarchy, focus #1 / #2 | 112 / 113 | 27 / 26 | 824 / 745 | 147 / 151 | 5,177 / 3,893 | 1,389 / 1,715 |
 | instructions retired (whole process) | 14.8 G | 12.6 G | 69.1 G | 57.5 G | 356.9 G | 296.9 G |
 | peak resident set, MB | 370 | 351 | 1,725 | 1,791 | 5,874 | 5,452 |
+
+Two figures are not better with the index. The identical request again is slower at 1M (884 against 1,274 ms; 40k 38 against 40, and 200k 247
+against 185 goes the other way, so with single runs under load this is within the noise of the machine, but it was not shown to be equal): a result-cache hit
+copies the stored answer, and the cache now sits behind a lock shared by the views. The peak resident set at 200k is higher (1,725 against 1,791 MB, 4 %) as the
+index (38.6 MB at 200k in section 2) stays in memory beside the graph; at 40k and 1M it was lower in these runs, which is again load and allocator
+noise, not a gain to claim.
 
 The cold first picture is not faster with the index: it builds the same hierarchy once, and the wall differences between base and index
 (200k: 2.3 against 1.2 s, 1M: 7.4 against 7.9 s) are load, as the retired instructions (about 15 to 17 % fewer for the whole process,

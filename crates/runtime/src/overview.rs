@@ -1091,12 +1091,12 @@ fn groups_digest(groups: &Value) -> Value {
     match groups {
         Value::String(s) if s.starts_with("g:") => groups.clone(),
         _ => {
+            // 128 bits (two lanes): the digest keys the hierarchy index, which every client of one source shares.
             let text = groups.to_string();
-            json!(format!(
-                "g:{}:{:016x}",
-                text.len(),
-                arqlet_model::ids::hash_id(&text)
-            ))
+            let mut hash = cache::Hasher::new();
+            hash.text(&text);
+            let (a, b) = hash.finish().parts();
+            json!(format!("g:{}:{a:016x}{b:016x}", text.len()))
         }
     }
 }
@@ -1226,8 +1226,7 @@ fn hierarchy_of(
         Some(base) => base,
         None => {
             let base = std::sync::Arc::new(build_base(graph, v)?);
-            derived.put_base(base_key.clone(), base.clone());
-            base
+            derived.put_base(base_key.clone(), base)
         }
     };
     // Hubs: left out of Louvain, so that one hub does not pull its container into one community.
@@ -1284,9 +1283,11 @@ fn hierarchy_of(
         std::sync::Arc::new(h)
     };
     // Only a complete clustering is kept: a hierarchy with containers the budget left unsplit is not the one a request without budget gets.
-    if !budget.exhausted {
-        derived.put_fresh(fresh_key, base_key, h.clone(), budget.clustering);
-    }
+    let h = if !budget.exhausted {
+        derived.put_fresh(fresh_key, base_key, h, budget.clustering)
+    } else {
+        h
+    };
     Ok((base.grouped.clone(), h, None))
 }
 
@@ -2349,7 +2350,11 @@ impl OverviewSession {
         }
         arqlet_model::clock::mark("cacheGet", t_get);
         let (mut overview, full) = match served {
-            Some(served) => served,
+            // The copy is made here, outside the lock of the derived data's results.
+            Some((o, p)) => (
+                std::sync::Arc::try_unwrap(o).unwrap_or_else(|a| (*a).clone()),
+                std::sync::Arc::try_unwrap(p).unwrap_or_else(|a| (*a).clone()),
+            ),
             None => {
                 let t = arqlet_model::clock::now();
                 let laid = lay_out(

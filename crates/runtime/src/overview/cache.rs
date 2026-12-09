@@ -12,6 +12,7 @@
 //! part of the session's memory. It never serves a refused request: the layout-version check runs before it is asked.
 use arqlet_model::Overview;
 use serde_json::Value;
+use std::sync::Arc;
 
 /// The most results a session keeps.
 pub(super) const MAX_ENTRIES: usize = 4;
@@ -165,8 +166,8 @@ pub(super) fn overview_bytes(o: &Overview) -> usize {
 
 struct Entry<P> {
     key: Key,
-    overview: Overview,
-    places: P,
+    overview: Arc<Overview>,
+    places: Arc<P>,
     bytes: usize,
     used: u64,
 }
@@ -193,7 +194,8 @@ impl<P> Default for Cache<P> {
 
 impl<P: Clone> Cache<P> {
     /// The result under `key`, as the layout would give it again, and marks it as the latest used.
-    pub(super) fn get(&mut self, key: Key) -> Option<(Overview, P)> {
+    /// Handed out as `Arc`s: the copy a caller makes of them is made outside any lock the cache sits behind.
+    pub(super) fn get(&mut self, key: Key) -> Option<(Arc<Overview>, Arc<P>)> {
         self.tick += 1;
         match self.entries.iter_mut().find(|e| e.key == key) {
             Some(e) => {
@@ -222,8 +224,8 @@ impl<P: Clone> Cache<P> {
         self.tick += 1;
         self.entries.push(Entry {
             key,
-            overview,
-            places,
+            overview: Arc::new(overview),
+            places: Arc::new(places),
             bytes,
             used: self.tick,
         });
@@ -240,11 +242,11 @@ impl<P: Clone> Cache<P> {
     }
 
     /// The kept results, least recently used first (what a snapshot may carry): key, overview, what a cut answer keeps beside it.
-    pub(super) fn entries(&self) -> Vec<(Key, &Overview, &P)> {
+    pub(super) fn entries(&self) -> Vec<(Key, Arc<Overview>, Arc<P>)> {
         let mut all: Vec<&Entry<P>> = self.entries.iter().collect();
         all.sort_by_key(|e| e.used);
         all.into_iter()
-            .map(|e| (e.key, &e.overview, &e.places))
+            .map(|e| (e.key, e.overview.clone(), e.places.clone()))
             .collect()
     }
 

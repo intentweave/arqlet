@@ -73,12 +73,20 @@ impl RevisionDerived {
         }
     }
 
-    pub(super) fn put_base(&self, key: String, base: Arc<Base>) {
+    /// Keeps `base` under `key` unless an entry exists: the first insert wins, and the entry kept is returned (the one to use).
+    pub(super) fn put_base(&self, key: String, base: Arc<Base>) -> Arc<Base> {
         let mut index = lock(&self.index);
         index.tick += 1;
         let used = index.tick;
-        index.bases.retain(|b| b.key != key);
-        index.bases.push(BaseEntry { key, base, used });
+        if let Some(b) = index.bases.iter_mut().find(|b| b.key == key) {
+            b.used = used;
+            return b.base.clone();
+        }
+        index.bases.push(BaseEntry {
+            key,
+            base: base.clone(),
+            used,
+        });
         while index.bases.len() > MAX_BASES {
             let oldest = index
                 .bases
@@ -89,6 +97,7 @@ impl RevisionDerived {
                 .expect("a base to drop");
             index.bases.remove(oldest);
         }
+        base
     }
 
     pub(super) fn fresh(&self, key: &str) -> Option<(Arc<Hierarchy>, u64)> {
@@ -109,15 +118,25 @@ impl RevisionDerived {
         }
     }
 
-    pub(super) fn put_fresh(&self, key: String, base: String, h: Arc<Hierarchy>, clustering: u64) {
+    /// Keeps `h` under `key` unless an entry exists: the first insert wins, and the hierarchy kept is returned (the one to use).
+    pub(super) fn put_fresh(
+        &self,
+        key: String,
+        base: String,
+        h: Arc<Hierarchy>,
+        clustering: u64,
+    ) -> Arc<Hierarchy> {
         let mut index = lock(&self.index);
         index.tick += 1;
         let used = index.tick;
-        index.fresh.retain(|f| f.key != key);
+        if let Some(f) = index.fresh.iter_mut().find(|f| f.key == key) {
+            f.used = used;
+            return f.h.clone();
+        }
         index.fresh.push(Fresh {
             key,
             base,
-            h,
+            h: h.clone(),
             clustering,
             used,
         });
@@ -131,13 +150,14 @@ impl RevisionDerived {
                 .expect("a hierarchy to drop");
             index.fresh.remove(oldest);
         }
+        h
     }
 
     /// The result of the layout phase under `key`, as the layout would give it again.
     pub(super) fn result(
         &self,
         key: cache::Key,
-    ) -> Option<(arqlet_model::Overview, Option<Places>)> {
+    ) -> Option<(Arc<arqlet_model::Overview>, Arc<Option<Places>>)> {
         lock(&self.results).get(key)
     }
 

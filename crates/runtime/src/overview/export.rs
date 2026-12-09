@@ -2,8 +2,9 @@
 //!
 //! The object holds what it was made from (`engine`, `digest`, `revision`), the index (per lens: the groups' nodes, the positions of the resolved
 //! edges, the hierarchies as columns) with a checksum of its decoded numbers and texts, and pictures (results of the layout phase of small
-//! requests). On load nothing is applied before every check passed: the engine version, the digest of the graph the source was opened with, the
+//! requests). On load nothing is applied before every check passed: the engine version, the digest of the source's graph as it is now (`Source::digest`; not `origin`), the
 //! shape of every part, the checksum. A set that fails any of them is read without its derived data and the answer says why.
+use super::derived::{MAX_BASES, MAX_FRESH};
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -203,25 +204,60 @@ fn hierarchy_data(
     }
 }
 
-/// A hierarchy from its columns on `graph` and the lens's group nodes, checked for shape: every index names a node of it, the columns agree in length.
+/// A hierarchy from its columns on `graph` and the lens's group nodes, checked for shape: every index names a node of it, the columns agree in length,
+/// no node is its own ancestor, the counts add up without overflow. The columns are untrusted (the checksum is not keyed): nothing here may panic,
+/// loop or allocate more than the columns themselves hold.
 fn hierarchy_of_data(
     d: HierarchyData,
     graph: &std::sync::Arc<Graph>,
     group_ids: &[String],
 ) -> Result<overview::Hierarchy, String> {
     let bad = |what: &str| format!("the index's hierarchy is not valid ({what})");
+    if d.ids_tail.len() > MAX_OVERVIEW_NODES {
+        return Err(bad("too many clusters"));
+    }
     let mut tail: Vec<String> = group_ids.to_vec();
     tail.extend(d.ids_tail);
     let n = graph.nodes.len() + tail.len();
-    if d.parent.len() != n || d.real > n || d.link_counts.len() != n + 1 {
+    // The nodes from the graph are the graph's and the lens's groups; the clusters the overview added come after them.
+    let real = graph.nodes.len() + group_ids.len();
+    if d.real != real || d.parent.len() != n || d.link_counts.len() != n + 1 {
         return Err(bad("lengths"));
     }
     let mut parent: Vec<Option<usize>> = Vec::with_capacity(n);
     for (i, &p) in d.parent.iter().enumerate() {
-        match p {
-            -1 => parent.push(None),
-            p if p >= 0 && (p as usize) < n && p as usize != i => parent.push(Some(p as usize)),
+        if p == -1 {
+            parent.push(None);
+            continue;
+        }
+        match usize::try_from(p) {
+            Ok(p) if p < n && p != i => parent.push(Some(p)),
             _ => return Err(bad("parent")),
+        }
+    }
+    // No cycle among the parents (the layout walks up from a node to its root): every node is on a chain that ends at a root.
+    // 0: not seen, 1: on the chain being walked, 2: known to end at a root.
+    let mut state = vec![0u8; n];
+    for start in 0..n {
+        let mut at = start;
+        loop {
+            match state[at] {
+                2 => break,
+                1 => return Err(bad("parent cycle")),
+                _ => state[at] = 1,
+            }
+            match parent[at] {
+                Some(p) => at = p,
+                None => break,
+            }
+        }
+        let mut at = start;
+        while state[at] == 1 {
+            state[at] = 2;
+            match parent[at] {
+                Some(p) => at = p,
+                None => break,
+            }
         }
     }
     if d.edges.len() % 2 != 0 || d.edges.iter().any(|&e| e as usize >= n) {
@@ -233,22 +269,32 @@ fn hierarchy_of_data(
         .map(|p| (p[0] as usize, p[1] as usize))
         .collect();
     let weights = match d.weights {
-        Some(w) if w.len() == edges.len() => w,
+        Some(w) if w.len() == edges.len() && w.iter().all(|w| w.is_finite()) => w,
         Some(_) => return Err(bad("weights")),
         None => vec![1.0; edges.len()],
     };
-    let total: usize = d.link_counts.iter().map(|&c| c as usize).sum();
-    if d.link_a.len() != total
-        || d.link_b.len() != total
-        || d.link_w.len() != total
+    // The counts are summed in u64 with a check (a sum of u32 may pass the 32 bits of a usize in WASM) and must name exactly the links there are.
+    let mut total: u64 = 0;
+    for &c in &d.link_counts {
+        total = total
+            .checked_add(u64::from(c))
+            .ok_or_else(|| bad("link counts"))?;
+    }
+    if total != d.link_a.len() as u64
+        || d.link_b.len() != d.link_a.len()
+        || d.link_w.len() != d.link_a.len()
         || d.link_a.iter().chain(&d.link_b).any(|&e| e as usize >= n)
+        || d.link_w.iter().any(|w| !w.is_finite())
     {
         return Err(bad("links"));
     }
     let mut links: Vec<Vec<(usize, usize, f64)>> = Vec::with_capacity(n + 1);
-    let mut at = 0;
+    let mut at = 0usize;
     for &count in &d.link_counts {
-        let end = at + count as usize;
+        let end = at
+            .checked_add(count as usize)
+            .filter(|&end| end <= d.link_a.len())
+            .ok_or_else(|| bad("link counts"))?;
         links.push(
             (at..end)
                 .map(|k| (d.link_a[k] as usize, d.link_b[k] as usize, d.link_w[k]))
@@ -274,6 +320,46 @@ fn hierarchy_of_data(
         links,
         real: d.real,
     })
+}
+
+/// Whether `key` is the key of a hierarchy index entry of the lens `base_key` names: the hierarchy key (`hierarchy_key`) is an object whose
+/// groups and compressGroups are the ones of the base's key, so a hierarchy cannot be filed under the key of another lens.
+fn fresh_key_names_base(key: &str, base_key: &str) -> bool {
+    let (Ok(k), Ok(b)) = (
+        serde_json::from_str::<Value>(key),
+        serde_json::from_str::<Value>(base_key),
+    ) else {
+        return false;
+    };
+    let (Some(k), Some(b)) = (k.as_object(), b.as_object()) else {
+        return false;
+    };
+    [
+        "communities",
+        "satellites",
+        "groups",
+        "compressGroups",
+        "hubs",
+    ]
+    .iter()
+    .all(|f| k.contains_key(*f))
+        && b.len() == 2
+        && k.get("groups") == b.get("groups")
+        && k.get("compressGroups") == b.get("compressGroups")
+}
+
+/// Whether `key` is a base key as `hierarchy_of` writes it: an object of the groups (absent or a digest `g:...`) and compressGroups.
+fn base_key_valid(key: &str) -> bool {
+    let Ok(Value::Object(b)) = serde_json::from_str::<Value>(key) else {
+        return false;
+    };
+    b.len() == 2
+        && b.contains_key("compressGroups")
+        && match b.get("groups") {
+            Some(Value::Null) => true,
+            Some(Value::String(g)) => g.starts_with("g:"),
+            _ => false,
+        }
 }
 
 /// A digest of the decoded index (numbers and texts, in order), 128 bits.
@@ -348,10 +434,22 @@ fn places_data(p: &Places) -> Option<PlacesData> {
     })
 }
 
-fn places_of_data(d: PlacesData) -> Result<Places, String> {
-    let bad = || "a picture's places are not valid".to_string();
-    if d.x.len() != d.at.len() || d.y.len() != d.at.len() || d.r.len() != d.at.len() {
-        return Err(bad());
+/// The places of a picture, checked: `n` is the count of the hierarchy's nodes (at most twice the nodes an overview takes, for the clusters), `at` strictly
+/// increasing and below `n`, the columns as long as `at`. `shown` is the number of nodes the picture's overview shows.
+fn places_of_data(d: PlacesData, shown: usize) -> Result<Places, String> {
+    let bad = |what: &str| format!("a picture's places are not valid ({what})");
+    if d.n > 2 * MAX_OVERVIEW_NODES || d.n < shown {
+        return Err(bad("size"));
+    }
+    if d.at.len() > d.n
+        || d.x.len() != d.at.len()
+        || d.y.len() != d.at.len()
+        || d.r.len() != d.at.len()
+    {
+        return Err(bad("lengths"));
+    }
+    if !d.at.windows(2).all(|w| w[0] < w[1]) || d.at.last().is_some_and(|&i| i as usize >= d.n) {
+        return Err(bad("positions"));
     }
     let mut p = Places {
         x: vec![0.; d.n],
@@ -360,14 +458,27 @@ fn places_of_data(d: PlacesData) -> Result<Places, String> {
     };
     for (k, &i) in d.at.iter().enumerate() {
         let i = i as usize;
-        if i >= d.n {
-            return Err(bad());
-        }
         p.x[i] = d.x[k];
         p.y[i] = d.y[k];
         p.r[i] = d.r[k];
     }
     Ok(p)
+}
+
+/// The columns of a picture's overview agree with its ids (an answer is read by index, and this one comes from a snapshot).
+fn picture_valid(o: &Overview) -> bool {
+    let n = o.ids.len();
+    n <= 2 * MAX_OVERVIEW_NODES
+        && o.labels.len() == n
+        && o.parent.len() == n
+        && o.x.len() == n
+        && o.y.len() == n
+        && o.r.len() == n
+        && o.kind.len() == n
+        && o.kind.iter().all(|&k| (k as usize) < o.kinds.len())
+        && o.parent.iter().all(|&p| p >= -1 && (p as i128) < n as i128)
+        && o.edges.len() % 2 == 0
+        && o.edges.iter().all(|&e| (e as usize) < n)
 }
 
 /// What an export left out, for the host to read.
@@ -440,13 +551,15 @@ impl RevisionDerived {
         });
         let mut pictures = Vec::new();
         if what.pictures {
-            self.with_results(|results| {
-                for (key, overview, places) in results.entries() {
+            // The entries are taken first (shared handles): serialising does not hold the lock of the results.
+            let entries = self.with_results(|results| results.entries());
+            {
+                for (key, overview, places) in &entries {
                     if !what.whole && overview.ids.len() > what.node_budget {
                         report.pictures_left_out += 1;
                         continue;
                     }
-                    let places = match places {
+                    let places = match &**places {
                         None => None,
                         Some(p) => match places_data(p) {
                             Some(d) => Some(d),
@@ -459,11 +572,11 @@ impl RevisionDerived {
                     let (a, b) = key.parts();
                     pictures.push(PictureData {
                         key: [format!("{a:016x}"), format!("{b:016x}")],
-                        overview: overview.clone(),
+                        overview: (**overview).clone(),
                         places,
                     });
                 }
-            });
+            }
             report.pictures = pictures.len();
         }
         let snapshot = Snapshot {
@@ -478,7 +591,7 @@ impl RevisionDerived {
     }
 
     /// Reads the `derived` object of a snapshot into this revision's derived data. Checks, in this order, the engine version, the digest of the graph (`digest`: the
-    /// source's own, of the graph it was opened with), the shape of every part and the index's checksum; **nothing is applied unless all of them hold**, and the
+    /// source's own, of the graph it holds now), the shape of every part and the index's checksum; **nothing is applied unless all of them hold**, and the
     /// reason is the error. `Ok` says what was taken.
     pub fn import_text(
         &self,
@@ -510,7 +623,20 @@ impl RevisionDerived {
                     "the index does not match its checksum (the snapshot is damaged)".into(),
                 );
             }
+            if index.bases.len() > MAX_BASES || index.fresh.len() > MAX_FRESH {
+                return Err("the index holds more entries than an index keeps".into());
+            }
             for b in index.bases {
+                if !base_key_valid(&b.key) {
+                    return Err("the index's base has a key that is not a lens key".into());
+                }
+                if b.given < graph.nodes.len() || b.given > graph.nodes.len() + b.grouped.tail.len()
+                {
+                    return Err("the index's base has an impossible node count".into());
+                }
+                if b.grouped.tail.len() > MAX_OVERVIEW_NODES {
+                    return Err("the index's base has too many group nodes".into());
+                }
                 if b.grouped
                     .resolved
                     .iter()
@@ -542,6 +668,11 @@ impl RevisionDerived {
                 let Some((_, base)) = bases.iter().find(|(k, _)| *k == f.base) else {
                     return Err("the index's hierarchy names a base it lacks".into());
                 };
+                if !fresh_key_names_base(&f.key, &f.base) {
+                    return Err(
+                        "the index's hierarchy has a key that does not name its base".into(),
+                    );
+                }
                 let h = match (f.same_as_base, f.hierarchy) {
                     (Some(same), None) if same == f.base => base.h.clone(),
                     (None, Some(h)) => {
@@ -549,7 +680,14 @@ impl RevisionDerived {
                             return Err("the index's base shares no graph".into());
                         };
                         let group_ids: Vec<String> = tail.iter().map(|n| n.id.clone()).collect();
-                        Arc::new(hierarchy_of_data(h, graph, &group_ids)?)
+                        let h = hierarchy_of_data(h, graph, &group_ids)?;
+                        // The edges are the base's (the clusters add nodes, never edges).
+                        if h.edges != base.h.edges || h.weights != base.h.weights {
+                            return Err(
+                                "the index's hierarchy has other edges than its base".into()
+                            );
+                        }
+                        Arc::new(h)
                     }
                     _ => return Err("the index's hierarchy is neither a base nor columns".into()),
                 };
@@ -566,7 +704,11 @@ impl RevisionDerived {
             ) else {
                 return Err("a picture's key is not valid".into());
             };
-            let places = p.places.map(places_of_data).transpose()?;
+            if !picture_valid(&p.overview) {
+                return Err("a picture's overview is not valid".into());
+            }
+            let shown = p.overview.ids.len();
+            let places = p.places.map(|d| places_of_data(d, shown)).transpose()?;
             let bytes =
                 cache::overview_bytes(&p.overview) + places.as_ref().map_or(0, Places::heap_bytes);
             pictures.push((cache::Key::from_parts(a, b), p.overview, places, bytes));
@@ -582,5 +724,172 @@ impl RevisionDerived {
             self.put_result(key, overview, places, bytes);
         }
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overview::OverviewSession;
+    use serde_json::json;
+
+    fn graph() -> Arc<Graph> {
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for t in 0..3 {
+            nodes.push(json!({"id": format!("t{t}"), "kind": "dir", "label": "t"}));
+            for l in 0..60 {
+                nodes.push(json!({"id": format!("t{t}/n{l}"), "kind": "fn", "label": "n", "parentId": format!("t{t}")}));
+                edges.push(json!({"id": format!("t{t}/e{l}"), "kind": "call", "source": format!("t{t}/n{l}"), "target": format!("t{t}/n{}", (l + 1) % 60)}));
+            }
+            edges.push(json!({"id": format!("x{t}"), "kind": "call", "source": format!("t{t}/n0"), "target": format!("t{}/n3", (t + 1) % 3)}));
+        }
+        Arc::new(serde_json::from_value(json!({"nodes": nodes, "edges": edges})).unwrap())
+    }
+
+    /// A derived object a session of `graph` produced (index with a clustered hierarchy, and pictures with places), as a decoded snapshot.
+    fn made() -> (Arc<Graph>, Snapshot) {
+        let graph = graph();
+        let derived = Arc::new(RevisionDerived::default());
+        let mut session = OverviewSession::default();
+        for extra in [json!({}), json!({"nodeBudget": 4})] {
+            let mut r = json!({"op": "overview", "options": {"communities": 10}});
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            let answer =
+                session.run_arc_derived(&r, Some((graph.clone(), Some(derived.clone()))), 1, None);
+            assert_eq!(answer["ok"], json!(true), "{answer}");
+        }
+        let what = DerivedExport {
+            index: true,
+            pictures: true,
+            node_budget: 100_000,
+            whole: true,
+        };
+        let (text, _) = derived.export_text(&graph, "e", "d", 1, &what).unwrap();
+        (graph, serde_json::from_str(&text).unwrap())
+    }
+
+    fn load(graph: &Arc<Graph>, mut snapshot: Snapshot) -> Result<ExportReport, String> {
+        if let Some(index) = snapshot.index.as_mut() {
+            // A valid checksum: the checksum is not keyed, so a crafted set can carry one.
+            index.check = check_of(&index.bases, &index.fresh);
+        }
+        let text = serde_json::to_string(&snapshot).unwrap();
+        RevisionDerived::default().import_text(graph, "e", "d", &text)
+    }
+
+    fn refused(what: &str, change: impl FnOnce(&mut Snapshot)) {
+        let (graph, mut snapshot) = made();
+        change(&mut snapshot);
+        let reason = load(&graph, snapshot).expect_err(what);
+        assert!(!reason.is_empty(), "{what}");
+    }
+
+    #[test]
+    fn what_the_session_made_loads() {
+        let (graph, snapshot) = made();
+        let index = snapshot.index.as_ref().unwrap();
+        assert!(!index.fresh.is_empty());
+        assert!(snapshot.pictures.iter().any(|p| p.places.is_some()));
+        load(&graph, snapshot).unwrap();
+    }
+
+    #[test]
+    fn a_parent_cycle_is_refused() {
+        refused("cycle", |s| {
+            let p = &mut s.index.as_mut().unwrap().bases[0].hierarchy.parent;
+            p[0] = 1;
+            p[1] = 0;
+        });
+        refused("self parent", |s| {
+            s.index.as_mut().unwrap().bases[0].hierarchy.parent[2] = 2;
+        });
+        refused("cycle in a fresh hierarchy", |s| {
+            let f = s
+                .index
+                .as_mut()
+                .unwrap()
+                .fresh
+                .iter_mut()
+                .find(|f| f.hierarchy.is_some())
+                .expect("a clustered hierarchy");
+            let p = &mut f.hierarchy.as_mut().unwrap().parent;
+            p[3] = 4;
+            p[4] = 5;
+            p[5] = 3;
+        });
+    }
+
+    #[test]
+    fn wrapping_link_counts_and_bad_columns_are_refused() {
+        refused("counts wrap", |s| {
+            let h = &mut s.index.as_mut().unwrap().bases[0].hierarchy;
+            for c in h.link_counts.iter_mut() {
+                *c = u32::MAX;
+            }
+        });
+        refused("counts exceed the links", |s| {
+            let h = &mut s.index.as_mut().unwrap().bases[0].hierarchy;
+            h.link_counts[0] += 1;
+        });
+        refused("real", |s| {
+            s.index.as_mut().unwrap().bases[0].hierarchy.real += 1
+        });
+        refused("given", |s| {
+            s.index.as_mut().unwrap().bases[0].given = usize::MAX
+        });
+        refused("parent out of range", |s| {
+            s.index.as_mut().unwrap().bases[0].hierarchy.parent[0] = i64::MAX;
+        });
+        refused("nan weight", |s| {
+            s.index.as_mut().unwrap().bases[0].hierarchy.link_w[0] = f64::NAN;
+        });
+    }
+
+    #[test]
+    fn a_key_that_does_not_name_its_hierarchy_is_refused() {
+        refused("fresh key of another lens", |s| {
+            let f = &mut s.index.as_mut().unwrap().fresh[0];
+            let mut k: Value = serde_json::from_str(&f.key).unwrap();
+            k["groups"] = json!("g:1:00000000000000000000000000000000");
+            f.key = k.to_string();
+        });
+        refused("fresh key is not a key", |s| {
+            s.index.as_mut().unwrap().fresh[0].key = "x".into();
+        });
+        refused("base key is not a lens key", |s| {
+            s.index.as_mut().unwrap().bases[0].key = "{}".into();
+        });
+    }
+
+    fn places(s: &mut Snapshot) -> &mut PlacesData {
+        s.pictures
+            .iter_mut()
+            .find_map(|p| p.places.as_mut().filter(|p| p.at.len() > 1))
+            .expect("a picture with places")
+    }
+
+    #[test]
+    fn places_that_are_not_places_are_refused() {
+        refused("huge n", |s| places(s).n = usize::MAX / 2);
+        refused("n below the shown nodes", |s| places(s).n = 1);
+        refused("decreasing at", |s| places(s).at.reverse());
+        refused("repeated at", |s| {
+            let p = places(s);
+            p.at[1] = p.at[0];
+        });
+        refused("at out of range", |s| {
+            let p = places(s);
+            let n = p.n as u32;
+            *p.at.last_mut().unwrap() = n;
+        });
+        refused("short columns", |s| {
+            places(s).x.pop();
+        });
+        refused("overview columns", |s| {
+            s.pictures[0].overview.x.pop();
+        });
     }
 }
