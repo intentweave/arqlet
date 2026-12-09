@@ -798,7 +798,7 @@ pub(crate) fn stage(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, S
 /// Provisional (#349): the patch applied to the whole graph of a bounded view (`Staged::source` is the new whole graph).
 /// The whole-graph path: the structure the snapshot keeps is the selection's.
 fn stage_bounded(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
-    let mut whole = snapshot.clone();
+    let mut whole = phases::time("stage.snapshot_clone", || snapshot.clone());
     whole.source_graph = whole.full_graph.take();
     whole.structure = None;
     whole.source_bounded = None;
@@ -875,27 +875,32 @@ pub(crate) fn lay_out_bounded(
     laid: Laid,
 ) -> Result<Snapshot, String> {
     let full = laid.source.clone();
-    let view = restrict(&full, selection);
+    let view = phases::time("layout.restrict", || restrict(&full, selection));
     let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    let before: BTreeSet<&str> = old.edges.iter().map(|e| e.id.as_str()).collect();
-    let after: BTreeSet<&str> = view.edges.iter().map(|e| e.id.as_str()).collect();
-    let changed = before.symmetric_difference(&after).count()
-        + re_ended
-            .iter()
-            .filter(|id| before.contains(id.as_str()) && after.contains(id.as_str()))
-            .count();
-    let mut result = lay_out(
-        snapshot,
-        Laid {
-            source: Arc::new(view),
-            structure: None,
-            edges: EdgeCounts {
-                changed,
-                before: before.len(),
+    let (changed, before_len) = phases::time("layout.edge_share", || {
+        let before: BTreeSet<&str> = old.edges.iter().map(|e| e.id.as_str()).collect();
+        let after: BTreeSet<&str> = view.edges.iter().map(|e| e.id.as_str()).collect();
+        let changed = before.symmetric_difference(&after).count()
+            + re_ended
+                .iter()
+                .filter(|id| before.contains(id.as_str()) && after.contains(id.as_str()))
+                .count();
+        (changed, before.len())
+    });
+    let mut result = phases::time("layout.view", || {
+        lay_out(
+            snapshot,
+            Laid {
+                source: Arc::new(view),
+                structure: None,
+                edges: EdgeCounts {
+                    changed,
+                    before: before_len,
+                },
+                ..laid
             },
-            ..laid
-        },
-    )?;
+        )
+    })?;
     result.source_bounded = Some(full.nodes.len());
     result.view_limit = snapshot.view_limit;
     result.full_graph = Some(full);
@@ -1369,7 +1374,7 @@ fn patched_whole_of(
     omitted_before: usize,
     patch: &GraphPatch,
 ) -> Result<(Graph, usize, BTreeSet<String>, Vec<String>), String> {
-    let mut graph = base.clone();
+    let mut graph = phases::time("stage.whole.clone", || base.clone());
     // Changes in place (#292) come first: removals then see the tree and the ends as changed.
     apply_changes(&mut graph, patch)?;
     // Removals: the named nodes with everything below them, the edges at them, and the named edges. The sets of ids a
@@ -1488,7 +1493,7 @@ fn patched_whole_of(
     }
     // Provisional (ADR 0022 §5b): the memberships changed by dimension and group; validated with the graph below.
     graph.memberships = patched_memberships(&graph.memberships, patch)?;
-    validate(&graph)?;
+    phases::time("stage.whole.validate", || validate(&graph))?;
     // The lists grew by pushes and extensions: trimmed, as the import trims the source graph it keeps (#263).
     graph.shrink_to_fit();
     Ok((graph, omitted, removed, dropped_edges))

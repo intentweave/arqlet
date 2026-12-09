@@ -2029,9 +2029,11 @@ impl EngineSession {
                     .map(|n| n.id.clone())
                     .collect(),
             };
-            crate::patch::lay_out_bounded(snapshot, &selection, pending.edges.re_ended(), laid)?
+            crate::patch::phases::time("patch.layout", || {
+                crate::patch::lay_out_bounded(snapshot, &selection, pending.edges.re_ended(), laid)
+            })?
         } else {
-            crate::patch::lay_out(snapshot, laid)?
+            crate::patch::phases::time("patch.layout", || crate::patch::lay_out(snapshot, laid))?
         };
         // The snapshot before it and the pending set are handed back, for a caller that may have to undo the layout.
         let before = self.snapshot.replace(result);
@@ -2147,7 +2149,9 @@ impl EngineSession {
                 Some(given) if whole.is_some_and(|w| w.edges.len() == given.edges_before) => {
                     (*given).clone()
                 }
-                _ => crate::patch::stage(current, &patch)?,
+                _ => crate::patch::phases::time("patch.stage", || {
+                    crate::patch::stage(current, &patch)
+                })?,
             }
         };
         if let Some(log) = self.staging_out.as_mut() {
@@ -2184,14 +2188,16 @@ impl EngineSession {
                     .map(|n| n.id.clone())
                     .collect()
             });
-            left_out = crate::patch::next_selection(
-                selection,
-                &staged.removed,
-                &staged.nodes_added,
-                &staged.nodes_moved,
-                &staged.source,
-                snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT),
-            );
+            left_out = crate::patch::phases::time("patch.selection", || {
+                crate::patch::next_selection(
+                    selection,
+                    &staged.removed,
+                    &staged.nodes_added,
+                    &staged.nodes_moved,
+                    &staged.source,
+                    snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT),
+                )
+            });
         }
         snapshot.omitted_unresolved_edges =
             patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
@@ -2900,18 +2906,21 @@ impl EngineSession {
                         .as_ref()
                         .is_some_and(|s| s.full_graph.is_none())
                     && (!has_payload || self.content.refusal(&v["payload"]).is_ok())));
-        let (snapshot, columns, pending, content) = if bare {
-            (SnapSlot::default(), None, None, None)
-        } else if light {
-            (SnapSlot::default(), None, None, Some(self.content.clone()))
-        } else {
-            (
-                self.snapshot.clone(),
-                self.columns.clone(),
-                self.pending.clone(),
-                Some(self.content.clone()),
-            )
-        };
+        let (snapshot, columns, pending, content) =
+            crate::patch::phases::time("change.rollback", || {
+                if bare {
+                    (SnapSlot::default(), None, None, None)
+                } else if light {
+                    (SnapSlot::default(), None, None, Some(self.content.clone()))
+                } else {
+                    (
+                        self.snapshot.clone(),
+                        self.columns.clone(),
+                        self.pending.clone(),
+                        Some(self.content.clone()),
+                    )
+                }
+            });
         let result = (|| -> Result<Value, String> {
             let mut answer = if has_patch {
                 let mut request = json!({"op": "patch", "patch": v["patch"].clone()});
