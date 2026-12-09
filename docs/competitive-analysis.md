@@ -464,7 +464,34 @@ Run on an idle machine (`benchmarks/README.md`); any failure or timeout is a fin
 4. **Render**: sigma.js and our WebGL overview frame budget at 100k and 1M.
 5. Only then, licensed evaluation of yFiles from-sketch on the same chains, if steps 1 and 2 leave a gap to a vendor result.
 
-### 8.5 Measured store baseline (#452 step 3, 2026-12-08)
+### 8.5 First baseline (2026-12-08, issue #452 steps 1 and 2): measured
+
+Measured on one Apple M3 (shared machine, load recorded per row; the toggle series 12k collapsed, 12k open1, 24k collapsed and 24k open1 ran above load 4 and are marked indicative; rows come from two runs, revisions `ed720f5` and `61a8b48`, listed in the results file). Details, pins, options, load and every row:
+[`oracle-stability-20261208.md`](../benchmarks/results/oracle-stability-20261208.md) (step 1) and
+[`oracle-quality-20261208.md`](../benchmarks/results/oracle-quality-20261208.md) (step 2); drivers `benchmarks/eval/oracle-stability.mjs`, `oracle-quality.mjs`,
+`oracle-lib.mjs` and `crates/runtime/examples/oracle_chain.rs`.
+
+- **Run:** elk-rs (`@openedges/elk-layout` 0.12.1) fresh and in ELK's interactive mode (exact options in the results file), elkjs 0.12.0 (step 2), and Arqlet in its modes
+  (default with `localToggleAuto`, `localToggle` + `localToggleWiden`, `localPatch`, full-layout control).
+- **Not run:** Graphviz dot (not installed; no system package installed), MSAGL (no .NET runtime), OGDF (not built; GPL, separate process only), yFiles (no licence). These stay
+  "preliminary" below.
+- **Step 1, stability (numbers, not a gate):** where a local path runs, it keeps the drawing: `localPatch` keeps 74 to 81 % of the unchanged nodes in exactly the same place
+  against 35 to 48 % for the default patch path and 28 to 47 % for fresh elk-rs, with a median step of 89 ms to 940 ms against 0.7 s to 6.4 s; declines (10 to 14 of 50 writes)
+  cost a full layout. In toggle chains at 12k the local paths keep 29 to 30 % exactly (full layout 14 to 26 %) at a median of 34 to 59 ms against 0.5 to 0.65 s; at 24k the rule `localToggleAuto`
+  leaves most steps to the full layout. In this configuration (the options and input positions of the results file) ELK interactive does not return its own output in an identity check
+  (0 % of the nodes), and elk-rs interactive keeps 0 to 10 % in the chains; elkjs interactive keeps 15 to 40 % exactly in the 3k and 12k toggle chains (in 12k open1 more than the local paths, at 0.9 s per
+  step against 59 ms). It was not shown that no ELK configuration keeps positions. Without the steps where `localPatch` only kept the drawing for a property write the `localPatch` share is 64 to 77 %.
+  Rank flips are about 0 for every engine.
+- **Step 2, time and quality by view size (307 to 12 865 nodes, no timeout at 120 s):** process wall time against process wall time, Arqlet takes 0.8 times elk-rs at 307 nodes, 1.25 at 926 and 1.7 to 1.8
+  at 2 521 to 12 865 nodes; elkjs takes 4.9 to 6.0 times elk-rs. Layout time only (ELK `layout()` against Arqlet's process wall time): elk-rs is 1.8 to 2.0 times faster, elkjs 4.9 to 8.4 times slower than elk-rs; crossings are within 0.5 % at 8k and 13k nodes (Arqlet 17 to 22 % fewer at 307 and 926 nodes), Arqlet has 2 to 14 % more bends and 1.9 to 4.0 times the area of ELK on the synthetic views;
+  0 line-node hits for all. Peak memory at 12 865 nodes: 1.5 GB (Arqlet), 0.9 GB (elk-rs), 2.5 GB (elkjs).
+- **What this changes in section 9:** nothing is decided. The measurement supports the observation that area is the largest quality gap to ELK and that local paths give the stability
+  that fresh ELK, and ELK interactive as configured, do not; whether a vendor or another engine would do better remains unmeasured (dot, MSAGL, OGDF, yFiles). The build, buy or adapt table stays
+  preliminary; any recommendation needs an ADR.
+- **Limits of the baseline:** one machine, one synthetic graph family, one seed per chain (the stability shares are one sample, not a distribution); Arqlet and ELK use different default spacings and no ports (listed in the step 2 file); Arqlet's time is process wall time (JSON included) in step 2 and in-process time in step 1; peak memory is the
+  process peak; the 39 small benchmark views are not like-for-like (Arqlet uses the strategies of the data, ELK only layered).
+
+### 8.6 Measured store baseline (#452 step 3, 2026-12-08)
 
 Indicative: one shared machine under load (1-minute load 5 to 35 during the series, 55 to 88 before it), Apple M3, release build of `@arqlet/node` 0.14.1, flat synthetic graphs of 100k and 1M nodes (1.5 N edges, seeded), no containment. Results, versions, licences, caveats and every number: [oracle-stores-20261208.md](../benchmarks/results/oracle-stores-20261208.md) with the raw lines beside it; drivers in `benchmarks/eval/oracle-stores/`. Stores that ran: Arqlet's model store (A), LadybugDB 0.23.1, DuckDB 2.0.1 (SQL) and with DuckPGQ, Grafeo 0.6.2, GraphQLite 0.12.0, Relate 1.6.0, SQLite 3.53 (relational floor). Kuzu was not evaluated. The `examples/cypher/` conformance cases were not run on the external stores (kinds are labels there, properties in the shared layout); the nine scale cases agree by result hash in every store that ran them.
 
@@ -480,14 +507,14 @@ What this says: on pure database tasks Arqlet's store is competitive for anchore
 
 ## 9. Preliminary build, buy or adapt per area
 
-**Preliminary, desk research only, except the query store row, which has a measured baseline in 8.5 (indicative). Revisit the other rows after section 8.**
+**Preliminary, desk research only. Measurements of 2026-12-08 cover layout stability, time and quality against ELK (section 8.5) and the query store row (section 8.6, indicative); nothing else here is measured. Revisit after the remaining oracle steps.**
 
 | Area | Preliminary position | Risks and open points |
 |---|---|---|
 | Layout (layered, nested, ports) | **Keep building**, keep ELK and elk-rs as reference and as an optional adapter (`elkLayout` exists). **Buy** is only yFiles, and only if the stability measurement shows a large gap; **adapt** candidates are limited by licence: ELK (EPL, port the ideas not the code) and MSAGL (MIT, .NET). OGDF is GPL, so it is a reference only. | Our crossings trail ELK by about 20 % (`docs/comparison.md`); yFiles' stable incremental behaviour is unmeasured by us; a vendor engine would break WASM, three-mode and determinism rules (cross-platform parity). |
 | Routing | **Keep building**; study libavoid-style incremental routing over a shared obstacle index and the HOLA papers; no library found that fits WASM, determinism and our constraints. | Routing is the largest measured cost in patches; libavoid is LGPL [R], so reading it is allowed but copying is not without the notice process. |
 | Visualization and renderer | **Adapt or reuse as host renderer**: keep our scene as the contract and allow sigma.js or G6 as optional renderers for overview scenes; do not depend on KeyLines, ReGraph, Ogma or NVL (closed or tied to a database). | Large-scene frame budget unmeasured; dual renderers double the test surface; yFiles/KeyLines would be a full replacement, not a part. |
-| Query store (measured in 8.5, indicative) | **Keep our read layer** (it runs in place on the model); consider **LadybugDB** (MIT, the Kuzu line under a new name, Cypher, columnar storage, vector index) as the first optional backing store behind the adapter, and as a second oracle, once its maturity is checked; **Grafeo** (Apache-2.0, Rust, WASM) as oracle or backing store; Kuzu 0.11.3 only as a measured reference; DuckPGQ only as an analytical store. Do not take Memgraph, FalkorDB or Neo4j as dependencies (BSL, SSPL, GPL). | Measured (8.5): our store is in the range of the external stores on anchored reads and far behind a columnar store on scans and aggregations; the decision between keeping it as the only store and a store plus a context cache is open (ADR needed). Grafeo is young and self-benchmarked; Kuzu's upstream is archived; a second Cypher semantics increases the oracle burden; ADR 0021's guard and limits must still apply. |
+| Query store (measured in 8.6, indicative) | **Keep our read layer** (it runs in place on the model); consider **LadybugDB** (MIT, the Kuzu line under a new name, Cypher, columnar storage, vector index) as the first optional backing store behind the adapter, and as a second oracle, once its maturity is checked; **Grafeo** (Apache-2.0, Rust, WASM) as oracle or backing store; Kuzu 0.11.3 only as a measured reference; DuckPGQ only as an analytical store. Do not take Memgraph, FalkorDB or Neo4j as dependencies (BSL, SSPL, GPL). | Measured (8.6): our store is in the range of the external stores on anchored reads and far behind a columnar store on scans and aggregations; the decision between keeping it as the only store and a store plus a context cache is open (ADR needed). Grafeo is young and self-benchmarked; Kuzu's upstream is archived; a second Cypher semantics increases the oracle burden; ADR 0021's guard and limits must still apply. |
 | Persistence and adapters | **Build** the adapter seam (write-through, ADR 0039) so that any store can sit behind it; the store choice is then a plug-in decision. | No competitor offers our change-stream protocol, so there is nothing to buy; an adapter per store is a cost; ADR 0023 and 0032 remain the design. |
 | Overview at 1M | **Build on known algorithms** (multilevel force, community containment); evaluate G6's WASM and graphology FA2 as references for time and quality. **Adapt cosmos.gl** (MIT) as an optional GPU renderer and as the force layout for embedding maps and organic overview regions, not as the layout of record (GPU float math is not bit-reproducible [R]). | Quality of overview layouts is subjective; needs a metric. cosmos.gl's scale claims are unmeasured, its many-body method is unknown, WebGL 2 only; Cosmograph proper is non-commercial. |
 | Semantic search and unstructured data | See 10.6: **build** exact similarity and the hybrid spelling in the Cypher layer, **adapt** host-side indexes (Ladybug, Grafeo, pgvector, usearch), embeddings and extraction stay outside the core. | Determinism of approximate indexes; an ADR is needed (10.7). |
