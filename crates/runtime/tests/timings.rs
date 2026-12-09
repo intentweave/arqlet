@@ -65,6 +65,7 @@ fn timings_are_reported_on_request_and_change_nothing_else() {
     // In the same test, and in a binary of its own (crates/runtime/Cargo.toml): the times are collected in one place for
     // the process, so two tests at once would mix them.
     elk_layout_reports_translation_and_single_pass_phases();
+    commit_phases_appear_only_with_timings();
 }
 
 /// #152: an `elkLayout` request reports its translation and the single-pass phases, and a refinement on request apart.
@@ -94,4 +95,48 @@ fn elk_layout_reports_translation_and_single_pass_phases() {
     );
     assert!(plain.get("timings").is_none());
     assert_eq!(plain["ok"], true);
+}
+
+/// #497: `timings: true` puts a batch commit's phases into the top-level `timings` (`batchNet`, `batchChange`); without the flag
+/// the answer has no `timings` and is the same bytes every time. Here, not in `batch.rs`: it needs the process's clock.
+fn commit_phases_appear_only_with_timings() {
+    use arqlet_runtime::engine_session::EngineSession;
+    let graph: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/fixtures/small.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let commit_with = |timings: bool| -> Value {
+        let mut s = EngineSession::new();
+        let run = |s: &mut EngineSession, request: Value| -> Value {
+            let answer: Value = serde_json::from_str(&s.run(&request.to_string())).unwrap();
+            assert_eq!(answer["ok"], true, "{answer}");
+            answer
+        };
+        run(
+            &mut s,
+            json!({"op": "import", "graph": graph, "limit": 100, "scene": false}),
+        );
+        run(&mut s, json!({"op": "batch", "action": "begin"}));
+        run(
+            &mut s,
+            json!({"op": "batch", "action": "write",
+                   "patch": {"nodes": [{"id": "y", "kind": "fn", "label": "y", "parentId": "root"}]}}),
+        );
+        let mut request = json!({"op": "batch", "action": "commit", "scene": false});
+        if timings {
+            request["timings"] = json!(true);
+        }
+        run(&mut s, request)
+    };
+    let timed = commit_with(true);
+    assert!(timed["timings"]["batchNet"].is_number(), "{timed}");
+    assert!(timed["timings"]["batchChange"].is_number(), "{timed}");
+    assert!(timed["batch"].get("phasesMs").is_none(), "{timed}");
+    let plain = commit_with(false);
+    assert!(plain.get("timings").is_none(), "{plain}");
+    assert_eq!(plain.to_string(), commit_with(false).to_string());
 }

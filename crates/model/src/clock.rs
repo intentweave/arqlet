@@ -32,6 +32,9 @@ pub struct Phases {
     pub elk_translation: f64,
     /// Refinement on request, outside `layout`.
     pub refinement: f64,
+    /// A batch commit (#497): computing the net change, then applying it (`change`, which includes its layout).
+    pub batch_net: f64,
+    pub batch_change: f64,
 }
 
 static SPENT: Mutex<Phases> = Mutex::new(Phases {
@@ -50,6 +53,8 @@ static SPENT: Mutex<Phases> = Mutex::new(Phases {
     buses: 0.,
     elk_translation: 0.,
     refinement: 0.,
+    batch_net: 0.,
+    batch_change: 0.,
 });
 
 /// Installs the host's clock (milliseconds from any fixed origin). The first one installed stays.
@@ -80,6 +85,8 @@ pub fn add(phases: Phases) {
         spent.buses += phases.buses;
         spent.elk_translation += phases.elk_translation;
         spent.refinement += phases.refinement;
+        spent.batch_net += phases.batch_net;
+        spent.batch_change += phases.batch_change;
     }
 }
 

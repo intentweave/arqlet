@@ -3025,11 +3025,21 @@ impl EngineSession {
                         answer["batch"] = json!({"committed": true, "startRevision": batch.start_revision, "revision": now,
                             "writes": batch.writes,
                             "net": {"patch": net.patch, "payload": net.payload, "counts": net.counts}});
-                        // With a clock installed (`arqlet_model::clock`, as `timings: true` does): the net change, then the change.
+                        // On request (`journal: true`, #497): the `change` this commit applied, so that a host can journal the
+                        // commit as one replayable entry (`net.payload` is the merge form, not the `set`/`unset` a change takes).
+                        if v.get("journal").and_then(Value::as_bool) == Some(true) {
+                            answer["batch"]["replay"] = request.clone();
+                        }
+                        // Provisional (phase timings): the net change and the change, in the top-level `timings` of a request with
+                        // `timings: true` (`batchNet`, `batchChange`); wall clock, so not part of the deterministic answer.
                         if let (Some(a), Some(b), Some(c)) =
                             (clock0, clock1, arqlet_model::clock::now())
                         {
-                            answer["batch"]["phasesMs"] = json!({"net": b - a, "change": c - b});
+                            arqlet_model::clock::add(arqlet_model::clock::Phases {
+                                batch_net: b - a,
+                                batch_change: c - b,
+                                ..Default::default()
+                            });
                         }
                         Ok(answer)
                     }

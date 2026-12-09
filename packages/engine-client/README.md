@@ -26,6 +26,25 @@ The Arqlet engine as WebAssembly (`arqlet.wasm`, included) and its JavaScript ac
   `GraphSource` (`latestRevision`, `loadRevision`, `loadProperties`). See ADR 0031 and `examples/graph-store`;
 - `presets.js`: `presetState` and `applyPreset` (deprecated since 0.15, removed in a later release: the engine defaults are the normal path, #499).
 
+### Batch writer (provisional, #497)
+
+`session.batch` (resident sessions) writes many edits as one change: `begin({expectedRevision?})`, `write({patch?, payload?})`
+(all of it or nothing; nothing is applied yet; `payload` is an RFC 7386 merge patch per entity), `commit({layout?})` and `abort()`;
+`properties(merge)` is the bulk property patch outside a batch. A commit makes one revision and one change-log group and answers
+`batch.net` (the net change: created entities, one merge patch per entity, counts). A commit after the session moved on is refused
+with `stale: true` and the batch stays open. The recovery journal records the commit as one `change`, never the writes. A batch is
+not kept across a rebuild, eviction or loss of the engine session (with or without `recovery`): the next `write`, `commit` or `abort` answers `lost: true` and nothing
+of it was applied (begin again). Browser-only: the WASM session; backend-only: a backend session (`/api/session`); split: the batch
+runs in the browser's session and a second session applies its change-log group with `changesSince` and
+`change({...group, expectedSequence: group.sequence - 1})`, so a stale, repeated or out-of-order group is refused and the replica
+stays unchanged. A `begin` at an old `expectedRevision` is refused with `stale: true` as well.
+
+```js
+await session.batch.begin();
+await session.batch.write({patch: {nodes: [{id: 'n', kind: 'symbol', label: 'N', parentId: 'g'}]}, payload: {nodes: {n: {owner: 'a'}}}});
+const done = await session.batch.commit();   // done.batch.net, done.snapshot.revision
+```
+
 Most users want the [`arqlet`](https://www.npmjs.com/package/arqlet) package, which re-exports these.
 Note for bundlers (Vite, webpack 5, esbuild): `engine.js` names both modules with a top-level `new URL('./…wasm', import.meta.url)`
 (`defaultWasmUrl`, `queryWasmUrl`), and a bundler emits every file it finds that way, so an app that imports `engine.js` gets

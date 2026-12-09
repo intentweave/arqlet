@@ -70,6 +70,8 @@ pub(crate) struct Estimated {
     threads: Option<u64>,
     work_budget: Option<Value>,
     payload: Option<Value>,
+    /// `batch properties` (#497): the merge patches, sized like a payload.
+    merge: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -411,7 +413,7 @@ fn kind_of(op: &str) -> Option<&'static str> {
         "toggle" | "reveal" | "filter" | "configure" | "restore" => "open",
         "direction" | "strategy" | "routing" | "move" | "port" | "settle" | "pin" | "shape"
         | "measure" => "keep",
-        "patch" | "add" | "change" | "diff" => "patch",
+        "patch" | "add" | "change" | "diff" | "batch" => "patch",
         "refine" | "refineProgressive" => "refine",
         _ => return None,
     })
@@ -652,8 +654,11 @@ fn edit_sizes(
                 after = Some(project(intent.collapsed_ids.clone(), &snapshot.options)?);
             }
         }
-        "patch" | "change" => {
-            if let Some(payload) = &request.payload {
+        // A batch `write` carries a patch and a merge payload like a change, and `properties` its `merge`. `begin`, `abort`
+        // and `commit` carry nothing: a commit applies the net of writes the estimate has not seen (it is estimated as a
+        // small change, so it underestimates a large batch; the commit's answer says what it applied).
+        "patch" | "change" | "batch" => {
+            if let Some(payload) = request.payload.as_ref().or(request.merge.as_ref()) {
                 sizes.payload =
                     serde_json::to_string(payload).map_or(0, |t| t.len() + columnar_extra(payload));
             }
