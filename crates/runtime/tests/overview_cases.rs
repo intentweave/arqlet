@@ -1,3 +1,4 @@
+// Changing a case invalidates `overview_digests.txt`: regenerate it from a reference build only, never from the build under test.
 // Shared by `overview_index.rs` and `overview_digest.rs` (included, not a test of its own): the graphs, lens groups and request sequences of the
 // identity tests. Needs `json`, `Value` and the `Value` helpers in scope; depends on nothing of the engine's API but the request texts.
 

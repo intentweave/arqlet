@@ -2144,6 +2144,10 @@ impl OverviewSession {
         let (Some((ids, parent)), Some((_, last, _))) = (clusters, &self.last) else {
             return Err("No overview to continue from: lay out without start first.".into());
         };
+        // Places of another length than the hierarchy (never made by a session, but a snapshot's kept picture may be crafted): nothing to carry.
+        if last.r.len() != ids.len() || last.x.len() != ids.len() || last.y.len() != ids.len() {
+            return Err("No overview to continue from: lay out without start first.".into());
+        }
         // A node a node budget left out (radius -1) has no place to carry.
         let nodes: serde_json::Map<String, Value> = ids
             .iter()
@@ -2340,7 +2344,14 @@ impl OverviewSession {
         });
         arqlet_model::clock::mark("cacheKey", t_key);
         let t_get = arqlet_model::clock::now();
-        let served = cache_key.and_then(|k| derived.result(k));
+        // A kept picture comes from a snapshot that may be crafted (#513): its places must cover every node of this hierarchy (a cut answer's
+        // places do, an uncut answer has one node per hierarchy node), else it is a miss and the layout is computed.
+        let served = cache_key.and_then(|k| derived.result(k)).filter(|(o, p)| {
+            p.as_ref()
+                .as_ref()
+                .map_or(o.ids.len(), |p| p.r.len().min(p.x.len()).min(p.y.len()))
+                == h.ids.len()
+        });
         if cache_key.is_some() {
             if served.is_some() {
                 self.cache_hits += 1;

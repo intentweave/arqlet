@@ -218,6 +218,15 @@ fn hierarchy_of_data(
     }
     let mut tail: Vec<String> = group_ids.to_vec();
     tail.extend(d.ids_tail);
+    // The ids of the groups and clusters are distinct and none is a node's id of the graph (an id names one node).
+    {
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if !tail.iter().all(|id| seen.insert(id.as_str()))
+            || graph.nodes.iter().any(|n| seen.contains(n.id.as_str()))
+        {
+            return Err(bad("ids"));
+        }
+    }
     let n = graph.nodes.len() + tail.len();
     // The nodes from the graph are the graph's and the lens's groups; the clusters the overview added come after them.
     let real = graph.nodes.len() + group_ids.len();
@@ -618,13 +627,13 @@ impl RevisionDerived {
         let mut bases: Vec<(String, Arc<Base>)> = Vec::new();
         let mut fresh: Vec<(String, String, Arc<overview::Hierarchy>, u64)> = Vec::new();
         if let Some(index) = snapshot.index {
+            if index.bases.len() > MAX_BASES || index.fresh.len() > MAX_FRESH {
+                return Err("the index holds more entries than an index keeps".into());
+            }
             if check_of(&index.bases, &index.fresh) != index.check {
                 return Err(
                     "the index does not match its checksum (the snapshot is damaged)".into(),
                 );
-            }
-            if index.bases.len() > MAX_BASES || index.fresh.len() > MAX_FRESH {
-                return Err("the index holds more entries than an index keeps".into());
             }
             for b in index.bases {
                 if !base_key_valid(&b.key) {
@@ -697,7 +706,20 @@ impl RevisionDerived {
             report.fresh = fresh.len();
         }
         let mut pictures = Vec::new();
+        // The pictures are decoded into columns of their own: their count and their estimated bytes together stay within what the result cache keeps.
+        if snapshot.pictures.len() > super::cache::MAX_ENTRIES {
+            return Err("the derived data holds more pictures than the cache keeps".into());
+        }
+        let mut total_bytes: usize = 0;
         for p in snapshot.pictures {
+            let claimed = p
+                .places
+                .as_ref()
+                .map_or(0, |d| d.n.saturating_mul(3 * std::mem::size_of::<f64>()));
+            total_bytes = total_bytes.saturating_add(claimed);
+            if total_bytes > super::cache::MAX_BYTES {
+                return Err("the pictures are larger than the result cache keeps".into());
+            }
             let (Ok(a), Ok(b)) = (
                 u64::from_str_radix(&p.key[0], 16),
                 u64::from_str_radix(&p.key[1], 16),
@@ -711,6 +733,10 @@ impl RevisionDerived {
             let places = p.places.map(|d| places_of_data(d, shown)).transpose()?;
             let bytes =
                 cache::overview_bytes(&p.overview) + places.as_ref().map_or(0, Places::heap_bytes);
+            total_bytes = total_bytes.saturating_add(bytes.saturating_sub(claimed));
+            if total_bytes > super::cache::MAX_BYTES {
+                return Err("the pictures are larger than the result cache keeps".into());
+            }
             pictures.push((cache::Key::from_parts(a, b), p.overview, places, bytes));
         }
         report.pictures = pictures.len();
@@ -891,5 +917,95 @@ mod tests {
         refused("overview columns", |s| {
             s.pictures[0].overview.x.pop();
         });
+    }
+
+    /// The sequence of `made()`, then a carry: the answers of a session over `derived`.
+    fn sequence(graph: &Arc<Graph>, derived: Arc<RevisionDerived>) -> Vec<Value> {
+        let mut session = OverviewSession::default();
+        let mut out = Vec::new();
+        let base = json!({"op": "overview", "options": {"communities": 10}});
+        let mut cut = base.clone();
+        cut["nodeBudget"] = json!(4);
+        let mut carry = base.clone();
+        carry["start"] = json!({"carry": true});
+        for r in [&base, &cut, &carry] {
+            let mut a =
+                session.run_arc_derived(r, Some((graph.clone(), Some(derived.clone()))), 1, None);
+            a.as_object_mut().map(|m| m.remove("timings"));
+            out.push(a);
+        }
+        out
+    }
+
+    #[test]
+    fn a_picture_with_too_few_places_is_a_miss_not_a_panic() {
+        let (graph, mut snapshot) = made();
+        let fresh = sequence(&graph, Arc::new(RevisionDerived::default()));
+        let pic = snapshot
+            .pictures
+            .iter_mut()
+            .find(|p| p.places.is_some())
+            .expect("a cut picture");
+        let shown = pic.overview.ids.len();
+        pic.places = Some(PlacesData {
+            n: shown,
+            at: (0..shown as u32).collect(),
+            x: pic.overview.x.clone(),
+            y: pic.overview.y.clone(),
+            r: pic.overview.r.clone(),
+        });
+        let text = {
+            if let Some(index) = snapshot.index.as_mut() {
+                index.check = check_of(&index.bases, &index.fresh);
+            }
+            serde_json::to_string(&snapshot).unwrap()
+        };
+        let derived = Arc::new(RevisionDerived::default());
+        derived.import_text(&graph, "e", "d", &text).unwrap();
+        let got = sequence(&graph, derived);
+        for (g, f) in got.iter().zip(&fresh) {
+            for (k, v) in g.as_object().unwrap() {
+                if let (Some(a), Some(b)) = (v.as_object(), f[k].as_object()) {
+                    for (k2, v2) in a.iter().filter(|(k2, _)| *k2 != "version") {
+                        assert_eq!(Some(v2), b.get(k2), "field {k}.{k2}");
+                    }
+                } else {
+                    assert_eq!(Some(v), f.get(k), "field {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn many_large_pictures_are_refused_before_they_are_decoded() {
+        for count in [1usize, 5, 1000] {
+            let (graph, mut snapshot) = made();
+            let proto = snapshot.pictures.iter().position(|p| p.places.is_some());
+            let proto = snapshot.pictures.swap_remove(proto.unwrap());
+            let mut pictures = vec![proto];
+            while pictures.len() < count {
+                let k = pictures.len();
+                let mut p = PictureData {
+                    key: [format!("{k:016x}"), format!("{k:016x}")],
+                    overview: pictures[0].overview.clone(),
+                    places: None,
+                };
+                p.places = Some(PlacesData {
+                    n: 2 * MAX_OVERVIEW_NODES,
+                    at: vec![],
+                    x: vec![],
+                    y: vec![],
+                    r: vec![],
+                });
+                pictures.push(p);
+            }
+            snapshot.pictures = pictures;
+            if count > 1 {
+                let reason = load(&graph, snapshot).expect_err("too many or too large");
+                assert!(!reason.is_empty());
+            } else {
+                load(&graph, snapshot).unwrap();
+            }
+        }
     }
 }
