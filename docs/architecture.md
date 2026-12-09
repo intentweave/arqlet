@@ -430,6 +430,8 @@ One runtime resource budget covers regional and alternative jobs. The native par
 
 Cooperative stop checks and publication revision gates serve different purposes. Preserve both; host messages alone cannot interrupt synchronous WASM without an interruptible stepping/shared signal mechanism. Backend process termination remains a host capability. Browser/backend handoff transfers versioned logical state and optional compatible checkpoints, not shared mutable authority.
 
+Proposed (not built): [ADR 0041](adr/0041-revisions-as-versions.md) makes every write a new immutable revision. Readers take the published `Arc<Revision>` and never wait for a writer or for each other; one writer builds the next revision with structural sharing (chunked copy-on-write for the large tables) and publishes it by a pointer swap; a refused write is simply not published. It would replace the session's `RwLock` and the rollback clone of `change`.
+
 ## Routing and rendering
 
 No quadratic or cubic path segment type exists in `crates/scene` or the model yet (see [recursive-optimization.md](recursive-optimization.md) §6 for the required versioned curve representation). First implement orthogonal

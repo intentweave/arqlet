@@ -141,6 +141,12 @@ impl NativeEngine {
         })
     }
 
+    /// Provisional (#491): how many reads took the exclusive way so far (a measurement; see `SharedSessionStore::exclusive_reads`).
+    #[napi]
+    pub fn exclusive_reads(&self) -> f64 {
+        self.store.exclusive_reads() as f64
+    }
+
     /// The open sessions: `{"ok": true, "sessions": [ids], "bytes": n, "evicted": n}` (JSON text).
     #[napi]
     pub fn sessions(&self) -> String {

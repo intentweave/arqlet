@@ -7,6 +7,13 @@ of the WASM engine of `@arqlet/engine-client` and a WASM fallback. Decided in
 - Every call that computes runs on libuv's thread pool, so the event loop keeps running during a layout.
 - Sessions keep their snapshot in the module. Different sessions run in parallel, and each session runs its requests
   one at a time, in the order sent.
+- Reads of one session (`query`, `neighbourhood`, `details`, `find`, `trace`) run at the same time, each on a thread of
+  libuv's pool. The pool has 4 threads unless `UV_THREADPOOL_SIZE` says otherwise, and it also serves other sessions,
+  files and DNS: with more reads in flight than threads, the small ones queue behind the large ones (measured in
+  `benchmarks/results/reads-parallel-20261209.md`: 8 ms against 0.8 ms median for small reads beside 3 large ones, 16 in
+  flight). Set it before the first call that uses the pool (`UV_THREADPOOL_SIZE=16 node app.mjs`); the adapter does not set
+  it, since it is a process-wide setting that the host owns (Node reads it once, at the pool's first use; at most 1024).
+  `run.exclusiveReads()` counts the reads that had to take the session exclusively (a measurement).
 - The answers are the same bytes as the WASM engine's (`node tools/platform-parity.mjs --node`).
 
 ```js

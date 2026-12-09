@@ -285,9 +285,28 @@ impl SharedSessionStore {
             match self.with_session_shared(id, |session| session.run_shared(request)) {
                 Ok(Some(answer)) => return answer,
                 Ok(None) => {
-                    // #408: what the read finds missing is built under the write lock, which is held for those builds only;
-                    // the read itself (and the serialization of its answer) then runs with the session held shared, so that
-                    // other reads go on beside it.
+                    // #491: a cache that holds nothing yet is built with the session held shared (off to the side, set once,
+                    // `prepare_read_shared`), so that no write lock is asked for: a writer waits for every running read and
+                    // keeps the new ones out while it waits, which made small reads wait for a slow one.
+                    let built = match self
+                        .with_session_shared(id, |session| session.prepare_read_shared(request))
+                    {
+                        Ok(built) => built,
+                        Err(missing) => return missing.answer(),
+                    };
+                    // #408: what is still missing (a cache that holds part of it, or is stale) is built under the write lock,
+                    // which is held for those builds only; the read itself (and the serialization of its answer) then runs with
+                    // the session held shared, so that other reads go on beside it.
+                    let again = if built {
+                        self.with_session_shared(id, |session| session.run_shared(request))
+                    } else {
+                        Ok(None)
+                    };
+                    match again {
+                        Ok(Some(answer)) => return answer,
+                        Err(missing) => return missing.answer(),
+                        Ok(None) => {}
+                    }
                     if let Err(missing) =
                         self.with_session(id, |session| session.prepare_read(request))
                     {
@@ -552,6 +571,63 @@ mod tests {
             alone.run(&patch.replace("extra", "extra2"));
             let before = store.exclusive_reads();
             assert_eq!(store.run(id, &ask), alone.run(&ask), "{ask}");
+            assert_eq!(store.exclusive_reads(), before, "{ask}");
+        }
+    }
+
+    /// #491: while one read is running (held here until released, however long it would take), a read that finds the query store
+    /// cold builds it and answers without waiting for it: no write lock is asked for (a writer waits for the running read and
+    /// keeps the new readers out while it waits). Deterministic: the running read waits on a channel, not on a clock; the timeout
+    /// only turns a hang into a failure. The answers are those of a session alone, and no read takes the exclusive way.
+    #[test]
+    fn a_cold_read_beside_a_running_read_does_not_wait_for_it() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        let n = 60;
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(n)[0]);
+        let mut alone = EngineSession::new();
+        alone.run(&script(n)[0]);
+        let patch = |name: &str| {
+            format!(
+                r#"{{"op":"patch","scene":false,"patch":{{"nodes":[{{"id":"{name}","kind":"service","label":"X"}}],"edges":[{{"id":"e{name}","kind":"calls","source":"n1","target":"{name}"}}]}}}}"#
+            )
+        };
+        for (i, ask) in reads(n, 5).into_iter().enumerate() {
+            // A change drops what the store built: the read below finds it cold.
+            let change = patch(&format!("x{i}"));
+            store.run(id, &change);
+            alone.run(&change);
+            let expected = alone.run(&ask);
+            let before = store.exclusive_reads();
+            let (entered_tx, entered_rx) = channel();
+            let (release_tx, release_rx) = channel::<()>();
+            let (answer_tx, answer_rx) = channel();
+            let answered = std::thread::scope(|scope| {
+                let store = &store;
+                let ask = &ask;
+                scope.spawn(move || {
+                    store
+                        .with_session_shared(id, |_| {
+                            entered_tx.send(()).unwrap();
+                            let _ = release_rx.recv();
+                        })
+                        .unwrap();
+                });
+                entered_rx.recv().unwrap();
+                scope.spawn(move || answer_tx.send(store.run(id, ask)).unwrap());
+                let answered = answer_rx.recv_timeout(Duration::from_secs(60));
+                release_tx.send(()).unwrap();
+                answered
+            });
+            match answered {
+                Ok(answer) => assert_eq!(answer, expected, "{ask}"),
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("a cold read waited for a running read: {ask}")
+                }
+                Err(e) => panic!("{e}: {ask}"),
+            }
             assert_eq!(store.exclusive_reads(), before, "{ask}");
         }
     }

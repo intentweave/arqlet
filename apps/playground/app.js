@@ -16,7 +16,6 @@ import {describeDetails} from './details-text.js';
 import {placementOnBorder,positionOnBorder} from './port-drag.js';
 import {nearResizeCorner,resizedLeaf} from './resize.js';
 import {GeometryReports,labelSize} from './geometry.js';
-import {presetState,applyPreset} from '@arqlet/engine-client/presets.js';
 import {routeDetails,routeConflictsOf} from '@arqlet/viewer/routes.js';
 import {evaluateSnapshot} from './comparison.js';
 import {withAggregatedWeights} from './aggregation.js';
@@ -26,6 +25,10 @@ const VIEW_LIMIT=40;
 // Examples are imported with a larger limit than the default view: the import fills it from every component of the graph.
 // The engine accepts up to 10,000 nodes in a view (MAX_VIEW_LIMIT).
 const EXAMPLE_LIMIT=10000;
+// Level of detail "auto" (the playground's default): an import of more than this many nodes starts with every container
+// collapsed (levelOfDetail depth 0). Chosen from the first-view budget of docs/configuration.md (`levelOfDetail.nodes`
+// 1000): above it the fully open first view is slow to lay out and to read. Not a measured optimum.
+const LOD_AUTO_NODES=1000;
 let snapshot,selected=null,selectedRoute=null,selectionKey=null,scale=1,pending=null;
 // The view refits to the canvas on a resize until the user zooms; Fit turns it on again.
 let autoFit=true;
@@ -357,12 +360,7 @@ function draw(fit=false){
  $('shape-select').disabled=!!pending||!shapeable;
  if(shapeable)$('shape-select').value=snapshot.graph.nodes.find(n=>n.id===selected)?.shape??'rect';
  $('geometry').textContent=(snapshot.geometryIssues??[]).length?`${snapshot.geometryIssues.length} geometry conflicts: ${snapshot.geometryIssues.slice(0,4).map(i=>i.kind+' ('+i.nodeIds.join(', ')+')').join('; ')}`:'Node geometry checked: no conflicts.';
- const {preset:active,stale}=presetState(snapshot,presets);
- // A snapshot without options uses the engine defaults; that is not a custom change.
- const defaults=!active&&!stale&&!Object.keys(snapshot.options??{}).length;
- $('profile').value=active?.id??(defaults?'__default__':'__custom__');
- $('profile-info').textContent=active?`${active.description} Indicative budget ${Math.round(active.budgetMs/1000)} s; in the browser without a time limit, interrupted only on cancel.`:defaults?'Engine defaults: no profile applied. Choose a profile to apply one.':stale?'This profile is from another version; its rules no longer apply. Custom options: no longer match a profile.':'Custom options: no longer match a profile.';
- $('refine').disabled=!!pending||!!curation||active?.refine===false;
+ $('refine').disabled=!!pending||!!curation;
  $('structured').disabled=!!pending||!!curation;
  {const lines=(snapshot.graph.buses??[]).filter(b=>b.taps?.length&&(snapshot.busLines?.[b.id]||b.edges?.length));$('stats').textContent=`${snapshot.graph.nodes.length+lines.length}/${(snapshot.sourceGraph??snapshot.graph).nodes.length} visible nodes${lines.length?` (${lines.length} bus line${lines.length===1?'':'s'})`:''} · ${snapshot.graph.edges.length+lines.filter(b=>!b.edges?.length).reduce((n,b)=>n+b.taps.length,0)} connections · Revision ${snapshot.revision} · Layout ${snapshot.layoutVersion??0}`;}$('save').disabled=false;$('bundle').value=snapshot.options?.bundling==='complete'?'complete':'none';
  if($('measure').checked)setTimeout(measureNodes,30);
@@ -846,9 +844,10 @@ async function loadInitial(){
  const budget=Math.round(Number($('node-budget').value));
  // Communities (provisional) apply to an import too: the graph is imported with them.
  const communities=Math.round(Number($('communities').value));
- const collapseFirst=$('initial-collapse').value,domainGroups=$('domain-groups').checked;
+ const lodChoice=$('initial-collapse').value,domainGroups=$('domain-groups').checked;
  const packed=$('pack-components').checked;
- const abstracted=communities>0||collapseFirst!==''||domainGroups||packed;
+ // 'auto' (the default) is decided below from the size of the import; only an explicit depth counts as abstracted here.
+ const abstracted=communities>0||/^\d+$/.test(lodChoice)||domainGroups||packed;
  if(example==='default'&&mode()!=='browser'&&!(budget>0)&&!abstracted){
   const r=await fetch('./generated/snapshot.json',{cache:'no-store'});
   if(!r.ok)throw Error('Snapshot missing. Please run the demo build first.');
@@ -869,13 +868,19 @@ async function loadInitial(){
  // An example may bring its own groups (node id → path of group names); they travel as an option, not in the graph.
  const {groups,...plain}=graph;
  const projected=erProjection(plain);
+ const limit=example==='default'&&!(budget>0)&&!abstracted?VIEW_LIMIT:EXAMPLE_LIMIT;
+ // Level of detail "auto": a bigger import (more than LOD_AUTO_NODES nodes after the limit) starts with every container
+ // collapsed (depth 0, "all"); the user opens what they need. A smaller one starts open. A depth the user chose wins.
+ const importedNodes=Math.min(limit,projected.graph.nodes.length);
+ // An example's own levelOfDetail (in its options) is kept: auto does nothing then. Auto combines with communities, domain
+ // groups and pack components as an explicit depth does.
+ const collapseFirst=lodChoice==='auto'?(importedNodes>LOD_AUTO_NODES&&!projected.options?.levelOfDetail?'0':''):lodChoice;
  const extra={...(budget>0?{visibleNodeBudget:budget}:{}),...(communities>0?{communities}:{}),...(packed?{packComponents:{}}:{}),...(communities>0&&Number($('hub-links').value)>0?{communityHubs:{minLinks:Math.round(Number($('hub-links').value))}}:{}),
   ...(domainGroups&&groups?{groups}:{}),...(collapseFirst!==''?{levelOfDetail:{depth:Number(collapseFirst)}}:{}),...($('local-toggle').checked?{localToggle:true}:{})};
  // Live mode animates from scratch: the import keeps the stress placement (no forces) and turns force-directed behaviour
  // on; reset() then switches the forces on, and the settling animates the drawing from the stress into their equilibrium.
  if($('live').checked)Object.assign(extra,{organicForces:false,forceDirected:true});
  const importOptions=Object.keys(extra).length?{...(projected.options??{}),...extra}:projected.options;
- const limit=example==='default'&&!(budget>0)&&!abstracted?VIEW_LIMIT:EXAMPLE_LIMIT;
  const data=await execute('import',{op:'import',graph:projected.graph,limit,...(importOptions?{options:importOptions}:{})});
  if(!data.ok)throw Error(data.error);
  const snapshot=data.snapshot;
@@ -907,25 +912,6 @@ $('initial-collapse').onchange=()=>{$('example-info').textContent='';reset();};
 // Scene geometry comes from the engine; the demo waits for it before the first draw.
 let sceneRun=null;
 const sceneEngine=loadEngine('./generated/arqlet.wasm').then(run=>{sceneRun=run;});
-// Presets are versioned config sets with run policy (presets/*.json, indexed by build.sh). The selector
-// shows the preset the snapshot is in; any change outside a preset clears its configId and shows
-// "Custom". A preset applies its direction first, then its config set.
-const presets=new Map();
-fetch('./generated/presets/index.json',{cache:'no-store'}).then(r=>r.ok?r.json():[]).then(list=>{
- for(const preset of list){presets.set(preset.id,preset);const option=document.createElement('option');option.value=preset.id;option.textContent=preset.title;$('profile').append(option);}
- const custom=document.createElement('option');custom.value='__custom__';custom.disabled=true;custom.textContent='Custom';$('profile').append(custom);
- if(snapshot)draw();
-}).catch(()=>{});
-// The configId is "<preset id>@<version>"; a snapshot with no configId has custom options.
-$('profile').onchange=async()=>{
- const preset=presets.get($('profile').value);
- if(!preset||!snapshot||pending)return;
- const started=epoch;
- const result=await applyPreset({preset,snapshot,stillCurrent:()=>epoch===started&&!pending,
-   run:request=>edit({...request,snapshot:request.snapshot},{busy:'Applying preset …',fit:true,chained:true})});
- if(result.ok){draw(true);scheduleRefinement();status(`Preset "${preset.title}" applied`);}
- else{status(result.error);draw();}
-};
 // The view link in the address is opened once, after the first load.
 let linkOpened=false;
 async function reset(){
@@ -1160,7 +1146,7 @@ $('inspector-pin').onclick=async()=>{
 };
 $('mode').onchange=()=>{$('refine').textContent=refineLabels[mode()];reset();};
 // Detail settings: the effective options (snapshot options completed by the engine defaults) are shown, and each
-// change is one configure patch. The engine clears the profile name for any change outside a profile.
+// change is one configure patch. The engine clears a config set's name (configId) for any change outside it.
 let optionDefaults=null;
 function effectiveOptions(){
  const base=optionDefaults??{};const given=snapshot?.options??{};
@@ -1279,7 +1265,7 @@ for(const k of OBJECTIVES){
  $(`down-${k}`).onclick=()=>moveObjective(k,1);
 }
 
-// One detail change. Unchanged values send nothing, so a no-op does not clear the profile.
+// One detail change. Unchanged values send nothing, so a no-op does not clear the config set's name.
 function setOption(patch,label){
  if(!snapshot||pending||curation){syncDetails();return;}
  const current=effectiveOptions();
@@ -1314,7 +1300,7 @@ numberOption('routing-clearance','routingClearance','Clearance to nodes',{min:0,
 numberOption('track-spacing','trackSpacing','track spacing',{min:1,max:50});
 numberOption('archive-refinement','archiveRefinement','archive refinement',{min:0,max:50,integer:true});
 // On/off options and optional numbers; an empty number field clears its option, so the engine default applies.
-const FLAGS=[['component-packing','componentPacking'],['vpsc-overlap-removal','vpscOverlapRemoval'],['directed-repair','directedRepair'],['node-edge-repulsion','nodeEdgeRepulsion'],['sparse-stress','sparseStress'],['scalable-stress','scalableStress'],['force-directed','forceDirected'],['strict-clearance','strictClearance'],['extended-conflict-selection','extendedConflictSelection'],['routed-candidates','routedCandidates'],['flat-region','flatRegion'],['global-layering','globalLayering'],['simplex-ranks','simplexRanks'],['pins-in-single-pass','pinsInSinglePass']];
+const FLAGS=[['component-packing','componentPacking'],['vpsc-overlap-removal','vpscOverlapRemoval'],['directed-repair','directedRepair'],['node-edge-repulsion','nodeEdgeRepulsion'],['sparse-stress','sparseStress'],['scalable-stress','scalableStress'],['force-directed','forceDirected'],['strict-clearance','strictClearance'],['extended-conflict-selection','extendedConflictSelection'],['routed-candidates','routedCandidates'],['flat-region','flatRegion'],['simplex-ranks','simplexRanks'],['pins-in-single-pass','pinsInSinglePass']];
 for(const [id,key] of FLAGS)$(id).onchange=()=>setOption({[key]:$(id).checked},key);
 // Provisional (ADR 0022): show every declared dimension as an overlay, or none. The hulls are derived from the boxes the
 // layout already produced, so this never moves a node; one `configure` edit carries the option like any other.
@@ -1403,7 +1389,7 @@ execute('edit',{op:'optionDefaults'}).then(reply=>{if(reply.ok){optionDefaults=r
 $('refine').textContent=refineLabels[mode()];reset();
 
 function cancelRefinement(){clearTimeout(refineTimer);refineTimer=null;viewController.cancelRefinement();if(structuring)structuring.abort();structuring=null;}
-function scheduleRefinement(){clearTimeout(refineTimer);if(snapshot&&!curation&&$('auto').checked&&presetState(snapshot,presets).preset?.refine!==false)refineTimer=setTimeout(refine,350);}
+function scheduleRefinement(){clearTimeout(refineTimer);if(snapshot&&!curation&&$('auto').checked)refineTimer=setTimeout(refine,350);}
 // Why a refinement stopped early; the published result is always the last complete candidate.
 const STOP_TEXT={workBudget:'Work limit reached: last complete result.',timeBudget:'Time limit reached: last complete result.',cancelled:'Cancelled: last complete result.'};
 // Results that arrive for a view that has changed since (or for a job that a newer one superseded) are not applied. They are counted

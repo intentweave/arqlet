@@ -731,6 +731,22 @@ first expansion of a partial run that exhaust the budget answer with the longest
 allowance `3 * max_steps` in all after a cut, else the steps used plus `2 * max_steps`) for which they fit, `truncated: true` (when that prefix is a whole expansion the answer is complete: `truncated: false`, `exceededBudget: true`). A larger
 budget never gives fewer rows (tests `a_larger_budget_never_answers_less_*`); measurement `benchmarks/results/query-reach-unsorted-late-budget-20261203.md`.
 
+**Addendum (#313, provisional): the first path of a `LIMIT 1`, and the edges of a reach set through a path variable.** A
+variable-length step of `min` 0 or 1 whose only consumers up to a `LIMIT 1` are plain projections and `WHERE` conditions that
+read neither the list of edges nor a value computed after the step (`first_path_decision`) runs as the first path of a
+breadth-first search (`Run::first_path`): it stops at the first node that fits the far end and the conditions, and the row
+carries the path back along the first parent at every node (the path `shortestPath` gives; the same cost, one step per edge looked
+at). The language leaves the order of the rows open without `ORDER BY`, so which path `LIMIT 1` keeps is a choice; it was the
+walk's first and is now a path of the fewest edges to the first end found. Exception: a start node that fits the far end only
+through a closed trail of one or more edges is answered by the walk when the search finds no other end (and the search may
+return a longer path to another end where such a closed trail is shorter). `SKIP`, `DISTINCT`, `ORDER BY`, a later filter, an
+aggregation, `LIMIT k` with `k` above 1 and `min` 2 and more keep the walk, whose rows and order are the specified ones (the plan
+text says which: `first path of a LIMIT 1`, or `path walk` with the reason). The edge-reach step of #404 also accepts the
+spelling `p = (a)-[*1..n]-(b) UNWIND relationships(p) AS e` (`edge_reach_shape`): the projection of the path is not built, so `p`
+must be read by nothing after it. A path walk that ends on the work budget says in its error that `shortestPath` finds one path
+between two nodes and `UNWIND r AS e` gives the edges of a reach set. A `WHERE` condition that errors on some node may raise its error in another order than the walk does, because the order of the rows is open. The search may stop at the hop limit of an unbounded `*` slightly earlier or later than the walk, as `shortestPath` does. Tests: `crates/query-cypher/tests/first_path.rs`,
+oracle cases `path-37` to `path-39`; measurement `benchmarks/results/query-traversal-313-20261209.md`.
+
 **Addendum (#416, #413, #417, provisional): steps are the work; first-k; edge count.** Every seek (equality, range, `STARTS WITH`, `IN`,
 label index), the ordered index page and label counts charge one step for the lookup and one for each candidate or entry they read, as
 the id seek does since #390; the step numbers (and where a budget stops a query) differ from the scan's by design, rows, order and the
