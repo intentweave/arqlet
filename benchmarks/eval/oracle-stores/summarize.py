@@ -8,6 +8,10 @@ sizes = sorted({r['nodes'] for r in rows})
 CASES = ['point', 'hop1', 'hop2', 'hop3', 'typed2', 'scan-filter', 'agg-node-kind', 'agg-edge-kind', 'agg-degree-top']
 
 
+def label(s):
+    return s + ' (no index)' if s in ('duckdb', 'duckpgq') else s
+
+
 def pick(n, store, run, metric):
     return [r for r in rows if r['nodes'] == n and r['store'] == store and r['run'] == run and r['metric'] == metric]
 
@@ -34,15 +38,15 @@ for n in sizes:
             continue
         l, m = loads[s], mems[s]
         if not l:
-            print(f'| {s} | no load line (failed or timed out) | | | | | |')
+            print(f'| {label(s)} | no load line (failed or timed out) | | | | | |')
             continue
         disk = l.get('diskBytes')
         rss = (m or l).get('rssMB')
         delta = rss - ctrl['rssMB'] if ctrl and rss else None
-        print(f"| {s} | {f(l['loadMs'])} | {f(disk / 1048576) if disk else '-'} | {f(rss)} | {f(delta)} | {f((m or l).get('storeProcessRssMB'))} | {f((m or {}).get('arqletHeapMB'))} |")
+        print(f"| {label(s)} | {f(l['loadMs'])} | {f(disk / 1048576) if disk else '-'} | {f(rss)} | {f(delta)} | {f((m or l).get('storeProcessRssMB'))} | {f((m or {}).get('arqletHeapMB'))} |")
     ref = {r['id']: r.get('resultHash') for r in pick(n, 'arqlet', 'full', 'case')}
     print('\nQuery latency, median ms (7 runs after one first run; seeded cases rotate over 7 seed nodes). `!` = result hash differs from Arqlet, `x` = not run or failed\n')
-    print('| case | ' + ' | '.join(s for s in present if s != 'none') + ' |')
+    print('| case | ' + ' | '.join(label(s) for s in present if s != 'none') + ' |')
     print('|---|' + '---|' * len([s for s in present if s != 'none']))
     for c in CASES:
         cells = []
@@ -71,7 +75,7 @@ for n in sizes:
                 continue
             e = e[0]
             cells.append(f"{f(e['storePart']['median'])} / {f(e['handOverPart']['median'], 3)} / {f(e['layoutPart']['median'])} / **{f(e['totalPart']['median'])}** ({e['ctxNodesMedian']:.0f}/{e['ctxEdgesMedian']:.0f})")
-        print(f'| {s} | ' + ' | '.join(cells) + ' |')
+        print(f'| {label(s)} | ' + ' | '.join(cells) + ' |')
     print('\nWrite-through, median ms per write (10 to 20 writes per type). B/C: store commit + describe (queryWrite apply:false) + apply (change, scene) = total. A: in-engine write on the whole-graph session (bounded 400-node view returned)\n')
     print('| store | write | commit | describe | apply | total |')
     print('|---|---|---|---|---|---|')
@@ -81,13 +85,13 @@ for n in sizes:
         for t in ('addNode', 'addEdge', 'setProp', 'deleteEdge'):
             w = [r for r in pick(n, s, 'full', 'write') if r['type'] == t]
             if not w or not w[0].get('total'):
-                print(f'| {s} | {t} | x | x | x | x |')
+                print(f'| {label(s)} | {t} | x | x | x | x |')
                 continue
             w = w[0]
             if 'inEngine' in w:
-                print(f"| {s} | {t} | in engine {f(w['inEngine']['median'])} | | | {f(w['total']['median'])} |")
+                print(f"| {label(s)} | {t} | in engine {f(w['inEngine']['median'])} | | | {f(w['total']['median'])} |")
             else:
-                print(f"| {s} | {t} | {f(w['commit']['median'], 3)} | {f(w['describe']['median'], 3)} | {f(w['apply']['median'], 3)} | {f(w['total']['median'], 3)} |")
+                print(f"| {label(s)} | {t} | {f(w['commit']['median'], 3)} | {f(w['describe']['median'], 3)} | {f(w['apply']['median'], 3)} | {f(w['total']['median'], 3)} |")
     fails = [r for r in rows if r['nodes'] == n and r['metric'] in ('failure', 'timeout')]
     if fails:
         print('\nFailures and timeouts\n')
