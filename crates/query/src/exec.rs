@@ -3529,32 +3529,49 @@ pub(crate) fn edge_reach_shape(plan: &Plan, i: usize) -> Option<(usize, Vec<Slot
     let Some(Op::Expand(x)) = plan.ops.get(i) else {
         return None;
     };
-    match plan.ops.get(i + 1)? {
-        Op::Unwind { expr, .. } if *expr == Expr::Slot(x.rel) => Some((i + 1, Vec::new())),
-        Op::Project {
-            items,
-            distinct: false,
-        } => {
-            let [(Expr::Call(Function::PathOf, args), path)] = items.as_slice() else {
-                return None;
-            };
-            let [Expr::Slot(from), Expr::Slot(rel), Expr::Literal(Value::Bool(_))] =
-                args.as_slice()
-            else {
-                return None;
-            };
-            if *from != x.from || *rel != x.rel {
-                return None;
+    // Between the step and the `UNWIND`, projections that only rename its list: the path of the step (`pathOf`), and the
+    // list turned the other way (`reverse`, #411: a named list of a step searched from the right end). Their slots are
+    // hidden; the `UNWIND` reads the list, a turned list, or the relationships of the path.
+    let (mut lists, mut paths, mut hidden) = (vec![x.rel], Vec::new(), Vec::new());
+    let mut at = i + 1;
+    while let Some(Op::Project {
+        items,
+        distinct: false,
+    }) = plan.ops.get(at)
+    {
+        let [(e, slot)] = items.as_slice() else {
+            return None;
+        };
+        match e {
+            Expr::Call(Function::Reverse, args) if matches!(args.as_slice(), [Expr::Slot(s)] if lists.contains(s)) =>
+            {
+                lists.push(*slot);
             }
-            let Some(Op::Unwind {
-                expr: Expr::Call(Function::Relationships, args),
-                ..
-            }) = plan.ops.get(i + 2)
-            else {
-                return None;
-            };
-            (args.as_slice() == [Expr::Slot(*path)]).then(|| (i + 2, vec![*path]))
+            Expr::Call(Function::PathOf, args) => {
+                let [Expr::Slot(from), Expr::Slot(rel), Expr::Literal(Value::Bool(_))] =
+                    args.as_slice()
+                else {
+                    return None;
+                };
+                if *from != x.from || *rel != x.rel {
+                    return None;
+                }
+                paths.push(*slot);
+            }
+            _ => return None,
         }
+        hidden.push(*slot);
+        at += 1;
+    }
+    match plan.ops.get(at)? {
+        Op::Unwind {
+            expr: Expr::Slot(s),
+            ..
+        } if lists.contains(s) => Some((at, hidden)),
+        Op::Unwind {
+            expr: Expr::Call(Function::Relationships, args),
+            ..
+        } if matches!(args.as_slice(), [Expr::Slot(p)] if paths.contains(p)) => Some((at, hidden)),
         _ => None,
     }
 }
@@ -3707,7 +3724,7 @@ fn decide_rest(
             } => {
                 for (e, slot) in items {
                     // The path of the step itself, which nothing may read from here on.
-                    if matches!(e, Expr::Call(Function::PathOf, _))
+                    if matches!(e, Expr::Call(Function::PathOf | Function::Reverse, _))
                         && mentions(e, &rels)
                         && !rels.contains(slot)
                     {
@@ -3945,7 +3962,7 @@ pub(crate) fn optional_reach_plan(plan: &Plan, i: usize, inner: &[Op]) -> Option
         && inner[k + 1..].iter().all(|o| {
             matches!(o, Op::Filter(_))
                 || matches!(o, Op::Project { items, distinct: false }
-                    if matches!(items.as_slice(), [(Expr::Call(Function::PathOf, _), _)]))
+                    if matches!(items.as_slice(), [(Expr::Call(Function::PathOf | Function::Reverse, _), _)]))
         });
     shape.then(|| {
         (

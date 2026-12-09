@@ -489,11 +489,11 @@ fn a_step_in_optional_match_and_collect_distinct_equal_the_path_walk() {
         for (l, r) in [("-", "->"), ("<-", "-"), ("-", "-")] {
             for hops in ["*1..3", "*0..4", "*"] {
                 let fast = format!(
-                    "MATCH (a) OPTIONAL MATCH (a){l}[{hops}]{r}(b) WHERE b.w IS NOT NULL OR true \
+                    "MATCH (a) OPTIONAL MATCH (a){l}[{hops}]{r}(b) WHERE b.id <> 'n0' \
                      RETURN a.id AS s, count(DISTINCT b.id) AS n, collect(DISTINCT b.id) AS l"
                 );
                 let walk = format!(
-                    "MATCH (a) OPTIONAL MATCH (a){l}[r{hops}]{r}(b) WHERE size(r) >= 0 \
+                    "MATCH (a) OPTIONAL MATCH (a){l}[r{hops}]{r}(b) WHERE b.id <> 'n0' AND size(r) >= 0 \
                      RETURN a.id AS s, count(DISTINCT b.id) AS n, collect(DISTINCT b.id) AS l"
                 );
                 let got = rows(&store, &fast, Limits::default())
@@ -504,4 +504,100 @@ fn a_step_in_optional_match_and_collect_distinct_equal_the_path_walk() {
             }
         }
     }
+}
+
+/// The rows as sorted text, the order inside a list kept (the lists of edges and nodes of a path have an order).
+fn by_row(rows: Vec<Vec<Value>>) -> Vec<String> {
+    let mut out: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_named_list_and_the_path_of_a_pattern_searched_from_its_right_end_read_left_to_right() {
+    // `(b)<-[r*]-(a {id: 'n1'})` starts at the pinned right node; the list `r`, `nodes(p)` and `relationships(p)` still read
+    // from the left node `b`, as when `b` is bound first and the search starts there (the reference).
+    for seed in 0..8u64 {
+        let store = Random::new(seed + 1100, 8, 5 + 2 * seed as u32);
+        for (l, r) in [("<-", "-"), ("-", "-"), ("-", "->")] {
+            for hops in ["*1..3", "*2", "*0..2"] {
+                let tail = "RETURN b.id AS b, a.id AS a, [x IN r | id(x)] AS r, [n IN nodes(p) | n.id] AS ns, \
+                            [x IN relationships(p) | id(x)] AS rs, length(p) AS len";
+                let pinned = format!("MATCH p = (b){l}[r{hops}]{r}(a {{id: 'n1'}}) {tail}");
+                let reference =
+                    format!("MATCH (b) MATCH p = (b){l}[r{hops}]{r}(a {{id: 'n1'}}) {tail}");
+                let got = rows(&store, &pinned, Limits::default())
+                    .unwrap_or_else(|e| panic!("{pinned}: {e}"));
+                let want = rows(&store, &reference, Limits::default())
+                    .unwrap_or_else(|e| panic!("{reference}: {e}"));
+                assert_eq!(by_row(got), by_row(want), "seed {seed}: {pinned}");
+            }
+        }
+    }
+}
+
+#[test]
+fn point_to_point_shortest_paths_between_two_pinned_ends_search_per_pair() {
+    // Both ends are pinned by an id: the target is bound and the search stops at its level, as before the free end node.
+    let q = "MATCH p = shortestPath((a {id: 'n1'})-[*]->(b {id: 'n2'})) RETURN length(p) AS l";
+    let plan = lower(q).unwrap();
+    let shortest = plan.ops.iter().find_map(|op| match op {
+        arqlet_query::plan::Op::Shortest(s) => Some(s),
+        _ => None,
+    });
+    assert!(shortest.expect("a Shortest").expand.to_bound, "{plan:?}");
+    // A free end, or an end that only has a label, is one search over everything the start reaches.
+    for q in [
+        "MATCH p = shortestPath((a {id: 'n1'})-[*]->(b)) RETURN length(p) AS l",
+        "MATCH p = shortestPath((a {id: 'n1'})-[*]->(b:b)) RETURN length(p) AS l",
+    ] {
+        let plan = lower(q).unwrap();
+        let shortest = plan.ops.iter().find_map(|op| match op {
+            arqlet_query::plan::Op::Shortest(s) => Some(s),
+            _ => None,
+        });
+        assert!(!shortest.expect("a Shortest").expand.to_bound, "{q}");
+    }
+}
+
+#[test]
+fn a_where_that_is_always_true_is_dropped_and_no_other_is() {
+    fn any_filter(ops: &[arqlet_query::plan::Op]) -> bool {
+        use arqlet_query::plan::Op;
+        ops.iter().any(|op| match op {
+            Op::Filter(_) => true,
+            Op::Optional(inner) => any_filter(inner),
+            _ => false,
+        })
+    }
+    let has_filter = |q: &str| any_filter(&lower(q).unwrap().ops);
+    // Dropped: a constant, and the condition of a variable the pattern binds.
+    assert!(!has_filter("MATCH (a) WHERE 1 = 1 RETURN a.id"));
+    assert!(!has_filter(
+        "MATCH (a)-[r]->(b) WHERE b IS NOT NULL AND 1 = 1 RETURN a.id"
+    ));
+    // Kept: in an OPTIONAL MATCH the variable may be null, and a `WITH ... WHERE` follows a projection.
+    assert!(has_filter(
+        "MATCH (a) OPTIONAL MATCH (a)-[:K]->(b) WHERE b IS NOT NULL RETURN a.id"
+    ));
+    assert!(has_filter(
+        "MATCH (a) OPTIONAL MATCH (a)-[:K]->(b) WITH a, b WHERE b IS NOT NULL RETURN a.id"
+    ));
+    let store = Random::new(77, 7, 12);
+    let count = |q: &str| rows(&store, q, Limits::default()).unwrap();
+    // `WITH a, b WHERE b IS NOT NULL` keeps only the rows that have a `b`.
+    let with = count(
+        "MATCH (a) OPTIONAL MATCH (a)-[:K]->(b) WITH a, b WHERE b IS NOT NULL RETURN count(*) AS n",
+    );
+    let hop = count("MATCH (a)-[:K]->(b) RETURN count(*) AS n");
+    assert_eq!(with, hop);
+    // `1 = 1 AND null` is null: no row. `1 = 2 OR a IS NOT NULL` holds for every node.
+    assert_eq!(
+        count("MATCH (a) WHERE 1 = 1 AND null RETURN count(*) AS n"),
+        vec![vec![Value::Int(0)]]
+    );
+    assert_eq!(
+        count("MATCH (a) WHERE 1 = 2 OR a IS NOT NULL RETURN count(*) AS n"),
+        vec![vec![Value::Int(7)]]
+    );
 }

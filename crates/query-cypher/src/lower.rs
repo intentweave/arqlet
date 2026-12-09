@@ -678,9 +678,13 @@ impl Lowering<'_> {
             };
             let to_bound = self.bound.contains(&node_slots[to]);
             let rel_bound = self.bound.contains(&rel_slot);
+            // A named variable-length relationship searched from the right end finds its edges from the right: the list the
+            // query sees is the pattern's, from the left node, so it is the reverse of the walk's (#411 review).
+            let turn_list = !from_left && hops.is_some() && rel.binding.is_some() && !rel_bound;
+            let walk_slot = if turn_list { self.fresh() } else { rel_slot };
             self.ops.push(Op::Expand(Expand {
                 from: node_slots[from],
-                rel: rel_slot,
+                rel: walk_slot,
                 to: node_slots[to],
                 direction,
                 types,
@@ -694,13 +698,26 @@ impl Lowering<'_> {
             }));
             touched[to] = true;
             self.bound.insert(node_slots[to]);
-            self.bound.insert(rel_slot);
+            self.bound.insert(walk_slot);
             if !self.in_optional {
                 self.sure.insert(node_slots[to]);
-                self.sure.insert(rel_slot);
+                self.sure.insert(walk_slot);
             }
-            rel_slots.push(rel_slot);
-            self.path_variable(pattern, rel_index, node_slots[from], rel_slot, !from_left);
+            if turn_list {
+                self.ops.push(Op::Project {
+                    items: vec![(
+                        Expr::Call(Function::Reverse, vec![Expr::Slot(walk_slot)]),
+                        rel_slot,
+                    )],
+                    distinct: false,
+                });
+                self.bound.insert(rel_slot);
+                if !self.in_optional {
+                    self.sure.insert(rel_slot);
+                }
+            }
+            rel_slots.push(walk_slot);
+            self.path_variable(pattern, rel_index, node_slots[from], walk_slot, !from_left);
         }
 
         for (i, node) in pattern.nodes.iter().enumerate() {
@@ -773,7 +790,7 @@ impl Lowering<'_> {
         let rel = &pattern.relationships[0];
         let (l, r) = (rel.left, rel.right);
         // The search starts at an end that is bound already, or else at the one that a seek pins down (the left one when
-        // neither does); the other end is free and is reached by the one search (#411). Two bound ends, one variable on
+        // neither does); the other end is free and is reached by the one search (#411). Two bound ends, an end pinned by a seek, one variable on
         // both ends, or a start on the right of a relationship variable the query names (its list would read the other
         // way round) keep the search per pair of nodes.
         let (l_bound, r_bound) = (
@@ -787,9 +804,13 @@ impl Lowering<'_> {
         } else {
             self.seeked(&pattern.nodes[r])? <= self.seeked(&pattern.nodes[l])?
         };
+        // An end that a seek pins down is a target: the search to it stops at its level, where a search for every end node
+        // would go on over everything the start reaches (point to point, `(a {id: $x})-[*]->(b {id: $y})`).
+        let other = if from_left { r } else { l };
         let free_end = !(l_bound && r_bound)
             && node_slots[l] != node_slots[r]
-            && (from_left || rel.binding.is_none());
+            && (from_left || rel.binding.is_none())
+            && self.seeked(&pattern.nodes[other])? < 2;
         let from_left = from_left || !free_end;
         let (from, to) = if from_left { (l, r) } else { (r, l) };
         if free_end {

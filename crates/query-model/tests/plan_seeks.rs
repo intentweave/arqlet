@@ -434,3 +434,29 @@ fn union_branches_take_the_fast_paths_and_optional_goes_breadth_first_for_one_st
     assert!(exists_text.contains("Exists"), "{exists_text}");
     assert!(exists_text.contains("breadth-first reach"), "{exists_text}");
 }
+
+#[test]
+fn a_shortest_path_between_two_seeked_ends_stops_at_its_target() {
+    // Point to point: the search stops at the level of the end node (#411); it does not run over everything the start reaches.
+    let point = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b {id: 'n3'})) RETURN length(p) AS l";
+    let (point_steps, point_text) = steps_and_text(point);
+    assert!(
+        point_text.contains("stops at the level of the end node"),
+        "{point_text}"
+    );
+    let all = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b)) RETURN length(p) AS l";
+    let (all_steps, all_text) = steps_and_text(all);
+    assert!(
+        all_text.contains("one search from the start over everything it reaches"),
+        "{all_text}"
+    );
+    assert!(point_steps < all_steps, "{point_steps} against {all_steps}");
+    // The mirrored spelling costs the same.
+    let (mirror_steps, _) = steps_and_text(
+        "MATCH p = shortestPath((b {id: 'n3'})<-[*]-(a {id: 'n0'})) RETURN length(p) AS l",
+    );
+    assert!(
+        mirror_steps <= 2 * point_steps + 10,
+        "{mirror_steps} against {point_steps}"
+    );
+}

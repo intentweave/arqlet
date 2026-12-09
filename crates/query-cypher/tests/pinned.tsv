@@ -89,6 +89,7 @@ ok:d33b0d5aa1a16424	MATCH (a)-[r:KNOWS]->(b) RETURN a.name, b.name
 ok:95193a7851462e65	MATCH (a)-[r:KNOWS|FOLLOWS]-(b) RETURN count(*)
 ok:8c488972add70a34	MATCH (a)-[:KNOWS*1..2]->(b) RETURN DISTINCT b.name
 ok:2820484f83b7a902	MATCH (a)-[:KNOWS*2]->(b) RETURN count(*)
+ok:d5bbf3569ff2875e	MATCH (b)<-[r:KNOWS*2]-(a {id: 'dee'}) RETURN b.name AS b, [x IN r | id(x)] AS ids
 ok:f43d10d286bc36dd	MATCH (a)-[r1:KNOWS]->(b)<-[r2:KNOWS]-(c) RETURN count(*)
 ok:896c87f1135d4f6f	MATCH (a:Person) OPTIONAL MATCH (a)-[:FOLLOWS]->(b) RETURN a.name, b.name
 ok:a3011312e31e43f9	MATCH (a)-[:KNOWS]->(b) WITH a, count(b) AS c WHERE c > 1 RETURN a.name, c
@@ -99,7 +100,7 @@ ok:51adf77ac370c314	MATCH (n:Person) WHERE n.name STARTS WITH 'A' OR n.name ENDS
 ok:0685b2df8e1c0bfb	MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE b.age > 35 } RETURN a.name
 ok:ea43b749b8f77cc8	UNWIND [1, 2, 3] AS x RETURN x * 2
 ok:8881460b4e035e19	MATCH (n:Person) RETURN n.name ORDER BY n.age DESC SKIP 1 LIMIT 2
-ok:0bc0e7eebeac3d83	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)
+ok:30673324662a1000	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN length(p)
 unsupported	MATCH (a:Person {name: 'Ann'}) RETURN size([(a)-[:KNOWS]->(b) | b.name])
 ok:e3ffe2011af40113	MATCH (n:Person) RETURN CASE WHEN n.age < 18 THEN 'minor' ELSE 'adult' END AS g ORDER BY g
 ok:bbd4e79fb3fa53a1	MATCH ()-[r:KNOWS {since: 2020}]->() RETURN r.id
@@ -361,25 +362,25 @@ ok:9710a70f589e2415	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) RETURN n
 ok:a3d44e5dab7e5177	MATCH (n:Person) OPTIONAL MATCH (n)-[:FOLLOWS]->(m) FILTER m IS LABELED Person RETURN n.name
 syntax	MATCH (n) WHERE n IS :directory RETURN count(n)
 unsupported	MATCH (n) WHERE n IS directory|symbol RETURN count(n)
-ok:1e8f5fd6b56a935a	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
-ok:26d8a1c89e659210	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
-ok:7035629ce07c368a	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]-(b:Person {name: 'Cid'})) RETURN [r IN relationships(p) | r.id] AS rs
-ok:3adabfce8f4fefca	MATCH p = allShortestPaths((a:Person {name: 'Bob'})<-[:KNOWS*]-(b:Person {name: 'Ann'})) RETURN [r IN relationships(p) | r.id] AS rs, [n IN nodes(p) | n.id] AS ns
-ok:09942cdc787e13f2	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Dee'})) RETURN count(p) AS c
-ok:b984e896757d8791	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Ann'})) RETURN count(p) AS c
-ok:e8fe36a2dc70d87a	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*0..]->(b:Person {name: 'Ann'})) RETURN length(p) AS l
-ok:c33f320e946fdbb4	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..1]->(b:Person {name: 'Bob'})) RETURN count(p) AS c
-ok:101228a23f9f0f89	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..2]->(b:Person {name: 'Bob'})) RETURN length(p) AS l
-ok:33f246c1a8decf9f	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2020}]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
-ok:04b9372675de2109	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2019}]->(b:Person {name: 'Cid'})) RETURN count(p) AS c
+ok:907a70ed8e1e800f	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
+ok:d9a2abeff7fe2007	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
+ok:d095e15def340ecb	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]-(b:Person {name: 'Cid'})) RETURN [r IN relationships(p) | r.id] AS rs
+ok:5e372a54ef0d18a1	MATCH p = allShortestPaths((a:Person {name: 'Bob'})<-[:KNOWS*]-(b:Person {name: 'Ann'})) RETURN [r IN relationships(p) | r.id] AS rs, [n IN nodes(p) | n.id] AS ns
+ok:463811670c085289	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Dee'})) RETURN count(p) AS c
+ok:567f2e1dfb139254	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*]->(b:Person {name: 'Ann'})) RETURN count(p) AS c
+ok:d21643baaccb3131	MATCH p = shortestPath((a:Person {name: 'Ann'})-[*0..]->(b:Person {name: 'Ann'})) RETURN length(p) AS l
+ok:703903a6633b668f	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..1]->(b:Person {name: 'Bob'})) RETURN count(p) AS c
+ok:e6629690b4e3e4e8	MATCH p = shortestPath((a:Person {name: 'Dee'})-[*..2]->(b:Person {name: 'Bob'})) RETURN length(p) AS l
+ok:c26c24fc61a2cde4	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2020}]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs
+ok:8f49d8d5c24d1b80	MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*1.. {since: 2019}]->(b:Person {name: 'Cid'})) RETURN count(p) AS c
 ok:5e2741f368eb1576	MATCH p = allShortestPaths((a:Person)-[:KNOWS*]->(b:Person)) WHERE a.name <> b.name RETURN a.name, b.name, [r IN relationships(p) | r.id] AS rs
-ok:02b9413e6d3456a8	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [n IN nodes(p) | n.name] AS ns, [r IN relationships(p) | r.id] AS rs
-ok:a6c80dda15f1cbbf	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs ORDER BY rs[1] DESC
+ok:4736b68526f8c8f9	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [n IN nodes(p) | n.name] AS ns, [r IN relationships(p) | r.id] AS rs
+ok:998b6b8adc941c1c	MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]->(b:Person {name: 'Bob'})) RETURN [r IN relationships(p) | r.id] AS rs ORDER BY rs[1] DESC
 ok:ee05f3c51eeae784	MATCH (a:Person {name: 'Dee'}) MATCH p = shortestPath((a)-[*]->(b:Person)) WHERE b.name <> 'Dee' RETURN b.name, length(p)
-ok:f92c2ed0ca8080fd	MATCH p = allShortestPaths((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l, [r IN relationships(p) | r.id] AS rs
-ok:fb799caf5409722d	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
+ok:a13e9c38dc13cd74	MATCH p = allShortestPaths((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l, [r IN relationships(p) | r.id] AS rs
+ok:f90d723de8df0a52	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[:calls*]->(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
 ok:b128d635e92992b2	MATCH p = shortestPath((a:function {label: 'main'})-[:calls*]->(b:function)) RETURN a.id, b.id, length(p) AS l
-ok:35213f1382ae4439	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[*]-(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
+ok:19db020bce6167e6	MATCH p = shortestPath((a {id: 'fn:crates/runtime/src/bin/layout-command.rs::main'})-[*]-(b {id: 'fn:crates/routing/src/lib.rs::simplify_points'})) RETURN length(p) AS l
 ok:8e1e6f0059418f80	MATCH p = (a:Person {name: 'Dee'})-[:FOLLOWS|KNOWS*1..2]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
 ok:43cd761e159cfba2	MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
 ok:4e0e3e8b588c37c0	MATCH p = (a:Person {name: 'Dee'})-[r]->(b) RETURN length(p) AS l, [n IN nodes(p) | n.id] AS ns, [r IN relationships(p) | r.id] AS rs
@@ -392,7 +393,7 @@ unsupported	MATCH p = shortestPath((a)-[*]->(b)), (c)-->(d) RETURN p
 unsupported	MATCH p = SHORTEST 2 (a)-[*]->(b) RETURN p
 unsupported	MATCH (a) WHERE EXISTS { MATCH p = shortestPath((a)-[*]->(b)) } RETURN a
 ok:27aa422514708f4d	MATCH p = shortestPath((a)-[*]-(b)) RETURN p
-ok:a87e61d23ef1f251	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN p
+ok:b252bfbccfb615f2	MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) RETURN p
 ok:6d1c31b7ceddf3f1	MATCH p = (a:Person {name: 'Dee'})-[:FOLLOWS|KNOWS*1..2]->(b) RETURN p
 ok:c48103f1c131ce6d	MATCH (x:Person {name: 'Dee'}) MATCH p = (y)<-[:FOLLOWS|KNOWS*1..2]-(x) RETURN p
 ok:b49e1d996270acdf	MATCH p = (a:Person {name: 'Dee'})-->(b) RETURN p
