@@ -300,7 +300,9 @@ fn main() {
         }
         let write_ms = ms(t);
         let t = Instant::now();
-        let a = ok(s.run_value(&json!({"op": "batch", "action": "commit", "scene": false})));
+        let a = ok(s.run_value(
+            &json!({"op": "batch", "action": "commit", "scene": false, "timings": true}),
+        ));
         let commit_ms = ms(t);
         let t = Instant::now();
         let net_text = a["batch"]["net"].to_string();

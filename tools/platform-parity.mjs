@@ -506,18 +506,16 @@ let batchDiffer = 0;
     {op: 'export'},
     {op: 'scene'},
   ];
-  // A commit's `batch.phasesMs` is a wall-clock timing (0 in WASM, whose clock is 0): left out, as the memory counters are above.
-  const untimed = text => text.replace(/,"phasesMs":\{[^}]*\}/, '');
   const handle = wasmText.open();
-  const wasmAnswers = script.map(request => untimed(wasmText.session(handle, JSON.stringify(request))));
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
   wasmText.close(handle);
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
-    .toString().trim().split('\n').slice(1).map(untimed);
+    .toString().trim().split('\n').slice(1);
   const viaNode = [];
   if (node) {
     const session = await node.openSession();
-    for (const request of script) viaNode.push(untimed(await session.text(JSON.stringify(request))));
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
     await session.close();
   }
   const committed = JSON.parse(wasmAnswers[8]);
