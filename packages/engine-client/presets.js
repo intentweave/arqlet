@@ -1,3 +1,5 @@
+// DEPRECATED (0.15): `presetState` and `applyPreset` stay for one release and are removed later (#499). The engine
+// defaults are the normal path; the preset files are benchmark and test inputs in benchmarks/presets/.
 // Preset logic shared by the SVG demo and the React Flow reference. Pure: no DOM, no fetch.
 // A preset is active only if the snapshot names this exact version; an older version is reported as stale.
 

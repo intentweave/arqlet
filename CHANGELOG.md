@@ -6,6 +6,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 ## Unreleased
 
 - Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`. Resident session only, through the raw `run` of an `EngineSession`; `server.py` passes it to sessions (its allow-list covers every op the dispatcher knows), but it is not yet in the engine-client, the playground UI, platform parity or the deployment modes. `commit` lays out through `change` unless the session is in on-demand mode or `layout` is passed. While a batch is open only reads and `batch` run.
+- **Presets deprecated (#499).** `presetState` and `applyPreset` (`@arqlet/engine-client/presets.js`, re-exported by `arqlet`) are marked `@deprecated` and stay for this release; a later release removes them. The five preset files moved from `presets/` to `benchmarks/presets/` as benchmark and test inputs (ids and versions unchanged, so results files that name a preset keep their meaning); the cluster overview of the playground still reads `auto` from there through `generated/presets/index.json`.
+
 - **Query: `LIMIT 1` on a variable-length path, and the edges of a reach set through a path variable (#313, provisional).**
   `MATCH p = (a {id: $x})-[*1..8]-(b {id: $y}) RETURN p LIMIT 1` (any direction; `min` 0 or 1; only plain projections and
   `WHERE` conditions on the nodes between the step and a `LIMIT 1`, no `SKIP`, `ORDER BY` or `DISTINCT`) takes the first path

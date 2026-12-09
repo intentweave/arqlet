@@ -5,7 +5,7 @@
   python3 benchmarks/profile_runner.py run [--reps N]    measure every frozen input with every profile
 
 A run refuses an input whose SHA-256 differs from benchmarks/inputs/manifest.json, so the test graphs
-cannot change silently. Each profile is a versioned preset in presets/ (shared with the browser app). Results go to
+cannot change silently. Each profile is a versioned preset in benchmarks/presets/ (shared with the browser app). Results go to
 benchmarks/results/profiles-<UTC time>.jsonl and a Markdown table next to it. The metrics come from
 the engine's `metrics` operation for every run, including the first image, so a value is never
 "not computed". Standard library only.
@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/release/layout-command"
 INPUTS = ROOT / "benchmarks/inputs"
-PRESETS = ROOT / "presets"  # the same files the browser app loads
+PRESETS = ROOT / "benchmarks" / "presets"  # the same files the browser app loads
 RESULTS = ROOT / "benchmarks/results"
 DATASETS = ROOT / "benchmarks/datasets"
 PROFILE_ORDER = ["vorschau", "raster", "lesbar", "qualitaet"]
