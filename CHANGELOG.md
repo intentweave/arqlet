@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Detail tiers: a second gate after the ordering (#481, step 3 of #460, provisional, off).** `levelOfDetail.detailSecondGate: "warn" | "simplify"`
+  (with `detail`): after the ordering, before the plan and the channel growth, the layout counts the crossings X and the boxes B and
+  estimates `2.8 µs · X + 0.37 ms · B` (`detail::second_estimate_us`, counts only, never wall time). Over `detailTargetMs` it warns
+  (`Snapshot.detail.second`, a layout diagnostic) or, with `auto`, stops and prepares the view again once with a tighter target.
+  The constants are the issue's and not calibrated (an idle-machine calibration for native and WASM is open). On 14 views the first
+  gate accepted, the second estimate was 1.11 to 1.75 times the first in 6 and over the target in all 6
+  (`benchmarks/results/second-gate-20261210.md`). Off by default and omitted when off: the default answers and the 15 default
+  fingerprints are unchanged.
+
 - **Source cache views: a lighter controller resync (#403, provisional).** `cache.view(id).refresh()` no longer hands the controller the
   whole `exportSnapshot()` (an export, a parse and a `load` back into the same session) when the session's change log covers the gap
   since the controller last took a revision: the controller draws again from the shared session (`controller.resync()`). The

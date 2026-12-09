@@ -91,6 +91,52 @@ enum Abort {
 /// The start of the error a `localToggle` layout declines with (ADR 0037); the runtime lays the view out as before.
 pub const LOCAL_TOGGLE_DECLINED: &str = "Local toggle declined: ";
 
+/// Provisional (#481): the start of the error a layout stops with at the second detail gate (`levelOfDetail.detailSecondGate:
+/// simplify`), before the plan and the channel growth: `"detail second gate: X crossings, B boxes"`. The runtime prepares the view
+/// again with a tighter target; `parse_second_gate_over` reads the counts back.
+pub const SECOND_GATE_OVER: &str = "detail second gate: ";
+
+/// Provisional (#481): the crossings and boxes of a `SECOND_GATE_OVER` error.
+pub fn parse_second_gate_over(error: &str) -> Option<(u64, u64)> {
+    let rest = error.strip_prefix(SECOND_GATE_OVER)?;
+    let (crossings, rest) = rest.split_once(" crossings, ")?;
+    let boxes = rest.strip_suffix(" boxes")?;
+    Some((crossings.parse().ok()?, boxes.parse().ok()?))
+}
+
+/// Provisional (#481): what the second gate asks of a layout: the action, the tier and the target in microseconds, for a fresh
+/// layout (no earlier drawing) of options that name the gate and a tier.
+fn second_gate_request(
+    options: &LayoutOptions,
+) -> Option<(
+    arqlet_model::detail::SecondGate,
+    arqlet_model::detail::DetailTier,
+    u64,
+)> {
+    let level = options.level_of_detail.as_ref()?;
+    let gate = level.detail_second_gate?;
+    let tier = level.detail?;
+    let target_ms = level
+        .detail_target_ms
+        .unwrap_or(arqlet_model::detail::DEFAULT_TARGET_MS)
+        .max(1);
+    Some((gate, tier, target_ms.saturating_mul(1000)))
+}
+
+/// The boxes of a view: its leaves and collapsed containers (a node nothing is inside).
+fn view_boxes(graph: &Graph) -> u64 {
+    let parents: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .filter(|n| !parents.contains(n.id.as_str()))
+        .count() as u64
+}
+
 /// The error text `SharedTracksCyclic` travels as where errors are strings, recognised by `compute_counted`.
 const SHARED_TRACKS_CYCLIC: &str = "internal: shared tracks made lane orders cyclic";
 
@@ -1557,7 +1603,9 @@ fn compute_mode_plain(
             // A declined local toggle is the runtime's to answer (it lays the view out as before), not a reason to leave
             // single pass.
             Err(Abort::Failed(reason))
-                if reason.starts_with(LOCAL_TOGGLE_DECLINED) || reason == PLANS_ONLY =>
+                if reason.starts_with(LOCAL_TOGGLE_DECLINED)
+                    || reason.starts_with(SECOND_GATE_OVER)
+                    || reason == PLANS_ONLY =>
             {
                 return Err(Abort::Failed(reason))
             }
@@ -6176,6 +6224,25 @@ fn compute_once(
             }
             break input;
         };
+        // Provisional (#481, `levelOfDetail.detailSecondGate`): the second detail gate. The order is final here; the plan and the
+        // channel growth, about half the time of a dense view, are still to come. The estimate depends on the counts alone.
+        if previous.is_none() && !run.plans.is_empty() {
+            if let Some((gate, tier, target_us)) = second_gate_request(options) {
+                let crossings = run.plans.values().fold(0u64, |sum, plan| {
+                    sum.saturating_add(plan.crossings() as u64)
+                });
+                let boxes = view_boxes(graph);
+                run.search.second_gate = Some((crossings, boxes));
+                if gate == arqlet_model::detail::SecondGate::Simplify
+                    && tier == arqlet_model::detail::DetailTier::Auto
+                    && arqlet_model::detail::second_estimate_us(crossings, boxes) > target_us
+                {
+                    return Err(Abort::Failed(format!(
+                        "{SECOND_GATE_OVER}{crossings} crossings, {boxes} boxes"
+                    )));
+                }
+            }
+        }
         let capacity_seeds = run.capacity_seeds.clone();
         // The completion is where a large view peaks: the placement's memos (pure caches) are not needed during it and
         // would only keep their copies alive; a placement after it computes what it needs again.
@@ -14102,5 +14169,40 @@ mod auto_choice_tests {
             }
         }
         assert_eq!(Some(auto_key), best);
+    }
+}
+
+#[cfg(test)]
+mod second_gate_tests {
+    use super::*;
+
+    #[test]
+    fn the_second_gate_error_round_trips_its_counts() {
+        let error = format!(
+            "{SECOND_GATE_OVER}{} crossings, {} boxes",
+            1_234_567_u64, 89_u64
+        );
+        assert_eq!(parse_second_gate_over(&error), Some((1_234_567, 89)));
+        assert_eq!(parse_second_gate_over("Local toggle declined: x"), None);
+        assert_eq!(
+            parse_second_gate_over(&format!("{SECOND_GATE_OVER}x crossings, 1 boxes")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_gate_asks_for_a_tier_and_names_the_target() {
+        let mut options = LayoutOptions::default();
+        assert!(second_gate_request(&options).is_none());
+        options.level_of_detail = Some(arqlet_model::LevelOfDetail {
+            detail_second_gate: Some(arqlet_model::detail::SecondGate::Warn),
+            ..Default::default()
+        });
+        assert!(second_gate_request(&options).is_none(), "no tier, no gate");
+        let level = options.level_of_detail.as_mut().unwrap();
+        level.detail = Some(arqlet_model::detail::DetailTier::Full);
+        assert_eq!(second_gate_request(&options).unwrap().2, 250_000);
+        options.level_of_detail.as_mut().unwrap().detail_target_ms = Some(40);
+        assert_eq!(second_gate_request(&options).unwrap().2, 40_000);
     }
 }

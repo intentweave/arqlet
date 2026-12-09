@@ -219,6 +219,9 @@ pub struct SearchCounters {
     pub reused_region_realizations: usize,
     /// Full routing passes deferred until after their preparation's already-known channel widening.
     pub deferred_routing_passes: usize,
+    /// Provisional (#481): what the layout counted for the second detail gate after the ordering: the crossings of the order and
+    /// the boxes of the view. `None` without the gate (the default).
+    pub second_gate: Option<(u64, u64)>,
     pub construction: ConstructionCounters,
 }
 
