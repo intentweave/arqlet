@@ -105,13 +105,18 @@ pub struct Expand {
 
 /// `shortestPath((from)-[rel:T {k: v}*min..max]->(to))` (`all: false`) and `allShortestPaths(...)` (`all: true`), provisional
 /// (#427). `expand` describes the relationship as for a variable-length [`Expand`] (`hops` is `Some((min, max))` with `min`
-/// 0 or 1; `to_bound` is true: the lowering binds the end node first; `rel_bound` is false and `distinct_from` empty).
+/// 0 or 1; `rel_bound` is false and `distinct_from` empty).
 ///
 /// For every row it runs a breadth-first search from the node in `from` over the edges that fit (types, direction,
-/// properties), with a parent pointer per node (all parents of the same level for `all`), and stops at the level that
-/// reaches the node in `to`. The row is kept once per path found, with the list of its edges, from `from` to `to`, in
-/// `rel`: one path (the first by edge order) or all of the minimal length (see the order in the ADR 0021 addendum). No
-/// path, no row. `from` equal to `to` gives the path of no edges when `min` is 0, and no row otherwise.
+/// properties), with a parent pointer per node (all parents of the same level for `all`). With `to_bound` (the end node
+/// is in `to` already) it stops at the level that reaches that node. The row is kept once per path found, with the list
+/// of its edges, from `from` to `to`, in `rel`: one path (the first by edge order) or all of the minimal length (see the
+/// order in the ADR 0021 addendum). No path, no row. `from` equal to `to` gives the path of no edges when `min` is 0, and
+/// no row otherwise.
+///
+/// Without `to_bound` (a free end node, #411) the one search runs over everything the start reaches, and the rows are those
+/// of one search per pair: for every node reached that has `to_label` and `to_props` (and for the start itself when `min`
+/// is 0), the paths to it, with the node in `to`; the nodes in the order the search finds them, the start first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shortest {
     pub expand: Expand,

@@ -12,6 +12,24 @@ mod local;
 mod project_delta;
 pub use local::LOCAL_PATCH_DECLINED;
 
+/// Tests: the next in-place patch of this thread is refused after its edit (the undo log then puts everything back).
+#[cfg(test)]
+pub(crate) fn refuse_next_in_place_after_edit() {
+    fast::REFUSE_AFTER_EDIT.with(|f| f.set(true));
+}
+
+/// Whether nothing but the snapshot holds its source graph and structure (`fast::unshared`).
+pub(crate) fn unshared(snapshot: &arqlet_model::Snapshot, cache_holds: usize) -> bool {
+    fast::unshared(snapshot, cache_holds)
+}
+
+/// Tests: how many patches this thread has made in place so far (`patch_snapshot_in_place` took the source graph and structure out and
+/// edited them where they stood).
+#[cfg(test)]
+pub(crate) fn in_place_edits() -> usize {
+    fast::TAKEN.with(std::cell::Cell::get)
+}
+
 /// Provisional (#456): the time a patch spends in its phases, collected per thread and only when a host installed a clock
 /// (`arqlet_model::clock`; without one nothing is recorded). A measurement aid: nothing reads it back into the result.
 pub mod phases {

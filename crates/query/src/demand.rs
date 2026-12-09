@@ -125,7 +125,12 @@ fn bindings(ops: &[Op], bind: &mut dyn FnMut(usize, Slot)) {
                     bind(*to, Slot::Node(to_label.clone()));
                 }
             }
-            Op::Shortest(s) => bind(s.expand.rel, Slot::Other),
+            Op::Shortest(s) => {
+                bind(s.expand.rel, Slot::Other);
+                if !s.expand.to_bound {
+                    bind(s.expand.to, Slot::Node(s.expand.to_label.clone()));
+                }
+            }
             Op::Optional(inner) => bindings(inner, bind),
             Op::Unwind { slot, .. } => bind(*slot, Slot::Other),
             Op::Project { items, .. } => items.iter().for_each(|(_, s)| bind(*s, Slot::Other)),

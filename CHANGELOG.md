@@ -28,6 +28,8 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `UNWIND r AS e`, and the plan text names them for a step that walks. `min` 2 and more, a closed trail back to the start
   and `LIMIT k` for `k` above 1 stay on the walk.
 
+- **Query: batch 3 of the shape-matrix findings (#411, provisional).** A pattern whose better pinned end (an `id` or other literal or parameter, then a label) is on the right now starts there, so `(b)<-[*]-(a {id: $x})` costs what the mirrored spelling does; `shortestPath` and `allShortestPaths` with a free end node run one search per start over everything it reaches instead of one per pair of nodes (the free start of a bound end searches from the end); an always-true `WHERE` (`1 = 1`, `x IS NOT NULL` of a bound variable) no longer drops the fast plan; `collect(DISTINCT b.id)` beside `count(DISTINCT ...)` per start, and a variable-length step in `OPTIONAL MATCH`, go breadth first; the fused edge reach keeps an edge once for all starts; refusal messages name the supported spelling. Rows are the same set; the order of unordered rows and of `collect` lists may differ (ADR 0021, batch 3). Open: `min >= 2` without a depth bound.
+
 ## 0.14.1 — 2026-12-07
 
 A packaging release: the npm packages of 0.14.0 were not published, because a test of `@arqlet/node` (`cache.test.mjs`)

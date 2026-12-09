@@ -375,6 +375,7 @@ def cases():
 
     add("spike-04", "spike", "MATCH (a)-[:KNOWS*1..2]->(b) RETURN DISTINCT b.name", "supported", reached_names, ["b.name"], payload=P)
     add("spike-05", "spike", "MATCH (a)-[:KNOWS*2]->(b) RETURN count(*)", "supported", lambda g: count(len(knows_paths(g, 2, 2))), ["count(*)"], payload=P, note="10 paths of exactly two distinct edges")
+    add("spike-05b", "spike", "MATCH (b)<-[r:KNOWS*2]-(a {id: 'dee'}) RETURN b.name AS b, [x IN r | id(x)] AS ids", "supported", lambda g: [[g.nodes[p[-1]["target"]]["name"], [p[1]["id"], p[0]["id"]]] for p in knows_paths(g, 2, 2) if p[0]["source"] == "dee"], ["b", "ids"], payload=P, note="a pattern written from the pinned right end: the list of edges still reads from the left node (#411)")
     add("spike-06", "spike", "MATCH (a)-[r1:KNOWS]->(b)<-[r2:KNOWS]-(c) RETURN count(*)", "supported", lambda g: count(sum(1 for x in g.of_kind("KNOWS") for y in g.of_kind("KNOWS") if x["id"] != y["id"] and x["target"] == y["target"])), ["count(*)"], payload=P, note="8: r1 and r2 are different edges")
     add("spike-07", "spike", "MATCH (a:Person) OPTIONAL MATCH (a)-[:FOLLOWS]->(b) RETURN a.name, b.name", "supported", optional_follows, ["a.name", "b.name"], payload=P, note="three rows with null, one with Ann")
     add("spike-08", "spike", "MATCH (a)-[:KNOWS]->(b) WITH a, count(b) AS c WHERE c > 1 RETURN a.name, c", "supported", lambda g: [[g.nodes[k]["name"], v] for k, v in collections.Counter(e["source"] for e in g.of_kind("KNOWS")).items() if v > 1], ["a.name", "c"], payload=P)
