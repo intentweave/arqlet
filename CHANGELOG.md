@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Bounded views: removals, moves, edge changes and memberships in place (#477, ADR 0041 step e, provisional).** The in-place write of a
+  bounded session now also takes `removeNodes` (with what is under them and their edges), moves (`changeNodes` with `parentId`),
+  `changeEdges` and memberships, with every refusal of the copying path (containment cycle, missing or removed parent or end, change of
+  what the patch removes, memberships that do not validate); a graph with port bindings or buses that the patch would prune, a move beside
+  a removal, and subtrees deeper than 8 levels still copy. Deferred writes at 1M nodes: move, edge change and membership 3.3 to 5.0 s to
+  under 1 ms, removal of a leaf 6.5 s to 0.56 s (`benchmarks/results/write-inplace-2-20261210.md`, loaded machine). Answers and state
+  are those of the copying path (extended twin tests).
+
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
   tables, applied in place with an undo log, and the restricted view is refreshed from the writes. A deferred patch costs microseconds,

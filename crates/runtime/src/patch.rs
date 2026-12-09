@@ -32,6 +32,12 @@ pub(crate) fn bounded_edits() -> usize {
     bounded::TAKEN.with(std::cell::Cell::get)
 }
 
+/// Tests: how many in-place patches of this thread removed nodes, moved nodes, changed edges and changed memberships.
+#[cfg(test)]
+pub(crate) fn bounded_shapes() -> [usize; 4] {
+    bounded::SHAPES.with(std::cell::Cell::get)
+}
+
 /// Tests: how many layouts of this thread took a view refreshed from the writes (`bounded::refresh_view`).
 #[cfg(test)]
 pub(crate) fn bounded_refreshes() -> usize {
@@ -799,6 +805,8 @@ pub(crate) struct Staged {
     pub nodes_changed: Vec<String>,
     pub nodes_moved: Vec<String>,
     pub edges_re_ended: Vec<String>,
+    /// The ids of the edges `changeEdges` names (kind, weight or ends; #477), for the view refresh of a bounded session.
+    pub edges_changed: Vec<String>,
     /// The number of edges of the source before the patch.
     pub edges_before: usize,
 }
@@ -1012,6 +1020,7 @@ fn stage_with(
         nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
         nodes_moved: moved_nodes(snapshot, patch),
         edges_re_ended: re_ended_edges(source_before, patch),
+        edges_changed: patch.change_edges.iter().map(|c| c.id.clone()).collect(),
         edges_before,
     })
 }
