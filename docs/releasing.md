@@ -38,6 +38,8 @@ Not published: `arqlet-wasm` (its output ships in `@arqlet/engine-client`), `arq
    shape that is not linear is either fixed or listed with its reason in `crates/query-cypher/tests/coverage/allow.txt`, and a
    `finding:` line there is a known cliff that the release notes name or that is fixed first. The nightly workflow
    `query-coverage.yml` (3-way, 100k nodes) must be green on the release commit; its matrix is an artifact of the run.
+   The Python oracle checks the pairwise cases (`generated.jsonl`); the nightly 3-way cases are checked against the forced
+   path walk only.
 
 ## Minimum Rust version
 

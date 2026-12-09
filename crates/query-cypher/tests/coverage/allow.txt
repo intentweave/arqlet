@@ -1,6 +1,6 @@
 # Shapes (and spelling families) that are not linear and are listed on purpose: one line of terms, then `#` and the reason.
 # A term is `dim=level` (see dims.rs), `plan=<class>`, `class=<step class>`, `why=<the first words of the walk's reason>` or
-# `family=<name>`; a line covers every case or instance that has all of its terms, and the first line that does decides. A reason
+# `family=<name>`, or `tier=nightly` or `tier=pr` (a line that only one tier uses: the other does not ask for it); a line covers every case or instance that has all of its terms, and the first line that does decides. A reason
 # that begins with `finding:` is a cliff that the batch of #411 (step 4) fixes: when it is fixed, its line goes. A reason that
 # begins with `walk:` is a walk that is expensive by what it means (it counts paths), listed as known.
 
@@ -10,11 +10,15 @@ plan=shortest class=heavy # finding: a shortest path from a bound node to a free
 plan=walk why=the-aggregation-is-not # finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path walk: no breadth-first reach for a reach list with its count
 plan=walk why=inside-optional-match-a # finding: a variable-length step inside OPTIONAL MATCH is always the path walk
 plan=walk why=min-2-edge-uniqueness hi=unbounded # finding: min >= 2 with no depth bound walks every path
-plan=walk why=an-operation-after-the hi=unbounded # finding: an operation between the step and its projection (WITH) keeps the path walk
 plan=walk why=a-projection-reads-the hi=unbounded # finding: the edges of a path by relationships(p) (or size(r)) walk every path; UNWIND r has the fused breadth-first plan
-plan=bfs-edges class=budget # finding: the fused edge reach holds one row per (start node, edge) before DISTINCT, so a label start over a large graph meets the rows limit (100k nodes)
-plan=walk class=budget # walk: the cost is the number of edge-unique paths, which grows with the depth and the degree faster than the nodes and edges touched
-plan=walk class=heavy # walk: the cost is the number of edge-unique paths, not the nodes and edges touched
+plan=bfs-edges class=budget tier=nightly # finding: the fused edge reach holds one row per (start node, edge) before DISTINCT, so a label start over a large graph meets the rows limit (100k nodes)
+plan=walk why=min-2-edge-uniqueness hi=3 class=budget tier=nightly # walk: min >= 2 over every edge-unique path of a depth of 3 in both directions: the number of paths, not the nodes and edges touched
+plan=walk why=a-projection-reads-the hi=3 class=budget tier=nightly # walk: a projection that reads the list of edges counts every path of a depth of 3
+plan=walk why=an-operation-after-the hi=3 class=budget tier=nightly # walk: an operation after the step counts every path of a depth of 3
+plan=walk why=a-filter-reads-the hi=unbounded tier=nightly # walk: a filter on the list of edges walks every edge-unique path without a depth bound
+plan=walk why=non-id-projection-a hi=unbounded tier=nightly # walk: a projection of something other than an id walks every edge-unique path without a depth bound
+
+plan=walk why=an-operation-after-the hi=unbounded tier=pr # finding: an operation between the step and its projection (UNWIND after a filter) keeps the path walk
 
 # Spellings
 family=reversed-direction # finding: the search starts at the left node of the pattern: a bound node on the right is not used as the start, so one spelling costs a search from every node and the other one search (either way round)

@@ -80,6 +80,9 @@ pub fn canonical(rows: &[Json], ordered: bool) -> Vec<Json> {
 }
 
 /// How the executor runs the variable-length step of a query: from `explain`, on a store with the seeks of a real one.
+///
+/// This parses the wording of `explain` ("path walk (edge-unique DFS)", "breadth-first reach", "shortest path (breadth-first").
+/// If that wording changes, every shape reads as `hop`: the `MIN_FAST_*` ratchet in `main.rs` is the guard that then fails.
 pub struct PlanClass {
     /// `walk`, `bfs`, `bfs-edges` (the edges of a reach set), `shortest`, `hop` (no variable-length step).
     pub class: &'static str,
@@ -185,6 +188,7 @@ pub fn show_steps(s: Option<u64>) -> String {
 /// `family=<name>`. A case or an instance is covered when it has every term of a line.
 pub struct Allow {
     entries: Vec<(Vec<(String, String)>, String)>,
+    used: std::cell::RefCell<Vec<bool>>,
 }
 
 impl Allow {
@@ -212,20 +216,47 @@ impl Allow {
                 .collect();
             entries.push((terms, reason.trim().to_string()));
         }
-        Allow { entries }
+        let used = std::cell::RefCell::new(vec![false; entries.len()]);
+        Allow { entries, used }
     }
 
     /// The reason of the first entry whose terms all hold for `facts` (`name=value` pairs).
     pub fn reason(&self, facts: &[(String, String)]) -> Option<&str> {
+        let i = self
+            .entries
+            .iter()
+            .position(|(terms, _)| terms.iter().all(|t| facts.contains(t)))?;
+        self.used.borrow_mut()[i] = true;
+        Some(self.entries[i].1.as_str())
+    }
+
+    /// The lines no case or instance matched. A line with the term `tier=nightly` (or `tier=pr`) only matches in that tier and is
+    /// only asked for there.
+    pub fn unused(&self, nightly: bool) -> Vec<String> {
+        let used = self.used.borrow();
         self.entries
             .iter()
-            .find(|(terms, _)| terms.iter().all(|t| facts.contains(t)))
-            .map(|(_, r)| r.as_str())
+            .enumerate()
+            .filter(|(i, (terms, _))| {
+                let other = if nightly { "pr" } else { "nightly" };
+                !used[*i] && !terms.contains(&("tier".to_string(), other.to_string()))
+            })
+            .map(|(_, (terms, r))| {
+                let t: Vec<String> = terms.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                format!("{} # {}", t.join(" "), r)
+            })
+            .collect()
     }
 }
 
 /// The facts of a case for the allow file: its dimensions, the plan class, the step class and the reason of a walk.
-pub fn facts(case: &Case, plan: &str, class: &str, why: &str) -> Vec<(String, String)> {
+pub fn facts(
+    case: &Case,
+    plan: &str,
+    class: &str,
+    why: &str,
+    nightly: bool,
+) -> Vec<(String, String)> {
     let mut f: Vec<(String, String)> = crate::dims::DIMS
         .iter()
         .enumerate()
@@ -234,6 +265,10 @@ pub fn facts(case: &Case, plan: &str, class: &str, why: &str) -> Vec<(String, St
     f.push(("plan".to_string(), plan.to_string()));
     f.push(("class".to_string(), class.to_string()));
     f.push(("why".to_string(), slug(why)));
+    f.push((
+        "tier".to_string(),
+        if nightly { "nightly" } else { "pr" }.to_string(),
+    ));
     f
 }
 

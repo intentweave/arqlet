@@ -104,6 +104,8 @@ pub struct Analysis {
     pub results: Vec<ResultCheck>,
     pub families: Vec<families::Instance>,
     pub budgets: Vec<String>,
+    /// The lines of allow.txt that no case or instance matched.
+    pub unused_allow: Vec<String>,
 }
 
 /// The results check of one item on one graph.
@@ -206,7 +208,13 @@ fn build() -> Analysis {
                 Err(e) => item.error = Some(e),
             }
             if item.step_class != "linear" {
-                let facts = run::facts(&item.case, item.plan_class, item.step_class, &item.why);
+                let facts = run::facts(
+                    &item.case,
+                    item.plan_class,
+                    item.step_class,
+                    &item.why,
+                    tier.nightly,
+                );
                 item.allowed = allow.reason(&facts).map(|r| r.to_string());
             }
         }
@@ -284,6 +292,7 @@ fn build() -> Analysis {
     if std::env::var_os("ARQLET_COVERAGE_TIMES").is_some() {
         eprintln!("coverage: {} items; cliff {t_cliff:?}, results {t_results:?}, families {t_families:?}, all {:?}", items.len(), started.elapsed());
     }
+    let unused_allow = allow.unused(tier.nightly);
     Analysis {
         tier,
         items,
@@ -292,6 +301,7 @@ fn build() -> Analysis {
         results,
         families,
         budgets,
+        unused_allow,
     }
 }
 
@@ -538,6 +548,16 @@ fn every_shape_is_linear_refused_or_listed() {
         })
         .collect();
     assert!(bad.is_empty(), "{} shapes:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn every_allow_line_matches_something() {
+    let a = analysis();
+    assert!(
+        a.unused_allow.is_empty(),
+        "lines of allow.txt that no shape or spelling matched (remove them, or tag a nightly-only line with tier=nightly):\n{}",
+        a.unused_allow.join("\n")
+    );
 }
 
 #[test]

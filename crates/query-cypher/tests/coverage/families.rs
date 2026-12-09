@@ -39,6 +39,8 @@ pub struct Instance {
     /// Steps on the cliff graphs: (nodes, first spelling, second spelling).
     pub steps: Vec<(usize, Option<u64>, Option<u64>)>,
     pub allowed: Option<String>,
+    /// The rows were compared on at least one small graph.
+    pub compared: bool,
 }
 
 impl Instance {
@@ -84,6 +86,7 @@ fn evaluate(
         cost: Ok(()),
         steps: Vec::new(),
         allowed: None,
+        compared: false,
     };
     let (pa, pb) = (lower(&s.a), lower(&s.b));
     let (pa, pb) = match (pa, pb) {
@@ -103,6 +106,7 @@ fn evaluate(
         let (Run::Rows(ra), Run::Rows(rb)) = (ra.run, rb.run) else {
             continue;
         };
+        inst.compared = true;
         let ok = match s.cmp {
             Cmp::Same if s.cut => ra.len() == rb.len(),
             Cmp::Same => canonical(&ra, s.ordered) == canonical(&rb, s.ordered),
@@ -224,7 +228,7 @@ pub fn instances(
                     cmp,
                     ordered: item.case.ordered(),
                     cut: item.case.cut_without_order(),
-                    facts: facts(&item.case, plan, item.step_class, &item.why),
+                    facts: facts(&item.case, plan, item.step_class, &item.why, tier.nightly),
                 },
                 tier,
                 graphs,
