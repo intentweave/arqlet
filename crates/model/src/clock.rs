@@ -90,3 +90,27 @@ pub fn take() -> Phases {
         .map(|mut spent| std::mem::take(&mut *spent))
         .unwrap_or_default()
 }
+
+static MARKS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+
+/// Provisional (#513): adds the time since `since` (a reading of `now`) to the named mark. The marks are for measurements: a
+/// phase of an operation the phases above do not name (the overview's hierarchy, arrangement, arrays). Nothing without a clock.
+pub fn mark(name: &'static str, since: Option<f64>) {
+    let (Some(start), Some(now)) = (since, now()) else {
+        return;
+    };
+    if let Ok(mut marks) = MARKS.lock() {
+        match marks.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, ms)) => *ms += now - start,
+            None => marks.push((name, now - start)),
+        }
+    }
+}
+
+/// The marks added since the last call, in order of first use, and starts again from none.
+pub fn take_marks() -> Vec<(&'static str, f64)> {
+    MARKS
+        .lock()
+        .map(|mut marks| std::mem::take(&mut *marks))
+        .unwrap_or_default()
+}

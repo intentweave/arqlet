@@ -1896,6 +1896,12 @@ impl View {
         // Provisional (#488): what a lens view holds, part by part.
         if self.is_lens_view() {
             answer["parts"] = self.lens_parts(source);
+            // Provisional (#513): what the view's overview result cache has served.
+            let (entries, hits, misses) = self.session.overview_cache_stats();
+            if hits + misses > 0 {
+                answer["overviewCache"] =
+                    json!({"entries": entries, "hits": hits, "misses": misses});
+            }
         }
         answer.to_string()
     }
