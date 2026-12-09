@@ -20,12 +20,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-/// Provisional (ADR 0041, decision 5, proposed): the source size from which a write may take the published revision out to edit in
-/// place, which keeps readers that arrive meanwhile waiting for the request. `0`: any size (the ADR's hybrid: a writer that is the
-/// only holder edits in place, and a reader that holds the revision keeps the writer from taking it, never the other way round).
-/// A host that prefers readers that never wait raises it (`SharedSessionStore::set_in_place_from`): the writer then always builds
-/// beside the revision, at the price of copying what it changes (the snapshot, and the query index on its first edit).
-pub const IN_PLACE_FROM_NODES: usize = 0;
+/// Provisional (ADR 0041, decision 5, decided: by default readers never wait): the source size from which a write may take the
+/// published revision out to edit in place, which keeps readers that arrive meanwhile waiting for the request. `usize::MAX` (the
+/// default): never; the writer builds beside the revision, copy on write, at the price of copying what it changes (the snapshot,
+/// and the query index on its first edit). A host opts into the take-out with `SharedSessionStore::set_in_place_from`, `0` for any
+/// size (for example for write-only sessions): a writer that is the only holder then edits in place, and a reader that holds the
+/// revision keeps the writer from taking it, never the other way round.
+pub const IN_PLACE_FROM_NODES: usize = usize::MAX;
 
 /// What `EngineSession::publish_key` gives.
 type Key = (u64, u64, u64, u64, bool, usize);
@@ -1088,6 +1089,13 @@ mod tests {
         (store, id, alone)
     }
 
+    /// `opened`, with the take-out of the revision switched on (the default never takes it, ADR 0041 decision 5).
+    fn opened_in_place(n: usize) -> (SharedSessionStore, u64, EngineSession) {
+        let opened = opened(n);
+        opened.0.set_in_place_from(0);
+        opened
+    }
+
     /// Runs `f` on another thread and answers what it gave, or fails when it is not done in a minute (a hang is a failure, the time
     /// is no part of what is tested).
     fn finishes<T: Send>(f: impl FnOnce() -> T + Send) -> T {
@@ -1189,13 +1197,13 @@ mod tests {
         assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
     }
 
-    /// With the threshold above the session's size a write never takes the revision out: a reader that holds nothing is not kept
-    /// waiting either (the host's choice, `set_in_place_from`).
+    /// With the default (ADR 0041 decision 5: readers never wait) a write never takes the revision out: a reader that arrives during
+    /// a write, with nobody holding the revision, is not kept waiting. (`set_in_place_from` opts into the take-out.)
     #[test]
-    fn a_session_below_the_threshold_is_written_beside_its_readers() {
+    fn by_default_a_reader_arriving_during_a_write_does_not_wait() {
         use std::sync::mpsc::channel;
         let store = SharedSessionStore::default();
-        store.set_in_place_from(1_000_000);
+        assert_eq!(IN_PLACE_FROM_NODES, usize::MAX);
         let id = store.open();
         store.run(id, &script(60)[0]);
         let mut alone = EngineSession::new();
@@ -1324,7 +1332,7 @@ mod tests {
     #[test]
     fn a_change_with_a_sole_owner_takes_the_in_place_path() {
         use std::sync::mpsc::channel;
-        let (store, id, mut alone) = opened(60);
+        let (store, id, mut alone) = opened_in_place(60);
         // The first write after an import derives the structure the in-place path edits; it is not in place.
         let (placed, answer) = in_place(|| alone.run(&change("w0")));
         assert!(!placed, "{answer}");
@@ -1373,7 +1381,7 @@ mod tests {
     /// and the published revision are as they were, and the next change goes through.
     #[test]
     fn a_change_refused_after_the_in_place_edit_leaves_everything_as_it_was() {
-        let (store, id, mut alone) = opened(60);
+        let (store, id, mut alone) = opened_in_place(60);
         store.run(id, &change("w0"));
         alone.run(&change("w0"));
         let before = store.run(id, NEIGHBOURS);
@@ -1395,7 +1403,7 @@ mod tests {
     /// A change that asks for a scene keeps the rollback copy (building the scene can fail after the session changed): not in place.
     #[test]
     fn a_change_with_a_scene_keeps_its_rollback_copy() {
-        let (store, id, _) = opened(60);
+        let (store, id, _) = opened_in_place(60);
         store.run(id, &change("w0"));
         let with_scene = change("w1").replace("\"scene\":false,", "");
         let (placed, answer) = in_place(|| store.run(id, &with_scene));
@@ -1411,7 +1419,7 @@ mod tests {
     #[test]
     fn a_stale_reader_on_an_older_revision_keeps_neither_side_waiting() {
         use std::sync::mpsc::channel;
-        let (store, id, mut alone) = opened(60);
+        let (store, id, mut alone) = opened_in_place(60);
         store.run(id, &change("w0"));
         alone.run(&change("w0"));
         let (in_tx, in_rx) = channel();
@@ -1544,7 +1552,7 @@ mod tests {
     #[test]
     fn a_panicking_write_does_not_leave_readers_waiting() {
         use std::sync::mpsc::channel;
-        let (store, id, _) = opened(60);
+        let (store, id, _) = opened_in_place(60);
         store.run(id, &change("w0"));
         let (building_tx, building_rx) = channel();
         let (go_tx, go_rx) = channel::<()>();
@@ -1574,7 +1582,7 @@ mod tests {
     #[cfg(feature = "query")]
     #[test]
     fn a_query_write_with_a_sole_owner_takes_the_in_place_path() {
-        let (store, id, mut alone) = opened(60);
+        let (store, id, mut alone) = opened_in_place(60);
         store.run(id, &change("w0"));
         alone.run(&change("w0"));
         let write = |k: usize| {

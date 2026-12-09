@@ -248,8 +248,15 @@ impl EngineSession {
         {
             return;
         }
-        if let Some(snapshot) = self.snapshot.as_mut() {
-            snapshot.structure = None;
+        // (`as_mut` copies a shared snapshot: only when there is a structure to drop.)
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.structure.is_some())
+        {
+            if let Some(snapshot) = self.snapshot.as_mut() {
+                snapshot.structure = None;
+            }
         }
     }
 
@@ -429,7 +436,9 @@ impl EngineSession {
             snapshot.full_graph = Some(graph);
         } else {
             snapshot.source_graph = Some(graph);
-            snapshot.structure = None;
+            if snapshot.structure.is_some() {
+                snapshot.structure = None;
+            }
         }
         self.columns = None;
         self.weight_rest.set(None);

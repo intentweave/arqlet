@@ -27,6 +27,8 @@ revision alive pays that per write, a session without readers does not (the writ
 
 ## Small read while a write runs (what step a is for)
 
+Note (decision 5, decided: readers never wait by default): this table was measured with the take-out gated off, which is now the default, so it reflects the default.
+
 The four rows below were measured with the writer never taking the revision out (`set_in_place_from(usize::MAX)`, the first version's size gate
 at a value above these sessions). The default is now to take the revision out for `patch`, `change` and `queryWrite` whenever nobody holds it and
 nothing else shares the source, at any size (`IN_PLACE_FROM_NODES = 0`); a small read that arrives during such a write waits for it, as before this
@@ -77,3 +79,19 @@ The first shared run weighed the whole session again after every `batch write` (
 among the requests that leave the weight as it was. `write` and `abort` now do (`keeps_weight`). The remaining 2 to 3 us are the
 store's lock, book and key checks plus the driver's JSON text. `begin` costs about 1 ms (it weighs, and may make the id tables), a
 commit of 1000 or 10000 writes 62 and 95 ms shared against 57 and 83 ms alone. `batch` stays out of the in-place list of `run`.
+
+## Copy cost of the default (writes beside the revision, decision 5)
+
+`crates/runtime/examples/write_beside.rs`: 20 `change` writes (one node, one edge, `scene: false`) on a fresh session, the default (copy on write
+beside the published revision) against `set_in_place_from(0)` (no reader holds the revision, so it is taken out where the source is whole).
+Apple M3, `--profile fast`, loaded machine, p50 / max in ms, `limit` min(nodes, 10000):
+
+| nodes | default beside | take-out | takes |
+|---|---|---|---|
+| 10000 (whole) | 429.9 / 482.1 | 426.4 / 429.8 | 19 of 20 |
+| 100000 (bounded) | 1412 / 2041 | 1398 / 1438 | 0 |
+| 1000000 (bounded) | 1622 / 1890 | 1561 / 3620 | 0 |
+
+A write is layout-dominated; the extra copy of the default is about 3.5 ms (0.8 percent) at 10k, where the take-out applies. The bounded sizes never
+take the revision out (the source graph is shared), so both columns run the same path and the differences (14 and 60 ms) are noise. The publish
+itself costs about 0.004 ms (table above). The copy a first query-index edit makes (`Arc::make_mut` on the CSR) is not in these numbers.
