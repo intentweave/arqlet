@@ -23,7 +23,7 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 | not linear, of these a fast plan | 11 |
 | regression corpus | 44 |
 | spelling instances (families) | 284 |
-| spelling instances with a cost out of bound, listed | 33 |
+| spelling instances with a cost out of bound, listed | 34 |
 
 ## Generated shapes
 
@@ -97,12 +97,12 @@ Each instance runs two spellings of one question: the rows must be the same (sma
 |---|---|---|---|
 | count-node-vs-id | 17 | 17 | 0 |
 | limit-is-a-prefix | 23 | 22 | 1 |
-| redundant-where | 81 | 78 | 3 |
-| reversed-direction | 86 | 62 | 24 |
+| redundant-where | 81 | 76 | 5 |
+| reversed-direction | 86 | 60 | 26 |
 | shortest-vs-order-limit-1 | 4 | 2 | 2 |
 | star-spelling | 59 | 59 | 0 |
 | type-order | 6 | 6 | 0 |
-| unwind-r-vs-relationships | 8 | 5 | 3 |
+| unwind-r-vs-relationships | 8 | 8 | 0 |
 
 Out of bound, by instance:
 
@@ -118,14 +118,15 @@ Out of bound, by instance:
 | reversed-direction | reg-var-limit1-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) RETURN DISTINCT b.id AS v LIMIT 1` | `MATCH (b)-[r*1..]-(a {id: 'n1'}) RETURN DISTINCT b.id AS v LIMIT 1` | 1000: 31 / 990 | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
 | reversed-direction | reg-var-limit1-bound-end | `MATCH (a)-[r*1..]->(b {id: 'n3'}) RETURN DISTINCT b.id AS v LIMIT 1` | `MATCH (b {id: 'n3'})<-[r*1..]-(a) RETURN DISTINCT b.id AS v LIMIT 1` | 1000: 356 / 6 | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
 | reversed-direction | reg-edges-unwind-r | `MATCH (a {id: 'n1'})-[r*1..3]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (b)<-[r*1..3]-(a {id: 'n1'}) UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 50 / 27950 | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
-| unwind-r-vs-relationships | reg-edges-unwind-r-unbounded | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: UNWIND r takes the fused edge reach, relationships(p) with UNWIND walks every pat... |
 | reversed-direction | reg-edges-unwind-r-unbounded | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (b)<-[r*1..]-(a {id: 'n1'}) UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
 | redundant-where | reg-edges-unwind-r-unbounded | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (a {id: 'n1'})-[r*1..]->(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
-| unwind-r-vs-relationships | reg-edges-unwind-r-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 199 / budget | finding: UNWIND r takes the fused edge reach, relationships(p) with UNWIND walks every pat... |
 | reversed-direction | reg-edges-unwind-r-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (b)-[r*1..]-(a {id: 'n1'}) UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 199 / budget | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
 | redundant-where | reg-edges-unwind-r-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | `MATCH (a {id: 'n1'})-[r*1..]-(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | 1000: 199 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
-| reversed-direction | reg-edges-relationships-p | `MATCH p = (a {id: 'n1'})-[r*1..3]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | `MATCH p = (b)<-[r*1..3]-(a {id: 'n1'}) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 229 / 28065 | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
-| unwind-r-vs-relationships | reg-edges-ordered-limit | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | 1000: 117 / budget | finding: UNWIND r takes the fused edge reach, relationships(p) with UNWIND walks every pat... |
+| reversed-direction | reg-edges-relationships-p | `MATCH p = (a {id: 'n1'})-[r*1..3]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | `MATCH p = (b)<-[r*1..3]-(a {id: 'n1'}) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 50 / 28065 | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
+| reversed-direction | reg-edges-relationships-p-unbounded | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | `MATCH p = (b)<-[r*1..]-(a {id: 'n1'}) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
+| redundant-where | reg-edges-relationships-p-unbounded | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | 1000: 114 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
+| reversed-direction | reg-edges-relationships-p-both | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | `MATCH p = (b)-[r*1..]-(a {id: 'n1'}) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | 1000: 239 / budget | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
+| redundant-where | reg-edges-relationships-p-both | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | 1000: 239 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
 | reversed-direction | reg-edges-ordered-limit | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | `MATCH (b)<-[r*1..]-(a {id: 'n1'}) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | 1000: 117 / budget | finding: the search starts at the left node of the pattern: a bound node on the right is n... |
 | redundant-where | reg-edges-ordered-limit | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | `MATCH (a {id: 'n1'})-[r*1..]->(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | 1000: 117 / budget | finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query... |
 | reversed-direction | reg-reach-list-bound | `MATCH (a {id: 'n1'})-[r*1..]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | `MATCH (b)<-[r*1..]-(a {id: 'n1'}) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | 1000: 69756 / budget | finding: collect(DISTINCT x) (or a count that is not alone) per start node takes the path ... |
@@ -166,11 +167,11 @@ Generic query structures of `examples/cypher/regressions/cases.jsonl`; each goes
 | | the same without a depth | | | |
 | reg-edges-unwind-r-both | `MATCH (a {id: 'n1'})-[r*1..]-(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | bfs-edges | 199 / 199 | linear |
 | | the same in either direction | | | |
-| reg-edges-relationships-p | `MATCH p = (a {id: 'n1'})-[r*1..3]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | walk: a projection reads the list of edges of the path | 229 / 229 | linear |
+| reg-edges-relationships-p | `MATCH p = (a {id: 'n1'})-[r*1..3]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | bfs-edges | 50 / 50 | linear |
 | | the edge ids by relationships(p) of a path variable | | | |
-| reg-edges-relationships-p-unbounded | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | walk: a projection reads the list of edges of the path | 1789983 / 1789983 | heavy, listed: finding: the edges of a path by relationships(p) (or size(r)) walk every path; UNWIND r ha... |
+| reg-edges-relationships-p-unbounded | `MATCH p = (a {id: 'n1'})-[r*1..]->(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | bfs-edges | 114 / 114 | linear |
 | | the same without a depth | | | |
-| reg-edges-relationships-p-both | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | walk: a projection reads the list of edges of the path | budget / budget | budget, listed: finding: the edges of a path by relationships(p) (or size(r)) walk every path; UNWIND r ha... |
+| reg-edges-relationships-p-both | `MATCH p = (a {id: 'n1'})-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v` | bfs-edges | 239 / 239 | linear |
 | | the same in either direction, ordered | | | |
 | reg-edges-ordered-limit | `MATCH (a {id: 'n1'})-[r*1..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v ORDER BY v LIMIT 3` | bfs-edges | 117 / 117 | linear |
 | | edge ids, ordered, cut | | | |

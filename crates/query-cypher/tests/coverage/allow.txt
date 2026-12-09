@@ -22,7 +22,6 @@ plan=walk why=an-operation-after-the hi=unbounded tier=pr # finding: an operatio
 
 # Spellings
 family=reversed-direction # finding: the search starts at the left node of the pattern: a bound node on the right is not used as the start, so one spelling costs a search from every node and the other one search (either way round)
-family=unwind-r-vs-relationships # finding: UNWIND r takes the fused edge reach, relationships(p) with UNWIND walks every path
 family=redundant-where # finding: a condition that is always true (WHERE 1 = 1) keeps the path walk where the query without it is breadth first
 family=limit-is-a-prefix # finding: a query with LIMIT counts more steps than the same query without it (seen on the path walk and on a one-hop pattern behind WITH)
 family=shortest-vs-order-limit-1 # walk: ORDER BY length(p) LIMIT 1 on a variable-length pattern walks every path; shortestPath is the fast spelling and the refusal or hint a user needs

@@ -502,7 +502,8 @@ fn the_oracle_file_is_current() {
     let want = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         want == got,
-        "examples/cypher/generated.jsonl differs from the generated cases (ARQLET_PIN=1 cargo test -p arqlet-query-cypher --test coverage, then python3 examples/cypher/oracle.py --check)"
+        "examples/cypher/generated.jsonl differs from the generated cases (ARQLET_PIN=1 cargo test -p arqlet-query-cypher --test coverage, then python3 examples/cypher/oracle.py --check); first differences:\n{}",
+        first_diff(&want, &got)
     );
 }
 
@@ -566,6 +567,26 @@ fn partial_answers_stay_inside_the_full_one() {
     assert!(a.budgets.is_empty(), "{}", a.budgets.join("\n"));
 }
 
+/// The first lines that differ between two texts, for a failure message (a CI-only difference must be diagnosable).
+fn first_diff(want: &str, got: &str) -> String {
+    let (w, g): (Vec<&str>, Vec<&str>) = (want.lines().collect(), got.lines().collect());
+    let mut out = Vec::new();
+    for i in 0..w.len().max(g.len()) {
+        if w.get(i) != g.get(i) {
+            out.push(format!(
+                "  line {}:\n    committed: {}\n    this run:  {}",
+                i + 1,
+                w.get(i).unwrap_or(&"(none)"),
+                g.get(i).unwrap_or(&"(none)")
+            ));
+            if out.len() == 6 {
+                break;
+            }
+        }
+    }
+    out.join("\n")
+}
+
 /// The ratchet: the shapes with a fast plan only go up, the walks only go down. Raise `MIN_FAST` (and lower `MAX_WALK`) with
 /// the matrix when a change gives more.
 const MIN_FAST_PAIRWISE: usize = 16;
@@ -618,6 +639,7 @@ fn the_support_matrix_is_current() {
     let want = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         want == text,
-        "docs/query-support-matrix.md is not the matrix of this run (ARQLET_PIN=1 cargo test -p arqlet-query-cypher --test coverage)"
+        "docs/query-support-matrix.md is not the matrix of this run (ARQLET_PIN=1 cargo test -p arqlet-query-cypher --test coverage); first differences:\n{}",
+        first_diff(&want, &text)
     );
 }
