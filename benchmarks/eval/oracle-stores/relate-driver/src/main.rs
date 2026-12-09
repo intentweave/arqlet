@@ -25,6 +25,17 @@ fn to_json(v: &Value) -> Json {
     }
 }
 
+fn from_json(v: &Json) -> Value {
+    match v {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => n.as_i64().map(Value::Int).unwrap_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0))),
+        Json::String(s) => Value::String(s.as_str().into()),
+        Json::Array(a) => Value::List(std::sync::Arc::new(a.iter().map(from_json).collect())),
+        Json::Object(_) => Value::Null,
+    }
+}
+
 /// One column of a JSON array of objects as a list parameter.
 fn column(rows: &[Json], key: &str) -> Value {
     Value::List(std::sync::Arc::new(rows.iter().map(|r| Value::String(r[key].as_str().unwrap_or_default().into())).collect()))
@@ -64,7 +75,10 @@ fn main() {
             }
             "query" => {
                 let t = Instant::now();
-                match conn.query(req["text"].as_str().unwrap_or("")) {
+                // Optional `params` (an object of strings, integers, floats, booleans and lists of those): used by shortest-semantics.mjs.
+                let params: BTreeMap<String, Value> = req["params"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect()).unwrap_or_default();
+                let result = if params.is_empty() { conn.query(req["text"].as_str().unwrap_or("")) } else { conn.query_with_params(req["text"].as_str().unwrap_or(""), params) };
+                match result {
                     Ok(r) => {
                         let ms = t.elapsed().as_secs_f64() * 1000.0;
                         let rows: Vec<Json> = r.rows.iter().map(|row| Json::Array(row.iter().map(to_json).collect())).collect();
