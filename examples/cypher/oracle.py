@@ -5,7 +5,8 @@ Every expected result in `cases.jsonl` is computed here, in plain Python straigh
 engine involved. The queries are the claim; the Python functions are the independent reading of what they must return.
 
     python3 examples/cypher/oracle.py --write     # regenerate cases.jsonl
-    python3 examples/cypher/oracle.py --check     # fail if cases.jsonl or the graph hashes differ
+    python3 examples/cypher/oracle.py --check     # fail if cases.jsonl or the graph hashes differ, or a generated query
+                                                  # (generated.jsonl, #500) is answered differently by the engine
     python3 examples/cypher/oracle.py --summary   # counts per graph and status
 
 Data model (ADR 0021, M0): a node's properties are the virtual ones (`id`, `kind`, `label`, `parentId`) plus the payload
@@ -21,6 +22,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 OUT = os.path.join(HERE, "cases.jsonl")
 SUMS = os.path.join(HERE, "graphs", "SHA256SUMS")
 
@@ -1078,10 +1080,18 @@ def main():
             bad.append("cases.jsonl differs from the oracle")
         if not os.path.exists(SUMS) or open(SUMS).read() != sums():
             bad.append("graphs/SHA256SUMS differs from the graph files")
+        # The generated queries (#500): the rows the engine gave on small random graphs, against the oracle's own answers
+        # computed from the graph and the query's spec (generated_check.py). The Rust test `coverage` writes the file.
+        import generated_check
+
+        generated = generated_check.check()
+        if generated:
+            print("\n".join(generated[:20]))
+            bad.append(f"generated.jsonl: {len(generated)} cases differ from the oracle")
         if bad:
             print("FAIL: " + "; ".join(bad))
             sys.exit(1)
-        print("ok: cases.jsonl and graphs/SHA256SUMS match")
+        print("ok: cases.jsonl, graphs/SHA256SUMS and generated.jsonl match")
     if a.summary or not (a.write or a.check):
         c = collections.Counter()
         for line in text.splitlines():
