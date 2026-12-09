@@ -23,7 +23,7 @@ const initial=JSON.parse(readFileSync(new URL('./generated/snapshot.json',import
 const graph=JSON.parse(readFileSync(new URL('./generated/graph.json',import.meta.url)));
 const exampleIndex=JSON.parse(readFileSync(new URL('./generated/examples/index.json',import.meta.url)));
 // The page has no preset selector; a config set is applied through the options JSON (as `configure` takes it).
-const lesbarConfigSet=JSON.parse(readFileSync(new URL('../../presets/lesbar.json',import.meta.url))).configSet;
+const lesbarConfigSet=JSON.parse(readFileSync(new URL('../../benchmarks/presets/lesbar.json',import.meta.url))).configSet;
 const engine=await createEngine(readFileSync(new URL('./generated/arqlet.wasm',import.meta.url)));
 class Element{
  constructor(){this.children=[];this.value='';this.checked=false;this.disabled=false;this.clientWidth=1200;this.clientHeight=800;this.textContent='';this.dataset={};this.style={};this.tabIndex=0;}

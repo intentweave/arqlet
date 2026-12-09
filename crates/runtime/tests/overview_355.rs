@@ -139,7 +139,8 @@ fn shown_by_names_the_overview_node_that_shows_each_node() {
         json!({"intent": {"decisions": {"group:#:g": "collapsed"}}}),
         {
             let preset: Value =
-                serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+                serde_json::from_str(include_str!("../../../benchmarks/presets/auto.json"))
+                    .unwrap();
             let mut config = preset["configSet"].clone();
             config["overview"] = json!({"rules": {"group": "collapsed"}});
             json!({"configSet": config})
@@ -252,7 +253,8 @@ fn shown_by_covers_clusters_the_overview_adds_and_names_what_it_applies() {
     for (a, b) in [(9, 10), (19, 20), (29, 30), (39, 40), (49, 50)] {
         edges.push(json!({"id": format!("bridge{a}"), "kind": "call", "source": format!("n{a}"), "target": format!("n{b}")}));
     }
-    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let preset: Value =
+        serde_json::from_str(include_str!("../../../benchmarks/presets/auto.json")).unwrap();
     let mut config = preset["configSet"].clone();
     config["overview"] = json!({"rules": {"community": "collapsed"},
         "levelOfDetail": {"depth": 0}});
@@ -287,7 +289,8 @@ fn shown_by_covers_clusters_the_overview_adds_and_names_what_it_applies() {
 
 #[test]
 fn shown_by_applies_the_level_of_detail_after_decisions_and_rules() {
-    let preset: Value = serde_json::from_str(include_str!("../../../presets/auto.json")).unwrap();
+    let preset: Value =
+        serde_json::from_str(include_str!("../../../benchmarks/presets/auto.json")).unwrap();
     let ask = |lod: Value, rules: Value, decisions: Value| {
         let mut config = preset["configSet"].clone();
         config["overview"] = json!({"rules": rules, "levelOfDetail": lod});
