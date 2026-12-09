@@ -25,8 +25,6 @@ enum Coordination {
     Chains,
 }
 
-type BendKey = (String, String, usize);
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
     Structural(Unsupported),
@@ -176,7 +174,7 @@ fn lanes(
     edge: &EdgePlan,
     prepared: &Prepared,
     geometry: &Geometry<'_>,
-    members: &BTreeMap<(String, String), Vec<String>>,
+    members: &BTreeMap<(&str, &str), Vec<&str>>,
     track: f64,
 ) -> Result<Vec<f64>, Failure> {
     let mut lanes = vec![prepared.from.1];
@@ -188,9 +186,9 @@ fn lanes(
         } else {
             (rect.y, rect.height)
         };
-        let group = &members[&(area.clone(), element.clone())];
+        let group = &members[&(area.as_str(), element.as_str())];
         let slot = group
-            .binary_search(&edge.edge)
+            .binary_search(&edge.edge.as_str())
             .expect("edge is a member of its junction");
         let required = group.len().saturating_sub(1) as f64 * track;
         if !required.is_finite() {
@@ -419,12 +417,14 @@ fn realize_plan(
     let parents = parents_of(graph);
     let containers = containers_of(graph);
     let edges: BTreeMap<&str, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
-    let mut members: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut members: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
     for edge in &plan.edges {
         for pair in edge.sections.windows(2) {
             let (area, element) = junction(&pair[0], &pair[1]);
-            let key = (area.clone(), element.clone());
-            members.entry(key).or_default().push(edge.edge.clone());
+            members
+                .entry((area.as_str(), element.as_str()))
+                .or_default()
+                .push(edge.edge.as_str());
         }
     }
     for group in members.values_mut() {
@@ -556,7 +556,7 @@ fn realize_plan(
             Err(reason) => report.delegated.push((edge.edge.clone(), reason)),
         }
     }
-    let sections: BTreeMap<(&str, &str, usize), usize> = plan
+    let sections: HashMap<(&str, &str, usize), usize> = plan
         .edges
         .iter()
         .flat_map(|edge| {
@@ -725,7 +725,7 @@ fn realize_plan(
             bends.as_ref(),
         )?);
     }
-    let tracks: BTreeMap<(&str, &str, usize), f64> = report
+    let tracks: HashMap<(&str, &str, usize), f64> = report
         .channels
         .iter()
         .flat_map(|c| {
