@@ -641,6 +641,16 @@ impl EngineSession {
         self.overview.carry_nodes()
     }
 
+    /// Provisional (#513): (entries, hits, misses) of the overview's result cache.
+    pub fn overview_cache_stats(&self) -> (usize, u64, u64) {
+        self.overview.result_cache_stats()
+    }
+
+    /// Provisional (#513): a lens view's results are of the source revision it was caught up to; another revision drops them.
+    pub(crate) fn drop_overview_results(&mut self) {
+        self.overview.drop_results();
+    }
+
     pub(crate) fn overview_state(&self) -> Option<Value> {
         self.overview.export_state()
     }
@@ -905,17 +915,23 @@ impl EngineSession {
         // memory and, in WASM, stays as the high-water mark of the linear memory). The same request as the general way;
         // anything the one-pass reading refuses goes the general way, with the errors it has always given.
         if let Some(answer) = self.import_text(input, strip_timings) {
+            self.overview.drop_results();
             return answer.to_string();
         }
         if let Some(answer) = self.load_text(input) {
+            self.overview.drop_results();
             return answer.to_string();
         }
         // The first overview carries the whole graph: read into its type apart from the rest of the request (#263).
         if let Some(answer) = self.overview_text(input, strip_timings) {
-            return answer.to_string();
+            let t = arqlet_model::clock::now();
+            let text = answer.to_string();
+            arqlet_model::clock::mark("serialize", t);
+            return text;
         }
         // Provisional (#277): a `diff` brings a whole revision of the graph: read into its type, not into a value.
         if let Some(answer) = self.diff_text(input, strip_timings) {
+            self.overview.drop_results();
             return answer.to_string();
         }
         // Provisional (ADR 0024, C3): an estimate read in one pass too (it may carry an import's graph).
@@ -957,8 +973,10 @@ impl EngineSession {
         {
             return None;
         }
+        let t_parse = arqlet_model::clock::now();
         let (mut rest, graph) =
             crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
+        arqlet_model::clock::mark("parse", t_parse);
         if strip_timings {
             rest.remove("timings");
         }
@@ -1179,6 +1197,11 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
+        // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
+        // earlier one (the overview reads its own graph, so they would still be right, but nothing is served across a revision).
+        if moves_revision(v["op"].as_str(), || v["action"].as_str().map(str::to_owned)) {
+            self.overview.drop_results();
+        }
         if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
             || self.pending.is_some()
         {
@@ -1931,8 +1954,13 @@ impl EngineSession {
             parts.insert("pendingLayout".into(), json!(pending.heap_estimate()));
         }
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
-        let answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
+        let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        // Provisional (#513): what the overview's result cache holds and has served; left out until an overview used it.
+        let (entries, hits, misses) = self.overview_cache_stats();
+        if hits + misses > 0 {
+            answer["overviewCache"] = json!({"entries": entries, "hits": hits, "misses": misses});
+        }
         self.with_pending(answer)
     }
 
@@ -3025,11 +3053,21 @@ impl EngineSession {
                         answer["batch"] = json!({"committed": true, "startRevision": batch.start_revision, "revision": now,
                             "writes": batch.writes,
                             "net": {"patch": net.patch, "payload": net.payload, "counts": net.counts}});
-                        // With a clock installed (`arqlet_model::clock`, as `timings: true` does): the net change, then the change.
+                        // On request (`journal: true`, #497): the `change` this commit applied, so that a host can journal the
+                        // commit as one replayable entry (`net.payload` is the merge form, not the `set`/`unset` a change takes).
+                        if v.get("journal").and_then(Value::as_bool) == Some(true) {
+                            answer["batch"]["replay"] = request.clone();
+                        }
+                        // Provisional (phase timings): the net change and the change, in the top-level `timings` of a request with
+                        // `timings: true` (`batchNet`, `batchChange`); wall clock, so not part of the deterministic answer.
                         if let (Some(a), Some(b), Some(c)) =
                             (clock0, clock1, arqlet_model::clock::now())
                         {
-                            answer["batch"]["phasesMs"] = json!({"net": b - a, "change": c - b});
+                            arqlet_model::clock::add(arqlet_model::clock::Phases {
+                                batch_net: b - a,
+                                batch_change: c - b,
+                                ..Default::default()
+                            });
                         }
                         Ok(answer)
                     }
@@ -3282,6 +3320,17 @@ impl EngineSession {
 /// Whether a request leaves the query store's index usable: a read, or an operation that the store follows (#314): `patch`
 /// (also inside `change` and an applied `diff`) carries the index over, and `payload` changes only the content, whose
 /// revision the query checks. Anything else drops it.
+/// Provisional (#513): whether a request may move the session's revision (a write, an import, a load, a batch that opens or
+/// commits); the overview's result cache does not outlive such a request. A content-only `payload` and a `release` of other parts
+/// leave the overview's graph as it is and keep the results (`release` of `overview` drops them itself).
+fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
+    match op {
+        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite") => true,
+        Some("batch") => !matches!(action().as_deref(), Some("write" | "abort")),
+        _ => false,
+    }
+}
+
 fn keeps_query_index(op: Option<&str>) -> bool {
     reads_only(op)
         || matches!(

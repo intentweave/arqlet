@@ -25,6 +25,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   still hand over the snapshot; `cache.view(id, {resync: 'snapshot'})` always does. `refresh()` answers `resync: 'log' | 'snapshot'`.
   Stale steps stay stale (tests `cache-view-resync.test.mjs`).
 
+- **Overviews: the first-picture floor measured, and a result cache for identical requests (#513, #489, provisional).** An overview session (an engine
+  session's, each lens view's) keeps the result of the layout phase of up to 4 requests (256 MiB estimated, least recently used out first) under a key of everything
+  that phase reads, and answers an identical request without it, byte for byte as recomputing (tests `overview_cache::`). It is dropped with the graph, a restore,
+  `release` of `overview`, an engine session's write, import, load, diff or batch, and when a lens view catches up with another source revision; a stale `refines` is
+  refused before it is asked; its estimate is in `memory` (`parts.overview`, a lens view's `parts.resultCache`, and `overviewCache` with entries, hits and misses). Answers are
+  unchanged. Measured as single runs under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
+  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. A hierarchy index is not built. `arqlet_model::clock::mark` records phase marks for measurements.
+
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
   tables, applied in place with an undo log, and the restricted view is refreshed from the writes. A deferred patch costs microseconds,
@@ -41,6 +49,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `memory` answers `parts` (estimated bytes by structure); the native module's `memory` answers `heapPeakBytes`; `@arqlet/node` has
   `run.trimMemory()` (glibc and macOS; `false` elsewhere and in the WASM engine; never called on its own).
 - Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`. Resident session only, through the raw `run` of an `EngineSession`; `server.py` passes it to sessions (its allow-list covers every op the dispatcher knows), but it is not yet in the engine-client, the playground UI, platform parity or the deployment modes. `commit` lays out through `change` unless the session is in on-demand mode or `layout` is passed. While a batch is open only reads and `batch` run.
+- Provisional (#497): the batch writer in all three deployment modes. `session.batch.begin/write/commit/abort/properties` in `@arqlet/engine-client` (hand-written `.d.ts`; resident sessions; a commit is journaled as one `change`, a stale commit answers `stale: true`, a batch lost to a session rebuild answers `lost: true`); `server.py` sessions and the WASM and Node sessions answer it; `tools/platform-parity.mjs` compares a batch session across WASM, `layout-command` and `@arqlet/node` byte for byte; `estimate` knows `batch`. The commit answers `batch.replay` (the applied `change`) when the request says `journal: true`, and with `timings: true` its top-level `timings` has `batchNet` and `batchChange` (wall clock, provisional, non-deterministic).
 - **Presets deprecated (#499).** `presetState` and `applyPreset` (`@arqlet/engine-client/presets.js`, re-exported by `arqlet`) are marked `@deprecated` and stay for this release; a later release removes them. The five preset files moved from `presets/` to `benchmarks/presets/` as benchmark and test inputs (ids and versions unchanged, so results files that name a preset keep their meaning); the cluster overview of the playground still reads `auto` from there through `generated/presets/index.json`.
 
 - **Query: `LIMIT 1` on a variable-length path, and the edges of a reach set through a path variable (#313, provisional).**

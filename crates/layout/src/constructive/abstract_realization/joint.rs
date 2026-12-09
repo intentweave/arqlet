@@ -90,7 +90,7 @@ impl LaneSweep {
                 a.preferred
                     .partial_cmp(&b.preferred)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.edge.cmp(&b.edge))
+                    .then_with(|| a.erank.cmp(&b.erank))
                     .then(x.cmp(&y))
             });
             for (at, &i) in list.iter().enumerate() {
@@ -160,6 +160,8 @@ enum End {
 
 struct Longitudinal {
     edge: String,
+    /// The rank of `edge` among the plan's edge names (sorted): the order and the equality of the names, as a number.
+    erank: u32,
     junction: usize,
     vertical: bool,
     cross: (f64, f64),
@@ -386,9 +388,33 @@ impl<'a> Overlaps<'a> {
     }
 }
 
+/// The coordinate of every bend that was placed, by edge: (area, rank, coordinate) in the order the bends were placed. A
+/// later one of the same area and rank stands for the earlier (`bend_at`).
+pub(super) type Bends = BTreeMap<String, Vec<(String, usize, f64)>>;
+
+/// The coordinate of `edge`'s bend in the channel `rank` of `area`, if one was placed (the last, if several were).
+pub(super) fn bend_at(bends: &Bends, edge: &str, area: &str, rank: usize) -> Option<f64> {
+    bends
+        .get(edge)?
+        .iter()
+        .rev()
+        .find(|b| b.1 == rank && b.0 == area)
+        .map(|b| b.2)
+}
+
+fn place_bend(bends: &mut Bends, edge: &str, area: &str, rank: usize, at: f64) {
+    let list = match bends.get_mut(edge) {
+        Some(list) => list,
+        None => bends.entry(edge.to_string()).or_default(),
+    };
+    list.push((area.to_string(), rank, at));
+}
+
 /// A channel's assignments by edge, built once per channel when first asked (a channel of a dense graph holds thousands,
-/// and every section of every edge asks): the first assignment of an edge, as a scan finds it.
-pub(super) type Assigned<'c> = BTreeMap<(&'c str, usize), BTreeMap<&'c str, f64>>;
+/// and every section of every edge asks): the first assignment of an edge, as a scan finds it. The channel is told by its
+/// address: a caller passes one `Channel` per (area, rank), so the address stands for the pair, and a lookup compares
+/// numbers. The maps are only looked into, never walked, so their order does not matter.
+pub(super) type Assigned<'c> = BTreeMap<usize, HashMap<&'c str, f64>>;
 
 /// The coordinate of `edge`'s first assignment in channel `c`, from `assigned` (filled on first use).
 pub(super) fn assigned_in<'c>(
@@ -397,9 +423,9 @@ pub(super) fn assigned_in<'c>(
     edge: &str,
 ) -> Option<f64> {
     assigned
-        .entry((c.area.as_str(), c.rank))
+        .entry(c as *const Channel as usize)
         .or_insert_with(|| {
-            let mut by_edge = BTreeMap::new();
+            let mut by_edge = HashMap::with_capacity(c.assignments.len());
             for a in &c.assignments {
                 by_edge.entry(a.0.as_str()).or_insert(a.2);
             }
@@ -663,13 +689,17 @@ fn reserve_once(
     let mut constraints = BTreeMap::<(usize, usize), f64>::new();
     let mut summary = Summary::default();
     // A channel per (area, rank) instead of a scan of all channels per section; the first of a pair wins, as in a scan.
-    let mut channel_of = BTreeMap::<(&str, usize), &Channel>::new();
+    let mut channel_of = HashMap::<(&str, usize), &Channel>::new();
     for c in channels {
         channel_of.entry((c.area.as_str(), c.rank)).or_insert(c);
     }
     let leads = lead_segments(trials);
     let mut assigned = Assigned::new();
     let mut group_bends: BTreeMap<(String, usize, String), usize> = BTreeMap::new();
+    // The edges' names in order: an edge's rank in them stands for the name in the comparisons of the sweep.
+    let mut names: Vec<&str> = plan.edges.iter().map(|e| e.edge.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
     for edge in &plan.edges {
         // Growth demand (`narrow`) includes the edges whose channel is too narrow before it grows.
         let Some(trial) = trials.get(&edge.edge).filter(|t| match &t.failure {
@@ -775,6 +805,9 @@ fn reserve_once(
                 .map_err(|f| format!("Joint lane domain: {f:?}"))?;
             longitudinal.push(Longitudinal {
                 edge: edge.edge.clone(),
+                erank: names
+                    .binary_search(&edge.edge.as_str())
+                    .expect("the edge is one of the plan's") as u32,
                 junction: i,
                 vertical: trial.prepared.vertical,
                 cross,
@@ -804,7 +837,7 @@ fn reserve_once(
             });
         }
     }
-    longitudinal.sort_by(|a, b| a.main.0.total_cmp(&b.main.0).then(a.edge.cmp(&b.edge)));
+    longitudinal.sort_by(|a, b| a.main.0.total_cmp(&b.main.0).then(a.erank.cmp(&b.erank)));
     // With `careful`, the given orders (chain cuts) come first, so that a selected order gives way to them, not the reverse.
     if careful {
         given_orders(
@@ -833,7 +866,7 @@ fn reserve_once(
         for &j in &found {
             let b = &longitudinal[j];
             let (lower, upper) =
-                if a.preferred < b.preferred || (a.preferred == b.preferred && a.edge < b.edge) {
+                if a.preferred < b.preferred || (a.preferred == b.preferred && a.erank < b.erank) {
                     (a, b)
                 } else {
                     (b, a)
@@ -841,7 +874,7 @@ fn reserve_once(
             // The string comparison comes last: most pairs of this scan end at the numbers. Edges of one shared group
             // (`Plan::shared`) may run on one lane, as an edge with itself.
             if upper.cross.1 - lower.cross.0 >= spacing.track - EPS
-                || a.edge == b.edge
+                || a.erank == b.erank
                 || plan
                     .shared
                     .get(&a.edge)
@@ -1031,7 +1064,7 @@ pub(super) fn assign(
     spacing: Spacing,
     channels: &mut Vec<Channel>,
     additional_orders: &[(String, usize, String, usize)],
-) -> Result<(Summary, BTreeMap<BendKey, f64>), String> {
+) -> Result<(Summary, Bends), String> {
     let Reserved {
         mut bends,
         constraints,
@@ -1083,7 +1116,7 @@ pub(super) fn assign(
         }
     }
     summary.capacity_edges = failed.len() - summary.blocked_edges;
-    let mut result = BTreeMap::new();
+    let mut result = Bends::new();
     channels.clear();
     let mut channel_of = BTreeMap::<String, BTreeMap<usize, usize>>::new();
     // A bend per group and one per member: the room for all of them at once instead of growing by doubling.
@@ -1095,21 +1128,19 @@ pub(super) fn assign(
             let at = values[i];
             b.reservation.coordinate = Some(at);
             summary.shifted += usize::from((at - b.reservation.preferred).abs() > EPS);
-            result.insert(
-                (
-                    b.reservation.edge.clone(),
-                    b.reservation.area.clone(),
-                    b.reservation.rank,
-                ),
+            place_bend(
+                &mut result,
+                &b.reservation.edge,
+                &b.reservation.area,
+                b.reservation.rank,
                 at,
             );
             for (member, _) in &b.members {
-                result.insert(
-                    (
-                        member.clone(),
-                        b.reservation.area.clone(),
-                        b.reservation.rank,
-                    ),
+                place_bend(
+                    &mut result,
+                    member,
+                    &b.reservation.area,
+                    b.reservation.rank,
                     at,
                 );
             }
@@ -1417,6 +1448,80 @@ mod tests {
     }
 
     #[test]
+    fn the_first_assignment_by_channel_address_equals_the_scan() {
+        let mut state = 17u64;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        for _ in 0..200 {
+            // Channels with repeated edges (the first assignment of an edge wins) and the same (area, rank) twice.
+            let channels: Vec<Channel> = (0..1 + next(5))
+                .map(|k| Channel {
+                    area: ["<root>", "a"][next(2) as usize].to_string(),
+                    rank: k as usize % 2,
+                    available: 0.,
+                    required: 0.,
+                    missing: 0.,
+                    tracks: 1,
+                    assignments: (0..next(30))
+                        .map(|_| (format!("e{}", next(12)), 0, next(40) as f64 / 4.))
+                        .collect(),
+                })
+                .collect();
+            let mut assigned = Assigned::new();
+            for _ in 0..80 {
+                let c = &channels[next(channels.len() as u64) as usize];
+                let edge = format!("e{}", next(14));
+                let scan = c.assignments.iter().find(|a| a.0 == edge).map(|a| a.2);
+                assert_eq!(
+                    assigned_in(&mut assigned, c, &edge).map(f64::to_bits),
+                    scan.map(f64::to_bits)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_bends_by_edge_equal_the_map_by_edge_area_and_rank() {
+        // The map the bends were kept in before: a later bend of the same key replaces the earlier one.
+        let mut state = 5u64;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        for _ in 0..300 {
+            let mut bends = Bends::new();
+            let mut map = BTreeMap::<(String, String, usize), f64>::new();
+            for _ in 0..next(60) {
+                let edge = format!("e{}", next(6));
+                let area = ["<root>", "a", "ab", "b"][next(4) as usize];
+                let rank = next(3) as usize;
+                let at = next(100) as f64 / 4.;
+                place_bend(&mut bends, &edge, area, rank, at);
+                map.insert((edge, area.to_string(), rank), at);
+            }
+            for edge in 0..8 {
+                for area in ["<root>", "a", "ab", "b", "c"] {
+                    for rank in 0..4 {
+                        let edge = format!("e{edge}");
+                        assert_eq!(
+                            bend_at(&bends, &edge, area, rank).map(f64::to_bits),
+                            map.get(&(edge.clone(), area.to_string(), rank))
+                                .copied()
+                                .map(f64::to_bits)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_lane_sweep_finds_the_pairs_that_pass_the_numeric_test_of_the_scan() {
         let mut state = 99u64;
         let mut next = move |n: u64| {
@@ -1432,8 +1537,10 @@ mod tests {
                 .map(|_| {
                     let start = next(10) as f64 * 0.5 * if next(9) == 0 { -0.0 } else { 1. };
                     let low = next(8) as f64 * 0.5;
+                    let number = next(10);
                     Longitudinal {
-                        edge: format!("e{}", next(10)),
+                        edge: format!("e{number}"),
+                        erank: number as u32,
                         junction: 0,
                         vertical: next(3) == 0,
                         cross: (low, low + [0., 0.5, 1., 2.][next(4) as usize]),
@@ -1465,7 +1572,7 @@ mod tests {
                             return false;
                         }
                         let (lower, upper) = if a.preferred < b.preferred
-                            || (a.preferred == b.preferred && a.edge < b.edge)
+                            || (a.preferred == b.preferred && a.erank < b.erank)
                         {
                             (a, b)
                         } else {

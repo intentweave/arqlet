@@ -6274,6 +6274,11 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
                 "refinement": round(p.refinement),
             }),
         );
+        // Provisional (#497): the phases of a batch commit, only when there was one.
+        if p.batch_net > 0. || p.batch_change > 0. {
+            v["timings"]["batchNet"] = serde_json::json!(round(p.batch_net));
+            v["timings"]["batchChange"] = serde_json::json!(round(p.batch_change));
+        }
     }
     v.to_string()
 }

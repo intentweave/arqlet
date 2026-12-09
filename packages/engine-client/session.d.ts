@@ -148,6 +148,8 @@ export interface SessionMemory {
   total: number;
   nodes: number;
   perNode: number;
+  /** Provisional (#513): what the overview's result cache holds and has served; present once an overview used it. */
+  overviewCache?: { entries: number; hits: number; misses: number };
   /** From the WASM engine: the module's live heap, counted. */
   heapBytes?: number;
   /** Provisional (ADR 0024, C3), from the WASM engine: the highest live heap since the previous `memory` or `release`. */
@@ -197,6 +199,60 @@ export interface ChangeGroup {
   expectedSequence?: number;
   /** Provisional (#294): `'defer'` applies the patch to the graph at once and leaves the layout pending (resident sessions). */
   layout?: 'defer' | 'now';
+}
+
+/** Provisional (#497): what a batch `write` records: a patch and a JSON Merge Patch (RFC 7386) per entity's properties; all of it or nothing. */
+export interface BatchWrite {
+  patch?: GraphPatch;
+  payload?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
+}
+
+/** Provisional (#497): the net change of a commit, as the batch applied it (the exact difference against the start state). */
+export interface BatchNet {
+  patch?: GraphPatch;
+  payload?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
+  counts: {nodesCreated?: number; nodesRemoved?: number; nodesChanged?: number; edgesCreated?: number; edgesRemoved?: number;
+    payloadNodes?: number; payloadEdges?: number; bytes?: number; [key: string]: number | undefined};
+}
+
+/** Provisional (#497): what the answers of the batch calls carry in `batch`. */
+export interface BatchInfo {
+  open?: boolean;
+  startRevision?: number;
+  startContentRevision?: number;
+  writes?: number;
+  touchedNodes?: number;
+  touchedEdges?: number;
+  touchedPayloads?: number;
+  aborted?: boolean;
+  committed?: boolean;
+  /** A commit whose net change was empty: no revision was made. */
+  empty?: boolean;
+  /** The revision after the commit. */
+  revision?: number;
+  net?: BatchNet;
+  [key: string]: unknown;
+}
+
+/**
+ * Provisional (#497): the answer of a batch call. `stale` (a commit against another revision than the batch began at, the batch stays open; or a
+ * `begin` at an old `expectedRevision`, no batch opened) and `lost` (the engine session was rebuilt, evicted or lost, with or without
+ * `recovery`; the batch is gone and nothing of it was applied) are set on a refusal.
+ */
+export type BatchAnswer = (SessionResult & {batch?: BatchInfo; sequence?: number; contentRevision?: number}) & {lost?: true};
+
+/** Provisional (#497): the batch writer of a resident session. */
+export interface SessionBatch {
+  /** Opens a batch at `expectedRevision` (default: the session's revision now); refused when one is open. */
+  begin(init?: {expectedRevision?: number}): Promise<BatchAnswer>;
+  /** Records writes against the batch (nothing is applied until `commit`). */
+  write(write: BatchWrite): Promise<BatchAnswer>;
+  /** Applies the net change as one change: one revision, one change-log group. `batch.net` is the net change. */
+  commit(init?: {layout?: 'defer' | 'now'; scene?: false}): Promise<BatchAnswer>;
+  /** Drops the batch; the session is as it was. */
+  abort(): Promise<BatchAnswer>;
+  /** The bulk property patch (outside a batch): one content revision, no layout, no structure change. */
+  properties(merge: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>}): Promise<BatchAnswer>;
 }
 
 /** Provisional (#277): the complete properties of a new revision, as `content` answers them. */
@@ -486,6 +542,11 @@ export interface Session {
    * it). Needs a resident session.
    */
   payload(change: PayloadChange): Promise<PayloadAnswer | {ok: false; error?: string; stale?: true}>;
+  /**
+   * Provisional (#497, ADR 0041 step b2): the batch writer (`begin`, `write`, `commit`, `abort`, `properties`). Resident sessions
+   * only. A commit is one revision, and journaled as one change; a stale commit is refused (`stale: true`).
+   */
+  readonly batch: SessionBatch;
   /** Provisional (ADR 0023, R2): structure and content changed as one group; the answer has its `sequence`. */
   change(group: ChangeGroup): Promise<SessionResult & {sequence?: number; contentRevision?: number}>;
   /**

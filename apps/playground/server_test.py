@@ -130,6 +130,39 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":key,"request":{"op":"export"}}),(404,{"ok":False,"error":"Unknown session"}))
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
+    def test_a_backend_session_runs_a_batch_as_one_change(self):
+        # Provisional (#497): begin, several writes, commit: one revision and the net change; a refused write changes nothing;
+        # the answers are the engine's (the backend adds no semantics); a begin at an old revision is refused (the stale commit itself
+        # needs a second writer inside the engine and is covered by the engine-client test with a mocked engine).
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        status,opened=self.session({"session":"open"});key=opened["session"]
+        run=lambda request:self.session({"session":key,"request":request})
+        self.assertEqual(run({"op":"import","graph":graph,"limit":100,"scene":False})[0],200)
+        status,begun=run({"op":"batch","action":"begin"})
+        self.assertEqual((status,begun["batch"]["open"]),(200,True),begun)
+        start=begun["batch"]["startRevision"]
+        w1=run({"op":"batch","action":"write","patch":{"nodes":[{"id":"c","kind":"symbol","label":"C","parentId":"root"}]},"payload":{"nodes":{"c":{"owner":"x"}}}})
+        w2=run({"op":"batch","action":"write","patch":{"edges":[{"id":"ac","kind":"calls","source":"a","target":"c"}]}})
+        w3=run({"op":"batch","action":"write","payload":{"nodes":{"a":{"tag":"t"}}}})
+        self.assertEqual([w1[0],w2[0],w3[0]],[200,200,200]);self.assertEqual(w3[1]["batch"]["writes"],3)
+        status,refused=run({"op":"batch","action":"write","patch":{"removeNodes":["nope"]}})
+        self.assertEqual(status,400,refused)
+        self.assertEqual(run({"op":"patch","patch":{"removeEdges":["ab"]}})[0],400,"another write is refused while a batch is open")
+        status,done=run({"op":"batch","action":"commit","scene":False})
+        self.assertEqual(status,200,done);batch=done["batch"]
+        self.assertEqual((batch["committed"],batch["startRevision"],batch["writes"]),(True,start,3))
+        self.assertEqual(batch["revision"],start+1,"one revision for the three writes")
+        self.assertEqual(batch["net"]["counts"]["nodesCreated"],1);self.assertEqual(batch["net"]["counts"]["edgesCreated"],1)
+        self.assertEqual([n["id"] for n in batch["net"]["patch"]["nodes"]],["c"])
+        self.assertEqual(batch["net"]["payload"]["nodes"]["a"],{"tag":"t"})
+        self.assertEqual(run({"op":"details","nodeId":"c","scene":False})[1]["node"]["properties"]["owner"],"x")
+        self.assertEqual(run({"op":"batch","action":"commit"})[0],400,"no batch is open")
+        # A batch begun at a revision the session has left is refused.
+        status,old=run({"op":"batch","action":"begin","expectedRevision":start})
+        self.assertEqual((status,old["error"]),(400,"Stale edit revision"))
+        self.assertEqual(run({"op":"batch","action":"begin"})[0],200)
+        self.assertEqual(run({"op":"batch","action":"abort"})[1]["batch"]["aborted"],True)
+        self.assertEqual(self.session({"session":key,"close":True})[0],200)
     def test_a_backend_session_refines_an_overview_picture_by_its_version(self):
         # Provisional (#490): the first picture within a node budget, a refinement by layout version, a stale one refused.
         nodes=[];edges=[]

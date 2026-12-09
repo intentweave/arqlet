@@ -733,3 +733,37 @@ fn containment_cycles_are_refused_at_the_write() {
     assert!(e.contains("Containment cycle"), "{e}");
     ok(commit(&mut s));
 }
+
+/// #497: with `journal: true` the commit answers the `change` it applied. Running that one change on a second session at the
+/// same start gives the same state and revision (a host journals one entry per commit, not one per write).
+#[test]
+fn commit_replay_is_one_change_with_the_same_result() {
+    let mut a = session();
+    let mut b = session();
+    begin(&mut a);
+    ok(write(
+        &mut a,
+        json!({"patch": {"nodes": [{"id": "y", "kind": "fn", "label": "y", "parentId": "pkg"}]},
+               "payload": {"nodes": {"y": {"a": 1}}}}),
+    ));
+    ok(write(
+        &mut a,
+        json!({"payload": {"nodes": {"n0": {"owner": null, "z": 3}}}}),
+    ));
+    let answer = ok(
+        a.run_value(&json!({"op": "batch", "action": "commit", "scene": false, "journal": true}))
+    );
+    let replay = answer["batch"]["replay"].clone();
+    assert_eq!(replay["op"], "change", "{replay}");
+    ok(b.run_value(&replay));
+    assert_eq!(state(&mut a), state(&mut b));
+    assert_eq!(revision(&mut a), revision(&mut b));
+    // Without the flag the answer has no replay.
+    begin(&mut a);
+    ok(write(
+        &mut a,
+        json!({"payload": {"nodes": {"n1": {"q": 1}}}}),
+    ));
+    let plain = ok(commit(&mut a));
+    assert!(plain["batch"].get("replay").is_none(), "{plain}");
+}
