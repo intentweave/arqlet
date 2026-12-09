@@ -650,6 +650,59 @@ impl EngineSession {
         )
     }
 
+    /// Provisional (ADR 0041, step a): the revision a reader holds: the snapshot, the content and the pending flag as they are,
+    /// and a query store that shares what this one keeps (`share_for`). Immutable once published: readers use `run_shared` and
+    /// `prepare_read_shared` on it, nothing else.
+    pub(crate) fn read_revision(&self) -> EngineSession {
+        EngineSession {
+            snapshot: self.snapshot.clone(),
+            content: self.content.clone(),
+            pending: self.pending.clone(),
+            query_cache: self
+                .snapshot
+                .as_ref()
+                .map(|s| self.query_cache.share_for(s))
+                .unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    /// Provisional (ADR 0041, step a): takes over what the readers of `revision` (made by `read_revision` from this session as it
+    /// is now) built into its query store, so that the next write carries it over instead of dropping it.
+    pub(crate) fn absorb_revision(&mut self, revision: &EngineSession) {
+        if let Some(snapshot) = self.snapshot.as_ref() {
+            self.query_cache
+                .absorb_from(&revision.query_cache, snapshot, &self.content);
+        }
+    }
+
+    /// Provisional (ADR 0041, step a): what readers can tell of this session apart: two sessions with the same key answer every
+    /// shared read the same. A request that leaves the key as it was needs no new revision.
+    pub(crate) fn publish_key(&self) -> (u64, u64, u64, u64, bool, usize) {
+        let (revision, layout_version, source) = self.snapshot.as_ref().map_or((0, 0, 0), |s| {
+            (
+                s.revision,
+                s.layout_version,
+                s.whole_arc()
+                    .map_or(0, |g| std::sync::Arc::as_ptr(g) as usize),
+            )
+        });
+        (
+            revision,
+            layout_version,
+            self.content.revision,
+            self.log.sequence,
+            self.pending.is_some(),
+            source,
+        )
+    }
+
+    /// Provisional (ADR 0041, step a): the weight of the structures this session's query store keeps alone (not the ones it
+    /// shares with the session it was made from): the growth of a revision's weight while its readers build.
+    pub(crate) fn cache_bytes(&self) -> usize {
+        self.query_cache.heap_bytes_unshared()
+    }
+
     /// Provisional (tests and measurements, #353): the query store's counters (reads answered from the kept structures,
     /// including those answered shared).
     #[doc(hidden)]

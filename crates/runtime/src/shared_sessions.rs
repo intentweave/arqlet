@@ -17,11 +17,154 @@
 use crate::engine_session::EngineSession;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+/// What `EngineSession::publish_key` gives.
+type Key = (u64, u64, u64, u64, bool, usize);
+
+/// One revision of a session as readers see it (ADR 0041, step a): immutable once published. A reader clones the `Arc` under
+/// the session's short lock and then answers from it with no lock held; the writer never changes it and builds the next one
+/// from its own state.
+struct Revision {
+    /// The snapshot, the content and a query store that shares what the writer's keeps (`EngineSession::read_revision`): only
+    /// `run_shared` and `prepare_read_shared` are called on it, and what readers build lands in its own store.
+    session: EngineSession,
+    /// The writer's weight when it published this revision, and the weight of the store's own structures then: what readers
+    /// build later is added to the first (`weight`).
+    bytes: usize,
+    cache_bytes: usize,
+    key: Key,
+}
+
+impl Revision {
+    fn weight(&self) -> usize {
+        self.bytes + self.session.cache_bytes().saturating_sub(self.cache_bytes)
+    }
+}
+
+/// What a session's readers find: the published revision, or nothing while the writer works on it in place.
+struct Published {
+    revision: Option<Arc<Revision>>,
+    /// The writer took the revision out because it was the only holder, to edit what it holds in place (the in-place patch
+    /// path, `patch/fast.rs`, has `strong_count` conditions): a reader that arrives meanwhile waits for the write (ADR 0041,
+    /// decision 5, proposed). Never set while a reader holds the revision: the writer then builds beside it and readers do not
+    /// wait for it.
+    building: bool,
+    /// Revisions published so far (tests and measurements).
+    published: u64,
+    /// Writes that took the revision out to edit in place.
+    taken: u64,
+}
+
+/// A session of the store: the writer's state behind a mutex of its own (one write at a time, as ever), and the revision readers
+/// answer from. Lock order: `writer`, then `published`; `published` is held for a clone of an `Arc`, a take or an assignment only.
+struct Session {
+    writer: Mutex<EngineSession>,
+    published: Mutex<Published>,
+    changed: Condvar,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        let empty = EngineSession::default();
+        let revision = Arc::new(Revision {
+            key: empty.publish_key(),
+            session: empty.read_revision(),
+            bytes: 0,
+            cache_bytes: 0,
+        });
+        Session {
+            writer: Mutex::default(),
+            published: Mutex::new(Published {
+                revision: Some(revision),
+                building: false,
+                published: 0,
+                taken: 0,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl Session {
+    fn published(&self) -> MutexGuard<'_, Published> {
+        // Held for an `Arc` clone, a take or an assignment: a poisoned lock is taken over.
+        self.published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The revision readers answer from. Waits while a write edits in place; `None` when the session failed meanwhile.
+    fn current(&self) -> Option<Arc<Revision>> {
+        let mut p = self.published();
+        while p.building {
+            p = self.changed.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+        p.revision.clone()
+    }
+
+    /// The writer's start of a request (it holds `writer`): takes over what readers built into the revision and, when the request
+    /// is a write and the writer is the revision's only holder, takes the revision out, so that the session's structures have no
+    /// other holder and the in-place path applies. Answers whether it took it.
+    fn begin(&self, writer: &mut EngineSession, write: bool) -> bool {
+        let mut p = self.published();
+        let Some(revision) = p.revision.as_ref() else {
+            return false;
+        };
+        writer.absorb_revision(&revision.session);
+        if !write || Arc::strong_count(revision) != 1 {
+            return false;
+        }
+        let taken = p.revision.take();
+        p.building = true;
+        p.taken += 1;
+        drop(p);
+        // Its structures go now, outside the lock: the writer's own are then the only holders.
+        drop(taken);
+        true
+    }
+
+    /// Publishes the writer's state as the next revision, replacing the published one (or the empty place `begin` left), and
+    /// wakes the readers that wait for it. `bytes` is the writer's weight.
+    fn publish(&self, writer: &EngineSession, bytes: usize) {
+        let session = writer.read_revision();
+        let revision = Arc::new(Revision {
+            cache_bytes: session.cache_bytes(),
+            key: writer.publish_key(),
+            session,
+            bytes,
+        });
+        let old = {
+            let mut p = self.published();
+            p.published += 1;
+            p.building = false;
+            let old = p.revision.replace(revision);
+            self.changed.notify_all();
+            old
+        };
+        drop(old);
+    }
+
+    /// A write that panicked or found its lock poisoned: readers get no revision (the session is answered as failed).
+    fn fail(&self) {
+        let mut p = self.published();
+        p.building = false;
+        p.revision = None;
+        self.changed.notify_all();
+    }
+
+    /// Whether the published revision is the one made from a session with this key (a write that changed nothing needs no new one).
+    fn is_current(&self, key: &Key) -> bool {
+        self.published()
+            .revision
+            .as_ref()
+            .is_some_and(|r| r.key == *key)
+    }
+}
 
 /// One session and what the store knows about it.
 struct Kept {
-    session: Arc<RwLock<EngineSession>>,
+    session: Arc<Session>,
     /// The weight after its last request.
     bytes: usize,
     /// The request number of its last use (larger is more recent).
@@ -159,6 +302,19 @@ impl SharedSessionStore {
         id: u64,
         work: impl FnOnce(&mut EngineSession) -> R,
     ) -> Result<(R, usize), Missing> {
+        self.exclusive(id, true, work, |_| false)
+    }
+
+    /// `with_session`, with what the request is: `write` says it may change the session (the writer then takes the published
+    /// revision out when no reader holds it, so that the in-place patch path applies); `refused` says from its answer that it was
+    /// refused, in which case a revision that is still current is left as it is (a refused request publishes nothing).
+    fn exclusive<R>(
+        &self,
+        id: u64,
+        write: bool,
+        work: impl FnOnce(&mut EngineSession) -> R,
+        refused: impl FnOnce(&R) -> bool,
+    ) -> Result<(R, usize), Missing> {
         let session = {
             let mut book = self.book();
             book.clock += 1;
@@ -168,18 +324,36 @@ impl SharedSessionStore {
             kept.used = clock;
             Arc::clone(&kept.session)
         };
-        // The session's lock: one request at a time. A request that panicked poisoned it; that session is given up.
-        // A panic in `work` is caught here, so the session leaves the book at once (it is not listed, its weight no
-        // longer counts, and it cannot block eviction as an "active" session), and is then passed on to the caller.
-        let outcome = match session.write() {
+        // The writer's lock: one write at a time. A panic in `work` is caught here, so the session leaves the book at once (it is
+        // not listed, its weight no longer counts, and it cannot block eviction as an "active" session), and is then passed on to
+        // the caller. Readers are not held by it: they answer from the published revision (ADR 0041, step a).
+        let outcome = match session.writer.lock() {
             Ok(mut guard) => {
+                let before = guard.publish_key();
+                let took = session.begin(&mut guard, write);
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut guard))) {
-                    Ok(answer) => Ok((answer, guard.heap_estimate())),
-                    Err(payload) => Err(Some(payload)),
+                    Ok(answer) => {
+                        let bytes = guard.heap_estimate();
+                        let unchanged = !took
+                            && refused(&answer)
+                            && guard.publish_key() == before
+                            && session.is_current(&before);
+                        if !unchanged {
+                            session.publish(&guard, bytes);
+                        }
+                        Ok((answer, bytes))
+                    }
+                    Err(payload) => {
+                        session.fail();
+                        Err(Some(payload))
+                    }
                 }
             }
             // Poisoned by a panic that escaped elsewhere while the lock was held: the state may be half changed.
-            Err(_) => Err(None),
+            Err(_) => {
+                session.fail();
+                Err(None)
+            }
         };
         let mut book = self.book();
         book.clock += 1;
@@ -232,12 +406,12 @@ impl SharedSessionStore {
             kept.used = clock;
             (Arc::clone(&kept.session), kept.generation)
         };
-        let outcome = match session.read() {
-            Ok(guard) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (work(&guard), guard.heap_estimate())
+        let outcome = match session.current() {
+            Some(revision) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (work(&revision.session), revision.weight())
             }))
             .map_err(Some),
-            Err(_) => Err(None),
+            None => Err(None),
         };
         let mut book = self.book();
         match outcome {
@@ -307,9 +481,12 @@ impl SharedSessionStore {
                         Err(missing) => return missing.answer(),
                         Ok(None) => {}
                     }
-                    if let Err(missing) =
-                        self.with_session(id, |session| session.prepare_read(request))
-                    {
+                    if let Err(missing) = self.exclusive(
+                        id,
+                        false,
+                        |session| session.prepare_read(request),
+                        |_| false,
+                    ) {
                         return missing.answer();
                     }
                     match self.with_session_shared(id, |session| session.run_shared(request)) {
@@ -324,7 +501,8 @@ impl SharedSessionStore {
                 Err(missing) => return missing.answer(),
             }
         }
-        match self.with_session(id, |session| session.run(request)) {
+        let write = !EngineSession::is_shared_read(request);
+        match self.exclusive(id, write, |session| session.run(request), |a| refused(a)) {
             Ok((answer, 0)) => answer,
             Ok((answer, dropped)) => with_field(answer, "evictedSessions", dropped),
             Err(missing) => missing.answer(),
@@ -357,6 +535,13 @@ impl SharedSessionStore {
         }
         dropped
     }
+}
+
+/// Whether an answer says the request was refused (`"ok": false`). Only short answers are looked at: a refusal is a line of text.
+fn refused(answer: &str) -> bool {
+    answer.len() < 4096
+        && serde_json::from_str::<serde_json::Value>(answer)
+            .is_ok_and(|v| v["ok"] == serde_json::Value::Bool(false))
 }
 
 /// Adds `"name": value` to a JSON object given as text (the answer is otherwise passed through byte for byte).
@@ -669,7 +854,7 @@ mod tests {
             }
         }
         // They did go the shared way (all but the first read of each kind that built something).
-        let (stats, _) = store.with_session(id, |s| s.read_stats()).unwrap();
+        let stats = store.with_session_shared(id, |s| s.read_stats()).unwrap();
         assert!(stats.reads_kept > 100, "{stats:?}");
     }
 
@@ -719,8 +904,10 @@ mod tests {
             .with_session_shared(id, |s| s.run_shared(ask))
             .unwrap();
         assert!(answer.is_some(), "the read went the exclusive way");
-        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
+        // The data the read made is part of the revision it was made in (ADR 0041, step a): the book weighs the revision.
         assert!(store.bytes() > before, "the session was not weighed again");
+        // The writer weighs what it holds itself (the next write takes over what readers built; the view data is rebuilt).
+        let (fresh, _) = store.with_session(id, |s| s.heap_estimate_fresh()).unwrap();
         assert_eq!(store.bytes(), fresh);
     }
 

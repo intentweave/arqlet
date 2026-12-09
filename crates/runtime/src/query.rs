@@ -722,6 +722,23 @@ impl QueryCache {
         }
     }
 
+    /// Provisional (ADR 0041, step a): takes over what the readers of a published revision built into the revision's cache
+    /// (`view`, made by `share_for` from this cache for the very snapshot): the index when this cache holds none yet, otherwise
+    /// what `adopt` takes. Nothing is built here. The next revision is then made from a cache that carries what was read.
+    pub(crate) fn absorb_from(
+        &mut self,
+        view: &QueryCache,
+        snapshot: &Snapshot,
+        content: &Content,
+    ) {
+        self.settle();
+        if self.kept.is_none() {
+            self.kept = view.share_for(snapshot).kept;
+        } else if let Some(graph) = snapshot.whole_arc() {
+            self.adopt(view, graph, content);
+        }
+    }
+
     /// Forgets the index (the source graph or the content may have changed).
     pub fn clear(&mut self) {
         let stats = self.stats();
