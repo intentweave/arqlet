@@ -1197,6 +1197,45 @@ mod tests {
         assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
     }
 
+    /// #508: the marks of on-demand loading are one `Arc` shared by the writer and every revision it publishes, so publishing does not
+    /// copy them however many there are; a write that marks more copies them on write and leaves the published revision as it was.
+    #[test]
+    fn publishing_does_not_copy_a_large_loaded_set() {
+        let mut session = EngineSession::new();
+        session.run(&script(60)[0]);
+        let ids: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
+        let marked = session.run_value(&json!({"op":"payload","loaded":{"rows":{"nodes": ids}}}));
+        assert_eq!(marked["ok"], json!(true), "{marked}");
+        let marks = |s: &EngineSession| s.content_ref().loaded.clone().expect("tracking");
+        let mine = marks(&session);
+        let first = session.read_revision();
+        let second = session.read_revision();
+        assert!(Arc::ptr_eq(&mine, &marks(&first)));
+        assert!(Arc::ptr_eq(&marks(&first), &marks(&second)));
+        // A write that marks nothing keeps the one allocation.
+        session.run(r#"{"op":"payload","set":{"nodes":{"n1":{"k":1}}}}"#);
+        assert!(Arc::ptr_eq(&mine, &marks(&session)));
+        // A write that marks copies on write: the published revision keeps what it had.
+        session.run(r#"{"op":"payload","loaded":{"rows":{"nodes":["extra"]}}}"#);
+        assert!(!Arc::ptr_eq(&mine, &marks(&session)));
+        assert!(Arc::ptr_eq(&mine, &marks(&first)));
+        assert!(marks(&first).heap_bytes() > 20_000 * 48);
+        assert!(marks(&session).row_loaded(true, "extra"));
+        assert!(!marks(&first).row_loaded(true, "extra"));
+        // Through the store, answers are those of a lone session.
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        let mut alone = EngineSession::new();
+        for request in [
+            script(60)[0].as_str(),
+            r#"{"op":"payload","loaded":{"rows":{"nodes":["a"]}}}"#,
+            r#"{"op":"content","nodeIds":["a"]}"#,
+            r#"{"op":"content","nodeIds":["b"]}"#,
+        ] {
+            assert_eq!(store.run(id, request), alone.run(request), "{request}");
+        }
+    }
+
     /// With the default (ADR 0041 decision 5: readers never wait) a write never takes the revision out: a reader that arrives during
     /// a write, with nobody holding the revision, is not kept waiting. (`set_in_place_from` opts into the take-out.)
     #[test]

@@ -165,7 +165,7 @@ pub struct Content {
     /// Provisional (#278): which properties are loaded, when the host loads them on demand. `None` (the default and the state
     /// after an import): the content is complete, and a key an element lacks reads as null. `Some`: a key an element lacks
     /// is *not loaded* unless a mark says it is, and an operation that needs it answers a demand instead.
-    pub loaded: Option<Loaded>,
+    pub loaded: Option<Arc<Loaded>>,
     unknown: Unknown,
 }
 
@@ -197,6 +197,27 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// An estimate of the heap the marks hold (strings by capacity, set and map entries at a fixed overhead).
+    pub fn heap_bytes(&self) -> usize {
+        const ENTRY: usize = 48;
+        let marks = |m: &Marks| {
+            m.rows.iter().map(|r| r.capacity() + ENTRY).sum::<usize>()
+                + m.columns
+                    .iter()
+                    .map(|(k, c)| {
+                        k.capacity()
+                            + ENTRY
+                            + [&c.kinds, &c.ids, &c.except]
+                                .iter()
+                                .flat_map(|s| s.iter())
+                                .map(|i| i.capacity() + ENTRY)
+                                .sum::<usize>()
+                    })
+                    .sum::<usize>()
+        };
+        marks(&self.nodes) + marks(&self.edges)
+    }
+
     fn side(&self, nodes: bool) -> &Marks {
         if nodes {
             &self.nodes
@@ -512,7 +533,7 @@ impl Content {
                 Some(l) => {
                     let mut loaded = Loaded::default();
                     loaded.mark(l, None)?;
-                    Some(loaded)
+                    Some(Arc::new(loaded))
                 }
                 None => None,
             },
@@ -582,9 +603,12 @@ impl Content {
         self.edges.has(id)
     }
 
-    /// Heap bytes of the properties of both sides.
+    /// Heap bytes of the properties of both sides, and of the marks of on-demand loading (#508: one `Arc` shared by the writer and
+    /// its published revisions, so counted once).
     pub fn heap_bytes(&self) -> usize {
-        self.nodes.heap_bytes() + self.edges.heap_bytes()
+        self.nodes.heap_bytes()
+            + self.edges.heap_bytes()
+            + self.loaded.as_ref().map_or(0, |l| l.heap_bytes())
     }
 
     /// Looks at a request before anything is changed. Refuses what `run` would refuse, in its order, as far as the state does
@@ -651,17 +675,18 @@ impl Content {
     }
 
     /// What happens to the marks: the new ones, or an error of the `loaded` description. Independent of the properties.
-    fn marks(&self, v: &Value, graph: Option<&Graph>) -> Result<Option<Loaded>, String> {
+    fn marks(&self, v: &Value, graph: Option<&Graph>) -> Result<Option<Arc<Loaded>>, String> {
+        // Shared with `self` (an `Arc` count) unless a mark changes: copy on write.
         let mut loaded = self.loaded.clone();
         if v.get("clear").and_then(Value::as_bool) == Some(true) && loaded.is_some() {
             // What was loaded went with it (#278); a session that tracks keeps tracking, with nothing loaded.
-            loaded = Some(Loaded::default());
+            loaded = Some(Arc::new(Loaded::default()));
         }
         if let (Some(keys), Some(l)) =
             (v.get("dropKeys").and_then(Value::as_array), loaded.as_mut())
         {
             let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
-            l.drop_keys(&keys);
+            Arc::make_mut(l).drop_keys(&keys);
         }
         // Provisional (#278): what the host loaded with this change. `complete: true` says the content is complete from here
         // on (tracking ends); any other description starts tracking, if it has not, and marks.
@@ -669,9 +694,7 @@ impl Content {
             if description.get("complete").and_then(Value::as_bool) == Some(true) {
                 loaded = None;
             } else {
-                loaded
-                    .get_or_insert_with(Loaded::default)
-                    .mark(description, graph)?;
+                Arc::make_mut(loaded.get_or_insert_with(Arc::default)).mark(description, graph)?;
             }
         }
         Ok(loaded)

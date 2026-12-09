@@ -491,6 +491,19 @@ impl EngineSession {
         &self.content
     }
 
+    /// Provisional (#508, measurements): the marks of on-demand loading, shared by `Arc` with the revisions made from this session.
+    #[doc(hidden)]
+    pub fn loaded_marks(&self) -> Option<std::sync::Arc<crate::content::Loaded>> {
+        self.content.loaded.clone()
+    }
+
+    /// Provisional (#507, measurements): a deep copy of the snapshot as the in-place path would have to make it beside a published
+    /// revision (without a pending layout being made first).
+    #[doc(hidden)]
+    pub fn snapshot_copy_for_measurement(&self) -> Option<Snapshot> {
+        self.snapshot.as_ref().cloned()
+    }
+
     pub(crate) fn query_cache_ref(&self) -> &crate::query::QueryCache {
         &self.query_cache
     }
@@ -2479,7 +2492,7 @@ impl EngineSession {
                     })
                     .unwrap_or_default()
             };
-            loaded.structure_changed(
+            std::sync::Arc::make_mut(loaded).structure_changed(
                 &nodes,
                 &edges,
                 &removed("removeNodes"),
