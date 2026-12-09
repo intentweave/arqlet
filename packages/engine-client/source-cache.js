@@ -787,9 +787,10 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
                 }
               }
               if (resync === 'snapshot') {
-                sequence = await logHead();
                 const snapshot = await call(sourceId, {refresh: 'never'}, e => e.session.exportSnapshot());
                 if (snapshot) await controller.adopt(snapshot, {forget});
+                // After the hand-over: `adopt` loads the snapshot into the session, which clears its log (a clear is a change).
+                sequence = await logHead();
               }
               seen = revision;
               return {...info, resync};

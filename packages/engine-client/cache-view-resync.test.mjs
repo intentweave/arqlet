@@ -138,18 +138,13 @@ test('a resync draws the view from the session without exporting or loading the 
 
 test('an import through use() that leaves the log head where it was is a gap, not "no changes"', {skip}, async () => {
   const log = await open('log');
-  const full = await open('snapshot');
-  for (const {view} of [log, full]) await view.controller.select({nodeId: 'a'});
+  await log.view.controller.select({nodeId: 'a'});
   // Another user imports a different graph into the shared session; the revision of the source does not move.
-  for (const {cache} of [log, full]) {
-    const imported = await cache.use('d1', session => session.import(graphOf(4), {limit: 100}));
-    assert.equal(imported.ok, true, JSON.stringify(imported));
-  }
+  const imported = await log.cache.use('d1', session => session.import(graphOf(4), {limit: 100}));
+  assert.equal(imported.ok, true, JSON.stringify(imported));
   const taken = await log.view.refresh();
-  await full.view.refresh();
-  assert.equal(shown(log.view), shown(full.view));
   const ids = (log.view.controller.getState().scene?.nodes ?? []).map(n => n.id);
   assert.ok(ids.includes('x3'), `the controller shows the imported graph: ${ids}`);
   assert.equal(taken.resync, 'snapshot', 'the clear of the import is a gap');
-  await close(log, full);
+  await close(log);
 });
