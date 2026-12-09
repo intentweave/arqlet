@@ -1,7 +1,7 @@
 # ADR 0041: Revisions as versions: readers on a published revision, one writer building the next beside it
 
 Date: 2026-12-09.
-Status: proposed. The direction was reviewed by the owner (decisions on the open questions are recorded in section 10); nothing is built. Provisional throughout.
+Status: accepted (2026-12-09) as the direction; decision 5 and the open items 10 to 17 of section 10 stay open and are decided per step. Nothing is built yet; the batch writer MVP (#493) is the first step. Provisional throughout.
 Issues: [#491](https://github.com/intentweave/arqlet/issues/491) (reads wait behind a slow read), [#487](https://github.com/intentweave/arqlet/issues/487)
 (write path for bounded views, `change` and `queryWrite`), [#477](https://github.com/intentweave/arqlet/issues/477) (in-place removals, moves,
 `changeEdges`), [#249](https://github.com/intentweave/arqlet/issues/249) (throughput at ~1M, step 7: views per revision), [#488](https://github.com/intentweave/arqlet/issues/488)
