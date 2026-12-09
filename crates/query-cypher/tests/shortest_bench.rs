@@ -40,12 +40,23 @@ impl Rng {
 impl Graph {
     fn new(nodes: usize, degree: usize, seed: u64) -> Graph {
         let mut rng = Rng(seed);
+        let edges = (0..nodes * degree)
+            .map(|i| (i / degree, rng.below(nodes as u64) as usize))
+            .collect();
+        Graph::from_edges(nodes, edges)
+    }
+
+    /// A path graph: `i -> i + 1`.
+    fn chain(nodes: usize) -> Graph {
+        Graph::from_edges(nodes, (0..nodes - 1).map(|i| (i, i + 1)).collect())
+    }
+
+    fn from_edges(nodes: usize, edges: Vec<(usize, usize)>) -> Graph {
         let mut out = vec![Vec::new(); nodes];
         let mut inc = vec![Vec::new(); nodes];
         let mut both = vec![Vec::new(); nodes];
         let mut types = Vec::new();
-        for i in 0..nodes * degree {
-            let (s, t) = (i / degree, rng.below(nodes as u64) as usize);
+        for (i, (s, t)) in edges.into_iter().enumerate() {
             let edge = EdgeId(i as u32);
             types.push("A");
             out[s].push(EdgeRef {
@@ -210,5 +221,30 @@ fn point_to_point_one_sided_against_bidirectional() {
         emit(format!(
             "{{\"nodes\":{nodes},\"degree\":3,\"shape\":\"where-end\",\"rows\":{rows},\"stepsFreeEndFilter\":{one},\"stepsPinnedByWhere\":{two},\"msFreeEndFilter\":{ms1:.2},\"msPinnedByWhere\":{ms2:.2}}}"
         ));
+    }
+}
+
+/// The worst case of the meeting search: a path graph, where every search has to cover the whole way and nothing is gained
+/// by meeting in the middle (the two sides look at about as many edges as the one side does).
+#[test]
+#[ignore]
+fn chain_is_the_worst_case_for_the_bidirectional_search() {
+    for nodes in [10_000usize, 100_000] {
+        let g = Graph::chain(nodes);
+        let last = nodes - 1;
+        for (name, arrows) in [("undirected", ("-", "-")), ("directed", ("-", "->"))] {
+            for f in ["shortestPath", "allShortestPaths"] {
+                let q = format!(
+                    "MATCH p = {f}((a {{id: 'n0'}}){}[*..{}]{}(b {{id: 'n{last}'}})) RETURN length(p)",
+                    arrows.0, nodes, arrows.1
+                );
+                let (rows, two, ms2) = run(&g, &q, false);
+                let (rows1, one, ms1) = run(&g, &q, true);
+                assert_eq!(rows, rows1);
+                emit(format!(
+                    "{{\"graph\":\"chain\",\"nodes\":{nodes},\"direction\":\"{name}\",\"function\":\"{f}\",\"pairs\":1,\"stepsOneSided\":{one},\"stepsBidirectional\":{two},\"msOneSided\":{ms1:.2},\"msBidirectional\":{ms2:.2}}}"
+                ));
+            }
+        }
     }
 }

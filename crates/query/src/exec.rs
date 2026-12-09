@@ -68,11 +68,12 @@ thread_local! {
     static ONE_SIDED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The reference of the tests (#429), not a feature: with `on`, point-to-point `shortestPath` and `allShortestPaths` in
+/// The reference of the tests (#429), not a feature (cargo feature `test-hooks`, off by default): with `on`, point-to-point `shortestPath` and `allShortestPaths` in
 /// queries run on this thread search from the start alone, one search per pair, as they did before the bidirectional
 /// search, and share no search between rows. The answers are the same, the steps are what the bidirectional gain is
 /// measured against.
 #[doc(hidden)]
+#[cfg(feature = "test-hooks")]
 pub fn one_sided_shortest_reference(on: bool) {
     ONE_SIDED.with(|c| c.set(on));
 }
@@ -131,14 +132,15 @@ struct SharedSearches {
     /// Rows per start and per end (pairs of two different nodes), and per start for a free end.
     by_from: HashMap<NodeId, usize>,
     by_to: HashMap<NodeId, usize>,
-    /// Per group (the node of the search, forward or not): the nodes it must reach, and the rows still to read from it.
-    targets: HashMap<(NodeId, bool), HashSet<NodeId>>,
+    /// Per group (the node of the search, forward or not): the ends not answered yet, each with the number of rows that
+    /// still need it (a row answered per pair is taken out), and the rows left. The shared search runs for these only.
+    targets: HashMap<(NodeId, bool), HashMap<NodeId, usize>>,
     rows: HashMap<(NodeId, bool), usize>,
     found: HashMap<(NodeId, bool), Parents>,
     /// The steps the bidirectional searches of a group have cost so far.
     spent: HashMap<(NodeId, bool), u64>,
     /// The search of a free end, kept for a start that comes again.
-    free: HashMap<NodeId, (Parents, Vec<NodeId>)>,
+    free: HashMap<NodeId, std::rc::Rc<(Parents, Vec<NodeId>)>>,
 }
 
 impl SharedSearches {
@@ -183,7 +185,9 @@ impl SharedSearches {
                         .targets
                         .entry((key, forward))
                         .or_default()
-                        .insert(end);
+                        .entry(end)
+                        .and_modify(|n| *n += 1)
+                        .or_insert(1);
                     *shared.rows.entry((key, forward)).or_insert(0) += 1;
                 }
             }
@@ -213,8 +217,9 @@ impl SharedSearches {
         *self.spent.entry((key, forward)).or_insert(0) += steps;
     }
 
+    /// The ends of the group that no row has been answered for yet.
     fn targets(&self, key: NodeId, forward: bool) -> HashSet<NodeId> {
-        self.targets[&(key, forward)].clone()
+        self.targets[&(key, forward)].keys().copied().collect()
     }
 
     fn put(&mut self, key: NodeId, forward: bool, parents: Parents) {
@@ -225,8 +230,16 @@ impl SharedSearches {
         &self.found[&(key, forward)]
     }
 
-    /// A row of the group has been read; the last one frees the search.
-    fn done(&mut self, key: NodeId, forward: bool) {
+    /// A row of the group has been answered, per pair or from the shared search; the last one frees the search, and an end
+    /// that no row needs any more is not waited for.
+    fn done(&mut self, key: NodeId, forward: bool, end: NodeId) {
+        let ends = self.targets.get_mut(&(key, forward)).expect("a group");
+        if let Some(n) = ends.get_mut(&end) {
+            *n -= 1;
+            if *n == 0 {
+                ends.remove(&end);
+            }
+        }
         let left = self.rows.get_mut(&(key, forward)).expect("a group row");
         *left -= 1;
         if *left == 0 {
@@ -820,6 +833,10 @@ impl Run<'_> {
                 // scan would read every node for each of them: the same nodes in the same order, as the checks below see.
                 if let Some(found) = self.row_id_seek(props, row) {
                     self.tick(1)?;
+                    // The scan asks `capped` at every node, so a row that finds no node still marks the cap as hit.
+                    if found.is_empty() && n > 0 && self.capped(out.len()) {
+                        return Ok((out, 1));
+                    }
                     for node in found {
                         if self.capped(out.len()) {
                             return Ok((out, 1));
@@ -1832,13 +1849,14 @@ impl Run<'_> {
                         push(out, to, edges)
                     })?;
                 }
-                shared.done(key, forward);
+                shared.done(key, forward, if forward { to } else { from });
                 return Ok(());
             }
             let before = self.steps.get();
             self.shortest_between(s, row, from, to, &mut |edges| push(out, to, edges))?;
             if let Some((key, forward)) = group {
                 shared.spend(key, forward, self.steps.get() - before);
+                shared.done(key, forward, if forward { to } else { from });
             }
             return Ok(());
         }
@@ -1846,16 +1864,23 @@ impl Run<'_> {
         // the search finds them (the start itself first, for a minimum of 0), where one search per pair of nodes would
         // give the same rows at the cost of the whole graph for every start. A start that repeats in the rows (a batch
         // with the same id twice) is searched once.
-        let (parents, order) = match shared.free.get(&from) {
+        let found = match shared.free.get(&from) {
             Some(found) => found.clone(),
             None => {
-                let found = self.shortest_search(s, row, from, x.direction, Stop::Never)?;
+                let found = std::rc::Rc::new(self.shortest_search(
+                    s,
+                    row,
+                    from,
+                    x.direction,
+                    Stop::Never,
+                )?);
                 if shared.repeats(from) {
                     shared.free.insert(from, found.clone());
                 }
                 found
             }
         };
+        let (parents, order) = (&found.0, &found.1);
         let candidates = (min == 0)
             .then_some(from)
             .into_iter()
@@ -1867,7 +1892,7 @@ impl Run<'_> {
             if to == from {
                 push(out, to, Vec::new())?;
             } else {
-                self.shortest_paths(s, &parents, from, to, true, &mut |edges| {
+                self.shortest_paths(s, parents, from, to, true, &mut |edges| {
                     push(out, to, edges)
                 })?;
             }

@@ -5,8 +5,8 @@
 //! it fits a small budget only breadth first. Then the opt-in partial answer at the step limit.
 
 use arqlet_query::{
-    execute_partial, execute_partial_report, Direction, EdgeId, EdgeRef, ErrorClass, GraphStore,
-    Limits, NodeId, Value,
+    execute_partial, execute_partial_report, one_sided_shortest_reference, Direction, EdgeId,
+    EdgeRef, ErrorClass, GraphStore, Limits, NodeId, Value,
 };
 use arqlet_query_cypher::{lower, run};
 use std::collections::BTreeMap;
@@ -417,11 +417,17 @@ fn shortest_paths_with_a_free_end_equal_the_search_per_pair_of_nodes() {
                 "<-[*]-",
             ] {
                 // `shortestPath` keeps one path of the minimal length, and the language does not say which (a search from
-                // the start, from the end or from both ends keeps another): its edges are left out of the comparison.
-                let tail = if selector == "shortestPath" {
-                    "RETURN a.id AS s, b.id AS v, length(p) AS l"
+                // the start, from the end or from both ends keeps another). The pair form is the one-sided search per
+                // pair here (`one_sided_shortest_reference`), which keeps the free form's path, so the edges are compared
+                // where the free form searches from the start (the first two cases); the third searches from the end.
+                let with_edges =
+                    "RETURN a.id AS s, b.id AS v, length(p) AS l, [e IN relationships(p) | id(e)] AS es";
+                let lengths = "RETURN a.id AS s, b.id AS v, length(p) AS l";
+                let tail = with_edges;
+                let tail3 = if selector == "shortestPath" {
+                    lengths
                 } else {
-                    "RETURN a.id AS s, b.id AS v, length(p) AS l, [e IN relationships(p) | id(e)] AS es"
+                    with_edges
                 };
                 for (free, pair) in [
                     (
@@ -435,16 +441,18 @@ fn shortest_paths_with_a_free_end_equal_the_search_per_pair_of_nodes() {
                         ),
                     ),
                     (
-                        format!("MATCH p = {selector}((a){rel}(b {{id: 'n2'}})) {tail}"),
+                        format!("MATCH p = {selector}((a){rel}(b {{id: 'n2'}})) {tail3}"),
                         format!(
-                            "MATCH (a) MATCH (b {{id: 'n2'}}) MATCH p = {selector}((a){rel}(b)) {tail}"
+                            "MATCH (a) MATCH (b {{id: 'n2'}}) MATCH p = {selector}((a){rel}(b)) {tail3}"
                         ),
                     ),
                 ] {
                     let got = rows(&store, &free, Limits::default())
                         .unwrap_or_else(|e| panic!("{free}: {e}"));
+                    one_sided_shortest_reference(true);
                     let want = rows(&store, &pair, Limits::default())
                         .unwrap_or_else(|e| panic!("{pair}: {e}"));
+                    one_sided_shortest_reference(false);
                     assert_eq!(canonical(got), canonical(want), "seed {seed}: {free}");
                     compared += 1;
                 }

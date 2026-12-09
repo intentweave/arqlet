@@ -18,6 +18,7 @@ pub mod store;
 pub mod value;
 pub mod write;
 
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use exec::one_sided_shortest_reference;
 pub use exec::{
