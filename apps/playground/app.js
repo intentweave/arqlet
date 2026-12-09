@@ -26,6 +26,10 @@ const VIEW_LIMIT=40;
 // Examples are imported with a larger limit than the default view: the import fills it from every component of the graph.
 // The engine accepts up to 10,000 nodes in a view (MAX_VIEW_LIMIT).
 const EXAMPLE_LIMIT=10000;
+// Level of detail "auto" (the playground's default): an import of more than this many nodes starts with every container
+// collapsed (levelOfDetail depth 0). Chosen from the first-view budget of docs/configuration.md (`levelOfDetail.nodes`
+// 1000): above it the fully open first view is slow to lay out and to read. Not a measured optimum.
+const LOD_AUTO_NODES=1000;
 let snapshot,selected=null,selectedRoute=null,selectionKey=null,scale=1,pending=null;
 // The view refits to the canvas on a resize until the user zooms; Fit turns it on again.
 let autoFit=true;
@@ -846,9 +850,10 @@ async function loadInitial(){
  const budget=Math.round(Number($('node-budget').value));
  // Communities (provisional) apply to an import too: the graph is imported with them.
  const communities=Math.round(Number($('communities').value));
- const collapseFirst=$('initial-collapse').value,domainGroups=$('domain-groups').checked;
+ const lodChoice=$('initial-collapse').value,domainGroups=$('domain-groups').checked;
  const packed=$('pack-components').checked;
- const abstracted=communities>0||collapseFirst!==''||domainGroups||packed;
+ // 'auto' (the default) is decided below from the size of the import; only an explicit depth counts as abstracted here.
+ const abstracted=communities>0||/^\d+$/.test(lodChoice)||domainGroups||packed;
  if(example==='default'&&mode()!=='browser'&&!(budget>0)&&!abstracted){
   const r=await fetch('./generated/snapshot.json',{cache:'no-store'});
   if(!r.ok)throw Error('Snapshot missing. Please run the demo build first.');
@@ -869,13 +874,17 @@ async function loadInitial(){
  // An example may bring its own groups (node id → path of group names); they travel as an option, not in the graph.
  const {groups,...plain}=graph;
  const projected=erProjection(plain);
+ const limit=example==='default'&&!(budget>0)&&!abstracted?VIEW_LIMIT:EXAMPLE_LIMIT;
+ // Level of detail "auto": a bigger import (more than LOD_AUTO_NODES nodes after the limit) starts with every container
+ // collapsed (depth 0, "all"); the user opens what they need. A smaller one starts open. A depth the user chose wins.
+ const importedNodes=Math.min(limit,projected.graph.nodes.length);
+ const collapseFirst=lodChoice==='auto'?(importedNodes>LOD_AUTO_NODES?'0':''):lodChoice;
  const extra={...(budget>0?{visibleNodeBudget:budget}:{}),...(communities>0?{communities}:{}),...(packed?{packComponents:{}}:{}),...(communities>0&&Number($('hub-links').value)>0?{communityHubs:{minLinks:Math.round(Number($('hub-links').value))}}:{}),
   ...(domainGroups&&groups?{groups}:{}),...(collapseFirst!==''?{levelOfDetail:{depth:Number(collapseFirst)}}:{}),...($('local-toggle').checked?{localToggle:true}:{})};
  // Live mode animates from scratch: the import keeps the stress placement (no forces) and turns force-directed behaviour
  // on; reset() then switches the forces on, and the settling animates the drawing from the stress into their equilibrium.
  if($('live').checked)Object.assign(extra,{organicForces:false,forceDirected:true});
  const importOptions=Object.keys(extra).length?{...(projected.options??{}),...extra}:projected.options;
- const limit=example==='default'&&!(budget>0)&&!abstracted?VIEW_LIMIT:EXAMPLE_LIMIT;
  const data=await execute('import',{op:'import',graph:projected.graph,limit,...(importOptions?{options:importOptions}:{})});
  if(!data.ok)throw Error(data.error);
  const snapshot=data.snapshot;
@@ -1314,7 +1323,7 @@ numberOption('routing-clearance','routingClearance','Clearance to nodes',{min:0,
 numberOption('track-spacing','trackSpacing','track spacing',{min:1,max:50});
 numberOption('archive-refinement','archiveRefinement','archive refinement',{min:0,max:50,integer:true});
 // On/off options and optional numbers; an empty number field clears its option, so the engine default applies.
-const FLAGS=[['component-packing','componentPacking'],['vpsc-overlap-removal','vpscOverlapRemoval'],['directed-repair','directedRepair'],['node-edge-repulsion','nodeEdgeRepulsion'],['sparse-stress','sparseStress'],['scalable-stress','scalableStress'],['force-directed','forceDirected'],['strict-clearance','strictClearance'],['extended-conflict-selection','extendedConflictSelection'],['routed-candidates','routedCandidates'],['flat-region','flatRegion'],['global-layering','globalLayering'],['simplex-ranks','simplexRanks'],['pins-in-single-pass','pinsInSinglePass']];
+const FLAGS=[['component-packing','componentPacking'],['vpsc-overlap-removal','vpscOverlapRemoval'],['directed-repair','directedRepair'],['node-edge-repulsion','nodeEdgeRepulsion'],['sparse-stress','sparseStress'],['scalable-stress','scalableStress'],['force-directed','forceDirected'],['strict-clearance','strictClearance'],['extended-conflict-selection','extendedConflictSelection'],['routed-candidates','routedCandidates'],['flat-region','flatRegion'],['simplex-ranks','simplexRanks'],['pins-in-single-pass','pinsInSinglePass']];
 for(const [id,key] of FLAGS)$(id).onchange=()=>setOption({[key]:$(id).checked},key);
 // Provisional (ADR 0022): show every declared dimension as an overlay, or none. The hulls are derived from the boxes the
 // layout already produced, so this never moves a node; one `configure` edit carries the option like any other.

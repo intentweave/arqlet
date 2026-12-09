@@ -1,21 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arqlet · first prototype</title>
 <script type="importmap">{"imports":{"@arqlet/viewer/":"/packages/viewer/","@arqlet/engine-client/":"/packages/engine-client/","@arqlet/containment-tree/":"/packages/containment-tree/"}}</script>
+<link rel="stylesheet" href="./theme.css">
 <style>
-:root{--bg:#0e1520;--panel:#111a26;--raised:#172334;--line:#253244;--control:#3a485b;--text:#dfe7ef;--muted:#93a5b9;--accent:#8ee0bb;--select:#1d3a4a;font:13px/1.45 system-ui,sans-serif;color:var(--text);background:var(--bg)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{overflow:hidden}
 body{margin:0;height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
 p{margin:6px 0}
 a{color:var(--accent)}
-button,select,textarea,input:not([type=checkbox]){font:inherit;padding:4px 8px;border:1px solid var(--control);border-radius:6px;background:var(--raised);color:#edf4ff;min-height:28px}
+button,select,textarea,input:not([type=checkbox]){font:inherit;padding:4px 8px;border:1px solid var(--control);border-radius:6px;background:var(--raised);color:var(--text);min-height:28px}
 button{cursor:pointer;white-space:nowrap}
-button:hover:not(:disabled),select:hover:not(:disabled){border-color:#5d7290}
+button:hover:not(:disabled),select:hover:not(:disabled){border-color:var(--hover)}
 button:disabled,select:disabled,input:disabled{opacity:.45;cursor:default}
-button.primary{background:#1d5c4b;border-color:#3f8f76}
+button.primary{background:var(--select);border-color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-input[type=checkbox]{accent-color:#3f8f76;margin:2px 0 0;flex:none}
+input[type=checkbox]{accent-color:var(--accent);margin:2px 0 0;flex:none}
 label.check{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
 .hint{color:var(--muted);font-size:12px}
 .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
@@ -25,10 +25,14 @@ label.check{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
 .brand{display:flex;align-items:baseline;gap:10px}
 h1{font-size:16px;margin:0}
-.badge{color:#90d9c4;border:1px solid #376552;padding:1px 8px;border-radius:20px;font-size:11px}
+.badge{color:var(--accent);border:1px solid var(--select);padding:1px 8px;border-radius:20px;font-size:11px}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;flex:1}
 .toolbar .tool{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
 .toolbar .sep{width:1px;align-self:stretch;background:var(--line);margin:0 4px}
+.toolbar .advanced{position:relative}
+.toolbar .advanced>summary{cursor:pointer;color:var(--muted);font-size:12px;padding:4px 6px;list-style-position:inside}
+.toolbar .advanced[open]>summary{color:var(--text)}
+.advanced-body{position:absolute;z-index:5;top:100%;left:0;display:flex;flex-direction:column;gap:6px;min-width:340px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);box-shadow:0 6px 18px rgba(0,0,0,.45)}
 .toolbar .end{margin-left:auto;display:flex;gap:8px;align-items:center}
 #example{max-width:240px}
 
@@ -40,7 +44,7 @@ main{display:grid;grid-template-columns:auto minmax(0,1fr) auto;min-height:0}
 body.hide-tree #tree-panel,body.hide-side #side-panel{display:none}
 @media (max-width:1200px){.badge,#statusbar .hint{display:none}#tree-panel{width:230px}#side-panel{width:280px}#example{max-width:190px}}
 .panel-head{position:sticky;top:0;z-index:1;background:var(--panel);padding:10px 12px 8px;border-bottom:1px solid var(--line)}
-h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#b8c6d6;margin:0 0 6px}
+h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
 #tree-filter{width:100%}
 
 /* Containment tree (packages/containment-tree renders the WAI-ARIA rows; the host styles them). */
@@ -53,7 +57,7 @@ h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#b8c6d6;ma
 #containment-tree .tree-toggle{min-height:0;width:18px;height:18px;padding:0;margin-right:4px;border:0;background:none;color:var(--muted);font-size:13px;line-height:18px;vertical-align:middle}
 #containment-tree .tree-toggle:hover{color:var(--text)}
 #containment-tree li[role=none]{padding-left:4px!important;list-style:none}
-#containment-tree .settings{margin:4px 0 8px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#0f1824;font-size:12px}
+#containment-tree .settings{margin:4px 0 8px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:12px}
 #containment-tree .settings>p{margin:2px 0}
 #containment-tree .settings>p:first-child{font-weight:600}
 #containment-tree .settings section{display:grid;gap:4px 6px;align-items:center;margin:8px 0}
@@ -66,10 +70,10 @@ h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#b8c6d6;ma
 #containment-tree .settings section:first-of-type small{grid-column:2}
 #containment-tree .settings section+section small{grid-column:2}
 #containment-tree .settings button{min-height:24px;padding:2px 8px}
-#containment-tree .settings section p{grid-column:1/-1;margin:0;color:#f0a597}
+#containment-tree .settings section p{grid-column:1/-1;margin:0;color:var(--invalid)}
 #containment-tree .settings .allowed{grid-column:2}
 .allowed{display:flex;flex-wrap:wrap;gap:2px 10px;margin:2px 0 6px}
-.allowed small{flex-basis:100%;color:#f0a597}
+.allowed small{flex-basis:100%;color:var(--invalid)}
 #containment-tree .settings .allowed label,.body .allowed label{display:inline-flex;align-items:center;gap:4px;margin:0;color:var(--text);font-size:12px;text-transform:none}
 #view-layout h4{display:none}
 #view-layout label{text-transform:capitalize}
@@ -77,7 +81,7 @@ h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#b8c6d6;ma
 
 /* Canvas with overlaid view controls and a status bar. */
 #stage{position:relative;display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0}
-#canvas{overflow:auto;touch-action:none;scrollbar-gutter:stable;min-height:0}
+#canvas{background:var(--bg);overflow:auto;touch-action:none;scrollbar-gutter:stable;min-height:0}
 #canvas.far{overflow:hidden;position:relative}
 #canvas.light{background:#f7f9fc}
 #canvas.metro{background:#fbfbf8}
@@ -85,8 +89,8 @@ h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#b8c6d6;ma
 .layer-info{color:var(--muted);font-size:12px;align-self:center;padding:0 4px}
 svg{display:block}
 .node{cursor:pointer}
-g.node:hover>rect,g.node:hover>circle{stroke:#90e4c3;stroke-width:2}
-circle[data-port-id]:hover{stroke:#edf5ff;stroke-width:2}
+g.node:hover>rect,g.node:hover>circle{stroke:var(--accent);stroke-width:2}
+circle[data-port-id]:hover{stroke:var(--text);stroke-width:2}
 /* Canvas controls (viewer): an unpinned pin stays faint until its node is hovered or the control has focus. */
 .lw-control{cursor:pointer;outline:none}
 .lw-control:hover rect,.lw-control:focus-visible rect{fill:rgba(237,245,255,.14)}
@@ -95,11 +99,11 @@ g.node:hover .lw-pin,.lw-control:hover,.lw-control:focus-visible{opacity:1}
 .canvas-tools{position:absolute;top:10px;right:18px;display:flex;gap:4px;z-index:2}
 .canvas-tools .sep{width:6px}
 .canvas-tools button[aria-pressed=false]{color:var(--muted)}
-.canvas-tools button{min-width:32px;background:rgba(23,35,52,.92)}
-#conflicts{margin:6px 0;font-size:12px}#conflicts p{margin:2px 0;color:var(--muted)}#conflicts .conflict-item{display:block;width:100%;text-align:left;margin:2px 0;padding:3px 6px;border:1px solid #f08f80;border-radius:4px;background:transparent;color:inherit;font-size:12px;cursor:pointer}
-#curation-badge{position:absolute;left:12px;top:10px;padding:6px 10px;border-radius:6px;background:#142133;border:1px solid var(--line);font-size:13px;max-width:60%;pointer-events:none;z-index:2}
-#curation-badge.ok{border-color:#7ee1bc}
-#curation-badge.warn{border-color:#f08f80}
+.canvas-tools button{min-width:32px;background:rgba(20,33,51,.92)}
+#conflicts{margin:6px 0;font-size:12px}#conflicts p{margin:2px 0;color:var(--muted)}#conflicts .conflict-item{display:block;width:100%;text-align:left;margin:2px 0;padding:3px 6px;border:1px solid var(--invalid);border-radius:4px;background:transparent;color:inherit;font-size:12px;cursor:pointer}
+#curation-badge{position:absolute;left:12px;top:10px;padding:6px 10px;border-radius:6px;background:var(--panel);border:1px solid var(--line);font-size:13px;max-width:60%;pointer-events:none;z-index:2}
+#curation-badge.ok{border-color:var(--accent)}
+#curation-badge.warn{border-color:var(--invalid)}
 #curation-badge small{display:block;color:var(--muted);margin-top:2px}
 #statusbar{display:flex;gap:14px;align-items:center;padding:4px 12px;border-top:1px solid var(--line);background:var(--panel);font-size:12px;min-height:26px}
 #status{color:var(--accent);flex:1 1 auto;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
@@ -108,8 +112,8 @@ g.node:hover .lw-pin,.lw-control:hover,.lw-control:focus-visible{opacity:1}
 
 /* Details panel: collapsible sections. */
 details.section{border-bottom:1px solid var(--line)}
-details.section>summary{padding:9px 12px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#b8c6d6;cursor:pointer;user-select:none}
-details.section>summary:hover{color:#fff}
+details.section>summary{padding:9px 12px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);cursor:pointer;user-select:none}
+details.section>summary:hover{color:var(--text)}
 .body{padding:0 12px 12px}
 .body details{margin:6px 0}
 .body details>summary{cursor:pointer;font-weight:600;padding:3px 0}
@@ -120,14 +124,14 @@ details.section>summary:hover{color:#fff}
 fieldset{border:1px solid var(--line);border-radius:6px;margin:8px 0;padding:4px 8px 6px}
 legend{color:var(--muted);font-size:12px;padding:0 4px}
 #selected{font-weight:600;overflow-wrap:anywhere}
-#route-info{overflow-wrap:anywhere;color:#c9d6e3}
+#route-info{overflow-wrap:anywhere;color:var(--text)}
 #route-info button{min-height:0;padding:0 4px;margin:1px;font-size:12px}
-#backend{color:#c9d6e3}
+#backend{color:var(--text)}
 #routing,#geometry{overflow-wrap:anywhere;font-size:12px}
 .objective{display:grid;grid-template-columns:minmax(0,1fr) 16px 26px 26px;gap:4px;align-items:center;margin:3px 0}
 .objective button{min-height:22px;padding:0}
 .objective label.check{margin:0}
-#inspector{white-space:pre-wrap;font-size:12px;color:#c9d6e3;margin:6px 0}
+#inspector{white-space:pre-wrap;font-size:12px;color:var(--text);margin:6px 0}
 table.stats{width:100%;border-collapse:collapse;font-size:12px}
 table.stats td{padding:2px 4px;border-bottom:1px solid var(--line)}
 table.stats td:last-child{text-align:right;font-variant-numeric:tabular-nums}
@@ -140,13 +144,15 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
  <div class="brand"><h1>Arqlet</h1><span class="badge" title="Intentweave · backend snapshot → local computation">Experimental prototype</span></div>
  <div class="toolbar" role="toolbar" aria-label="Session">
   <label class="tool">Example <select id="example"><option value="default">Standard (Intentweave export)</option></select></label>
+  <details class="advanced"><summary title="Options of the import: they load the example again">Import options</summary><div class="advanced-body">
   <label class="tool" title="Experimental (global layering, first view): at most this many nodes are laid out; containers are collapsed to stay within it, the outermost first. Empty: every node.">Node budget <input id="node-budget" type="number" min="1" max="10000" step="1" style="width:5em" placeholder="all"></label>
   <label class="tool" title="Provisional: containers with more children than this (the top level included) are divided into communities of related nodes, collapsed at first; click one to open it. Empty: none.">Communities above <input id="communities" type="number" min="2" max="10000" step="1" style="width:5em" placeholder="off"></label>
   <label class="tool" title="Provisional (communityHubs): nodes with at least this many links in their container stay out of the communities, so one hub does not pull the others into one community. Empty: off.">Hubs from <input id="hub-links" type="number" min="1" step="1" style="width:4em" placeholder="off"> links</label>
   <label class="tool" title="Experimental (packComponents): the components and unconnected nodes of each container are packed about square instead of one tall column."><input id="pack-components" type="checkbox"> Pack components</label>
   <label class="tool" title="Provisional: the example's own groups (a path of group names per node), shown as collapsed containers; Louvain (Communities above) only divides what is still large.">Domain groups <input id="domain-groups" type="checkbox"></label>
-  <label class="tool" title="Provisional (levelOfDetail): which containers an import shows collapsed. Default: none, except added groups and communities.">Level of detail <select id="initial-collapse"><option value="">default</option><option value="0">all</option><option value="1">from depth 1</option><option value="2">from depth 2</option></select></label>
+  <label class="tool" title="Provisional (levelOfDetail): which containers an import shows collapsed. Auto (default): all of them (depth 0) when the import has more than 1000 nodes, none below. Off: none, except added groups and communities.">Level of detail <select id="initial-collapse"><option value="auto" selected>auto</option><option value="">off</option><option value="0">all</option><option value="1">from depth 1</option><option value="2">from depth 2</option></select></label>
   <label class="tool" title="Provisional (localToggle, ADR 0035 addendum): expanding or collapsing a container continues the drawing instead of laying the view out again. Needs a level of detail or communities."><input type="checkbox" id="local-toggle"> Local toggle</label>
+  </div></details>
   <small id="example-info" class="tool" role="status"></small>
   <label class="tool" title="Split: the backend precomputes and the browser edits. Browser only: the WASM engine imports and optimizes. Backend only: every operation runs in the backend.">Mode <select id="mode"><option value="split">Split</option><option value="browser">Browser only</option><option value="backend">Backend only</option></select></label>
   <button id="reset" title="Reload the example in the selected mode">Reload</button>
@@ -299,7 +305,6 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
   <label class="check"><input id="extended-conflict-selection" type="checkbox"> Also re-route crossing and border-hugging edges</label>
   <label class="check"><input id="routed-candidates" type="checkbox"> Route every ordering candidate before comparing</label>
   <label class="check"><input id="flat-region" type="checkbox"> Flat-region candidate (planar grid drawing)</label>
-  <label class="check" title="Experimental, needs layered construction: a container whose flow runs along the same axis as its area's takes part with its children in the area's ranks, as one block (one level)."><input id="global-layering" type="checkbox"> Global layering: same-axis containers in the common ranks</label>
   <label class="check" title="Experimental, needs hierarchical ordering: the ranks of every area minimise the summed lengths of its links (network simplex) instead of the longest paths."><input id="simplex-ranks" type="checkbox"> Simplex ranks: shortest links instead of longest paths</label>
   <label class="check" title="Experimental: a pinned node or container of a layered area keeps its view on the layered pipeline. The pin chooses its rank and its order there and holds its place across the flow; along the flow the node stands in its rank, and the difference is listed in the layout notes. Off, or with a pin in an organic, tree, radial or reversed area: the pins are handled as before."><input id="pins-in-single-pass" type="checkbox"> Pins stay in the layered layout</label>
   <label for="archive-refinement">Archive entries routed after the first stage (0 = off)</label><input id="archive-refinement" type="number" min="0" max="50" step="1">

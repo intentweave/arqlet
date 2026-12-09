@@ -282,6 +282,19 @@ get('example').value='state-tcp';get('example').onchange();await flush();
 assert.equal(latest.graph.nodes.length,11);assert.equal(backendOps.length,beforeSplitExample,'split mode imports examples in the worker');
 get('example').value='default';get('example').onchange();await flush();
 assert.equal(latest.graph.nodes.length,initial.graph.nodes.length,'default example returns to the native snapshot');
+// Level of detail "auto" (the default of the page): an import of more than 1000 nodes starts with every container collapsed;
+// a smaller one does not, and an explicit choice wins.
+if(exampleIndex.some(e=>e.name==='layerweave-code'&&e.nodes>1000)){
+  get('initial-collapse').value='auto';
+  get('example').value='org-chart';get('example').onchange();await quiet();
+  assert.equal(latest.options?.levelOfDetail,undefined,'auto leaves a small import open');
+  get('example').value='layerweave-code';get('example').onchange();await quiet();
+  assert.equal(latest.options?.levelOfDetail?.depth,0,'auto collapses every container of a big import');
+  get('initial-collapse').value='1';get('initial-collapse').onchange();await quiet();
+  assert.equal(latest.options?.levelOfDetail?.depth,1,'an explicit depth wins over auto');
+  get('initial-collapse').value='';get('example').value='default';get('example').onchange();await flush();
+  console.log('Level of detail auto passed: all containers collapsed above 1000 nodes, an explicit depth wins.');
+}
 console.log(`Example selection passed: ${exampleIndex.length} demo graphs offered; import via the mode's lane.`);
 
 // Live mode: an import animates from scratch. It keeps the stress placement (no forces, force-directed behaviour on), then
