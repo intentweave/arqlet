@@ -43,6 +43,8 @@ pub struct LaneReservation {
 
 struct Reservation {
     edge: String,
+    /// The rank of `edge` among the plan's edge names (sorted): equal for equal names, ordered as the names.
+    erank: u32,
     junction: usize,
     area: String,
     main: (f64, f64),
@@ -151,14 +153,8 @@ fn constraints(
     // The pairs of the active set that keep a constraint come from an index over the lane bounds of the reservations
     // (one per direction of flow), not from a scan of the whole set: most pairs overlap in the flow and are separated
     // in their bounds. The pairs are counted without a visit, and a pair's order is that of the scan (sweep position).
-    let mut edge_ids = BTreeMap::<&str, usize>::new();
-    let edge_of: Vec<usize> = reservations
-        .iter()
-        .map(|r| {
-            let next = edge_ids.len();
-            *edge_ids.entry(r.edge.as_str()).or_insert(next)
-        })
-        .collect();
+    let edge_of: Vec<usize> = reservations.iter().map(|r| r.erank as usize).collect();
+    let edge_count = edge_of.iter().max().map_or(0, |m| m + 1);
     let mut position = vec![0usize; reservations.len()];
     for (at, &i) in sweep.iter().enumerate() {
         position[i] = at;
@@ -187,7 +183,7 @@ fn constraints(
         active::MaxTree::new(ordered[1].len()),
     ];
     let mut in_direction = [0usize; 2];
-    let mut per_edge = vec![[0usize; 2]; edge_ids.len()];
+    let mut per_edge = vec![[0usize; 2]; edge_count];
     let mut expiry = active::Expiry::default();
     let mut found = Vec::new();
     for &i in sweep {
@@ -239,7 +235,7 @@ pub(super) fn assign(
     trials: &mut BTreeMap<String, Trial>,
     spacing: Spacing,
     channels: &mut Vec<Channel>,
-    supplied_bends: Option<&BTreeMap<BendKey, f64>>,
+    supplied_bends: Option<&super::joint::Bends>,
 ) -> Result<Summary, String> {
     // A channel per area and rank instead of a scan of all channels per section; the first of a pair wins, as in a scan.
     let mut channel_of = BTreeMap::<String, BTreeMap<usize, usize>>::new();
@@ -250,19 +246,25 @@ pub(super) fn assign(
             .entry(c.rank)
             .or_insert(i);
     }
-    let mut bends = BTreeMap::new();
+    // The coordinate of every section's bend, by edge (as `plan.edges` has it) and section. Sections of one edge that share
+    // an area and a channel get one value, as the value depends on the edge, the area and the channel only.
+    let mut bends: Vec<Vec<f64>> = vec![Vec::new(); plan.edges.len()];
     let mut assigned = super::joint::Assigned::new();
-    for edge in &plan.edges {
+    for (e, edge) in plan.edges.iter().enumerate() {
         if !trials.get(&edge.edge).is_some_and(|t| t.failure.is_none()) {
             continue;
         }
+        bends[e].reserve_exact(edge.sections.len());
         for s in &edge.sections {
             if let Some(supplied) = supplied_bends {
-                let key = (edge.edge.clone(), s.area.clone(), s.channel);
-                let at = supplied
-                    .get(&key)
-                    .ok_or_else(|| format!("Missing joint bend for {key:?}"))?;
-                bends.insert(key, *at);
+                let at = super::joint::bend_at(supplied, &edge.edge, &s.area, s.channel)
+                    .ok_or_else(|| {
+                        format!(
+                            "Missing joint bend for {:?}",
+                            (edge.edge.clone(), s.area.clone(), s.channel)
+                        )
+                    })?;
+                bends[e].push(at);
                 continue;
             }
             let existing = channel_of
@@ -282,22 +284,26 @@ pub(super) fn assign(
                     far / 2. + near / 2.
                 }
             };
-            bends.insert((edge.edge.clone(), s.area.clone(), s.channel), at);
+            bends[e].push(at);
         }
     }
     let mut reservations = Vec::new();
-    for edge in &plan.edges {
+    // The edges' names in order: an edge's rank in them stands for the name in the comparisons below.
+    let mut names: Vec<&str> = plan.edges.iter().map(|e| e.edge.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    for (e, edge) in plan.edges.iter().enumerate() {
         let Some(trial) = trials.get_mut(&edge.edge) else {
             continue;
         };
         if trial.failure.is_some() {
             continue;
         }
-        let tracks: Vec<_> = edge
-            .sections
-            .iter()
-            .map(|s| bends[&(edge.edge.clone(), s.area.clone(), s.channel)])
-            .collect();
+        let erank = names
+            .binary_search(&edge.edge.as_str())
+            .expect("the edge is one of the plan's") as u32;
+        let tracks = &bends[e];
+        debug_assert_eq!(tracks.len(), edge.sections.len());
         let start = reservations.len();
         for i in 0..trial.lanes.len() {
             let main = (
@@ -330,6 +336,7 @@ pub(super) fn assign(
             }
             reservations.push(Reservation {
                 edge: edge.edge.clone(),
+                erank,
                 junction: i,
                 area,
                 main,
@@ -347,7 +354,7 @@ pub(super) fn assign(
     reservations.sort_by(|a, b| {
         a.preferred
             .total_cmp(&b.preferred)
-            .then(a.edge.cmp(&b.edge))
+            .then(a.erank.cmp(&b.erank))
             .then(a.junction.cmp(&b.junction))
     });
     let mut summary = Summary {
@@ -404,7 +411,7 @@ pub(super) fn assign(
     }
     // Keep every existing bend coordinate fixed. Newly non-straight sections use
     // a reserved channel track, or its centre if that channel was entirely straight.
-    for edge in &plan.edges {
+    for (e, edge) in plan.edges.iter().enumerate() {
         let Some(trial) = trials.get_mut(&edge.edge) else {
             continue;
         };
@@ -415,7 +422,7 @@ pub(super) fn assign(
             if (trial.lanes[i] - trial.lanes[i + 1]).abs() <= EPS {
                 continue;
             }
-            let at = bends[&(edge.edge.clone(), s.area.clone(), s.channel)];
+            let at = bends[e][i];
             let index = if let Some(&index) = channel_of
                 .get(&s.area)
                 .and_then(|ranks| ranks.get(&s.channel))
@@ -473,6 +480,9 @@ mod tests {
     fn reservation(edge: &str, preferred: f64, bounds: (f64, f64)) -> Reservation {
         Reservation {
             edge: edge.into(),
+            erank: edge
+                .bytes()
+                .fold(0, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))),
             junction: 1,
             area: "<root>".into(),
             main: (0., 100.),

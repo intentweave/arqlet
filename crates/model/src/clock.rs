@@ -32,6 +32,9 @@ pub struct Phases {
     pub elk_translation: f64,
     /// Refinement on request, outside `layout`.
     pub refinement: f64,
+    /// A batch commit (#497): computing the net change, then applying it (`change`, which includes its layout).
+    pub batch_net: f64,
+    pub batch_change: f64,
 }
 
 static SPENT: Mutex<Phases> = Mutex::new(Phases {
@@ -50,6 +53,8 @@ static SPENT: Mutex<Phases> = Mutex::new(Phases {
     buses: 0.,
     elk_translation: 0.,
     refinement: 0.,
+    batch_net: 0.,
+    batch_change: 0.,
 });
 
 /// Installs the host's clock (milliseconds from any fixed origin). The first one installed stays.
@@ -80,6 +85,8 @@ pub fn add(phases: Phases) {
         spent.buses += phases.buses;
         spent.elk_translation += phases.elk_translation;
         spent.refinement += phases.refinement;
+        spent.batch_net += phases.batch_net;
+        spent.batch_change += phases.batch_change;
     }
 }
 
@@ -88,5 +95,39 @@ pub fn take() -> Phases {
     SPENT
         .lock()
         .map(|mut spent| std::mem::take(&mut *spent))
+        .unwrap_or_default()
+}
+
+static MARKS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Provisional (#513): marks are collected only after a measurement asks for them (the WASM module and the bins always install a clock,
+/// so without this switch every request would add to `MARKS`). Off by default; the `overview_floor` example turns it on.
+pub fn collect_marks(on: bool) {
+    COLLECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Provisional (#513): adds the time since `since` (a reading of `now`) to the named mark. The marks are for measurements: a
+/// phase of an operation the phases above do not name (the overview's hierarchy, arrangement, arrays). Nothing without a clock.
+pub fn mark(name: &'static str, since: Option<f64>) {
+    if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let (Some(start), Some(now)) = (since, now()) else {
+        return;
+    };
+    if let Ok(mut marks) = MARKS.lock() {
+        match marks.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, ms)) => *ms += now - start,
+            None => marks.push((name, now - start)),
+        }
+    }
+}
+
+/// The marks added since the last call, in order of first use, and starts again from none.
+pub fn take_marks() -> Vec<(&'static str, f64)> {
+    MARKS
+        .lock()
+        .map(|mut marks| std::mem::take(&mut *marks))
         .unwrap_or_default()
 }
