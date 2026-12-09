@@ -163,6 +163,51 @@ fn spread_unplanned(
     Ok(())
 }
 
+/// The far ends of the elements of `ranks` in `area`, along x and along y (the largest `x + width` and `y + height`),
+/// from one pass over the elements. An element is read as `Geometry::rect` reads it, but the plan and the area's origin
+/// are looked up once; whatever `rect` would refuse (a missing plan or box, a non-finite rectangle) is refused by `rect`
+/// itself, so the first error is the same.
+fn content_ends(
+    geometry: &Geometry<'_>,
+    area: &str,
+    ranks: &[Vec<String>],
+) -> Result<[f64; 2], String> {
+    let refused = |f: Failure| format!("Fixed-order channel growth: {f:?}");
+    let plan = geometry.plans.get(area);
+    let origin = if area == "<root>" {
+        Some((0., 0.))
+    } else {
+        geometry.boxes.get(area).map(|r| (r.x, r.y))
+    };
+    let mut ends = [f64::NEG_INFINITY; 2];
+    for id in ranks.iter().flatten() {
+        let dummy = plan.and_then(|p| p.dummies.get(id.as_str()));
+        let rect = match (dummy, origin) {
+            (Some(rect), Some((x, y))) => {
+                let (x, y) = (rect.x + x, rect.y + y);
+                if ![x, y, x + rect.width, y + rect.height]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(refused(Failure::InvalidGeometry {
+                        area: area.into(),
+                        element: id.clone(),
+                    }));
+                }
+                Rect {
+                    x,
+                    y,
+                    ..rect.clone()
+                }
+            }
+            _ => geometry.rect(area, id).map_err(refused)?,
+        };
+        ends[0] = ends[0].max(rect.x + rect.width);
+        ends[1] = ends[1].max(rect.y + rect.height);
+    }
+    Ok(ends)
+}
+
 /// Produce an independent widened drawing; recompute demand from these exact inputs.
 pub fn widen(
     graph: &Graph,
@@ -354,33 +399,18 @@ pub(super) fn widen_planned(
         }
         if area != "<root>" && ranks.iter().any(|r| !r.is_empty()) {
             // The area grows by what its content grew, along its flow and across it.
-            let end = |geometry: &Geometry<'_>, along_y: bool| -> Result<f64, String> {
-                ranks
-                    .iter()
-                    .flatten()
-                    .map(|id| {
-                        geometry
-                            .rect(area, id)
-                            .map(|r| {
-                                if along_y {
-                                    r.y + r.height
-                                } else {
-                                    r.x + r.width
-                                }
-                            })
-                            .map_err(|f| format!("Fixed-order channel growth: {f:?}"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|v| v.into_iter().fold(f64::NEG_INFINITY, f64::max))
-            };
             let grown = Geometry {
                 boxes: &drawing.boxes,
                 plans: &drawing.plans,
             };
-            let mut growth = [0.; 2];
-            for (axis, along_y) in [false, true].into_iter().enumerate() {
-                growth[axis] = (end(&grown, along_y)? - end(&original, along_y)?).max(0.);
-            }
+            let (after, before) = (
+                content_ends(&grown, area, &ranks)?,
+                content_ends(&original, area, &ranks)?,
+            );
+            let growth = [
+                (after[0] - before[0]).max(0.),
+                (after[1] - before[1]).max(0.),
+            ];
             let rect = drawing
                 .boxes
                 .get_mut(area)
@@ -430,4 +460,106 @@ pub(super) fn widen_planned(
         return Err("Fixed-order channel growth produced nonfinite geometry".into());
     }
     Ok(drawing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{area, rect};
+    use super::*;
+
+    /// The far ends as the growth read them before `content_ends`: one pass per axis and geometry, by `Geometry::rect`.
+    fn by_single_rects(
+        geometry: &Geometry<'_>,
+        area: &str,
+        ranks: &[Vec<String>],
+        along_y: bool,
+    ) -> Result<f64, String> {
+        ranks
+            .iter()
+            .flatten()
+            .map(|id| {
+                geometry
+                    .rect(area, id)
+                    .map(|r| {
+                        if along_y {
+                            r.y + r.height
+                        } else {
+                            r.x + r.width
+                        }
+                    })
+                    .map_err(|f| format!("Fixed-order channel growth: {f:?}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|v| v.into_iter().fold(f64::NEG_INFINITY, f64::max))
+    }
+
+    #[test]
+    fn content_ends_equal_the_ends_by_single_rects() {
+        let mut state = 7_u64;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let value = |k: u64| match k {
+            0 => f64::NAN,
+            1 => f64::INFINITY,
+            2 => -3.5,
+            k => k as f64 * 0.5,
+        };
+        let (mut errors, mut oks) = (0, 0);
+        for _ in 0..1500 {
+            let names = ["a", "b", "c", "d", "e"];
+            let count = 1 + next(5) as usize;
+            let mut plan = area(&[&names[..count]], &[]);
+            let ranks: Vec<Vec<String>> = vec![
+                names[..count].iter().map(|n| n.to_string()).collect(),
+                vec!["d1".to_string()],
+            ];
+            plan.ranks = ranks.clone();
+            let mut plans = LayeredPlans::new();
+            let mut boxes = BTreeMap::new();
+            let area_name = if next(4) == 0 { "<root>" } else { "g" };
+            if next(8) != 0 {
+                plans.insert(area_name.to_string(), plan);
+            }
+            if next(8) != 0 {
+                boxes.insert(area_name.to_string(), rect(value(next(9)), 2., 50., 40.));
+            }
+            for name in names.iter().chain(&["d1"]) {
+                let r = rect(value(next(12)), value(next(12)), value(next(9)), 5.);
+                // Dummies of the area, or boxes of nodes.
+                if next(2) == 0 {
+                    if let Some(plan) = plans.get_mut(area_name) {
+                        plan.dummies.insert(name.to_string(), r);
+                        continue;
+                    }
+                }
+                if next(6) != 0 {
+                    boxes.insert(name.to_string(), r);
+                }
+            }
+            let geometry = Geometry {
+                boxes: &boxes,
+                plans: &plans,
+            };
+            let got = content_ends(&geometry, area_name, &ranks);
+            let reference = by_single_rects(&geometry, area_name, &ranks, false)
+                .and_then(|x| by_single_rects(&geometry, area_name, &ranks, true).map(|y| [x, y]));
+            match (&got, &reference) {
+                (Ok(a), Ok(b)) => {
+                    oks += 1;
+                    assert_eq!(a[0].to_bits(), b[0].to_bits());
+                    assert_eq!(a[1].to_bits(), b[1].to_bits());
+                }
+                (Err(a), Err(b)) => {
+                    errors += 1;
+                    assert_eq!(a, b);
+                }
+                _ => panic!("{got:?} against {reference:?}"),
+            }
+        }
+        assert!(errors >= 100 && oks >= 100, "{errors} errors, {oks} ok");
+    }
 }
