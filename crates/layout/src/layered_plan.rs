@@ -655,35 +655,61 @@ fn transpose(
     groups: &[usize],
     frozen: &dyn Fn(usize) -> bool,
 ) {
-    // Crossings of the sections of `u` with those of `v` when `u` lies before `v`, against one neighbouring rank.
-    let pair = |u: u32, v: u32, side: &[Vec<u32>], pos: &[usize]| -> usize {
-        let ev = &side[v as usize];
-        side[u as usize]
-            .iter()
-            .map(|&a| {
-                ev.iter()
-                    .filter(|&&b| pos[b as usize] < pos[a as usize])
-                    .count()
-            })
-            .sum()
+    // Crossings of the sections of `u` and `v` against one neighbouring rank, as `(u before v, v before u)`: the pairs
+    // (a of `u`, b of `v`) with `pos[b] < pos[a]`, and those with `pos[a] < pos[b]`. Small pairs are counted directly; for
+    // larger ones the positions of `v`'s sections are sorted once and each section of `u` searches them (the same counts,
+    // O((du + dv) log dv) instead of du * dv).
+    let mut scratch: Vec<usize> = Vec::new();
+    let mut pair = |u: u32, v: u32, side: &[Vec<u32>], pos: &[usize]| -> (usize, usize) {
+        let (eu, ev) = (&side[u as usize], &side[v as usize]);
+        if eu.len() * ev.len() <= 32 {
+            let (mut uv, mut vu) = (0, 0);
+            for &a in eu {
+                for &b in ev {
+                    uv += usize::from(pos[b as usize] < pos[a as usize]);
+                    vu += usize::from(pos[a as usize] < pos[b as usize]);
+                }
+            }
+            return (uv, vu);
+        }
+        scratch.clear();
+        scratch.extend(ev.iter().map(|&b| pos[b as usize]));
+        scratch.sort_unstable();
+        let (mut uv, mut vu) = (0, 0);
+        for &a in eu {
+            let pa = pos[a as usize];
+            uv += scratch.partition_point(|&x| x < pa);
+            vu += scratch.len() - scratch.partition_point(|&x| x <= pa);
+        }
+        (uv, vu)
     };
+    // A swap costs against the positions in the two neighbouring ranks only. A rank whose last scan swapped nothing, and
+    // whose neighbours have not swapped since, would swap nothing again: it is not scanned (the passes, and so the result,
+    // are the ones of scanning every rank every pass).
+    let mut dirty = vec![true; order.len()];
     for _ in 0..order.len() * 4 {
         let mut improved = false;
         for r in 0..order.len() {
-            if frozen(r) {
+            if frozen(r) || !dirty[r] {
                 continue;
             }
+            dirty[r] = false;
             for i in 0..order[r].len().saturating_sub(1) {
                 let (u, v) = (order[r][i], order[r][i + 1]);
                 if groups[u as usize] != groups[v as usize] {
                     continue;
                 }
-                let cost = |u: u32, v: u32| pair(u, v, above, pos) + pair(u, v, below, pos);
-                if cost(v, u) < cost(u, v) {
+                let ((a_uv, a_vu), (b_uv, b_vu)) = (pair(u, v, above, pos), pair(u, v, below, pos));
+                if a_vu + b_vu < a_uv + b_uv {
                     order[r].swap(i, i + 1);
                     pos[u as usize] = i + 1;
                     pos[v as usize] = i;
                     improved = true;
+                    dirty[r] = true;
+                    dirty[r.saturating_sub(1)] = true;
+                    if r + 1 < dirty.len() {
+                        dirty[r + 1] = true;
+                    }
                 }
             }
         }
@@ -1055,6 +1081,110 @@ pub fn port_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `transpose` as it was before the counts by sorted positions and the skipped ranks: every rank every pass, the
+    /// crossings of a pair counted pair by pair.
+    fn transpose_reference(
+        order: &mut [Vec<u32>],
+        pos: &mut [usize],
+        above: &[Vec<u32>],
+        below: &[Vec<u32>],
+        groups: &[usize],
+        frozen: &dyn Fn(usize) -> bool,
+    ) {
+        let pair = |u: u32, v: u32, side: &[Vec<u32>], pos: &[usize]| -> usize {
+            let ev = &side[v as usize];
+            side[u as usize]
+                .iter()
+                .map(|&a| {
+                    ev.iter()
+                        .filter(|&&b| pos[b as usize] < pos[a as usize])
+                        .count()
+                })
+                .sum()
+        };
+        for _ in 0..order.len() * 4 {
+            let mut improved = false;
+            for r in 0..order.len() {
+                if frozen(r) {
+                    continue;
+                }
+                for i in 0..order[r].len().saturating_sub(1) {
+                    let (u, v) = (order[r][i], order[r][i + 1]);
+                    if groups[u as usize] != groups[v as usize] {
+                        continue;
+                    }
+                    let cost = |u: u32, v: u32| pair(u, v, above, pos) + pair(u, v, below, pos);
+                    if cost(v, u) < cost(u, v) {
+                        order[r].swap(i, i + 1);
+                        pos[u as usize] = i + 1;
+                        pos[v as usize] = i;
+                        improved = true;
+                    }
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn transpose_equals_the_pair_by_pair_reference() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        for round in 0..200 {
+            // Ranks of random widths; elements numbered rank by rank; random sections (parallel ones too) between
+            // neighbouring ranks, dense enough that elements have many neighbours.
+            let ranks = 1 + next(6) as usize;
+            let mut order: Vec<Vec<u32>> = Vec::new();
+            let mut n = 0u32;
+            for _ in 0..ranks {
+                let width = 1 + next(12) as u32;
+                order.push((n..n + width).collect());
+                n += width;
+            }
+            let mut above = vec![Vec::new(); n as usize];
+            let mut below = vec![Vec::new(); n as usize];
+            for r in 0..ranks.saturating_sub(1) {
+                for _ in 0..next(60) {
+                    let a = order[r][next(order[r].len() as u64) as usize];
+                    let b = order[r + 1][next(order[r + 1].len() as u64) as usize];
+                    below[a as usize].push(b);
+                    above[b as usize].push(a);
+                }
+            }
+            let groups: Vec<usize> = (0..n).map(|_| next(2) as usize).collect();
+            let frozen_rank = next(8) as usize;
+            let frozen = move |r: usize| r == frozen_rank;
+            // A start that is not the identity.
+            for row in order.iter_mut() {
+                for i in (1..row.len()).rev() {
+                    row.swap(i, next(i as u64 + 1) as usize);
+                }
+            }
+            let positions = |order: &[Vec<u32>]| {
+                let mut pos = vec![0usize; n as usize];
+                for row in order {
+                    for (i, &e) in row.iter().enumerate() {
+                        pos[e as usize] = i;
+                    }
+                }
+                pos
+            };
+            let (mut o1, mut p1) = (order.clone(), positions(&order));
+            let (mut o2, mut p2) = (order.clone(), positions(&order));
+            transpose(&mut o1, &mut p1, &above, &below, &groups, &frozen);
+            transpose_reference(&mut o2, &mut p2, &above, &below, &groups, &frozen);
+            assert_eq!(o1, o2, "round {round}");
+            assert_eq!(p1, p2, "round {round}");
+        }
+    }
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
