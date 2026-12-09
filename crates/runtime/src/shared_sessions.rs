@@ -17,7 +17,14 @@
 use crate::engine_session::EngineSession;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+/// Provisional (ADR 0041, decision 5, proposed): the source size from which a write may take the published revision out to edit in
+/// place, which keeps readers waiting for the whole request. Below it copying the source costs less than the layout that follows
+/// every write and than the wait, so the writer builds beside the revision and readers never wait for it. A guess, to be settled by
+/// measurement.
+pub const IN_PLACE_FROM_NODES: usize = 100_000;
 
 /// What `EngineSession::publish_key` gives.
 type Key = (u64, u64, u64, u64, bool, usize);
@@ -106,13 +113,13 @@ impl Session {
     /// The writer's start of a request (it holds `writer`): takes over what readers built into the revision and, when the request
     /// is a write and the writer is the revision's only holder, takes the revision out, so that the session's structures have no
     /// other holder and the in-place path applies. Answers whether it took it.
-    fn begin(&self, writer: &mut EngineSession, write: bool) -> bool {
+    fn begin(&self, writer: &mut EngineSession, write: bool, in_place_from: usize) -> bool {
         let mut p = self.published();
         let Some(revision) = p.revision.as_ref() else {
             return false;
         };
         writer.absorb_revision(&revision.session);
-        if !write || Arc::strong_count(revision) != 1 {
+        if !write || Arc::strong_count(revision) != 1 || writer.in_place_nodes() < in_place_from {
             return false;
         }
         let taken = p.revision.take();
@@ -214,7 +221,6 @@ impl Missing {
 }
 
 /// The open sessions of a process, shared between threads (`Sync`). Handles start at 1 and are not reused.
-#[derive(Default)]
 pub struct SharedSessionStore {
     book: Mutex<Book>,
     /// The most bytes the sessions may weigh together; `None` for no limit.
@@ -222,15 +228,31 @@ pub struct SharedSessionStore {
     /// Reads (`EngineSession::is_shared_read`) that could not be answered with the session held shared and took the exclusive way
     /// (#408; counted for tests and measurements).
     exclusive_reads: std::sync::atomic::AtomicU64,
+    /// `IN_PLACE_FROM_NODES`, as a field so that a test can lower it.
+    in_place_from: AtomicUsize,
+}
+
+impl Default for SharedSessionStore {
+    fn default() -> Self {
+        Self::with_limit(None)
+    }
 }
 
 impl SharedSessionStore {
+    /// Provisional (ADR 0041, tests and measurements): the source size from which a write may take the published revision out
+    /// (`IN_PLACE_FROM_NODES` by default).
+    #[doc(hidden)]
+    pub fn set_in_place_from(&self, nodes: usize) {
+        self.in_place_from.store(nodes, Ordering::Relaxed);
+    }
+
     /// A store with a limit in bytes over all its sessions (`None`: no limit).
     pub fn with_limit(limit: Option<usize>) -> Self {
         SharedSessionStore {
             book: Mutex::default(),
             limit,
             exclusive_reads: Default::default(),
+            in_place_from: AtomicUsize::new(IN_PLACE_FROM_NODES),
         }
     }
 
@@ -339,7 +361,11 @@ impl SharedSessionStore {
         let outcome = match session.writer.lock() {
             Ok(mut guard) => {
                 let before = guard.publish_key();
-                let took = session.begin(&mut guard, write);
+                let took = session.begin(
+                    &mut guard,
+                    write,
+                    self.in_place_from.load(Ordering::Relaxed),
+                );
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut guard))) {
                     Ok(answer) => {
                         let bytes = guard.heap_estimate();
@@ -1005,6 +1031,8 @@ mod tests {
     fn opened(n: usize) -> (SharedSessionStore, u64, EngineSession) {
         let store = SharedSessionStore::default();
         let id = store.open();
+        // The tests of the in-place path take the revision out at any size.
+        store.set_in_place_from(0);
         store.run(id, &script(n)[0]);
         let mut alone = EngineSession::new();
         alone.run(&script(n)[0]);
@@ -1108,6 +1136,41 @@ mod tests {
             release_reader_tx.send(()).unwrap();
             holder.join().unwrap();
         });
+        alone.run(&change("w1"));
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// Below `IN_PLACE_FROM_NODES` a write never takes the revision out: a reader that holds nothing is not kept waiting either.
+    #[test]
+    fn a_small_session_is_written_beside_its_readers() {
+        use std::sync::mpsc::channel;
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &script(60)[0]);
+        let mut alone = EngineSession::new();
+        alone.run(&script(60)[0]);
+        let (building_tx, building_rx) = channel();
+        let (finish_tx, finish_rx) = channel::<()>();
+        let store = &store;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                store
+                    .with_session(id, |session| {
+                        building_tx.send(()).unwrap();
+                        finish_rx.recv().unwrap();
+                        session.run(&change("w1"))
+                    })
+                    .unwrap()
+            });
+            building_rx.recv().unwrap();
+            assert_eq!(
+                finishes(|| store.run(id, NEIGHBOURS)),
+                alone.run(NEIGHBOURS)
+            );
+            finish_tx.send(()).unwrap();
+            assert!(writer.join().unwrap().0.contains("\"ok\":true"));
+        });
+        assert_eq!(store.publish_stats(id).unwrap().1, 0);
         alone.run(&change("w1"));
         assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
     }

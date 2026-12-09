@@ -697,6 +697,16 @@ impl EngineSession {
         )
     }
 
+    /// Provisional (ADR 0041, step a): the size of the source graph an in-place patch would edit, `0` for a bounded view (that path
+    /// is not taken for it yet, #487) or a session without a view.
+    pub(crate) fn in_place_nodes(&self) -> usize {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.full_graph.is_none())
+            .and_then(|s| s.source_graph.as_ref())
+            .map_or(0, |g| g.nodes.len())
+    }
+
     /// Provisional (ADR 0041, step a): the weight of the structures this session's query store keeps alone (not the ones it
     /// shares with the session it was made from): the growth of a revision's weight while its readers build.
     pub(crate) fn cache_bytes(&self) -> usize {
