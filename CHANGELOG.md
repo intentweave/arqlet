@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Revisions: the marks of on-demand loading are shared (#508, ADR 0041 addendum, provisional).** `Content.loaded` is behind an `Arc`
+  (copy on write), so publishing a revision and a `payload` write that marks nothing no longer deep-clone the marks (about 2.6 ms per
+  publish at 100k marks, now a count; `benchmarks/results/revisions-take-out-20261210.md`). **Changed answer:** the `memory` answer's
+  `content` part (and so `total` and `heap_estimate`) now counts the marks, once, for a session that tracks `loaded` (it did not before;
+  other sessions are unchanged). A structural patch that touches no mark leaves the `Arc` alone; one that changes a marked id, or any
+  patch while a column marks every element or kinds, copies the marks when a revision still holds them. Other answers are unchanged.
+
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
   tables, applied in place with an undo log, and the restricted view is refreshed from the writes. A deferred patch costs microseconds,

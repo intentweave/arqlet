@@ -351,6 +351,32 @@ impl Loaded {
         }
     }
 
+    /// Whether `structure_changed` with these ids would change a mark (so a holder of the `Arc` need not be copied for nothing, #508):
+    /// a changed id that is a row mark, a gone id that is anywhere in a mark, or any changed id while a column marks everything
+    /// or kinds (it joins `except`).
+    pub fn structure_would_change(
+        &self,
+        nodes: &[String],
+        edges: &[String],
+        gone_nodes: &[String],
+        gone_edges: &[String],
+    ) -> bool {
+        [
+            (&self.nodes, nodes, gone_nodes),
+            (&self.edges, edges, gone_edges),
+        ]
+        .into_iter()
+        .any(|(side, ids, gone)| {
+            ids.iter().chain(gone).any(|id| side.rows.contains(id))
+                || gone.iter().any(|id| {
+                    side.columns
+                        .values()
+                        .any(|c| c.ids.contains(id) || c.except.contains(id))
+                })
+                || (!ids.is_empty() && side.columns.values().any(|c| c.all || !c.kinds.is_empty()))
+        })
+    }
+
     /// The structure changed: the nodes and edges a patch added or changed (`nodes`, `edges`) are unknown to every
     /// whole-column and kind mark (loaded ids and rows, and the elements that were there, stay); those it removed
     /// (`gone_nodes`, `gone_edges`) are forgotten everywhere.

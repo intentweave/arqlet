@@ -1236,6 +1236,33 @@ mod tests {
         }
     }
 
+    /// #508: a structural patch that touches no mark (an added node that no row mark names, no column marking everything) leaves the
+    /// marks' `Arc` alone, so a revision that holds it keeps sharing; one that does touch a mark copies on write.
+    #[test]
+    fn structure_changed_leaves_a_held_revisions_marks_untouched() {
+        let mut session = EngineSession::new();
+        session.run(&script(60)[0]);
+        let ids: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
+        session.run_value(&json!({"op":"payload","loaded":{"rows":{"nodes": ids}}}));
+        let marks = |s: &EngineSession| s.content_ref().loaded.clone().expect("tracking");
+        let held = session.read_revision();
+        let before = marks(&session);
+        let added = r#"{"op":"patch","scene":false,"patch":{"nodes":[{"id":"extra","kind":"service","label":"Extra"}]}}"#;
+        let answer = session.run_value(&serde_json::from_str(added).unwrap());
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        assert!(Arc::ptr_eq(&before, &marks(&session)));
+        assert!(Arc::ptr_eq(&before, &marks(&held)));
+        assert!(marks(&held).row_loaded(true, "n7"));
+        assert!(!marks(&held).row_loaded(true, "extra"));
+        // A patch that changes a marked node forgets its row: the writer copies, the held revision keeps the row.
+        let changed = r#"{"op":"patch","scene":false,"patch":{"changeNodes":[{"id":"n7","kind":"service","label":"Seven"}]}}"#;
+        let answer = session.run_value(&serde_json::from_str(changed).unwrap());
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        assert!(!Arc::ptr_eq(&before, &marks(&session)));
+        assert!(marks(&held).row_loaded(true, "n7"));
+        assert!(!marks(&session).row_loaded(true, "n7"));
+    }
+
     /// With the default (ADR 0041 decision 5: readers never wait) a write never takes the revision out: a reader that arrives during
     /// a write, with nobody holding the revision, is not kept waiting. (`set_in_place_from` opts into the take-out.)
     #[test]

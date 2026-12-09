@@ -594,7 +594,9 @@ Steps (a) to (c) change no data structure's layout; (d) and (e) do.
   **Addendum (2026-12-10, #507, #508; measurements: `benchmarks/results/revisions-take-out-20261210.md`).**
   *#508 built:* `Content.loaded` is an `Option<Arc<Loaded>>` (copy on write by `Arc::make_mut`), so publishing a revision and a `payload`
   write that marks nothing no longer clone the marks (before: 2.6 ms per publish at 100k marks; now a count); the memory book counts the
-  marks once (`Content::heap_bytes`). *#507 measured, not built:* the copy of the snapshot (layout structures included) is 1.4e7 instructions
+  marks once (`Content::heap_bytes`). **This changes the `memory` answer** (its `content` part, so `total` and `heap_estimate`) for sessions that
+  track `loaded`: the marks were not counted before. Exception to the cheap publish: a structural patch copies the marks (once, on write) when a
+  revision holds them and the patch changes a marked id or a column marks every element or kinds; a patch that touches no mark leaves them shared. *#507 measured, not built:* the copy of the snapshot (layout structures included) is 1.4e7 instructions
   against 2.8e9 (100k) and 9.7e9 (1M) for a `change` beside the revision, 0.15 to 0.5 %; the cost of writing beside a revision is the
   copy and validation of the whole `full_graph` (`stage.whole`: 28 % of instructions at 100k, 79 % at 1M), because the revision holds
   it and the in-place path of #516 needs a sole owner. That is structural sharing of `full_graph` (#521), and it is also what makes a

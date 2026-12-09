@@ -21,6 +21,8 @@ marked) deep-cloned it. Measured with row marks on N/10 nodes (100k marks at 1M)
 | 100k | 10 000 | 0.5 MB | 0.24 ms | under 0.001 ms | 0.003 ms |
 | 1M | 100 000 | 5.4 MB | 2.6 ms | under 0.001 ms | 0.002 ms |
 
+The 100k row uses 10k marks and the 1M row 100k (row marks on one tenth of the nodes), as in the "marks" column.
+
 So before the change a publish with 100k marks cost about 2.6 ms (the 0.002 ms publish plus one deep clone), O(marks), and with a
 partial-graph session (#446 to #448) the marks grow with what was loaded. Now it is a count. The "before" figures are the measured deep
 clone added to the measured publish, not a run of the old build. A `payload` write with marks and no new mark (`payload_set_with_marks`,
