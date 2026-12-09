@@ -1333,6 +1333,8 @@ export async function overviewProgressively(layOut, request = {}, {budgets = [20
     }
     const answer = await layOut(asked);
     if (!answer.ok) return answer;
+    // A picture that comes back after a newer request was asked for is dropped, not shown.
+    if (!isCurrent()) return {ok: false, stale: true, error: 'Another overview overtook this picture.'};
     last = answer;
     version = answer.overview?.version;
     const cut = answer.overview?.cut;

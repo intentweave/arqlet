@@ -292,6 +292,11 @@ fn more_roots_than_the_budget_are_gathered_in_a_container_that_expand_opens() {
         json!({"nodeBudget": 5, "expand": ["cut:rest"]}),
     ));
     assert!(e["cut"].get("rest").is_none());
+    assert!(
+        e["cut"].get("expandIgnored").is_none(),
+        "cut:rest is honoured, not ignored: {}",
+        e["cut"]
+    );
     assert_eq!(e["ids"].as_array().unwrap().len(), 40);
     assert_eq!(
         answer(&request(
@@ -325,7 +330,10 @@ fn combinations_the_cut_cannot_keep_are_refused() {
         assert_eq!(r["ok"], false, "{extra}");
     }
     // `refines` needs a session.
-    let r = run(&request(&g, json!({"nodeBudget": 5, "refines": 1})));
+    let r = run(&request(
+        &g,
+        json!({"nodeBudget": 5, "refines": {"epoch": 1, "n": 1}}),
+    ));
     assert_eq!(r["ok"], false);
 }
 
@@ -335,15 +343,16 @@ fn a_session_refines_a_picture_by_its_version_and_refuses_a_stale_refinement() {
     let mut session = EngineSession::new();
     let first = session.run_value(&request(&g, json!({"nodeBudget": 10})));
     assert_eq!(first["ok"], true, "{first}");
-    let v1 = first["overview"]["version"].as_u64().unwrap();
+    let v1 = first["overview"]["version"].clone();
     // The refinement continues from the picture by id: the nodes it shows again stay near their places.
     let second = session.run_value(
         &json!({"op": "overview", "options": serde_json::from_str::<Value>(OPTIONS).unwrap(),
         "nodeBudget": 60, "refines": v1, "start": {"carry": true}}),
     );
     assert_eq!(second["ok"], true, "{second}");
-    let v2 = second["overview"]["version"].as_u64().unwrap();
-    assert!(v2 > v1);
+    let v2 = second["overview"]["version"].clone();
+    assert_eq!(v2["epoch"], v1["epoch"]);
+    assert!(v2["n"].as_u64() > v1["n"].as_u64());
     assert_valid(&second["overview"]);
     let shown = second["overview"]["ids"].as_array().unwrap().len();
     assert!((11..=60).contains(&shown), "{shown}");
@@ -366,11 +375,51 @@ fn a_session_refines_a_picture_by_its_version_and_refuses_a_stale_refinement() {
         "a whole overview, not positions only"
     );
     assert!(full["overview"].get("cut").is_none());
-    assert!(full["overview"]["version"].as_u64().unwrap() > v2);
+    assert!(full["overview"]["version"]["n"].as_u64() > v2["n"].as_u64());
     assert_valid(&full["overview"]);
     // A by-index continuation of a cut overview is refused (its arrays are not those of the hierarchy).
     let mut other = EngineSession::new();
     other.run_value(&request(&g, json!({"nodeBudget": 10})));
     let by_index = other.run_value(&json!({"op": "overview", "options": serde_json::from_str::<Value>(OPTIONS).unwrap(), "start": {}}));
     assert_eq!(by_index["ok"], false, "{by_index}");
+}
+
+#[test]
+fn a_version_of_another_session_life_is_stale_even_with_the_same_count() {
+    let g = graph(4, 3, 8);
+    let opts = serde_json::from_str::<Value>(OPTIONS).unwrap();
+    let mut a = EngineSession::new();
+    let first = a.run_value(&request(&g, json!({"nodeBudget": 10})));
+    let old = first["overview"]["version"].clone();
+    // Another session reaches the same count; its epoch differs, so the old version names nothing there.
+    let mut b = EngineSession::new();
+    let other = b.run_value(&request(&g, json!({"nodeBudget": 10})));
+    assert_eq!(other["overview"]["version"]["n"], old["n"]);
+    assert_ne!(other["overview"]["version"]["epoch"], old["epoch"]);
+    let stale = b.run_value(&json!({"op": "overview", "options": opts, "nodeBudget": 40, "refines": old, "start": {"carry": true}}));
+    assert_eq!(stale["stale"], true, "{stale}");
+    // The same session given a graph again starts a new life: the version of the one before is refused.
+    let again = a.run_value(&request(&g, json!({"nodeBudget": 10})));
+    assert_ne!(again["overview"]["version"]["epoch"], old["epoch"]);
+    let stale = a.run_value(&json!({"op": "overview", "options": opts, "nodeBudget": 40, "refines": old, "start": {"carry": true}}));
+    assert_eq!(stale["stale"], true, "{stale}");
+    // A malformed version is an error, not a stale answer.
+    let bad =
+        a.run_value(&json!({"op": "overview", "options": opts, "nodeBudget": 40, "refines": 3}));
+    assert_eq!(bad["ok"], false);
+    assert!(bad.get("stale").is_none());
+}
+
+#[test]
+fn a_node_named_like_the_gathering_container_is_refused_with_a_budget() {
+    let mut g = graph(3, 2, 3);
+    g["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "cut:rest", "kind": "fn", "label": "x"}));
+    let r = run(&request(&g, json!({"nodeBudget": 2})));
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("cut:rest"), "{r}");
+    // Without a budget it is an ordinary node.
+    assert_eq!(run(&request(&g, json!({})))["ok"], true);
 }

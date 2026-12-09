@@ -211,6 +211,24 @@ mod tests {
     }
 
     #[test]
+    fn equal_containers_open_in_index_order() {
+        let nodes: Vec<_> = (0..3)
+            .map(|i| json!({"id": format!("p{i}"), "kind": "k", "label": "p", "parentId": null}))
+            .chain((0..3).flat_map(|i| {
+                (0..2).map(move |c| json!({"id": format!("p{i}c{c}"), "kind": "k", "label": "c", "parentId": format!("p{i}")}))
+            }))
+            .collect();
+        let g: Graph = serde_json::from_value(json!({"nodes": nodes, "edges": []})).unwrap();
+        let h = hierarchy(&g);
+        // 3 roots + room for exactly one container's 2 children: the lowest index wins the tie.
+        let c = cut(&h, 5, &[]);
+        assert!(c.open[0] && !c.open[1] && !c.open[2]);
+        // With room for two, the first two.
+        let c = cut(&h, 7, &[]);
+        assert!(c.open[0] && c.open[1] && !c.open[2]);
+    }
+
+    #[test]
     fn expand_opens_beyond_the_budget_with_its_ancestors() {
         let g = graph();
         let h = hierarchy(&g);

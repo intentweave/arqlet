@@ -2,7 +2,7 @@
 
 Script: `benchmarks/first-overview.mjs` (synthetic data, seed fixed); raw lines: `first-overview-20261209.jsonl` (one header line per run with machine, load, revision).
 Machine: Apple M3, 8 cores, macOS (Darwin 25.0.0), Node v24.21.0, native module built with `--profile fast` (target/fast), one thread (`threads: 1`).
-Revision: `e97670a` (main) plus the uncommitted change of this issue (the lines say `dirty: true`).
+Revision: measured on `e97670a` (main) with the change of this issue uncommitted (the lines say `dirty: true`); that change is commit `6a74e62` of the PR (the later review fixes, the version epoch among them, do not touch the layout path). Not re-run.
 **The machine was not idle**: other agents were building and testing (load average 8 to 31 on 8 cores while the runs were going; each line has its load).
 So every time below is inflated, by a factor of about 2 to 3 on the small runs (the same 40k request took 2.4 s on a quieter machine, 5.5 to 6.0 s here), and
 the numbers are only comparable inside one row pair (whole against first, same run). They are not a performance claim for any other machine or load.

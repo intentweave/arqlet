@@ -9,6 +9,7 @@ import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
+import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
 
 /**
@@ -138,4 +139,4 @@ cut?: OverviewCut,
  * the session after this answer. A later request that names it in `refines` is applied only if no other overview was
  * accepted since (else it is refused as stale).
  */
-version?: number, };
+version?: OverviewVersion, };

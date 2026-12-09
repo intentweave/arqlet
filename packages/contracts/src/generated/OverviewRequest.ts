@@ -6,6 +6,7 @@ import type { OverBudget } from "./OverBudget";
 import type { OverviewIntent } from "./OverviewIntent";
 import type { OverviewLayoutOptions } from "./OverviewLayoutOptions";
 import type { OverviewStart } from "./OverviewStart";
+import type { OverviewVersion } from "./OverviewVersion";
 
 /**
  * Provisional (ADR 0018): a request of the `overview` operation. In a session `graph` may be left out after the
@@ -83,7 +84,7 @@ expand?: Array<string>,
  * Provisional (#490), sessions only: the layout version (`Overview::version`) this request refines. The session refuses the
  * request as stale (`stale: true`) when another overview was accepted since.
  */
-refines?: number,
+refines?: OverviewVersion,
 /**
  * Worker threads (native only); the answer is the same for any number.
  */

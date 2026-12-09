@@ -109,6 +109,8 @@ impl CutRequest {
         for id in &self.expand {
             match index.get(id.as_str()) {
                 Some(&i) if !h.children[i].is_empty() => forced.push(i),
+                // The container of the roots a budget gathered is opened by not gathering them (`wrapped`).
+                None if id == overview::cut::REST_ID => {}
                 _ => ignored.push(id.clone()),
             }
         }

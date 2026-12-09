@@ -233,15 +233,15 @@ the answer's arrays the rest. Two opt-in request fields change that; a request w
   `expandIgnored`. `expand: [ids]` is the drill-down: it opens those containers whatever the budget says (so a client expands what `hidden` shows to
   be small). Refused together with `workBudget`, `start.fill`, `containerStats`, `edgeIds`, `shownBy` and `busRows`; bus lines are left out of a cut
   answer (counted in `cut.busLinesLeftOut`).
-- **Pictures and versions.** A session counts its accepted overviews (`version`, in the answer to a request with `nodeBudget`, `expand` or
-  `refines`). A refinement names the version it refines (`refines: v`); if another overview was accepted since, it is refused with `stale: true` and
+- **Pictures and versions.** A session counts its accepted overviews (`version: {epoch, n}`, in the answer to a request with `nodeBudget`, `expand` or
+  `refines`). The epoch is a deterministic counter of session lives (a new session, a session given another graph, a restore start a new one), so a version of an earlier life is never taken for this one. A refinement names the version it refines (`refines: {epoch, n}`); if another overview was accepted since (or the epoch differs), it is refused with `stale: true` and
   nothing is applied. A refinement continues the shown picture by id (`start: {carry: true}`; nodes a budget left out carry no place, and a session
   keeps -1 as their radius). The client helper `overviewProgressively(layOut, request, {budgets, onPicture, isCurrent})` and the overview session's
   `openProgressively` / `layOutProgressively` (`@arqlet/engine-client`, typed in `session.d.ts`) run the ladder: a picture within each budget, then the whole
   overview; a newer request of the session, `isCurrent() === false` or a stale answer end it. It goes through `dispatch` and the session only, so it is the
   same on the WASM engine, the native adapter and a backend session (`/api/session`); a client without an engine-side session (it sends the graph with every
   request) leaves `refines` out and relies on its own request counter.
-- **Not done.** The hierarchy and the answer's per-node arrays are still built for every node before the cut (about a third of a second at 200k nodes, in the
+- **Not done.** The hierarchy and the answer's per-node arrays are still built for every node before the cut (about 0.3 to 0.5 s at 40k and 1 to 2 s at 200k nodes, in the
   measurement), so the first picture has a floor in the size of the graph; cancellation inside a running arrangement (between containers) is not added; a
   cut answer has no `positionsOnly` form; the layered view of an import has its own tiers (#460, #481) and is not changed here.
 

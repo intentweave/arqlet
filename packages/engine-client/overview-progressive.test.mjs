@@ -51,7 +51,7 @@ for (const [name, engine] of engines) {
       const full = await whole.open(graph, {options});
       assert.deepEqual(answer.overview.ids, full.overview.ids, 'the last picture holds every node');
       assert.equal(answer.overview.cut, undefined);
-      if (resident) assert.ok(seen[0][3] < seen[1][3] && seen[1][3] < seen[2][3], 'every picture has a later layout version');
+      if (resident) assert.ok(seen[0][3].n < seen[1][3].n && seen[1][3].n < seen[2][3].n, 'every picture has a later layout version');
       // The first picture says what it cut, so a client can open a container.
       const first = await createOverviewSession(engine, {resident}).open(graph, {options, nodeBudget: 10});
       assert.equal(first.overview.cut.shown, 10);
@@ -59,7 +59,7 @@ for (const [name, engine] of engines) {
       await session.close(); await whole.close();
     });
 
-    test(`${name}, ${resident ? 'resident' : 'sent'}: a request that comes in between ends the pictures after it`, async () => {
+    test(`${name}, ${resident ? 'resident' : 'sent'}: a request that comes in between drops the picture in flight and the ones after it`, async () => {
       const graph = tree(4, 3, 8);
       const session = createOverviewSession(engine, {resident});
       const pictures = [];
@@ -70,7 +70,7 @@ for (const [name, engine] of engines) {
       assert.equal(b.ok, true, b.error);
       assert.equal(a.ok, false);
       assert.equal(a.stale, true, JSON.stringify(a));
-      assert.deepEqual(pictures, [0], 'only the first picture was applied');
+      assert.deepEqual(pictures, [], 'the first picture came back after the newer request was asked for: dropped');
       await session.close();
     });
   }
@@ -81,7 +81,7 @@ test('the ladder is the same for any layOut that answers overviews, and a budget
   const layOut = async request => {
     asked.push(request);
     const step = asked.length;
-    return {ok: true, overview: {ids: ['a'], version: step, ...(request.nodeBudget ? {cut: {shown: 1, total: 1, collapsed: [], hidden: []}} : {})}};
+    return {ok: true, overview: {ids: ['a'], version: {epoch: 1, n: step}, ...(request.nodeBudget ? {cut: {shown: 1, total: 1, collapsed: [], hidden: []}} : {})}};
   };
   const pictures = [];
   await overviewProgressively(layOut, {options, expand: ['x']}, {budgets: [5, 50], onPicture: (a, info) => pictures.push(info)});
@@ -92,13 +92,13 @@ test('the ladder is the same for any layOut that answers overviews, and a budget
   asked.length = 0;
   const cutting = async request => {
     asked.push(request);
-    return {ok: true, overview: {ids: ['a'], version: asked.length * 10, ...(request.nodeBudget ? {cut: {shown: 1, total: 9, collapsed: [0], hidden: [8]}} : {})}};
+    return {ok: true, overview: {ids: ['a'], version: {epoch: 1, n: asked.length * 10}, ...(request.nodeBudget ? {cut: {shown: 1, total: 9, collapsed: [0], hidden: [8]}} : {})}};
   };
   await overviewProgressively(cutting, {options, expand: ['x']}, {budgets: [5, 50]});
   assert.deepEqual(asked, [
     {options, nodeBudget: 5, expand: ['x']},
-    {options, nodeBudget: 50, expand: ['x'], start: {carry: true}, refines: 10},
-    {options, start: {carry: true}, refines: 20},
+    {options, nodeBudget: 50, expand: ['x'], start: {carry: true}, refines: {epoch: 1, n: 10}},
+    {options, start: {carry: true}, refines: {epoch: 1, n: 20}},
   ]);
   // A refused refinement ends it with that answer.
   const refusing = async request => (request.refines ? {ok: false, stale: true, error: 'Stale refinement'} : cutting(request));
@@ -108,4 +108,17 @@ test('the ladder is the same for any layOut that answers overviews, and a budget
   let calls = 0;
   const dropped = await overviewProgressively(cutting, {options}, {budgets: [5, 50], isCurrent: () => ++calls < 2});
   assert.equal(dropped.stale, true);
+});
+
+test('a picture still in flight when a newer request was asked for is dropped, not shown', async () => {
+  let current = true;
+  const shown = [];
+  const layOut = async request => {
+    // The host asks for something newer while this picture is being laid out.
+    if (request.nodeBudget === 5) current = false;
+    return {ok: true, overview: {ids: ['a'], version: {epoch: 1, n: 1}, cut: {shown: 1, total: 9, collapsed: [0], hidden: [8]}}};
+  };
+  const answer = await overviewProgressively(layOut, {options}, {budgets: [5], isCurrent: () => current, onPicture: a => shown.push(a)});
+  assert.equal(answer.stale, true);
+  assert.deepEqual(shown, []);
 });

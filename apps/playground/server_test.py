@@ -147,7 +147,7 @@ class BackendTest(unittest.TestCase):
         self.assertEqual((len(picture["ids"]),picture["cut"]["total"]),(3,39))
         version=picture["version"]
         status,second=self.session({"session":key,"request":{"op":"overview","options":options,"nodeBudget":20,"refines":version,"start":{"carry":True}}})
-        self.assertEqual(status,200,second);self.assertGreater(second["overview"]["version"],version)
+        self.assertEqual(status,200,second);self.assertEqual(second["overview"]["version"]["epoch"],version["epoch"]);self.assertGreater(second["overview"]["version"]["n"],version["n"])
         status,stale=self.session({"session":key,"request":{"op":"overview","options":options,"refines":version,"start":{"carry":True}}})
         self.assertEqual(status,400);self.assertTrue(stale.get("stale"),stale)
         status,whole=self.session({"session":key,"request":{"op":"overview","options":options,"refines":second["overview"]["version"],"start":{"carry":True}}})

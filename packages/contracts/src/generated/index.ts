@@ -95,6 +95,7 @@ export * from './OverviewRepresentation';
 export * from './OverviewRequest';
 export * from './OverviewStart';
 export * from './OverviewStats';
+export * from './OverviewVersion';
 export * from './OverviewWork';
 export * from './PackComponents';
 export * from './PlacedLabel';

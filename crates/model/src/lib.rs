@@ -4596,8 +4596,21 @@ pub struct Overview {
     /// the session after this answer. A later request that names it in `refines` is applied only if no other overview was
     /// accepted since (else it is refused as stale).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
-    pub version: Option<u64>,
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<OverviewVersion>,
+}
+
+/// Provisional (#490): the layout version of a session's overview: `epoch` names the session's life (a new session, a new graph or a
+/// restore starts another, so a version of an earlier one is never taken for this one) and `n` counts its accepted overviews. Both are
+/// deterministic (a counter of sessions, never a clock or a random value).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewVersion {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub epoch: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub n: u64,
 }
 
 /// Provisional (#490): what the node budget of an overview request left out (`Overview::cut`).
@@ -5444,8 +5457,8 @@ pub struct OverviewRequest {
     /// Provisional (#490), sessions only: the layout version (`Overview::version`) this request refines. The session refuses the
     /// request as stale (`stale: true`) when another overview was accepted since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
-    pub refines: Option<u64>,
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub refines: Option<OverviewVersion>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]

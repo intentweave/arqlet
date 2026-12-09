@@ -692,14 +692,14 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     };
     refuse_string_groups(v)?;
     let options = options_of(v)?;
-    let work = work_of(v)?;
-    let mut budget = budget_of(work);
-    let (graph, h, from_places) = hierarchy_of(&graph, None, v, &options, &mut budget)?;
     if v.get("refines").is_some_and(|r| !r.is_null()) {
         return Err(
             "Overview refines needs a session: a request without one has no earlier picture".into(),
         );
     }
+    let work = work_of(v)?;
+    let mut budget = budget_of(work);
+    let (graph, h, from_places) = hierarchy_of(&graph, None, v, &options, &mut budget)?;
     lay_out(
         &graph,
         &h,
@@ -710,6 +710,13 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         work.map(|w| (w, budget)),
     )
     .map(|(overview, _)| overview)
+}
+
+/// Provisional (#490): the epochs of sessions, in the order the sessions of this process (or module) start answering. Never a clock
+/// or a random value, so a sequence of requests gives the same answers on every platform.
+fn next_epoch() -> u64 {
+    static EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// Provisional (#490): the start of the error of a request whose `refines` names a layout version the session has left.
@@ -1195,6 +1202,12 @@ fn lay_out(
     // Provisional (#490): a node budget lays out the nodes it shows; more roots than the budget are wrapped first.
     let cutting = cut::request_of(v)?;
     let wrapped;
+    if cutting.is_some() && h.ids.iter().any(|id| id == overview::cut::REST_ID) {
+        return Err(format!(
+            "Overview nodeBudget gathers the roots it leaves out in a container with the id {}; a node of the graph has that id",
+            overview::cut::REST_ID
+        ));
+    }
     let h = match cutting.as_ref().and_then(|c| c.wrapped(h)) {
         Some(w) => {
             wrapped = w;
@@ -1691,6 +1704,8 @@ pub struct OverviewSession {
     /// Provisional (#490): the layout version (it counts the accepted overviews of this session), and whether the last one was cut by
     /// a node budget (its places then hold -1 as the radius of the nodes it left out).
     version: u64,
+    /// The epoch of that version (0: none yet); see `arqlet_model::OverviewVersion`.
+    epoch: u64,
     last_cut: bool,
 }
 
@@ -1888,6 +1903,10 @@ impl OverviewSession {
         self.columns = None;
         self.last = Some((compact_key(state["key"].clone()), last, flags));
         self.restored = Some((ids.into(), parents));
+        // Another life of the session: versions handed out before are stale. Its last overview is not known to be cut.
+        self.epoch = 0;
+        self.version = 0;
+        self.last_cut = false;
         Ok(())
     }
 
@@ -1945,17 +1964,17 @@ impl OverviewSession {
     ) -> Result<(Overview, bool), String> {
         let options = options_of(v)?;
         // Provisional (#490): a refinement of a picture the session has since left is refused, not applied.
-        let refines = match v.get("refines") {
+        let refines: Option<arqlet_model::OverviewVersion> = match v.get("refines") {
             None | Some(Value::Null) => None,
             Some(r) => Some(
-                r.as_u64()
-                    .ok_or("Overview refines must be a layout version")?,
+                serde_json::from_value(r.clone())
+                    .map_err(|_| "Overview refines must be a layout version {epoch, n}")?,
             ),
         };
-        if let Some(r) = refines.filter(|&r| r != self.version) {
+        if let Some(r) = refines.filter(|r| r.epoch != self.epoch || r.n != self.version) {
             return Err(format!(
-                "{STALE_REFINEMENT}: the request refines layout version {r}, the session is at {}",
-                self.version
+                "{STALE_REFINEMENT}: the request refines layout version {}.{}, the session is at {}.{}",
+                r.epoch, r.n, self.epoch, self.version
             ));
         }
         let versioned = refines.is_some() || v.get("nodeBudget").is_some_and(|b| !b.is_null());
@@ -2114,6 +2133,7 @@ impl OverviewSession {
             self.clustering = clustering;
             self.restored = None;
         }
+        let new_graph_given = new_graph.is_some();
         if let Some(g) = new_graph {
             self.graph = Some(g);
         }
@@ -2122,9 +2142,17 @@ impl OverviewSession {
         }
         self.last = Some(last);
         self.last_cut = cut_now;
+        // A new session, or one given another graph, starts a new epoch: versions of an earlier life are stale.
+        if self.epoch == 0 || new_graph_given {
+            self.epoch = next_epoch();
+            self.version = 0;
+        }
         self.version += 1;
         if versioned {
-            overview.version = Some(self.version);
+            overview.version = Some(arqlet_model::OverviewVersion {
+                epoch: self.epoch,
+                n: self.version,
+            });
         }
         Ok((overview, same_clusters))
     }
