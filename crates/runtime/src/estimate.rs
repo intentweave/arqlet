@@ -411,7 +411,7 @@ fn kind_of(op: &str) -> Option<&'static str> {
         "toggle" | "reveal" | "filter" | "configure" | "restore" => "open",
         "direction" | "strategy" | "routing" | "move" | "port" | "settle" | "pin" | "shape"
         | "measure" => "keep",
-        "patch" | "add" | "change" | "diff" => "patch",
+        "patch" | "add" | "change" | "diff" | "batch" => "patch",
         "refine" | "refineProgressive" => "refine",
         _ => return None,
     })
@@ -652,7 +652,8 @@ fn edit_sizes(
                 after = Some(project(intent.collapsed_ids.clone(), &snapshot.options)?);
             }
         }
-        "patch" | "change" => {
+        // A batch `write` carries a patch and a merge payload like a change (`begin`, `commit` and `abort` carry none).
+        "patch" | "change" | "batch" => {
             if let Some(payload) = &request.payload {
                 sizes.payload =
                     serde_json::to_string(payload).map_or(0, |t| t.len() + columnar_extra(payload));

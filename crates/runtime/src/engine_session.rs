@@ -2646,6 +2646,11 @@ impl EngineSession {
                         answer["batch"] = json!({"committed": true, "startRevision": batch.start_revision, "revision": now,
                             "writes": batch.writes,
                             "net": {"patch": net.patch, "payload": net.payload, "counts": net.counts}});
+                        // On request (`journal: true`, #497): the `change` this commit applied, so that a host can journal the
+                        // commit as one replayable entry (`net.payload` is the merge form, not the `set`/`unset` a change takes).
+                        if v.get("journal").and_then(Value::as_bool) == Some(true) {
+                            answer["batch"]["replay"] = request.clone();
+                        }
                         // With a clock installed (`arqlet_model::clock`, as `timings: true` does): the net change, then the change.
                         if let (Some(a), Some(b), Some(c)) =
                             (clock0, clock1, arqlet_model::clock::now())

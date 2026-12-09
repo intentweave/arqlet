@@ -59,7 +59,7 @@ async function rawWasm(bytes) {
     close: id => api.lw_session_close(id),
   };
 }
-const wasmText = withNode ? await rawWasm(readFileSync(wasm)) : null;
+const wasmText = await rawWasm(readFileSync(wasm));
 const graph = f => JSON.parse(readFileSync(join(ROOT, f), 'utf8'));
 const elk = {id: 'root', layoutOptions: {'elk.direction': 'RIGHT'},
   children: Array.from({length: 60}, (_, i) => ({id: `n${i}`, width: 40, height: 30})),
@@ -474,5 +474,62 @@ let viewsDiffer = 0;
   if (!same) { viewsDiffer = 1; console.error(`view descriptor: key ${here.key}${there ? ` (native module ${there.key})` : ''}, pinned ${PINNED_VIEW_KEY}`); }
   console.log(`${same ? 'same     ' : 'DIFFERENT'} view descriptor and viewKey${digest ? `  ${here.key}` : ''}`);
 }
+// The batch writer (#497, ADR 0041 b2) in a session: begin, writes, commit, abort, a stale begin, a refused write and the bulk
+// property patch. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node,
+// in the native Node module (the net change, the revision and the change-log numbers are part of the answers).
+let batchDiffer = 0;
+{
+  const mixed = graph('benchmarks/datasets/mixed-layouts.json');
+  const [first, second] = mixed.nodes;
+  const script = [
+    {op: 'import', graph: mixed, limit: 200, scene: false},
+    {op: 'payload', set: {nodes: {[first.id]: {tag: 'x', meta: {a: 1, b: 2}}}}},
+    {op: 'batch', action: 'begin'},
+    {op: 'batch', action: 'write', patch: {nodes: [{id: 'batch-1', kind: first.kind, label: 'b1', parentId: null}],
+      edges: [{id: 'batch-edge', kind: 'added', source: 'batch-1', target: first.id}]}, payload: {nodes: {'batch-1': {owner: 'p', n: 1}}}},
+    {op: 'batch', action: 'write', payload: {nodes: {[first.id]: {tag: null, meta: {b: null, c: 3}}, 'batch-1': {n: 2}}, edges: {e1: {w: 1}}}},
+    {op: 'batch', action: 'write', patch: {changeNodes: [{id: second.id, label: 'renamed by batch'}], removeEdges: ['e1']}},
+    {op: 'batch', action: 'write', patch: {removeNodes: ['no-such-node']}},
+    {op: 'patch', patch: {removeEdges: ['e2']}},
+    {op: 'batch', action: 'commit', scene: false},
+    {op: 'batch', action: 'begin', expectedRevision: 0},
+    {op: 'batch', action: 'begin'},
+    {op: 'batch', action: 'write', patch: {removeNodes: ['batch-1']}},
+    {op: 'batch', action: 'abort'},
+    {op: 'batch', action: 'commit'},
+    {op: 'batch', action: 'begin'},
+    {op: 'batch', action: 'commit', scene: false},
+    {op: 'batch', action: 'properties', merge: {nodes: {[second.id]: {p: [1, 2]}}}},
+    {op: 'details', nodeId: first.id, scene: false},
+    {op: 'details', nodeId: 'batch-1', scene: false},
+    {op: 'changesSince', sequence: 0},
+    {op: 'export'},
+    {op: 'scene'},
+  ];
+  // A commit's `batch.phasesMs` is a wall-clock timing (0 in WASM, whose clock is 0): left out, as the memory counters are above.
+  const untimed = text => text.replace(/,"phasesMs":\{[^}]*\}/, '');
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => untimed(wasmText.session(handle, JSON.stringify(request))));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1).map(untimed);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(untimed(await session.text(JSON.stringify(request))));
+    await session.close();
+  }
+  const committed = JSON.parse(wasmAnswers[8]);
+  if (committed.ok !== true || committed.batch?.committed !== true) { batchDiffer++; console.error(`batch: the commit did not apply: ${wasmAnswers[8].slice(0, 200)}`); }
+  script.forEach((request, i) => {
+    const tag = `${request.op}${request.action ? ` ${request.action}` : ''} #${i}`;
+    const where = other => { let k = 0; while (other[k] === wasmAnswers[i][k]) k++; return ` at byte ${k}: ${JSON.stringify(other.slice(Math.max(0, k - 40), k + 60))} against ${JSON.stringify(wasmAnswers[i].slice(Math.max(0, k - 40), k + 60))}`; };
+    if (binary[i] !== wasmAnswers[i]) { batchDiffer++; console.error(`batch session: native command and WASM differ: ${tag}${where(binary[i])}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { batchDiffer++; console.error(`batch session: native Node module and WASM differ: ${tag}${where(viaNode[i])}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${batchDiffer ? 'DIFFERENT' : 'same     '} batch session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer ? 1 : 0);

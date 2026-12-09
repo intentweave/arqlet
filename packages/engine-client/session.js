@@ -302,7 +302,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     rec.failed = null;
   };
   // Remembers a request the engine applied, in the order it applied it (a refused one changed nothing).
-  const record = (request, answer, ms) => {
+  const record = (asked, answer, ms) => {
+    let request = asked;
+    // Provisional (#497): a batch is journaled as its commit, one `change` (the engine's `batch.replay`), not as its writes; `begin`,
+    // `write` and `abort` change nothing outside the batch. The bulk `properties` request is journaled as it is.
+    if (asked.op === 'batch') {
+      const replay = answer.batch?.replay;
+      if (replay !== undefined) delete answer.batch.replay;
+      if (asked.action === 'commit') {
+        if (replay === undefined) return;
+        request = replay;
+      } else if (asked.action !== 'properties') return;
+    }
     const op = request.op;
     if (NEVER_CHANGE.has(op) || (READS.has(op) && answer.laidOut !== true)) return;
     if (op === 'layoutMode') {
@@ -482,6 +493,25 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   };
   // The engine call: with a resident session, the request goes to it and its answer is turned into the shape of an
   // answer with a snapshot (the state), its scene remembered for that state.
+  // Provisional (#497): the batch this session has open, with the recovery epoch it was begun in. A rebuilt engine session
+  // (recovery, eviction) has no batch: it is dropped and the host is told (`lost`), never silently begun again or replayed.
+  let openBatch = null;
+  const batchRun = (action, extra = {}) => enqueue(async () => {
+    if (!resident) return {ok: false, error: 'batch needs a resident session'};
+    if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+    const lostBatch = () => { openBatch = null; return {ok: false, lost: true, error: 'The batch was lost when the session was rebuilt; begin again (nothing of it was applied)'}; };
+    const needsOpen = action === 'write' || action === 'commit' || action === 'abort';
+    if (needsOpen && openBatch && openBatch.epoch !== rec.epoch) return lostBatch();
+    const answer = await call({op: 'batch', action, ...(action === 'begin' && extra.expectedRevision === undefined ? {expectedRevision: snapshot.revision} : {}),
+      ...extra, ...(action === 'commit' && recovers ? {journal: true} : {})});
+    if (!answer.ok) {
+      if (needsOpen && openBatch && openBatch.epoch !== rec.epoch) return lostBatch();
+      return /^Stale batch/.test(answer.error ?? '') ? {...answer, stale: true} : answer;
+    }
+    if (action === 'begin') openBatch = {epoch: rec.epoch};
+    else if (action === 'commit' || action === 'abort') openBatch = null;
+    return answer;
+  });
   const call = async (request, {signal} = {}) => {
     // Provisional (#353): a call whose signal is aborted before it is sent is not sent. Aborted while it runs, a native session
     // stops a read between its steps (`@arqlet/node`), a worker or a backend drops the answer; every one answers
@@ -507,7 +537,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // Provisional (ADR 0039): the change a `queryWrite` describes, its counters and what it removes.
       ...(answer.change !== undefined ? {change: answer.change, counters: answer.counters, removed: answer.removed, applied: answer.applied} : {}),
       // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
-      ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {})};
+      ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {}),
+      // Provisional (#497): what a `batch` request answers (the commit's net change, the open batch's counts).
+      ...(answer.batch !== undefined ? {batch: answer.batch} : {})};
   };
 
   // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
@@ -819,6 +851,23 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     change(group = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'change needs a resident session'});
       return enqueue(() => call({op: 'change', ...group}));
+    },
+
+    /**
+     * Provisional (#497, ADR 0041 step b2): the batch writer of a resident session. `begin({expectedRevision?})` opens a batch
+     * (default: at this session's revision); `write({patch?, payload?})` records writes (all or nothing, nothing is applied
+     * yet); `commit({layout?})` applies the net change as one change (one revision, one change-log group) and answers
+     * `batch: {committed, startRevision, revision, writes, net}`; `abort()` drops it; `properties(merge)` is the bulk property
+     * patch (outside a batch). A commit against a revision other than the one begun at is refused with `stale: true` and the
+     * batch stays open. The journal records a commit as one `change`. A batch does not survive a rebuild of the engine session
+     * (recovery, eviction): the next `write`, `commit` or `abort` answers `lost: true` and nothing of it was applied.
+     */
+    batch: {
+      begin: ({expectedRevision} = {}) => batchRun('begin', expectedRevision !== undefined ? {expectedRevision} : {}),
+      write: ({patch, payload} = {}) => batchRun('write', {...(patch ? {patch} : {}), ...(payload ? {payload} : {})}),
+      commit: ({layout, scene} = {}) => batchRun('commit', {...(layout ? {layout} : {}), ...(scene === false ? {scene: false} : {})}),
+      abort: () => batchRun('abort'),
+      properties: merge => batchRun('properties', {merge}),
     },
 
     /**
