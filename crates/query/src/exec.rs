@@ -2444,6 +2444,48 @@ impl Run<'_> {
         if with_start && start_ends {
             return self.arrive(x, row, from, &[], true, out);
         }
+        // One end node known (#411, after #429): bound by the row, or the one node that the id of the pattern's far end names
+        // (`(b {id: 'n9'})` is one lookup). The first path is a shortest one, so it is searched from both ends, as
+        // `shortestPath` between two nodes is. The end must fit the far end and the conditions, else there is no row.
+        let target = if ONE_SIDED.with(Cell::get) {
+            None
+        } else if x.to_bound {
+            match row[x.to] {
+                Value::Node(to) => Some(to),
+                _ => None,
+            }
+        } else {
+            match self.row_id_seek(&x.to_props, row).as_deref() {
+                Some([only]) => {
+                    self.tick(1)?;
+                    Some(*only)
+                }
+                // No node has that id: nothing fits the far end (the start itself was tested above).
+                Some([]) => {
+                    self.tick(1)?;
+                    return Ok(());
+                }
+                _ => None,
+            }
+        };
+        if let Some(to) = target.filter(|to| *to != from) {
+            if !ends(to)? {
+                return Ok(());
+            }
+            let s = Shortest {
+                expand: x.clone(),
+                all: false,
+            };
+            let mut path: Option<Vec<EdgeId>> = None;
+            self.shortest_between(&s, row, from, to, &mut |edges| {
+                path.get_or_insert(edges);
+                Ok(())
+            })?;
+            return match path {
+                Some(edges) => self.arrive(x, row, to, &edges, true, out),
+                None => Ok(()),
+            };
+        }
         let mut parent: HashMap<u32, (EdgeId, NodeId)> = HashMap::new();
         let mut seen: HashSet<u32> = HashSet::new(); // only to find a node seen before; never iterated
         seen.insert(from.0);

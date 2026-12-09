@@ -526,6 +526,20 @@ impl Lowering<'_> {
                 },
                 _ => Expr::Compare(left, chain),
             },
+            // `NOT`, `OR` and `XOR` of conditions that are constants (#411): only when every operand is a boolean literal
+            // after folding, so a term that could be null or raise an error is never dropped.
+            Expr::Not(inner) => match self.simplify(*inner) {
+                Expr::Literal(Value::Bool(b)) => Expr::Literal(Value::Bool(!b)),
+                other => Expr::Not(Box::new(other)),
+            },
+            Expr::Binary(op @ (BinOp::Or | BinOp::Xor), a, b) => {
+                match (self.simplify(*a), self.simplify(*b)) {
+                    (Expr::Literal(Value::Bool(x)), Expr::Literal(Value::Bool(y))) => {
+                        Expr::Literal(Value::Bool(if op == BinOp::Or { x || y } else { x ^ y }))
+                    }
+                    (a, b) => Expr::Binary(op, Box::new(a), Box::new(b)),
+                }
+            }
             Expr::IsNull(inner, true) => match &*inner {
                 Expr::Slot(slot) if self.sure.contains(slot) => truth,
                 _ => Expr::IsNull(inner, true),
