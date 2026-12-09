@@ -1,4 +1,4 @@
-{"bulks":[10000,100000],"measure":"environment","pipelines":[1000,10000],"samples":200,"seed":493,"size":100000}
+{"build": "release, thin LTO, --features query", "bulks": [10000, 100000], "loadAfter": "100k 2.81, 1M 13.98", "loadBefore": "100k 3.87, 1M 2.75", "machine": "Apple M3, macOS 26.0", "measure": "environment", "pipelines": [1000, 10000], "revision": "11d8404", "rustc": "1.99.0", "samples": 200, "seed": 493, "size": 100000}
 {"generateMs":27.483,"importMs":120.639,"measure":"setup","parseMs":38.04,"propertiesMs":118.019,"size":100000}
 {"kind":"add_node","measure":"batch_write","perWriteUs":0.91,"size":100000,"totalMs":9.097,"writes":10000}
 {"abortMs":0.472,"beginMs":0.287,"kind":"add_node","measure":"batch_begin_abort","size":100000}
@@ -28,7 +28,7 @@
 {"kind":"add_edge","maxMs":411.11,"meanMs":126.666,"measure":"query_write","p50Ms":94.742,"size":100000,"writes":200}
 {"kind":"set_property","maxMs":59.523,"meanMs":16.744,"measure":"query_write","p50Ms":14.656,"size":100000,"writes":200}
 {"kind":"delete_edge","maxMs":626.548,"meanMs":305.288,"measure":"query_write","p50Ms":284.629,"size":100000,"writes":20}
-{"bulks":[10000,100000],"measure":"environment","pipelines":[1000,10000],"samples":200,"seed":493,"size":1000000}
+{"build": "release, thin LTO, --features query", "bulks": [10000, 100000], "loadAfter": "100k 2.81, 1M 13.98", "loadBefore": "100k 3.87, 1M 2.75", "machine": "Apple M3, macOS 26.0", "measure": "environment", "pipelines": [1000, 10000], "revision": "11d8404", "rustc": "1.99.0", "samples": 200, "seed": 493, "size": 1000000}
 {"generateMs":272.304,"importMs":1522.129,"measure":"setup","parseMs":397.819,"propertiesMs":1333.541,"size":1000000}
 {"kind":"add_node","measure":"batch_write","perWriteUs":0.846,"size":1000000,"totalMs":8.465,"writes":10000}
 {"abortMs":0.452,"beginMs":0.007,"kind":"add_node","measure":"batch_begin_abort","size":1000000}

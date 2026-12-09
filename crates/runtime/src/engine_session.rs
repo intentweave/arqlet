@@ -1226,24 +1226,17 @@ impl EngineSession {
 
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         let with_scene = v["scene"].as_bool() != Some(false);
-        // Provisional (#493): while a batch is open, the writes that would pass it are refused.
+        // Provisional (#493): while a batch is open, only reads and `batch` run: every other request may change the source, the
+        // snapshot or the revision the batch was begun at (an allow-list, so that a new operation is refused until it is judged).
         if self.batch.is_some()
-            && matches!(
+            && !reads_only(v["op"].as_str())
+            && !matches!(
                 v["op"].as_str(),
-                Some(
-                    "import"
-                        | "load"
-                        | "patch"
-                        | "payload"
-                        | "change"
-                        | "diff"
-                        | "queryWrite"
-                        | "add"
-                )
+                Some("batch" | "changesSince" | "estimate" | "index")
             )
         {
             return Err(format!(
-                "A batch is open: {} would pass it; write through batch write, or commit or abort the batch first",
+                "A batch is open: {} is refused until it is committed or aborted (reads and batch requests run)",
                 v["op"].as_str().unwrap_or("")
             ));
         }
@@ -2962,8 +2955,9 @@ mod tests {
         );
     }
 
-    /// #493: a batch begun at a revision the session has left is refused at commit, and stays open to be aborted (nothing in the
-    /// protocol moves the revision while a batch is open; the check guards the paths that will).
+    /// #493: a batch begun at a revision the session has left is refused at commit, and stays open to be aborted (while a batch
+    /// is open every request but a read and `batch` is refused, so nothing in the protocol moves the revision; the check guards
+    /// the paths that will).
     #[test]
     fn a_batch_of_another_revision_is_refused_at_commit() {
         let mut session = EngineSession::new();

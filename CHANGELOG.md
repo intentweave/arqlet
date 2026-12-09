@@ -5,7 +5,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
-- Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`.
+- Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`. Resident session only, through the raw `run` of an `EngineSession`; not yet in `server.py`, the engine-client, platform parity or the deployment modes. `commit` lays out through `change` unless the session is in on-demand mode or `layout` is passed. While a batch is open only reads and `batch` run.
 
 ## 0.14.1 — 2026-12-07
 

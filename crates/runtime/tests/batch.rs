@@ -359,6 +359,16 @@ fn commit_equals_the_same_writes_one_by_one() {
         // which one by one leaves as an id the graph lacks: the counts of those are not compared).
         let (pa, pb) = (properties(&mut one, &a), properties(&mut batched, &b));
         assert_eq!(pa, pb, "seed {seed}: the properties of the nodes");
+        assert_eq!(
+            content_rows(&a, "nodes"),
+            content_rows(&b, "nodes"),
+            "seed {seed}: content rows of the nodes"
+        );
+        assert_eq!(
+            content_rows(&a, "edges"),
+            content_rows(&b, "edges"),
+            "seed {seed}: content rows of the edges"
+        );
         for edge in a["source"]["edges"].as_array().unwrap() {
             let id = edge["id"].as_str().unwrap();
             let (ca, cb) = (one_edge(&mut one, id), one_edge(&mut batched, id));
@@ -450,6 +460,12 @@ fn writes_that_would_pass_an_open_batch_are_refused() {
         json!({"op": "payload", "set": {"nodes": {"n1": {"a": 1}}}}),
         json!({"op": "change", "payload": {"set": {"nodes": {"n1": {"a": 1}}}}}),
         json!({"op": "import", "graph": graph(), "limit": 100}),
+        json!({"op": "toggle", "nodeId": "pkg"}),
+        json!({"op": "keep"}),
+        json!({"op": "recall", "mark": 1}),
+        json!({"op": "direction", "direction": "tb"}),
+        json!({"op": "layout"}),
+        json!({"op": "unknownOperation"}),
     ] {
         assert!(refused(s.run_value(&request)).contains("A batch is open"));
     }
@@ -519,4 +535,201 @@ fn the_bulk_property_patch_is_one_content_revision_and_no_layout() {
     // It is one group in the change log.
     let log = ok(s.run_value(&json!({"op": "changesSince", "sequence": 0})));
     assert!(log.to_string().contains("abc"));
+}
+
+/// The content rows of the nodes (or edges) the graph has (a row of an id the graph lacks is kept by the writes one by one and
+/// not by a batch, when the entity was created and removed inside it).
+fn content_rows(st: &Value, part: &str) -> Value {
+    let ids: std::collections::BTreeSet<&str> = st["source"][part]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    let rows = st["content"][part].clone();
+    let rows = rows.as_object().cloned().unwrap_or_default();
+    Value::Object(
+        rows.into_iter()
+            .filter(|(k, _)| ids.contains(k.as_str()))
+            .collect(),
+    )
+}
+
+/// Runs a write on both routes and says the two agree on whether it is accepted.
+fn both(one: &mut EngineSession, batch: &mut EngineSession, w: Value) -> bool {
+    let a = if let Some(p) = w.get("patch") {
+        one.run_value(&json!({"op": "patch", "patch": p, "scene": false}))["ok"] == true
+    } else {
+        true
+    };
+    let b = write(batch, w.clone())["ok"] == true;
+    assert_eq!(a, b, "one by one and the batch disagree on {w}");
+    a
+}
+
+fn pair() -> (EngineSession, EngineSession) {
+    let (one, mut batched) = (session(), session());
+    begin(&mut batched);
+    (one, batched)
+}
+
+fn same_end(mut one: EngineSession, mut batched: EngineSession) {
+    ok(commit(&mut batched));
+    let (a, b) = (state(&mut one), state(&mut batched));
+    assert_eq!(a["source"], b["source"]);
+    assert_eq!(content_rows(&a, "nodes"), content_rows(&b, "nodes"));
+    assert_eq!(content_rows(&a, "edges"), content_rows(&b, "edges"));
+}
+
+#[test]
+fn what_a_removal_cascades_over_is_gone_for_later_writes() {
+    let (mut one, mut b) = pair();
+    assert!(both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"removeNodes": ["pkg"]}})
+    ));
+    // (B) moving a cascaded child, (A) an edge to it, a removal of it, a change of it: all refused on both routes.
+    assert!(!both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"changeNodes": [{"id": "n1", "parentId": "pkg2"}]}})
+    ));
+    assert!(!both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"edges": [{"id": "ex", "kind": "calls", "source": "n1", "target": "n6"}]}})
+    ));
+    assert!(!both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"removeNodes": ["n1"]}})
+    ));
+    assert!(!both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"changeNodes": [{"id": "n2", "label": "x"}]}})
+    ));
+    assert!(!both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"removeEdges": ["e2"]}})
+    ));
+    // (C) the id of a cascaded edge is free again; so is the id of a cascaded node.
+    assert!(both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"edges": [{"id": "e2", "kind": "calls", "source": "n5", "target": "n6"}]}})
+    ));
+    assert!(both(
+        &mut one,
+        &mut b,
+        json!({"patch": {"nodes": [{"id": "n1", "kind": "fn", "label": "again", "parentId": "pkg2"}]}})
+    ));
+    same_end(one, b);
+}
+
+#[test]
+fn a_node_removed_and_added_again_takes_payload_and_children() {
+    // (b) payload on a re-added id; (c) a child created under a replaced parent.
+    let writes = vec![
+        json!({"patch": {"removeNodes": ["pkg2"]}}),
+        json!({"patch": {"nodes": [{"id": "pkg2", "kind": "package", "label": "new"}]}}),
+        json!({"payload": {"nodes": {"pkg2": {"a": 1}}}}),
+        json!({"patch": {"nodes": [{"id": "child", "kind": "fn", "label": "c", "parentId": "pkg2"}]}}),
+        json!({"payload": {"nodes": {"child": {"b": 2}}}}),
+    ];
+    let (mut one, mut b) = (session(), session());
+    run_one_by_one(&mut one, &writes);
+    run_batch(&mut b, &writes);
+    let (x, y) = (state(&mut one), state(&mut b));
+    assert_eq!(x["source"], y["source"]);
+    assert_eq!(properties(&mut one, &x), properties(&mut b, &y));
+}
+
+#[test]
+fn an_edge_removed_added_and_removed_again() {
+    // (d)
+    let writes = vec![
+        json!({"patch": {"removeEdges": ["e3"]}}),
+        json!({"patch": {"edges": [{"id": "e3", "kind": "uses", "source": "n0", "target": "n7"}]}}),
+        json!({"patch": {"removeEdges": ["e3"]}}),
+        json!({"patch": {"edges": [{"id": "e3", "kind": "calls", "source": "n3", "target": "n4"}]}}),
+        json!({"patch": {"removeEdges": ["e3"]}}),
+    ];
+    let (mut one, mut b) = (session(), session());
+    run_one_by_one(&mut one, &writes);
+    run_batch(&mut b, &writes);
+    assert_eq!(state(&mut one)["source"], state(&mut b)["source"]);
+}
+
+#[test]
+fn merge_patch_edge_cases_in_the_net_change() {
+    let mut s = session();
+    begin(&mut s);
+    // (e) a null on a nested key that is absent, and on an object that is absent.
+    ok(write(
+        &mut s,
+        json!({"payload": {"nodes": {"n0": {"meta": {"nope": null}}, "n2": {"o": {"a": null, "b": 1}}}}}),
+    ));
+    let a = ok(commit(&mut s));
+    let p = &a["batch"]["net"]["payload"]["nodes"];
+    assert!(p.get("n0").is_none(), "{p}");
+    assert_eq!(p["n2"], json!({"o": {"b": 1}}));
+    // (f) an array replaced whole and set back to its start: nothing, an empty net.
+    begin(&mut s);
+    ok(write(
+        &mut s,
+        json!({"payload": {"nodes": {"n0": {"tags": [9]}}}}),
+    ));
+    ok(write(
+        &mut s,
+        json!({"payload": {"nodes": {"n0": {"tags": [1, 2, 3]}}}}),
+    ));
+    let a = ok(commit(&mut s));
+    assert_eq!(a["batch"]["empty"], true, "{a}");
+}
+
+#[test]
+fn payload_on_a_cascade_removed_entity_is_kept_and_not_in_the_net() {
+    // (g) one by one the content row stays (an id the graph lacks); the net change does not carry it.
+    let (mut one, mut b) = (session(), session());
+    ok(one.run_value(&json!({"op": "patch", "patch": {"removeNodes": ["pkg"]}, "scene": false})));
+    ok(one.run_value(&json!({"op": "payload", "set": {"nodes": {"n1": {"k": 1}}}})));
+    begin(&mut b);
+    ok(write(&mut b, json!({"patch": {"removeNodes": ["pkg"]}})));
+    ok(write(
+        &mut b,
+        json!({"payload": {"nodes": {"n1": {"k": 1}}}}),
+    ));
+    let a = ok(commit(&mut b));
+    assert!(a["batch"]["net"]["payload"].get("nodes").is_none(), "{a}");
+    let (x, y) = (state(&mut one), state(&mut b));
+    assert_eq!(x["source"], y["source"]);
+    assert_eq!(x["content"]["nodes"], y["content"]["nodes"]);
+}
+
+#[test]
+fn containment_cycles_are_refused_at_the_write() {
+    let mut s = session();
+    begin(&mut s);
+    // (h) a move through a created node: c under n0, then n0 under c.
+    ok(write(
+        &mut s,
+        json!({"patch": {"nodes": [{"id": "c", "kind": "fn", "label": "c", "parentId": "n0"}]}}),
+    ));
+    let e = refused(write(
+        &mut s,
+        json!({"patch": {"changeNodes": [{"id": "n0", "parentId": "c"}]}}),
+    ));
+    assert!(e.contains("Containment cycle"), "{e}");
+    // Two added nodes that are each other's parents, in one write.
+    let e = refused(write(
+        &mut s,
+        json!({"patch": {"nodes": [
+        {"id": "a", "kind": "fn", "label": "a", "parentId": "b"},
+        {"id": "b", "kind": "fn", "label": "b", "parentId": "a"}]}}),
+    ));
+    assert!(e.contains("Containment cycle"), "{e}");
+    ok(commit(&mut s));
 }

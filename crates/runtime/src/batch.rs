@@ -354,17 +354,56 @@ impl Batch {
         (self.nodes.len(), self.edges.len(), self.props.len())
     }
 
-    fn live_node<'a>(&'a self, c: &Ctx<'a>, id: &str) -> Option<&'a Node> {
+    /// The parent of `id` in the batch's state (an entity the batch touched: its own; any other: the committed graph's).
+    fn parent_of<'a>(&'a self, c: &Ctx<'a>, id: &str) -> Option<&'a str> {
         match self.nodes.get(id) {
-            Some(e) => e.live.as_ref(),
-            None => base_node(c, id),
+            Some(e) => e.live.as_ref().and_then(|n| n.parent_id.as_deref()),
+            None => base_node(c, id).and_then(|n| n.parent_id.as_deref()),
         }
     }
 
+    /// The node as the batch has it. A node the batch did not touch is gone when a node above it (in the committed graph) was
+    /// removed, or removed and added again, in the batch: the walk up its ancestors stops at the first one the batch touched.
+    fn live_node<'a>(&'a self, c: &Ctx<'a>, id: &str) -> Option<&'a Node> {
+        if let Some(e) = self.nodes.get(id) {
+            return e.live.as_ref();
+        }
+        let node = base_node(c, id)?;
+        if self.nodes.is_empty() {
+            return Some(node);
+        }
+        let mut parent = node.parent_id.as_deref();
+        let mut steps = 0usize;
+        let cap = c.graph.nodes.len() + 1;
+        while let Some(p) = parent {
+            if let Some(e) = self.nodes.get(p) {
+                return (e.live.is_some() && !e.replaced).then_some(node);
+            }
+            steps += 1;
+            if steps > cap {
+                return None;
+            }
+            parent = base_node(c, p).and_then(|n| n.parent_id.as_deref());
+        }
+        Some(node)
+    }
+
+    /// The edge as the batch has it: an edge the batch did not touch is gone with an end that is gone.
     fn live_edge<'a>(&'a self, c: &Ctx<'a>, id: &str) -> Option<&'a Edge> {
         match self.edges.get(id) {
             Some(e) => e.live.as_ref(),
-            None => base_edge(c, id),
+            None => {
+                let edge = base_edge(c, id)?;
+                if self.nodes.is_empty() {
+                    return Some(edge);
+                }
+                let ends = self.live_node(c, &edge.source).is_some()
+                    && edge
+                        .target
+                        .as_deref()
+                        .is_none_or(|t| self.live_node(c, t).is_some());
+                ends.then_some(edge)
+            }
         }
     }
 
@@ -421,7 +460,7 @@ impl Batch {
             if steps > cap {
                 return false;
             }
-            match self.live_node(c, cur).and_then(|n| n.parent_id.as_deref()) {
+            match self.parent_of(c, cur) {
                 Some(p) => cur = p,
                 None => return false,
             }
@@ -634,6 +673,9 @@ impl Batch {
                 if self.live_node(c, p).is_none() {
                     return Err(format!("Unknown parent {p} of node {}", n.id));
                 }
+                if self.passes(c, p, &n.id, cap) {
+                    return Err(format!("Containment cycle: {}", n.id));
+                }
             }
         }
         for id in moved {
@@ -714,39 +756,29 @@ impl Batch {
         Ok(())
     }
 
-    fn node_status(&self, id: &str) -> Status {
+    fn node_status(&self, c: &Ctx, id: &str) -> Status {
         match self.nodes.get(id) {
-            None => Status::Live,
-            Some(e) => match (e.start, e.live.is_some()) {
-                (false, false) => Status::Vanished,
-                (true, false) => Status::Removed,
-                (false, true) => Status::Created,
-                (true, true) => {
-                    if e.replaced {
-                        Status::Created
-                    } else {
-                        Status::Live
-                    }
+            None => {
+                if base_node(c, id).is_some() && self.live_node(c, id).is_none() {
+                    Status::Removed
+                } else {
+                    Status::Live
                 }
-            },
+            }
+            Some(e) => entry_status(e.start, e.live.is_some(), e.replaced),
         }
     }
 
-    fn edge_status(&self, id: &str) -> Status {
+    fn edge_status(&self, c: &Ctx, id: &str) -> Status {
         match self.edges.get(id) {
-            None => Status::Live,
-            Some(e) => match (e.start, e.live.is_some()) {
-                (false, false) => Status::Vanished,
-                (true, false) => Status::Removed,
-                (false, true) => Status::Created,
-                (true, true) => {
-                    if e.replaced {
-                        Status::Created
-                    } else {
-                        Status::Live
-                    }
+            None => {
+                if base_edge(c, id).is_some() && self.live_edge(c, id).is_none() {
+                    Status::Removed
+                } else {
+                    Status::Live
                 }
-            },
+            }
+            Some(e) => entry_status(e.start, e.live.is_some(), e.replaced),
         }
     }
 
@@ -828,9 +860,9 @@ impl Batch {
             let (nodes, id) = key;
             let p = &self.props[key];
             let status = if *nodes {
-                self.node_status(id)
+                self.node_status(c, id)
             } else {
-                self.edge_status(id)
+                self.edge_status(c, id)
             };
             let side = usize::from(!*nodes);
             if status == Status::Vanished {
@@ -891,6 +923,16 @@ impl Batch {
             counts,
             is_empty,
         }
+    }
+}
+
+fn entry_status(start: bool, live: bool, replaced: bool) -> Status {
+    match (start, live) {
+        (false, false) => Status::Vanished,
+        (true, false) => Status::Removed,
+        (false, true) => Status::Created,
+        (true, true) if replaced => Status::Created,
+        (true, true) => Status::Live,
     }
 }
 
