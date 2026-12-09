@@ -12,7 +12,7 @@ use crate::layered_plan::LayeredPlans;
 use crate::ConstructionCounters;
 pub mod abstract_realization;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arqlet_model::{
     DirectionConstraint, Graph, Orientation, Point, PortSide, Rect, ResolvedPort, Route,

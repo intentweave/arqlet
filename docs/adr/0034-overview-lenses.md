@@ -241,9 +241,40 @@ the answer's arrays the rest. Two opt-in request fields change that; a request w
   overview; a newer request of the session, `isCurrent() === false` or a stale answer end it. It goes through `dispatch` and the session only, so it is the
   same on the WASM engine, the native adapter and a backend session (`/api/session`); a client without an engine-side session (it sends the graph with every
   request) leaves `refines` out and relies on its own request counter.
-- **Not done.** The hierarchy and the answer's per-node arrays are still built for every node before the cut (about 0.3 to 0.5 s at 40k and 1 to 2 s at 200k nodes, in the
+- **Not done** (the floor is measured in section 11). The hierarchy and the answer's per-node arrays are still built for every node before the cut (about 0.3 to 0.5 s at 40k and 1 to 2 s at 200k nodes, in the
   measurement), so the first picture has a floor in the size of the graph; cancellation inside a running arrangement (between containers) is not added; a
   cut answer has no `positionsOnly` form; the layered view of an import has its own tiers (#460, #481) and is not changed here.
+
+### 11. First-picture floor and a result cache for identical requests (built, #513, #489; provisional)
+
+**The floor, measured** (`benchmarks/results/overview-floor-20261209.md`, `crates/runtime/examples/overview_floor.rs`, phase marks `arqlet_model::clock::mark`). Of a first picture
+(`nodeBudget: 2000`) of a lens overview, the hierarchy is 30 %, 47 % and 47 % at 40k, 200k and 1M nodes (74 ms, 0.42 s, 2.8 s), the per-node arrays 11 to 18 %, the graph check 2 to 6 %,
+and the arrangement of what is shown 16 to 45 %; what grows with the whole graph is 67 to 71 % at 200k and 1M. For an as-is overview the hierarchy is 7 %, 23 % and 28 %. For a whole overview the
+arrangement is 89 to 97 % and the hierarchy 0.6 to 6 %. A request that continues from carried places (`focus`, `start.carry`) rebuilds the hierarchy from them every time (70 to 98 % of
+such a request when it is answered from the cache, 4 s at 1M for a lens). Times are from a loaded machine (load 11 to 58 on 8 cores). The hierarchy index of #513 step 3 is **not built**; the figures
+are the input to the owner's decision.
+
+**The cache.** An `OverviewSession` (an engine session's, and each lens view's own) keeps the result of the layout phase (`lay_out`: the `Overview` before its version is set, and the places of a
+cut answer) under a 128-bit key of everything that phase reads: the request as the layout sees it (the start places are in it, so the state a request continues from is part of the key), the
+lens's groups in full, the hierarchy key and the hierarchy's shape. Only the 128-bit hash is compared, not the full key: a collision (about 2^-64 per pair of requests) would serve a wrong result. The key hashes the request, the groups in full, the hierarchy's cluster ids, parents and edges (not only their counts), so a hierarchy built from places never shares a key with other clusters. Not in the key: `threads` and `refines` (the output does not depend on them). A request with `workBudget` is not cached.
+- A hit is byte for byte the answer a recomputation gives, and leaves the session in the state a miss leaves (the hierarchy, `last` places, the layout version counter), because everything the
+  session keeps is set by the code after the layout phase. The layout is deterministic and the same for any thread count, so the result is a function of the key.
+- **Stale and revisions.** The version check (`refines`) runs before the cache is asked: a stale refinement is refused and neither reads nor fills it. The results belong to the session's graph:
+  a graph given to the session, a restore, `release` of `overview`, and, for an engine session, `import`, `load`, `diff`, `patch`, `change`, `payload`, `queryWrite` and a `batch` that opens or
+  commits drop them; a lens view drops them when it catches up with another source revision (a content-only revision too, though the overview reads no content: a needless eviction, left as it is). An engine session keeps them through a content-only `payload` and a `release` of other parts. Nothing is served across a
+  revision, and a view that is behind answers only as before (`ifBehind`).
+- **Marks.** `arqlet_model::clock::mark` collects only after `clock::collect_marks(true)` (the measurement example does; the WASM module and the bins install a clock but never turn it on), so a request adds nothing to the marks table otherwise.
+- **Bounded and counted.** At most 4 results and an estimated 256 MiB per session (the bound is on the estimate, not on counted bytes), least recently used out first (a deterministic use counter, no clock); a result above the byte bound is not kept
+  (a whole 1M overview is about 130 to 150 MB, 112 to 117 bytes a node; at 128 MiB it was not kept). The estimate is part of the session's `overview` part and of a lens view's `parts`
+  (`resultCache`); `memory` answers `overviewCache: {entries, hits, misses}` once the cache was used. `release` of `overview` drops it. **Peak memory:** storing a result clones it (the miss keeps one copy for the answer and one in the cache), and a hit clones it out again, so beside the answer text a session's peak can be 2 to 3 times the stored result, up to about three times the bound for the largest entry; a hit does not avoid the clone because the answer's version and compaction are set on an owned `Overview`. Not avoided yet (an `Arc` would need the answer builders to take it by reference).
+- **What it saves.** The layout phase and nothing else. Measured: a repeated request is answered in 11 to 17 % of the miss for a 2000-node picture of a lens view and 1 to 3 % of
+  an engine session's as-is overview (1M nodes: 0.71 s against 5.9 s, and 0.06 s against 4.5 s), and in 0.4 to 2 % for a whole overview (1M lens: 2.2 s against 109 s); a repeated focus becomes a hit at its third request (the second moves the places again) and saves 20 to 45 % of the request,
+  because the hierarchy is built again from the carried places. Per-lens switching (A, B, A in one view) is not a hit: the view's key differs and the hierarchy is rebuilt.
+- Tests: `crates/runtime/tests/overview_cache.rs` (hit identical to recomputing, in a session that drops its results before every request; the key ignores `threads`; the LRU bound; the estimate;
+  new graph, writes, batch, import and lens-view source revisions drop the results; a stale `refines` is refused and leaves the cache as it was). Run once in the debug profile.
+- **Open.** The cache does not save the hierarchy (above); a hit that skipped it would need the session to hold the clusters of the cached answer without a hierarchy (`restore` has that form) and the
+  reads of a lens view to work from it. Not done: a result key by content (a graph sent again is a new graph and misses); a hit across lens views of one source; caching for `positionsOnly`
+  separately (it shares the entry).
 
 ## Provisional and open
 

@@ -9,7 +9,7 @@
 //! order of all plans together is kept. Deterministic.
 
 use crate::layered_plan::LayeredPlans;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where the edges of a container meet its parent's chains: by container, by its neighbour in the parent's plan (the
 /// element next to it on a chain, before or after it), the border nodes of the edges that run through that neighbour.
@@ -30,6 +30,32 @@ fn ports_of(
     edges: &BTreeMap<String, (String, String)>,
 ) -> BTreeMap<String, Ports> {
     let mut out: BTreeMap<String, Ports> = BTreeMap::new();
+    // By area, the containers that may stand in it (the ones with border or side nodes and a plan of their own), and then
+    // the ones among them that its ranks hold. Only these ids are looked up, so no set of all ranked ids is built.
+    let mut candidates: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (container, inner) in plans {
+        if inner.borders.is_empty() && inner.sides.is_empty() {
+            continue;
+        }
+        let Some(area) = parent_of.get(container) else {
+            continue;
+        };
+        if plans.contains_key(area) {
+            candidates
+                .entry(area.as_str())
+                .or_default()
+                .insert(container.as_str());
+        }
+    }
+    let mut held: BTreeSet<&str> = BTreeSet::new();
+    for (area, wanted) in &candidates {
+        for id in plans[*area].ranks.iter().flatten() {
+            if wanted.contains(id.as_str()) {
+                held.insert(id.as_str());
+            }
+        }
+    }
+    drop(candidates);
     for (container, inner) in plans {
         // A container of another axis meets its parent at its side nodes (ADR 0017) instead of border nodes.
         let sides = !inner.sides.is_empty();
@@ -42,7 +68,7 @@ fn ports_of(
         let Some(outer) = plans.get(area) else {
             continue;
         };
-        if !outer.ranks.iter().flatten().any(|id| id == container) {
+        if !held.contains(container.as_str()) {
             continue;
         }
         let first = inner.ranks.first();
@@ -65,15 +91,7 @@ fn ports_of(
             let element =
                 child_of(area, other, parent_of).or_else(|| outer.borders.get(edge).cloned());
             let Some(element) = element else { continue };
-            let neighbour = outer.chains.iter().find_map(|((a, b), dummies)| {
-                if a == container && *b == element {
-                    Some(dummies.first().unwrap_or(b).clone())
-                } else if *a == element && b == container {
-                    Some(dummies.last().unwrap_or(a).clone())
-                } else {
-                    None
-                }
-            });
+            let neighbour = chain_neighbour(&outer.chains, container, &element);
             let Some(neighbour) = neighbour else { continue };
             ports.far.insert(edge.clone(), element.clone());
             let side = if entering {
@@ -88,6 +106,35 @@ fn ports_of(
         out.insert(container.clone(), ports);
     }
     out
+}
+
+/// The element next to `container` on the first chain (in key order) that joins it to `element`, either way round: the
+/// chain's first dummy (or `element`) when the chain runs from `container`, its last dummy (or `element`) when it runs to
+/// it. Two lookups in place of a scan of all chains.
+fn chain_neighbour(
+    chains: &BTreeMap<(String, String), Vec<String>>,
+    container: &str,
+    element: &str,
+) -> Option<String> {
+    let forward = chains.get_key_value(&(container.to_string(), element.to_string()));
+    let backward = chains.get_key_value(&(element.to_string(), container.to_string()));
+    let ((a, b), dummies) = match (forward, backward) {
+        (Some(f), Some(r)) => {
+            if f.0 <= r.0 {
+                f
+            } else {
+                r
+            }
+        }
+        (Some(f), None) => f,
+        (None, Some(r)) => r,
+        (None, None) => return None,
+    };
+    if a == container && b == element {
+        Some(dummies.first().unwrap_or(b).clone())
+    } else {
+        Some(dummies.last().unwrap_or(a).clone())
+    }
 }
 
 /// The child of `area` that holds `node` (or `node` itself when it is a child), if any.
@@ -222,6 +269,8 @@ struct Area {
     /// element's edges towards that neighbour: an element with explicit ports (a region's border ports) is seen at them
     /// instead of its middle.
     fixed: BTreeMap<(u32, u32), f64>,
+    /// The ranks whose order changed since the crossings were last counted (`Model::crossings`).
+    changed: Vec<usize>,
 }
 
 impl Area {
@@ -266,16 +315,26 @@ impl Area {
         if !self.lane.is_empty() {
             order.sort_by_key(|&e| self.lane[e as usize]);
         }
+        if self.ranks[r] == order {
+            return;
+        }
         for (i, &e) in order.iter().enumerate() {
             self.pos[e as usize] = i as u32;
         }
         self.ranks[r] = order;
+        self.changed.push(r);
     }
 }
 
 /// All plans in numbers, so that the sweeps and counts look nothing up by name.
 struct Model {
     areas: Vec<Area>,
+    /// The crossings counted last, by area and by rank pair `r`, `r + 1` (`None`: to count again). A count reads only the two
+    /// ranks and the border ranks (or side nodes) of the containers standing in them, so a change of a rank invalidates its
+    /// two pairs and, when the area is a container, the pairs of its parent that its element stands in.
+    counted: Vec<Vec<Option<usize>>>,
+    /// By area: the area holding it as a container, with its element there.
+    parent_slot: Vec<Option<(usize, u32)>>,
 }
 
 impl Model {
@@ -547,7 +606,52 @@ impl Model {
 
     /// The crossings of all plans: between neighbouring ranks of every area, a container's edges counted at their
     /// sub-places.
-    fn crossings(&self) -> usize {
+    fn crossings(&mut self) -> usize {
+        // Invalidate what the changed ranks reach (and no more: a count that is not invalidated would be the same).
+        for a in 0..self.areas.len() {
+            let changed = std::mem::take(&mut self.areas[a].changed);
+            if changed.is_empty() {
+                continue;
+            }
+            for r in changed {
+                for pair in [r.wrapping_sub(1), r] {
+                    if let Some(c) = self.counted[a].get_mut(pair) {
+                        *c = None;
+                    }
+                }
+            }
+            if let Some((p, x)) = self.parent_slot[a] {
+                let r = self.areas[p].rank_of[x as usize] as usize;
+                for pair in [r.wrapping_sub(1), r] {
+                    if let Some(c) = self.counted[p].get_mut(pair) {
+                        *c = None;
+                    }
+                }
+            }
+        }
+        let mut scratch = Scratch::default();
+        let mut total = 0;
+        for a in 0..self.areas.len() {
+            for r in 0..self.areas[a].ranks.len().saturating_sub(1) {
+                let count = match self.counted[a][r] {
+                    Some(count) => count,
+                    None => {
+                        let count = self.pair_crossings(a, r, &mut scratch);
+                        self.counted[a][r] = Some(count);
+                        count
+                    }
+                };
+                total += count;
+            }
+        }
+        #[cfg(test)]
+        assert_eq!(total, self.crossings_uncached(), "stale cached crossings");
+        total
+    }
+
+    /// The crossings counted pair by pair from nothing (the reference of the cached count).
+    #[cfg(test)]
+    fn crossings_uncached(&self) -> usize {
         let mut scratch = Scratch::default();
         (0..self.areas.len())
             .map(|a| {
@@ -832,15 +936,23 @@ fn model_of(
             side,
             side_ports: !plan.sides.is_empty(),
             fixed: BTreeMap::new(),
+            changed: Vec::new(),
         });
         elem_index.push(index);
     }
-    // The containers' ports, in the numbers of both areas.
+    // The containers' ports, in the numbers of both areas. The first area (in key order) that holds an element in a rank.
+    // Only the containers that have ports are looked up (not every ranked id).
+    let mut holder: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, plan) in plans.values().enumerate() {
+        for id in plan.ranks.iter().flatten() {
+            if ports.contains_key(id.as_str()) {
+                holder.entry(id.as_str()).or_insert(i);
+            }
+        }
+    }
     for (container, p) in ports {
-        let (Some(&c), Some(parent)) = (
-            area_index.get(container),
-            parents_of(plans, container, &area_index),
-        ) else {
+        let (Some(&c), Some(&parent)) = (area_index.get(container), holder.get(container.as_str()))
+        else {
             continue;
         };
         let Some(&ce) = elem_index[parent].get(container) else {
@@ -870,19 +982,23 @@ fn model_of(
             .filter_map(|(e, f)| Some((*edge_index.get(e)?, *elem_index[parent].get(f)?)))
             .collect();
     }
-    Model { areas }
-}
-
-/// The index of the area that holds `container` as an element.
-fn parents_of(
-    plans: &LayeredPlans,
-    container: &str,
-    area_index: &BTreeMap<&String, usize>,
-) -> Option<usize> {
-    plans
+    let counted = areas
         .iter()
-        .find(|(_, plan)| plan.ranks.iter().flatten().any(|id| id == container))
-        .and_then(|(a, _)| area_index.get(a).copied())
+        .map(|a| vec![None; a.ranks.len().saturating_sub(1)])
+        .collect();
+    let mut parent_slot = vec![None; areas.len()];
+    for (p, area) in areas.iter().enumerate() {
+        for (x, c) in area.container.iter().enumerate() {
+            if let Some(c) = c {
+                parent_slot[*c] = Some((p, x as u32));
+            }
+        }
+    }
+    Model {
+        areas,
+        counted,
+        parent_slot,
+    }
 }
 
 /// The runs of the hierarchical sweep.
@@ -969,15 +1085,7 @@ pub fn hierarchical_sweep_margin(
             let Some(far) = child_of(area_name, other, parent_of) else {
                 continue;
             };
-            let neighbour = plan.chains.iter().find_map(|((p, q), dummies)| {
-                if p == element && *q == far {
-                    Some(dummies.first().unwrap_or(q).clone())
-                } else if *p == far && q == element {
-                    Some(dummies.last().unwrap_or(p).clone())
-                } else {
-                    None
-                }
-            });
+            let neighbour = chain_neighbour(&plan.chains, element, &far);
             let Some(&n) = neighbour.as_deref().and_then(|n| index.get(n)) else {
                 continue;
             };
@@ -1097,6 +1205,228 @@ mod tests {
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The cached crossing count equals the count from nothing after any sequence of rank changes and sweeps, on random
+    /// nested models (containers with border nodes, parallel sections, ties; empty ranks and single elements included).
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % bound.max(1)
+        }
+    }
+
+    fn random_area(areas: &mut Vec<Area>, rng: &mut Rng, edges: &mut u32, depth: usize) -> usize {
+        let me = areas.len();
+        let nranks = 1 + rng.next(4);
+        let (mut ranks, mut rank_of, mut pos) = (Vec::new(), Vec::new(), Vec::new());
+        let mut n = 0u32;
+        for r in 0..nranks {
+            let mut ids = Vec::new();
+            for i in 0..1 + rng.next(4) {
+                ids.push(n);
+                rank_of.push(r as u32);
+                pos.push(i as u32);
+                n += 1;
+            }
+            ranks.push(ids);
+        }
+        let n = n as usize;
+        let mut sections = Vec::new();
+        let (mut ends, mut begins) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+        let mut between = vec![Vec::new(); nranks.saturating_sub(1)];
+        for r in 0..nranks.saturating_sub(1) {
+            for _ in 0..rng.next(7) {
+                let u = ranks[r][rng.next(ranks[r].len())];
+                let l = ranks[r + 1][rng.next(ranks[r + 1].len())];
+                let k = sections.len() as u32;
+                sections.push((u, l, 1. + rng.next(3) as f64));
+                ends[l as usize].push(k);
+                begins[u as usize].push(k);
+                between[r].push(k);
+            }
+        }
+        // Some areas meet their parent at side nodes (ADR 0017) instead of border nodes: elements on a side, with a child.
+        let side_ports = rng.next(3) == 0;
+        let mut side = vec![None; n];
+        let mut side_child = vec![None; n];
+        if side_ports {
+            for x in 0..n {
+                side[x] = match rng.next(3) {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                };
+                if side[x].is_some() {
+                    side_child[x] = Some(rng.next(n) as u32);
+                }
+            }
+        }
+        areas.push(Area {
+            elems: (0..n).map(|i| format!("e{i}")).collect(),
+            container: vec![None; n],
+            ranks,
+            lane: Vec::new(),
+            rank_of,
+            pos,
+            sections,
+            ends,
+            begins,
+            between,
+            leaving: BTreeMap::new(),
+            entering: BTreeMap::new(),
+            far: BTreeMap::new(),
+            side,
+            side_child,
+            side_ports,
+            fixed: BTreeMap::new(),
+            changed: Vec::new(),
+        });
+        if depth > 0 {
+            for x in 0..n {
+                if rng.next(3) != 0 {
+                    continue;
+                }
+                let c = random_area(areas, rng, edges, depth - 1);
+                let r = areas[me].rank_of[x] as usize;
+                let (first, last) = (0, areas[c].ranks.len() - 1);
+                for leaving in [false, true] {
+                    let near = if leaving { r + 1 } else { r.wrapping_sub(1) };
+                    let Some(neighbours) = areas[me].ranks.get(near).cloned() else {
+                        continue;
+                    };
+                    let mut side: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+                    for _ in 0..rng.next(5) {
+                        let nb = neighbours[rng.next(neighbours.len())];
+                        let rank = if rng.next(5) == 0 {
+                            rng.next(areas[c].ranks.len())
+                        } else if leaving {
+                            last
+                        } else {
+                            first
+                        };
+                        let ids = areas[c].ranks[rank].clone();
+                        let b = ids[rng.next(ids.len())];
+                        let e = *edges;
+                        *edges += 1;
+                        side.entry(nb).or_default().push((e, b));
+                        let f = rng.next(n) as u32;
+                        areas[c].far.insert(e, f);
+                    }
+                    if leaving {
+                        areas[c].leaving = side;
+                    } else {
+                        areas[c].entering = side;
+                    }
+                }
+                areas[me].container[x] = Some(c);
+            }
+        }
+        me
+    }
+
+    fn shuffled(rng: &mut Rng, order: &[u32]) -> Vec<u32> {
+        let mut order = order.to_vec();
+        for i in (1..order.len()).rev() {
+            let j = rng.next(i + 1);
+            order.swap(i, j);
+        }
+        order
+    }
+
+    #[test]
+    fn the_cached_crossings_equal_the_count_from_nothing() {
+        for seed in 0..300u64 {
+            let mut rng = Rng(seed * 7919 + 1);
+            let mut areas = Vec::new();
+            let mut edges = 0;
+            random_area(&mut areas, &mut rng, &mut edges, 2);
+            let counted = areas
+                .iter()
+                .map(|a| vec![None; a.ranks.len().saturating_sub(1)])
+                .collect();
+            let mut parent_slot = vec![None; areas.len()];
+            for (p, area) in areas.iter().enumerate() {
+                for (x, c) in area.container.iter().enumerate() {
+                    if let Some(c) = c {
+                        parent_slot[*c] = Some((p, x as u32));
+                    }
+                }
+            }
+            let mut model = Model {
+                areas,
+                counted,
+                parent_slot,
+            };
+            assert_eq!(model.crossings(), model.crossings_uncached());
+            for step in 0..40 {
+                match rng.next(3) {
+                    0 => {
+                        let a = rng.next(model.areas.len());
+                        let r = rng.next(model.areas[a].ranks.len());
+                        let order = shuffled(&mut rng, &model.areas[a].ranks[r].clone());
+                        model.areas[a].set_rank(r, order);
+                    }
+                    1 => {
+                        let down = rng.next(2) == 0;
+                        model.sweep(0, down);
+                    }
+                    _ => {
+                        // Several changes between two counts, and a rank set to what it was.
+                        for _ in 0..1 + rng.next(4) {
+                            let a = rng.next(model.areas.len());
+                            let r = rng.next(model.areas[a].ranks.len());
+                            let same = model.areas[a].ranks[r].clone();
+                            let order = if rng.next(2) == 0 {
+                                same
+                            } else {
+                                shuffled(&mut rng, &same)
+                            };
+                            model.areas[a].set_rank(r, order);
+                        }
+                    }
+                }
+                assert_eq!(
+                    model.crossings(),
+                    model.crossings_uncached(),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+    }
+
+    /// The lookups that replaced scans: `chain_neighbour` against the scan of all chains it replaced, on random chains
+    /// (both directions of one pair, equal ends, empty dummies, no chain at all).
+    #[test]
+    fn the_chain_neighbour_lookup_equals_the_scan_of_all_chains() {
+        let mut rng = Rng(77);
+        for _ in 0..2000 {
+            let names = ["a", "b", "c", "d"];
+            let mut chains: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+            for _ in 0..rng.next(7) {
+                let (x, y) = (names[rng.next(4)], names[rng.next(4)]);
+                let dummies = (0..rng.next(3)).map(|i| format!("{x}{y}{i}")).collect();
+                chains.insert((x.to_string(), y.to_string()), dummies);
+            }
+            for container in names {
+                for element in names {
+                    let old = chains.iter().find_map(|((a, b), dummies)| {
+                        if a == container && b == element {
+                            Some(dummies.first().unwrap_or(b).clone())
+                        } else if a == element && b == container {
+                            Some(dummies.last().unwrap_or(a).clone())
+                        } else {
+                            None
+                        }
+                    });
+                    assert_eq!(chain_neighbour(&chains, container, element), old);
+                }
+            }
+        }
     }
 
     /// A root area with a container C (two inner nodes c1, c2 leaving by border nodes) and two targets x, y: the border

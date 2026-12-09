@@ -582,7 +582,7 @@ Steps (a) to (c) change no data structure's layout; (d) and (e) do.
   it is asserted equal to `restrict`, in release the refresh declines instead: any deferred patch since the drawing that `plan` did not read, such as
   `changeEdges` or memberships, sets `Pending::unread`, and the whole graph is restricted again) and does one layout. A change takes no rollback copy where nothing can refuse it after the edit. Refused: the
   undo log restores graph and tables, session, log and published revision unchanged (`REFUSE_AFTER_EDIT`-style hook, tests in
-  `patch/bounded_tests.rs`). Still copied: a patch of another shape (removed or moved nodes, changed ends, memberships, ports, buses), a `full_graph`
+  `patch/bounded_tests.rs`). #477 added removals (with subtrees and their edges), moves, `changeEdges` and memberships to the shapes `plan` takes; memberships and every shape `plan` declines set `Pending::unread`, the rest are refreshed from the writes (`refresh_view`). Still copied: a patch with ports or buses to prune, a move beside a removal, a subtree deeper than 8 levels, a `full_graph`
   that a reader or a cache holds (the shared store writes beside the revision unless the host sets the take-out), and a `queryWrite` whose delete
   query leaves the query views holding the graph. Not done: the chunked `full_graph` shared between revisions, and the layout of the view, which
   stays O(view). **The graph is assumed valid:** `plan` and the pre-check of `queryWrite` (`check_patch_ids`) read only what a patch touches, so the
