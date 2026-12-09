@@ -189,6 +189,13 @@ fn a_bounded_session_that_edits_in_place_answers_as_one_that_copies() {
             fast.verify_graph_ids()
                 .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {request}"));
             if step % 7 == 6 {
+                // The counts of ids with content that the graph lacks (`payload` carries them) follow the removals.
+                let probe = json!({"op": "payload", "set": {"nodes": {format!("zz{step}"): {"uid": 0}}}, "scene": false});
+                assert_eq!(
+                    fast.run_value(&probe),
+                    run_whole(&mut whole, &probe),
+                    "seed {seed} step {step}: payload"
+                );
                 assert_eq!(
                     state(&mut fast),
                     state(&mut whole),
@@ -641,4 +648,26 @@ fn a_loaded_graph_is_validated_before_it_is_edited_in_place() {
     }
     assert_eq!(crate::patch::bounded_edits(), taken + 2);
     assert_eq!(state(&mut fast), state(&mut whole));
+}
+
+/// Removed nodes that had content are ids with content that the graph lacks: `unknownNodes` counts them after an in-place removal
+/// as after a copying one.
+#[test]
+fn removed_nodes_with_content_are_counted_as_unknown() {
+    let mut fast = session(60, 20, 5);
+    let mut whole = session(60, 20, 5);
+    let warm = json!({"op": "patch", "patch": clean("w0", "r1"), "layout": "now", "scene": false});
+    fast.run_value(&warm);
+    run_whole(&mut whole, &warm);
+    let set = json!({"op": "payload", "set": {"nodes": {"n0": {"x": 1}}}, "scene": false});
+    assert_eq!(fast.run_value(&set), run_whole(&mut whole, &set));
+    let taken = crate::patch::bounded_edits();
+    let remove = json!({"op": "change", "scene": false, "patch": {"removeNodes": ["n3", "n6"]}});
+    assert_eq!(fast.run_value(&remove), run_whole(&mut whole, &remove));
+    assert_eq!(crate::patch::bounded_edits(), taken + 1, "in place");
+    let probe = json!({"op": "payload", "set": {"nodes": {"n9": {"x": 1}}}, "scene": false});
+    let a = fast.run_value(&probe);
+    let b = run_whole(&mut whole, &probe);
+    assert_eq!(a, b);
+    assert_eq!(a["unknownNodes"], 2, "{a}");
 }

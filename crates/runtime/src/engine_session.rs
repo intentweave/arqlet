@@ -2246,6 +2246,7 @@ impl EngineSession {
                     unknown,
                     &ids,
                     &applied.staged.nodes_added,
+                    &applied.staged.removed,
                     &applied.staged.edges_added,
                     &applied.staged.edges_dropped,
                 );

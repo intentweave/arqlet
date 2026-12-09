@@ -783,18 +783,29 @@ impl Content {
 
     /// ADR 0041 step e: keeps the count of ids with content that the graph lacks over a patch applied in place: `before` was kept for
     /// the graph before, `ids` describe the graph after. An added node or edge that has content is no longer lacking, a removed
-    /// edge that has content now is. (Without a kept count nothing is kept: the next summary counts, as for any new graph.)
+    /// edge that has content now is, and so is a removed node (with its subtree) that has content. (Without a kept count nothing is kept: the next summary counts, as for any new graph.)
     pub(crate) fn carry_unknown(
         &mut self,
         before: Option<(usize, usize)>,
         ids: &GraphIds,
         nodes_added: &[String],
+        nodes_removed: &BTreeSet<String>,
         edges_added: &[String],
         edges_removed: &[String],
     ) {
         let Some((nodes, edges)) = before else { return };
         let had = |side: &Arc<Side>, list: &[String]| list.iter().filter(|id| side.has(id)).count();
-        let nodes = nodes.saturating_sub(had(&self.nodes, nodes_added));
+        // An id removed and added again in one patch was in the graph before and is after: it changes nothing.
+        let added: Vec<String> = nodes_added
+            .iter()
+            .filter(|id| !nodes_removed.contains(*id))
+            .cloned()
+            .collect();
+        let gone = nodes_removed
+            .iter()
+            .filter(|id| self.nodes.has(id) && !nodes_added.contains(id))
+            .count();
+        let nodes = (nodes + gone).saturating_sub(had(&self.nodes, &added));
         let edges =
             (edges + had(&self.edges, edges_removed)).saturating_sub(had(&self.edges, edges_added));
         self.unknown.set(ids, nodes, edges);
