@@ -276,6 +276,37 @@ lens's groups in full, the hierarchy key and the hierarchy's shape. Only the 128
   reads of a lens view to work from it. Not done: a result key by content (a graph sent again is a new graph and misses); a hit across lens views of one source; caching for `positionsOnly`
   separately (it shares the entry).
 
+### 12. Derived data per revision: the hierarchy index and the shared result cache (addendum, #513 step 2; provisional)
+
+Measured in section 11: the hierarchy is 30 to 47 % of a lens's first picture, and `focus`/`carry` build it again on every request (about 4 s of 6 s at 1M). Section 11's result cache
+is per session, so two views of one lens each build and each cache. Decided by the owner (2026-12-09): the hierarchy index is **derived data attached to the revision** of the canonical
+graph, the result cache moves there, and the snapshot may carry both. This section is the design; [ADR 0041](0041-revisions-as-versions.md) (section 4: caches belong to the revision, readers never wait,
+the `Arc` is the sharing) is the frame it follows.
+
+- **Where it lives.** One `RevisionDerived` per revision of the graph, behind an `Arc`, beside the `Arc<Graph>` it describes and never inside `Graph` (layout must never change the canonical graph; `Graph`, `Snapshot`
+  and their bytes are untouched). A `Source` holds the one of its current graph (made lazily, replaced when the graph changes, `graph_version`) and hands it to its lens views with the graph; an overview session
+  that is given a graph of its own (an engine session, a one-off request) makes its own. Two parts, each behind its own lock that is held for a lookup or an insert, never across a build or a layout (readers never wait for a build; two readers
+  that want the same entry may both build it, the first insert wins, and the results are identical because the build is a pure function of its key):
+  1. the **hierarchy index**: per lens, the graph with its groups (`Grouped`), the *base* hierarchy (`overview::hierarchy` of that graph: parents, children, links, edges, before communities, satellites and places) and the *fresh* hierarchy (the base after communities and satellites,
+     the same `Arc` when both are off). A request that continues from places (`focus`, `carry`, `expand`) clones the base and gives it to `clusters_by_id`, instead of reading the graph, adding the groups, hashing every id and counting every link again; a request without places
+     takes the fresh hierarchy as it is. Not in the index: anything that depends on places, the work budget (a hierarchy whose clustering was not complete is not stored) or the request.
+  2. the **result cache** of section 11, unchanged in its key, bound (4 entries, 256 MiB estimated, least recently used first), `refines` and version behaviour: it moves from the session to the revision, so that views of one lens (and views of different lenses whose requests are
+     the same to the layout) share a result. The version check still runs before the cache is asked, and the session's own state after a hit is still the one after a miss.
+- **The key.** The revision (the object itself: another graph is another `RevisionDerived`, so a result or a hierarchy can never be served for a graph it was not made on) and, inside it, the lens in canonical form (#475): the hierarchy key, which holds the digest (length and hash of the canonical text) of the lens's
+  groups, `compressGroups`, `hubs` and the cluster options; the base is keyed by the groups and `compressGroups` alone. The result cache's key is as in section 11. As before only a digest of the groups is compared (a collision, about 2^-64 per pair of lenses, would serve a wrong hierarchy; the same risk the session's own key already had).
+- **Sharing and memory.** The views hold the index by `Arc` clone, so a lens opened by ten views is held once, and a view's `memory` leaves out what it shares: the derived data is counted once, with the source (`parts.derived`: `hierarchyIndex`, `resultCache`), and in a session that owns its derived data, in the session's `overview` part as before.
+  The index is bounded (4 lenses, least recently used first; the bound is a constant, no host option yet); the results by section 11's bound.
+- **A patch, and a revision that moves.** A *content-only* revision (the graph is the same object: `graph_version` unchanged) keeps the index and **drops the results** (section 11 drops them for any revision, and that guarantee is kept; the overview reads no content, so the results would still be right, which a
+  later step may use). A revision that *changes the graph* (`patch`, `payload` of structure, `diff`, `import`, `load`, a write through `queryWrite`) makes a new `RevisionDerived`: the index is rebuilt lazily by the next request that needs it (on its first use, at the cost of today's build, once for all views). **Not built:**
+  carrying the index over a structural patch (an incremental update of parents, children, links and subtree sizes for the changed nodes). It is cheap only for appends of leaves into an existing container; every other patch moves links, and an update would have to prove byte identity with a rebuild for every patch kind
+  (ADR 0041's `carry` rule: where the carry cannot be shown exact, the cache stays empty and the first reader builds it). So the rule today is "rebuild lazily"; a leaf-append carry is a later step with its own tests. A view that is behind its source keeps the old revision's `Arc` (and so the old index) until it catches up; it never reads the new one.
+- **The snapshot.** `exportLenses({full: true, derived: {...}})` puts an optional `derived` object beside `source`, `lenses` and `views` of the lens set; without the option the set is byte-identical to today's. `derived` holds
+  `engine` (`ENGINE_VERSION`), `digest` (the source's `source_digest`), `revision`, `index` (per lens: its key, the groups' nodes, the positions of the resolved edges, the parents, the links, the cluster ids: columns, not objects, and no ids of the graph) and `pictures` (cache entries: the key of
+  section 11, the result of the layout phase of a request with a **node budget** (default 2000 nodes; a whole large overview only when `pictures: {whole: true}` asks)). `openSource({lensSet})` checks `derived.engine` against the engine's and `derived.digest` against the digest of the graph it just opened, and each index against its own
+  key's shape (counts of nodes and edges); if any check fails it **discards the derived data and says so** (`derivedDiscarded: {reason}` in the answer; the views are still restored from their drawings, which the existing checks cover), never applying it, and a set with no `derived` opens as before.
+  A picture is served only when the request that arrives computes the key it was stored under, so a stale or foreign picture is a miss, not a wrong answer.
+- **Not decided here:** an incremental carry over structural patches (above); sharing the per-node arrays of the answer (11 to 24 % of a first picture, a second floor); a storage adapter's own persistence of the index (#446).
+
 ## Provisional and open
 
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.

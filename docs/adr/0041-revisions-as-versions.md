@@ -313,6 +313,10 @@ struct ReadCaches {                       // inside Revision
   per revision once. `revision_key` (the host's key bound to a `Weak<Graph>`) becomes a field of the revision it names, and the `Shell`
   machinery that preserved the `Arc` identity for the `Weak` is not needed.
 
+**Derived overview data (addendum, [ADR 0034](0034-overview-lenses.md) section 12, #513).** The overview's hierarchy index and result cache are derived data of the same kind: an `Arc<RevisionDerived>` next to the `Arc<Graph>` of
+the revision (a source holds the one of its current graph, a lens view clones the `Arc`), a new one for every revision that changes the graph, kept (index) or emptied (results) across a content-only revision, counted once in the memory of the
+source, and carried in an opt-in field of the lens-set snapshot that is checked against the source digest and the engine version on load. It is a slot, not a change of `Revision`.
+
 ## 5. What it fixes, and what it costs
 
 **#491 (reads wait).** A read takes the published revision in nanoseconds and never waits for a writer, for another read, or for a build it
