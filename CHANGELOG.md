@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Source cache views: a lighter controller resync (#403, provisional).** `cache.view(id).refresh()` no longer hands the controller the
+  whole `exportSnapshot()` (an export, a parse and a `load` back into the same session) when the session's change log covers the gap
+  since the controller last took a revision: the controller draws again from the shared session (`controller.resync()`). The
+  hand-over took 9 %, 31 % and 45 % of a refresh at 10k, 100k and 1M nodes (85 ms, 3.6 s, 43 s on a heavily loaded machine) and
+  now 6 ms, 22 ms and 97 ms (`benchmarks/results/controller-resync-20261210.md`). A gap in the log, an import, a load or a recovery
+  still hand over the snapshot; `cache.view(id, {resync: 'snapshot'})` always does. `refresh()` answers `resync: 'log' | 'snapshot'`.
+  Stale steps stay stale (tests `cache-view-resync.test.mjs`).
+
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id
   tables, applied in place with an undo log, and the restricted view is refreshed from the writes. A deferred patch costs microseconds,
