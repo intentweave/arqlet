@@ -15,4 +15,9 @@ description = "Provisional: the neutral part of the Arqlet Cypher query layer (A
 
 # No dependency of its own (ADR 0021, item 12). `arqlet-model` may be added for `PortableMath` and the graph part; no
 # layout, routing, scene, view, topology, ELK, reference or runtime crate, ever (`tools/check-query-isolation.mjs`).
+# Off by default: `one_sided_shortest_reference`, the one-sided search the tests and the benchmark of #429 compare against.
+# Not part of the supported surface; it adds no dependency.
+[features]
+test-hooks = []
+
 [dependencies]

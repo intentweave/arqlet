@@ -192,6 +192,9 @@ fn applicable(case: &Case) -> Vec<(&'static str, Tweak, Cmp)> {
     if case.get(FILTER) != "redundant" {
         out.push(("redundant-where", t(&|t| t.extra_where = true), Cmp::Same));
     }
+    if matches!(pat, "shortest" | "allshortest") && case.get(END) == "bound" {
+        out.push(("end-in-where", t(&|t| t.end_in_where = true), Cmp::Same));
+    }
     if matches!(proj, "count" | "countby") && case.get(DISTINCT) == "yes" {
         out.push(("count-node-vs-id", t(&|t| t.count_node = true), Cmp::Same));
     }

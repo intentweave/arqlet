@@ -575,6 +575,21 @@ Steps (a) to (c) change no data structure's layout; (d) and (e) do.
   (`next_selection`, `restrict`) with no scan of the source; `full_graph` is a chunked graph shared between revisions; `stage_bounded` and its clone go.
   Comes after (d) (owner's order). The one step that changes view logic, not only storage; it must give the same selection as the rescan for every write (the existing deferred and
   immediate twin tests), with `limit` rules unchanged. Gate: fingerprints of bounded views, the bounded-edits sweep.
+  **Status (2026-12-09, #487, provisional): the in-place half is built, without waiting for (d).** For a bounded session whose `full_graph` nothing else
+  holds (`Arc` strong count 1, the query cache's hold on the source counted), `patch`, `change` and `queryWrite` edit `full_graph` in place
+  (`crates/runtime/src/patch/bounded.rs`: `plan` judges the patch through the id tables, `apply` edits and keeps an undo log, `revert` undoes it);
+  a deferred patch stays at O(change); the immediate layout refreshes the restricted view from the writes (`refresh_view`; under `#[cfg(test)]`
+  it is asserted equal to `restrict`, in release the refresh declines instead: any deferred patch since the drawing that `plan` did not read, such as
+  `changeEdges` or memberships, sets `Pending::unread`, and the whole graph is restricted again) and does one layout. A change takes no rollback copy where nothing can refuse it after the edit. Refused: the
+  undo log restores graph and tables, session, log and published revision unchanged (`REFUSE_AFTER_EDIT`-style hook, tests in
+  `patch/bounded_tests.rs`). Still copied: a patch of another shape (removed or moved nodes, changed ends, memberships, ports, buses), a `full_graph`
+  that a reader or a cache holds (the shared store writes beside the revision unless the host sets the take-out), and a `queryWrite` whose delete
+  query leaves the query views holding the graph. Not done: the chunked `full_graph` shared between revisions, and the layout of the view, which
+  stays O(view). **The graph is assumed valid:** `plan` and the pre-check of `queryWrite` (`check_patch_ids`) read only what a patch touches, so the
+  rest of the whole graph must have passed `validate`. `load` and `load_text` do not validate `fullGraph`, so the session records the graph they
+  brought in (`unvalidated`) and takes the copying path, which validates, for the first write; the graph that path makes is trusted. Not run for this
+  step: the fingerprint comparison of bounded views and the bounded-edits sweep (the gate above); the twin tests stand in for the first.
+  Numbers: `benchmarks/results/write-bounded-20261209.md`.
 
 - **(b2) The batch writer (#493).** `begin`, `write`, `commit`, `abort` and the net change (section 6). It can come right after (b): it needs only the
   sole-owner in-place path of #474 with its undo log (extended to a series of writes, layout deferred) and the net-change computation. Readers read the

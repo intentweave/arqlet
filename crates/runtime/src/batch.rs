@@ -31,6 +31,9 @@
 //! - `commit` `{layout?, scene?}`: refused (the batch stays open) when the session's revision or content revision is not the one
 //!   `begin` saw ("Stale batch") or when the net patch is refused by the patch path. A batch whose net change is empty makes no
 //!   revision. Answers the answer of `change` and `batch: {committed, startRevision, revision, writes, net}`.
+//!   With `timings: true` (and a clock installed) the commit's top-level `timings` also has `batchNet` and `batchChange`: the
+//!   time of the net change and of the change, in ms. Wall clock, provisional and non-deterministic (native and WASM differ);
+//!   without the flag the answer has no `timings`, so answers stay identical across platforms.
 //! - `abort`: answers `{ok, batch: {aborted, writes}}`.
 //! - `properties` `{merge: {nodes: {id: P}, edges: {id: P}}}` (outside a batch): the **bulk property patch**, one content
 //!   revision and one log group, no layout and no structure change.
