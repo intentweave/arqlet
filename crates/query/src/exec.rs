@@ -706,7 +706,7 @@ impl Run<'_> {
         if steps.saturating_add(n) > self.budget.get() {
             let at = self.budget.get().saturating_add(1);
             self.steps.set(at);
-            self.over_steps.set(self.nested.get() == 0);
+            self.over_steps.set(self.partial || self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {at} steps (the work budget is {})",
                 self.budget.get()
@@ -1581,7 +1581,7 @@ impl Run<'_> {
         let steps = self.steps.get().saturating_add(n as u64);
         self.steps.set(steps);
         if steps > self.budget.get() {
-            self.over_steps.set(self.nested.get() == 0);
+            self.over_steps.set(self.partial || self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {steps} steps (the work budget is {})",
                 self.budget.get()
@@ -2209,7 +2209,7 @@ impl Run<'_> {
         let truncated = self.truncated.get();
         self.over_steps.set(false);
         let first = match self.rows_from(plan, start, found.clone(), main) {
-            Err(e) if self.over_steps.get() && self.nested.get() == 0 => e,
+            Err(e) if self.over_steps.get() => e,
             other => return other,
         };
         let allowance = if truncated {
@@ -2227,12 +2227,14 @@ impl Run<'_> {
             self.budget.set(allowance);
             self.truncated.set(truncated);
             self.over_steps.set(false);
+            // Each probe starts as a run of its own: what an `EXISTS` learned in another probe must not change its steps.
+            self.exists_sets.borrow_mut().clear();
             match self.rows_from(plan, start, found[..mid].to_vec(), main) {
                 Ok(rows) => {
                     best = Some((rows, self.steps.get(), mid));
                     lo = mid + 1;
                 }
-                Err(_) if self.over_steps.get() && self.nested.get() == 0 => hi = mid,
+                Err(_) if self.over_steps.get() => hi = mid,
                 Err(e) => return Err(e),
             }
         }
@@ -6387,7 +6389,7 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_that_runs_out_inside_an_exists_is_no_cut_of_the_step() {
+    fn a_budget_that_runs_out_inside_an_exists_cuts_the_step_that_evaluates_it() {
         use crate::plan::Exists;
         let graph = Gen::complete(8);
         // `MATCH (a)-[r*1..3 {w: EXISTS { (a)-->() }}]->(b) RETURN count(*)`, the test evaluated by the step's own filter.
@@ -6426,27 +6428,24 @@ mod tests {
             }],
         };
         let params = BTreeMap::new();
-        let (mut cut, mut error) = (0, 0);
+        // #424: the budget that runs out inside the test is a cut of the step that evaluates it, as one in the step itself:
+        // never the error, and a larger budget never gives fewer rows (the count of a cut answer only grows).
+        let mut cut = 0;
+        let mut last = 0i64;
         for max_steps in 9..300 {
             let limits = Limits {
                 max_steps,
                 ..Limits::default()
             };
-            if execute(&plan, &graph, &params, limits).is_ok() {
-                continue;
-            }
-            match execute_partial(&plan, &graph, &params, limits) {
-                Ok((_, truncated)) => {
-                    assert!(truncated);
-                    cut += 1;
-                }
-                Err(e) => {
-                    assert_eq!(e.class, crate::ErrorClass::Limit);
-                    error += 1;
-                }
-            }
+            let (rows, truncated) = execute_partial(&plan, &graph, &params, limits).unwrap();
+            let n = match &rows.rows[0][0] {
+                Value::Int(n) => *n,
+                other => panic!("count {other:?}"),
+            };
+            assert!(n >= last, "budget {max_steps}: {n} after {last}");
+            last = n;
+            cut += usize::from(truncated);
         }
-        // Some budgets run out in the step itself (a cut), others inside the test it evaluates (the error as before).
-        assert!(cut > 0 && error > 0, "cut {cut}, error {error}");
+        assert!(cut > 0, "no budget cut the answer");
     }
 }
