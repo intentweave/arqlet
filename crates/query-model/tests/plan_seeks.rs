@@ -383,7 +383,7 @@ fn steps_and_text(query: &str) -> (u64, String) {
 }
 
 #[test]
-fn union_branches_take_the_fast_paths_and_optional_never_goes_breadth_first() {
+fn union_branches_take_the_fast_paths_and_optional_goes_breadth_first_for_one_step() {
     let reach = "MATCH (a {id: 'n0'})-[*1..9]->(b) RETURN count(DISTINCT b) AS c";
     let (main_steps, main_text) = steps_and_text(reach);
     assert!(main_text.contains("breadth-first reach"), "{main_text}");
@@ -404,21 +404,28 @@ fn union_branches_take_the_fast_paths_and_optional_never_goes_breadth_first() {
         "{union_steps} against {main_steps}"
     );
 
-    // `OPTIONAL MATCH` runs its step as a walk, and says so; the same step costs far more steps.
+    // `OPTIONAL MATCH` whose pattern is that one step goes breadth first (#411): the same step costs what it does outside.
     let optional =
         "MATCH (a {id: 'n0'}) OPTIONAL MATCH (a)-[*1..9]->(b) RETURN count(DISTINCT b) AS c";
     let (optional_steps, optional_text) = steps_and_text(optional);
     assert!(
-        optional_text.contains("inside OPTIONAL MATCH a step is never breadth first"),
+        optional_text.contains("breadth-first reach"),
         "{optional_text}"
     );
     assert!(
-        !optional_text.contains("breadth-first reach"),
-        "{optional_text}"
-    );
-    assert!(
-        optional_steps > 3 * main_steps,
+        optional_steps < 3 * main_steps,
         "{optional_steps} against {main_steps}"
+    );
+    // A step that something after it observes (here the number of paths) walks, and says so.
+    let walking = "MATCH (a {id: 'n0'}) OPTIONAL MATCH (a)-[*1..9]->(b) RETURN count(b) AS c";
+    let (walking_steps, walking_text) = steps_and_text(walking);
+    assert!(
+        walking_text.contains("path walk (edge-unique DFS)"),
+        "{walking_text}"
+    );
+    assert!(
+        walking_steps > 3 * main_steps,
+        "{walking_steps} against {main_steps}"
     );
 
     // `EXISTS` is its own mode: breadth first by its own decision.

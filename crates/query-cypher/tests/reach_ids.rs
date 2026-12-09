@@ -186,9 +186,18 @@ fn only_the_breadth_first_path_fits_a_small_budget_on_a_dense_graph() {
         let e = rows(&store, &slow, small).unwrap_err();
         assert_eq!(e.class, ErrorClass::Limit, "{slow}");
     }
+    // The ids of the end nodes, each once (#411): breadth first, in the order of the search.
+    let q = query(
+        "",
+        1,
+        Some(8),
+        "out",
+        "RETURN collect(DISTINCT id(b)) AS ids",
+        false,
+    );
+    assert!(rows(&store, &q, small).is_ok(), "{q}");
     // Shapes in which the order or the number of rows shows keep the walk.
     for tail in [
-        "RETURN collect(DISTINCT id(b)) AS ids",
         "WITH id(b) AS i ORDER BY i RETURN collect(i) AS ids",
         "RETURN id(b) AS i",
     ] {
@@ -375,4 +384,124 @@ fn at_the_step_limit_the_partial_answer_is_what_was_found_and_the_default_is_the
     };
     assert_eq!(all.len(), 8);
     assert!(ids.iter().all(|i| all.contains(i)));
+}
+
+/// #411: the rows as sorted text, the lists inside them sorted (the order of a `collect` is the plan's business).
+fn canonical(rows: Vec<Vec<Value>>) -> Vec<String> {
+    let mut out: Vec<String> = rows
+        .into_iter()
+        .map(|mut row| {
+            for cell in &mut row {
+                if let Value::List(items) = cell {
+                    items.sort_by_key(|v| format!("{v:?}"));
+                }
+            }
+            format!("{row:?}")
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn shortest_paths_with_a_free_end_equal_the_search_per_pair_of_nodes() {
+    let mut compared = 0;
+    for seed in 0..8u64 {
+        let store = Random::new(seed + 900, 8, 4 + 2 * seed as u32);
+        for selector in ["shortestPath", "allShortestPaths"] {
+            for rel in [
+                "-[:K*..3]->",
+                "<-[:K|L*0..3]-",
+                "-[*..4]-",
+                "-[*0..]->",
+                "<-[*]-",
+            ] {
+                let tail = "RETURN a.id AS s, b.id AS v, length(p) AS l, [e IN relationships(p) | id(e)] AS es";
+                let tail3 = if selector == "shortestPath" {
+                    "RETURN a.id AS s, b.id AS v, length(p) AS l"
+                } else {
+                    tail
+                };
+                for (free, pair) in [
+                    (
+                        format!("MATCH p = {selector}((a){rel}(b)) {tail}"),
+                        format!("MATCH (a) MATCH (b) MATCH p = {selector}((a){rel}(b)) {tail}"),
+                    ),
+                    (
+                        format!("MATCH p = {selector}((a {{id: 'n1'}}){rel}(b:b)) {tail}"),
+                        format!(
+                            "MATCH (a {{id: 'n1'}}) MATCH (b:b) MATCH p = {selector}((a){rel}(b)) {tail}"
+                        ),
+                    ),
+                    // Searched from the bound end: `shortestPath` may then keep another of the paths of the same length
+                    // (the language does not say which), so its edges are left out of the comparison.
+                    (
+                        format!("MATCH p = {selector}((a){rel}(b {{id: 'n2'}})) {tail3}"),
+                        format!(
+                            "MATCH (a) MATCH (b {{id: 'n2'}}) MATCH p = {selector}((a){rel}(b)) {tail3}"
+                        ),
+                    ),
+                ] {
+                    let got = rows(&store, &free, Limits::default())
+                        .unwrap_or_else(|e| panic!("{free}: {e}"));
+                    let want = rows(&store, &pair, Limits::default())
+                        .unwrap_or_else(|e| panic!("{pair}: {e}"));
+                    assert_eq!(canonical(got), canonical(want), "seed {seed}: {free}");
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 8 * 2 * 5 * 3);
+}
+
+#[test]
+fn a_pattern_written_from_its_pinned_right_end_equals_the_mirrored_one() {
+    for seed in 0..8u64 {
+        let store = Random::new(seed + 950, 8, 4 + 2 * seed as u32);
+        for (right, left) in [
+            (
+                "MATCH (b)<-[:K*1..3]-(a {id: 'n1'}) RETURN a.id AS s, count(DISTINCT b.id) AS n",
+                "MATCH (a {id: 'n1'})-[:K*1..3]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n",
+            ),
+            (
+                "MATCH (a)-[:K|L*0..3]->(b {id: 'n2'}) RETURN DISTINCT a.id AS s",
+                "MATCH (b {id: 'n2'})<-[:K|L*0..3]-(a) RETURN DISTINCT a.id AS s",
+            ),
+            (
+                "MATCH (a)-[r:K]->(b:b {id: 'n2'}) RETURN a.id AS s, b.id AS v",
+                "MATCH (b:b {id: 'n2'})<-[r:K]-(a) RETURN a.id AS s, b.id AS v",
+            ),
+        ] {
+            let got =
+                rows(&store, right, Limits::default()).unwrap_or_else(|e| panic!("{right}: {e}"));
+            let want =
+                rows(&store, left, Limits::default()).unwrap_or_else(|e| panic!("{left}: {e}"));
+            assert_eq!(canonical(got), canonical(want), "seed {seed}: {right}");
+        }
+    }
+}
+
+#[test]
+fn a_step_in_optional_match_and_collect_distinct_equal_the_path_walk() {
+    for seed in 0..8u64 {
+        let store = Random::new(seed + 970, 9, 3 + 2 * seed as u32);
+        for (l, r) in [("-", "->"), ("<-", "-"), ("-", "-")] {
+            for hops in ["*1..3", "*0..4", "*"] {
+                let fast = format!(
+                    "MATCH (a) OPTIONAL MATCH (a){l}[{hops}]{r}(b) WHERE b.w IS NOT NULL OR true \
+                     RETURN a.id AS s, count(DISTINCT b.id) AS n, collect(DISTINCT b.id) AS l"
+                );
+                let walk = format!(
+                    "MATCH (a) OPTIONAL MATCH (a){l}[r{hops}]{r}(b) WHERE size(r) >= 0 \
+                     RETURN a.id AS s, count(DISTINCT b.id) AS n, collect(DISTINCT b.id) AS l"
+                );
+                let got = rows(&store, &fast, Limits::default())
+                    .unwrap_or_else(|e| panic!("{fast}: {e}"));
+                let want = rows(&store, &walk, Limits::default())
+                    .unwrap_or_else(|e| panic!("{walk}: {e}"));
+                assert_eq!(canonical(got), canonical(want), "seed {seed}: {fast}");
+            }
+        }
+    }
 }

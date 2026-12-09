@@ -102,7 +102,9 @@ impl Cx<'_> {
                     let how = match mode {
                         Mode::Rows => self.scan_form(*slot, label, props, filter),
                         // `apply_op` scans with no `WHERE` fused in.
-                        Mode::Optional | Mode::OptionalReach => self.scan_form(*slot, label, props, None),
+                        Mode::Optional | Mode::OptionalReach => {
+                            self.scan_form(*slot, label, props, None)
+                        }
                         Mode::Exists => "full scan (no seek inside EXISTS)".to_string(),
                     };
                     let _ = writeln!(
@@ -168,13 +170,9 @@ impl Cx<'_> {
                 Op::Optional(inner) => {
                     let _ = writeln!(out, "{ind}Optional");
                     match crate::exec::optional_reach_plan(plan, i, inner) {
-                        Some((sub, _)) => self.ops_upto(
-                            &sub,
-                            inner.len(),
-                            depth + 1,
-                            out,
-                            Mode::OptionalReach,
-                        ),
+                        Some((sub, _)) => {
+                            self.ops_upto(&sub, inner.len(), depth + 1, out, Mode::OptionalReach)
+                        }
                         None => {
                             let sub = Plan {
                                 slots: plan.slots,

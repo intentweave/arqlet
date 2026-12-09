@@ -419,7 +419,8 @@ impl Run<'_> {
                 Op::Expand(x) if self.partial && main => {
                     let first = !self.truncated.get();
                     self.edge_slot.set(edge.map(|(slot, _)| slot));
-                    self.edge_shared.set(edge.is_some() && edge_rest_reads_only(plan, i, edge));
+                    self.edge_shared
+                        .set(edge.is_some() && edge_rest_reads_only(plan, i, edge));
                     let out = self.expand_partial(x, rows, reach);
                     self.edge_slot.set(None);
                     self.edge_shared.set(false);
@@ -3840,8 +3841,7 @@ fn decide_rest(
                             // language leaves open without an `ORDER BY`. Only the id: the first of two equal values of
                             // different kinds is the one that stays, and ids are strings.
                             AggFunc::Collect => a.arg.as_ref().is_some_and(|e| {
-                                is_end_id(e, end)
-                                    || matches!(e, Expr::Slot(s) if ids.contains(s))
+                                is_end_id(e, end) || matches!(e, Expr::Slot(s) if ids.contains(s))
                             }),
                             _ => false,
                         }
@@ -3941,9 +3941,7 @@ pub(crate) fn optional_reach_plan(plan: &Plan, i: usize, inner: &[Op]) -> Option
     let k = inner
         .iter()
         .position(|o| matches!(o, Op::Expand(x) if x.hops.is_some()))?;
-    let shape = inner[..k]
-        .iter()
-        .all(|o| matches!(o, Op::CheckNode { .. }))
+    let shape = inner[..k].iter().all(|o| matches!(o, Op::CheckNode { .. }))
         && inner[k + 1..].iter().all(|o| {
             matches!(o, Op::Filter(_))
                 || matches!(o, Op::Project { items, distinct: false }
