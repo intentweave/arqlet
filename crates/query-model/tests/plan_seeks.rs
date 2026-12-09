@@ -383,7 +383,7 @@ fn steps_and_text(query: &str) -> (u64, String) {
 }
 
 #[test]
-fn union_branches_take_the_fast_paths_and_optional_never_goes_breadth_first() {
+fn union_branches_take_the_fast_paths_and_optional_goes_breadth_first_for_one_step() {
     let reach = "MATCH (a {id: 'n0'})-[*1..9]->(b) RETURN count(DISTINCT b) AS c";
     let (main_steps, main_text) = steps_and_text(reach);
     assert!(main_text.contains("breadth-first reach"), "{main_text}");
@@ -404,21 +404,28 @@ fn union_branches_take_the_fast_paths_and_optional_never_goes_breadth_first() {
         "{union_steps} against {main_steps}"
     );
 
-    // `OPTIONAL MATCH` runs its step as a walk, and says so; the same step costs far more steps.
+    // `OPTIONAL MATCH` whose pattern is that one step goes breadth first (#411): the same step costs what it does outside.
     let optional =
         "MATCH (a {id: 'n0'}) OPTIONAL MATCH (a)-[*1..9]->(b) RETURN count(DISTINCT b) AS c";
     let (optional_steps, optional_text) = steps_and_text(optional);
     assert!(
-        optional_text.contains("inside OPTIONAL MATCH a step is never breadth first"),
+        optional_text.contains("breadth-first reach"),
         "{optional_text}"
     );
     assert!(
-        !optional_text.contains("breadth-first reach"),
-        "{optional_text}"
-    );
-    assert!(
-        optional_steps > 3 * main_steps,
+        optional_steps < 3 * main_steps,
         "{optional_steps} against {main_steps}"
+    );
+    // A step that something after it observes (here the number of paths) walks, and says so.
+    let walking = "MATCH (a {id: 'n0'}) OPTIONAL MATCH (a)-[*1..9]->(b) RETURN count(b) AS c";
+    let (walking_steps, walking_text) = steps_and_text(walking);
+    assert!(
+        walking_text.contains("path walk (edge-unique DFS)"),
+        "{walking_text}"
+    );
+    assert!(
+        walking_steps > 3 * main_steps,
+        "{walking_steps} against {main_steps}"
     );
 
     // `EXISTS` is its own mode: breadth first by its own decision.
@@ -426,4 +433,30 @@ fn union_branches_take_the_fast_paths_and_optional_never_goes_breadth_first() {
     let (_, exists_text) = steps_and_text(exists);
     assert!(exists_text.contains("Exists"), "{exists_text}");
     assert!(exists_text.contains("breadth-first reach"), "{exists_text}");
+}
+
+#[test]
+fn a_shortest_path_between_two_seeked_ends_stops_at_its_target() {
+    // Point to point: the search stops at the level of the end node (#411); it does not run over everything the start reaches.
+    let point = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b {id: 'n3'})) RETURN length(p) AS l";
+    let (point_steps, point_text) = steps_and_text(point);
+    assert!(
+        point_text.contains("stops at the level of the end node"),
+        "{point_text}"
+    );
+    let all = "MATCH p = shortestPath((a {id: 'n0'})-[*]->(b)) RETURN length(p) AS l";
+    let (all_steps, all_text) = steps_and_text(all);
+    assert!(
+        all_text.contains("one search from the start over everything it reaches"),
+        "{all_text}"
+    );
+    assert!(point_steps < all_steps, "{point_steps} against {all_steps}");
+    // The mirrored spelling costs the same.
+    let (mirror_steps, _) = steps_and_text(
+        "MATCH p = shortestPath((b {id: 'n3'})<-[*]-(a {id: 'n0'})) RETURN length(p) AS l",
+    );
+    assert!(
+        mirror_steps <= 2 * point_steps + 10,
+        "{mirror_steps} against {point_steps}"
+    );
 }
