@@ -52,6 +52,34 @@ impl GraphIds {
         }
     }
 
+    /// Tables of no graph (a placeholder while the real ones are moved).
+    pub(crate) fn empty() -> GraphIds {
+        GraphIds {
+            graph: Weak::new(),
+            nodes: Default::default(),
+            edges: Default::default(),
+        }
+    }
+
+    /// The tables, and nothing that holds the graph (a weak hold keeps the graph from being taken out of its `Arc`).
+    pub(crate) fn into_tables(self) -> (arqlet_model::ids::Table, arqlet_model::ids::Table) {
+        (self.nodes, self.edges)
+    }
+
+    /// The tables of `graph` made from the tables of the graph it was derived from by the caller (ADR 0041 step e: a patch in
+    /// place that appended to the lists, or rebuilt the one it removed from).
+    pub(crate) fn from_tables(
+        graph: &Arc<Graph>,
+        nodes: arqlet_model::ids::Table,
+        edges: arqlet_model::ids::Table,
+    ) -> GraphIds {
+        GraphIds {
+            graph: Arc::downgrade(graph),
+            nodes,
+            edges,
+        }
+    }
+
     /// Whether it was made for this very graph.
     pub fn describes(&self, graph: &Arc<Graph>) -> bool {
         std::ptr::eq(self.graph.as_ptr(), Arc::as_ptr(graph))
@@ -721,6 +749,30 @@ impl Content {
                 .set(ids, c[0].max(0) as usize, c[1].max(0) as usize);
         }
         Ok(changed)
+    }
+
+    /// ADR 0041 step e: the count of ids with content that the graph lacks, when it is kept for `ids`' graph.
+    pub(crate) fn unknown_counts(&self, ids: &GraphIds) -> Option<(usize, usize)> {
+        self.unknown.get(ids)
+    }
+
+    /// ADR 0041 step e: keeps the count of ids with content that the graph lacks over a patch applied in place: `before` was kept for
+    /// the graph before, `ids` describe the graph after. An added node or edge that has content is no longer lacking, a removed
+    /// edge that has content now is. (Without a kept count nothing is kept: the next summary counts, as for any new graph.)
+    pub(crate) fn carry_unknown(
+        &mut self,
+        before: Option<(usize, usize)>,
+        ids: &GraphIds,
+        nodes_added: &[String],
+        edges_added: &[String],
+        edges_removed: &[String],
+    ) {
+        let Some((nodes, edges)) = before else { return };
+        let had = |side: &Arc<Side>, list: &[String]| list.iter().filter(|id| side.has(id)).count();
+        let nodes = nodes.saturating_sub(had(&self.nodes, nodes_added));
+        let edges =
+            (edges + had(&self.edges, edges_removed)).saturating_sub(had(&self.edges, edges_added));
+        self.unknown.set(ids, nodes, edges);
     }
 
     /// Applies a `payload` request (`set`, `unset`, `clear`, optional `expectedContentRevision`) as one change: all of it

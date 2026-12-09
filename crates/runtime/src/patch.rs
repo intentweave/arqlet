@@ -4,6 +4,9 @@
 //! out from scratch, so the drawing is the one a fresh import of the changed graph gets with the same view; other views
 //! are laid out again from their earlier positions. A graph change: the revision and the layout version advance; stale
 //! requests are refused.
+pub(crate) mod bounded;
+#[cfg(test)]
+mod bounded_tests;
 mod fast;
 #[cfg(test)]
 mod fast_tests;
@@ -21,6 +24,18 @@ pub(crate) fn refuse_next_in_place_after_edit() {
 /// Whether nothing but the snapshot holds its source graph and structure (`fast::unshared`).
 pub(crate) fn unshared(snapshot: &arqlet_model::Snapshot, cache_holds: usize) -> bool {
     fast::unshared(snapshot, cache_holds)
+}
+
+/// Tests: how many patches this thread has made in place on a bounded view so far (`bounded::apply`).
+#[cfg(test)]
+pub(crate) fn bounded_edits() -> usize {
+    bounded::TAKEN.with(std::cell::Cell::get)
+}
+
+/// Tests: how many layouts of this thread took a view refreshed from the writes (`bounded::refresh_view`).
+#[cfg(test)]
+pub(crate) fn bounded_refreshes() -> usize {
+    bounded::REFRESHED.with(std::cell::Cell::get)
 }
 
 /// Tests: how many patches this thread has made in place so far (`patch_snapshot_in_place` took the source graph and structure out and
@@ -370,6 +385,7 @@ fn patch_with(
                 patch_omitted: patch.omitted_unresolved_edges,
                 delta: None,
             },
+            None,
         );
     }
     // A change of memberships only moves nothing (ADR 0022 §5b) as long as no changed dimension can own nodes: a dimension
@@ -873,9 +889,15 @@ pub(crate) fn lay_out_bounded(
     selection: &BTreeSet<String>,
     re_ended: &BTreeSet<String>,
     laid: Laid,
+    view: Option<Graph>,
 ) -> Result<Snapshot, String> {
     let full = laid.source.clone();
-    let view = phases::time("layout.restrict", || restrict(&full, selection));
+    // The view of the selection: given (ADR 0041 step e: refreshed from the drawing's view and what changed since) or made from
+    // the whole graph.
+    let view = match view {
+        Some(view) => view,
+        None => phases::time("layout.restrict", || restrict(&full, selection)),
+    };
     let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let (changed, before_len) = phases::time("layout.edge_share", || {
         let before: BTreeSet<&str> = old.edges.iter().map(|e| e.id.as_str()).collect();
@@ -908,7 +930,7 @@ pub(crate) fn lay_out_bounded(
 }
 
 /// The graph of the nodes in `selection` (closed under their containers), with the ports at them and the edges between them.
-fn restrict(full: &Graph, selection: &BTreeSet<String>) -> Graph {
+pub(crate) fn restrict(full: &Graph, selection: &BTreeSet<String>) -> Graph {
     let keep: std::collections::HashSet<&str> = selection.iter().map(String::as_str).collect();
     let is_kept = |id: &str| keep.contains(id);
     let mut graph = full.shell();
@@ -1367,6 +1389,23 @@ pub fn check_patch(snapshot: &Snapshot, patch: &GraphPatch) -> Result<(), String
         .or(snapshot.source_graph.as_deref())
         .unwrap_or(&snapshot.graph);
     patched_whole_of(base, snapshot.omitted_unresolved_edges, patch).map(|_| ())
+}
+
+/// `check_patch` through the id tables of the session's whole graph (ADR 0041 step e): a patch of the shape `bounded::plan` reads is
+/// accepted by the whole-graph path (the plan makes the same checks on what the patch touches, and the rest of the graph passed
+/// them when it was imported), so it needs neither a copy nor a validation of the graph; any other patch, and a session without
+/// tables, takes `check_patch`, which gives the reason.
+pub(crate) fn check_patch_ids(
+    snapshot: &Snapshot,
+    ids: Option<&crate::content::GraphIds>,
+    patch: &GraphPatch,
+) -> Result<(), String> {
+    if let Some(ids) = ids {
+        if bounded::plan(snapshot, ids, None, patch, false).is_some() {
+            return Ok(());
+        }
+    }
+    check_patch(snapshot, patch)
 }
 
 fn patched_whole_of(

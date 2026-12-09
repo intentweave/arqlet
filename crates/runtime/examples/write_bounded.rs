@@ -75,12 +75,18 @@ fn setup(n: usize) -> EngineSession {
     let graph: Graph = serde_json::from_str(&text).expect("graph");
     drop(text);
     let parse_ms = ms(t);
-    let options = LayoutOptions {
-        level_of_detail: Some(LevelOfDetail {
-            depth: Some(0),
-            ..LevelOfDetail::default()
-        }),
-        ..LayoutOptions::default()
+    // The plain bounded import (`limit 1000`, the selection is the first 1000 nodes and their containers); `DETAIL=1` makes it the
+    // import of `batch_bench` (a level-of-detail view, which this size does not bound).
+    let options = if std::env::var_os("DETAIL").is_some() {
+        LayoutOptions {
+            level_of_detail: Some(LevelOfDetail {
+                depth: Some(0),
+                ..LevelOfDetail::default()
+            }),
+            ..LayoutOptions::default()
+        }
+    } else {
+        LayoutOptions::default()
     };
     let t = Instant::now();
     let snapshot = arqlet_runtime::import_graph_with(graph, 1000, &options).expect("import");
@@ -214,6 +220,16 @@ fn main() {
         json!({"measure": "environment", "size": n, "seed": SEED, "samples": samples})
     );
     let mut s = setup(n);
+    {
+        let snap = s.snapshot().unwrap();
+        println!(
+            "{}",
+            json!({"measure": "view", "bounded": snap.full_graph.is_some(), "sourceBounded": snap.source_bounded,
+                "viewNodes": snap.source_graph.as_deref().unwrap_or(&snap.graph).nodes.len(),
+                "viewEdges": snap.source_graph.as_deref().unwrap_or(&snap.graph).edges.len(),
+                "wholeNodes": snap.whole_graph().nodes.len()})
+        );
+    }
     let only = std::env::var("ONLY").ok();
     let mut plan: Vec<(String, String, Maker)> = Vec::new();
     for route in ["patch", "patch_defer", "change"] {

@@ -1371,7 +1371,7 @@ pub fn query_on(
     content: Option<&Content>,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v, false)
+    answer_on(snapshot, content, None, None, v, false, None)
 }
 
 /// Provisional (ADR 0039, step 1): the change a write query describes on a snapshot the caller holds, with its content; nothing
@@ -1382,18 +1382,22 @@ pub fn write_on(
     content: Option<&Content>,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v, true)
+    answer_on(snapshot, content, None, None, v, true, None)
 }
 
 /// [`write_on`] for a session: the store's index is the one the session keeps (#318).
 #[cfg(feature = "query")]
+///
+/// `ids` (ADR 0041 step e): the id tables of the session's whole graph, with which the change is judged against the model without a
+/// copy and a validation of that graph, when it is of the shape `patch::bounded::plan` reads.
 pub fn write_cached(
     snapshot: &Snapshot,
     content: Option<&Content>,
     cache: &mut QueryCache,
     v: &Value,
+    ids: Option<&crate::content::GraphIds>,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, Some(cache), None, v, true)
+    answer_on(snapshot, content, Some(cache), None, v, true, ids)
 }
 
 /// Provisional (ADR 0039, step 1): a stateless request that carries its snapshot (and content): the change, never applied.
@@ -1426,6 +1430,7 @@ pub fn write_cached(
     _: Option<&Content>,
     _: &mut QueryCache,
     _: &Value,
+    _: Option<&crate::content::GraphIds>,
 ) -> Result<Value, String> {
     Err("queryWrite is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
 }
@@ -1438,7 +1443,7 @@ pub fn query_cached(
     cache: &mut QueryCache,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, Some(cache), None, v, false)
+    answer_on(snapshot, content, Some(cache), None, v, false, None)
 }
 
 /// Provisional (#353): `query_cached` on a cache several reads share; `None` when the cache would first have to change (the index,
@@ -1451,7 +1456,7 @@ pub fn query_shared(
     cache: &QueryCache,
     v: &Value,
 ) -> Option<Result<Value, String>> {
-    match answer_on(snapshot, content, None, Some(cache), v, false) {
+    match answer_on(snapshot, content, None, Some(cache), v, false, None) {
         Err(e) if e == NEEDS_EXCLUSIVE => None,
         other => Some(other),
     }
@@ -1479,6 +1484,7 @@ fn answer_on(
     shared: Option<&QueryCache>,
     v: &Value,
     write: bool,
+    ids: Option<&crate::content::GraphIds>,
 ) -> Result<Value, String> {
     use crate::content::{Cell as Stored, Kind};
     use arqlet_model::Graph;
@@ -1947,7 +1953,7 @@ fn answer_on(
         if let Some(patch) = answer["change"].get("patch").filter(|p| !p.is_null()) {
             let patch: arqlet_model::GraphPatch =
                 serde_json::from_value(patch.clone()).map_err(|e| e.to_string())?;
-            crate::patch::check_patch(snapshot, &patch)?;
+            crate::patch::check_patch_ids(snapshot, ids, &patch)?;
         }
         if let Some(payload) = answer["change"].get("payload").filter(|p| !p.is_null()) {
             Content::validate_payload(payload)?;
