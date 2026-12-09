@@ -430,8 +430,8 @@ impl QueryCache {
             if let Some(structure) = self.lazy_structure.take() {
                 kept.structure.get_or_insert(structure);
             }
-            // What the exclusive way does when it finds them missing: the rows replace the kept ones (and the property indexes
-            // made for the old go), the count replaces a stale one.
+            // What the exclusive way does when it finds them missing: lazy rows fill missing kept rows (and the property indexes
+            // made for the old go; rows kept but no longer fitting are rebuilt later), the count replaces a stale one.
             if let Some(rows) = self.lazy_rows.take() {
                 if kept.rows.is_none() {
                     kept.rows = Some(rows);

@@ -3,7 +3,7 @@
 Provisional and indicative: the machine was shared and loaded. Not a claim for other hardware or graphs.
 
 - Machine: Apple M3, 8 cores, macOS (Darwin 25.0.0). Load average (1 min) during the runs: 7 to 16 (above 4: indicative only). Before and after were not run at the same load.
-- Build: `node packages/node/build.mjs --profile fast --features query`. Before: base revision 56a7da4 (plus only the `exclusiveReads()` counter of the adapter). After: base plus the change of branch `reads-parallel-491`.
+- Build: `node packages/node/build.mjs --profile fast --features query`. Before: base revision 56a7da4 (plus only the `exclusiveReads()` counter of the adapter). After: base plus the change of branch `reads-parallel-491` (commit 2ccc905).
 - Driver: `benchmarks/eval/reads-parallel.mjs` (summary: `reads-parallel-summary.mjs`), 3 runs per row, medians. Graph: 200 000 nodes, 300 000 edges (mulberry32, seed 7), imported with `limit: 400`. The slow read is `MATCH (a {id: 'n119'})-[:calls*1..40]->(b) RETURN DISTINCT b.id` (117 149 reached, 1.3 MB answer); `reachCount` is the same reach as a count. A fresh session per run.
 - `cold`: sent right after the import, no read structure built. `warm`: after one small read of each kind.
 - Scenario `slow-then-fast`: the id list, then a count, a `details` and `reachCount`, sent at once. `mix16`: 16 reads at once (id list, reach count, count, then `details`, `neighbourhood` (3 hops), `find` and a degree query).
@@ -12,7 +12,7 @@ Provisional and indicative: the machine was shared and loaded. Not a claim for o
 ## Where reads serialised
 
 1. Not the exclusive fallback: `exclusive_reads` stays 0 (since #408 the builds run in `prepare_read` and the read itself shared).
-2. The write lock of `prepare_read`. In a cold session (after an import, or after a patch that drops the tree), the first read of a kind asked for the session's write lock for the builds. `std::sync::RwLock` lets the writer wait for every running read, and the readers that arrive meanwhile queue behind the waiting writer. So a count that arrived beside a running id list waited for the id list (up to the whole slow read), and in `mix16` the cheap reads finished together at about the time of the slow read. Evidence: cold small reads ~100 ms before (the build is ~42 ms alone), equal to the time at which the slow read ends in the pool-16 runs of the first investigation (168 ms).
+2. The write lock of `prepare_read`. In a cold session (after an import, or after a patch that drops the tree), the first read of a kind asked for the session's write lock for the builds. `std::sync::RwLock` lets the writer wait for every running read, and the readers that arrive meanwhile queue behind the waiting writer. So a count that arrived beside a running id list waited for the id list (up to the whole slow read), and in `mix16` the cheap reads finished together at about the time of the slow read. Evidence: cold small reads ~100 ms before (the build is ~42 ms alone), equal to the time at which the slow read ends in the pool-16 runs of the first investigation (168 ms; those rows were not kept).
 3. The libuv pool (4 threads by default): with 3 large reads of 16 in flight, the small ones queue behind them (warm `mix16`: median 8 ms with 4 threads, 0.8 ms with 16).
 4. JSON encoding is not under the lock for shared reads (it runs in `run_shared`, with the session held shared, since #408), so it is not a cause. The `ViewData` build already sits behind its own mutex.
 

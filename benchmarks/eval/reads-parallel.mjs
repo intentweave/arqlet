@@ -7,7 +7,7 @@
 // Scenario `slow`: one slow read (every id of a large reach set) is sent, and right after it a count and a `details`; each answer's
 // latency (from its own send) and `exclusiveReads` are recorded. Scenario `mix`: 16 reads sent at once (cheap and expensive).
 // `--state cold` sends them right after an import (no read structure built); `warm` after one small read of each kind.
-// Synthetic graph (LCG seed 7, 1.5 edges per node). Set UV_THREADPOOL_SIZE before starting node to size libuv's pool.
+// Synthetic graph (mulberry32 seed 7, 1.5 edges per node). Set UV_THREADPOOL_SIZE before starting node to size libuv's pool.
 import {loadNativeEngine} from '../../packages/node/index.js';
 
 const args = process.argv.slice(2);
