@@ -7,7 +7,31 @@ Before: revision `7c00e6c` (origin/main, the `RwLock` design); after: this branc
 5 `change` and 5 `queryWrite apply:true` per run at 10 000 nodes (3 at 100 000); 20 (3) small reads (`details` of one node) beside a writer that
 runs `change` back to back; "idle" is the same read with no writer. Very few samples: p50/max only mean something where the difference is orders of magnitude.
 
-## Small read while a write runs (what steps a is for)
+## Publish cost per write (review item 1)
+
+`crates/runtime/examples/publish_cost.rs`, apple M3, `--profile fast`, load average about 20 to 28 (shared machine), 20 samples each, import
+`limit` 10 000. "Deep copy" is what the first version of the pointer did per write (clone of the snapshot and the content); "publish" is the
+revision as now built: the snapshot sits behind an `Arc` (`SnapSlot`) and publishing is a count.
+
+| source nodes | view | deep copy p50 / max | publish p50 / max |
+|---|---|---|---|
+| 10 000 | whole | 3.98 / 12.03 ms | 0.0042 / 0.0060 ms |
+| 100 000 | bounded at 10 000 | 18.42 / 91.41 ms | 0.0055 / 0.0812 ms |
+| 1 000 000 | bounded at 10 000 | 16.35 / 29.87 ms | 0.0042 / 0.0201 ms |
+
+The copy moves to the writer, and only where it changes the snapshot while a revision holds it (`Arc::make_mut`): an edit that builds a new snapshot
+(the default patch) pays nothing extra, an in-place edit with a sole owner pays nothing, a contended in-place edit copies the view once. The query index
+is copied on its first edit while a revision shares it (`Arc::make_mut` in `carry`; 108 MB at 1M in the ADR's table): a session whose readers keep a
+revision alive pays that per write, a session without readers does not (the writer takes the revision out, see ADR section 3.2). Not measured here.
+`Content.loaded` (demand-loaded marks) is still cloned deeply by `read_revision`; it is empty unless the host loads on demand.
+
+## Small read while a write runs (what step a is for)
+
+The four rows below were measured with the writer never taking the revision out (`set_in_place_from(usize::MAX)`, the first version's size gate
+at a value above these sessions). The default is now to take the revision out for `patch`, `change` and `queryWrite` whenever nobody holds it and
+nothing else shares the source, at any size (`IN_PLACE_FROM_NODES = 0`); a small read that arrives during such a write waits for it, as before this
+change. A host that prefers readers that never wait sets the gate high and pays the copies named above. The wait is bounded by one request.
+
 
 | view | build | idle p50 | during writes p50 | during writes max |
 |---|---|---|---|---|
