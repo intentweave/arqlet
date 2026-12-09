@@ -79,7 +79,7 @@ fn write(rng: &mut Rng, step: usize, n: usize) -> Value {
     } else {
         json!("now")
     };
-    let patch = match rng.below(17) {
+    let patch = match rng.below(26) {
         0 | 1 => {
             json!({"nodes": [{"id": fresh("a"), "kind": "fn", "label": "a", "parentId": format!("r{}", rng.below(4))}]})
         }
@@ -113,6 +113,29 @@ fn write(rng: &mut Rng, step: usize, n: usize) -> Value {
         15 => {
             json!({"memberships": {"dimensions": [{"id": "zone", "groups": [{"id": fresh("g"), "members": [node(rng), node(rng)]}]}]}})
         }
+        // #477: removals (a leaf, a container with what is under it, a node that is not there), moves (a cycle among them), edges
+        // given other ends or weights, a change of an edge the patch removes, memberships (an unknown member among them).
+        16 => json!({"removeNodes": [node(rng)]}),
+        17 => json!({"removeNodes": [format!("r{}", rng.below(4))]}),
+        18 => {
+            json!({"removeNodes": [node(rng), node(rng)], "removeEdges": [format!("e{}", rng.below(n * 2))]})
+        }
+        19 => json!({"changeNodes": [{"id": node(rng), "parentId": node(rng)}]}),
+        20 => json!({"changeNodes": [{"id": format!("r{}", rng.below(4)), "parentId": node(rng)}]}),
+        21 => {
+            json!({"changeEdges": [{"id": format!("e{}", rng.below(n * 2)), "source": node(rng), "target": node(rng)}]})
+        }
+        22 => {
+            let e = format!("e{}", rng.below(n * 2));
+            json!({"changeEdges": [{"id": e, "weight": 0}], "removeEdges": [e]})
+        }
+        23 => json!({"removeNodes": [node(rng)],
+            "nodes": [{"id": fresh("u"), "kind": "fn", "label": "u", "parentId": format!("r{}", rng.below(4))}],
+            "edges": [{"id": fresh("ue"), "kind": "calls", "source": fresh("u"), "target": node(rng)}]}),
+        24 => {
+            json!({"memberships": {"dimensions": [{"id": "zone", "groups": [{"id": fresh("g"), "members": [node(rng), "nobody"]}]}]}})
+        }
+        25 => json!({"removeMemberships": [{"dimension": "zone"}]}),
         // Declined shapes: a move, a removal, a changed end, a missing parent, a duplicate.
         8 => json!({"changeNodes": [{"id": node(rng), "parentId": format!("r{}", rng.below(4))}]}),
         9 => json!({"removeNodes": [node(rng)]}),
@@ -150,6 +173,7 @@ fn state(s: &mut EngineSession) -> Value {
 #[test]
 fn a_bounded_session_that_edits_in_place_answers_as_one_that_copies() {
     let taken0 = crate::patch::bounded_edits();
+    let shapes0 = crate::patch::bounded_shapes();
     let refreshed0 = crate::patch::bounded_refreshes();
     for seed in 1..=12u64 {
         let n = 60;
@@ -165,6 +189,13 @@ fn a_bounded_session_that_edits_in_place_answers_as_one_that_copies() {
             fast.verify_graph_ids()
                 .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {request}"));
             if step % 7 == 6 {
+                // The counts of ids with content that the graph lacks (`payload` carries them) follow the removals.
+                let probe = json!({"op": "payload", "set": {"nodes": {format!("zz{step}"): {"uid": 0}}}, "scene": false});
+                assert_eq!(
+                    fast.run_value(&probe),
+                    run_whole(&mut whole, &probe),
+                    "seed {seed} step {step}: payload"
+                );
                 assert_eq!(
                     state(&mut fast),
                     state(&mut whole),
@@ -185,6 +216,16 @@ fn a_bounded_session_that_edits_in_place_answers_as_one_that_copies() {
         crate::patch::bounded_edits() - taken0 > 150,
         "the in-place path ran"
     );
+    let shapes = crate::patch::bounded_shapes();
+    for (i, what) in ["removal", "move", "edge change", "membership"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            shapes[i] - shapes0[i] > 5,
+            "the in-place path took a {what}"
+        );
+    }
     assert!(
         crate::patch::bounded_refreshes() - refreshed0 > 40,
         "the view was refreshed from the writes"
@@ -207,6 +248,12 @@ fn a_write_refused_after_the_edit_leaves_a_bounded_session_as_it_was() {
         json!({"op": "change", "patch": small(), "scene": false,
             "payload": {"set": {"nodes": {"w1": {"uid": 1}}}}}),
         json!({"op": "patch", "patch": small(), "layout": "now", "scene": false}),
+        // #477: the shapes that took the copying path before.
+        json!({"op": "change", "scene": false, "patch": {"removeNodes": ["n7"]}}),
+        json!({"op": "change", "scene": false, "patch": {"removeNodes": ["r1"]}}),
+        json!({"op": "change", "scene": false, "patch": {"changeNodes": [{"id": "n9", "parentId": "r2"}]}}),
+        json!({"op": "change", "scene": false, "patch": {"changeEdges": [{"id": "e5", "source": "n1", "target": "n2"}]}}),
+        json!({"op": "change", "scene": false, "patch": {"memberships": {"dimensions": [{"id": "zone", "groups": [{"id": "g", "members": ["n1", "n2"]}]}]}}}),
     ] {
         let mut s = session(60, 20, 5);
         let mut untouched = session(60, 20, 5);
@@ -601,4 +648,26 @@ fn a_loaded_graph_is_validated_before_it_is_edited_in_place() {
     }
     assert_eq!(crate::patch::bounded_edits(), taken + 2);
     assert_eq!(state(&mut fast), state(&mut whole));
+}
+
+/// Removed nodes that had content are ids with content that the graph lacks: `unknownNodes` counts them after an in-place removal
+/// as after a copying one.
+#[test]
+fn removed_nodes_with_content_are_counted_as_unknown() {
+    let mut fast = session(60, 20, 5);
+    let mut whole = session(60, 20, 5);
+    let warm = json!({"op": "patch", "patch": clean("w0", "r1"), "layout": "now", "scene": false});
+    fast.run_value(&warm);
+    run_whole(&mut whole, &warm);
+    let set = json!({"op": "payload", "set": {"nodes": {"n0": {"x": 1}}}, "scene": false});
+    assert_eq!(fast.run_value(&set), run_whole(&mut whole, &set));
+    let taken = crate::patch::bounded_edits();
+    let remove = json!({"op": "change", "scene": false, "patch": {"removeNodes": ["n3", "n6"]}});
+    assert_eq!(fast.run_value(&remove), run_whole(&mut whole, &remove));
+    assert_eq!(crate::patch::bounded_edits(), taken + 1, "in place");
+    let probe = json!({"op": "payload", "set": {"nodes": {"n9": {"x": 1}}}, "scene": false});
+    let a = fast.run_value(&probe);
+    let b = run_whole(&mut whole, &probe);
+    assert_eq!(a, b);
+    assert_eq!(a["unknownNodes"], 2, "{a}");
 }

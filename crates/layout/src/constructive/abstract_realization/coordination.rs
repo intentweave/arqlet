@@ -14,8 +14,9 @@ pub struct Work {
 pub(super) struct Context<'a, 'g> {
     geometry: &'a Geometry<'g>,
     enabled: bool,
-    spans: RefCell<BTreeMap<(String, usize), Result<(f64, f64), Failure>>>,
-    domains: RefCell<BTreeMap<(String, String), Result<Rect, Failure>>>,
+    // Nested by area (then rank, or element) so that a lookup compares borrowed text: no key is built for a hit.
+    spans: RefCell<BTreeMap<String, BTreeMap<usize, Result<(f64, f64), Failure>>>>,
+    domains: RefCell<BTreeMap<String, BTreeMap<String, Result<Rect, Failure>>>>,
     work: RefCell<Work>,
 }
 
@@ -293,14 +294,17 @@ impl<'a, 'g> Context<'a, 'g> {
             self.work.borrow_mut().span_computations += 1;
             return self.geometry.main_span(area, rank);
         }
-        let key = (area.to_string(), rank);
-        if let Some(span) = self.spans.borrow().get(&key) {
+        if let Some(span) = self.spans.borrow().get(area).and_then(|r| r.get(&rank)) {
             self.work.borrow_mut().span_reuses += 1;
             return span.clone();
         }
         let span = self.geometry.main_span(area, rank);
         self.work.borrow_mut().span_computations += 1;
-        self.spans.borrow_mut().insert(key, span.clone());
+        self.spans
+            .borrow_mut()
+            .entry(area.to_string())
+            .or_default()
+            .insert(rank, span.clone());
         span
     }
 
@@ -317,15 +321,23 @@ impl<'a, 'g> Context<'a, 'g> {
             return lane_domain(edge, trial, self.geometry, index);
         }
         let (area, element) = junction(&edge.sections[index - 1], &edge.sections[index]);
-        let key = (area.clone(), element.clone());
-        let cached = self.domains.borrow().get(&key).cloned();
+        let cached = self
+            .domains
+            .borrow()
+            .get(area.as_str())
+            .and_then(|by_element| by_element.get(element.as_str()))
+            .cloned();
         let rect = if let Some(rect) = cached {
             self.work.borrow_mut().domain_reuses += 1;
             rect
         } else {
             let rect = self.geometry.rect(area, element);
             self.work.borrow_mut().domain_computations += 1;
-            self.domains.borrow_mut().insert(key, rect.clone());
+            self.domains
+                .borrow_mut()
+                .entry(area.clone())
+                .or_default()
+                .insert(element.clone(), rect.clone());
             rect
         }?;
         Ok((

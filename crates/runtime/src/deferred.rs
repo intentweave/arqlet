@@ -41,6 +41,8 @@ pub(crate) struct Pending {
     /// The net change of the edge set, and the number of edges the source graph had at the drawing.
     pub edges: EdgeDelta,
     pub edges_before: usize,
+    /// Edges `changeEdges` named since the drawing (a removed one drops out; #477).
+    pub edges_changed: BTreeSet<String>,
     /// Provisional (#350): set while the first layout of an import is pending; the other fields are then empty.
     pub initial: Option<Box<Initial>>,
     /// Provisional (#349): of a bounded view, the nodes the view has after the patches recorded so far (`next_selection`),
@@ -71,6 +73,7 @@ impl Pending {
             moved: BTreeSet::new(),
             edges: EdgeDelta::default(),
             edges_before,
+            edges_changed: BTreeSet::new(),
             initial: None,
             selection: None,
             unread: false,
@@ -90,6 +93,11 @@ impl Pending {
         self.added.extend(staged.nodes_added.iter().cloned());
         self.changed.extend(staged.nodes_changed.iter().cloned());
         self.moved.extend(staged.nodes_moved.iter().cloned());
+        for id in &staged.edges_dropped {
+            self.edges_changed.remove(id);
+        }
+        self.edges_changed
+            .extend(staged.edges_changed.iter().cloned());
         self.edges.record(
             &staged.edges_dropped,
             &staged.edges_added,
@@ -157,6 +165,7 @@ mod tests {
             nodes_changed: changed.iter().map(|s| s.to_string()).collect(),
             nodes_moved: vec![],
             edges_re_ended: vec![],
+            edges_changed: vec![],
             edges_before: 0,
         }
     }
