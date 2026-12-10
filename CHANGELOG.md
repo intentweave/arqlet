@@ -5,6 +5,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Structural sharing between revisions: baseline and design (#521, provisional; no behaviour change).** Measured
+  (`benchmarks/results/structural-sharing-baseline-20261210.md`): by default every write on a shared session copies the source graph
+  (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
+  (chunks of 1 024 behind `Arc`, serialized as a plain list), wired into nothing; ADR 0041 section 11 holds the design, the cost model
+  and the step plan. Examples `structural_sharing_baseline` and `chunked_cost`.
 - **Query: findings of #411, batch 4, and partial answers inside `EXISTS` (#424, provisional).** Changed answers (details in the
   ADR 0021 addendum "Batch 4"; steps in `benchmarks/results/query-findings-2-20261210.md`):
   - `overBudget: "answer"`: a budget that runs out inside an `EXISTS` is now a cut (`truncated: true`), no longer a limit error, so a

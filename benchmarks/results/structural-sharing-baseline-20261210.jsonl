@@ -1,0 +1,98 @@
+{"counters":true,"load":3.592,"measure":"environment","reps":5,"seed":493,"size":100000,"writes":20}
+{"copyShare":1.0,"deferredLayout":false,"instructionsPerWrite":2616306227,"load":3.625,"measure":"mix","name":"default_alone","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":100000,"stageWholeMsMeanOverCopies":29.507,"takeOut":false,"writeMsP50":184.655,"writes":20,"writesCopyingWholeGraph":20,"writesTakenOut":0}
+{"copyShare":1.0,"deferredLayout":false,"instructionsPerWrite":4984293671,"load":3.654,"measure":"mix","name":"default_reader_continuous","pauseMs":0,"readMsMean":0.037,"readers":1,"readsDuringWrites":103988,"size":100000,"stageWholeMsMeanOverCopies":31.842,"takeOut":false,"writeMsP50":186.583,"writes":20,"writesCopyingWholeGraph":20,"writesTakenOut":0}
+{"copyShare":0.0,"deferredLayout":false,"instructionsPerWrite":1852114393,"load":3.521,"measure":"mix","name":"takeout_alone","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":100000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":139.718,"writes":20,"writesCopyingWholeGraph":0,"writesTakenOut":20}
+{"copyShare":0.3,"deferredLayout":false,"instructionsPerWrite":2837462536,"load":3.399,"measure":"mix","name":"takeout_reader_continuous","pauseMs":0,"readMsMean":0.097,"readers":1,"readsDuringWrites":32898,"size":100000,"stageWholeMsMeanOverCopies":31.305,"takeOut":true,"writeMsP50":141.222,"writes":20,"writesCopyingWholeGraph":6,"writesTakenOut":14}
+{"copyShare":0.25,"deferredLayout":false,"instructionsPerWrite":2051225745,"load":3.399,"measure":"mix","name":"takeout_reader_paced_50ms","pauseMs":50,"readMsMean":90.478,"readers":1,"readsDuringWrites":22,"size":100000,"stageWholeMsMeanOverCopies":29.712,"takeOut":true,"writeMsP50":145.976,"writes":20,"writesCopyingWholeGraph":5,"writesTakenOut":15}
+{"copyShare":0.05,"deferredLayout":false,"instructionsPerWrite":1893951073,"load":3.287,"measure":"mix","name":"takeout_reader_paced_500ms","pauseMs":500,"readMsMean":637.888,"readers":1,"readsDuringWrites":3,"size":100000,"stageWholeMsMeanOverCopies":32.579,"takeOut":true,"writeMsP50":140.872,"writes":20,"writesCopyingWholeGraph":1,"writesTakenOut":19}
+{"copyShare":0.2,"deferredLayout":false,"instructionsPerWrite":2014157978,"load":3.344,"measure":"mix","name":"takeout_4_readers_paced_200ms","pauseMs":200,"readMsMean":338.711,"readers":4,"readsDuringWrites":24,"size":100000,"stageWholeMsMeanOverCopies":29.772,"takeOut":true,"writeMsP50":140.454,"writes":20,"writesCopyingWholeGraph":4,"writesTakenOut":16}
+{"copyShare":1.0,"deferredLayout":true,"instructionsPerWrite":706967758,"load":3.316,"measure":"mix","name":"default_alone_deferred","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":100000,"stageWholeMsMeanOverCopies":30.452,"takeOut":false,"writeMsP50":46.659,"writes":60,"writesCopyingWholeGraph":60,"writesTakenOut":0}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":4214090,"load":3.316,"measure":"mix","name":"takeout_alone_deferred","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":100000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":0.555,"writes":60,"writesCopyingWholeGraph":0,"writesTakenOut":60}
+{"copyShare":0.017,"deferredLayout":true,"instructionsPerWrite":68108058,"load":3.316,"measure":"mix","name":"takeout_reader_continuous_deferred","pauseMs":0,"readMsMean":0.113,"readers":1,"readsDuringWrites":2507,"size":100000,"stageWholeMsMeanOverCopies":30.888,"takeOut":true,"writeMsP50":0.555,"writes":60,"writesCopyingWholeGraph":1,"writesTakenOut":59}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":36476931,"load":3.316,"measure":"mix","name":"takeout_reader_paced_50ms_deferred","pauseMs":50,"readMsMean":87.598,"readers":1,"readsDuringWrites":2,"size":100000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":0.558,"writes":60,"writesCopyingWholeGraph":0,"writesTakenOut":60}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":4391673,"load":3.21,"measure":"mix","name":"takeout_reader_paced_500ms_deferred","pauseMs":500,"readMsMean":0.636,"readers":1,"readsDuringWrites":1,"size":100000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":0.546,"writes":60,"writesCopyingWholeGraph":0,"writesTakenOut":60}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":4419477,"load":3.21,"measure":"mix","name":"takeout_4_readers_paced_200ms_deferred","pauseMs":200,"readMsMean":0.676,"readers":4,"readsDuringWrites":4,"size":100000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":0.558,"writes":60,"writesCopyingWholeGraph":0,"writesTakenOut":60}
+{"edges":220000,"heapBytes":48218810,"measure":"graph","nodes":100010,"size":100000,"sizeofEdge":104,"sizeofNode":104}
+{"instructions":142200090,"load":3.21,"measure":"part","name":"node_array_clone","p50Ms":6.487,"reps":5,"size":100000}
+{"instructions":318978614,"load":3.21,"measure":"part","name":"edge_array_clone","p50Ms":14.703,"reps":5,"size":100000}
+{"instructions":462541489,"load":3.21,"measure":"part","name":"graph_clone_then_edge_push (stage.whole.clone)","p50Ms":21.265,"reps":5,"size":100000}
+{"instructions":11699160,"load":3.21,"measure":"part","name":"node_id_table (IdIndex::unique)","p50Ms":1.055,"reps":5,"size":100000}
+{"instructions":25418299,"load":3.21,"measure":"part","name":"edge_id_table (IdIndex::unique)","p50Ms":2.863,"reps":5,"size":100000}
+{"instructions":121244199,"load":3.21,"measure":"part","name":"validate (all)","p50Ms":14.822,"reps":5,"size":100000}
+{"instructions":127956600,"load":3.21,"measure":"part","name":"validate_resolved (all, positions kept)","p50Ms":16.061,"reps":5,"size":100000}
+{"instructions":145794930,"load":3.21,"measure":"part","name":"shrink_to_fit (of a clone's extended lists)","p50Ms":6.531,"reps":5,"size":100000}
+{"instructions":92642068,"load":3.21,"measure":"part","name":"graph_index_of_shared (view structure index)","p50Ms":10.408,"reps":5,"size":100000}
+{"instructions":2898788,"load":3.21,"measure":"part","name":"chunk_copy_k1024 (one node chunk, one edge chunk, both spines)","p50Ms":0.134,"reps":5,"size":100000}
+{"instructions":11768008,"load":3.21,"measure":"part","name":"chunk_copy_k4096 (one node chunk, one edge chunk, both spines)","p50Ms":0.537,"reps":5,"size":100000}
+{"counters":true,"load":3.238,"measure":"environment","reps":5,"seed":493,"size":1000000,"writes":6}
+{"copyShare":1.0,"deferredLayout":false,"instructionsPerWrite":9459737841,"load":2.883,"measure":"mix","name":"default_alone","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":1000000,"stageWholeMsMeanOverCopies":567.435,"takeOut":false,"writeMsP50":918.872,"writes":6,"writesCopyingWholeGraph":6,"writesTakenOut":0}
+{"copyShare":1.0,"deferredLayout":false,"instructionsPerWrite":21195002896,"load":2.995,"measure":"mix","name":"default_reader_continuous","pauseMs":0,"readMsMean":0.025,"readers":1,"readsDuringWrites":221738,"size":1000000,"stageWholeMsMeanOverCopies":577.507,"takeOut":false,"writeMsP50":926.629,"writes":6,"writesCopyingWholeGraph":6,"writesTakenOut":0}
+{"copyShare":0.0,"deferredLayout":false,"instructionsPerWrite":1873955234,"load":3.075,"measure":"mix","name":"takeout_alone","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":1000000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":143.664,"writes":6,"writesCopyingWholeGraph":0,"writesTakenOut":6}
+{"copyShare":0.333,"deferredLayout":false,"instructionsPerWrite":8082655952,"load":3.504,"measure":"mix","name":"takeout_reader_continuous","pauseMs":0,"readMsMean":0.037,"readers":1,"readsDuringWrites":66204,"size":1000000,"stageWholeMsMeanOverCopies":609.123,"takeOut":true,"writeMsP50":231.715,"writes":6,"writesCopyingWholeGraph":2,"writesTakenOut":4}
+{"copyShare":0.0,"deferredLayout":false,"instructionsPerWrite":1905148836,"load":3.426,"measure":"mix","name":"takeout_reader_paced_50ms","pauseMs":50,"readMsMean":274.186,"readers":1,"readsDuringWrites":3,"size":1000000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":144.376,"writes":6,"writesCopyingWholeGraph":0,"writesTakenOut":6}
+{"copyShare":0.0,"deferredLayout":false,"instructionsPerWrite":1904619433,"load":3.491,"measure":"mix","name":"takeout_reader_paced_500ms","pauseMs":500,"readMsMean":213.48,"readers":1,"readsDuringWrites":2,"size":1000000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":144.246,"writes":6,"writesCopyingWholeGraph":0,"writesTakenOut":6}
+{"copyShare":0.5,"deferredLayout":false,"instructionsPerWrite":5728241686,"load":3.262,"measure":"mix","name":"takeout_4_readers_paced_200ms","pauseMs":200,"readMsMean":19.274,"readers":4,"readsDuringWrites":60,"size":1000000,"stageWholeMsMeanOverCopies":562.656,"takeOut":true,"writeMsP50":825.83,"writes":6,"writesCopyingWholeGraph":3,"writesTakenOut":3}
+{"copyShare":1.0,"deferredLayout":true,"instructionsPerWrite":6917077858,"load":3.144,"measure":"mix","name":"default_alone_deferred","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":1000000,"stageWholeMsMeanOverCopies":562.162,"takeOut":false,"writeMsP50":734.6,"writes":30,"writesCopyingWholeGraph":30,"writesTakenOut":0}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":35190013,"load":3.269,"measure":"mix","name":"takeout_alone_deferred","pauseMs":0,"readMsMean":0.0,"readers":0,"readsDuringWrites":0,"size":1000000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":5.322,"writes":30,"writesCopyingWholeGraph":0,"writesTakenOut":30}
+{"copyShare":0.167,"deferredLayout":true,"instructionsPerWrite":3154826679,"load":3.725,"measure":"mix","name":"takeout_reader_continuous_deferred","pauseMs":0,"readMsMean":0.036,"readers":1,"readsDuringWrites":140095,"size":1000000,"stageWholeMsMeanOverCopies":578.341,"takeOut":true,"writeMsP50":5.136,"writes":30,"writesCopyingWholeGraph":5,"writesTakenOut":25}
+{"copyShare":0.033,"deferredLayout":true,"instructionsPerWrite":430944874,"load":3.865,"measure":"mix","name":"takeout_reader_paced_50ms_deferred","pauseMs":50,"readMsMean":401.36,"readers":1,"readsDuringWrites":3,"size":1000000,"stageWholeMsMeanOverCopies":572.596,"takeOut":true,"writeMsP50":5.276,"writes":30,"writesCopyingWholeGraph":1,"writesTakenOut":29}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":35553501,"load":4.059,"measure":"mix","name":"takeout_reader_paced_500ms_deferred","pauseMs":500,"readMsMean":0.655,"readers":1,"readsDuringWrites":1,"size":1000000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":5.237,"writes":30,"writesCopyingWholeGraph":0,"writesTakenOut":30}
+{"copyShare":0.0,"deferredLayout":true,"instructionsPerWrite":106208829,"load":4.116,"measure":"mix","name":"takeout_4_readers_paced_200ms_deferred","pauseMs":200,"readMsMean":81.317,"readers":4,"readsDuringWrites":8,"size":1000000,"stageWholeMsMeanOverCopies":0.0,"takeOut":true,"writeMsP50":5.172,"writes":30,"writesCopyingWholeGraph":0,"writesTakenOut":30}
+{"edges":2200000,"heapBytes":627103914,"measure":"graph","nodes":1000010,"size":1000000,"sizeofEdge":104,"sizeofNode":104}
+{"instructions":1431420096,"load":4.116,"measure":"part","name":"node_array_clone","p50Ms":63.851,"reps":5,"size":1000000}
+{"instructions":3183919088,"load":4.116,"measure":"part","name":"edge_array_clone","p50Ms":151.268,"reps":5,"size":1000000}
+{"instructions":4702135563,"load":4.187,"measure":"part","name":"graph_clone_then_edge_push (stage.whole.clone)","p50Ms":218.489,"reps":5,"size":1000000}
+{"instructions":113743386,"load":4.187,"measure":"part","name":"node_id_table (IdIndex::unique)","p50Ms":18.672,"reps":5,"size":1000000}
+{"instructions":273833099,"load":4.187,"measure":"part","name":"edge_id_table (IdIndex::unique)","p50Ms":49.121,"reps":5,"size":1000000}
+{"instructions":1275408625,"load":4.187,"measure":"part","name":"validate (all)","p50Ms":424.151,"reps":5,"size":1000000}
+{"instructions":1336207025,"load":4.332,"measure":"part","name":"validate_resolved (all, positions kept)","p50Ms":412.665,"reps":5,"size":1000000}
+{"instructions":1467337233,"load":4.332,"measure":"part","name":"shrink_to_fit (of a clone's extended lists)","p50Ms":68.349,"reps":5,"size":1000000}
+{"instructions":970685086,"load":4.332,"measure":"part","name":"graph_index_of_shared (view structure index)","p50Ms":389.138,"reps":5,"size":1000000}
+{"instructions":2932104,"load":4.332,"measure":"part","name":"chunk_copy_k1024 (one node chunk, one edge chunk, both spines)","p50Ms":0.123,"reps":5,"size":1000000}
+{"instructions":11821382,"load":4.332,"measure":"part","name":"chunk_copy_k4096 (one node chunk, one edge chunk, both spines)","p50Ms":0.527,"reps":5,"size":1000000}
+{"chunk":1024,"counters":true,"edges":220000,"load":8.035,"measure":"environment","nodes":100000,"reps":7,"size":100000}
+{"edgeChunks":215,"edgeSpineBytes":1720,"measure":"layout","nodeChunks":98,"nodeSpineBytes":784}
+{"instructions":276867,"load":8.035,"measure":"scan_nodes_vec (sum of id lengths)","p50Ms":0.065,"reps":7,"size":100000}
+{"instructions":303107,"load":8.035,"measure":"scan_nodes_chunked_by_chunk (slices)","p50Ms":0.067,"reps":7,"size":100000}
+{"instructions":302931,"load":8.035,"measure":"scan_nodes_chunked_iter (flat_map)","p50Ms":0.064,"reps":7,"size":100000}
+{"instructions":1501347,"load":8.035,"measure":"scan_nodes_chunked_by_position (shift, mask)","p50Ms":0.079,"reps":7,"size":100000}
+{"instructions":276360,"load":8.035,"measure":"scan_nodes_vec_by_position","p50Ms":0.065,"reps":7,"size":100000}
+{"instructions":801357,"load":8.035,"measure":"random_access_nodes_vec (n probes)","p50Ms":0.063,"reps":7,"size":100000}
+{"instructions":1702570,"load":8.035,"measure":"random_access_nodes_chunked (n probes)","p50Ms":0.103,"reps":7,"size":100000}
+{"instructions":801358,"load":8.035,"measure":"random_access_edges_vec (n probes)","p50Ms":0.067,"reps":7,"size":100000}
+{"instructions":1701369,"load":8.035,"measure":"random_access_edges_chunked (n probes)","p50Ms":0.111,"reps":7,"size":100000}
+{"instructions":150696610,"load":8.035,"measure":"beside_append_1_nodes_vec (copy, push)","p50Ms":7.232,"reps":7,"size":100000}
+{"instructions":934567,"load":8.035,"measure":"beside_append_1_nodes_chunked (clone, push)","p50Ms":0.042,"reps":7,"size":100000}
+{"instructions":150511569,"load":8.035,"measure":"beside_append_10_nodes_vec (copy, push)","p50Ms":7.043,"reps":7,"size":100000}
+{"instructions":968178,"load":8.035,"measure":"beside_append_10_nodes_chunked (clone, push)","p50Ms":0.043,"reps":7,"size":100000}
+{"instructions":150828001,"load":8.035,"measure":"beside_append_100_nodes_vec (copy, push)","p50Ms":6.988,"reps":7,"size":100000}
+{"instructions":1297238,"load":8.035,"measure":"beside_append_100_nodes_chunked (clone, push)","p50Ms":0.057,"reps":7,"size":100000}
+{"instructions":466906706,"load":8.035,"measure":"beside_append_1_node_and_1_edge_vec","p50Ms":21.731,"reps":7,"size":100000}
+{"instructions":2175673,"load":8.035,"measure":"beside_append_1_node_and_1_edge_chunked","p50Ms":0.106,"reps":7,"size":100000}
+{"instructions":142211049,"load":8.035,"measure":"beside_change_1_node_vec (copy, set)","p50Ms":6.347,"reps":7,"size":100000}
+{"instructions":1405321,"load":8.035,"measure":"beside_change_1_node_chunked (clone, set)","p50Ms":0.062,"reps":7,"size":100000}
+{"instructions":3230,"load":8.035,"measure":"alone_append_1_node_vec (sole owner)","p50Ms":0.0,"reps":7,"size":100000}
+{"instructions":3316,"load":8.035,"measure":"alone_append_1_node_chunked (sole owner)","p50Ms":0.0,"reps":7,"size":100000}
+{"chunk":1024,"counters":true,"edges":2200000,"load":8.035,"measure":"environment","nodes":1000000,"reps":7,"size":1000000}
+{"edgeChunks":2149,"edgeSpineBytes":17192,"measure":"layout","nodeChunks":977,"nodeSpineBytes":7816}
+{"instructions":2755323,"load":8.035,"measure":"scan_nodes_vec (sum of id lengths)","p50Ms":1.534,"reps":7,"size":1000000}
+{"instructions":3022598,"load":8.035,"measure":"scan_nodes_chunked_by_chunk (slices)","p50Ms":1.654,"reps":7,"size":1000000}
+{"instructions":3018937,"load":8.035,"measure":"scan_nodes_chunked_iter (flat_map)","p50Ms":1.65,"reps":7,"size":1000000}
+{"instructions":15006245,"load":8.035,"measure":"scan_nodes_chunked_by_position (shift, mask)","p50Ms":1.675,"reps":7,"size":1000000}
+{"instructions":2752965,"load":8.035,"measure":"scan_nodes_vec_by_position","p50Ms":1.533,"reps":7,"size":1000000}
+{"instructions":8005126,"load":8.035,"measure":"random_access_nodes_vec (n probes)","p50Ms":3.146,"reps":7,"size":1000000}
+{"instructions":17014419,"load":8.035,"measure":"random_access_nodes_chunked (n probes)","p50Ms":5.23,"reps":7,"size":1000000}
+{"instructions":8009119,"load":8.035,"measure":"random_access_edges_vec (n probes)","p50Ms":3.431,"reps":7,"size":1000000}
+{"instructions":17016353,"load":8.035,"measure":"random_access_edges_chunked (n probes)","p50Ms":5.609,"reps":7,"size":1000000}
+{"instructions":1509041778,"load":8.035,"measure":"beside_append_1_nodes_vec (copy, push)","p50Ms":71.819,"reps":7,"size":1000000}
+{"instructions":812760,"load":8.035,"measure":"beside_append_1_nodes_chunked (clone, push)","p50Ms":0.04,"reps":7,"size":1000000}
+{"instructions":1511915530,"load":8.035,"measure":"beside_append_10_nodes_vec (copy, push)","p50Ms":72.842,"reps":7,"size":1000000}
+{"instructions":843457,"load":8.035,"measure":"beside_append_10_nodes_chunked (clone, push)","p50Ms":0.041,"reps":7,"size":1000000}
+{"instructions":1512568109,"load":8.035,"measure":"beside_append_100_nodes_vec (copy, push)","p50Ms":73.876,"reps":7,"size":1000000}
+{"instructions":1162385,"load":8.035,"measure":"beside_append_100_nodes_chunked (clone, push)","p50Ms":0.053,"reps":7,"size":1000000}
+{"instructions":4792353964,"load":7.632,"measure":"beside_append_1_node_and_1_edge_vec","p50Ms":229.643,"reps":7,"size":1000000}
+{"instructions":1525510,"load":7.632,"measure":"beside_append_1_node_and_1_edge_chunked","p50Ms":0.075,"reps":7,"size":1000000}
+{"instructions":1430280015,"load":7.632,"measure":"beside_change_1_node_vec (copy, set)","p50Ms":63.269,"reps":7,"size":1000000}
+{"instructions":1452299,"load":7.632,"measure":"beside_change_1_node_chunked (clone, set)","p50Ms":0.067,"reps":7,"size":1000000}
+{"instructions":3144,"load":7.632,"measure":"alone_append_1_node_vec (sole owner)","p50Ms":0.0,"reps":7,"size":1000000}
+{"instructions":3239,"load":7.632,"measure":"alone_append_1_node_chunked (sole owner)","p50Ms":0.0,"reps":7,"size":1000000}

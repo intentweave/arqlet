@@ -1,4 +1,5 @@
 //! Portable graph and resumable scene contract for the first prototype.
+pub mod chunked;
 pub mod clock;
 pub mod detail;
 pub mod grouping;
