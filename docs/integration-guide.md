@@ -1187,7 +1187,12 @@ await source.cache({leaseToken: leased.lease.token, request});                  
   your database) gives a `{controller, session, refresh(), release()}`: a view controller on the source's cache entry. The entry is
   pinned until `release()`; the controller's calls on the session take the source's lock one by one and never refresh by
   themselves; its `resolveDemand` is `cache.resolve` (outside the lock, so nothing nests). `refresh()` brings the source to the
-  latest revision and the controller adopts the new snapshot; a step that started on the old revision answers stale. The entry's
+  latest revision and the controller takes the new revision; a step that started on the old revision answers stale. The controller
+  is not handed the whole snapshot when the session's change log covers the gap since it last took one (`resync: 'log'`, the
+  default, #403): it draws again from the shared session (`controller.resync()`), which does not grow with the source graph
+  (6 ms, 22 ms and 97 ms at 10k, 100k and 1M nodes, against 85 ms, 3.6 s and 43 s for the snapshot, [results](../benchmarks/results/controller-resync-20261210.md)).
+  Where the log does not cover the gap, or with `{resync: 'snapshot'}`, it adopts the whole snapshot as before; `refresh()` says which
+  (`resync`). The entry's
   session is shared: the controller's edits are the source's session's edits. `loadProperties` is asked for the revision held,
   and a database without history throws for an older one: the details then say `properties: 'error'` until `refresh()`. For
   one source and many views in one process use `openSource`/`openView`; `cache.view` is the controller for a cache entry.

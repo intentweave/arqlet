@@ -1590,6 +1590,24 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     },
 
     /**
+     * Provisional (#403): continues on the session's own current state, for a session that a host moved to a new revision under
+     * the controller (`cache.view`: the controller's session is the cache entry's). Nothing is exported or loaded: the view is
+     * only drawn again (the highlight, the selection's details and the scene are asked of the session as after any change). The
+     * history stays; a step the controller started on the older revision answers stale at the engine, as after `adopt`. Where
+     * the session was replaced or loaded anew, use `adopt(snapshot, {forget: true})`. `{ok: false}` without a snapshot yet.
+     */
+    resync() {
+      return enqueue(async current => {
+        stopRefinement('cancelled');
+        if (!session.snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        await beforeChange(null);
+        await settle({hide: state.hide}, current);
+        if (!current()) return {ok: false, cancelled: true};
+        return {ok: true, resynced: true, snapshot: session.snapshot};
+      });
+    },
+
+    /**
      * Drops the steps queued and not started yet (they resolve `{ok: false, cancelled: true}`); a step under way finishes,
      * since an engine call cannot be stopped from outside.
      */
