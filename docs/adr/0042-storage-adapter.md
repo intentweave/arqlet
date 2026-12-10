@@ -414,7 +414,7 @@ Three, each a proof of one part of the contract. Their order is the build order.
    test); reads use one `REPEATABLE READ` transaction; `storeChangesSince` reads a change table written in the same transaction
    (or logical decoding); a notification is the `subscribe` hint; `requestId` is a unique key in a small table. Scope evaluation
    uses the store's own query language (SQL, or Cypher through AGE). Whether degree and boundary counts are cheap (a degree
-   column or a maintained count) is open (ADR 0032 open question 2). **Nothing is measured for it yet.**
+   column or a maintained count) is open (ADR 0032 open question 2). A first local measurement is in section 9 (a floor over a local VM, not the customer's hardware or network).
 
 ### 9. What must be measured before building
 
@@ -423,6 +423,20 @@ Three, each a proof of one part of the contract. Their order is the build order.
 - The cost of `storeChangesSince` against `diff` of a part at 100k and 1M nodes, for changes of 1, 100 and 10,000 elements.
 - The size of a `change` at which one transaction becomes a problem (sets `maxChangeBytes`).
 - JSON against a columnar block at the largest block the host would send (question 9).
+
+**Measured (local), 2026-12-10.** First figures against PostgreSQL 18.6 with Apache AGE 1.8.0 in a local container on a shared
+machine, from one Node client over the loopback socket (a floor for latency, not the customer's network or hardware), at 100,000
+and 1,000,000 nodes; the 1M series ran under heavy host load. File: `benchmarks/results/storage-age-20261210.md` (jsonl beside it,
+driver in `benchmarks/eval/storage-age/`). Ticked means measured there, with its caveats; no claim goes beyond that file.
+
+- [ ] (locally) Round trip of `loadScope`, `loadBlocks` and `commit` (relational tables and AGE; local only, not the customer's hardware and
+  network, not the customer's graph size).
+- [x] `storeChangesSince` against `diff` of a part, for changes of 1, 100 and 10,000 elements, at 100k and 1M.
+- [ ] (partly) The size of a `change` at which one transaction becomes a problem: only partly (1 to 100,000 elements ran without failure in
+  one transaction; the revision row serialises writers for the length of the transaction; no limit was found, so `maxChangeBytes`
+  is not set by this).
+- [ ] JSON against a columnar block: not measured.
+- Also measured: the edge-property filter of #539 (store with and without an index, and Arqlet's scan as the baseline).
 
 No performance claim in this ADR rests on anything other than the file named in the context section.
 

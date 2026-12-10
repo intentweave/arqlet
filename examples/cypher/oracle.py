@@ -4,7 +4,7 @@
 Every expected result in `cases.jsonl` is computed here, in plain Python straight from the graph files, with no Cypher
 engine involved. The queries are the claim; the Python functions are the independent reading of what they must return.
 
-    python3 examples/cypher/oracle.py --write     # regenerate cases.jsonl
+    python3 examples/cypher/oracle.py --write     # regenerate cases.jsonl and writes.jsonl
     python3 examples/cypher/oracle.py --check     # fail if cases.jsonl or the graph hashes differ, or a generated query
                                                   # (generated.jsonl, #500) is answered differently by the engine
     python3 examples/cypher/oracle.py --summary   # counts per graph and status
@@ -16,6 +16,7 @@ are excluded before any query runs.
 """
 import argparse
 import collections
+import copy
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 OUT = os.path.join(HERE, "cases.jsonl")
 SUMS = os.path.join(HERE, "graphs", "SHA256SUMS")
+WRITES = os.path.join(HERE, "writes.jsonl")
 
 
 class Graph:
@@ -1127,6 +1129,290 @@ def cases():
     return C
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Write cases (ADR 0021 addendum "Cypher writes", ADR 0039). A write query changes a graph; the oracle applies the same
+# change to its own copy of the graph with plain Python (no Cypher, no patch, no payload) and records the counters
+# Cypher reports and the graph and content that must result. The Rust test `oracle_write_cases` in
+# `crates/runtime/tests/cypher_writes.rs` runs each query through `queryWrite` with `apply: true` and compares counters
+# and the whole resulting state, read back with ordinary queries. Reads inside a write query see the state before it (the
+# addendum's rule), so each case computes its matches from the graph as it was.
+
+VIRTUAL = ("id", "kind", "label", "parentId", "weight")
+
+
+class WGraph:
+    """A graph of the oracle that a case changes: nodes and edges with their content, and the counters."""
+
+    def __init__(self, g):
+        self.nodes = {i: dict(p) for i, p in g.nodes.items()}
+        self.edges = {e["id"]: {"id": e["id"], "kind": e["kind"], "source": e["source"], "target": e["target"], "props": dict(e["props"])} for e in g.edges}
+        self.c = {"nodesCreated": 0, "relationshipsCreated": 0, "propertiesSet": 0, "nodesDeleted": 0, "relationshipsDeleted": 0}
+        self.made_nodes = 0
+        self.made_edges = 0
+
+    # the state before the query: matches are taken from a frozen copy
+    def frozen(self):
+        return copy.deepcopy(self)
+
+    def create_node(self, prefix, kind="node", **props):
+        nid = props.pop("id", None)
+        if nid is None:
+            nid = f"{prefix}-n{self.made_nodes}"
+            self.made_nodes += 1
+        assert nid not in self.nodes
+        label = props.pop("label", nid)
+        parent = props.pop("parentId", None)
+        self.nodes[nid] = {"id": nid, "kind": kind, "label": label, "parentId": parent, **props}
+        self.c["nodesCreated"] += 1
+        return nid
+
+    def create_edge(self, prefix, source, target, kind, **props):
+        eid = props.pop("id", None)
+        if eid is None:
+            eid = f"{prefix}-e{self.made_edges}"
+            self.made_edges += 1
+        assert eid not in self.edges
+        self.edges[eid] = {"id": eid, "kind": kind, "source": source, "target": target, "props": {"id": eid, "kind": kind, **props}}
+        self.c["relationshipsCreated"] += 1
+
+    def set_node(self, nid, key, value):
+        # Neo4j's rule: removing a key the element does not have counts nothing; every other assignment counts.
+        if value is None and (nid not in self.nodes or self.nodes[nid].get(key) is None):
+            return
+        self.c["propertiesSet"] += 1
+        if nid not in self.nodes:  # removed by this query: counted, leaves nothing
+            return
+        if value is None:
+            self.nodes[nid].pop(key, None)
+        else:
+            self.nodes[nid][key] = value
+
+    def set_edge(self, eid, key, value):
+        if value is None and (eid not in self.edges or self.edges[eid]["props"].get(key) is None):
+            return
+        self.c["propertiesSet"] += 1
+        if eid not in self.edges:
+            return
+        if value is None:
+            self.edges[eid]["props"].pop(key, None)
+        else:
+            self.edges[eid]["props"][key] = value
+
+    def subtree(self, nid):
+        out = [nid]
+        for i, p in self.nodes.items():
+            if p["parentId"] == nid:
+                out += self.subtree(i)
+        return out
+
+    def delete_node(self, nid, detach):
+        """Cypher's rule: a node with relationships or with nodes below it needs DETACH. Returns False when refused."""
+        tree = self.subtree(nid)
+        touching = [e for e in self.edges.values() if e["source"] in tree or e["target"] in tree]
+        if not detach and (len(tree) > 1 or touching):
+            return False
+        for e in touching:
+            del self.edges[e["id"]]
+        for i in tree:
+            del self.nodes[i]
+        self.c["nodesDeleted"] += len(tree)
+        self.c["relationshipsDeleted"] += len(touching)
+        return True
+
+    def delete_edge(self, eid):
+        del self.edges[eid]
+        self.c["relationshipsDeleted"] += 1
+
+    def state(self):
+        nodes = sorted([[i, p["kind"], p["label"], p["parentId"]] for i, p in self.nodes.items()])
+        edges = sorted([[e["id"], e["kind"], e["source"], e["target"]] for e in self.edges.values()])
+        content = {"nodes": {}, "edges": {}}
+        for i, p in sorted(self.nodes.items()):
+            rest = {k: v for k, v in p.items() if k not in VIRTUAL}
+            if rest:
+                content["nodes"][i] = rest
+        for e in sorted(self.edges.values(), key=lambda e: e["id"]):
+            rest = {k: v for k, v in e["props"].items() if k not in VIRTUAL}
+            if rest:
+                content["edges"][e["id"]] = rest
+        weights = {e["id"]: e["props"].get("weight", 1) for e in sorted(self.edges.values(), key=lambda e: e["id"])}  # the engine reads 1 for an edge without a weight
+        return {"nodes": nodes, "edges": edges, "content": content, "weights": weights}
+
+
+def write_cases():
+    W = []
+
+    def add(cid, graph, query, status, fn=None, payload=None, prefix="w", error=None, note=None):
+        W.append((cid, graph, payload, query, status, prefix, fn, error, note))
+
+    def children(w, parent):
+        return sorted(i for i, p in w.nodes.items() if p["parentId"] == parent)
+
+    # small.json (no payload): a self-loop, a parallel pair and a container.
+    def c01(w):
+        w.create_node("w1", id="c", kind="symbol", label="New", parentId="root", loc=7)
+        w.create_edge("w1", "c", "a", "calls", id="ca")
+
+    add("write-01", "small", "MATCH (a {id: 'a'}) CREATE (n:symbol {id: 'c', label: 'New', parentId: 'root', loc: 7})-[:calls {id: 'ca'}]->(a)", "supported", c01, prefix="w1", note="a node with a label, a parent and content, and a relationship to a matched node")
+
+    def c02(w):
+        for i in children(w, "root"):
+            w.set_node(i, "label", w.nodes[i]["label"].upper())
+            w.set_node(i, "seen", True)
+
+    add("write-02", "small", "MATCH (n) WHERE n.parentId = 'root' SET n.label = toUpper(n.label), n.seen = true", "supported", c02, note="a field (label) and a content key, per row, in the order written; four assignments")
+
+    def c03(w):
+        assert w.delete_node("a", True)
+
+    add("write-03", "small", "MATCH (n {id: 'a'}) DETACH DELETE n", "supported", c03, note="the self-loop counts once; the parallel pair counts twice; four edges go")
+    add("write-04", "small", "MATCH (n {id: 'a'}) DELETE n", "supported", error="runtime", note="a node with relationships needs DETACH, as in Cypher; the patch would remove them silently, so the executor refuses")
+
+    def c05(w):
+        w.delete_edge("ab2")
+
+    add("write-05", "small", "MATCH ()-[r {id: 'ab2'}]->() DELETE r", "supported", c05, note="a relationship alone: no DETACH needed, its ends stay")
+
+    def c06(w):
+        assert w.delete_node("root", True)
+
+    add("write-06", "small", "MATCH (n {id: 'root'}) DETACH DELETE n", "supported", c06, note="a container takes its whole subtree and every edge touching it: three nodes, four edges")
+    add("write-07", "small", "MATCH (n {id: 'root'}) DELETE n", "supported", error="runtime", note="a container with nodes below needs DETACH too")
+
+    def c08(w):
+        w.create_node("w9", kind="symbol")
+        w.create_node("w9", kind="symbol")
+
+    add("write-08", "small", "UNWIND [1, 2] AS i CREATE (:symbol)", "supported", c08, prefix="w9", note="generated ids are prefix-n0, prefix-n1 in row order, never random; a node without a label has its id as the label")
+
+    def c09(w):
+        w.nodes["b"]["parentId"] = None
+        w.c["propertiesSet"] += 1
+
+    add("write-09", "small", "MATCH (n {id: 'b'}) SET n.parentId = null", "supported", c09, note="parentId is a field: null moves the node to the top level")
+
+    def c10(w):
+        w.nodes["b"]["kind"] = "function"
+        w.c["propertiesSet"] += 1
+
+    add("write-10", "small", "MATCH (n {id: 'b'}) SET n.kind = 'function'", "supported", c10, note="the label is the kind: SET n.kind retypes a node")
+    add("write-11", "small", "MATCH (n {id: 'b'}) SET n.id = 'z'", "supported", error="unsupported", note="an id names the element and never changes")
+    add("write-12", "small", "CREATE (:symbol {id: 'a'})", "supported", error="runtime", note="CREATE of an id that exists is an error, never a silent merge")
+
+    def c13(w):
+        w.create_edge("w", "a", "a", "calls", id="aa2")
+        w.create_edge("w", "b", "a", "calls", id="ba2", weight=3)
+
+    add("write-13", "small", "MATCH (a {id: 'a'}), (b {id: 'b'}) CREATE (a)-[:calls {id: 'aa2'}]->(a), (b)-[:calls {id: 'ba2', weight: 3}]->(a)", "supported", c13, note="a second self-loop and a parallel relationship; weight is a field of the relationship")
+    add("write-14", "small", "MATCH (n {id: 'nope'}) DETACH DELETE n", "supported", lambda w: None, note="nothing matched: no change, all counters zero")
+
+    # spike.json with its payload: content on every node and on two edges; a cycle, a self-loop, parallel edges.
+    P = "spike"
+
+    def s01(w):
+        for i in sorted(w.nodes):
+            if w.nodes[i]["age"] > 20:
+                w.set_node(i, "adult", True)
+
+    add("write-20", "spike", "MATCH (p:Person) WHERE p.age > 20 SET p.adult = true", "supported", s01, payload=P, note="three of four nodes")
+
+    def s02(w):
+        w.set_node("ann", "age", None)
+
+    add("write-21", "spike", "MATCH (p:Person {name: 'Ann'}) REMOVE p.age", "supported", s02, payload=P, note="REMOVE of a content key unsets it; the count is Cypher's for an assignment")
+
+    def s03(w):
+        for e in ("e1", "e2"):
+            w.set_edge(e, "since", None)
+
+    add("write-22", "spike", "MATCH ()-[r:KNOWS]->() WHERE r.since IS NOT NULL REMOVE r.since", "supported", s03, payload=P, note="REMOVE on relationships: the two parallel e1 and e2 are matched, the others have no value")
+
+    def s04(w):
+        w.set_node("ann", "name", None)
+
+    add("write-23", "spike", "MATCH (p {id: 'ann'}) SET p.name = null", "supported", s04, payload=P, note="SET to null is REMOVE")
+
+    def s05(w):
+        assert w.delete_node("ann", True)
+
+    add("write-24", "spike", "MATCH (p {id: 'ann'}) DETACH DELETE p", "supported", s05, payload=P, note="five edges go, and the content of the node and of e1 and e2 goes with them")
+
+    def s06(w):
+        assert w.delete_node("cid", True)
+
+    add("write-25", "spike", "MATCH (p {id: 'cid'}) DETACH DELETE p", "supported", s06, payload=P, note="a self-loop (e6) and a cycle through the node: four edges, the self-loop once")
+
+    def s07(w):
+        w.create_edge("w", "bob", "dee", "KNOWS", id="e8", since=2024)
+
+    add("write-26", "spike", "MATCH (a {id: 'bob'}), (b {id: 'dee'}) CREATE (a)-[:KNOWS {id: 'e8', since: 2024}]->(b)", "supported", s07, payload=P, note="a relationship with content between existing nodes")
+
+    def s08(w):
+        for i in sorted(w.nodes):
+            w.set_node(i, "next", w.nodes[i]["age"] + 1)
+
+    add("write-27", "spike", "MATCH (p:Person) SET p.next = p.age + 1", "supported", s08, payload=P, note="a value computed from the row")
+
+    def s09(w):
+        for i in sorted(w.nodes):
+            w.set_node(i, "tmp", 1)
+        for i in sorted(w.nodes):
+            w.set_node(i, "tmp", None)
+
+    add("write-28", "spike", "MATCH (p:Person) SET p.tmp = 1 REMOVE p.tmp", "supported", s09, payload=P, note="clauses apply in the order written, per row; the key is gone, eight assignments are counted")
+
+    def s10(w):
+        w.set_node("dee", "nokey", None)
+
+    add("write-29", "spike", "MATCH (p {id: 'dee'}) REMOVE p.nokey", "supported", s10, payload=P, note="REMOVE of a key the element does not have: nothing changes and nothing is counted (as in Neo4j; decided by the owner 2026-12-10, ADR 0021 addendum question 1); SET k = null on an absent key is the same")
+
+    def s11(w):
+        w.set_node("dee", "nokey", None)
+
+    add("write-34", "spike", "MATCH (p {id: 'dee'}) SET p.nokey = null", "supported", s11, payload=P, note="SET to null of an absent key: the same as REMOVE, nothing counted")
+
+    add("write-30", "spike", "MATCH (p {id: 'dee'}) REMOVE p:Person", "supported", error="unsupported", payload=P, note="labels are the kind; label sets are #303")
+    add("write-31", "spike", "MATCH (p {id: 'dee'}) MERGE (q {id: 'zed'})", "supported", error="unsupported", payload=P, note="MERGE is not built (the addendum asks for the overlay store first)")
+    add("write-32", "spike", "MATCH (p {id: 'dee'}) REMOVE p.label", "supported", error="unsupported", payload=P, note="label is a field and cannot be removed; refused in the lowering, with no row needed")
+    add("write-33", "spike", "MATCH (p {id: 'dee'}) CREATE (q:Person {id: 'zed'}) RETURN q", "supported", error="unsupported", payload=P, note="RETURN after a write: the reads of a write query see the state before it")
+
+    return W
+
+
+def build_writes():
+    graphs = {}
+    lines = []
+    for cid, graph, payload, query, status, prefix, fn, error, note in write_cases():
+        key = (graph, payload)
+        if key not in graphs:
+            graphs[key] = Graph(graph, payload)
+        record = {"id": cid, "graph": graph}
+        if payload:
+            record["payload"] = payload
+        record["query"] = query
+        record["status"] = status
+        record["idPrefix"] = prefix
+        before = WGraph(graphs[key])
+        w = WGraph(graphs[key])
+        if error:
+            record["error"] = error
+            w = before  # a refusal leaves the graph as it was: the test compares it
+        else:
+            fn(w)
+            record["counters"] = w.c
+            record["after"] = w.state()
+        keys = set()
+        for part in (before.state()["content"], w.state()["content"]):
+            for table in part.values():
+                for props in table.values():
+                    keys |= set(props)
+        record["keys"] = sorted(keys)
+        if note:
+            record["note"] = note
+        lines.append(json.dumps(record, ensure_ascii=False))
+    return "\n".join(lines) + "\n"
+
+
 def build():
     graphs = {}
     lines = []
@@ -1173,11 +1459,14 @@ def main():
     if a.write:
         open(OUT, "w").write(text)
         open(SUMS, "w").write(sums())
-        print(f"wrote {OUT} and {SUMS}")
+        open(WRITES, "w").write(build_writes())
+        print(f"wrote {OUT}, {WRITES} and {SUMS}")
     if a.check:
         bad = []
         if not os.path.exists(OUT) or open(OUT).read() != text:
             bad.append("cases.jsonl differs from the oracle")
+        if not os.path.exists(WRITES) or open(WRITES).read() != build_writes():
+            bad.append("writes.jsonl differs from the oracle")
         if not os.path.exists(SUMS) or open(SUMS).read() != sums():
             bad.append("graphs/SHA256SUMS differs from the graph files")
         # The generated queries (#500): the rows the engine gave on small random graphs, against the oracle's own answers
@@ -1191,7 +1480,7 @@ def main():
         if bad:
             print("FAIL: " + "; ".join(bad))
             sys.exit(1)
-        print("ok: cases.jsonl, graphs/SHA256SUMS and generated.jsonl match")
+        print("ok: cases.jsonl, writes.jsonl, graphs/SHA256SUMS and generated.jsonl match")
     if a.summary or not (a.write or a.check):
         c = collections.Counter()
         for line in text.splitlines():

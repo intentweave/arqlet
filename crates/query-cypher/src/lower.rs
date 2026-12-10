@@ -16,7 +16,7 @@ use decypher::hir::arena::{BindingId, ExprId, HirArenas};
 use decypher::hir::expr::{
     BinaryOp, CollectionQuantifier, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
 };
-use decypher::hir::ops::{AggregateItem, Operation, SetItem, SortDirection, UnionOp};
+use decypher::hir::ops::{AggregateItem, Operation, RemoveItem, SetItem, SortDirection, UnionOp};
 use decypher::hir::pattern::{
     GraphPattern, LabelExpr, NodePattern, PathSelector, RelationshipDirection, RelationshipLength,
 };
@@ -1713,7 +1713,7 @@ fn scalar(name: &str) -> Option<Function> {
 }
 
 /// Provisional (ADR 0039, step 1): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
-/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v` and `DELETE`/`DETACH DELETE`
+/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v`, `REMOVE n.k` and `DELETE`/`DETACH DELETE`
 /// follow, no `WITH` or `RETURN` after a write, one query part. Everything else is refused by name.
 pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let hir = crate::checked_with(query, true)?;
@@ -1731,13 +1731,12 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let is_write = |o: &Operation| {
         matches!(
             o,
-            Operation::Create(_) | Operation::Set(_) | Operation::Delete(_)
+            Operation::Create(_) | Operation::Set(_) | Operation::Remove(_) | Operation::Delete(_)
         )
     };
-    let first = ops
-        .iter()
-        .position(is_write)
-        .ok_or_else(|| QueryError::unsupported("a write query has no CREATE, SET or DELETE"))?;
+    let first = ops.iter().position(is_write).ok_or_else(|| {
+        QueryError::unsupported("a write query has no CREATE, SET, REMOVE or DELETE")
+    })?;
     // A query that ends in a write has a final `Finish` in the HIR (no RETURN).
     let writes = &ops[first..];
     let writes = match writes.split_last() {
@@ -1772,6 +1771,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         match op {
             Operation::Create(c) => w.create(&mut lowering, &c.pattern)?,
             Operation::Set(set) => w.set(&mut lowering, &set.items)?,
+            Operation::Remove(r) => w.remove(&mut lowering, &r.items)?,
             Operation::Delete(d) => w.delete(&mut lowering, d.detach, &d.targets)?,
             _ => unreachable!("checked above"),
         }
@@ -1829,6 +1829,20 @@ struct WriteLowering {
     /// Binding slot of a node the query creates, to the index of its `CreateNode` step among the created nodes.
     created: BTreeMap<usize, usize>,
     created_nodes: usize,
+}
+
+/// The name of a property key of a write clause; a key the arena does not know is refused, never read as `""`.
+fn property_key(
+    l: &Lowering,
+    key: decypher::hir::arena::PropertyKeyId,
+    clause: &str,
+) -> Result<String, QueryError> {
+    match l.arenas.property_keys.name_of(key) {
+        Some(name) if !name.is_empty() => Ok(name.to_string()),
+        _ => Err(QueryError::unsupported(format!(
+            "{clause} names a property key that is empty or unresolved"
+        ))),
+    }
 }
 
 impl WriteLowering {
@@ -1953,15 +1967,37 @@ impl WriteLowering {
                     "SET names a property of a variable (`n.key`)",
                 ));
             };
-            let key = l
-                .arenas
-                .property_keys
-                .name_of(*key)
-                .unwrap_or("")
-                .to_string();
+            let key = property_key(l, *key, "SET")?;
             let target = self.variable(l, *base)?;
             let value = l.expr(*value)?;
             let value = self.column(l, value);
+            self.steps
+                .push(WriteStep::SetProperty { target, key, value });
+        }
+        Ok(())
+    }
+
+    /// `REMOVE n.key` is `SET n.key = null` (a payload `unset`; the counters count it as an assignment, as `SET` does).
+    fn remove(&mut self, l: &mut Lowering, items: &[RemoveItem]) -> Result<(), QueryError> {
+        for item in items {
+            let RemoveItem::Property { target } = item else {
+                return Err(QueryError::unsupported(
+                    "REMOVE of labels (`REMOVE n:Label`) is not supported (label sets are #303); only `REMOVE n.key`",
+                ));
+            };
+            let ExprKind::Property { base, key } = &l.arenas.expressions.get(*target).kind else {
+                return Err(QueryError::unsupported(
+                    "REMOVE names a property of a variable (`n.key`)",
+                ));
+            };
+            let key = property_key(l, *key, "REMOVE")?;
+            if matches!(key.as_str(), "id" | "label" | "kind") {
+                return Err(QueryError::unsupported(format!(
+                    "REMOVE n.{key}: `{key}` is a field of the element and cannot be removed (an id names the element; label and kind are strings); only content keys and parentId can be removed"
+                )));
+            }
+            let target = self.variable(l, *base)?;
+            let value = self.column(l, Expr::Literal(Value::Null));
             self.steps
                 .push(WriteStep::SetProperty { target, key, value });
         }
@@ -2001,5 +2037,27 @@ mod tests {
         for name in ["id", "elementid", "type", "labels", "size", "coalesce"] {
             assert!(crate::FUNCTIONS.contains(&name), "{name}");
         }
+    }
+
+    #[test]
+    fn remove_of_a_property_lowers_to_a_set_of_null_and_the_fields_are_refused_by_name() {
+        let plan = lower_write("MATCH (n) REMOVE n.owner, n.parentId").unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        for (step, want) in plan.steps.iter().zip(["owner", "parentId"]) {
+            match step {
+                WriteStep::SetProperty { key, .. } => assert_eq!(key, want),
+                other => panic!("{other:?}"),
+            }
+        }
+        for key in ["id", "label", "kind"] {
+            let e = lower_write(&format!("MATCH (n) REMOVE n.{key}")).unwrap_err();
+            assert_eq!(e.class, arqlet_query::ErrorClass::Unsupported, "{key}");
+            assert!(e.message.contains(&format!("REMOVE n.{key}")), "{e}");
+        }
+        let e = lower_write("MATCH (n) REMOVE n:Label").unwrap_err();
+        assert_eq!(e.class, arqlet_query::ErrorClass::Unsupported);
+        assert!(e.message.contains("REMOVE of labels"), "{e}");
+        // SET keeps its own message for the id.
+        assert!(lower_write("MATCH (n) SET n.owner = null").is_ok());
     }
 }
