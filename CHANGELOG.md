@@ -5,6 +5,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Structural sharing between revisions: baseline and design (#521, provisional; no behaviour change).** Measured
+  (`benchmarks/results/structural-sharing-baseline-20261210.md`): by default every write on a shared session copies the source graph
+  (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
+  (chunks of 1 024 behind `Arc`, serialized as a plain list), wired into nothing; ADR 0041 section 11 holds the design, the cost model
+  and the step plan. Examples `structural_sharing_baseline` and `chunked_cost`.
 - **Overviews: the containment lens mode (#530, ADR 0034 section 13, provisional, opt-in).** `options.containment: true` or `{split: N}` (a lens's `options` or a
   request's; `OverviewLayoutOptions.containment`) makes the overview hierarchy the canonical containment: communities divide only a container with more
   than `split` children (`true` and `{}`: none, the request's `nodeBudget` plays no part, so one lens divides the same way for every budget), and a graph without any containment as `communities` says; detected communities nest
