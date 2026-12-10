@@ -132,6 +132,48 @@ impl<T: Clone, const K: usize> ChunkedVec<T, K> {
         self.len += 1;
     }
 
+    /// Takes the entries at `positions` (ascending, each in range) out of the list and returns them with their positions. The
+    /// chunks before the first position stay as they are (shared); every chunk from there on is rebuilt, because the entries behind
+    /// a removal move down: O(entries behind the first removal), moved out of the chunks that nothing else holds and cloned out of
+    /// those another revision holds (ADR 0041 decision C: removals renumber in O(N) for now).
+    pub fn take_sorted(&mut self, positions: &[usize]) -> Vec<(usize, T)> {
+        let Some(&first) = positions.first() else {
+            return Vec::new();
+        };
+        assert!(positions.windows(2).all(|w| w[0] < w[1]));
+        assert!(positions[positions.len() - 1] < self.len);
+        let spine = Arc::make_mut(&mut self.spine);
+        let from = first >> Self::SHIFT;
+        let tail: Vec<Arc<Vec<T>>> = spine.drain(from..).collect();
+        let mut out = Vec::with_capacity(positions.len());
+        let mut next = positions.iter().copied().peekable();
+        let mut current: Vec<T> = Vec::with_capacity(K);
+        let mut at = from << Self::SHIFT;
+        for chunk in tail {
+            let items = Arc::try_unwrap(chunk).unwrap_or_else(|shared| (*shared).clone());
+            for item in items {
+                if next.peek() == Some(&at) {
+                    next.next();
+                    out.push((at, item));
+                } else {
+                    current.push(item);
+                    if current.len() == K {
+                        spine.push(Arc::new(std::mem::replace(
+                            &mut current,
+                            Vec::with_capacity(K),
+                        )));
+                    }
+                }
+                at += 1;
+            }
+        }
+        if !current.is_empty() {
+            spine.push(Arc::new(current));
+        }
+        self.len -= positions.len();
+        out
+    }
+
     /// The entry at `at`, to change: copies the spine and the chunk of `at` where another list holds them.
     pub fn get_mut(&mut self, at: usize) -> Option<&mut T> {
         if at >= self.len {
@@ -284,5 +326,44 @@ mod tests {
         let list = ChunkedVec::<u64, CHUNK>::from_vec((0..1_000_000u64).collect());
         assert_eq!(list.chunk_count(), 977);
         assert_eq!(list.spine_bytes(), 977 * std::mem::size_of::<usize>());
+    }
+
+    /// `take_sorted` takes the named entries out in order, leaves the rest in order, shares the chunks before the first removal with
+    /// the list it was cloned from, and does not change that list (d1).
+    #[test]
+    fn taking_entries_out_renumbers_the_rest_and_shares_the_front() {
+        for positions in [
+            vec![],
+            vec![0],
+            vec![9],
+            vec![3],
+            vec![2, 5],
+            vec![0, 1, 2, 3, 4],
+            vec![4, 5, 8, 9],
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            (0..10).collect(),
+        ] {
+            let all = strings(10);
+            let original = C::from_vec(all.clone());
+            let mut list = original.clone();
+            let out = list.take_sorted(&positions);
+            assert_eq!(out.iter().map(|(at, _)| *at).collect::<Vec<_>>(), positions);
+            assert!(out.iter().all(|(at, v)| *v == all[*at]));
+            let kept: Vec<String> = all
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !positions.contains(i))
+                .map(|(_, v)| v.clone())
+                .collect();
+            assert_eq!(list.to_vec(), kept, "{positions:?}");
+            assert_eq!(list.len(), kept.len());
+            assert_eq!(original.to_vec(), all, "the other revision is unchanged");
+            if let Some(first) = positions.first() {
+                assert!(list.shared_chunks(&original) >= first / 4);
+            }
+            // The list keeps working: a push after the removals lands behind the kept entries.
+            list.push("tail".into());
+            assert_eq!(list.get(kept.len()).map(String::as_str), Some("tail"));
+        }
     }
 }

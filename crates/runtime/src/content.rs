@@ -33,14 +33,41 @@ pub(crate) fn reserved_key_error(key: &str, id: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct GraphIds {
     graph: Weak<Graph>,
+    /// Of the whole graph of a bounded session (#521): the chunked source the tables are of (`graph` is then empty).
+    source: Weak<arqlet_model::SourceGraph>,
     nodes: arqlet_model::ids::Table,
     edges: arqlet_model::ids::Table,
+}
+
+/// A list of nodes and edges that ids are positions in: a `Graph`, or the chunked source of a bounded session.
+pub(crate) trait Positions {
+    fn node_id(&self, at: usize) -> &str;
+    fn edge_id(&self, at: usize) -> &str;
+}
+
+impl Positions for Graph {
+    fn node_id(&self, at: usize) -> &str {
+        self.nodes[at].id.as_str()
+    }
+    fn edge_id(&self, at: usize) -> &str {
+        self.edges[at].id.as_str()
+    }
+}
+
+impl Positions for arqlet_model::SourceGraph {
+    fn node_id(&self, at: usize) -> &str {
+        self.nodes()[at].id.as_str()
+    }
+    fn edge_id(&self, at: usize) -> &str {
+        self.edges()[at].id.as_str()
+    }
 }
 
 impl GraphIds {
     pub fn new(graph: &Arc<Graph>) -> GraphIds {
         GraphIds {
             graph: Arc::downgrade(graph),
+            source: Weak::new(),
             nodes: arqlet_model::ids::Table::first(graph.nodes.len(), |i| {
                 graph.nodes[i].id.as_str()
             })
@@ -52,10 +79,21 @@ impl GraphIds {
         }
     }
 
+    /// The tables of the chunked whole graph of a bounded session.
+    pub fn of_source(source: &Arc<arqlet_model::SourceGraph>) -> GraphIds {
+        GraphIds {
+            graph: Weak::new(),
+            source: Arc::downgrade(source),
+            nodes: arqlet_model::ids::Table::first(source.nodes().len(), |i| source.node_id(i)).0,
+            edges: arqlet_model::ids::Table::first(source.edges().len(), |i| source.edge_id(i)).0,
+        }
+    }
+
     /// Tables of no graph (a placeholder while the real ones are moved).
     pub(crate) fn empty() -> GraphIds {
         GraphIds {
             graph: Weak::new(),
+            source: Weak::new(),
             nodes: Default::default(),
             edges: Default::default(),
         }
@@ -68,6 +106,7 @@ impl GraphIds {
 
     /// The tables of `graph` made from the tables of the graph it was derived from by the caller (ADR 0041 step e: a patch in
     /// place that appended to the lists, or rebuilt the one it removed from).
+    #[allow(dead_code)]
     pub(crate) fn from_tables(
         graph: &Arc<Graph>,
         nodes: arqlet_model::ids::Table,
@@ -75,6 +114,21 @@ impl GraphIds {
     ) -> GraphIds {
         GraphIds {
             graph: Arc::downgrade(graph),
+            source: Weak::new(),
+            nodes,
+            edges,
+        }
+    }
+
+    /// The same for the chunked whole graph of a bounded session.
+    pub(crate) fn from_source_tables(
+        source: &Arc<arqlet_model::SourceGraph>,
+        nodes: arqlet_model::ids::Table,
+        edges: arqlet_model::ids::Table,
+    ) -> GraphIds {
+        GraphIds {
+            graph: Weak::new(),
+            source: Arc::downgrade(source),
             nodes,
             edges,
         }
@@ -85,20 +139,33 @@ impl GraphIds {
         std::ptr::eq(self.graph.as_ptr(), Arc::as_ptr(graph))
     }
 
-    fn has(&self, nodes: bool, graph: &Graph, id: &str) -> bool {
+    /// Whether it was made for this very chunked whole graph.
+    pub fn describes_source(&self, source: &Arc<arqlet_model::SourceGraph>) -> bool {
+        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(source))
+    }
+
+    fn has<G: Positions + ?Sized>(&self, nodes: bool, graph: &G, id: &str) -> bool {
         if nodes {
-            self.nodes.get(id, |p| graph.nodes[p].id.as_str()).is_some()
+            self.nodes.get(id, |p| graph.node_id(p)).is_some()
         } else {
-            self.edges.get(id, |p| graph.edges[p].id.as_str()).is_some()
+            self.edges.get(id, |p| graph.edge_id(p)).is_some()
         }
     }
 
-    pub(crate) fn node_position(&self, graph: &Graph, id: &str) -> Option<usize> {
-        self.nodes.get(id, |p| graph.nodes[p].id.as_str())
+    pub(crate) fn node_position<G: Positions + ?Sized>(
+        &self,
+        graph: &G,
+        id: &str,
+    ) -> Option<usize> {
+        self.nodes.get(id, |p| graph.node_id(p))
     }
 
-    pub(crate) fn edge_position(&self, graph: &Graph, id: &str) -> Option<usize> {
-        self.edges.get(id, |p| graph.edges[p].id.as_str())
+    pub(crate) fn edge_position<G: Positions + ?Sized>(
+        &self,
+        graph: &G,
+        id: &str,
+    ) -> Option<usize> {
+        self.edges.get(id, |p| graph.edge_id(p))
     }
 
     /// Tests: whether the tables are those of a fresh `GraphIds::new` for `graph` (every id at its position, and no other id).
@@ -135,7 +202,7 @@ impl GraphIds {
 /// How many ids with content the graph does not have, kept while payloads change the content, for the graph it was counted
 /// for. Never part of equality.
 #[derive(Clone, Debug, Default)]
-struct Unknown(Option<(Weak<Graph>, usize, usize)>);
+struct Unknown(Option<(Weak<Graph>, Weak<arqlet_model::SourceGraph>, usize, usize)>);
 
 impl PartialEq for Unknown {
     fn eq(&self, _: &Unknown) -> bool {
@@ -147,11 +214,11 @@ impl Unknown {
     fn get(&self, ids: &GraphIds) -> Option<(usize, usize)> {
         self.0
             .as_ref()
-            .filter(|(g, _, _)| g.ptr_eq(&ids.graph))
-            .map(|(_, n, e)| (*n, *e))
+            .filter(|(g, s, _, _)| g.ptr_eq(&ids.graph) && s.ptr_eq(&ids.source))
+            .map(|(_, _, n, e)| (*n, *e))
     }
     fn set(&mut self, ids: &GraphIds, nodes: usize, edges: usize) {
-        self.0 = Some((ids.graph.clone(), nodes, edges));
+        self.0 = Some((ids.graph.clone(), ids.source.clone(), nodes, edges));
     }
 }
 

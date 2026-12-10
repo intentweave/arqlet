@@ -1580,7 +1580,9 @@ impl Bounds {
     /// Sets what a snapshot of a bounded import records.
     pub(crate) fn record(self, snapshot: &mut Snapshot) {
         snapshot.source_bounded = Some(self.whole);
-        snapshot.full_graph = Some(self.full);
+        snapshot.full_graph = Some(std::sync::Arc::new(arqlet_model::SourceGraph::from_shared(
+            self.full,
+        )));
         snapshot.view_limit = Some(self.limit);
     }
 }
@@ -6334,7 +6336,15 @@ pub(crate) fn import_counts(snapshot: &Snapshot) -> Option<serde_json::Value> {
             g.edges.iter().filter(|e| e.target.is_some()).count(),
         )
     };
-    let (whole, kept) = (count(full), count(selection));
+    let whole = (
+        full.nodes()
+            .iter()
+            .filter(|n| n.parent_id.is_none())
+            .count(),
+        full.nodes().len(),
+        full.edges().iter().filter(|e| e.target.is_some()).count(),
+    );
+    let kept = count(selection);
     let record = |(roots, nodes, edges): (usize, usize, usize)| serde_json::json!({"roots": roots, "nodes": nodes, "edges": edges});
     Some(serde_json::json!({
         "kept": record(kept),
