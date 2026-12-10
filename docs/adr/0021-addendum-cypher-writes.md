@@ -139,7 +139,10 @@ is **not built**; those stay refused by name (owner, 2026-12-10).
 to are always candidates (a seek of the store does not know the assignments), except when the id decided the match. The relationships of a
 `MERGE` come from the adjacency of the first end (`edges_of`), a scan of that node's edges; the property seek on edges (PR #545) is not used.
 The nodes the statement created are searched linearly unless the pattern has an `id` (a content-key `MERGE` over many rows is quadratic in
-the created nodes: unmeasured, no performance claim).
+the created nodes: unmeasured, no performance claim). Matching is metered: every candidate a `MERGE` examines (a node or relationship of
+the store, a node or relationship the statement made) is one step against `maxSteps`, on the counter of the read plan (the total is shared),
+and the cancel flag is asked every 1024 steps and before each row. A statement over the budget fails with the limit error of a read
+(`stopped after N steps (the work budget is M)`), and nothing is applied.
 
 **Counters** are those of `CREATE` and `SET`: `nodesCreated` and `relationshipsCreated` for what the `MERGE` created, `propertiesSet` for each `ON CREATE`/`ON MATCH`
 assignment; a `MERGE` that only matches and has no action counts nothing, changes nothing and moves no revision. As for `CREATE`, the

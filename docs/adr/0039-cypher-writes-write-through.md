@@ -3,8 +3,9 @@
 Date: 2026-12-04. See also the [addendum to ADR 0021](0021-addendum-cypher-writes.md) (2026-12-10): the subset, `REMOVE`, the oracle's write cases and the open questions.
 Status: proposed, step 1 built (issue #357, milestone 0.14): the operation `queryWrite` exists in `dispatch` (session, shared
 source, stateless answer-only) behind the runtime's cargo feature `query`, with CREATE, SET and DELETE; section "Step 1 as built"
-below lists what it does and the choices made where this ADR left a decision open. Steps 2 and later (MERGE, REMOVE, `RETURN` after
-writes, the overlay store, labels as sets) are not built. Started as a design spike (branch `spike-cypher-writes`). Addendum to [ADR 0021](0021-cypher-query-layer.md) (the query layer is read-only; this decides
+below lists what it does and the choices made where this ADR left a decision open. `REMOVE n.key` and `MERGE` (one node or one relationship between
+bound nodes, with `ON CREATE SET` / `ON MATCH SET`; the overlay of its match is in `crates/query/src/write.rs`, see the addendum) are built since 2026-12-10.
+`RETURN` after writes (a general overlay store) and labels as sets are not built. Started as a design spike (branch `spike-cypher-writes`). Addendum to [ADR 0021](0021-cypher-query-layer.md) (the query layer is read-only; this decides
 what its writes are) and a client of [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (change log, `change`, W1),
 [ADR 0031](0031-in-memory-graph-for-views.md) and [ADR 0033](0033-shared-source-many-views.md) with its addenda (shared source,
 views, concurrent reads), [ADR 0034](0034-overview-lenses.md) (lenses). Issues: #288, #357 (the two overlap: #357 is the

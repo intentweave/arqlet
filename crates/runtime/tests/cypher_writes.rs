@@ -421,7 +421,7 @@ fn what_step_1_refuses_is_named() {
 }
 
 /// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
-const MIN_WRITE_CASES: usize = 60;
+const MIN_WRITE_CASES: usize = 66;
 
 fn oracle_graph(name: &str) -> Value {
     let text =
@@ -1012,4 +1012,60 @@ fn everything_else_the_guard_cannot_run_is_refused_with_its_name_and_nothing_is_
         assert!(e.contains(word), "{q}: {e}");
     }
     assert_eq!(state(&mut s), before);
+}
+
+#[test]
+fn a_merge_scan_is_metered_by_max_steps_and_a_cancelled_one_stops_and_changes_nothing() {
+    use arqlet_runtime::guard::{self, CancelFlag};
+    use std::sync::atomic::Ordering;
+    // No seek helps a content key without a label: every row scans, and the nodes the statement made are scanned too.
+    let q = "UNWIND $xs AS i MERGE (n {rank: i}) ON CREATE SET n.fresh = true";
+    let xs = || (1..=300).collect::<Vec<i64>>();
+    let mut s = session();
+    let before = whole_of(&mut s);
+    // Within the default budget it runs.
+    let a = write_in(
+        &mut s,
+        json!({"query": q, "params": {"xs": xs()}, "apply": false}),
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["nodesCreated"], 300);
+    // Over the budget: the same class of error as a read that runs out of steps, and nothing applied.
+    let e = write_in(
+        &mut s,
+        json!({"query": q, "params": {"xs": xs()}, "apply": true, "maxSteps": 2000}),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("query limit") && e.contains("work budget"),
+        "{e}"
+    );
+    assert_eq!(whole_of(&mut s), before);
+    let read = s.run_value(
+        &json!({"op": "query", "query": "MATCH (a), (b), (c) RETURN count(*)", "maxSteps": 500}),
+    );
+    assert_eq!(read["ok"], false, "{read}");
+    assert!(
+        read["error"].as_str().unwrap().contains("query limit"),
+        "{read}"
+    );
+    // The same MERGE over relationships.
+    let e = write_in(
+        &mut s,
+        json!({"query": "MATCH (a {id: 'p1/f1'}), (b {id: 'p2/f1'}) UNWIND $xs AS i MERGE (a)-[:calls {w: i}]->(b)", "params": {"xs": xs()}, "apply": true, "maxSteps": 600}),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("query limit") && e.contains("work budget"),
+        "{e}"
+    );
+    assert_eq!(whole_of(&mut s), before);
+    // Cancelled: the flag is checked between rows.
+    let flag: CancelFlag = Default::default();
+    flag.store(true, Ordering::Relaxed);
+    let ask = json!({"op": "queryWrite", "query": q, "apply": true, "params": {"xs": xs()}, "scene": false});
+    let a = guard::scope(Some(flag), || s.run_value(&ask));
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(a["error"].as_str().unwrap().ends_with("cancelled"), "{a}");
+    assert_eq!(whole_of(&mut s), before);
 }

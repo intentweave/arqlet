@@ -105,6 +105,14 @@ def _num(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
+def ceq(a, b):
+    """Equality of two property values as Cypher has it for MERGE: a boolean is never equal to a number (Python's True == 1),
+    and values of different types are never equal."""
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return a == b
+
+
 def compare(op, a, b):
     """`=`, `<>`, `<`, `<=`, `>`, `>=` with null and the types of Cypher: null gives unknown; values of different types
     are unequal and, for an order, unknown."""
@@ -1204,7 +1212,7 @@ class WGraph:
         found = [
             i
             for i in sorted(self.nodes)
-            if (kind is None or self.nodes[i]["kind"] == kind) and all(self.nodes[i].get(k) == v for k, v in props.items())
+            if (kind is None or self.nodes[i]["kind"] == kind) and all(ceq(self.nodes[i].get(k), v) for k, v in props.items())
         ]
         if not found:
             nid = self.create_node(prefix, kind=kind or "node", **props)
@@ -1221,7 +1229,7 @@ class WGraph:
         found = [
             e["id"]
             for e in sorted(self.edges.values(), key=lambda e: e["id"])
-            if (e["source"], e["target"]) in ends and e["kind"] == kind and all(e["props"].get(k) == v for k, v in props.items())
+            if (e["source"], e["target"]) in ends and e["kind"] == kind and all(ceq(e["props"].get(k), v) for k, v in props.items())
         ]
         if not found:
             self.create_edge(prefix, a, b, kind, **props)
@@ -1563,6 +1571,37 @@ def write_cases():
     add("write-68", "spike", "MATCH (p {id: 'dee'}) MERGE (q:Person {id: 'zed'}) DETACH DELETE p", "supported", error="unsupported", payload=P, note="MERGE and DELETE in one statement are not supported")
     add("write-69", "spike", "MERGE (n:Person {id: 'ann', label: 'Other'})", "supported", error="runtime", payload=P, note="no node matches id and label together, but the id exists: creating it would clash, so the statement is refused")
     add("write-71", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[:KNOWS|FOLLOWS]->(b)", "supported", error="syntax", payload=P, note="the parser already requires exactly one type for a MERGE relationship")
+
+    def x01(w):
+        for _ in w.merge_edge("w", "ann", "bob", "KNOWS", {}):
+            w.create_node("w", kind="Mark")
+
+    add("write-70", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[r:KNOWS]->(b) CREATE (:Mark)", "supported", x01, payload=P, note="two parallel relationships match: the CREATE after the MERGE runs once per match (w-n0, w-n1)")
+
+    def x02(w):
+        w.set_node("ann", "name", None)
+        w.merge_node("w", "Person", {"name": "Ann"})
+
+    add("write-72", "spike", "MATCH (p {id: 'ann'}) REMOVE p.name MERGE (q:Person {name: 'Ann'})", "supported", x02, payload=P, note="REMOVE then MERGE on the removed key: nothing matches any more, so a node is created")
+
+    def x03(w):
+        w.set_node("ann", "age", None)
+        w.merge_node("w", "Person", {"name": "Ann"}, on_match=[("seen", True)])
+
+    add("write-73", "spike", "MATCH (p {id: 'ann'}) REMOVE p.age MERGE (q:Person {name: 'Ann'}) ON MATCH SET q.seen = true", "supported", x03, payload=P, note="ON MATCH after a REMOVE: the node still matches on its name; the assignment counts, the removal counted only the key that existed")
+
+    add("write-74", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[:KNOWS {since: null}]->(b)", "supported", error="runtime", payload=P, note="a null property value in a relationship MERGE is refused, as for a node")
+
+    def x05(w):
+        w.merge_node("w", "Person", {"name": 1})
+
+    add("write-75", "spike", "MERGE (n:Person {name: 1})", "supported", x05, payload=P, note="an int key against string-valued names matches nothing: a node is created")
+
+    def x06(w):
+        w.set_node("ann", "flag", 1)
+        w.merge_node("w", "Person", {"flag": True})
+
+    add("write-76", "spike", "MATCH (p {id: 'ann'}) SET p.flag = 1 MERGE (q:Person {flag: true})", "supported", x06, payload=P, note="a boolean key never equals an int (true is not 1): no match, a node is created")
 
     return W
 

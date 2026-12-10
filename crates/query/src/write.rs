@@ -13,11 +13,12 @@
 //! order. The caller chooses `prefix` (the recommendation is `w{source revision}`), so a replay at the same revision with the
 //! same query and parameters gives the same ids and nothing is ever random.
 
-use crate::exec::{equals, execute, Limits};
+use crate::exec::{equals, execute_counted, Limits, CANCELLED, STOP_EVERY};
 use crate::plan::Plan;
 use crate::store::{Direction, GraphStore};
 use crate::value::{EdgeId, NodeId, Value};
 use crate::QueryError;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a step finds a node or edge: a column of the read plan's rows, or an element the query itself creates.
@@ -250,9 +251,12 @@ pub fn build_change(
     id_prefix: &str,
     max_writes: usize,
 ) -> Result<Change, QueryError> {
-    let rows = execute(&plan.read, store, params, limits)?.rows;
+    let (rows, read_steps) = execute_counted(&plan.read, store, params, limits, false);
+    let rows = rows?.0.rows;
     let mut b = Builder {
         store,
+        limits,
+        steps: Cell::new(read_steps),
         id_prefix,
         change: Change::default(),
         deleted_nodes: BTreeSet::new(),
@@ -269,6 +273,11 @@ pub fn build_change(
         edges_between: BTreeMap::new(),
     };
     for row in &rows {
+        if let Some(stop) = limits.stop {
+            if stop() {
+                return Err(QueryError::limit(CANCELLED));
+            }
+        }
         if b.change.nodes.len() + b.change.edges.len() + b.change.sets.len() > max_writes {
             return Err(QueryError::limit(format!(
                 "the query describes more than {max_writes} writes (maxWrites)"
@@ -318,6 +327,10 @@ pub fn build_change(
 /// one node). No `RETURN` or other read goes through it: those stay refused.
 struct Builder<'a> {
     store: &'a dyn GraphStore,
+    /// The work budget of the whole query: the read plan's steps and every candidate a `MERGE` examines count against
+    /// `limits.max_steps`, and `limits.stop` is asked every `STOP_EVERY` steps.
+    limits: Limits,
+    steps: Cell<u64>,
     id_prefix: &'a str,
     change: Change,
     deleted_nodes: BTreeSet<String>,
@@ -339,6 +352,25 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// Charges `n` examined candidates of a `MERGE` match against the query's work budget (the read plan's counter continues).
+    fn tick(&self, n: usize) -> Result<(), QueryError> {
+        let before = self.steps.get();
+        let steps = before.saturating_add(n as u64);
+        self.steps.set(steps);
+        if let Some(stop) = self.limits.stop {
+            if before / STOP_EVERY != steps / STOP_EVERY && stop() {
+                return Err(QueryError::limit(CANCELLED));
+            }
+        }
+        if steps > self.limits.max_steps {
+            return Err(QueryError::limit(format!(
+                "stopped after {steps} steps (the work budget is {})",
+                self.limits.max_steps
+            )));
+        }
+        Ok(())
+    }
+
     /// Runs `steps` for one row. A `MERGE` that binds several elements runs the steps after it once per element.
     fn exec(
         &mut self,
@@ -378,7 +410,7 @@ impl Builder<'_> {
                         mergeable(key, value)?;
                     }
                     split_keys(props.clone(), true)?; // the keys and types a node can have, as CREATE checks them
-                    let found = self.node_matches(label.as_deref(), &props);
+                    let found = self.node_matches(label.as_deref(), &props)?;
                     if found.is_empty() {
                         let id = self.create_node(label, props)?;
                         made.push(Bound::Node(id, None));
@@ -657,7 +689,7 @@ impl Builder<'_> {
         &self,
         label: Option<&str>,
         props: &[(String, Value)],
-    ) -> Vec<(String, Option<NodeId>)> {
+    ) -> Result<Vec<(String, Option<NodeId>)>, QueryError> {
         let store = self.store;
         let by_id = props.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("id", Value::String(s)) => Some(s.as_str()),
@@ -694,8 +726,9 @@ impl Builder<'_> {
         };
         let mut found: Vec<(String, Option<NodeId>)> = Vec::new();
         for n in candidates {
+            self.tick(1)?;
             if let Value::String(id) = store.node_property(n, "id") {
-                if wanted(&id, Some(n)) && !self.deleted_nodes.contains(&id) {
+                if wanted(&id, Some(n)) {
                     found.push((id, Some(n)));
                 }
             }
@@ -708,6 +741,7 @@ impl Builder<'_> {
             }
             None => {
                 for n in &self.change.nodes {
+                    self.tick(1)?;
                     if wanted(&n.id, None) {
                         found.push((n.id.clone(), None));
                     }
@@ -715,7 +749,7 @@ impl Builder<'_> {
             }
         }
         found.sort_by(|a, b| a.0.cmp(&b.0));
-        found
+        Ok(found)
     }
 
     /// The relationships `MERGE (a)-[:kind {props}]->(b)` matches: those from `a` to `b` (either way when not `directed`, each
@@ -744,11 +778,12 @@ impl Builder<'_> {
                 Direction::Both
             };
             for e in store.edges_of(from, direction) {
+                self.tick(1)?;
                 if e.other != to {
                     continue;
                 }
                 let id = edge_id(store, e.edge)?;
-                if wanted(&id, Some(e.edge)) && !self.deleted_edges.contains(&id) {
+                if wanted(&id, Some(e.edge)) {
                     found.push((id, Some(e.edge)));
                 }
             }
@@ -759,6 +794,7 @@ impl Builder<'_> {
         }
         for end in ends {
             for &at in self.edges_between.get(&end).into_iter().flatten() {
+                self.tick(1)?;
                 let id = &self.change.edges[at].id;
                 if wanted(id, None) {
                     found.push((id.clone(), None));
