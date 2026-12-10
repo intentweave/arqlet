@@ -232,6 +232,43 @@ fn a_bounded_session_that_edits_in_place_answers_as_one_that_copies() {
     );
 }
 
+/// The twin test with a reader (#521, d1): a snapshot clone is held across every write, so the writer builds beside it. Answers and
+/// states are the copying path's, and what the reader holds is as it was (the same document, whatever the write did).
+#[test]
+fn writes_beside_a_held_revision_answer_as_the_copying_path_and_leave_it_alone() {
+    for seed in 1..=8u64 {
+        let n = 60;
+        let mut fast = session(n, 20, seed);
+        let mut whole = session(n, 20, seed);
+        let mut rng = Rng(seed * 104729);
+        for step in 0..70 {
+            let _ = whole.snapshot();
+            let held = fast.snapshot().unwrap().clone();
+            let before = serde_json::to_string(held.full_graph.as_ref().unwrap()).unwrap();
+            let request = write(&mut rng, step, n);
+            let a = fast.run_value(&request);
+            let b = run_whole(&mut whole, &request);
+            assert_eq!(a, b, "seed {seed} step {step}: {request}");
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {request}"));
+            assert_eq!(
+                serde_json::to_string(held.full_graph.as_ref().unwrap()).unwrap(),
+                before,
+                "seed {seed} step {step}: the held revision changed"
+            );
+            // The flat form a reader gets is the chunked graph, in the same order.
+            let now = fast.snapshot().unwrap();
+            let whole_now = now.full_graph.as_ref().unwrap();
+            assert_eq!(
+                serde_json::to_string(whole_now).unwrap(),
+                serde_json::to_string(whole_now.flat().as_ref()).unwrap()
+            );
+        }
+        assert_eq!(state(&mut fast), state(&mut whole), "seed {seed}");
+        fast.verify_query_index().unwrap();
+    }
+}
+
 /// The write the tests below make: a node under a container and an edge to it.
 fn small() -> Value {
     json!({"nodes": [{"id": "w1", "kind": "fn", "label": "w", "parentId": "r0"}],
@@ -262,10 +299,18 @@ fn a_write_refused_after_the_edit_leaves_a_bounded_session_as_it_was() {
         assert_eq!(s.run_value(&warm)["ok"], true);
         untouched.run_value(&warm);
         let before = state(&mut s);
+        let weight = (s.heap_estimate(), s.heap_estimate_fresh());
         let taken = crate::patch::bounded_edits();
         crate::patch::refuse_next_in_place_after_edit();
         let refused = s.run_value(&request);
         assert_eq!(refused["ok"], false, "{request}: {refused}");
+        // The weight (the id tables included) is as it was, and the tables describe the graph.
+        assert_eq!(
+            (s.heap_estimate(), s.heap_estimate_fresh()),
+            weight,
+            "{request}: heap estimate"
+        );
+        s.verify_graph_ids().unwrap();
         assert_eq!(
             crate::patch::bounded_edits(),
             taken + 1,
@@ -328,7 +373,8 @@ fn deferred_writes_stay_in_place_and_lay_out_once() {
     assert_eq!(state(&mut fast), state(&mut whole));
 }
 
-/// The plan declines what the path does not take, and a graph that anything else holds: the answer is then the copying path's.
+/// A graph that anything else holds (a kept snapshot) is not edited: the next revision is built beside it, sharing its chunks, and the
+/// answer is the copying path's.
 #[test]
 fn a_held_graph_is_copied_not_edited() {
     let mut s = session(60, 20, 11);
@@ -343,7 +389,8 @@ fn a_held_graph_is_copied_not_edited() {
     let taken = crate::patch::bounded_edits();
     let request = json!({"op": "patch", "patch": small(), "scene": false});
     assert_eq!(s.run_value(&request), run_whole(&mut whole, &request));
-    assert_eq!(crate::patch::bounded_edits(), taken, "held: copied");
+    // (#521, d1) A held graph no longer sends the write to the copying path: the next revision is built beside it.
+    assert_eq!(crate::patch::bounded_edits(), taken + 1, "held: beside");
     // The mark is for the view of the earlier drawing: the next layout restricts once more, then it is refreshed again.
     let next = json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "w2", "kind": "fn", "label": "w", "parentId": "r1"}]}});
     assert_eq!(s.run_value(&next), run_whole(&mut whole, &next));
@@ -409,8 +456,8 @@ fn a_reader_on_the_revision_keeps_the_writer_beside_it() {
         assert!(answer.contains("\"ok\":true"), "{answer}");
         assert_eq!(
             crate::patch::bounded_edits(),
-            taken,
-            "a reader holds it: beside"
+            taken + 1,
+            "a reader holds it: beside, by chunks"
         );
         alone.run(&change("w3"));
         assert_eq!(store.run(id, neighbours), alone.run(neighbours));
@@ -451,8 +498,8 @@ fn a_shared_session_without_the_take_out_writes_beside_the_revision() {
     }
     assert_eq!(
         crate::patch::bounded_edits() - taken,
-        3,
-        "only the lone session edits in place"
+        6,
+        "every write is made beside the published revision, by chunks"
     );
     let neighbours = r#"{"op":"neighbourhood","nodeId":"w1","depth":1}"#;
     assert_eq!(store.run(id, neighbours), alone.run(neighbours));
@@ -464,7 +511,7 @@ fn a_shared_session_without_the_take_out_writes_beside_the_revision() {
 fn the_check_through_the_tables_is_the_whole_graph_check() {
     let mut s = session(60, 20, 13);
     let snapshot = s.snapshot().unwrap().clone();
-    let ids = crate::content::GraphIds::new(snapshot.full_graph.as_ref().unwrap());
+    let ids = crate::content::GraphIds::of_source(snapshot.full_graph.as_ref().unwrap());
     let mut rng = Rng(99);
     let mut accepted = 0;
     for step in 0..300 {
@@ -613,8 +660,9 @@ fn a_loaded_graph_is_validated_before_it_is_edited_in_place() {
     let corrupt = {
         let mut snapshot = snapshot.clone();
         let full = std::sync::Arc::make_mut(snapshot.full_graph.as_mut().unwrap());
-        let again = full.edges[0].clone();
-        full.edges.push(again);
+        let (_, _, edges) = full.parts_mut();
+        let again = edges[0].clone();
+        edges.push(again);
         snapshot
     };
     let request =

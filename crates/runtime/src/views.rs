@@ -645,13 +645,22 @@ impl Source {
                 // The live graph: nothing beside the source's own.
                 continue;
             }
-            kept += staged.source.nodes.len();
+            // Conservative: all of `whole`'s nodes count, though some are shared with the live revision (edges are not counted
+            // here: they weigh in the byte bound).
+            kept += staged
+                .whole
+                .as_ref()
+                .map_or(staged.source.nodes.len(), |w| w.nodes().len());
             if cut || kept > self.staging_keep_nodes {
                 cut = true;
                 written.staged = None;
                 written.staged_bytes = 0;
             } else if written.staged_bytes == 0 {
-                written.staged_bytes = crate::memory::graph(&staged.source);
+                written.staged_bytes = crate::memory::graph(&staged.source)
+                    + staged
+                        .whole
+                        .as_ref()
+                        .map_or(0, |w| crate::memory::source_graph(w));
             }
         }
     }
@@ -1390,11 +1399,27 @@ impl View {
             limit as usize,
             &options,
         )?;
+        // The view's whole graph is the source's chunked graph, not the copy `from_arc` made of the shared one.
+        let share = |snapshot: &mut Snapshot| {
+            if let (Some(own), Some(theirs)) = (
+                snapshot.full_graph.as_mut(),
+                source
+                    .owner
+                    .snapshot_ref()
+                    .and_then(|s| s.full_graph.as_ref()),
+            ) {
+                if Arc::ptr_eq(own.flat(), graph) && Arc::ptr_eq(theirs.flat(), graph) {
+                    *own = theirs.clone();
+                }
+            }
+        };
         if defer {
-            let (snapshot, initial) = crate::defer_prepared(prepared);
+            let (mut snapshot, initial) = crate::defer_prepared(prepared);
+            share(&mut snapshot);
             return Ok((snapshot, Some(initial), id));
         }
-        let (snapshot, _) = crate::layout_prepared_keeping(prepared).map_err(|(e, _)| e)?;
+        let (mut snapshot, _) = crate::layout_prepared_keeping(prepared).map_err(|(e, _)| e)?;
+        share(&mut snapshot);
         Ok((snapshot, None, id))
     }
 
@@ -1421,7 +1446,11 @@ impl View {
             return self.lens_heap(source);
         }
         let graph = source.owner.snapshot_ref().and_then(|s| s.whole_arc());
-        self.session.heap_estimate_beside(graph)
+        let full = source
+            .owner
+            .snapshot_ref()
+            .and_then(|s| s.full_graph.as_ref());
+        self.session.heap_estimate_beside(graph, full)
             + self
                 .state
                 .edits
@@ -1655,8 +1684,14 @@ impl View {
         }
         let touch = Touch::of(snapshot, &patches);
         if !touch.any {
-            self.session
-                .adopt_whole_graph(graph.clone(), source.omitted());
+            self.session.adopt_whole_graph(
+                graph.clone(),
+                source
+                    .owner
+                    .snapshot_ref()
+                    .and_then(|s| s.full_graph.as_ref()),
+                source.omitted(),
+            );
             self.graph_id = source.graph_version;
             return Ok(("none", 0, 0));
         }
@@ -1743,8 +1778,14 @@ impl View {
         };
         crate::patch::patched_view_acceptable(&before, &after, changed_edges)?;
         self.mark = Some(after);
-        self.session
-            .adopt_whole_graph(graph.clone(), source.omitted());
+        self.session.adopt_whole_graph(
+            graph.clone(),
+            source
+                .owner
+                .snapshot_ref()
+                .and_then(|s| s.full_graph.as_ref()),
+            source.omitted(),
+        );
         self.graph_id = source.graph_version;
         self.patched = self.patched.saturating_add(drift);
         Ok(("patch", patches.len(), shared.iter().flatten().count()))
@@ -2084,6 +2125,55 @@ mod tests {
         assert_eq!(
             a.cache.heap_bytes_unshared() < source.owner.query_cache_ref().heap_bytes() / 10,
             true
+        );
+    }
+
+    /// The view's whole graph is the source's chunked graph (one `Arc<SourceGraph>`), not a copy: after a write the stale view keeps
+    /// the old object and its answers, the catch-up moves it to the new one, and a graph that is not the source's flat form is copied.
+    #[test]
+    fn a_view_holds_the_chunks_of_its_source_until_it_catches_up() {
+        fn full(owner: &crate::engine_session::EngineSession) -> Arc<arqlet_model::SourceGraph> {
+            owner.snapshot_ref().unwrap().full_graph.clone().unwrap()
+        }
+        let (mut source, _) = Source::open(&big(3000)).unwrap();
+        let (mut view, _) = View::open(&source, &json!({"limit": 60})).unwrap();
+        let old = full(&source.owner);
+        assert!(Arc::ptr_eq(&old, &full(&view.session)));
+        let details = json!({"op": "details", "nodeId": "n3"}).to_string();
+        let answer = view.session.run(&details);
+        let whole = serde_json::to_string(&*old).unwrap();
+
+        // A write through the bounded in-place path: the source takes a new object, the stale view keeps everything it had.
+        let patch = r#"{"op":"patch","patch":{"nodes":[{"id":"x","kind":"x","label":"X"}],"edges":[{"id":"xe","kind":"x","source":"x","target":"n3"}]}}"#;
+        assert!(source.write(patch).contains("\"graphChanged\":true"));
+        assert!(view.is_stale(&source));
+        let new = full(&source.owner);
+        assert!(!Arc::ptr_eq(&old, &new));
+        let held = full(&view.session);
+        assert!(Arc::ptr_eq(&old, &held));
+        assert_eq!(held.nodes().len(), 3000);
+        assert_eq!(view.session.run(&details), answer);
+        assert_eq!(serde_json::to_string(&*held).unwrap(), whole);
+        drop(held);
+
+        // The catch-up moves the view to the source's new object.
+        let caught: Value = serde_json::from_str(&view.run(&source, &details)).unwrap();
+        assert_eq!(caught["ok"], json!(true), "{caught}");
+        assert!(!view.is_stale(&source));
+        assert!(Arc::ptr_eq(&new, &full(&view.session)));
+        assert_eq!(full(&view.session).nodes().len(), 3001);
+
+        // The fallback: a flat form that is not the source's own (an equal graph in another object) is copied, with equal content.
+        let other = Arc::new((**new.flat()).clone());
+        assert!(!Arc::ptr_eq(&other, new.flat()));
+        view.session
+            .adopt_whole_graph(other.clone(), Some(&new), source.omitted());
+        let copy = full(&view.session);
+        assert!(!Arc::ptr_eq(&new, &copy));
+        assert!(Arc::ptr_eq(copy.flat(), &other));
+        assert_eq!(
+            serde_json::to_string(&*copy).unwrap(),
+            serde_json::to_string(&*new).unwrap()
         );
     }
 
