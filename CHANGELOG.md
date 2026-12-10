@@ -5,6 +5,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Revisions: the marks of on-demand loading are shared (#508, ADR 0041 addendum, provisional).** `Content.loaded` is behind an `Arc`
+  (copy on write), so publishing a revision and a `payload` write that marks nothing no longer deep-clone the marks (about 2.6 ms per
+  publish at 100k marks, now a count; `benchmarks/results/revisions-take-out-20261210.md`). **Changed answer:** the `memory` answer's
+  `content` part (and so `total` and `heap_estimate`) now counts the marks, once, for a session that tracks `loaded` (it did not before;
+  other sessions are unchanged). A structural patch that touches no mark leaves the `Arc` alone; one that changes a marked id, or any
+  patch while a column marks every element or kinds, copies the marks when a revision still holds them. Other answers are unchanged.
 - **Query: findings of #411, batch 4, and partial answers inside `EXISTS` (#424, provisional).** Changed answers (details in the
   ADR 0021 addendum "Batch 4"; steps in `benchmarks/results/query-findings-2-20261210.md`):
   - `overBudget: "answer"`: a budget that runs out inside an `EXISTS` is now a cut (`truncated: true`), no longer a limit error, so a

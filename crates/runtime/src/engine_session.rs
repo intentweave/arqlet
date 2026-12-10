@@ -491,6 +491,19 @@ impl EngineSession {
         &self.content
     }
 
+    /// Provisional (#508, measurements): the marks of on-demand loading, shared by `Arc` with the revisions made from this session.
+    #[doc(hidden)]
+    pub fn loaded_marks(&self) -> Option<std::sync::Arc<crate::content::Loaded>> {
+        self.content.loaded.clone()
+    }
+
+    /// Provisional (#507, measurements): a deep copy of the snapshot as the in-place path would have to make it beside a published
+    /// revision (without a pending layout being made first).
+    #[doc(hidden)]
+    pub fn snapshot_copy_for_measurement(&self) -> Option<Snapshot> {
+        self.snapshot.as_ref().cloned()
+    }
+
     pub(crate) fn query_cache_ref(&self) -> &crate::query::QueryCache {
         &self.query_cache
     }
@@ -2512,12 +2525,16 @@ impl EngineSession {
                     })
                     .unwrap_or_default()
             };
-            loaded.structure_changed(
-                &nodes,
-                &edges,
-                &removed("removeNodes"),
-                &removed("removeEdges"),
-            );
+            let (gone_nodes, gone_edges) = (removed("removeNodes"), removed("removeEdges"));
+            // A patch that touches no mark leaves the `Arc` alone: a revision that holds it keeps sharing, nothing is copied (#508).
+            if loaded.structure_would_change(&nodes, &edges, &gone_nodes, &gone_edges) {
+                std::sync::Arc::make_mut(loaded).structure_changed(
+                    &nodes,
+                    &edges,
+                    &gone_nodes,
+                    &gone_edges,
+                );
+            }
         }
     }
 
@@ -3386,6 +3403,26 @@ fn scene_of(snapshot: &Snapshot) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::dispatch;
+
+    /// #508: the `memory` answer's `content` part counts the marks of on-demand loading (it did not before), once, however many
+    /// revisions share them; `total` and `heap_estimate` follow.
+    #[test]
+    fn memory_counts_the_marks_of_on_demand_loading() {
+        let mut session = EngineSession::new();
+        session.run_value(&json!({"op":"import","graph":fixture()}));
+        let content = |s: &EngineSession| s.memory()["parts"]["content"].as_u64().unwrap();
+        let plain = content(&session);
+        let ids: Vec<String> = (0..100).map(|i| format!("row{i:03}")).collect();
+        session.run_value(&json!({"op":"payload","loaded":{"rows":{"nodes": ids}}}));
+        let marks = session.content_ref().loaded.clone().expect("tracking");
+        // 100 rows of 6 bytes at 48 bytes of entry overhead (strings counted by capacity, which is the length here).
+        assert_eq!(marks.heap_bytes(), 100 * (6 + 48));
+        let counted = content(&session);
+        assert_eq!(counted, plain + 100 * (6 + 48));
+        // Shared with a published revision, the marks are still counted once.
+        let _held = session.read_revision();
+        assert_eq!(content(&session), counted);
+    }
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../../../examples/fixtures/small.json")).unwrap()

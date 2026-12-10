@@ -65,7 +65,7 @@ fn content_of(v: &Value) -> Result<Content, String> {
         Some(l) => {
             let mut loaded = crate::content::Loaded::default();
             loaded.mark(l, None)?;
-            Some(loaded)
+            Some(std::sync::Arc::new(loaded))
         }
         None => None,
     };
