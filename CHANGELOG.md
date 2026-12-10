@@ -15,6 +15,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `openSource({lensSet})` checks it against the engine version, the source digest, the shape of every part and a checksum, and discards all of it with a reason
   (`derived.discarded`) otherwise. Answers are unchanged (tests `overview_index::`); measured as single runs under load (native `fast` build, no WASM): a lens view's `focus` takes 19 to 54 % less time than before the index (40k to 1M nodes); the cold first picture is not faster; a set with `derived` is 22 to 27 % larger and its first picture after loading takes 44, 324 and 1,302 ms against 293, 982 and 10,145 ms at 40k, 200k and 1M (`benchmarks/results/overview-index-20261210.md`).
 
+- **Revisions: the marks of on-demand loading are shared (#508, ADR 0041 addendum, provisional).** `Content.loaded` is behind an `Arc`
+  (copy on write), so publishing a revision and a `payload` write that marks nothing no longer deep-clone the marks (about 2.6 ms per
+  publish at 100k marks, now a count; `benchmarks/results/revisions-take-out-20261210.md`). **Changed answer:** the `memory` answer's
+  `content` part (and so `total` and `heap_estimate`) now counts the marks, once, for a session that tracks `loaded` (it did not before;
+  other sessions are unchanged). A structural patch that touches no mark leaves the `Arc` alone; one that changes a marked id, or any
+  patch while a column marks every element or kinds, copies the marks when a revision still holds them. Other answers are unchanged.
 - **Query: findings of #411, batch 4, and partial answers inside `EXISTS` (#424, provisional).** Changed answers (details in the
   ADR 0021 addendum "Batch 4"; steps in `benchmarks/results/query-findings-2-20261210.md`):
   - `overBudget: "answer"`: a budget that runs out inside an `EXISTS` is now a cut (`truncated: true`), no longer a limit error, so a
