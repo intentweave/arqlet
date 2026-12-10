@@ -414,7 +414,7 @@ Three, each a proof of one part of the contract. Their order is the build order.
    test); reads use one `REPEATABLE READ` transaction; `storeChangesSince` reads a change table written in the same transaction
    (or logical decoding); a notification is the `subscribe` hint; `requestId` is a unique key in a small table. Scope evaluation
    uses the store's own query language (SQL, or Cypher through AGE). Whether degree and boundary counts are cheap (a degree
-   column or a maintained count) is open (ADR 0032 open question 2). **Nothing is measured for it yet.**
+   column or a maintained count) is open (ADR 0032 open question 2). A first local measurement is in section 9 (a floor over a local VM, not the customer's hardware or network).
 
 ### 9. What must be measured before building
 
@@ -429,10 +429,10 @@ machine, from one Node client over the loopback socket (a floor for latency, not
 and 1,000,000 nodes; the 1M series ran under heavy host load. File: `benchmarks/results/storage-age-20261210.md` (jsonl beside it,
 driver in `benchmarks/eval/storage-age/`). Ticked means measured there, with its caveats; no claim goes beyond that file.
 
-- [x] Round trip of `loadScope`, `loadBlocks` and `commit` (relational tables and AGE; local only, not the customer's hardware and
+- [ ] (locally) Round trip of `loadScope`, `loadBlocks` and `commit` (relational tables and AGE; local only, not the customer's hardware and
   network, not the customer's graph size).
 - [x] `storeChangesSince` against `diff` of a part, for changes of 1, 100 and 10,000 elements, at 100k and 1M.
-- [x] The size of a `change` at which one transaction becomes a problem: only partly (1 to 100,000 elements ran without failure in
+- [ ] (partly) The size of a `change` at which one transaction becomes a problem: only partly (1 to 100,000 elements ran without failure in
   one transaction; the revision row serialises writers for the length of the transaction; no limit was found, so `maxChangeBytes`
   is not set by this).
 - [ ] JSON against a columnar block: not measured.

@@ -14,7 +14,9 @@ image='apache/age@sha256:cd6e62c12924b0e04f69f5f23326c94a55ac13e77a66c7594da1c4f
 name=arqlet-age
 
 docker rm -fv "$name" >/dev/null 2>&1 || true
-trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT INT TERM
+cleanup() { docker rm -fv "$name" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+trap 'cleanup; exit 1' INT TERM
 
 # pg (node-postgres) goes to a git-ignored folder under target/; it is not a dependency of the repository.
 [ -d target/age-eval/node_modules/pg ] || npm install --prefix target/age-eval pg@8.23.1

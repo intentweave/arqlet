@@ -16,7 +16,7 @@ python3 benchmarks/eval/storage-age/summarize.py benchmarks/results/storage-age-
 
 `run.sh` removes any container named `arqlet-age`, starts one from the pinned image
 (`apache/age@sha256:cd6e62c12924b0e04f69f5f23326c94a55ac13e77a66c7594da1c4f4328a397d`, PostgreSQL 18.6, AGE 1.8.0) on
-`127.0.0.1:5455` with the password `arqlet-age-eval`, runs `run.mjs` once per size and removes the container (and its volume)
+`127.0.0.1:5455` with the password `arqlet-age-eval` (a throwaway for this loopback-only container; do not reuse it), runs `run.mjs` once per size and removes the container (and its volume)
 at the end. PostgreSQL settings are the image's defaults and are recorded in the meta line of the jsonl.
 
 If the docker CLI fails on a missing credential helper, point `DOCKER_CONFIG` at a folder with an empty `config.json`.
