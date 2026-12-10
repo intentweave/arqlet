@@ -1,0 +1,312 @@
+# ADR 0043: Partial-graph sessions: the decisions to take, and the protocol over the storage adapter
+
+Date: 2026-12-10.
+Status: proposed. A draft for review with the customer before anything is built; nothing here is built. Provisional throughout.
+Issues [#326](https://github.com/intentweave/arqlet/issues/326) and [#448](https://github.com/intentweave/arqlet/issues/448)
+(milestone 0.16 for the ADR; building depends on the measurement in section 9).
+
+**Relation to ADR 0032.** [ADR 0032](0032-partial-graph-sessions.md) is the design: scope kinds, stubs, boundary counts, block
+kinds, completeness table, eviction, revision rules, the measurement gate. It stays the reference for the detail. This ADR does
+four things on top of it: it puts the **questions a customer must answer** first; it fixes the **demand and resume protocol**
+over the host-side contract of [ADR 0042](0042-storage-adapter.md); it states which parts of 0032 it **narrows or decides**
+(marked "decided here"); and it names what **must be measured** and what it **depends on** (#521, ADR 0042). Where this ADR and
+0032 differ once this one is accepted, this one wins; nothing in 0032 is deleted.
+
+Builds on [ADR 0031](0031-in-memory-graph-for-views.md) (source cache), [ADR 0041](0041-revisions-as-versions.md) (revisions as
+versions), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (change log, replicas), and the property demand
+protocol of #278/#301. Related: #314 (CSR, interned ids), #304 (columns), #447 (open ends in layout and scene), #521 (structural
+sharing), #250 (recovery).
+
+## Decisions for the customer
+
+Read these first. The recommendations are the defaults the rest of the ADR is written around.
+
+1. **How big is the real graph, and what does a user look at?**
+   - Number of nodes and edges, nesting depth, degree distribution (are there hubs?), growth rate; and the typical working
+     context of a user (a subsystem, a neighbourhood of one item, a query result).
+   - Recommend: bring these numbers before any decision below. If a session holding the whole structure fits the budget, none of
+     this is built (ADR 0032 section 0, the gate). Trade-off: none; it decides whether the rest matters. [section 9]
+2. **How is a scope declared?**
+   - (a) A query evaluated by the store; (b) containment (a subtree, an area, a named part); (c) a neighbourhood of k hops around
+     anchors; (d) a set of kinds or labels.
+   - Recommend (b) and (c) as the interactive ones (open an area; expand around an item), and (a) for saved or computed contexts,
+     always evaluated by the store, never by the engine. Trade-off: a query scope is a snapshot and is reloaded, not diffed, when
+     the source changes. [section 1]
+3. **What is the unit of loading when a user expands?**
+   - One node's adjacency; a container's subtree; a page of ids.
+   - Recommend: the engine asks for adjacency, and the host may answer with more (a subtree, a page). Trade-off: the host's
+     choice may over-load; it can never under-load. [section 4]
+4. **What happens at a hub?** A node with very many edges.
+   - Refuse to expand; show the count and load by page or by filter; or load everything.
+   - Recommend: show the count at once (it is a boundary count), expand by page or filter, and refuse an unbounded expansion with
+     its size. Trade-off: a user cannot "see everything around a hub" in one step, which is also what the screen cannot draw.
+     [sections 3, 4]
+5. **What may an answer be when the part is not enough?**
+   - Demand more and repeat; refuse; or answer a lower bound that says so.
+   - Recommend: demand or refuse by default, a lower bound only when the caller asks for one, and never an answer that is silent
+     about it. For questions about the whole graph, is there a store-side query the host will use? Trade-off: some questions
+     (global counts, absence, shortest paths) cost round trips or go to the store. [section 5]
+6. **Consistency or freshness?**
+   - Pin one store revision per session and offer a refresh; or follow the latest revision automatically.
+   - Recommend pinning: all blocks of a session belong to one revision, the user sees "a newer revision exists", and refresh is a
+     diff of the part or a reload. Trade-off: a session can be behind the store until refreshed. [section 7]
+7. **What is the memory budget, and what goes first when it is reached?**
+   - Budget per session and sessions per process; evict least recently used blocks back to stubs, or refuse to load more. What an
+     open view shows is kept.
+   - Recommend: evict far blocks to stubs within a byte budget, never what is on screen, refuse when even that does not fit.
+     Trade-off: a user can lose context that is out of sight; it comes back by a demand. [section 6]
+8. **Can the store give degrees and boundary counts cheaply?**
+   - A stored degree per node and direction (or per edge type); a count query per demand; or nothing.
+   - Recommend: a maintained degree or count, because "open ends counted, not dropped" and the hub rule depend on it. Without
+     it every frontier costs an aggregate query and hub protection is weaker. Trade-off: the store maintains a number on every
+     write. [sections 3, 4]
+9. **Visibility: what may a stub or a count reveal?**
+   - A principal that may not see a node must not see it as a member, a stub, or a count. Or: existence may be shown without
+     content.
+   - Recommend: the store's visibility rules apply to scope, blocks and counts alike, filtered in the adapter; the principal is
+     part of the source id, so sessions are not shared across different rights. Trade-off: no sharing of one in-memory part
+     between users with different visibility. [section 1; ADR 0042 section 2]
+10. **Dangling edges.** An edge that names an id the store does not have (or has no target).
+    - Hidden (today's default); or drawn as an open end with its id and a count.
+    - Recommend: an option, default as today, because it is data-quality information some users want and others find noisy.
+      Trade-off: the option and its drawing are a layout and scene change (#447). [section 3]
+
+## Context
+
+A session today holds the complete structure of one source and loads properties on demand (ADR 0031). Counted heap of a resident
+session after an import: 54, 157 and 516 MB at 100k, 300k and 1M generated nodes, about 0.5 KB per node, before the columns of
+#304 and the CSR of #314 (`benchmarks/results/memory-1m-20261128.md`: one machine, a counting allocator). Nothing is measured at
+5M or 10M; an extrapolation is not a result.
+
+ADR 0032 asked for a gate before building: measure how far one full session reaches. The owner's position since then
+(addendum of 2026-12-05, ADR 0032) makes partial graphs a goal and not only a last resort: a session holds a **reachable
+context** of a graph of any size, and the rest stays in the store. The same release introduces the storage adapter (ADR 0042),
+which is the host-side half of everything loaded here.
+
+The rule that carries the whole design, unchanged: **a session never answers silently from an incomplete graph.** Every answer
+that read, or could have read, something not resident is a demand, a refusal, or an answer with an explicit completeness
+record.
+
+## Decision
+
+### 1. Scope: how it is declared, and the cache key
+
+- A session is opened with a **scope** (ADR 0032 section 1): `all` (default, today's session, byte-identical), `subtree`,
+  `labels`, `neighbourhood` (k hops, direction and edge types, `k` bounded) or `query`. A scope is a function from the source
+  graph at revision R to a set of nodes and edges, and **the store evaluates it** through `loadScope` (ADR 0042). The engine
+  only receives the result.
+- Edges are members when both ends are members. An edge with one member end is a **boundary edge** (section 3).
+- **Cache key.** `(sourceId, storeRevision, scopeDigest)`, where the digest is the SHA-256 of the scope's canonical JSON (sorted
+  keys, sets sorted by id bytes, defaults omitted, a query's text and parameters byte for byte; ADR 0032 section 1). The
+  principal is part of `sourceId` (ADR 0042). Two scopes with the same members but different declarations are different keys;
+  equivalence is not decided and the host normalises if it wants sharing.
+- **Decided here: expansion is session-private.** A session grows past its declared scope by expansions (section 4). The cache
+  entry stays keyed by the **declared** scope, so a shared entry is never changed by one user's expansion. An expanded session
+  is a private session that started from that entry; its snapshot records the declared scope, the revision and the expansions
+  (which blocks, as marks), so it can be restored. Promoting an expanded state to a shared scope is the host declaring a new
+  scope. Why: a key that moves with every click would never be a hit, and sharing would need equivalence of scopes.
+
+### 2. Frontier: stubs
+
+- A **stub** is a node whose identity (id, parent chain, label, kind) is known and whose adjacency is incomplete, recorded **per
+  direction and per edge type** (ADR 0032 section 2). Stubs come from the scope's border, from containment closure (an ancestor
+  outside the scope, so `parentId` is never dangling) and from the far ends of boundary edges.
+- Stubs live per revision and per scope, never in the canonical `Graph` that snapshots exchange without them. Canonical graph,
+  view projection and scene stay separate types.
+- A stub is **never drawn as if it were complete** (ADR 0032 section 2; the drawing is #447): a stub style, no ports for
+  edges it does not know, and a way to expand.
+- Layout of a partial session is the layout of the part, and its metadata says so; a crossing count of the part is not the
+  graph's.
+
+### 3. Open ends: counted, not dropped
+
+- For every member with edges leaving the scope the session keeps **counts per direction, edge type and outside container**,
+  exact at the loaded revision and supplied by the store with the scope (`boundary` in ADR 0042). A count is never a sample.
+  Boundary edges are drawn as the aggregates `liftEdges` already makes for collapsed containers, with logical direction kept.
+- Three kinds of open end (ADR 0032 addendum A1): **not loaded** (the end exists outside the scope: a stub), **unresolved** (the
+  edge names an id the store does not have) and **no target**. The first is a stub with a "load" action; the other two are a
+  short segment with a thick end point at a port, with the id as label. Open ends at one node aggregate to one segment with a
+  count. When the missing node arrives, the open end becomes an ordinary edge through the patch path and a new revision.
+- The rule "unresolved edges are excluded before selection" stays the default; showing them is an option (customer question 10;
+  #447 names it).
+- Counts are not nodes: `count(n)` counts members; stubs and open ends are separate counters, and a count that must include
+  them is a lower bound (section 5).
+- **Hub rule.** A node whose count exceeds `maxBlockNodes` is not expanded by one demand: the demand would be refused with its
+  size before anything loads (ADR 0032 section 3), and the user expands by page or by filter. The count is shown either way.
+
+### 4. Block loading: the demand and resume protocol
+
+The structural counterpart of the property demand (#278/#301), in the same envelope (ADR 0032 section 3):
+
+```
+engine → host:  {ok: false, error: "demand",
+                 demand: {blocks: [{on: "adjacency", ids, direction?, types?}, ...], columns?, rows?, round}, demandSize}
+host → adapter: loadBlocks(sourceId, revision, demand.blocks, {signal, deadlineMs})
+host → engine:  the same request again, with `payload.blocks` (the loaded blocks, each marked `complete`) and `round`
+engine → host:  an answer, or another demand with round + 1
+```
+
+- **Resume is a repeat, not a continuation.** The engine does not suspend a query. Each round is a fresh, deterministic run on
+  the resident part; a run that touched an incomplete part is discarded, never answered (as #278). The host loads, applies the
+  blocks in one step, and sends the request again. This keeps the core synchronous and pure, and it is the same protocol in all
+  three deployment modes.
+- **Demand unit (decided here, as ADR 0032 proposed):** the engine names **adjacency of a node set**; a host may return a
+  larger block (a subtree, a page) as long as it is complete for what was asked. Subtrees and ranges are storage and eviction
+  units inside the session, not demand names. Reason: the engine knows only what the query needs; the host knows its store's cheap unit.
+- **A block is applied all or nothing.** The engine checks what it can: the revision equals the session's, ends exist or are
+  stubs, no duplicate edge ids, loaded counts equal the host's count for each node, edge order carried from the source. A block
+  that fails is refused (`blockMismatch`, nothing applied). A block for another revision is `stale`.
+- **Bounds.** `maxRounds` (host), `maxBlocks` and `maxBlockNodes` per round (a larger demand loads nothing and is refused with
+  its size), and a time budget. A query whose actual reads fit is never refused for a bound it did not reach. A traversal with a
+  `LIMIT` or a bounded path demands only what the bounded run reads; an unbounded traversal over a frontier is refused with its
+  demand size, not looped.
+- **Load-order independence (a test, not a hope).** Once every part a query reads is complete, the answer is identical to the
+  answer of a full session at the same revision, for any block order, any block sizes the host chose, and any thread count.
+  The conformance suite of ADR 0042 runs exactly this.
+- **Expansion is the same protocol** started by the user instead of a query: "load the stubs of this frontier", "k more hops",
+  "add this query's result". One round gives one new **session revision**; the **store revision** does not change (section 7).
+  Views redraw from the new session revision.
+- **Where the host loads.** In backend-only and split modes the backend calls the adapter. A browser replica that needs a block
+  asks its backend (a transport message, open: ADR 0032 question 11); in browser-only mode the page's own adapter loads. A
+  replica never claims to be more complete than its primary.
+
+### 5. Completeness: an answer is never silent about it
+
+Every answer of a session with a scope other than `all` carries a completeness record, omitted when complete so complete
+sessions are byte-identical to today (ADR 0032 section 4; extends `sourceBounded`):
+
+```
+"completeness": {"scope": "<digest>", "complete": false, "reason": "frontier"|"scope"|"stubs", "stubs": n, "boundary": n}
+```
+
+The record is about **what the answer read**, not about the session: a query that stays inside complete parts is
+`complete: true` even when the session has stubs. Rules, in short (the full table is ADR 0032 section 4):
+
+- Rows, paths, `shortestPath`, negative patterns (`NOT EXISTS`, `OPTIONAL MATCH` absence), `min`, `max`, `sum`, `avg`,
+  `collect`, `ORDER BY ... LIMIT` over incomplete adjacency: **must demand.** Absence is exactly what incompleteness destroys.
+- `count` and `exists` that include stubs or boundary: demand by default; a **lower bound** (`complete: false`,
+  `lowerBound: true`) only when the request says `allowPartial: true`.
+- Layout, scene, overview and communities answer over the part and say so; communities of a scope are not the communities of the
+  source.
+- `export` and `snapshot` carry the scope, stubs and counts: a replica of a partial session is a partial session.
+- A client renders stubs as stubs and decides on any badge; the engine never hides the flag.
+
+Global questions (components of the whole graph, an unbounded path, a count of every node of a kind) belong to the store;
+the engine answers what the part can answer completely, or says it cannot (customer question 5).
+
+### 6. Eviction: within a byte budget
+
+- The session keeps a **block table**; blocks are counted by `memory()` and `estimate`. When `blockBudgetBytes` is reached,
+  blocks loaded by demand **beyond the declared scope** are evicted **least recently used**, where used means read by a run that
+  became an answer. The declared scope's own members are pinned: the scope is a floor.
+- **Eviction restores the frontier.** The evicted block's nodes become stubs (identity kept where cheap), its completeness marks
+  are removed, and the neighbours' boundary counts go up; the next read demands again.
+- **What an open view shows, and its ancestors, is pinned.** When the pinned part plus the floor exceed the budget, the demand is
+  refused (`budget`), as ADR 0031 refuses a load. The process budget of ADR 0031 (between sessions) is unchanged.
+- **Recovery and warm start** carry the scope, the revision and the marks of loaded blocks, not their content; the host loads
+  them again (#250, #305). A stored snapshot is used only for the same scope digest.
+- Eviction must keep default (full) sessions byte-identical: it is off for scope `all`.
+
+### 7. Consistency: one source revision per session
+
+- **All blocks of a session belong to one store revision.** The engine refuses a block for another revision as `stale`; the
+  adapter must read at the session's revision or fail with `revisionGone` (ADR 0042 section 2).
+- **Two revisions, kept apart.** The store revision is fixed for the session until a refresh. The session revision moves with
+  every applied change, edit or expansion. Expansion changes the second, not the first.
+- **A store change** is handled by the host as in ADR 0042 section 5: `changesSince` restricted to the part (and the changes to
+  boundary counts and stubs it causes), a diff of the part, or a reload of the scope. **The safe default is reload**; the engine
+  never assumes a block is still valid. A `query` scope is reloaded unless the host can diff its member set.
+- **In-flight demands** are statements about `(store revision, round)`. If a refresh moved the session first, the host's answer is
+  refused as `stale` and the request repeats from round 0 at the new revision. No mixed-revision answer exists. `minRevision`
+  applies to blocks as to the session.
+- Cross-session consistency is not a goal.
+
+### 8. Non-goals
+
+- **Distributed queries across sessions or pods.** No session asks another; no query is split by scope and merged. Global
+  questions belong to the store.
+- **No guessing of scope.** The host declares it; the engine does not predict what a user will look at.
+- **No persistent partial graph and no multi-writer in the engine.** The store is the source of truth; writes go through
+  `commit` (ADR 0042) with one writer per scope (ADR 0041).
+- **Writes through a partial session** are patches or `queryWrite` changes whose every touched element is a member or a stub
+  with known identity; a change that touches an element outside the part is refused before `commit`.
+- **No completeness guarantee for what cannot be bounded.** Such an operation is refused with its size, not made to work.
+- **Nothing here requires `SharedArrayBuffer`** or cross-origin isolation.
+
+### 9. What must be measured before building
+
+The gate of ADR 0032 section 7 stands, with the customer's numbers added. A benchmark under `benchmarks/` with a results file
+(machine, build, seed, options, load recorded, as the project rules require):
+
+1. **Reach of one full session at 1M, 5M and 10M generated nodes**, at the reference generator's degree and nesting and at one
+   high-degree shape, with and without the CSR (#314), interned ids (#262) and columns (#304): counted heap after import, peak
+   during import, import time, warm start (#305), recovery (#250), a selective query, a `reveal`, a 3-hop traversal, and the peak
+   of a `diff` of 0.1 % of the nodes. Native and WASM (WASM has a 4 GiB ceiling and does not give memory back). Existing: 100k,
+   300k and 1M only (`memory-1m-20261128.md`).
+2. **Break-even** between loading a block through the adapter and a full import, at several scope sizes, and the cost of demand
+   rounds for a k-hop traversal on a partial session against the same traversal in the store (a recursive query, #314). This
+   decides the block unit (section 4) and whether a deep traversal demands or goes to the store. The adapter's round trip
+   against PostgreSQL/AGE is part of it (ADR 0042 section 9); the existing store comparison
+   (`benchmarks/results/oracle-stores-20261208.md`) has in-process stores only and flat graphs of mean degree 3.
+3. **Cost of expansion on a shared session** with and without structural sharing (section 10): what one demand round costs at
+   100k and 1M, with a reader holding the revision.
+4. **The customer's shape:** the same measurements on a synthetic graph with the customer's size, degree distribution and
+   nesting (question 1), not on the customer's data.
+5. **Hub behaviour:** the demand size and the refusal path at degrees from 10^3 to 10^6.
+
+**Thresholds** (proposed in ADR 0032, decided by the owner when the measurement exists, not claims): partial sessions are built
+only if at least one holds with #262, #304 and #314 in place: the kept heap at the size a host needs is more than 25 % of the
+process budget one source may use; cold load or recovery exceeds the interactive budget (proposed 30 s); WASM cannot hold it; or
+the peak of a diff or import exceeds what the process allows. If none holds at 10M, this is not built.
+
+### 10. Dependencies
+
+- **ADR 0042 (storage adapter).** Everything loaded here arrives through `loadScope`, `loadBlocks` and `loadProperties`, and
+  every refresh through `changesSince` or a reload. Without that contract there is no host to fulfil a demand. ADR 0042 is
+  therefore decided first; the in-memory adapter and its conformance suite come with the first build.
+- **#521 (structural sharing between revisions).** Each expansion or eviction changes the session, which means a new revision.
+  Today a write copies the whole graph when a reader holds the current revision, which is the normal case for a shared session
+  (the issue puts it at about 0.5 to 1 s at 1M, O(graph)). With that cost, an expansion that adds a few thousand elements would
+  cost O(graph) and interactive exploration at 1M would not be interactive. With chunked structural sharing a round costs O(blocks
+  touched). So #521 is a **prerequisite for large partial sessions on shared sources**; it is not needed for a private,
+  single-owner session that takes its graph out for the write (ADR 0041 decision 5, opt-in) and it is not needed at sizes where a
+  copy is cheap. The measurement in section 9, item 3 decides which case applies; the copy cost already measured for the
+  pointer-swap design is in `benchmarks/results/publish-pointer-20261209.md`.
+- **ADR 0041.** One writer per scope; revisions as versions; a block application is a write that publishes one revision.
+- **#447 (open ends in layout and scene).** Needed for stubs and open ends to be drawn; it needs no store change and can go
+  first. **#314 and #304** lower the per-node cost and are part of the gate, not of this protocol.
+
+## Alternatives considered
+
+- **Load by id range as the demand name.** Cheap for a store that pages by key, but ids are interned per session and revision, so a
+  range is not a stable name, and a traversal needs several ranges per hop. Ranges stay a storage unit.
+- **Containment subtree as the demand name.** Right for hierarchical views, wrong for a traversal that crosses containers.
+  Kept as a scope kind and as something the host may return.
+- **Suspend and resume a query inside the engine.** Needs a coroutine or a stored executor state, which breaks the pure,
+  synchronous core and the determinism argument. Repeat from round 0 is simple and testable, at the price of rework per round.
+- **A moving cache key** (scope grows with expansion). Never a hit; replaced by session-private expansion (section 1).
+- **Follow the latest revision automatically.** Gives mixed-revision answers unless every block is re-validated; pinning with an
+  explicit refresh is the one that can be stated and tested.
+- **Do nothing; answer from the store.** The right answer for whole-graph questions and for sources that fit; this ADR does not
+  change that (section 8).
+
+## Consequences
+
+- If the gate opens, a session can hold a connected part of a graph that does not fit one session, and say what it does not
+  know. If it does not open, this ADR costs a document and the conformance suite of ADR 0042.
+- Every query operation on a partial session needs a classification (may answer, must demand, lower bound), tested against a
+  full session.
+- Repeat-from-round-0 makes deep traversals cost rounds; the break-even measurement may send them to the store.
+- Snapshots of partial sessions are smaller and carry scope and marks; a replica of a partial session is partial.
+- Sharing of in-memory parts between principals with different visibility is given up (question 9).
+
+## Open questions
+
+1. The block unit, final, after the break-even (section 9, item 2).
+2. Whether the store can report completeness of adjacency cheaply (customer question 8; ADR 0032 question 2).
+3. Containment closure: do outside ancestors carry boundary counts, so a collapsed ancestor draws correctly?
+4. Which aggregates may answer a lower bound, and how `allowPartial` is spelled so it cannot be set by accident.
+5. Transport of a browser replica's block demand to its backend (ADR 0032 question 11).
+6. How a view behaves when the pinned part exceeds the budget: shrink the view, refuse the demand, or evict into stubs.
+7. The option name and levels for open ends, and where they are placed in the layout (ADR 0032 addendum, open questions 1 and 2).
+8. Whether expansion state is stored per user or per view descriptor (ADR 0033 addenda).
