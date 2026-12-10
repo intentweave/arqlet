@@ -23,7 +23,7 @@ enum Cmp {
     /// The same rows (a multiset unless ordered; the same number where a `LIMIT` cuts in the plan's order).
     Same,
     /// The first spelling is the second with a `LIMIT`: its rows are the prefix (a subset of the right size when unordered),
-    /// and it costs no more.
+    /// and it costs at most a quarter more (the capped attempts of a first-k run that found too few rows).
     Prefix { skip: usize, k: usize },
 }
 
@@ -138,7 +138,8 @@ fn evaluate(
         let (ca, cb) = (sa.unwrap_or(budget + 1), sb.unwrap_or(budget + 1));
         let bad = match s.cmp {
             Cmp::Same => ca.max(cb) > COST_BOUND * ca.min(cb) + COST_SLACK,
-            Cmp::Prefix { .. } => ca > cb + COST_SLACK,
+            // A capped attempt that found too few rows is paid before the whole run (see `Run::rows_from`): at most a quarter more.
+            Cmp::Prefix { .. } => ca > cb + cb / 4 + COST_SLACK,
         };
         if bad && inst.cost.is_ok() {
             inst.cost = Err(format!(

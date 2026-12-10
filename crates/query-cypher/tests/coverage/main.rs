@@ -589,8 +589,8 @@ fn first_diff(want: &str, got: &str) -> String {
 
 /// The ratchet: the shapes with a fast plan only go up, the walks only go down. Raise `MIN_FAST` (and lower `MAX_WALK`) with
 /// the matrix when a change gives more.
-const MIN_FAST_PAIRWISE: usize = 17;
-const MAX_WALK_PAIRWISE: usize = 21;
+const MIN_FAST_PAIRWISE: usize = 18;
+const MAX_WALK_PAIRWISE: usize = 20;
 const MIN_FAST_3WAY: usize = 120;
 const MAX_WALK_3WAY: usize = 99;
 

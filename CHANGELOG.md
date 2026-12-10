@@ -11,6 +11,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `content` part (and so `total` and `heap_estimate`) now counts the marks, once, for a session that tracks `loaded` (it did not before;
   other sessions are unchanged). A structural patch that touches no mark leaves the `Arc` alone; one that changes a marked id, or any
   patch while a column marks every element or kinds, copies the marks when a revision still holds them. Other answers are unchanged.
+- **Query: findings of #411, batch 4, and partial answers inside `EXISTS` (#424, provisional).** Changed answers (details in the
+  ADR 0021 addendum "Batch 4"; steps in `benchmarks/results/query-findings-2-20261210.md`):
+  - `overBudget: "answer"`: a budget that runs out inside an `EXISTS` is now a cut (`truncated: true`), no longer a limit error, so a
+    larger budget never answers less. Without `overBudget` nothing changes.
+  - `OPTIONAL MATCH (a)-[r*..]->(b) UNWIND r AS e` (also `relationships(p)`) is planned as the plain `MATCH`: the same rows (a start
+    without a path unwinds to nothing), breadth first where the plain match is (26 765 steps against the budget at 1 000 nodes).
+  - `LIMIT 1` between two nodes named by id (or bound) searches from both ends, a path of the fewest edges as before, though which
+    of several shortest paths it returns may differ (100 000 nodes: 1 051 steps against 78 751). A `LIMIT` that cannot be satisfied costs
+    about a tenth more than the query without it (up to 2.3 times before) when the run is a scan, expansions and filters; a second scan
+    (cartesian product), `UNWIND` and an `EXISTS` filter keep the cap and cost up to twice the query without `LIMIT`, as before.
+  - `WHERE` conditions made of `NOT`, `OR` and `XOR` of constants are folded like `AND` (the plan loses a filter, the rows do not change).
+  - Decided, not built: `min >= 2` without a depth bound and `UNWIND r` behind a filter on the end node stay on the path walk; the
+    budget error of a walk of `min >= 2` now says how to bound it. To be plain: the coverage test's allow lines for these walks
+    (`min >= 2` without a depth bound, `UNWIND` behind a filter on the end node, and the `OPTIONAL MATCH` `UNWIND` lines, four
+    lines in all) changed from "finding" to "walk, decided: not built". They are no longer listed as open findings.
 - **Bounded views: removals, moves, edge changes and memberships in place (#477, ADR 0041 step e, provisional).** The in-place write of a
   bounded session now also takes `removeNodes` (with what is under them and their edges), moves (`changeNodes` with `parentId`),
   `changeEdges` and memberships, with every refusal of the copying path (containment cycle, missing or removed parent or end, change of

@@ -71,6 +71,15 @@ impl GraphStore for Mem {
             _ => Value::Null,
         }
     }
+    fn nodes_by_id(&self, id: &str) -> Option<Vec<NodeId>> {
+        let k = id.strip_prefix('n').and_then(|k| k.parse::<u32>().ok());
+        Some(
+            k.filter(|k| format!("n{k}") == id && (*k as usize) < self.labels.len())
+                .map(NodeId)
+                .into_iter()
+                .collect(),
+        )
+    }
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
@@ -500,6 +509,57 @@ fn a_limit_parameter_of_one_is_resolved_alike_by_explain_and_the_executor() {
         } else {
             // The walk of this graph does not finish within the small budget.
             assert_eq!(r.unwrap_err().class, ErrorClass::Limit, "k = {k}");
+        }
+    }
+}
+
+/// A `LIMIT 1` path between two nodes that the pattern names by id (`{id: ..}` or the node bound before) is searched from
+/// both ends (#411, after #429): a shortest path as `shortestPath` gives, at the steps of that search, where the search from
+/// the start alone (`one_sided_shortest_reference`) looks at about the square of that.
+#[test]
+fn limit_one_between_two_named_nodes_is_searched_from_both_ends() {
+    let g = random(20_000, 3);
+    let limits = Limits {
+        max_steps: 50_000_000,
+        ..Limits::default()
+    };
+    let pairs = [(7u32, 19_999u32), (123, 4_567), (5, 15_000)];
+    for (a, b) in pairs {
+        for (l, r) in [("-", "->"), ("-", "-"), ("<-", "-")] {
+            let spellings = [
+                format!("MATCH p = (a {{id: 'n{a}'}}){l}[*]{r}(b {{id: 'n{b}'}}) RETURN p LIMIT 1"),
+                format!("MATCH (a {{id: 'n{a}'}}) MATCH (b {{id: 'n{b}'}}) MATCH p = (a){l}[*]{r}(b) RETURN p LIMIT 1"),
+            ];
+            let shortest = format!(
+                "MATCH p = shortestPath((a {{id: 'n{a}'}}){l}[*]{r}(b {{id: 'n{b}'}})) RETURN p"
+            );
+            let (want, _) = run(&shortest, &g, limits);
+            let want = want.expect("shortestPath");
+            for q in &spellings {
+                assert!(plan_text(q, &g).contains("first path of a LIMIT 1"), "{q}");
+                let (two, two_steps) = run(q, &g, limits);
+                arqlet_query::one_sided_shortest_reference(true);
+                let (one, one_steps) = run(q, &g, limits);
+                arqlet_query::one_sided_shortest_reference(false);
+                let (two, one) = (two.expect("both ends"), one.expect("one side"));
+                assert_eq!(two.len(), want.len(), "{q}");
+                assert_eq!(one.len(), want.len(), "{q}");
+                if let Some(row) = two.first() {
+                    let len = |v: &Value| path_of(v).1.len();
+                    assert_eq!(len(&row[0]), len(&want[0][0]), "{q}");
+                    assert_eq!(len(&one[0][0]), len(&want[0][0]), "{q}");
+                    let (nodes, _) = path_of(&row[0]);
+                    assert_eq!(
+                        (nodes[0], *nodes.last().unwrap()),
+                        (NodeId(a), NodeId(b)),
+                        "{q}"
+                    );
+                }
+                assert!(
+                    two_steps * 4 < one_steps || one_steps < 2_000,
+                    "{q}: {two_steps} steps from both ends, {one_steps} from the start"
+                );
+            }
         }
     }
 }

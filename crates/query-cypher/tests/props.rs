@@ -423,7 +423,6 @@ fn budget(src: &mut Source) -> Outcome {
     b.sort();
     let mut last: Option<(u64, Option<Rows>, bool)> = None;
     for steps in b {
-        let mut failed: Option<ErrorClass> = None;
         let limits = Limits {
             max_steps: steps,
             ..Limits::default()
@@ -436,25 +435,10 @@ fn budget(src: &mut Source) -> Outcome {
                 }
                 Some((rows, truncated))
             }
-            Err(c) => {
-                failed = Some(c);
-                None
-            }
+            Err(_) => None,
         };
         if let Some((before_steps, before, before_truncated)) = &last {
             match (before, &answer) {
-                // Known limit #424 (documented at `execute_partial`): a budget that runs out inside an `EXISTS` is an error, so a
-                // larger budget can fail where a smaller one answered a cut. Excused only when the failure is a limit error and
-                // the same query without the `EXISTS` filter runs within this budget (so the expansion fits and the budget ran
-                // out in the subquery). Remove when #424 is fixed.
-                (Some(_), None)
-                    if s.filter.contains("EXISTS") && failed == Some(ErrorClass::Limit) && {
-                        let plain = Shape {
-                            filter: "",
-                            ..s.clone()
-                        };
-                        lowered(&plain.text(false)).is_ok_and(|p| run(&p, &g, limits).0.is_ok())
-                    } => {}
                 (Some(_), None) => {
                     return Err(format!(
                         "{q}\n  on {g:?}\n  maxSteps {before_steps} answered, {steps} failed"
@@ -696,9 +680,8 @@ fn replay_is_available_for_regressions() {
     assert!(replay(&[], equal_results).is_ok());
 }
 
-/// Counterexample of `query_larger_budget_never_gives_fewer_rows` (shrunk, then written out), issue #424: the budget that runs
-/// out inside an `EXISTS` is an error by design (`execute_partial`), so a budget of 5 answers a cut and 118 fails. The test
-/// states only what must hold either way, so that a fix does not turn it red.
+/// Counterexample of `query_larger_budget_never_gives_fewer_rows` (shrunk, then written out), issue #424: the budget that ran
+/// out inside an `EXISTS` was an error, so a budget of 5 answered a cut and 118 failed. Since the fix both answer.
 #[test]
 fn exists_budget_is_not_monotone() {
     let g = Graph {
@@ -737,11 +720,8 @@ fn exists_budget_is_not_monotone() {
         )
         .0
     };
-    // Documents the state of #424 without pinning the numbers: remove this test, and the `EXISTS` exception in
-    // `budget`, when #424 is fixed. A fix makes 118 answer; until then it is a limit error. Any other class is a regression.
     assert!(at(5).is_ok());
-    let big = at(118);
-    assert!(big.is_ok() || big.unwrap_err() == ErrorClass::Limit, "#424");
+    assert!(at(118).is_ok(), "#424");
 }
 
 /// `WHERE size(r) >= 0` is what the properties use to force the path walk: for every tail and for the shapes around it the

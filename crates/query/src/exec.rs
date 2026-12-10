@@ -290,8 +290,8 @@ pub fn execute(
 /// so the answer has the query's own shape (projection, sort, aggregation) over what was found; a count or a list is of
 /// what was found, not complete. For a given budget the answer is the same every time. Everything else is the error as
 /// before: the hop limit of an unbounded `*`, an error of the query itself, a budget that runs out in another operation, in a
-/// second expansion after the cut, in a branch of `UNION` or `OPTIONAL MATCH`, or inside an `EXISTS` (also one evaluated by
-/// the expansion's own filter). A query that stays within its budget gives exactly the result of `execute`, with `false`.
+/// second expansion after the cut, or in a branch of `UNION` or `OPTIONAL MATCH`. A budget that runs out inside an `EXISTS`
+/// is a cut of the step or filter that evaluates it (#424). A query that stays within its budget gives exactly the result of `execute`, with `false`.
 pub fn execute_partial(
     plan: &Plan,
     store: &dyn GraphStore,
@@ -502,7 +502,23 @@ impl Run<'_> {
         if start == 0 && !self.partial && self.nested.get() == 0 && self.cap.get() == usize::MAX {
             if let Some((end, need)) = self.first_k(plan) {
                 let mut cap = need.saturating_mul(2).max(8);
+                // An attempt that stops at the cap and finds too few rows is run again with a larger cap, so what it did is
+                // paid twice (#411). Once eight times the cap would reach the nodes the first scan can produce, and the whole
+                // run is estimated to fit well within the budget (its walks are short: see `Run::whole_run_fits`), the run is
+                // the whole one (no cap): the attempts before it then each took at most an eighth of the scan's rows, and
+                // together a tenth or so more of the work than the run without `LIMIT` (where the first nodes cost what the
+                // others do; measured in `benchmarks/results/query-findings-2-20261210.md`). Where the paths of one start
+                // can be many (a long walk), the cap stays: it is what stops the walk.
+                let first_scan = self.first_scan_size(plan);
+                let mut fits = None;
                 let prefix = loop {
+                    if cap != usize::MAX && first_scan.is_some_and(|n| cap.saturating_mul(8) >= n) {
+                        // Decided only here, where it matters: it reads every node's edges once.
+                        let n = first_scan.unwrap_or(0);
+                        if *fits.get_or_insert_with(|| self.whole_run_fits(plan, end, n)) {
+                            cap = usize::MAX;
+                        }
+                    }
                     self.cap.set(cap);
                     self.cap_hit.set(false);
                     let found = self.rows_range(plan, 0, end, rows.clone(), main);
@@ -517,6 +533,95 @@ impl Run<'_> {
             }
         }
         self.rows_range(plan, start, plan.ops.len(), rows, main)
+    }
+
+    /// An upper bound of the rows the first scan of `plan` can hand on: the nodes of its label, or all nodes; `None` when the
+    /// plan does not start with a scan.
+    fn first_scan_size(&self, plan: &Plan) -> Option<usize> {
+        let Some(Op::ScanNodes { label, .. }) = plan.ops.first() else {
+            return None;
+        };
+        Some(match label {
+            Some(l) => self
+                .store
+                .label_counts()
+                .and_then(|counts| counts.into_iter().find(|(k, _)| k == l).map(|(_, n)| n))
+                .unwrap_or(self.store.node_count()),
+            None => self.store.node_count(),
+        })
+    }
+
+    /// Whether the operations `plan.ops[..end]`, started from `n` rows of the first scan, cost at most an eighth of the work
+    /// budget by this count: every expansion multiplies the rows by the largest number of edges any node lists in its direction
+    /// (the maximum degree, read from the store once, one read of each node's edges that is not counted as steps), a variable-length one by the sum of its
+    /// powers up to its depth (the hop limit for an unbounded `*`). The rows and walks are then bounded, so a hub cannot
+    /// exceed it; the steps per row are a constant of the operation, so the comparison with the budget is still an estimate.
+    /// It says `false` unless `plan.ops[..end]` holds only the first `ScanNodes` and `Expand`, `CheckNode`, `Project`,
+    /// `Distinct` and a `Filter` without `EXISTS`: a second scan (a cartesian product), an `UNWIND` (a list of any length) or an
+    /// `EXISTS` (a search per row) is work the count does not include, so such a run keeps its cap. Integer arithmetic that
+    /// saturates, so the answer is the same on every platform.
+    fn whole_run_fits(&self, plan: &Plan, end: usize, n: usize) -> bool {
+        let mut scans = 0;
+        for op in &plan.ops[..end] {
+            let counted = match op {
+                Op::ScanNodes { .. } => {
+                    scans += 1;
+                    scans == 1
+                }
+                Op::Filter(e) => !expr_has_exists(e),
+                Op::Expand(_) | Op::CheckNode { .. } | Op::Project { .. } | Op::Distinct(_) => true,
+                _ => false,
+            };
+            if !counted {
+                return false;
+            }
+        }
+        // The largest degree in each direction an expansion uses (one read of every node's edges for all of them).
+        let wanted = |d: Direction| {
+            plan.ops[..end]
+                .iter()
+                .any(|op| matches!(op, Op::Expand(x) if x.direction == d))
+        };
+        let dirs = [Direction::Out, Direction::In, Direction::Both].map(|d| (d, wanted(d)));
+        let mut degrees = [1u128; 3];
+        if dirs.iter().any(|(_, w)| *w) {
+            let mut edges = Vec::new();
+            for i in 0..self.store.node_count() {
+                for (k, (d, w)) in dirs.iter().enumerate() {
+                    if *w {
+                        edges.clear();
+                        self.store.edges_into(NodeId(i as u32), *d, &mut edges);
+                        degrees[k] = degrees[k].max(edges.len() as u128);
+                    }
+                }
+            }
+        }
+        let mut cost = n as u128;
+        for op in &plan.ops[..end] {
+            let Op::Expand(x) = op else { continue };
+            let d = match x.direction {
+                Direction::Out => degrees[0],
+                Direction::In => degrees[1],
+                Direction::Both => degrees[2],
+            };
+            let factor = match x.hops {
+                None => d,
+                Some((_, max)) => {
+                    let depth = max.map_or(self.limits.max_hops, |m| m.min(self.limits.max_hops));
+                    let (mut layer, mut sum) = (1u128, 1u128);
+                    for _ in 0..depth {
+                        layer = layer.saturating_mul(d);
+                        sum = sum.saturating_add(layer);
+                        if sum > u128::from(u64::MAX) {
+                            break;
+                        }
+                    }
+                    sum
+                }
+            };
+            cost = cost.saturating_mul(factor);
+        }
+        cost <= u128::from(self.limits.max_steps / 8)
     }
 
     /// Where the first-k run of `plan` ends and how many rows it needs (`skip + limit`), or `None` when it does not apply or
@@ -706,7 +811,7 @@ impl Run<'_> {
         if steps.saturating_add(n) > self.budget.get() {
             let at = self.budget.get().saturating_add(1);
             self.steps.set(at);
-            self.over_steps.set(self.nested.get() == 0);
+            self.over_steps.set(self.partial || self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {at} steps (the work budget is {})",
                 self.budget.get()
@@ -1581,7 +1686,7 @@ impl Run<'_> {
         let steps = self.steps.get().saturating_add(n as u64);
         self.steps.set(steps);
         if steps > self.budget.get() {
-            self.over_steps.set(self.nested.get() == 0);
+            self.over_steps.set(self.partial || self.nested.get() == 0);
             return Err(QueryError::limit(format!(
                 "stopped after {steps} steps (the work budget is {})",
                 self.budget.get()
@@ -1763,7 +1868,7 @@ impl Run<'_> {
                         continue;
                     }
                     self.walk(x, row, from, &mut Vec::new(), u64::from(min), max, out)
-                        .map_err(|e| self.walk_hint(e))?;
+                        .map_err(|e| self.walk_hint(e, min >= 2))?;
                 }
             }
         }
@@ -2209,7 +2314,7 @@ impl Run<'_> {
         let truncated = self.truncated.get();
         self.over_steps.set(false);
         let first = match self.rows_from(plan, start, found.clone(), main) {
-            Err(e) if self.over_steps.get() && self.nested.get() == 0 => e,
+            Err(e) if self.over_steps.get() => e,
             other => return other,
         };
         let allowance = if truncated {
@@ -2227,12 +2332,14 @@ impl Run<'_> {
             self.budget.set(allowance);
             self.truncated.set(truncated);
             self.over_steps.set(false);
+            // Each probe starts as a run of its own: what an `EXISTS` learned in another probe must not change its steps.
+            self.exists_sets.borrow_mut().clear();
             match self.rows_from(plan, start, found[..mid].to_vec(), main) {
                 Ok(rows) => {
                     best = Some((rows, self.steps.get(), mid));
                     lo = mid + 1;
                 }
-                Err(_) if self.over_steps.get() && self.nested.get() == 0 => hi = mid,
+                Err(_) if self.over_steps.get() => hi = mid,
                 Err(e) => return Err(e),
             }
         }
@@ -2442,6 +2549,48 @@ impl Run<'_> {
         if with_start && start_ends {
             return self.arrive(x, row, from, &[], true, out);
         }
+        // One end node known (#411, after #429): bound by the row, or the one node that the id of the pattern's far end names
+        // (`(b {id: 'n9'})` is one lookup). The first path is a shortest one, so it is searched from both ends, as
+        // `shortestPath` between two nodes is. The end must fit the far end and the conditions, else there is no row.
+        let target = if ONE_SIDED.with(Cell::get) {
+            None
+        } else if x.to_bound {
+            match row[x.to] {
+                Value::Node(to) => Some(to),
+                _ => None,
+            }
+        } else {
+            match self.row_id_seek(&x.to_props, row).as_deref() {
+                Some([only]) => {
+                    self.tick(1)?;
+                    Some(*only)
+                }
+                // No node has that id: nothing fits the far end (the start itself was tested above).
+                Some([]) => {
+                    self.tick(1)?;
+                    return Ok(());
+                }
+                _ => None,
+            }
+        };
+        if let Some(to) = target.filter(|to| *to != from) {
+            if !ends(to)? {
+                return Ok(());
+            }
+            let s = Shortest {
+                expand: x.clone(),
+                all: false,
+            };
+            let mut path: Option<Vec<EdgeId>> = None;
+            self.shortest_between(&s, row, from, to, &mut |edges| {
+                path.get_or_insert(edges);
+                Ok(())
+            })?;
+            return match path {
+                Some(edges) => self.arrive(x, row, to, &edges, true, out),
+                None => Ok(()),
+            };
+        }
         let mut parent: HashMap<u32, (EdgeId, NodeId)> = HashMap::new();
         let mut seen: HashSet<u32> = HashSet::new(); // only to find a node seen before; never iterated
         seen.insert(from.0);
@@ -2485,16 +2634,23 @@ impl Run<'_> {
         if start_ends && !with_start {
             // Only a closed trail back to the start is left: the walk finds it (or none).
             self.walk(x, row, from, &mut Vec::new(), 1, max, out)
-                .map_err(|e| self.walk_hint(e))?;
+                .map_err(|e| self.walk_hint(e, false))?;
         }
         Ok(())
     }
 
-    /// The error of a path walk that ran out of the work budget, with the spelling that does not walk every path.
-    fn walk_hint(&self, e: QueryError) -> QueryError {
+    /// The error of a path walk that ran out of the work budget, with the spelling that does not walk every path. A
+    /// minimum of 2 or more (`min_two`) is no reach set: an end node one edge away or the start itself needs a trail of at
+    /// least two edges that does not repeat an edge, which no search over (node, depth) decides (#411).
+    fn walk_hint(&self, e: QueryError, min_two: bool) -> QueryError {
         if self.over_steps.get() && e.class == ErrorClass::Limit {
+            let more = if min_two {
+                "; a minimum of 2 or more is not a reach set (a trail may not repeat an edge): bound the depth (`*2..n`), or use `*1..n` where the ends one edge away may be included"
+            } else {
+                ""
+            };
             QueryError::limit(format!(
-                "{}; a variable-length path walks every path: use shortestPath((a)-[*..n]-(b)) for one path between two nodes, or UNWIND r AS e for the edges of a reach set",
+                "{}; a variable-length path walks every path: use shortestPath((a)-[*..n]-(b)) for one path between two nodes, or UNWIND r AS e for the edges of a reach set{more}",
                 e.message
             ))
         } else {
@@ -3882,6 +4038,16 @@ pub(crate) fn first_k_range(plan: &Plan) -> Option<(usize, &Expr)> {
     let producer = |o: &Op| matches!(o, Op::ScanNodes { .. } | Op::Expand(_));
     (end > 0 && plan.ops[..end].iter().all(streams) && plan.ops[..end].iter().any(producer))
         .then_some((end, limit))
+}
+
+/// Whether `e` holds an `EXISTS` anywhere.
+fn expr_has_exists(e: &Expr) -> bool {
+    if matches!(e, Expr::Exists(_)) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found = found || expr_has_exists(c));
+    found
 }
 
 /// Whether the first operations of `plan` are `MATCH (a)-[r]->(b) RETURN count(*)` (also `<-`, and `count(r)`, `count(a)`,
@@ -6387,7 +6553,7 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_that_runs_out_inside_an_exists_is_no_cut_of_the_step() {
+    fn a_budget_that_runs_out_inside_an_exists_cuts_the_step_that_evaluates_it() {
         use crate::plan::Exists;
         let graph = Gen::complete(8);
         // `MATCH (a)-[r*1..3 {w: EXISTS { (a)-->() }}]->(b) RETURN count(*)`, the test evaluated by the step's own filter.
@@ -6426,27 +6592,24 @@ mod tests {
             }],
         };
         let params = BTreeMap::new();
-        let (mut cut, mut error) = (0, 0);
+        // #424: the budget that runs out inside the test is a cut of the step that evaluates it, as one in the step itself:
+        // never the error, and a larger budget never gives fewer rows (the count of a cut answer only grows).
+        let mut cut = 0;
+        let mut last = 0i64;
         for max_steps in 9..300 {
             let limits = Limits {
                 max_steps,
                 ..Limits::default()
             };
-            if execute(&plan, &graph, &params, limits).is_ok() {
-                continue;
-            }
-            match execute_partial(&plan, &graph, &params, limits) {
-                Ok((_, truncated)) => {
-                    assert!(truncated);
-                    cut += 1;
-                }
-                Err(e) => {
-                    assert_eq!(e.class, crate::ErrorClass::Limit);
-                    error += 1;
-                }
-            }
+            let (rows, truncated) = execute_partial(&plan, &graph, &params, limits).unwrap();
+            let n = match &rows.rows[0][0] {
+                Value::Int(n) => *n,
+                other => panic!("count {other:?}"),
+            };
+            assert!(n >= last, "budget {max_steps}: {n} after {last}");
+            last = n;
+            cut += usize::from(truncated);
         }
-        // Some budgets run out in the step itself (a cut), others inside the test it evaluates (the error as before).
-        assert!(cut > 0 && error > 0, "cut {cut}, error {error}");
+        assert!(cut > 0, "no budget cut the answer");
     }
 }
