@@ -4,7 +4,7 @@
 //! cargo run --profile fast -p arqlet-runtime --example overview_floor -- MODE NODES BUDGET [FOCUS_REPEATS]
 //! ```
 //!
-//! `MODE` is `lens` (a source with one lens and a lens view, as `benchmarks/first-overview.mjs --case lens`) or `asis` (an engine
+//! `MODE` is `set` (a source and its lens set as a snapshot, with and without the derived data: the measurement of #513 step 4), `lens` (a source with one lens and a lens view, as `benchmarks/first-overview.mjs --case lens`) or `asis` (an engine
 //! session given the graph, the as-is overview of its containment). `NODES` counts the graph's nodes (a synthetic tree of three container
 //! levels with leaves and 1.5 edges per node, seed fixed, the graph of `lens_memory.rs`; `benchmarks/generate.py`'s
 //! `synthetic` has no lens groups and no 1M size, so it is not used). `BUDGET` is the `nodeBudget` (0: none, the whole overview).
@@ -139,7 +139,8 @@ fn main() {
                     serde_json::from_str(&store.view_run(view, r#"{"op":"memory"}"#)).unwrap();
                 let _ = arqlet_model::clock::take_marks();
                 let mut c = m["overviewCache"].clone();
-                c["estimatedBytes"] = m["parts"]["resultCache"].clone();
+                c["estimatedBytes"] = m["sharedDerived"]["resultCache"].clone();
+                c["indexBytes"] = m["sharedDerived"]["hierarchyIndex"].clone();
                 c
             };
             let mut ask = |what: &str, r: &Value| -> Value {
@@ -157,6 +158,154 @@ fn main() {
             let focus = focus_of(&first);
             for i in 0..repeats {
                 ask(&format!("focus {focus} #{}", i + 1), &focus_request(&focus));
+            }
+        }
+        "set" => {
+            // Provisional (#513, ADR 0034 section 12): the lens set as a snapshot, with and without the derived data (index, small picture).
+            // Each phase prints its wall time and marks; `ask` is a request on a view of the store given.
+            let phase = |what: &str, ms: f64, extra: Value| {
+                let marks: Map<String, Value> = arqlet_model::clock::take_marks()
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), json!((v * 10.).round() / 10.)))
+                    .collect();
+                println!(
+                    "{}",
+                    json!({"phase": what, "ms": (ms * 10.).round() / 10., "marks": marks, "extra": extra})
+                );
+            };
+            let request_of = |focus: Option<&str>| {
+                let mut r = request.clone();
+                if let Some(f) = focus {
+                    r["focus"] = json!(f);
+                }
+                r.to_string()
+            };
+            let store = SharedViewStore::with_limit(None);
+            let text = json!({"graph": graph, "lenses": {"tree": {"groups": groups}}}).to_string();
+            drop((graph, groups));
+            let t = now_ms();
+            let opened: Value = serde_json::from_str(&store.open_source(&text)).unwrap();
+            phase(
+                "A openSource (parse and build, no index)",
+                now_ms() - t,
+                json!({"ok": opened["ok"]}),
+            );
+            drop(text);
+            let source = opened["source"].as_u64().unwrap();
+            let view = serde_json::from_str::<Value>(
+                &store.open_view(source, &json!({"lens": "tree"}).to_string()),
+            )
+            .unwrap()["view"]
+                .as_u64()
+                .unwrap();
+            let t = now_ms();
+            let first_text = store.view_run(view, &request_of(None));
+            phase(
+                "A first picture (cold: builds the index)",
+                now_ms() - t,
+                json!({"bytes": first_text.len()}),
+            );
+            let first: Value = serde_json::from_str(&first_text).unwrap();
+            let focus = focus_of(&first);
+            for i in 0..2 {
+                let t = now_ms();
+                let a = store.view_run(view, &request_of(Some(&focus)));
+                phase(
+                    &format!("A focus #{} (index warm)", i + 1),
+                    now_ms() - t,
+                    json!({"bytes": a.len()}),
+                );
+            }
+            // A second view of the same lens: its first picture shares the index and the result of the first view.
+            let second = serde_json::from_str::<Value>(
+                &store.open_view(source, &json!({"lens": "tree"}).to_string()),
+            )
+            .unwrap()["view"]
+                .as_u64()
+                .unwrap();
+            let t = now_ms();
+            let again = store.view_run(second, &request_of(None));
+            phase(
+                "A second view, first picture (shared)",
+                now_ms() - t,
+                json!({"bytes": again.len()}),
+            );
+            let memory: Value =
+                serde_json::from_str(&store.view_run(second, r#"{"op":"memory"}"#)).unwrap();
+            let _ = arqlet_model::clock::take_marks();
+            println!(
+                "{}",
+                json!({"memory": {"sharedDerived": memory["sharedDerived"], "sharedSourceTotal": memory["sharedSourceTotal"], "viewTotal": memory["total"]}})
+            );
+            let t = now_ms();
+            let plain = store.source_run(source, r#"{"op":"exportLenses","full":true}"#);
+            phase(
+                "A export set, no derived",
+                now_ms() - t,
+                json!({"bytes": plain.len()}),
+            );
+            let t = now_ms();
+            let with = store.source_run(
+                source,
+                r#"{"op":"exportLenses","full":true,"derived":true}"#,
+            );
+            let report: Value = with
+                .find("\"derivedExport\":")
+                .and_then(|at| {
+                    let rest = &with[at + 16..];
+                    serde_json::from_str(&rest[..rest.find(",\"snapshot\"")?]).ok()
+                })
+                .unwrap_or(Value::Null);
+            phase(
+                "A export set, with derived (index and picture)",
+                now_ms() - t,
+                json!({"bytes": with.len(), "report": report}),
+            );
+            store.close_source(source);
+            drop(store);
+            for (name, text) in [("B plain set", plain), ("C set with derived", with)] {
+                let store = SharedViewStore::with_limit(None);
+                let body = {
+                    let snapshot: Value = serde_json::from_str(&text).unwrap();
+                    json!({"lensSet": snapshot["snapshot"]}).to_string()
+                };
+                drop(text);
+                let t = now_ms();
+                let opened: Value = serde_json::from_str(&store.open_source(&body)).unwrap();
+                phase(
+                    &format!("{name}: openSource (parse and build)"),
+                    now_ms() - t,
+                    json!({"ok": opened["ok"], "derived": opened["derived"]}),
+                );
+                drop(body);
+                let source = opened["source"].as_u64().unwrap();
+                let view = serde_json::from_str::<Value>(
+                    &store.open_view(source, &json!({"lens": "tree"}).to_string()),
+                )
+                .unwrap()["view"]
+                    .as_u64()
+                    .unwrap();
+                let t = now_ms();
+                let a = store.view_run(view, &request_of(None));
+                phase(
+                    &format!("{name}: first picture"),
+                    now_ms() - t,
+                    json!({"bytes": a.len()}),
+                );
+                let t = now_ms();
+                let a = store.view_run(view, &request_of(Some(&focus)));
+                phase(
+                    &format!("{name}: focus #1"),
+                    now_ms() - t,
+                    json!({"bytes": a.len()}),
+                );
+                let t = now_ms();
+                let a = store.view_run(view, &request_of(Some(&focus)));
+                phase(
+                    &format!("{name}: focus #2"),
+                    now_ms() - t,
+                    json!({"bytes": a.len()}),
+                );
             }
         }
         _ => {

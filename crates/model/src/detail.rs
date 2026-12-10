@@ -35,6 +35,91 @@ pub fn estimate_us(boxes: u64, routes: u64) -> u64 {
         .saturating_add(route_term as u64)
 }
 
+/// Provisional (#481, step 3 of #460): nanoseconds a crossing of the final order costs in the second estimate, 2.8 µs (the slope
+/// of `T = 2.8 µs * X + 0.37 ms * B` of `benchmarks/results/dense-view-layout-20261205.md`, fitted on a loaded machine). **Not
+/// calibrated**: an idle-machine calibration for native and WASM is open.
+pub const SECOND_CROSSING_NS: u64 = 2_800;
+/// Provisional (#481): nanoseconds a box costs in the second estimate, 0.37 ms (same source, same caveat).
+pub const SECOND_BOX_NS: u64 = 370_000;
+
+/// Provisional (#481): the second estimate in microseconds, after the ordering: `2.8 µs * crossings + 0.37 ms * boxes`, the
+/// crossings of the order (`AreaPlan::crossings`, summed over the layered areas) and the boxes of the view. Pure and integer in
+/// and out (never a clock), so the same on every platform and for any thread count; monotone in both, saturating.
+pub fn second_estimate_us(crossings: u64, boxes: u64) -> u64 {
+    // Integer microseconds: the crossing term is `crossings * 2.8` rounded down, the box term is exact.
+    let crossing_term = (u128::from(crossings) * u128::from(SECOND_CROSSING_NS) / 1_000)
+        .min(u128::from(u64::MAX)) as u64;
+    let box_term =
+        (u128::from(boxes) * u128::from(SECOND_BOX_NS) / 1_000).min(u128::from(u64::MAX)) as u64;
+    crossing_term.saturating_add(box_term)
+}
+
+/// Provisional (#481): what the second gate does where the estimate after the ordering is over the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum SecondGate {
+    /// Lay the view out as it is and say so (`DetailReport::second`, a layout diagnostic).
+    Warn,
+    /// With the tier `auto`: stop before the plan and the channel growth, prepare the view again with the target tightened by
+    /// the ratio the first estimate was under, and lay that out (once; the second try only warns). With the tier `full` it warns.
+    Simplify,
+}
+
+/// Provisional (#481): the verdict of the second gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum SecondGateAction {
+    /// The second estimate is within the target.
+    Within,
+    /// Over the target; the view was laid out as it was.
+    Warned,
+    /// Over the target; the view was prepared again with a tighter target and this is that view.
+    Simplified,
+}
+
+/// Provisional (#481): what the second gate saw and did, in `DetailReport::second`. Every figure is a count or an estimate made
+/// from counts; none depends on wall time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SecondGateReport {
+    /// The crossings of the order the layout found, summed over the layered areas (bilayer crossings, dummies included).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub crossings: u64,
+    /// The boxes of the view the gate counted.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub boxes: u64,
+    /// The second estimate in milliseconds of the reference host, rounded up (`second_estimate_us`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub estimate_ms: u64,
+    /// The first estimate (`DetailReport::estimate_ms`) of the view this gate looked at.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub first_estimate_ms: u64,
+    /// Whether the second estimate is above the first (the first gate under-predicted).
+    pub under_predicted: bool,
+    pub action: SecondGateAction,
+    /// Where it simplified: the second estimate in milliseconds of the view the gate stopped, and its crossings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub stopped_estimate_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub stopped_crossings: Option<u64>,
+}
+
+/// Provisional (#481): the target the first gate of a tighter second try aims at, in milliseconds: the target scaled by how far
+/// the first estimate (`first_us`) was below the second (`second_us`), so that a view the first gate then accepts is expected
+/// within the target by the second. At least 1, and always below `target_ms` where the second estimate is above the target.
+pub fn tightened_target_ms(target_ms: u64, first_us: u64, second_us: u64) -> u64 {
+    if second_us == 0 || first_us >= second_us {
+        return target_ms.saturating_sub(1).max(1);
+    }
+    let tight = u128::from(target_ms) * u128::from(first_us.max(1)) / u128::from(second_us);
+    (tight as u64).clamp(1, target_ms.saturating_sub(1).max(1))
+}
+
 /// Provisional (ADR 0037, #440): `localToggleAuto` tries the local toggle only where the estimated full layout of the new
 /// view lies from this many microseconds on (200 ms): below it a full layout is cheap, a local toggle saves little in absolute terms
 /// and the small views lose quality in it (bends 1.11 of the fresh layout, `local-toggle-default-20261204.md`). The 12k
@@ -183,6 +268,11 @@ pub struct DetailReport {
     pub warn_slow_ms: u64,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub warn_minutes_ms: u64,
+    /// Provisional (#481): what the second gate, after the ordering, saw and did (`levelOfDetail.detailSecondGate`). Omitted
+    /// without the option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub second: Option<SecondGateReport>,
 }
 
 impl DetailReport {
@@ -216,6 +306,7 @@ impl DetailReport {
             },
             warn_slow_ms: WARN_SLOW_MS,
             warn_minutes_ms: WARN_MINUTES_MS,
+            second: None,
         }
     }
 }
@@ -283,6 +374,41 @@ mod tests {
             let ratio = estimate_us(b, r) as f64 / 1e6 / t;
             assert!(ratio > 2.5, "{b} {r}: {ratio}");
         }
+    }
+
+    #[test]
+    fn the_second_estimate_is_monotone_integer_and_saturating() {
+        assert_eq!(second_estimate_us(0, 0), 0);
+        // 2.8 us per crossing, 370 us per box.
+        assert_eq!(second_estimate_us(1_000, 0), 2_800);
+        assert_eq!(second_estimate_us(0, 100), 37_000);
+        assert_eq!(second_estimate_us(10, 1), 370 + 28);
+        let mut last = 0;
+        for x in (0..200_000).step_by(997) {
+            let t = second_estimate_us(x, 50);
+            assert!(t >= last);
+            last = t;
+            assert_eq!(t, second_estimate_us(x, 50));
+        }
+        for v in [u32::MAX as u64, u64::MAX] {
+            assert!(second_estimate_us(v, v) >= second_estimate_us(1, 1));
+        }
+        assert_eq!(second_estimate_us(u64::MAX, u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn the_tightened_target_scales_by_the_under_prediction_and_stays_below_the_target() {
+        // The first gate said 200 ms, the second says 400 ms: aim at half the target.
+        assert_eq!(tightened_target_ms(250, 200_000, 400_000), 125);
+        // Never more than the target minus one, never zero.
+        assert_eq!(tightened_target_ms(250, 400_000, 200_000), 249);
+        assert_eq!(tightened_target_ms(1, 1, 1_000_000), 1);
+        assert_eq!(tightened_target_ms(250, 0, 0), 249);
+        assert_eq!(
+            tightened_target_ms(u64::MAX, u64::MAX, u64::MAX),
+            u64::MAX - 1
+        );
+        assert!(tightened_target_ms(250, 1, u64::MAX) >= 1);
     }
 
     #[test]

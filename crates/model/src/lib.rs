@@ -1255,7 +1255,7 @@ fn is_symmetric(value: &PortPlacement) -> bool {
 }
 /// The engine version a snapshot carries. 0.2: single pass is the default (ADR 0016); a snapshot of another version is
 /// rejected explicitly rather than read with another meaning.
-pub const ENGINE_VERSION: &str = "0.14.0";
+pub const ENGINE_VERSION: &str = "0.15.0";
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -2643,6 +2643,21 @@ pub struct LevelOfDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub detail_chosen: Option<detail::DetailChosen>,
+    /// Provisional (#481, step 3 of #460), off by default (omitted): the second gate. After the ordering the layout counts the
+    /// crossings X and the boxes B and estimates `2.8 us * X + 0.37 ms * B` (`detail::second_estimate_us`), before the plan and the
+    /// channel growth. Over the target (`detailTargetMs`) it warns (`warn`: the view is laid out as it is, `Snapshot::detail.second`
+    /// and a layout diagnostic say so) or, with the tier `auto`, simplifies (`simplify`: the view is prepared again once with a
+    /// tighter target). Needs `detail`; a first layout only. Depends only on counts, never on wall time. The constants are not
+    /// calibrated (an idle-machine calibration for native and WASM is open).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub detail_second_gate: Option<detail::SecondGate>,
+    /// Runtime only (never serialized): set by the runtime around the layout of a first import that may be prepared again
+    /// (`simplify`), so that the second gate stops only there. A recompute with no earlier drawing (a toggle that falls back, a
+    /// deferred layout, a sub-layout of a container) leaves it unset and the gate only warns.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub second_gate_stop: bool,
 }
 
 impl LevelOfDetail {

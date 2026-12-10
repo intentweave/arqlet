@@ -235,6 +235,11 @@ export interface ViewController {
    * label) the change from the previous snapshot is remembered for `back`.
    */
   adopt(snapshot: Snapshot, options?: {forget?: boolean; remember?: string | null}): Promise<ViewResult>;
+  /**
+   * Provisional (#403): continues on the session's own current state, which a host moved to a new revision (the cache entry's
+   * session under `cache.view`): nothing is exported or loaded, the view is drawn again. History stays. `{ok: false}` without a snapshot.
+   */
+  resync(): Promise<ViewResult>;
   /** Drops the steps queued and not started; a step under way finishes. */
   cancel(): void;
 }

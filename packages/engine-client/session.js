@@ -109,7 +109,7 @@ export function workerRun(worker, {onPublication} = {}) {
       read: (request, options) => post({source: id, read: request}, options),
       // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
       setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
-      exportLenses: ({full} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {})}}),
+      exportLenses: ({full, derived} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {}), ...(derived ? {derived} : {})}}),
       openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, lensDef, selection, catchUp, layoutOn, overview, snapshot, carryFrom} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
           ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(lensDef ? {lensDef} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),

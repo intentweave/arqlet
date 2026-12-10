@@ -18,6 +18,13 @@ impl SharedViewStore {
                 return json!({"ok": false, "error": "full must be true or false"}).to_string()
             }
         };
+        let derived = match crate::protocol::peek_field(request, "derived") {
+            None => None,
+            Some(v) => match crate::overview::DerivedExport::of(&v) {
+                Ok(what) => what,
+                Err(error) => return json!({"ok": false, "error": error}).to_string(),
+            },
+        };
         let (src, views) = {
             let mut book = self.book();
             let used = book.tick();
@@ -47,6 +54,14 @@ impl SharedViewStore {
             ),
             Err(_) => return failed("source"),
         };
+        // Provisional (#513, ADR 0034 section 12): the revision's derived data, only when asked for (the set is byte-identical without it).
+        let derived = match (derived, src.read()) {
+            (Some(what), Ok(guard)) => match guard.derived_export(&what) {
+                Ok(done) => Some(done),
+                Err(error) => return json!({"ok": false, "error": error}).to_string(),
+            },
+            _ => None,
+        };
         let mut source = source.to_string();
         if let Some(graph) = graph {
             source.pop();
@@ -62,8 +77,19 @@ impl SharedViewStore {
             }
             snapshots.push(done["snapshot"].clone());
         }
+        let (derived_text, derived_report) = match derived {
+            Some((text, report)) => (
+                format!(",\"derived\":{text}"),
+                format!(
+                    ",\"derivedExport\":{}",
+                    json!({"bases": report.bases, "fresh": report.fresh, "pictures": report.pictures,
+                        "picturesLeftOut": report.pictures_left_out, "indexLeftOut": report.index_left_out})
+                ),
+            ),
+            None => Default::default(),
+        };
         format!(
-            "{{\"ok\":true,\"views\":{},\"snapshot\":{{\"kind\":\"lensSet\",\"version\":{SET_VERSION},\"source\":{source},\"lenses\":{},\"views\":{}}}}}",
+            "{{\"ok\":true,\"views\":{}{derived_report},\"snapshot\":{{\"kind\":\"lensSet\",\"version\":{SET_VERSION},\"source\":{source},\"lenses\":{},\"views\":{}{derived_text}}}}}",
             json!(views),
             json!(lenses),
             Value::Array(snapshots)
@@ -94,6 +120,8 @@ impl SharedViewStore {
             lenses: Option<&'a serde_json::value::RawValue>,
             #[serde(borrow, default)]
             views: Vec<&'a serde_json::value::RawValue>,
+            #[serde(borrow)]
+            derived: Option<&'a serde_json::value::RawValue>,
         }
         #[derive(serde::Deserialize)]
         struct Named<'a> {
@@ -168,6 +196,17 @@ impl SharedViewStore {
                     .into(),
             ));
         }
+        // Provisional (#513, ADR 0034 section 12): the derived data of the set, checked against the engine version and the digest of the graph
+        // just opened; applied whole or discarded with the reason, never in part.
+        let derived_answer = set.derived.filter(|d| d.get() != "null").map(|raw| {
+            let src = self.book().sources.get(&sid).map(|e| Arc::clone(&e.source));
+            match src.and_then(|s| s.read().ok().map(|g| g.derived_import(raw.get()))) {
+                Some(Ok(report)) => json!({"taken": {"bases": report.bases, "fresh": report.fresh,
+                        "pictures": report.pictures}}),
+                Some(Err(reason)) => json!({"discarded": {"reason": reason}}),
+                None => json!({"discarded": {"reason": "the source is gone"}}),
+            }
+        });
         let mut opened = Vec::new();
         for (n, snapshot) in set.views.iter().enumerate() {
             let text = format!("{{\"snapshot\":{}}}", snapshot.get());
@@ -182,6 +221,9 @@ impl SharedViewStore {
             opened.push(done);
         }
         answer["views"] = Value::Array(opened);
+        if let Some(derived) = derived_answer {
+            answer["derived"] = derived;
+        }
         Some(answer.to_string())
     }
 }
@@ -245,13 +287,16 @@ mod tests {
         // The views share the source's graph and its lens definition (no copy), and hold them while open.
         assert!(graph_weak.strong_count() > graph_strong_alone);
         assert_eq!(lens_weak.strong_count(), 3);
+        let graph_with_views = graph_weak.strong_count();
         for (id, weak) in &views {
             assert!(weak.upgrade().is_some());
             assert!(store.close_view(*id));
             assert_eq!(weak.strong_count(), 0, "view {id} is still referenced");
         }
-        // Closed: back to what the source alone holds.
-        assert_eq!(graph_weak.strong_count(), graph_strong_alone);
+        // Closed: what the source alone holds. Since #513 that includes the revision's derived data (the hierarchy index keeps the graph
+        // with its groups, which holds the graph), which the source owns and drops with it (checked below).
+        assert!(graph_weak.strong_count() >= graph_strong_alone);
+        assert!(graph_weak.strong_count() < graph_with_views);
         assert_eq!(lens_weak.strong_count(), 1);
         assert_eq!(source_weak.strong_count(), 1);
 

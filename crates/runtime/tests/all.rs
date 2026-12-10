@@ -50,6 +50,8 @@ mod cypher_writes_bench;
 mod deferred_layout;
 #[path = "demand.rs"]
 mod demand;
+#[path = "detail_second_gate.rs"]
+mod detail_second_gate;
 #[path = "detail_tiers.rs"]
 mod detail_tiers;
 #[path = "details.rs"]
@@ -150,8 +152,12 @@ mod overview_budget;
 mod overview_cache;
 #[path = "overview_cut.rs"]
 mod overview_cut;
+#[path = "overview_digest.rs"]
+mod overview_digest;
 #[path = "overview_fill.rs"]
 mod overview_fill;
+#[path = "overview_index.rs"]
+mod overview_index;
 #[path = "overview_leftovers.rs"]
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]

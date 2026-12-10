@@ -124,6 +124,21 @@ marks the frontier as stubs with boundary counts, loads structural blocks throug
 answer whether it depends on an incomplete part. Gated by a measurement first: how far one full session reaches at 1M, 5M and
 10M nodes with #262, #304 and #314. Not built; non-goal: distributed queries across sessions or pods.
 
+### 0.15 status and what follows (2026-12-10)
+
+0.15 (milestone "Revisions and write path, slow paths", 20 issues closed) is prepared: revisions as versions with shared marks
+(#508, ADR 0041), in-place writes for bounded views (#487, #477), the batch writer MVP (#493, #497), three rounds of layout
+speedups (#461, #315, #310), the overview hierarchy index and result cache (#513, #489), the lighter controller resync (#403), the
+query findings (#411, #424) and the detail-tier second gate (#481). ADR 0042 (storage adapter) and ADR 0043 (partial-graph
+sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api repos/intentweave/arqlet/milestones`).
+
+- **0.16:** revisions with structural sharing (#521), the write path with Cypher writes (#288, #357, #528), the storage adapter
+  ADR early for customer feedback (#446, #326), lenses (#530, #531, #532, #464), and the follow-ups of the query layer (#518).
+- **0.17:** partial graphs (open ends in layout and scene #447, loading and expanding a reachable context #448, prebuilt
+  traversal structures #314) and semantic search (ADR #455).
+- **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
+  #310 and the bus topics).
+
 ## Open decisions (not blocking the scaffold)
 
 - Final project name and package availability.

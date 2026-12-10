@@ -334,6 +334,9 @@ pub struct Source {
     origin: String,
     /// The digest of the whole graph and the `graph_version` it was made for.
     digest: std::sync::Mutex<Option<(u64, String)>>,
+    /// Provisional (#513, ADR 0034 section 12): what the overview derives from the graph of `graph_version` (the hierarchy index and the
+    /// results of the layout phase), shared by the lens views; replaced when the graph changes, kept across a content-only revision.
+    derived: std::sync::Mutex<(u64, Arc<crate::overview::RevisionDerived>)>,
 }
 
 impl Source {
@@ -390,6 +393,7 @@ impl Source {
             lenses: Default::default(),
             origin: String::new(),
             digest: Default::default(),
+            derived: Default::default(),
         };
         source.refresh_tiny(true);
         source.origin = match open.origin {
@@ -458,6 +462,19 @@ impl Source {
             + self.history_bytes
             + self.staging_bytes()
             + self.lenses.values().map(|l| l.heap_bytes()).sum::<usize>()
+            + self.derived().heap_bytes()
+    }
+
+    /// Provisional (#513): what the overview derives from the source's current graph (made when asked, replaced when the graph changed).
+    pub(crate) fn derived(&self) -> Arc<crate::overview::RevisionDerived> {
+        let mut kept = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.0 != self.graph_version {
+            *kept = (self.graph_version, Arc::default());
+        }
+        kept.1.clone()
     }
 
     /// Whether `op` is a write the source takes.
@@ -1896,6 +1913,9 @@ impl View {
         // Provisional (#488): what a lens view holds, part by part.
         if self.is_lens_view() {
             answer["parts"] = self.lens_parts(source);
+            // Provisional (#513): what the source's revision holds for all its views (counted once, in the source's weight).
+            let derived = source.derived();
+            answer["sharedDerived"] = json!({"hierarchyIndex": derived.index_bytes(), "resultCache": derived.results_bytes()});
             // Provisional (#513): what the view's overview result cache has served.
             let (entries, hits, misses) = self.session.overview_cache_stats();
             if hits + misses > 0 {

@@ -458,6 +458,15 @@ impl Ids {
         self.iter().cloned().collect()
     }
 
+    /// Provisional (#513): ids whose first ones are the nodes of `graph` (named by index, not held) and the rest `tail`; what a hierarchy
+    /// read back from a snapshot has, where `share` would have to find the graph's ids in a list first.
+    pub fn shared(graph: &std::sync::Arc<Graph>, tail: Vec<String>) -> Ids {
+        Ids {
+            head: Some(graph.clone()),
+            tail,
+        }
+    }
+
     /// The ids of `graph`'s nodes, named by index instead of held, when the first ids are exactly those (else unchanged).
     /// Returns whether they were shared.
     pub fn share(&mut self, graph: &std::sync::Arc<Graph>) -> bool {
