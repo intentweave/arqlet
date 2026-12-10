@@ -10,6 +10,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `"parent"` (the most common source container of the members, with its share) or `"property:<key>"` (the most common value of `kind`, `label` or
   `parentId`, with its share). Ties go to the smaller text or index. Names only; the rule is part of the hierarchy key and the result cache's key.
   Without the option, answers are byte-identical (tests `overview_naming::`). Not built (left in #296): `colorBy`, purity per cluster, payload properties.
+
 ## 0.15.0 — 2026-12-10
 
 A release about revisions, the write path and slow paths. **Revisions and the write path:** a session publishes revisions whose

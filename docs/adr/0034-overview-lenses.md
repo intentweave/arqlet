@@ -318,7 +318,7 @@ the `Arc` is the sharing) is the frame it follows.
   measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) built (#356, section 7): focus and depth are view state, `carryFrom` continues from another view; (e) built (#376, section 7): `find`, `details` and `query` on a lens view. Still open: multiple membership as reference edges with an explicit primary marker (#376 item 1), the drawing text a lens view keeps for its snapshot (8 to 62 MB, the largest part of what remains), a hierarchy that is not built on a copy of the graph with its groups even transiently.
 - No performance claim is made.
 
-## Addendum: naming of communities (#296, provisional, opt-in; 2026-12-10)
+### 16. Naming of communities (addendum, #296; provisional, opt-in; 2026-12-10)
 
 Status: *Proposed*, with the rest of this ADR. A community of an overview is named after its most connected member: the node below it
 with the most edges leaving its subtree. On a code graph that is often a generic helper. The overview option `naming` chooses another
