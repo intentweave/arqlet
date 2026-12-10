@@ -243,7 +243,7 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       // Provisional (#430): registers lenses (`{name: definition | null}`); no revision, no view changes.
       setLenses: (lensesToSet, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify({op: 'lenses', lenses: lensesToSet}), init)),
       // Provisional (#430): the snapshot of all lens views of the source (`{full: true}`: with the graph, for a host without the source).
-      exportLenses: ({full} = {}, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify({op: 'exportLenses', ...(full ? {full: true} : {})}), init)),
+      exportLenses: ({full, derived} = {}, init) => parse(call(writes, CancelToken, body => engine.sourceRun(id, body), JSON.stringify({op: 'exportLenses', ...(full ? {full: true} : {}), ...(derived ? {derived} : {})}), init)),
       // Provisional (#367): `{descriptor}` opens the view a descriptor describes, `{viewKey}` alone the view the engine holds under
       // that key. A miss (`unknown`) or a stale descriptor (`stale`) is not thrown: `openView` answers it (`{ok: false, ...}`).
       // Provisional (#430): `{lens: name}` (a registered lens, with `overview` laid out at once) opens a lens view; `{snapshot}` one a snapshot holds.

@@ -313,6 +313,10 @@ struct ReadCaches {                       // inside Revision
   per revision once. `revision_key` (the host's key bound to a `Weak<Graph>`) becomes a field of the revision it names, and the `Shell`
   machinery that preserved the `Arc` identity for the `Weak` is not needed.
 
+**Derived overview data (addendum, [ADR 0034](0034-overview-lenses.md) section 12, #513).** The overview's hierarchy index and result cache are derived data of the same kind: an `Arc<RevisionDerived>` next to the `Arc<Graph>` of
+the revision (a source holds the one of its current graph, a lens view clones the `Arc`), a new one for every revision that changes the graph, kept (index) or emptied (results) across a content-only revision, counted once in the memory of the
+source, and carried in an opt-in field of the lens-set snapshot that is checked against the source digest and the engine version on load. It is a slot, not a change of `Revision`.
+
 ## 5. What it fixes, and what it costs
 
 **#491 (reads wait).** A read takes the published revision in nanoseconds and never waits for a writer, for another read, or for a build it
@@ -590,6 +594,28 @@ Steps (a) to (c) change no data structure's layout; (d) and (e) do.
   brought in (`unvalidated`) and takes the copying path, which validates, for the first write; the graph that path makes is trusted. Not run for this
   step: the fingerprint comparison of bounded views and the bounded-edits sweep (the gate above); the twin tests stand in for the first.
   Numbers: `benchmarks/results/write-bounded-20261209.md`.
+
+  **Addendum (2026-12-10, #507, #508; measurements: `benchmarks/results/revisions-take-out-20261210.md`).**
+  *#508 built:* `Content.loaded` is an `Option<Arc<Loaded>>` (copy on write by `Arc::make_mut`), so publishing a revision and a `payload`
+  write that marks nothing no longer clone the marks (before: 2.6 ms per publish at 100k marks; now a count); the memory book counts the
+  marks once (`Content::heap_bytes`). **This changes the `memory` answer** (its `content` part, so `total` and `heap_estimate`) for sessions that
+  track `loaded`: the marks were not counted before. Exception to the cheap publish: a structural patch copies the marks (once, on write) when a
+  revision holds them and the patch changes a marked id or a column marks every element or kinds; a patch that touches no mark leaves them shared. *#507 measured, not built:* the copy of the snapshot (layout structures included) is 1.4e7 instructions
+  against 2.8e9 (100k) and 9.7e9 (1M) for a `change` beside the revision, 0.15 to 0.5 %; the cost of writing beside a revision is the
+  copy and validation of the whole `full_graph` (`stage.whole`: 28 % of instructions at 100k, 79 % at 1M), because the revision holds
+  it and the in-place path of #516 needs a sole owner. That is structural sharing of `full_graph` (#521), and it is also what makes a
+  take-out unnecessary. What the take-out still buys is the reader wait: with `set_in_place_from(0)` a reader that arrives during a
+  `change` waits for the whole write (1.2 s at 100k, 0.25 s at 1M, loaded machine), of which the edit is 0.01 ms and the layout of the
+  view nearly all. *Design for taking out only the edit (not built; it does not stay small):* (1) take out, edit in place with the undo
+  log, then publish an **edit revision** (the edited graph and tables, the old drawing, `pending` set) and release the readers; (2) lay out
+  beside it (the snapshot is shared again, so the layout copies it, about 1 ms); (3) publish the laid-out revision. Required for the
+  guarantees: a reader of the edit revision must be answered as a reader of a pending revision is answered today (only the reads that need
+  no drawing; the others wait for step 3, so every answer stays identical to the exclusive way, and `layoutVersion` and stale rules are those
+  of the final revision); and a layout failure or refusal after step 1 must not undo an edit that readers have seen, so such requests
+  must be refused *before* the edit (the `plan`/`refusal` pre-checks) and a layout that fails after it must publish the edit revision as the
+  result with the old drawing marked stale, a new outcome of `change` that the protocol does not have. Both are protocol and semantics
+  changes (the half state is visible, which decision 5 forbids by default), so this stays an opt-in design for after #521, when the copy
+  the take-out avoids no longer exists and only the reader wait remains.
 
 - **(b2) The batch writer (#493).** `begin`, `write`, `commit`, `abort` and the net change (section 6). It can come right after (b): it needs only the
   sole-owner in-place path of #474 with its undo log (extended to a series of writes, layout deferred) and the net-change computation. Readers read the

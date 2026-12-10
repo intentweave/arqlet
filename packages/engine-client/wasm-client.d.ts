@@ -74,6 +74,8 @@ export interface SourceInfo {
   sourceRevision: number;
   nodes: number;
   edges: number;
+  /** Provisional (#513): a source opened from a lens set that carried `derived` data: what was taken, or why all of it was discarded. */
+  derived?: {taken?: {bases: number; fresh: number; pictures: number}; discarded?: {reason: string}};
   [field: string]: unknown;
 }
 
@@ -148,6 +150,35 @@ export interface LensSet {
   source: LensViewSnapshot['source'];
   lenses: Record<string, LensDefinition>;
   views: LensViewSnapshot[];
+  /**
+   * Provisional (#513, ADR 0034 section 12): the derived data of the source's revision, present only when `exportLenses` was asked for it
+   * (`derived`). `openSource({lensSet})` checks it against the engine version and the source digest and discards it, whole, with a reason,
+   * when it does not match (`OpenedSource.derived.discarded`).
+   */
+  derived?: LensSetDerived;
+}
+
+/** Provisional (#513): the derived data of a lens set: what it was made from, the hierarchy index (opaque columns) and small pictures (opaque). */
+export interface LensSetDerived {
+  /** The engine version that made it (`ENGINE_VERSION`); another version discards it. */
+  engine: string;
+  /** The digest of the graph of the source (as `source.digest`); another graph discards it. */
+  digest: string;
+  revision: number;
+  index?: unknown;
+  pictures?: unknown[];
+}
+
+/** Provisional (#513): what `exportLenses({derived})` carries: the index, the kept small pictures (up to `nodeBudget` shown nodes, default 2000; `whole` lifts the bound). */
+export type DerivedExportOptions = true | {index?: boolean; pictures?: boolean | {nodeBudget?: number; whole?: boolean}};
+
+/** Provisional (#513): what an export of derived data took and left out, and what opening a set did with it. */
+export interface DerivedExportReport {
+  bases: number;
+  fresh: number;
+  pictures: number;
+  picturesLeftOut: number;
+  indexLeftOut: number;
 }
 
 /** Provisional (#430): `openView({snapshot})`: the lens view a snapshot holds, restored on a source of the same data set. */
@@ -452,7 +483,7 @@ export interface EngineSource<M extends CallMode = 'sync'> {
   /** Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with. */
   setLenses(lenses: Record<string, LensDefinition | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
   /** Provisional (#430): the snapshot of all lens views of the source, `snapshot.source.graph` with `full: true`. */
-  exportLenses(options?: {full?: boolean}): Answer<M, {ok: boolean; snapshot?: LensSet; views?: number[]; error?: string; view?: number}>;
+  exportLenses(options?: {full?: boolean; derived?: DerivedExportOptions}): Answer<M, {ok: boolean; snapshot?: LensSet; views?: number[]; error?: string; view?: number; derivedExport?: DerivedExportReport}>;
   /** Provisional (#430): the lens views of a source opened from a `lensSet`, in the set's order. */
   readonly views: EngineView<M>[];
   /** Provisional (#367): a view from its descriptor, or from a `viewKey` the engine may hold; a miss or a stale descriptor is answered, not thrown. */

@@ -389,7 +389,7 @@ fn same_offset(original: &ResolvedPort, port: &PortRecord, base: &Rect) -> bool 
 mod tests {
     use crate::document::{create, refresh, reroute, validate, ReferenceDocument};
     use arqlet_model::Snapshot;
-    use serde_json::{json, Value};
+    use serde_json::Value;
 
     fn snapshot() -> Snapshot {
         serde_json::from_str(include_str!(
