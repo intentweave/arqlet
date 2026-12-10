@@ -14,13 +14,11 @@ Cypher, explore neighbourhoods and paths, and load properties on demand.
 The same Rust engine runs natively and in the browser through WebAssembly. Use
 the engine independently, connect your own renderer, or build on Arqlet's viewer.
 
-> **Prototype: `0.14.1` (engine `0.14.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
+> **Prototype: `0.15.0` (engine `0.15.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. New in 0.14: toggles and reveals try a local layout by default in large views
-> (`localToggleAuto`), an opt-in local patch (`localPatch`) continues the earlier drawing after a write, and detail tiers
-> (`detail: "auto"`) with divided dense clusters keep the first view of a 1M source bounded. See [the changelog](CHANGELOG.md#0140--2026-12-07) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
+> packages yet. New in 0.15: sessions publish revisions that share their marks and write bounded views in place (a batch writer is provisional), overviews keep a hierarchy index and a result cache, a source cache view resyncs from the change log, and the query layer closes more shape-matrix findings. See [the changelog](CHANGELOG.md#0150--2026-12-10) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
 
 ## See it in action
 
@@ -215,7 +213,7 @@ Every one-shot call lays out from scratch. Use a session for edits and drill-dow
 that continue an existing view. ELK options without a counterpart are reported
 as diagnostics; this is a format adapter, not the ELK implementation.
 
-In Rust, add `arqlet = "0.14"` and pass JSON requests to
+In Rust, add `arqlet = "0.15"` and pass JSON requests to
 `arqlet::dispatch(&request)`. For newer work on `main`, depend on the repository
 revision instead. The `layout-command` binary exposes the same dispatcher on
 stdin; `--sessions` keeps graphs resident between requests.

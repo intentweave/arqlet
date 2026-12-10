@@ -9,7 +9,7 @@ export interface CacheView {
   /** The facade the controller uses: locked per call, no refresh. */
   session: Session;
   /** Brings the source to the latest revision; the controller adopts the session's snapshot whenever the source revision the cache holds differs from the one the controller last took (also when another `use` moved it). Resolves with what `use` reports. */
-  refresh(options?: UseOptions): Promise<{revision: number | string; how: RefreshKind; behind?: true; recovered?: true}>;
+  refresh(options?: UseOptions): Promise<{revision: number | string; how: RefreshKind; behind?: true; recovered?: true; /** Provisional (#403): how the controller took the new revision: from the session (`log`) or by the whole snapshot. Only when it took one. */ resync?: 'log' | 'snapshot'}>;
   /** Cancels the controller's queued steps and unpins the entry. Safe to call twice. */
   release(): Promise<void>;
 }
@@ -189,7 +189,7 @@ export interface SourceCache {
    * `properties: 'error'` in the details until `refresh()`. Rejects with code `released` after `release()`, `evicted` when an explicit `evict`, a failed refresh or `dropAfter` ended the pinned entry (the controller's calls then reject until `refresh()` binds the handle to the reloaded entry and the controller starts over), `closed`, or what
    * `use` rejects with.
    */
-  view(sourceId: string, options?: UseOptions & {controller?: Parameters<typeof createViewController>[1]}): Promise<CacheView>;
+  view(sourceId: string, options?: UseOptions & {controller?: Parameters<typeof createViewController>[1]; /** Provisional (#403): `log` (default) lets the controller draw again from the session when the change log covers the gap, `snapshot` always hands over the whole snapshot. */ resync?: 'log' | 'snapshot'}): Promise<CacheView>;
   /** Provisional (#278): loads `keys` of `ids` from the source into the session's content and marks them loaded, only what is missing; resolves with the count of ids loaded. For loading ahead of a read: `query`, `details` and `find` load what they need by themselves. */
   properties(sourceId: string, ids: {nodes?: string[]; edges?: string[]}, keys: string[], options?: UseOptions): Promise<number>;
   /**
