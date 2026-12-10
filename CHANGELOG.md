@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Cypher writes: `REMOVE n.key` and the oracle's write cases (#288, #357, ADR 0021 addendum, provisional).** `queryWrite` accepts `REMOVE n.key` and
+  `REMOVE r.key` (the same change as `SET n.key = null`: a payload `unset`, counted as an assignment); `REMOVE n:Label`, `REMOVE n.id`, `REMOVE n.label` and `REMOVE n.kind`
+  are refused by name (early, in the lowering); the counter follows Neo4j (owner's decision, 2026-12-10): `REMOVE n.k` and `SET n.k = null` count only a key that existed (before, an absent key counted 1 for `SET n.k = null`; now 0, and nothing is added to the change). `examples/cypher/writes.jsonl` (29 cases, written by `oracle.py`, which applies each write to its own copy of the graph and records counters,
+  nodes, edges and content; `oracle.py --check` verifies the file) replaces the sketch; the runtime test `oracle_write_cases` runs each through `queryWrite` with
+  `apply: true` and with `apply: false` plus `change`, with a ratchet. New [ADR 0021 addendum](docs/adr/0021-addendum-cypher-writes.md) (proposed): the subset, the
+  mapping, the semantics, determinism, limits, the deployment modes, and nine open questions (decided 2026-12-10: the counter rule; `MERGE` with openCypher semantics, first on `id` and simple property patterns with index seeks; `RETURN` after writes stays refused until the overlay store, built with `MERGE`; none of the last two built). The request and answer shape are unchanged; the one changed answer is the `propertiesSet` of a `SET n.k = null` on an absent key (1 before, now 0).
+  Not built: `MERGE`, `RETURN` after writes, label sets, `queryWrite` in the query-only module.
 - **Structural sharing between revisions: baseline and design (#521, provisional; no behaviour change).** Measured
   (`benchmarks/results/structural-sharing-baseline-20261210.md`): by default every write on a shared session copies the source graph
   (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
