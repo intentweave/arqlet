@@ -1,7 +1,7 @@
 # ADR 0041: Revisions as versions: readers on a published revision, one writer building the next beside it
 
 Date: 2026-12-09.
-Status: accepted (2026-12-09) as the direction; decision 5 is decided (readers never wait by default); the open items 10 to 17 of section 10 stay open and are decided per step. Nothing is built yet; the batch writer MVP (#493) is the first step. Provisional throughout.
+Status: accepted (2026-12-09) as the direction; decision 5 is decided (readers never wait by default); the open items 10 to 17 of section 10 stay open and are decided per step. Section 11 step (d0), the `ChunkedVec` container, is built (not yet wired into any graph type); the batch writer MVP (#493) is the first step of the rest. Provisional throughout.
 Issues: [#491](https://github.com/intentweave/arqlet/issues/491) (reads wait behind a slow read), [#487](https://github.com/intentweave/arqlet/issues/487)
 (write path for bounded views, `change` and `queryWrite`), [#477](https://github.com/intentweave/arqlet/issues/477) (in-place removals, moves,
 `changeEdges`), [#249](https://github.com/intentweave/arqlet/issues/249) (throughput at ~1M, step 7: views per revision), [#488](https://github.com/intentweave/arqlet/issues/488)
@@ -720,3 +720,202 @@ Still open (new with level 2 and the write path):
 16. **The identity of derived properties:** which keys the store returns, whether the engine knows them in advance (a declared set, so that the bulk property patch can
     be checked and the property indexes prepared) or accepts any key, and whether derived values are marked as such in the content.
 17. **Batch limits:** the bytes a batch may hold, the time it may stay open, and whether a second `begin` blocks or is refused.
+
+## 11. Addendum (2026-12-10, #521): structural sharing between revisions, measured and designed
+
+Provisional. Section 3 sketched the chunked tables (steps A and B) before anything was measured at the size that matters. This addendum
+fixes the design against `benchmarks/results/structural-sharing-baseline-20261210.md` (drivers `structural_sharing_baseline` and
+`chunked_cost`, Apple M3, load 3 to 8, instructions retired recorded). It changes no behaviour: the container
+(`crates/model/src/chunked.rs`, `ChunkedVec`) exists with its tests and is wired into nothing.
+
+### 11.1 What was measured
+
+- **Every write on a shared session copies the source graph by default** (6 of 6 and 60 of 60 in all mixes, readers or none), because
+  the published revision holds `full_graph`. With the opt-in take-out it copies whenever a reader holds the revision at the start
+  of the write: 0 to 50 % of the writes in the mixes tried (a reader back to back, paced readers, four readers). A layout write is
+  long, so a reader is likely to be there.
+- **Cost at 1M:** a deferred-layout `change` costs 735 ms and 6.9e9 instructions beside a revision and 5.3 ms and 3.5e7 taken out; the
+  copy is 80 % of the instructions of a layout write (9.46e9 against 1.87e9).
+- **Where the copy goes (1M):** the edge array 53 %, the node array 24 %, validation 21 % (the two id tables are 7 % of the instructions;
+  the walk to the top and the resolution of edge ends are most of its time, 356 of 424 ms), trimming 0 %. Properties are not in a
+  structural write (they live in `Content`, shared by `Arc` since #508); the snapshot, the view structure and the layout structures
+  of a bounded session are view-sized (1.4e7 instructions). Only an unbounded session also pays the index (0.97e9).
+- **Chunked list, K = 1 024:** a write beside a held revision costs the spine plus the touched chunks: 0.04 to 0.1 ms and 1.5e6
+  instructions against 72 to 230 ms and 1.5e9 to 4.8e9 for the `Vec` copy at 1M (about 3 000 times fewer instructions). Reads: a
+  pass over chunks is as fast as over the `Vec`; random access by position is 1.7x slower at 1M (+2 ns a probe).
+
+So the lever is the two big arrays and the validation of the whole graph; the structures that were suspected (snapshot, layout data,
+property columns) are not.
+
+### 11.2 Chunk layout
+
+- **Arrays, in order of need:** `Graph.nodes` and `Graph.edges` of the source (`full_graph` of a bounded session; the source graph of an
+  unbounded one) first. Then, on the same grid so that a write touches matching chunks, `GraphIndex.parent`, `container`, `ends` and
+  the `PatchCache` arrays (`children`, `degree`), which only an unbounded session keeps over the source. The query index
+  (`ModelIndex`) keeps its CSR base plus per-revision overlay (section 3.3) and is not chunked.
+- **Chunk:** `Arc<Vec<T>>` of exactly `K` entries (the last holds fewer), `K = 1 024` as a constant of the type (`ChunkedVec<T, K>`),
+  a power of two so that a position is a shift and a mask. Spine: `Arc<Vec<Arc<Vec<T>>>>`; cloning a list is one count. At 1M the
+  spine a write copies is 7.8 KB (nodes) and 15.6 KB (edges); an edge chunk is 142 KB. A sweep at 4 096 belongs to the gate of (d2).
+- **Positions are bounded by `ids::MAX_IDS`** (2^30, as the id tables): `push` refuses more, so no position arithmetic overflows a
+  32-bit `usize` in WASM.
+- **An API, not `Deref`.** `Graph.edges` is a `SharedVec<Edge>` that derefs to `Vec<Edge>` and `Graph.nodes` a `Vec<Node>`: about 1 100
+  and 840 mentions of `.nodes` and `.edges` in the crates (layout 330 and 298, runtime 588 and 385). A chunked list cannot be a
+  slice. The container offers `len`, `get`, `Index`, `iter`, `chunks()` (slices, for whole-list passes), `push`, `get_mut`. `ChunkedVec` is append-and-modify only: it has no `remove` (decision C).
+  **Layout, routing and scene do not get a chunked list**: they work on the view's graph (bounded, 11k nodes), which stays a plain
+  `Vec` in its own type (decision A). That keeps the layout crates untouched.
+
+### 11.3 Id tables
+
+`ids::Table` (hash slots of `(hash, position)`, reading the id from the graph at the position) already shares its base and extends by a
+tail. It stays valid under chunking because positions are global and stable for additions and changes (removals renumber until (d3)); its id source becomes `|i| nodes[i].id`. Plan:
+
+- **Additions:** a new tail per revision (exists), O(added). When the tail passes an eighth of the base, the writer builds a merged
+  table into the new revision (compaction, O(N), amortized; the old revision keeps its own).
+- **Removals and moves (from (d3); decision C):** until (d3) a removal renumbers in O(N) as today, and only additions and changes keep positions
+  stable. At (d3) positions must not renumber (that rewrites every chunk after the removal). A removed node leaves a
+  **tombstone**: a chunked `alive` bit list on the same grid, or a per-revision sorted list of removed positions that lookups
+  consult after the slot hit. A move changes `parent_id` in place (one chunk) and `parent`, `children`, `degree` in theirs.
+  Compaction when tombstones pass a fraction (writer-side, a new revision with rebuilt chunks: the numbering half of #477); until
+  then iteration skips tombstones. See decision C.
+- **Identity:** `GraphIds` and the query cache's `hold` name a graph by `Weak<Graph>`/`Arc` pointer. With sharing a graph is a value made
+  of shared chunks, so identity becomes a `(lineage, generation)` stamp carried by the revision (the existing `revision_key` is the
+  start), and "describes" compares stamps. The `strong_count == 4` arithmetic of `fast::detachable` goes with the in-place path at (d5).
+
+### 11.4 Writes (and #528)
+
+A write builds the next revision from the published one by cloning the lists (counts) and writing through `push` and `get_mut`:
+
+- **Bounded writes** (`patch/bounded.rs`, #516 and #520): `plan` already judges a patch through the id tables by position and `apply`
+  edits by position, so they carry over: `graph.nodes[p]` becomes `get(p)`, an append `push`, a change `get_mut`. The **undo log goes**:
+  a refused write is not published and the chunks it copied are dropped (the rollback of section 6). The condition "nothing else holds
+  `full_graph`" (`Arc` count 1, the cache's hold counted) is gone: a held revision costs the touched chunks, on the same code path as the
+  sole owner (which copies nothing: 3.2e3 against 3.3e3 instructions). The take-out (`set_in_place_from`) is then not needed for the
+  copy; it stays an option for the reader wait only (section 8, addendum of 2026-12-10).
+- **Unbounded writes** (`patch/fast.rs`, #528): the same container for the source graph and the arrays of `GraphIndex` and
+  `PatchCache`; the `Detached` take-out, the `Shell` and the `Undo` of the in-place path retire. Communities and `ViewStructure`
+  are carried as today by `project_delta` on the chunk grid (the structure holds the shared source; the community overlay is per
+  revision). That is #528's second half and needs its own measurement; this design makes the first half (copy and validation) go away.
+- **Removals, moves, `changeEdges`, memberships (#477):** removals renumber in O(N) until (d3), then tombstone (11.3; decision C). `subtrees` walks the whole node list once per
+  removal today (`bounded.rs`); that stays O(N) until a children index per container exists (a follow-up, not designed here). Each
+  of these writes touches the chunks of the entries it names, found through the id tables.
+- A patch that touches many chunks (a bulk label change over the graph) copies them all, i.e. as much as the copy today: the cost
+  is O(touched chunks x K + spine), never worse than one copy of each array.
+
+### 11.5 Validation becomes incremental
+
+Validation of the whole graph is 21 % of the instructions and two thirds of the time of the copy at 1M. The bounded path already
+validates what a patch touches (`plan`, #516) under the invariant **a revision's graph is valid** (`unvalidated` marks graphs that
+`load` brought in, so their first write takes the copying path that validates). Sharing keeps that rule and makes it cheap:
+
+- A revision made by a write inherits validity from its parent plus the checks of the touched entries (the checks `plan` has: ids,
+  parents, cycles by the walk up from the new parent, edge ends, weights, ports, memberships).
+- Whole-graph `validate` stays for import, `load`/`load_text` (once), and as an assertion in tests (as `refresh_view` is asserted equal to
+  `restrict` under `cfg(test)`): after every write of the twin tests `validate` of the chunked graph must pass and agree with the
+  incremental verdict, refusals with the same messages in the same order.
+- The id tables that validation builds (`IdIndex::unique` of nodes and edges) are the revision's own tables (11.3), so nothing is rebuilt:
+  a duplicate id is found by the lookup before the tail or the push.
+
+### 11.6 Derived data (#513, #527) and the incremental overview (#531)
+
+`RevisionDerived` (#527) belongs to one `Arc<Graph>`: "another graph is another object, so nothing can be served for a graph it
+was not made on". With sharing every write makes a new graph value, so the derived index starts empty at every revision, which is what
+#531 sets out to fix. What the chunked graph gives it:
+
+- **A dirty set by chunk.** A revision knows which chunks are not its parent's (`shared_chunks` counts them; the writer can also keep the
+  touched chunk numbers). The hierarchy index records, per node chunk, the assignment it derived from that chunk's `Arc` (a chunk keeps its
+  identity until written), so a carried index re-derives the entries of touched chunks and the clusters they belong to or point into.
+- **A parent link.** The `RevisionDerived` of the next revision is created with a reference to the previous one, the touched chunk
+  numbers and the patch kind (add, remove, move, edges, groups). Building from it is a pure function of (parent derived, touched chunks,
+  patch), to be checked equal to a fresh build by the exhaustive per-kind test #531 requires, or kept behind an option until accepted.
+  Not built here.
+- **No further requirement on the container** beyond chunk identity (`Arc::ptr_eq` per chunk) and the stable positions of 11.3: a
+  tombstone is a touched entry to the index, and a compaction starts a new lineage generation for derived data (one full build per
+  compaction).
+
+### 11.7 External storage (#446)
+
+Chunks are the natural page, which keeps the path open:
+
+- A chunk is an immutable value with an identity. A storage adapter can supply a chunk by number (load on demand) and take a written one
+  back. A **partial-graph session** (ADR 0032, #447) is then a spine whose entries are loaded or not (an `Arc<Chunk>` or a handle), and
+  an "open end" is a read of an unloaded chunk answered as open. The content marks (`Content.loaded`) and the residency of chunks are two
+  sides of one thing and should be designed together when #446 comes.
+- A write yields the list of (chunk number, new chunk) it touched: what an append-only store or a copy-on-write file takes, and the
+  storage form of the net change of section 6.2.
+- Nothing here chooses a format. The chunk size is the page size to settle with the adapter (a 130 KB node chunk is a fair object-store
+  unit; a 4 KB page would be K = 32 for nodes, which the type allows).
+
+### 11.8 Byte identity
+
+Serialization stays a plain list (`ChunkedVec` serializes with `collect_seq`; a test compares it with the `Vec`'s JSON), so snapshot and
+response bytes do not depend on the chunk size. Defaults are not touched: nothing is wired until (d1), and every later step carries the
+default fingerprints (`benchmarks/results/fingerprints-20261207-default-0.14.0.jsonl` and the others of CLAUDE.md), the twin tests
+(chunked path against the copying path, patch kind by patch kind, as #477's tests do) and `tools/platform-parity.mjs`. The container is
+pure (`Arc`, `Vec`; no threads, no host API) and positions stay under `u32::MAX`, so native and WASM agree.
+
+### 11.9 Cost model
+
+From part C (1M, K = 1 024, load 8):
+
+- **A write beside a revision:** the spines (23 KB) plus the touched chunks (about 135 KB each): measured 0.04 ms (append) to 0.1 ms (a node
+  and an edge), 1.5e6 instructions, against 72 to 230 ms and 1.5e9 to 4.8e9 now. The saving grows with N; the cost grows only with the
+  spine (one pointer per 1 024 entries: a 100M list would copy 780 KB per write, under a millisecond).
+- **Whole-list passes** (index build, query scan) iterate chunks as slices: within 8 % of the `Vec` (scan 1.65 against 1.53 ms at 1M).
+- **Positional access** (the walk to the top, resolution of edge ends, `plan`): 1.7x on random probes at 1M (5.2 against 3.1 ms per million
+  probes, +2 ns). `validate` is about two thirds random access, so it could go from 424 ms to roughly 600 ms at 1M (an estimate, not a
+  measurement); with 11.5 it leaves the write path, so it matters for import only.
+- **Memory:** the spine plus one allocation header per chunk, and a revision costs the chunks it wrote. The `Vec` copy today is 130 MB (nodes)
+  and 280 MB (edges) per revision at 1M.
+- **WASM:** the same two loads; the chunked variant stays only if measured not slower on the layout and index passes (section 10, decision 6).
+
+### 11.10 Plan with gates
+
+Each step lands alone with the default fingerprints byte-identical, tests green (in debug once, for overflow), the three deployment
+modes unchanged. The steps refine (d) and (e) of section 8.
+
+1. **(d0) Container and baseline.** `ChunkedVec` with tests and the baseline file: done on this branch. Gate: the baseline.
+2. **(d1) `full_graph` as a source type.** A `SourceGraph { nodes: ChunkedVec<Node>, edges: ChunkedVec<Edge>, ... }` held by the snapshot as
+   the whole graph of bounded sessions (decision A: the view's `Graph` is unchanged), with `to_graph` for the paths that still need a
+   `Graph` of the whole. `plan`, `apply`, `refresh_view` and `restrict` read it by position and by chunk. Gate: the twin tests of
+   `bounded_tests.rs` (in place against copying) on every patch kind of #477; byte-identical answers; `write_beside` and
+   `structural_sharing_baseline` show a bounded `change` beside a held revision at O(change): the bar is the take-out's 5 ms
+   (deferred) and 144 ms (with layout) at 1M, with `stage.whole` gone from the phases.
+   **Done (2026-12-10, `benchmarks/results/structural-sharing-d1-20261210.md`), with one gate open.** `arqlet_model::SourceGraph`
+   (`crates/model/src/source.rs`: `rest` = a `Graph` without nodes and edges, two `ChunkedVec`s, and a lazily made flat `Arc<Graph>` for
+   readers) is `Snapshot::full_graph` of bounded sessions; unbounded sessions and the view's `Graph` are unchanged (A, D); snapshots
+   and answers serialize as before. `bounded::plan` reads it through `Src`, `bounded::apply` builds the next revision beside the
+   previous one (the undo log is gone: the stash holds the previous revision), `refresh_view` and `select_added` read by position, and
+   a write validates only what it touches (`plan`, E; whole-graph `validate` stays for import and load). **Removals renumber in O(N)**
+   in `ChunkedVec::take_sorted` (chunks before the first removed position stay shared, the rest are rebuilt; moved out of unshared
+   chunks, cloned out of shared ones: decision C) and in the existing `Table::renumbered` (not new; the id tables renumber as before). The cost of a removal is not measured at this step. The memory estimate counts the chunks of `full_graph` always, and its flat form only when that form is not the shared graph (after `SourceGraph::from_arc` the flat form is the shared graph and the chunks are a separate copy; the first version skipped them); views share the source's chunked graph (they copied it with `from_arc` before, which the first estimate hid); retained stagings count their `whole` chunks (conservatively, all of them, though some are shared with the live revision). At 1M with no query index kept: a deferred `change`
+   835 to 6.7 ms (6.9e9 to 5.3e7 instructions), with a reader holding the revision 723 to 6.6 ms; with layout 1 001 to 146 ms;
+   `stage.whole` in none of the phases; reads unchanged (0.024 ms). Gates held: stream twins and a held-reader twin, 15 default
+   fingerprints identical, platform parity digests byte-identical to the previous revision. **Open:** with a query index kept
+   (any earlier read), `QueryCache::carry` needs the flat form of the new revision, so each write still makes an O(N) copy (4.7e9
+   instructions, 229 ms at 1M, against 6.9e9 and 737 ms before): the query store has to read chunks first (belongs to (d2)'s "query
+   scan"), and a revision that was read through `whole_graph()` holds the flat form beside the chunks (about one more copy).
+3. **(d2) Per-access cost gate** (section 8): `validate`, the index build, a query scan and the view restriction on the chunked source,
+   native and WASM, K = 1 024 against 4 096; section 10, decision 6, settled.
+4. **(d3) Id tables and tombstones:** the tail compaction rule, removals without renumbering, `GraphIds` by stamp. Gate: id-table tests,
+   removal twin tests, bounded growth of a table over many writes.
+5. **(d4) Incremental validity:** `validate` off the write path (11.5), the assertion in every twin test. Gate: refusals identical (messages,
+   order); a write at 1M validates O(touched).
+6. **(d5) Retire** the `strong_count` gate and the undo log of the in-place path for bounded sessions; `change` and `queryWrite` publish or
+   drop. Gate: the atomicity tests; readers still never wait by default.
+7. **(d6) Unbounded sources** (#528, second half): `GraphIndex` and `PatchCache` arrays on the same grid; communities and `ViewStructure` per
+   revision. Own measurement (the index alone is 0.97e9 per write at 1M).
+8. **(d7) Derived data** (#531): parent link and touched chunks for the hierarchy index. Gate as #531: equal to a fresh build on every patch
+   kind, a one-node edit at 1M measured before and after.
+
+### 11.11 Decisions of the owner (2026-12-10, #521)
+
+Decided by the owner on 2026-12-10 (recommendations A to F accepted):
+
+A. **Decided: two graph types.** The view's `Graph` stays a `Vec` (layout, routing and scene untouched); the source graph is chunked
+   (`SourceGraph`). The price is a conversion for the few paths that want a `Graph` of the whole source.
+B. **Decided: K = 1 024** until the sweep of (d2); the storage adapter (#446) may want its own.
+C. **Decided: removals renumber in O(N) at first.** Positions stay stable for additions and changes; tombstones with compaction come later,
+   in (d3), once a removal-heavy workload is measured.
+D. **Decided: unbounded sessions come in (d6)**, not (d1): they lay out the whole view per write anyway, so sharing saves less.
+E. **Decided: no whole-graph `validate` on the write path** (11.5). It stays for import and load.
+F. **Decided: the random-access cost is accepted** (the 1.7x on random probes), if the (d2) gate confirms it.

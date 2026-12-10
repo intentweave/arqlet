@@ -273,6 +273,9 @@ impl Plan {
                 .filter(|(&a, &b)| shown[a as usize] && shown[b as usize])
                 .map(|(&a, &b)| (index[a as usize], index[b as usize]))
                 .collect();
+            if o.stats.references.is_some() {
+                o.stats.references = (!kept.is_empty()).then_some(kept.len() as u32);
+            }
             if !kept.is_empty() {
                 o.references = Some(OverviewReferences {
                     reference: kept.iter().map(|p| p.0).collect(),

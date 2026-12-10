@@ -379,6 +379,17 @@ reported through `onStale`, never drawn. A host that draws in a worker uses the 
 (`coverage`, `enterDecision`, `leaveDecision`, `isStale`, `zoomAt`, `pinchView`, `keyView`) and keeps the renderers
 itself. The playground's overview page is built on it.
 
+### Naming the communities (provisional)
+
+An overview names a community after its most connected member, which on code is often a generic helper. The overview option
+`naming` chooses another rule: `'hubs-excluded'` (the most connected member that is not a hub: the request's `hubs`, else the 5 % most
+linked children of their container), `'parent'` (the most common source container of the members with its share, `≈ Alpha (62 %)`) or
+`'property:kind'` (also `label` and `parentId`). Ties go to the smaller text. Only the names change.
+
+```js
+run({op: 'overview', graph, options: {communities: 40, naming: 'hubs-excluded'}});
+```
+
 ### Choosing the community algorithm (provisional)
 
 The engine finds communities with Louvain by default. `communityAlgorithm: 'leiden'` finds them with Leiden (Traag,
@@ -829,7 +840,7 @@ smaller but holds its own graph and does not map hits onto a view.
 
 #### Writing with Cypher (provisional, ADR 0039)
 
-The same module has `session.queryWrite(text, init)`: `CREATE`, `SET n.key = value` and `DELETE`/`DETACH DELETE` describe one
+The same module has `session.queryWrite(text, init)`: `CREATE`, `SET n.key = value`, `REMOVE n.key` and `DELETE`/`DETACH DELETE` describe one
 change. A host that keeps its own database commits the change first and applies it after, with the token it read at:
 
 ```js
@@ -844,7 +855,7 @@ await session.queryWrite(text, {apply: true});
 Pass your database key as `id` in `CREATE`; without one the id is `{idPrefix}-n{k}` (`idPrefix` defaults to `w{sequence}`),
 never random. A resident session applies; a plain one only answers the change. On a shared source `queryWrite` is a source
 write (`expectedSourceRevision`); a view refuses it. A query describes at most `maxWrites` elements (10 000 unless raised).
-`MERGE`, `REMOVE`, `FOREACH`, `RETURN` after a write and label forms (`SET n:L`) are refused with their name.
+`MERGE`, `FOREACH`, `RETURN` after a write and label forms (`SET n:L`, `REMOVE n:L`) are refused with their name.
 
 Every change of the source in a resident session, structure (`patch`) or content (`payload`), is a numbered group in the
 session's change log (provisional, ADR 0023 step R2). `session.change({patch, payload})` applies both as one group, all

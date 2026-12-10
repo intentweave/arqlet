@@ -1,4 +1,7 @@
 //! Portable graph and resumable scene contract for the first prototype.
+pub mod chunked;
+pub mod source;
+pub use source::SourceGraph;
 pub mod clock;
 pub mod detail;
 pub mod grouping;
@@ -474,7 +477,7 @@ impl Graph {
 /// The graph as it is written. Each direction slot holds a direction, or the legacy `hybrid` or `shortest` where the graph
 /// has that strategy with a free direction. The field order is the one of earlier graphs.
 #[derive(Serialize)]
-struct GraphOut<'a> {
+struct GraphOut<'a, N: ?Sized, E: ?Sized> {
     #[serde(rename = "defaultDirection")]
     default_direction: serde_json::Value,
     #[serde(rename = "containerDirections")]
@@ -496,8 +499,8 @@ struct GraphOut<'a> {
     ports: &'a Vec<Port>,
     #[serde(rename = "edgePorts")]
     edge_ports: &'a Vec<EdgePorts>,
-    nodes: &'a Vec<Node>,
-    edges: &'a Vec<Edge>,
+    nodes: &'a N,
+    edges: &'a E,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     buses: &'a Vec<Bus>,
     #[serde(skip_serializing_if = "Memberships::is_empty")]
@@ -534,6 +537,24 @@ fn written_slot(
 
 impl Serialize for Graph {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.serialize_with(&self.nodes, &self.edges, serializer)
+    }
+}
+
+impl Graph {
+    /// The document of this graph's fields with the given node and edge lists in place of its own (the source graph writes its
+    /// chunked lists without making a `Vec` of them: the bytes are those of `Serialize for Graph`).
+    pub(crate) fn serialize_with<S, N, E>(
+        &self,
+        nodes: &N,
+        edges: &E,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+        N: Serialize + ?Sized,
+        E: Serialize + ?Sized,
+    {
         let (default_direction, rest) =
             written_slot(&self.default_direction, Some(&self.default_strategy), false);
         // Whether the document sets a strategy anywhere. Then every container's entry is written, `none` included.
@@ -576,8 +597,8 @@ impl Serialize for Graph {
                 .collect(),
             ports: &self.ports,
             edge_ports: &self.edge_ports,
-            nodes: &self.nodes,
-            edges: &self.edges,
+            nodes,
+            edges,
             buses: &self.buses,
             memberships: &self.memberships,
         }
@@ -678,15 +699,16 @@ impl Snapshot {
     /// Provisional (#349): the graph a request that reads the graph (not the drawing) sees: the whole import when the view
     /// is a selection of it, else the source graph, else the view's graph.
     pub fn whole_graph(&self) -> &Graph {
-        self.full_graph
-            .as_deref()
-            .or(self.source_graph.as_deref())
-            .unwrap_or(&self.graph)
+        self.whole_arc().map_or(&self.graph, |a| a.as_ref())
     }
 
-    /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's).
+    /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's). Of a bounded view it is the flat form
+    /// of the chunked whole graph (`SourceGraph::flat`: made on the first read of a revision and kept with it).
     pub fn whole_arc(&self) -> Option<&std::sync::Arc<Graph>> {
-        self.full_graph.as_ref().or(self.source_graph.as_ref())
+        match self.full_graph.as_ref() {
+            Some(full) => Some(full.flat()),
+            None => self.source_graph.as_ref(),
+        }
     }
 
     /// Provisional (#349): a snapshot derived from `from` (a view edit) keeps what says its view is a selection. The
@@ -702,7 +724,9 @@ impl Snapshot {
             self.source_graph.as_ref(),
         ) {
             if !std::sync::Arc::ptr_eq(before, after) {
-                self.full_graph = Some(std::sync::Arc::new(follow_source(before, after, full)));
+                self.full_graph = Some(std::sync::Arc::new(SourceGraph::from_graph(
+                    follow_source(before, after, full.flat()),
+                )));
             }
         }
     }
@@ -840,7 +864,8 @@ pub struct Snapshot {
     /// every node, so such snapshots are unchanged. A snapshot of an earlier version that is `source_bounded` has none: its
     /// requests see the selection, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_graph: Option<std::sync::Arc<Graph>>,
+    #[cfg_attr(feature = "ts", ts(type = "Graph | null"))]
+    pub full_graph: Option<std::sync::Arc<SourceGraph>>,
     /// Provisional (#349): the view limit the bounded import selected with (`source_bounded` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -5145,6 +5170,11 @@ pub struct NodeDetails {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<NodeGrouping>>"))]
     pub groupings: Vec<NodeGrouping>,
+    /// Provisional (#464, ADR 0034 section 15): on a lens view, the reference (`ref:<group>:<node>`) the read was asked about;
+    /// `id` and the rest answer for its node. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub place: Option<String>,
 }
 
 /// Provisional: an edge of the source graph (`details`).
@@ -5228,6 +5258,11 @@ pub struct FindMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "unknown"))]
     pub value: Option<serde_json::Value>,
+    /// Provisional (#464, ADR 0034 section 15): on a lens view, a match at a reference (`ref:<group>:<node>`) is a match of its node
+    /// (`id`, `label`, `kind`); `place` names the reference. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub place: Option<String>,
 }
 
 /// Provisional: the answer of `neighbourhood` (besides `ok`): the nodes within some hops of nodes, the edges they were
@@ -5361,6 +5396,11 @@ pub struct OverviewStats {
     pub edges: u32,
     pub unresolved_edges: u32,
     pub overlaps: u32,
+    /// Provisional (#464, ADR 0034 section 15): how many of `nodes` are references (`references.reference`); `nodes - references` is
+    /// the number of distinct nodes (and groups). Present only with `referenceEdges: "attributed"` and references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub references: Option<u32>,
 }
 
 /// Provisional (ADR 0018, addendum): the representation values of an overview request, as the engine checked them.
@@ -5572,6 +5612,17 @@ pub struct OverviewContainmentSplit {
     pub split: Option<u32>,
 }
 
+/// Provisional (#464, ADR 0034 section 15): which place of a node with references an edge is drawn at.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OverviewReferenceEdges {
+    /// Every edge of a node is drawn at its primary place (the default; omitted).
+    None,
+    /// An edge is drawn between the places of its ends whose deepest common group is deepest; ties to list order.
+    Attributed,
+}
+
 /// Provisional: the layout options of an overview (defaults in brackets).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -5629,6 +5680,13 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hubs: Option<CommunityHubs>,
+    /// Provisional (#296, ADR 0034 addendum): how a community is named. Unset: after its most connected member. `hubs-excluded`:
+    /// after its most connected member that is not a hub (`hubs`, else the 5 % most linked children of their container);
+    /// `parent`: after the most common container of its members in the source graph, with its share; `property:<key>`: after
+    /// the most common value of `kind`, `label` or `parentId`, with its share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub naming: Option<String>,
     /// Provisional (#237): the algorithm that finds the communities (`louvain`), as `LayoutOptions::community_algorithm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -5643,6 +5701,11 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub containment: Option<OverviewContainment>,
+    /// Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
+    /// once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reference_edges: Option<OverviewReferenceEdges>,
 }
 
 /// Provisional: where an overview continues from. Positions of a previous overview, either `x`, `y`, `r` by node index

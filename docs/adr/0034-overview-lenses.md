@@ -94,10 +94,10 @@ and maps a click on `ids[i]` to the node `ids[j]` and can highlight all places o
 edges (a faint link from the reference to the primary, as hub references are drawn) are not built. `shownBy` of a
 reference entry is that entry's own place (itself, or its collapsed ancestor), because it is drawn there; its node is
 `of`. `depth` cuts every path of a list, drops emptied paths (`depth: 0`: no groups) and keeps the first of paths that are equal after
-the cut (so `[[A,x],[A,y]]` at depth 1 is one membership); `focus` takes the node id or a reference's id (mapped to the node);
-`details` and `find` are operations on the graph and take the node id (a reference is not a graph node: map it with `references.of`); `compressGroups` and `start.carry` (ids are stable) work as for other groups.
+the cut (so `[[A,x],[A,y]]` at depth 1 is one membership); `focus` takes a node id (the primary) or a reference's id (that reference's place; section 15, changed from "mapped to the node");
+`details` and `find` on a lens view answer for the node of a reference id, with `place` naming the reference (section 15, changed from "take the node id only"); `compressGroups` and `start.carry` (ids are stable) work as for other groups.
 
-**Refused** (nothing changes): the same group twice for one node, a further path without a group, a first path without a
+**Refused** (nothing changes): the same group twice for one node, a place in an ancestor or a descendant group of another place of the node (section 15), a further path without a group, a first path without a
 group, and a graph node whose id starts with `ref:` (only when a list is used). Not changed: a lens or request whose groups
 give every node one path (a list of steps) is answered byte for byte as before (tests `overview_lenses::`). Tests: a node in two groups
 (one box, one reference, `shownBy`), A, B, A equals fresh requests, `focus` on a multi-member node, identical answers for
@@ -429,9 +429,9 @@ A container's level cannot be deeper than its ancestors' (a level 3 container in
 8. *Do levels 3 and 4 extend the lens view or open a layered view of a scope?* Recommend the layered view of a scope with `carryFrom`, so the lens view stays an overview and nothing in it needs a layered drawing.
 9. *Does a rule's group have a stable id across lens switches?* Recommend the rule's `id` is the group id (the ids of #355), so `intent`, `radii`, `start` and `carry` name it as any group.
 
-### 15. Addendum: multiple membership, references with edges (Proposed; #464; 0.16; provisional)
+### 15. Addendum: multiple membership, references with edges (Proposed; the owner-accepted parts built, #464; 0.16; provisional)
 
-Status: *Proposed*. Section 2 is built (a node's `groups` entry may be a list of paths; the first is the primary place; every other path gets a reference leaf `ref:<group id>:<node id>` that has no edges; the answer names `references: {reference, of}`). This addendum settles what section 2 left open: how edges, counts,
+Status: *Proposed*; built on 2026-12-10: `referenceEdges: "attributed"`, `stats.references`, `focus` on a reference id, `details` and `find` on a reference id and the refusal of a reference in an ancestor or a descendant group (the four changes the owner accepted). Not built: the one-path-list canonicalisation (open, question 6) and the partial-graph stubs (they wait for ADR 0043). Section 2 is built (a node's `groups` entry may be a list of paths; the first is the primary place; every other path gets a reference leaf `ref:<group id>:<node id>` that has no edges; the answer names `references: {reference, of}`). This addendum settles what section 2 left open: how edges, counts,
 `focus`, selection and partial graphs treat references, and what the hierarchy index key holds. Nothing changes for a lens whose nodes have one path, and nothing is applied to a lens that does not ask for it: **a lens without lists, and a lens with lists but without the new option, is answered byte for byte as today.**
 
 **Changes to built behaviour (need the owner's acceptance).** Everything else here is new keys or new answers. These change what a request does today, and are listed in one place:
@@ -493,6 +493,14 @@ The option (provisional name `referenceEdges: "attributed"` in the lens's `optio
 
 **Refused (nothing changes):** as section 2 (the same group twice for one node, a path without a group, an id that starts with `ref:`), a reference in a group that is an ancestor or a descendant of another group that holds the node (question 7; a new refusal, accepted by the owner), and `referenceEdges` set without any list in `groups`, since it would do nothing and is likely a mistake.
 
+**As built (2026-12-10).** The option is `options.referenceEdges: "none" | "attributed"` (a lens's or a request's; `OverviewLayoutOptions.reference_edges`); anything else, and `"attributed"` without a list of paths in `groups`, is refused. The places of an edge's ends are compared in `with_group_references` (`crates/layout/src/communities.rs`, `attribute_edges`), before groups are compressed, and the edge's `source`/`target` ids are moved onto the reference leaf (`ref:...`), so the rest of the overview (hierarchy, links, lifted weights, `edges` columns, `edgeIds`) reads an ordinary edge. Each edge is moved, never copied, so `stats.edges`, `edgeWeight` sums and the edge order are those of the lens without the option. `stats.references` is the number of reference leaves among `stats.nodes` (after a `nodeBudget` cut, among the shown ones); present only with `referenceEdges: "attributed"` and references, so that the answers of a lens without the option stay byte for byte as they were (section 15 above would add it for every lens with references; that is left to the owner). The key: `referenceEdges: "attributed"` is in the base key and the hierarchy key only when set (every other key is unchanged), and the `derived` check of the snapshot accepts it. Two shortcuts against the text above: the shared form of a lens view (`Grouped::Shared`, which reads edges by position in the source's list) is not used for an attributed lens, which holds its own graph with the moved edges (more memory, to be measured; the "small list of attributed ends" is not built); the snapshot check "an attributed end names a reference of the node" is not added because a lens set carries the lens's groups and the edges are derived from them.
+
+**Changes to answers, as built.** Without `referenceEdges` and without a request of the kinds below, every answer is byte for byte as before (tests `overview_references::the_default_answers_are_byte_identical_without_the_option`, `overview_lenses::`). What changes, all accepted by the owner on 2026-12-10, (the new keys `stats.references` and `place` appear only with the option or on a reference id):
+1. `focus` with a reference's id (`ref:...`) anchors that reference, so the earlier overview must have a place for that id (`start.nodes`, `start.carry`, the last overview of the session); before, it was read as its node and needed the node's place. A request that focused a reference from a lens that did not have it (another lens's overview) was answered and is now refused with "has no earlier place".
+2. `details` with `nodeId` a reference's id and `find` on a lens view: `details` answered for the reference item (kind `reference`, no edges) and now answers for its node with `place`; `find` listed a match at a reference with the reference's id and kind `reference` and now lists it with the node's `id` and `kind` and `place` (and `shownAs` still the reference's own box); the `value` of a `key` search reads the node's property.
+3. A node with a place in a group and in an ancestor or a descendant group of another of its places was accepted and is now refused ("... an ancestor or a descendant ...").
+4. New optional keys only: `stats.references` (with the option), `place` of `NodeDetails` and `FindMatch` (on a reference id).
+
 **Tests to ship with it:** attribution picks the deepest common group and breaks ties by list order; every edge once (the counts and `edgeWeight` sums equal those without the option); a node in two groups with edges to each; focus on a reference id anchors the reference; carry of a reference inside a lens and none across a switch; the same answers for threads 1 and 4 and for the runtime, WASM client and backend session;
 refusals, including a node in a group and in that group's ancestor and in its descendant; a lens without lists byte-identical to today; both spellings of a one-path list give one key. For partial graphs, once ADR 0043 is built: the demand for a group lists its references; a stub reference draws a boundary count; attribution does not change after a load.
 
@@ -518,3 +526,27 @@ refusals, including a node in a group and in that group's ancestor and in its de
   measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) built (#356, section 7): focus and depth are view state, `carryFrom` continues from another view; (e) built (#376, section 7): `find`, `details` and `query` on a lens view. Still open: multiple membership as reference edges with an explicit primary marker (#376 item 1), the drawing text a lens view keeps for its snapshot (8 to 62 MB, the largest part of what remains), a hierarchy that is not built on a copy of the graph with its groups even transiently.
 - Proposed, not built: abstraction levels and domain rules (section 14, #532) and references with edges, counts and partial graphs for multiple membership (section 15, #464); both for 0.16. Section 13 (the containment lens, #530) is a separate addendum in its own change; sections 14 and 15 are written to follow it.
 - No performance claim is made.
+
+### 16. Naming of communities (addendum, #296; provisional, opt-in; 2026-12-10)
+
+Status: *Proposed*, with the rest of this ADR. A community of an overview is named after its most connected member: the node below it
+with the most edges leaving its subtree. On a code graph that is often a generic helper. The overview option `naming` chooses another
+rule; unset, the answers are byte-identical to those without the option (test `overview_naming::an_answer_without_the_option_is_the_answer_with_it_null`).
+
+- **`naming: "hubs-excluded"`**: the most connected member that is not a hub. Hubs are detected as `hubs` does (`minLinks`, `top`, `nodes`),
+  by `arqlet_layout::overview::naming::hub_flags`, on the links of the container the member had before the clustering. The request's own
+  `hubs` are used when it gives some (those are already left out of the clustering, so the names then rarely change); otherwise the 5 % most
+  linked children of their container (`top: 0.05`, at least one). A community whose members are all hubs is named as by default.
+- **`naming: "parent"`**: the most common container of the members in the source graph (`parentId`, by label, else id), with its share:
+  `≈ layout · constructive (62 %)`. The share is the whole percent of the community's members (rounded half up, in `u64`); members without a value
+  count in the total only.
+- **`naming: "property:<key>"`**: the most common value of the key among the members, with its share. The keys the overview can read are
+  `kind`, `label` and `parentId`: it reads the graph, not the host's payload (ADR 0023); another key is refused with that reason.
+- **Ties** go to the smaller text for a value, to the smaller index for a member. A community with no value at all is named as by default.
+  A hub with its satellites is named as before under every rule. Names only: clusters, places and every other field are the same under every rule.
+- **Keys.** `naming` is part of the hierarchy key (only when given, so the key of a request without it is the key it was) and, through the
+  request's options, of the result cache's key, so a cached result or a kept hierarchy of one rule is never served for another.
+- **Limit of `parent` today.** A community is found among the children of one container, so under the containment hierarchy its members share
+  their source container and the share is 100 %; the rule tells something where the hierarchy is not the source's containment (the lens of #530).
+  Not built here, left in #296: colouring or grouping by a second partition (`colorBy`), purity per cluster, host-supplied properties
+  (payload) and a label function.

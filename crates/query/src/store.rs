@@ -122,7 +122,31 @@ pub trait GraphStore {
             SeekProbe::Property(k, v) => self.nodes_with_property(k, v).is_some(),
             SeekProbe::Range(k, r) => self.nodes_in_range(k, r).is_some(),
             SeekProbe::Order(k) => self.nodes_ordered_by(k, None, false, false, 0, 0).is_some(),
+            SeekProbe::EdgeProperty(k, v) => self.edges_with_property(k, v).is_some(),
+            SeekProbe::EdgeRange(k, r) => self.edges_in_range(k, r).is_some(),
         }
+    }
+
+    /// The two ends of an edge, `(source, target)` (provisional, #539): needed by the executor to start a pattern from an edge
+    /// seek. `None` when the store cannot say (the default), and then no edge seek is made.
+    fn edge_ends(&self, _edge: EdgeId) -> Option<(NodeId, NodeId)> {
+        None
+    }
+
+    /// Edge property seek (provisional, #539): the edges whose payload property `key` equals `value` (a string, an integer, a
+    /// float or a boolean of the very type the store keeps the key in), ascending, or `None` when the store cannot say (the
+    /// executor then scans the nodes and their edges). Same conditions as [`nodes_with_property`](Self::nodes_with_property):
+    /// complete and exact, free of side effects (a store that loads properties on demand never answers), and the same answer
+    /// for every call. A store that answers must also answer [`edge_ends`](Self::edge_ends). The default knows nothing.
+    fn edges_with_property(&self, _key: &str, _value: &Value) -> Option<EdgeSeek> {
+        None
+    }
+
+    /// Edge range seek (provisional, #539): the edges for which `r.key <range>` is true, ascending, under the conditions of
+    /// [`edges_with_property`](Self::edges_with_property); `range` is as for [`nodes_in_range`](Self::nodes_in_range). An edge
+    /// without a value compares null and is not among them. The default knows nothing.
+    fn edges_in_range(&self, _key: &str, _range: &PropertyRange) -> Option<EdgeSeek> {
+        None
     }
 
     /// Whether reading the property `key` of a node has no effect beyond giving its value (a virtual property, or a payload key
@@ -147,6 +171,10 @@ pub enum SeekProbe<'a> {
     Range(&'a str, &'a PropertyRange),
     /// [`GraphStore::nodes_ordered_by`] on the key.
     Order(&'a str),
+    /// [`GraphStore::edges_with_property`] (provisional, #539).
+    EdgeProperty(&'a str, &'a Value),
+    /// [`GraphStore::edges_in_range`] (provisional, #539).
+    EdgeRange(&'a str, &'a PropertyRange),
 }
 
 /// What [`GraphStore::nodes_in_range`] is asked: `n.key` against a constant (provisional, #344).
@@ -171,6 +199,16 @@ pub struct PropertySeek {
     pub nodes: Vec<NodeId>,
     /// Whether every node of the store has a (non-null) value of the key, so that a node outside `nodes` compares false, never
     /// null.
+    pub total: bool,
+}
+
+/// The answer of [`GraphStore::edges_with_property`] and [`GraphStore::edges_in_range`] (provisional, #539).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeSeek {
+    /// The edges that fit, ascending.
+    pub edges: Vec<EdgeId>,
+    /// Whether every edge of the store has a (non-null) value of the key, so that an edge outside `edges` compares false,
+    /// never null.
     pub total: bool,
 }
 

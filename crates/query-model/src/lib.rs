@@ -21,7 +21,7 @@
 use arqlet_model::ids::Table;
 use arqlet_model::Graph;
 use arqlet_query::{
-    Direction, EdgeId, EdgeRef, GraphStore, NodeId, OrderedPage, PropertySeek, Value,
+    Direction, EdgeId, EdgeRef, EdgeSeek, GraphStore, NodeId, OrderedPage, PropertySeek, Value,
 };
 use std::collections::BTreeMap;
 
@@ -158,6 +158,44 @@ pub trait PayloadSource {
     /// Provisional (#304): whether reading `key` never counts or refuses a value (see [`node_order`](Self::node_order)).
     fn key_reads_cleanly(&self, _key: &str) -> bool {
         false
+    }
+    /// Provisional (#539): [`node_seek_possible`](Self::node_seek_possible) for the edges: whether `edge_equal`, `edge_range` or
+    /// `edge_order` would answer for `key` (the probes `EdgeProperty`, `EdgeRange`, and `Order`; any other probe is false),
+    /// decided without reading positions or building an index that does not exist. `edges` is the number of edges of the
+    /// graph's edge list. The default asks the method and drops the answer.
+    fn edge_seek_possible(
+        &self,
+        key: &str,
+        probe: arqlet_query::SeekProbe<'_>,
+        edges: usize,
+    ) -> bool {
+        match probe {
+            arqlet_query::SeekProbe::EdgeProperty(_, v) => self.edge_equal(key, v, edges).is_some(),
+            arqlet_query::SeekProbe::EdgeRange(_, r) => self.edge_range(key, r, edges).is_some(),
+            arqlet_query::SeekProbe::Order(_) => self.edge_order(key, edges).is_some(),
+            _ => false,
+        }
+    }
+    /// Provisional (#539): the positions (in the graph's edge list, ascending; unresolved edges included) of the edges whose
+    /// property `key` equals `value`, and whether every edge of the list has a value, under the conditions of
+    /// [`node_equal`](Self::node_equal) for the edges. The default has none.
+    fn edge_equal(&self, _key: &str, _value: &Value, _edges: usize) -> Option<(Vec<u32>, bool)> {
+        None
+    }
+    /// Provisional (#539): the positions (ascending) of the edges for which `r.key <range>` is true, and whether every edge has a
+    /// value, under the conditions of [`edge_equal`](Self::edge_equal). The default has none.
+    fn edge_range(
+        &self,
+        _key: &str,
+        _range: &arqlet_query::PropertyRange,
+        _edges: usize,
+    ) -> Option<(Vec<u32>, bool)> {
+        None
+    }
+    /// Provisional (#539): the edges that have a value of `key`, ordered by it (positions in the graph's edge list, as
+    /// [`NodeOrder`] has positions of nodes), under the conditions of [`edge_equal`](Self::edge_equal). The default has none.
+    fn edge_order(&self, _key: &str, _edges: usize) -> Option<std::sync::Arc<NodeOrder>> {
+        None
     }
     /// How many ids it holds properties for that `known_node` and `known_edge` do not accept.
     fn unknown(
@@ -1037,6 +1075,23 @@ impl<'a> ModelStore<'a> {
         self.ignored
     }
 
+    /// The edges of the store at the positions of the graph's edge list (ascending): an edge of the list that the store does
+    /// not hold (an end is missing) is left out, and the edges the store holds keep their order, which is the list's.
+    fn edge_seek(&self, positions: Vec<u32>, total: bool) -> EdgeSeek {
+        let held = &self.index.edges;
+        EdgeSeek {
+            edges: positions
+                .into_iter()
+                .filter_map(|p| {
+                    held.binary_search_by_key(&p, |e| e.0)
+                        .ok()
+                        .map(|i| EdgeId(i as u32))
+                })
+                .collect(),
+            total,
+        }
+    }
+
     /// The id of a node of the graph.
     pub fn node_id(&self, node: NodeId) -> &str {
         &self.graph.nodes[node.0 as usize].id
@@ -1064,6 +1119,13 @@ impl GraphStore for ModelStore<'_> {
                     && self
                         .payload
                         .node_seek_possible(k, probe, self.graph.nodes.len())
+            }
+            P::EdgeProperty(k, _) | P::EdgeRange(k, _) => {
+                !VIRTUAL_KEYS.contains(&k)
+                    && !self.payload.on_demand()
+                    && self
+                        .payload
+                        .edge_seek_possible(k, probe, self.graph.edges.len())
             }
         }
     }
@@ -1156,6 +1218,31 @@ impl GraphStore for ModelStore<'_> {
             nodes: positions.into_iter().map(NodeId).collect(),
             total,
         })
+    }
+
+    fn edge_ends(&self, edge: EdgeId) -> Option<(NodeId, NodeId)> {
+        let (_, source, target) = *self.index.edges.get(edge.0 as usize)?;
+        Some((NodeId(source), NodeId(target)))
+    }
+
+    fn edges_with_property(&self, key: &str, value: &Value) -> Option<EdgeSeek> {
+        if VIRTUAL_KEYS.contains(&key) || self.payload.on_demand() {
+            return None;
+        }
+        let (positions, total) = self
+            .payload
+            .edge_equal(key, value, self.graph.edges.len())?;
+        Some(self.edge_seek(positions, total))
+    }
+
+    fn edges_in_range(&self, key: &str, range: &arqlet_query::PropertyRange) -> Option<EdgeSeek> {
+        if VIRTUAL_KEYS.contains(&key) || self.payload.on_demand() {
+            return None;
+        }
+        let (positions, total) = self
+            .payload
+            .edge_range(key, range, self.graph.edges.len())?;
+        Some(self.edge_seek(positions, total))
     }
 
     fn property_reads_cleanly(&self, key: &str) -> bool {

@@ -7,16 +7,16 @@
 
 use arqlet_query::plan::{
     AggFunc, Aggregate, BinOp, CmpOp, Column, Exists, Expand, Expr, Function, Op, Plan, Shortest,
-    SortKey,
+    ShortestWhere, SortKey,
 };
 use arqlet_query::write::{Target, WritePlan, WriteStep};
 use arqlet_query::Direction;
 use arqlet_query::{QueryError, Value};
 use decypher::hir::arena::{BindingId, ExprId, HirArenas};
 use decypher::hir::expr::{
-    BinaryOp, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
+    BinaryOp, CollectionQuantifier, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
 };
-use decypher::hir::ops::{AggregateItem, Operation, SetItem, SortDirection, UnionOp};
+use decypher::hir::ops::{AggregateItem, Operation, RemoveItem, SetItem, SortDirection, UnionOp};
 use decypher::hir::pattern::{
     GraphPattern, LabelExpr, NodePattern, PathSelector, RelationshipDirection, RelationshipLength,
 };
@@ -126,6 +126,58 @@ fn read(slot: usize, there: &BTreeSet<usize>, arenas: &HirArenas) -> Result<(), 
         "the variable `{name}` has no value here: a pattern cannot read a variable it binds itself, and after an \
          aggregation only the grouping keys and the aggregates are there (name what is needed in a WITH first)"
     )))
+}
+
+/// Whether `e` reads no variable but those in `own` (and the variables of comprehensions inside it) and holds no existence
+/// test: a predicate the search can apply to one element.
+fn reads_only(e: &Expr, own: &mut Vec<usize>) -> bool {
+    match e {
+        Expr::Slot(s) => own.contains(s),
+        Expr::Exists(_) => false,
+        Expr::Comprehension {
+            slot,
+            list,
+            filter,
+            map,
+        } => {
+            own.push(*slot);
+            [Some(list), filter.as_ref(), map.as_ref()]
+                .into_iter()
+                .flatten()
+                .all(|c| reads_only(c, own))
+        }
+        _ => {
+            let mut ok = true;
+            e.for_each_child(&mut |c| ok = ok && reads_only(c, own));
+            ok
+        }
+    }
+}
+
+/// Whether a conjunct can be true for one of the shortest paths between two nodes and not for another: it reads the path
+/// (`p`) or the list of edges (`rel`) in some way other than its length, which is the same for all of them (`length(p)`,
+/// `size(relationships(p))`, `size(rel)`).
+fn differs_among_ties(e: &Expr, path: Option<usize>, rel: usize) -> bool {
+    let is_path = |x: &Expr| matches!(x, Expr::Slot(s) if Some(*s) == path);
+    match e {
+        Expr::Call(Function::Length, a) if matches!(a.as_slice(), [x] if is_path(x)) => false,
+        Expr::Call(Function::Size, a)
+            if matches!(a.as_slice(), [Expr::Slot(s)] if *s == rel)
+                || matches!(a.as_slice(), [Expr::Call(Function::Relationships, b)] if matches!(b.as_slice(), [x] if is_path(x))) =>
+        {
+            false
+        }
+        Expr::Slot(s) => *s == rel || Some(*s) == path,
+        Expr::Exists(x) => x
+            .imports
+            .iter()
+            .any(|(from, _)| *from == rel || Some(*from) == path),
+        _ => {
+            let mut found = false;
+            e.for_each_child(&mut |c| found = found || differs_among_ties(c, path, rel));
+            found
+        }
+    }
 }
 
 fn check_expr(expr: &Expr, there: &BTreeSet<usize>, arenas: &HirArenas) -> Result<(), QueryError> {
@@ -290,6 +342,13 @@ fn mentioned(ops: &[Op], out: &mut BTreeSet<usize>) {
                     .iter()
                     .chain(&x.to_props)
                     .for_each(|(_, e)| expr(e, out));
+                if let Some(f) = &s.filter {
+                    f.accept.iter().for_each(|e| expr(e, out));
+                    f.path.iter().for_each(|(slot, e)| {
+                        out.insert(*slot);
+                        expr(e, out);
+                    });
+                }
             }
             Op::Expand(x) => {
                 out.extend([x.from, x.rel, x.to]);
@@ -356,13 +415,17 @@ impl Lowering<'_> {
         match op {
             Operation::Match(m) => {
                 self.pin(&m.pattern, &m.predicates)?;
+                let start = self.ops.len();
                 let result = self.pattern(&m.pattern);
                 self.pins.clear();
                 result?;
+                let mut conjuncts = Vec::new();
                 for predicate in &m.predicates {
                     let e = self.expr(*predicate)?;
+                    conjuncts.push(e.clone());
                     self.filter(e);
                 }
+                self.shortest_where(start, &conjuncts);
                 Ok(())
             }
             Operation::OptionalMatch(m) => {
@@ -373,10 +436,13 @@ impl Lowering<'_> {
                 let result = result.and_then(|()| self.pattern(&m.pattern));
                 self.pins.clear();
                 let result = result.and_then(|()| {
+                    let mut conjuncts = Vec::new();
                     for predicate in &m.predicates {
                         let e = self.expr(*predicate)?;
+                        conjuncts.push(e.clone());
                         self.filter(e);
                     }
+                    self.shortest_where(0, &conjuncts);
                     Ok(())
                 });
                 self.in_optional = was;
@@ -510,6 +576,108 @@ impl Lowering<'_> {
     /// A `WHERE`: kept as a filter unless it is always true (#411). A condition that holds for every row (a constant such as
     /// `1 = 1`, `x IS NOT NULL` of a variable the pattern binds to a node or relationship, or such a term of an `AND`) is
     /// left out, so that it does not stand between the step and the projection that a fast plan needs to see.
+    /// The path predicates of the `WHERE` of a `MATCH` whose pattern is a `shortestPath` or `allShortestPaths` (the operation
+    /// is in `self.ops[start..]`), for the search to use (#518). The `WHERE` stays as a filter after the search, so a mistake
+    /// here can lose rows but never add one.
+    ///
+    /// Of each top-level conjunct (split at `AND`):
+    /// - `all(x IN relationships(p) WHERE pred)` and `none(...)`, over `nodes(p)` too (or over the relationship variable
+    ///   itself), where `pred` reads only `x`: the search applies it per edge (node), so it finds the shortest path among
+    ///   the paths that pass (Neo4j's reading), and not the shortest of all, which the filter would then drop.
+    /// - any other conjunct that reads the path or the relationship variable (`length(p) > 2`, `any(...)`, `single(...)`,
+    ///   an index into `nodes(p)`): it cannot be applied per element. For `shortestPath` the search keeps the first of the
+    ///   shortest paths it accepts; for `allShortestPaths` the filter is exactly right already.
+    ///
+    /// `any` and `single` over the elements, and every predicate that reads anything but its own variable, are of the second
+    /// kind.
+    fn shortest_where(&mut self, start: usize, conjuncts: &[Expr]) {
+        let Some(at) = self.ops[start..]
+            .iter()
+            .position(|op| matches!(op, Op::Shortest(_)))
+            .map(|i| i + start)
+        else {
+            return;
+        };
+        let Op::Shortest(shortest) = &self.ops[at] else {
+            return;
+        };
+        let (rel, from, all) = (shortest.expand.rel, shortest.expand.from, shortest.all);
+        // The path variable, if the pattern names one: the projection that follows the search.
+        let path = match self.ops.get(at + 1) {
+            Some(Op::Project { items, .. }) => match items.as_slice() {
+                [(build @ Expr::Call(Function::PathOf, args), slot)] if matches!(args.as_slice(), [Expr::Slot(f), Expr::Slot(r), _] if *f == from && *r == rel) => {
+                    Some((*slot, build.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut flat = Vec::new();
+        let mut stack: Vec<&Expr> = conjuncts.iter().rev().collect();
+        while let Some(e) = stack.pop() {
+            match e {
+                Expr::Binary(BinOp::And, a, b) => {
+                    stack.push(b);
+                    stack.push(a);
+                }
+                other => flat.push(other),
+            }
+        }
+        let mut filter = ShortestWhere {
+            edges: Vec::new(),
+            nodes: Vec::new(),
+            accept: Vec::new(),
+            path: None,
+        };
+        let path_slot = path.as_ref().map(|(s, _)| *s);
+        for e in flat {
+            let per_element = match e {
+                Expr::Call(f @ (Function::AllOf | Function::NoneOf), args) => match args.as_slice()
+                {
+                    [Expr::Comprehension {
+                        slot,
+                        list,
+                        filter: None,
+                        map: Some(pred),
+                    }] if reads_only(pred, &mut vec![*slot]) => {
+                        let wanted = *f == Function::AllOf;
+                        match &**list {
+                            Expr::Call(Function::Relationships, a) if matches!(a.as_slice(), [Expr::Slot(p)] if Some(*p) == path_slot) => {
+                                Some((true, (*slot, (**pred).clone(), wanted)))
+                            }
+                            Expr::Slot(r) if *r == rel => {
+                                Some((true, (*slot, (**pred).clone(), wanted)))
+                            }
+                            Expr::Call(Function::Nodes, a) if matches!(a.as_slice(), [Expr::Slot(p)] if Some(*p) == path_slot) => {
+                                Some((false, (*slot, (**pred).clone(), wanted)))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            match per_element {
+                Some((true, item)) => filter.edges.push(item),
+                Some((false, item)) => filter.nodes.push(item),
+                None if !all && differs_among_ties(e, path_slot, rel) => {
+                    filter.accept.push(e.clone());
+                }
+                None => {}
+            }
+        }
+        if filter.edges.is_empty() && filter.nodes.is_empty() && filter.accept.is_empty() {
+            return;
+        }
+        if !filter.accept.is_empty() {
+            filter.path = path;
+        }
+        if let Op::Shortest(shortest) = &mut self.ops[at] {
+            shortest.filter = Some(filter);
+        }
+    }
+
     fn filter(&mut self, e: Expr) {
         let e = self.simplify(e);
         if !matches!(e, Expr::Literal(Value::Bool(true))) {
@@ -962,6 +1130,7 @@ impl Lowering<'_> {
                 hops: Some((min.unwrap_or(1), max)),
             },
             all: matches!(path.selector, PathSelector::ShortestGroups(_)),
+            filter: None,
         }));
         self.bound.insert(rel_slot);
         self.bound.insert(node_slots[to]);
@@ -1143,6 +1312,35 @@ impl Lowering<'_> {
                 filter: self.optional(c.filter)?,
                 map: self.optional(c.map)?,
             },
+            // `all`, `any`, `none` and `single` (#518): the predicate is evaluated for every item of the list as the map of a
+            // comprehension, and the function reads the list of its values (a boolean or null each).
+            ExprKind::CollectionFilter {
+                quantifier,
+                variable,
+                collection,
+                predicate,
+            } => {
+                let Some(predicate) = predicate else {
+                    return Err(QueryError::unsupported(
+                        "a list predicate without WHERE is not supported",
+                    ));
+                };
+                let function = match quantifier {
+                    CollectionQuantifier::All => Function::AllOf,
+                    CollectionQuantifier::Any => Function::AnyOf,
+                    CollectionQuantifier::None => Function::NoneOf,
+                    CollectionQuantifier::Single => Function::SingleOf,
+                };
+                Expr::Call(
+                    function,
+                    vec![Expr::Comprehension {
+                        slot: variable.0,
+                        list: Box::new(self.expr(*collection)?),
+                        filter: None,
+                        map: Some(Box::new(self.expr(*predicate)?)),
+                    }],
+                )
+            }
             ExprKind::IsNull { operand, negated } => {
                 Expr::IsNull(Box::new(self.expr(*operand)?), *negated)
             }
@@ -1515,7 +1713,7 @@ fn scalar(name: &str) -> Option<Function> {
 }
 
 /// Provisional (ADR 0039, step 1): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
-/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v` and `DELETE`/`DETACH DELETE`
+/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v`, `REMOVE n.k` and `DELETE`/`DETACH DELETE`
 /// follow, no `WITH` or `RETURN` after a write, one query part. Everything else is refused by name.
 pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let hir = crate::checked_with(query, true)?;
@@ -1533,13 +1731,12 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let is_write = |o: &Operation| {
         matches!(
             o,
-            Operation::Create(_) | Operation::Set(_) | Operation::Delete(_)
+            Operation::Create(_) | Operation::Set(_) | Operation::Remove(_) | Operation::Delete(_)
         )
     };
-    let first = ops
-        .iter()
-        .position(is_write)
-        .ok_or_else(|| QueryError::unsupported("a write query has no CREATE, SET or DELETE"))?;
+    let first = ops.iter().position(is_write).ok_or_else(|| {
+        QueryError::unsupported("a write query has no CREATE, SET, REMOVE or DELETE")
+    })?;
     // A query that ends in a write has a final `Finish` in the HIR (no RETURN).
     let writes = &ops[first..];
     let writes = match writes.split_last() {
@@ -1574,6 +1771,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         match op {
             Operation::Create(c) => w.create(&mut lowering, &c.pattern)?,
             Operation::Set(set) => w.set(&mut lowering, &set.items)?,
+            Operation::Remove(r) => w.remove(&mut lowering, &r.items)?,
             Operation::Delete(d) => w.delete(&mut lowering, d.detach, &d.targets)?,
             _ => unreachable!("checked above"),
         }
@@ -1631,6 +1829,20 @@ struct WriteLowering {
     /// Binding slot of a node the query creates, to the index of its `CreateNode` step among the created nodes.
     created: BTreeMap<usize, usize>,
     created_nodes: usize,
+}
+
+/// The name of a property key of a write clause; a key the arena does not know is refused, never read as `""`.
+fn property_key(
+    l: &Lowering,
+    key: decypher::hir::arena::PropertyKeyId,
+    clause: &str,
+) -> Result<String, QueryError> {
+    match l.arenas.property_keys.name_of(key) {
+        Some(name) if !name.is_empty() => Ok(name.to_string()),
+        _ => Err(QueryError::unsupported(format!(
+            "{clause} names a property key that is empty or unresolved"
+        ))),
+    }
 }
 
 impl WriteLowering {
@@ -1755,15 +1967,37 @@ impl WriteLowering {
                     "SET names a property of a variable (`n.key`)",
                 ));
             };
-            let key = l
-                .arenas
-                .property_keys
-                .name_of(*key)
-                .unwrap_or("")
-                .to_string();
+            let key = property_key(l, *key, "SET")?;
             let target = self.variable(l, *base)?;
             let value = l.expr(*value)?;
             let value = self.column(l, value);
+            self.steps
+                .push(WriteStep::SetProperty { target, key, value });
+        }
+        Ok(())
+    }
+
+    /// `REMOVE n.key` is `SET n.key = null` (a payload `unset`; the counters count it as an assignment, as `SET` does).
+    fn remove(&mut self, l: &mut Lowering, items: &[RemoveItem]) -> Result<(), QueryError> {
+        for item in items {
+            let RemoveItem::Property { target } = item else {
+                return Err(QueryError::unsupported(
+                    "REMOVE of labels (`REMOVE n:Label`) is not supported (label sets are #303); only `REMOVE n.key`",
+                ));
+            };
+            let ExprKind::Property { base, key } = &l.arenas.expressions.get(*target).kind else {
+                return Err(QueryError::unsupported(
+                    "REMOVE names a property of a variable (`n.key`)",
+                ));
+            };
+            let key = property_key(l, *key, "REMOVE")?;
+            if matches!(key.as_str(), "id" | "label" | "kind") {
+                return Err(QueryError::unsupported(format!(
+                    "REMOVE n.{key}: `{key}` is a field of the element and cannot be removed (an id names the element; label and kind are strings); only content keys and parentId can be removed"
+                )));
+            }
+            let target = self.variable(l, *base)?;
+            let value = self.column(l, Expr::Literal(Value::Null));
             self.steps
                 .push(WriteStep::SetProperty { target, key, value });
         }
@@ -1803,5 +2037,27 @@ mod tests {
         for name in ["id", "elementid", "type", "labels", "size", "coalesce"] {
             assert!(crate::FUNCTIONS.contains(&name), "{name}");
         }
+    }
+
+    #[test]
+    fn remove_of_a_property_lowers_to_a_set_of_null_and_the_fields_are_refused_by_name() {
+        let plan = lower_write("MATCH (n) REMOVE n.owner, n.parentId").unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        for (step, want) in plan.steps.iter().zip(["owner", "parentId"]) {
+            match step {
+                WriteStep::SetProperty { key, .. } => assert_eq!(key, want),
+                other => panic!("{other:?}"),
+            }
+        }
+        for key in ["id", "label", "kind"] {
+            let e = lower_write(&format!("MATCH (n) REMOVE n.{key}")).unwrap_err();
+            assert_eq!(e.class, arqlet_query::ErrorClass::Unsupported, "{key}");
+            assert!(e.message.contains(&format!("REMOVE n.{key}")), "{e}");
+        }
+        let e = lower_write("MATCH (n) REMOVE n:Label").unwrap_err();
+        assert_eq!(e.class, arqlet_query::ErrorClass::Unsupported);
+        assert!(e.message.contains("REMOVE of labels"), "{e}");
+        // SET keeps its own message for the id.
+        assert!(lower_write("MATCH (n) SET n.owner = null").is_ok());
     }
 }

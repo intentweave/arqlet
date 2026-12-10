@@ -2,8 +2,6 @@
 //! the change applied through the existing `change` op, or by `apply: true` in the same call, gives the graph a hand-written
 //! patch gives: one revision, one change-log group, all or nothing.
 #![cfg(feature = "query")]
-use arqlet_model::Graph;
-use arqlet_query_model::Payload;
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 
@@ -129,8 +127,13 @@ fn set_equals_the_hand_written_change() {
         "w1",
     )
     .unwrap();
-    // Two matched nodes, three sets each.
-    assert_eq!(answer["counters"]["propertiesSet"], 6);
+    // Two matched nodes, three sets each; p0/f0 has no `loc`, so its `SET n.loc = null` counts nothing and adds nothing to the
+    // change (Neo4j's rule, owner's decision 2026-12-10): five. The graph equals the hand-written change, which unsets both.
+    assert_eq!(answer["counters"]["propertiesSet"], 5);
+    assert_eq!(
+        answer["change"]["payload"]["unset"]["nodes"],
+        json!({"p1/f1": ["loc"]})
+    );
     let mut via_cypher = session();
     assert_eq!(apply(&mut via_cypher, &answer["change"])["ok"], true);
     let mut by_hand = session();
@@ -334,13 +337,18 @@ fn a_change_the_model_refuses_is_refused_by_apply_false_too() {
 fn what_step_1_refuses_is_named() {
     for (q, word) in [
         ("MERGE (n:fn {id: 'x'})", "MERGE"),
-        ("MATCH (n) REMOVE n.owner", "REMOVE"),
         ("MATCH (n {id: 'p0'}) SET n:Extra", "SET n:Label"),
         ("MATCH (n {id: 'p0'}) SET n += {a: 1}", "SET n = "),
         ("CREATE (n:fn {id: 'x'}) RETURN n", "after a write"),
         ("MATCH (n) CALL { CREATE (:fn) }", "CALL"),
         ("CREATE (:A:B {id: 'x'})", "several labels"),
         ("MATCH (a {id: 'p0'}) SET a.id = 'q'", "id"),
+        ("MATCH (n {id: 'p0'}) REMOVE n:Extra", "REMOVE of labels"),
+        ("MATCH (n {id: 'p0'}) REMOVE n.id", "REMOVE n.id"),
+        ("MATCH (n {id: 'p0'}) REMOVE n.label", "REMOVE n.label"),
+        ("MATCH (n {id: 'p0'}) REMOVE n.kind", "REMOVE n.kind"),
+        // Refused early: no row has to match.
+        ("MATCH (n {id: 'nope'}) REMOVE n.label", "REMOVE n.label"),
     ] {
         let e = write(q, "w1").unwrap_err();
         assert!(e.contains(word), "{q}: {e}");
@@ -350,24 +358,156 @@ fn what_step_1_refuses_is_named() {
     assert_eq!(a["ok"], false, "{a}");
 }
 
-#[test]
-fn the_sketched_oracle_cases_agree_with_the_prototype_on_counters_and_errors() {
-    // `examples/cypher/writes-sketch.jsonl` is not wired into the oracle's ratchet; its counters and errors are checked here.
-    let g: Graph =
-        serde_json::from_str(include_str!("../../../examples/cypher/graphs/small.json")).unwrap();
-    let payload = Payload::default();
-    for line in include_str!("../../../examples/cypher/writes-sketch.jsonl").lines() {
-        let case: Value = serde_json::from_str(line).unwrap();
-        let request = json!({"query": case["query"], "idPrefix": case.get("idPrefix").cloned().unwrap_or(json!("w"))});
-        let answer = arqlet_query_json::write(&g, &payload, &request);
-        match case.get("error") {
-            Some(_) => assert!(answer.is_err(), "{}: {answer:?}", case["id"]),
-            None => {
-                let a = answer.unwrap_or_else(|e| panic!("{}: {e}", case["id"]));
-                assert_eq!(a["counters"], case["counters"], "{}", case["id"]);
+/// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
+const MIN_WRITE_CASES: usize = 29;
+
+fn oracle_graph(name: &str) -> Value {
+    let text =
+        std::fs::read_to_string(format!("../../examples/cypher/graphs/{name}.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Reads the whole state of a session as the oracle writes it: nodes, edges and the content of the keys the case names.
+fn oracle_state(s: &mut EngineSession, keys: &[String]) -> Value {
+    let q = |s: &mut EngineSession, text: &str| {
+        let a = s.run_value(&json!({"op": "query", "query": text}));
+        assert_eq!(a["ok"], true, "{text}: {a}");
+        a["rows"].as_array().unwrap().clone()
+    };
+    let sorted = |mut rows: Vec<Value>| {
+        rows.sort_by_key(|r| r.to_string());
+        rows
+    };
+    let nodes = sorted(q(s, "MATCH (n) RETURN n.id, n.kind, n.label, n.parentId"));
+    let edges = sorted(q(s, "MATCH (a)-[r]->(b) RETURN r.id, type(r), a.id, b.id"));
+    let mut content = json!({"nodes": {}, "edges": {}});
+    for key in keys {
+        for (table, pattern, id) in [("nodes", "(n)", "n"), ("edges", "()-[r]->()", "r")] {
+            for row in q(
+                s,
+                &format!("MATCH {pattern} WHERE {id}.{key} IS NOT NULL RETURN {id}.id, {id}.{key}"),
+            ) {
+                content[table][row[0].as_str().unwrap()][key] = row[1].clone();
             }
         }
     }
+    // The weight of a relationship is a field, not content.
+    let mut weights = json!({});
+    for row in q(
+        s,
+        "MATCH ()-[r]->() WHERE r.weight IS NOT NULL RETURN r.id, r.weight",
+    ) {
+        weights[row[0].as_str().unwrap()] = row[1].clone();
+    }
+    json!({"nodes": nodes, "edges": edges, "content": content, "weights": weights})
+}
+
+/// The whole of a session: the snapshot (graph, revision), the content with its revision and the change log's sequence.
+fn whole(s: &mut EngineSession) -> (Value, Value) {
+    let snapshot = s.run_value(&json!({"op": "export"}));
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    let content = s.run_value(&json!({"op": "content"}));
+    assert_eq!(content["ok"], true, "{content}");
+    (snapshot["snapshot"].clone(), content)
+}
+
+fn oracle_expected(after: &Value) -> Value {
+    let sorted = |v: &Value| {
+        let mut rows = v.as_array().unwrap().clone();
+        rows.sort_by_key(|r| r.to_string());
+        Value::Array(rows)
+    };
+    json!({"nodes": sorted(&after["nodes"]), "edges": sorted(&after["edges"]), "content": after["content"], "weights": after["weights"]})
+}
+
+#[test]
+fn oracle_write_cases() {
+    // Each case of `writes.jsonl` is a query over a fixture graph, the counters Cypher reports and the graph and content
+    // that result, all computed by `oracle.py` without a Cypher engine. `apply: true` and `apply: false` followed by the
+    // `change` op must both give that state; a case with an error must be refused in the way the oracle names and leave
+    // the graph as it was.
+    let mut passing = 0;
+    for line in include_str!("../../../examples/cypher/writes.jsonl").lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let id = case["id"].as_str().unwrap();
+        let fresh = || {
+            let mut s = EngineSession::new();
+            let a = s.run_value(&json!({"op": "import", "graph": oracle_graph(case["graph"].as_str().unwrap()), "limit": 1000, "scene": false}));
+            assert_eq!(a["ok"], true, "{id}: {a}");
+            if let Some(p) = case.get("payload") {
+                let text = std::fs::read_to_string(format!(
+                    "../../examples/cypher/payloads/{}.json",
+                    p.as_str().unwrap()
+                ))
+                .unwrap();
+                let set: Value = serde_json::from_str(&text).unwrap();
+                let a = s.run_value(&json!({"op": "payload", "set": set, "scene": false}));
+                assert_eq!(a["ok"], true, "{id}: {a}");
+            }
+            s
+        };
+        let keys: Vec<String> = case
+            .get("keys")
+            .and_then(|k| k.as_array())
+            .map(|k| k.iter().map(|k| k.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default();
+        let request = |apply: bool| json!({"query": case["query"], "idPrefix": case["idPrefix"], "apply": apply});
+        if case.get("error").is_some() {
+            let mut s = fresh();
+            let before = oracle_state(&mut s, &keys);
+            let whole_before = whole(&mut s);
+            // The class the oracle names (`unsupported`: the lowering or the executor does not run it; `runtime`: it runs and a
+            // value or the graph stops it): the error text starts with `query <class>:`.
+            let class = case["error"].as_str().unwrap();
+            for apply in [false, true] {
+                let e = write_in(&mut s, request(apply)).expect_err(id);
+                assert!(
+                    e.starts_with(&format!("query {class}:")),
+                    "{id}: the oracle names the class {class}, the engine said: {e}"
+                );
+            }
+            assert_eq!(
+                oracle_state(&mut s, &keys),
+                before,
+                "{id}: a refused write changed the graph"
+            );
+            // Nothing else moved either: the snapshot (revision included), the content and its revision and the sequence.
+            assert_eq!(
+                whole(&mut s),
+                whole_before,
+                "{id}: a refused write changed the session"
+            );
+            passing += 1;
+            continue;
+        }
+        let want = oracle_expected(&case["after"]);
+        // apply: true, in one call
+        let mut s = fresh();
+        let a = write_in(&mut s, request(true)).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(a["counters"], case["counters"], "{id}: counters");
+        assert_eq!(
+            oracle_state(&mut s, &keys),
+            want,
+            "{id}: state after apply:true"
+        );
+        // apply: false, then the change by hand (the write-through path)
+        let mut s = fresh();
+        let a = write_in(&mut s, request(false)).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(a["counters"], case["counters"], "{id}: counters");
+        if a["change"].as_object().is_some_and(|c| !c.is_empty()) {
+            assert_eq!(apply(&mut s, &a["change"])["ok"], true, "{id}");
+        }
+        assert_eq!(
+            oracle_state(&mut s, &keys),
+            want,
+            "{id}: state after the change op"
+        );
+        passing += 1;
+    }
+    assert!(
+        passing >= MIN_WRITE_CASES,
+        "only {passing} write cases pass, the ratchet is {MIN_WRITE_CASES}"
+    );
 }
 
 #[test]

@@ -5,6 +5,34 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overviews: references with edges (#464, ADR 0034 section 15, provisional, opt-in).** `options.referenceEdges: "attributed"` (a lens's `options` or a request's; `OverviewLayoutOptions.referenceEdges`; needs a list of paths in `groups`) draws an edge at the reference with the deepest common group, once, in its logical direction (ties to list order, the primary first; self-loops at the primary); edges, weights and `nodeBudget` counting are as without it, and `stats.references` says how many of `stats.nodes` are references. The hierarchy index keys the option (the keys of every other lens are unchanged). **Changed behaviour, accepted by the owner (2026-12-10):** `focus` on a reference id anchors that reference's place, so it needs an earlier place of that id (before, the node's primary, and a reference without an earlier place was answered through its node); `details` and `find` on a lens view answer for the node of a reference, with `place` naming the reference (before, the reference as an item of kind `reference`); **a node with places in a group and in that group's ancestor or descendant is refused** (before it was accepted). Default answers without the option, and fingerprints, are otherwise unchanged. Tests `overview_references::`. Open: canonicalising a one-path list in the key, path lists for stubs in partial graphs.
+- **Cypher writes: `REMOVE n.key` and the oracle's write cases (#288, #357, ADR 0021 addendum, provisional).** `queryWrite` accepts `REMOVE n.key` and
+  `REMOVE r.key` (the same change as `SET n.key = null`: a payload `unset`, counted as an assignment); `REMOVE n:Label`, `REMOVE n.id`, `REMOVE n.label` and `REMOVE n.kind`
+  are refused by name (early, in the lowering); the counter follows Neo4j (owner's decision, 2026-12-10): `REMOVE n.k` and `SET n.k = null` count only a key that existed (before, an absent key counted 1 for `SET n.k = null`; now 0, and nothing is added to the change). `examples/cypher/writes.jsonl` (29 cases, written by `oracle.py`, which applies each write to its own copy of the graph and records counters,
+  nodes, edges and content; `oracle.py --check` verifies the file) replaces the sketch; the runtime test `oracle_write_cases` runs each through `queryWrite` with
+  `apply: true` and with `apply: false` plus `change`, with a ratchet. New [ADR 0021 addendum](docs/adr/0021-addendum-cypher-writes.md) (proposed): the subset, the
+  mapping, the semantics, determinism, limits, the deployment modes, and nine open questions (decided 2026-12-10: the counter rule; `MERGE` with openCypher semantics, first on `id` and simple property patterns with index seeks; `RETURN` after writes stays refused until the overlay store, built with `MERGE`; none of the last two built). The request and answer shape are unchanged; the one changed answer is the `propertiesSet` of a `SET n.k = null` on an absent key (1 before, now 0).
+  Not built: `MERGE`, `RETURN` after writes, label sets, `queryWrite` in the query-only module.
+- **Structural sharing between revisions: baseline and design (#521, provisional; no behaviour change).** Measured
+  (`benchmarks/results/structural-sharing-baseline-20261210.md`): by default every write on a shared session copies the source graph
+  (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
+  (chunks of 1 024 behind `Arc`, serialized as a plain list), wired into nothing; ADR 0041 section 11 holds the design, the cost model
+  and the step plan. Examples `structural_sharing_baseline` and `chunked_cost`.
+- **Query: edge property seeks (#539, ADR 0021 addendum, provisional).** `PayloadSource` gains `edge_equal`, `edge_range`, `edge_order` and `edge_seek_possible`
+  (defaults: none, so existing sources behave as before); `ModelStore` and the runtime session's source use them, with the same lazy build, invalidation and
+  memory accounting as the node indexes. A pattern of one relationship with an equality, `IN`, range or `STARTS WITH` condition on a payload key and no anchored end
+  starts from the edges the index names instead of walking every node; rows and their order are those of the scan. Not offered under on-demand loading (#278), in
+  partial runs, inside `EXISTS` or under a first-k cap; `explain` says `edge seek on ...`. Measured (Apple M3, release, load about 120, ~0.1% selectivity): 1M edges,
+  `since = 7`: 2.50M steps and 1157 ms before, 3004 steps and 0.7 ms after; `> 998`: 2.50M steps and 1264 ms, 2845 steps and 0.76 ms
+  (`benchmarks/results/edge-seek-20261210.md`).
+- **Query: list predicates and path predicates on `shortestPath` (#518, ADR 0021 addendum, provisional).** `all`, `any`, `none` and `single` over a list with
+  openCypher's three-valued logic (null list: null; a null among the values: null unless every reading of it agrees). In the `WHERE` of a `shortestPath` or
+  `allShortestPaths` pattern, `all(...)` and `none(...)` over `relationships(p)`, `nodes(p)` or the relationship variable, with a predicate that reads only its
+  element, are applied during the search: the answer is the shortest path among those that pass (it can be longer than the shortest of all; before, the first shortest path
+  was chosen and the row dropped when it failed). Other path predicates (`any`, `single`, an index into `nodes(p)`, ...): `shortestPath` keeps the first of its shortest
+  paths that passes (before, it lost the row when its first tie failed); `allShortestPaths` was already exact. Queries without these forms answer as before (the support matrix's
+  steps are unchanged). Tests `path_predicates.rs` (random multigraphs against a reference), oracle cases `lp-*` and `pathp-*`, ratchet 327 to 354.
+
 - **Overviews: the containment lens mode (#530, ADR 0034 section 13, provisional, opt-in).** `options.containment: true` or `{split: N}` (a lens's `options` or a
   request's; `OverviewLayoutOptions.containment`) makes the overview hierarchy the canonical containment: communities divide only a container with more
   than `split` children (`true` and `{}`: none, the request's `nodeBudget` plays no part, so one lens divides the same way for every budget), and a graph without any containment as `communities` says; detected communities nest
@@ -12,6 +40,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `focus`, `carry` and `expand` work on it. Default off and omitted: default answers and fingerprints are unchanged. Tests `overview_containment::`;
   measured at 200k and 1M on synthetic data under load (`benchmarks/results/lens-containment-20261210.md`): the same work as the as-is containment,
   no timing claim. Open: whether it becomes the default (issue #530).
+- **Overviews: naming of communities without hubs, and other naming rules (#296, ADR 0034 section 16, provisional, opt-in).** The overview option `naming`
+  is `"hubs-excluded"` (the most connected member that is not a hub: the request's `hubs`, else the 5 % most linked children of their container),
+  `"parent"` (the most common source container of the members, with its share) or `"property:<key>"` (the most common value of `kind`, `label` or
+  `parentId`, with its share). Ties go to the smaller text or index. Names only; the rule is part of the hierarchy key and the result cache's key.
+  Without the option, answers are byte-identical (tests `overview_naming::`). Not built (left in #296): `colorBy`, purity per cluster, payload properties.
 
 ## 0.15.0 — 2026-12-10
 

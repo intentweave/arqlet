@@ -20,6 +20,7 @@ mod export;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
 mod cut;
+mod naming;
 mod reads;
 
 /// Provisional (#513): the most results the result cache keeps per session (least recently used out first).
@@ -59,6 +60,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
             // Groups the data gives and hubs are read by `hierarchy_of`, which builds the clusters with them.
             "groups" | "hubs" => {}
+            // Provisional (#296): how a community is named; read again by `lay_out`.
+            "naming" => {
+                naming::rule_of(v)?;
+            }
             // Provisional (#355): read by `hierarchy_of`, with the groups.
             "compressGroups" => {
                 value
@@ -68,6 +73,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             // Provisional (#530, ADR 0034 section 13): read by `hierarchy_of` (`containment_split`).
             "containment" => {
                 containment_option(value)?;
+            }
+            // Provisional (#464, ADR 0034 section 15): read by `build_base` (it needs the groups).
+            "referenceEdges" => {
+                reference_edges_option(value)?;
             }
             "chains" => {
                 options.chains = value
@@ -476,11 +485,8 @@ const FOCUS_NEIGHBOURS: bool = true;
 fn focus_of(v: &Value) -> Result<Option<String>, String> {
     match v.get("focus") {
         None | Some(Value::Null) => Ok(None),
-        // A reference (ADR 0034, #376) stands for its node: the focus is the node.
-        Some(Value::String(id)) => Ok(Some(
-            arqlet_layout::communities::parse_reference(id)
-                .map_or_else(|| id.clone(), |(_, node)| node),
-        )),
+        // Provisional (#464, ADR 0034 section 15): a reference's id anchors that reference's place (before, the node's primary).
+        Some(Value::String(id)) => Ok(Some(id.clone())),
         Some(_) => Err("Overview focus must be a node id".into()),
     }
 }
@@ -720,10 +726,10 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     let work = work_of(v)?;
     let mut budget = budget_of(work);
     // A one-off request keeps nothing: its own derived data is dropped with it.
-    let graph = std::sync::Arc::new(graph);
+    let source = std::sync::Arc::new(graph);
     let key = hierarchy_key(v, &options);
     let (graph, h, from_places) = hierarchy_of(
-        &graph,
+        &source,
         &derived::RevisionDerived::default(),
         &key,
         v,
@@ -731,6 +737,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         &mut budget,
     )?;
     lay_out(
+        &source,
         &graph,
         &h,
         from_places.as_ref(),
@@ -1079,12 +1086,37 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         "compressGroups": v["options"].get("compressGroups"),
         "hubs": v["options"].get("hubs"),
     });
+    // Provisional (#296): only when given, so the key of a request without a naming rule is the one it was.
+    if let Some(naming) = v["options"].get("naming").filter(|n| !n.is_null()) {
+        key["naming"] = naming.clone();
+    }
     // Provisional (#530): only a containment lens has these keys, so the key of every other lens is as it was.
     if containment_of(v) {
         key["containment"] = json!(true);
         key["split"] = json!(containment_split_of(v));
     }
+    // Provisional (#464): only a lens with attributed reference edges has this key.
+    if reference_edges_of(v) {
+        key["referenceEdges"] = json!("attributed");
+    }
     key
+}
+
+/// Provisional (#464, ADR 0034 section 15): reads the option `referenceEdges`: `"none"` (false here) or `"attributed"` (true).
+fn reference_edges_option(value: &Value) -> Result<bool, String> {
+    match value.as_str() {
+        Some("none") => Ok(false),
+        Some("attributed") => Ok(true),
+        _ => Err("Overview option referenceEdges must be \"none\" or \"attributed\"".into()),
+    }
+}
+
+/// Whether the request attributes edges to references (`options.referenceEdges: "attributed"`; read from a request `options_of` accepted).
+fn reference_edges_of(v: &Value) -> bool {
+    v["options"]
+        .get("referenceEdges")
+        .and_then(|r| reference_edges_option(r).ok())
+        .unwrap_or(false)
 }
 
 /// Provisional (#530, ADR 0034 section 13): whether the request asks for the containment mode (`options.containment`: `true` or `{split}`).
@@ -1211,6 +1243,8 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
             .collect()
     };
     // Multiple membership (ADR 0034, #376): the first path of a list is the primary place, the others are references.
+    let attribute = reference_edges_of(v);
+    let mut any_list = false;
     let mut groups: BTreeMap<String, Vec<arqlet_layout::communities::GroupStep>> = BTreeMap::new();
     let mut others: BTreeMap<String, Vec<Vec<arqlet_layout::communities::GroupStep>>> =
         BTreeMap::new();
@@ -1220,6 +1254,7 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
                 groups.insert(node, steps(path));
             }
             arqlet_model::GroupPaths::Several(mut paths) => {
+                any_list = true;
                 if paths.is_empty() {
                     continue;
                 }
@@ -1230,6 +1265,13 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
                 }
             }
         }
+    }
+    // Provisional (#464): `referenceEdges` without a list of paths would do nothing and is likely a mistake.
+    if attribute && !any_list {
+        return Err(
+            "Overview option referenceEdges: \"attributed\" needs a list of paths in groups (a node in several groups)"
+                .into(),
+        );
     }
     let compress = v["options"]
         .get("compressGroups")
@@ -1245,6 +1287,7 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
         &groups,
         &others,
         compress,
+        attribute,
     )?;
     // The groups are in the graph now: do not hold them through the clustering (#488).
     drop((groups, others));
@@ -1253,7 +1296,8 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     let mut h = overview::hierarchy(&with_groups);
     arqlet_model::clock::mark("hierBase", t_base);
     let t_share = arqlet_model::clock::now();
-    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph));
+    // Attributed edges are the groups' own (their ends moved onto references): the graph's edge list is not shared then.
+    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph).filter(|_| !attribute));
     arqlet_model::clock::mark("hierShare", t_share);
     Ok(Base {
         grouped: std::sync::Arc::new(grouped),
@@ -1294,6 +1338,10 @@ fn hierarchy_of(
     // Provisional (#530): the containment mode is part of the lens's key (a plain lens keeps its key).
     if containment_of(v) {
         base_key_value["containment"] = json!(true);
+    }
+    // Provisional (#464): attribution changes the base's edges, so it is part of the lens's base key.
+    if reference_edges_of(v) {
+        base_key_value["referenceEdges"] = json!("attributed");
     }
     let base_key = base_key_value.to_string();
     let base = match derived.base(&base_key) {
@@ -1370,6 +1418,7 @@ fn hierarchy_of(
 /// work budget (#211; its request and the budget the clustering left), the containers are arranged within it and the
 /// answer reports the work.
 fn lay_out(
+    source: &Graph,
     graph: &Grouped,
     h: &overview::Hierarchy,
     from_places: Option<&FromPlaces>,
@@ -1630,6 +1679,11 @@ fn lay_out(
         _ => (None, None),
     };
     let references = references_of(h, &kinds, &kind);
+    // Only a lens that asks for attributed edges says how many of its nodes are references: other answers stay as they were.
+    let reference_count = references
+        .as_ref()
+        .filter(|_| reference_edges_of(v))
+        .map(|r| count(r.reference.len()));
     let ignored_samples = ignored_samples_of(v)?;
     let mut overview = Overview {
         schema_version: 1,
@@ -1640,7 +1694,13 @@ fn lay_out(
         labels: labels
             .iter()
             .map(|l| l.to_string())
-            .chain(overview::cluster_labels(h, &labels))
+            .chain(naming::cluster_labels(
+                h,
+                &labels,
+                naming::rule_of(v)?.as_ref(),
+                source,
+                &naming::hubs(v)?,
+            ))
             .collect(),
         parent,
         x,
@@ -1676,6 +1736,7 @@ fn lay_out(
             edges: count(h.edges.len()),
             unresolved_edges: count(graph.edge_count() - h.edges.len()),
             overlaps: count(o.overlaps),
+            references: reference_count,
         },
         edge_kinds,
         edge_kind,
@@ -2444,6 +2505,7 @@ impl OverviewSession {
             None => {
                 let t = arqlet_model::clock::now();
                 let laid = lay_out(
+                    graph,
                     grouped,
                     h,
                     from_places,
