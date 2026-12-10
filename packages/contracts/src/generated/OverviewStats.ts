@@ -6,6 +6,6 @@
 export type OverviewStats = { nodes: number, containers: number, communities: number, levels: number, edges: number, unresolvedEdges: number, overlaps: number,
 /**
  * Provisional (#464, ADR 0034 section 15): how many of `nodes` are references (`references.reference`); `nodes - references` is
- * the number of distinct nodes (and groups). Omitted without references.
+ * the number of distinct nodes (and groups). Present only with `referenceEdges: "attributed"` and references.
  */
 references?: number, };
