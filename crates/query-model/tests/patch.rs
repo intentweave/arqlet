@@ -585,3 +585,73 @@ fn colliding_ids_go_through_renumbered_and_extended_tables() {
     );
     assert!(!index.is_hashed());
 }
+
+/// (#521, d2) The same random patches over the chunked graph of a bounded session (`SourceGraph`; the sizes of 1 500 nodes and
+/// 3 000 edges and more cross chunk borders): an index carried over chunks is the flat graph's carried index and a fresh one's, and
+/// its reads and ignored counts are theirs.
+#[test]
+fn a_carried_index_over_chunks_equals_the_flat_graphs_and_a_fresh_one() {
+    use arqlet_model::SourceGraph;
+    let mut carried = 0;
+    for seed in 0..24u64 {
+        let mut rng = 5000 + seed;
+        let size = [12, 40, 200, 1500, 2600, 3300][seed as usize % 6];
+        let payload = universe(size);
+        let mut serial = 0usize;
+        let mut json = start(&mut rng, size);
+        let mut graph = graph_of(&json);
+        let mut chunked = Box::new(SourceGraph::from_graph((*graph).clone()));
+        let mut flat_index = ModelIndex::new(&graph);
+        let mut index = ModelIndex::new(&chunked);
+        index.equivalent(&flat_index, &chunked).unwrap();
+        for step in 0..12 {
+            let patch = random_patch(&json, &mut rng, &mut serial, step % 6 == 5);
+            let next_json = apply(&json, &patch);
+            let next_graph = graph_of(&next_json);
+            let next_chunked = Box::new(SourceGraph::from_graph((*next_graph).clone()));
+            let parsed: GraphPatch = serde_json::from_value(patch.clone()).unwrap();
+            let flat_result = flat_index.apply_patch(&graph, &next_graph, &parsed);
+            let result = index.apply_patch(&chunked, &next_chunked, &parsed);
+            // Carried or refused as the flat graph's index is.
+            assert_eq!(
+                flat_result.is_ok(),
+                result.is_ok(),
+                "seed {seed} step {step}: {patch}"
+            );
+            if result.is_ok() {
+                carried += 1;
+            } else {
+                flat_index = ModelIndex::new(&next_graph);
+                index = ModelIndex::new(&next_chunked);
+            }
+            let fresh = ModelIndex::new(&next_chunked);
+            index
+                .equivalent(&fresh, &next_chunked)
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}\n{patch}"));
+            index
+                .equivalent(&flat_index, &next_chunked)
+                .unwrap_or_else(|e| panic!("seed {seed} step {step} (flat): {e}\n{patch}"));
+            // Reads through the store: the chunked store and the flat one answer alike.
+            let none = Payload::default();
+            let (a, b) = (
+                ModelStore::with_index(&next_chunked, &index, &none, 0),
+                ModelStore::with_index(&*next_graph, &flat_index, &none, 0),
+            );
+            assert_eq!(a.label_counts(), b.label_counts());
+            for n in (0..a.node_count() as u32).step_by(7) {
+                assert_eq!(a.node_id(NodeId(n)), b.node_id(NodeId(n)));
+                for d in [Direction::Out, Direction::In, Direction::Both] {
+                    assert_eq!(a.edges_of(NodeId(n), d), b.edges_of(NodeId(n), d));
+                }
+            }
+            assert_eq!(
+                index.ignored_payload(&next_chunked, &payload),
+                flat_index.ignored_payload(&next_graph, &payload)
+            );
+            json = next_json;
+            graph = next_graph;
+            chunked = next_chunked;
+        }
+    }
+    assert!(carried > 100, "most patches are carried: {carried}");
+}

@@ -1379,7 +1379,7 @@ impl EngineSession {
                 }
             }
             if let Some(snapshot) = self.snapshot.as_ref() {
-                let nodes = crate::reads::graph_of(snapshot).nodes.len();
+                let nodes = arqlet_model::GraphRead::node_count(&crate::reads::graph_of(snapshot));
                 if crate::query::index_work(nodes, keys.len()) > self.query_cache.index_cap() {
                     return Err(format!(
                         "index: {} keys over {nodes} nodes is above the limit of {} (nodes times keys); name fewer keys",
@@ -1502,7 +1502,7 @@ impl EngineSession {
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
         let before = self.content.revision;
         self.refresh_graph_ids();
-        let graph = self.snapshot.as_ref().map(|s| s.whole_graph());
+        let graph = self.snapshot.as_ref().map(|s| s.whole_ref());
         let answer = self.content.apply(v, graph, self.graph_ids.as_ref())?;
         // A change of the marks (what the host loaded) goes into the log too, so that a replica answers as the primary does
         // (a demand where the primary has one, null where it is complete): #278.
@@ -2173,7 +2173,7 @@ impl EngineSession {
                 )?;
                 #[cfg(test)]
                 {
-                    let whole = crate::patch::restrict(full.flat(), &selection);
+                    let whole = crate::patch::restrict(&full.to_graph(), &selection);
                     assert_eq!(
                         serde_json::to_string(&view).unwrap(),
                         serde_json::to_string(&whole).unwrap(),
@@ -3261,7 +3261,7 @@ impl EngineSession {
             };
             if has_payload {
                 self.refresh_graph_ids();
-                let graph = self.snapshot.as_ref().map(|s| s.whole_graph());
+                let graph = self.snapshot.as_ref().map(|s| s.whole_ref());
                 let content = self
                     .content
                     .apply(&v["payload"], graph, self.graph_ids.as_ref())?;

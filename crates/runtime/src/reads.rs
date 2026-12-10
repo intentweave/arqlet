@@ -9,13 +9,13 @@
 //! the whole graph). The view's structure (communities, groups, rests of a partial reveal, a compacting filter) is read from the
 //! session's structure (`ViewStructure`: the snapshot's own, or the one the cache keeps for a snapshot that has none), with a tree
 //! of its nodes kept beside it. The twin tests (`tests/reads.rs`) compare both paths.
-use arqlet_model::{Graph, LayoutOptions, Snapshot};
+use arqlet_model::{Graph, GraphRead, GraphRef, LayoutOptions, Snapshot};
 use arqlet_view::{Bound, Cut, Neighbourhood, Reach, Trace, TraceMode};
 
 /// The graph a read answers from: the snapshot's whole graph (#349: the whole import when the view is a selection of it, else
 /// the source graph, else the view's). The one place that says so.
-pub(crate) fn graph_of(snapshot: &Snapshot) -> &Graph {
-    snapshot.whole_graph()
+pub(crate) fn graph_of(snapshot: &Snapshot) -> GraphRef<'_> {
+    snapshot.whole_ref()
 }
 
 /// Whether the view's structure for `options` is the source graph itself, given the source's tree: nothing is derived, which
@@ -49,14 +49,13 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    pub(crate) fn new(graph: &Graph, index: &arqlet_query_model::ModelIndex) -> Tree {
+    pub(crate) fn new(graph: impl GraphRead, index: &arqlet_query_model::ModelIndex) -> Tree {
         let parent: Vec<u32> = graph
-            .nodes
-            .iter()
+            .node_iter()
             .map(|node| {
                 node.parent_id
                     .as_deref()
-                    .and_then(|p| index.node_position(graph, p))
+                    .and_then(|p| index.node_position(&graph, p))
                     .unwrap_or(NONE)
             })
             .collect();
@@ -122,7 +121,7 @@ impl Tree {
 
 /// The structures a read answers from (see the module).
 pub(crate) struct Reads<'a> {
-    pub(crate) graph: &'a Graph,
+    pub(crate) graph: GraphRef<'a>,
     index: &'a arqlet_query_model::ModelIndex,
     tree: &'a Tree,
     /// The view's structure when it is not the source graph itself: its graph, its index and the tree of its nodes.
@@ -141,7 +140,7 @@ pub(crate) struct ViewParts<'a> {
 
 impl<'a> Reads<'a> {
     pub(crate) fn new(
-        graph: &'a Graph,
+        graph: GraphRef<'a>,
         index: &'a arqlet_query_model::ModelIndex,
         tree: &'a Tree,
         view: Option<ViewParts<'a>>,
@@ -176,13 +175,13 @@ impl<'a> Reads<'a> {
 
     /// The position of the node with this id.
     pub(crate) fn node(&self, id: &str) -> Option<u32> {
-        self.index.node_position(self.graph, id)
+        self.index.node_position(&self.graph, id)
     }
 
     /// The id of the node at a position.
     pub(crate) fn id_at(&self, node: u32) -> &'a str {
-        let graph: &'a Graph = self.graph;
-        graph.nodes[node as usize].id.as_str()
+        let graph: GraphRef<'a> = self.graph;
+        graph.node(node as usize).id.as_str()
     }
 
     /// The parent of the node with this id in the view's structure (the node's own `parent_id` when that is the source graph; a
@@ -190,8 +189,8 @@ impl<'a> Reads<'a> {
     pub(crate) fn parent_id_of(&self, id: &str) -> Option<&'a str> {
         match self.view {
             None => {
-                let graph: &'a Graph = self.graph;
-                graph.nodes[self.node(id)? as usize].parent_id.as_deref()
+                let graph: GraphRef<'a> = self.graph;
+                graph.node(self.node(id)? as usize).parent_id.as_deref()
             }
             Some(v) => {
                 let v: ViewParts<'a> = v;
@@ -236,31 +235,31 @@ impl<'a> Reads<'a> {
 
     /// The ends of the resolved edge with this id.
     pub(crate) fn edge_ends(&self, id: &str) -> Option<(&'a str, &'a str)> {
-        let graph: &'a Graph = self.graph;
-        let (_, s, t) = self.index.resolved_edge(graph, id)?;
+        let graph: GraphRef<'a> = self.graph;
+        let (_, s, t) = self.index.resolved_edge(&graph, id)?;
         Some((
-            graph.nodes[s as usize].id.as_str(),
-            graph.nodes[t as usize].id.as_str(),
+            graph.node(s as usize).id.as_str(),
+            graph.node(t as usize).id.as_str(),
         ))
     }
 
     /// The position in the edge list of the edge with this id, resolved or not.
     pub(crate) fn edge(&self, id: &str) -> Option<usize> {
-        if let Some((e, _, _)) = self.index.resolved_edge(self.graph, id) {
+        if let Some((e, _, _)) = self.index.resolved_edge(&self.graph, id) {
             return Some(e as usize);
         }
         self.index
             .unresolved_edges()
             .iter()
             .map(|&e| e as usize)
-            .find(|&e| self.graph.edges[e].id == id)
+            .find(|&e| self.graph.edge(e).id == id)
     }
 
     /// The ids above a node, outermost first, as the whole-graph walk lists them (bounded by the node count).
     pub(crate) fn parents(&self, node: u32) -> Vec<String> {
-        let n = self.graph.nodes.len();
+        let n = self.graph.node_count();
         let mut parents = Vec::new();
-        let mut at = self.graph.nodes[node as usize].parent_id.as_deref();
+        let mut at = self.graph.node(node as usize).parent_id.as_deref();
         let mut up = self.tree.parent[node as usize];
         while let Some(p) = at {
             if parents.len() > n {
@@ -270,7 +269,7 @@ impl<'a> Reads<'a> {
             if up == NONE {
                 at = None;
             } else {
-                at = self.graph.nodes[up as usize].parent_id.as_deref();
+                at = self.graph.node(up as usize).parent_id.as_deref();
                 up = self.tree.parent[up as usize];
             }
         }
@@ -285,7 +284,7 @@ impl<'a> Reads<'a> {
 
     /// How many nodes are below this one (bounded by the node count, so that a parent cycle ends).
     pub(crate) fn descendants(&self, node: u32, steps: &crate::guard::Steps) -> usize {
-        let n = self.graph.nodes.len();
+        let n = self.graph.node_count();
         let mut count = 0usize;
         let mut stack: Vec<u32> = self.tree.children(node).to_vec();
         while let Some(c) = stack.pop() {
@@ -303,11 +302,11 @@ impl<'a> Reads<'a> {
 
     /// The edges that end at the node and that start at it (every edge of the list, resolved or not).
     pub(crate) fn degree(&self, node: u32) -> (usize, usize) {
-        let id = self.graph.nodes[node as usize].id.as_str();
+        let id = self.graph.node(node as usize).id.as_str();
         let mut incoming = self.index.edges_in(node).count();
         let mut outgoing = self.index.edges_out(node).count();
         for &e in self.index.unresolved_edges() {
-            let edge = &self.graph.edges[e as usize];
+            let edge = &self.graph.edge(e as usize);
             incoming += usize::from(edge.target.as_deref() == Some(id));
             outgoing += usize::from(edge.source == id);
         }
@@ -336,29 +335,28 @@ impl<'a> Reads<'a> {
         follow: &impl Fn(&arqlet_model::Edge) -> bool,
         into: &mut Vec<(u32, u32, bool)>,
     ) {
-        let edges = &self.graph.edges;
-        let medium =
-            |n: u32| self.graph.nodes[n as usize].shape == arqlet_model::NodeShape::BusLine;
+        let graph = self.graph;
+        let medium = |n: u32| self.graph.node(n as usize).shape == arqlet_model::NodeShape::BusLine;
         let here = medium(v);
         if forward {
             for (e, _, t) in self.index.edges_out(v) {
-                if follow(&edges[e as usize]) {
+                if follow(graph.edge(e as usize)) {
                     into.push((e, t, false));
                 }
             }
             for (e, s, _) in self.index.edges_in(v) {
-                if s != v && (here || medium(s)) && follow(&edges[e as usize]) {
+                if s != v && (here || medium(s)) && follow(graph.edge(e as usize)) {
                     into.push((e, s, true));
                 }
             }
         } else {
             for (e, s, _) in self.index.edges_in(v) {
-                if follow(&edges[e as usize]) {
+                if follow(graph.edge(e as usize)) {
                     into.push((e, s, false));
                 }
             }
             for (e, _, t) in self.index.edges_out(v) {
-                if t != v && (here || medium(t)) && follow(&edges[e as usize]) {
+                if t != v && (here || medium(t)) && follow(graph.edge(e as usize)) {
                     into.push((e, t, true));
                 }
             }
@@ -504,11 +502,11 @@ impl<'a> Reads<'a> {
         Ok(Ok(Trace {
             nodes: nodes
                 .iter()
-                .map(|&v| self.graph.nodes[v as usize].id.clone())
+                .map(|&v| self.graph.node(v as usize).id.clone())
                 .collect(),
             edges: on_path
                 .iter()
-                .map(|&(_, e, _)| self.graph.edges[e as usize].id.as_str())
+                .map(|&(_, e, _)| self.graph.edge(e as usize).id.as_str())
                 .filter(|id| seen.insert(*id))
                 .map(str::to_string)
                 .collect(),
@@ -534,7 +532,7 @@ impl<'a> Reads<'a> {
         }
         let out = matches!(reach, Reach::Out | Reach::Both);
         let inward = matches!(reach, Reach::In | Reach::Both);
-        let edges = &self.graph.edges;
+        let graph = self.graph;
         let mut dist: HashMap<u32, usize> = HashMap::new();
         let mut level: Vec<u32> = Vec::new();
         for &s in &start {
@@ -555,13 +553,13 @@ impl<'a> Reads<'a> {
                     .then(|| self.index.edges_out(v))
                     .into_iter()
                     .flatten()
-                    .filter(|&(e, _, _)| follow(&edges[e as usize]))
+                    .filter(|&(e, _, _)| follow(graph.edge(e as usize)))
                     .map(|(_, _, t)| t);
                 let incoming = inward
                     .then(|| self.index.edges_in(v))
                     .into_iter()
                     .flatten()
-                    .filter(|&(e, _, _)| follow(&edges[e as usize]))
+                    .filter(|&(e, _, _)| follow(graph.edge(e as usize)))
                     .map(|(_, s, _)| s);
                 outgoing.chain(incoming)
             };
@@ -599,7 +597,7 @@ impl<'a> Reads<'a> {
                 used.extend(
                     self.index
                         .edges_out(v)
-                        .filter(|&(e, _, _)| follow(&edges[e as usize]))
+                        .filter(|&(e, _, _)| follow(graph.edge(e as usize)))
                         .map(|(e, _, _)| e),
                 );
             }
@@ -607,7 +605,7 @@ impl<'a> Reads<'a> {
                 used.extend(
                     self.index
                         .edges_in(v)
-                        .filter(|&(e, _, _)| follow(&edges[e as usize]))
+                        .filter(|&(e, _, _)| follow(graph.edge(e as usize)))
                         .map(|(e, _, _)| e),
                 );
             }
@@ -620,12 +618,15 @@ impl<'a> Reads<'a> {
             Neighbourhood {
                 nodes: reached
                     .iter()
-                    .map(|&(v, _)| self.graph.nodes[v as usize].id.clone())
+                    .map(|&(v, _)| self.graph.node(v as usize).id.clone())
                     .collect(),
-                edges: used.iter().map(|&e| edges[e as usize].id.clone()).collect(),
+                edges: used
+                    .iter()
+                    .map(|&e| graph.edge(e as usize).id.clone())
+                    .collect(),
                 hops: reached
                     .iter()
-                    .map(|&(v, d)| (self.graph.nodes[v as usize].id.clone(), d))
+                    .map(|&(v, d)| (self.graph.node(v as usize).id.clone(), d))
                     .collect(),
             },
             cut,

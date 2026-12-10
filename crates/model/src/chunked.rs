@@ -62,6 +62,17 @@ impl<T, const K: usize> ChunkedVec<T, K> {
         self.spine.iter().flat_map(|c| c.iter())
     }
 
+    /// The entries from position `from` on (`from` at most the length): O(1) to start, then one chunk slice after the other.
+    pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &T> {
+        let (chunk, within) = (from >> Self::SHIFT, from & (K - 1));
+        let rest = self.spine.get(chunk..).unwrap_or(&[]);
+        let (first, others) = match rest.split_first() {
+            Some((first, others)) => (&first[within.min(first.len())..], others),
+            None => (&[][..], &[][..]),
+        };
+        first.iter().chain(others.iter().flat_map(|c| c.iter()))
+    }
+
     /// Whether both lists hold the same spine (nothing written to either since one was cloned from the other).
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.spine, &other.spine)

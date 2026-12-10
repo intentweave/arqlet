@@ -21,3 +21,8 @@ serde_json = "1"
 
 [dev-dependencies]
 arqlet-query-cypher = { workspace = true }
+
+# Measurement drivers of #521 step (d2). The WASM one is a cdylib (built for wasm32-unknown-unknown, empty elsewhere).
+[[example]]
+name = "chunked_access_wasm"
+crate-type = ["cdylib"]

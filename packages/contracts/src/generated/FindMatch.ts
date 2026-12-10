@@ -8,4 +8,9 @@ export type FindMatch = { id: string, label: string, kind: string, parents: Arra
 /**
  * Provisional (ADR 0023, R1): with `key`, the value of that property that matched.
  */
-value?: unknown, };
+value?: unknown,
+/**
+ * Provisional (#464, ADR 0034 section 15): on a lens view, a match at a reference (`ref:<group>:<node>`) is a match of its node
+ * (`id`, `label`, `kind`); `place` names the reference. Omitted otherwise.
+ */
+place?: string, };

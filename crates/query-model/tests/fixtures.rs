@@ -1,7 +1,7 @@
 //! The adapter against the independent oracle (ADR 0021, M5a): every supported case of `examples/cypher/` is run over a
 //! `ModelStore` built from the real `arqlet_model::Graph`, and its rows are compared with the oracle's. The same cases run
 //! in `arqlet-query-cypher` over a store made of the raw JSON; passing here too shows that the adapter agrees with it.
-use arqlet_model::Graph;
+use arqlet_model::{Graph, GraphRead};
 use arqlet_query::{Limits, Value};
 use arqlet_query_cypher::run;
 use arqlet_query_model::{ModelStore, Payload};
@@ -18,7 +18,7 @@ fn fixture(path: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-fn to_json(store: &ModelStore, v: &Value) -> serde_json::Value {
+fn to_json(store: &ModelStore<'_, impl GraphRead>, v: &Value) -> serde_json::Value {
     match v {
         Value::Null => serde_json::Value::Null,
         Value::Bool(b) => serde_json::json!(b),
@@ -160,4 +160,46 @@ fn payload_for_unknown_ids_is_ignored_and_counted_and_a_large_integer_is_refused
     let beyond = serde_json::json!({ "nodes": { "a": { "nested": { "k": u64::MAX } } } });
     let e = Payload::from_json(&beyond).unwrap_err();
     assert!(e.contains("nested") && e.contains("i64"), "{e}");
+}
+
+fn rows_of(store: &ModelStore<'_, impl GraphRead>, rows: &[Vec<Value>]) -> Vec<String> {
+    rows.iter()
+        .map(|r| {
+            serde_json::Value::Array(r.iter().map(|v| to_json(store, v)).collect()).to_string()
+        })
+        .collect()
+}
+
+/// (#521, d2) The chunked graph of a bounded session (`SourceGraph`) answers every supported case as the flat graph does: the
+/// same rows in the same order and the same errors, byte for byte (the debug form carries every row and every position).
+#[test]
+fn the_chunked_source_answers_the_oracle_cases_as_the_flat_graph_does() {
+    use arqlet_model::SourceGraph;
+    let mut compared = 0;
+    for line in fixture("cases.jsonl").lines() {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        if case["status"] != "supported" {
+            continue;
+        }
+        let (id, query) = (
+            case["id"].as_str().unwrap(),
+            case["query"].as_str().unwrap(),
+        );
+        let g = graph(case["graph"].as_str().unwrap());
+        let chunked = SourceGraph::from_graph(g.clone());
+        let p = case["payload"].as_str().map(payload).unwrap_or_default();
+        let (flat_store, chunked_store) = (ModelStore::new(&g, &p), ModelStore::new(&chunked, &p));
+        let a = run(query, &flat_store, &BTreeMap::new(), Limits::default());
+        let b = run(query, &chunked_store, &BTreeMap::new(), Limits::default());
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "{id}: {query}");
+        if let (Ok(a), Ok(b)) = (&a, &b) {
+            assert_eq!(
+                rows_of(&flat_store, &a.rows),
+                rows_of(&chunked_store, &b.rows),
+                "{id}"
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared >= MIN_PASSING, "{compared} cases compared");
 }

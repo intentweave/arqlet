@@ -352,7 +352,10 @@ fn fresh_key_names_base(key: &str, base_key: &str) -> bool {
     ]
     .iter()
     .all(|f| k.contains_key(*f))
-        && b.len() == 2 + usize::from(b.contains_key("containment"))
+        && b.len()
+            == 2 + usize::from(b.contains_key("containment"))
+                + usize::from(b.contains_key("referenceEdges"))
+        && k.get("referenceEdges") == b.get("referenceEdges")
         && k.get("groups") == b.get("groups")
         && k.get("compressGroups") == b.get("compressGroups")
         && k.get("containment") == b.get("containment")
@@ -370,8 +373,11 @@ fn base_key_valid(key: &str) -> bool {
         return false;
     };
     // Provisional (#530): a containment lens's key also has `containment: true`.
-    b.len() == 2 + usize::from(b.contains_key("containment"))
+    b.len()
+        == 2 + usize::from(b.contains_key("containment"))
+            + usize::from(b.contains_key("referenceEdges"))
         && b.get("containment").is_none_or(|c| c == &Value::Bool(true))
+        && b.get("referenceEdges").is_none_or(|c| c == "attributed")
         && b.contains_key("compressGroups")
         && match b.get("groups") {
             Some(Value::Null) => true,
