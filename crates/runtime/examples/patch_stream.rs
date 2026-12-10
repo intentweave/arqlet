@@ -188,11 +188,7 @@ struct Visible {
 }
 
 fn visible(s: &Snapshot, source_level: bool) -> Visible {
-    let source: &Graph = s
-        .full_graph
-        .as_deref()
-        .or(s.source_graph.as_deref())
-        .unwrap_or(&s.graph);
+    let source: &Graph = s.whole_graph();
     let has_child: BTreeSet<&str> = source
         .nodes
         .iter()
@@ -258,11 +254,7 @@ fn change(
             Some(list[rng.next(list.len())].clone())
         }
     };
-    let source: &Graph = s
-        .full_graph
-        .as_deref()
-        .or(s.source_graph.as_deref())
-        .unwrap_or(&s.graph);
+    let source: &Graph = s.whole_graph();
     let mut named: Vec<String> = vec![];
     let value: Value = match kind {
         "add_node" => {

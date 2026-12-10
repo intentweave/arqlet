@@ -1,4 +1,7 @@
 //! Portable graph and resumable scene contract for the first prototype.
+pub mod chunked;
+pub mod source;
+pub use source::SourceGraph;
 pub mod clock;
 pub mod detail;
 pub mod grouping;
@@ -474,7 +477,7 @@ impl Graph {
 /// The graph as it is written. Each direction slot holds a direction, or the legacy `hybrid` or `shortest` where the graph
 /// has that strategy with a free direction. The field order is the one of earlier graphs.
 #[derive(Serialize)]
-struct GraphOut<'a> {
+struct GraphOut<'a, N: ?Sized, E: ?Sized> {
     #[serde(rename = "defaultDirection")]
     default_direction: serde_json::Value,
     #[serde(rename = "containerDirections")]
@@ -496,8 +499,8 @@ struct GraphOut<'a> {
     ports: &'a Vec<Port>,
     #[serde(rename = "edgePorts")]
     edge_ports: &'a Vec<EdgePorts>,
-    nodes: &'a Vec<Node>,
-    edges: &'a Vec<Edge>,
+    nodes: &'a N,
+    edges: &'a E,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     buses: &'a Vec<Bus>,
     #[serde(skip_serializing_if = "Memberships::is_empty")]
@@ -534,6 +537,24 @@ fn written_slot(
 
 impl Serialize for Graph {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.serialize_with(&self.nodes, &self.edges, serializer)
+    }
+}
+
+impl Graph {
+    /// The document of this graph's fields with the given node and edge lists in place of its own (the source graph writes its
+    /// chunked lists without making a `Vec` of them: the bytes are those of `Serialize for Graph`).
+    pub(crate) fn serialize_with<S, N, E>(
+        &self,
+        nodes: &N,
+        edges: &E,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+        N: Serialize + ?Sized,
+        E: Serialize + ?Sized,
+    {
         let (default_direction, rest) =
             written_slot(&self.default_direction, Some(&self.default_strategy), false);
         // Whether the document sets a strategy anywhere. Then every container's entry is written, `none` included.
@@ -576,8 +597,8 @@ impl Serialize for Graph {
                 .collect(),
             ports: &self.ports,
             edge_ports: &self.edge_ports,
-            nodes: &self.nodes,
-            edges: &self.edges,
+            nodes,
+            edges,
             buses: &self.buses,
             memberships: &self.memberships,
         }
@@ -678,15 +699,16 @@ impl Snapshot {
     /// Provisional (#349): the graph a request that reads the graph (not the drawing) sees: the whole import when the view
     /// is a selection of it, else the source graph, else the view's graph.
     pub fn whole_graph(&self) -> &Graph {
-        self.full_graph
-            .as_deref()
-            .or(self.source_graph.as_deref())
-            .unwrap_or(&self.graph)
+        self.whole_arc().map_or(&self.graph, |a| a.as_ref())
     }
 
-    /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's).
+    /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's). Of a bounded view it is the flat form
+    /// of the chunked whole graph (`SourceGraph::flat`: made on the first read of a revision and kept with it).
     pub fn whole_arc(&self) -> Option<&std::sync::Arc<Graph>> {
-        self.full_graph.as_ref().or(self.source_graph.as_ref())
+        match self.full_graph.as_ref() {
+            Some(full) => Some(full.flat()),
+            None => self.source_graph.as_ref(),
+        }
     }
 
     /// Provisional (#349): a snapshot derived from `from` (a view edit) keeps what says its view is a selection. The
@@ -702,7 +724,9 @@ impl Snapshot {
             self.source_graph.as_ref(),
         ) {
             if !std::sync::Arc::ptr_eq(before, after) {
-                self.full_graph = Some(std::sync::Arc::new(follow_source(before, after, full)));
+                self.full_graph = Some(std::sync::Arc::new(SourceGraph::from_graph(
+                    follow_source(before, after, full.flat()),
+                )));
             }
         }
     }
@@ -840,7 +864,8 @@ pub struct Snapshot {
     /// every node, so such snapshots are unchanged. A snapshot of an earlier version that is `source_bounded` has none: its
     /// requests see the selection, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_graph: Option<std::sync::Arc<Graph>>,
+    #[cfg_attr(feature = "ts", ts(type = "Graph | null"))]
+    pub full_graph: Option<std::sync::Arc<SourceGraph>>,
     /// Provisional (#349): the view limit the bounded import selected with (`source_bounded` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

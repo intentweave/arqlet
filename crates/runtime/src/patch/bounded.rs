@@ -14,9 +14,12 @@
 //!   bindings or buses that the patch would have to prune, a graph that anything else holds, a move beside a removal, a subtree
 //!   that is deeper than `MAX_LEVELS`) answers `None`; the caller then takes the whole-graph path, which says why. Nothing is
 //!   changed by a plan.
-//! - **`apply`**: takes the graph out of its `Arc` (the plan checked that nothing else holds it), edits it where it is, and keeps
-//!   an undo log, so that a request refused after the edit puts the graph back. The edited graph is a new `Arc` (what is keyed
-//!   by the address of the graph, the query index, the revision key, the id tables, sees another graph).
+//! - **`apply`** (#521, step d1): builds the next revision of the whole graph, a `SourceGraph` of chunks, beside the one the snapshot
+//!   has: a clone of it shares every chunk, and a chunk is copied only where the patch touches it and another revision (a reader, the
+//!   request's stash) holds it. Nothing needs to be unshared or taken out, and a refused request is put back by dropping the new
+//!   revision (the stash holds the previous one; only the id tables are made again from `Undo`). Removals renumber the entries
+//!   behind them (`ChunkedVec::take_sorted`, O(N) at the worst). The new revision is a new `Arc` (what is keyed by the address of the
+//!   graph, the id tables, sees another graph).
 //! - **`refresh_view`**: the view of the selection after the writes since the drawing, made from the view the drawing has and
 //!   what changed (no scan of the whole graph). Valid only for the writes `Plan::reads_view` says it reads (memberships are
 //!   not: `Pending::unread`); anything else answers `None` and the view is made by `restrict` as ever.
@@ -26,7 +29,9 @@ use super::Staged;
 use crate::content::GraphIds;
 use crate::deferred::Pending;
 use arqlet_model::ids::{IdIndex, Table, MAX_IDS};
-use arqlet_model::{Edge, EdgeChange, Graph, GraphPatch, Memberships, Node, NodeChange, Snapshot};
+use arqlet_model::{
+    Edge, EdgeChange, Graph, GraphPatch, Memberships, Node, NodeChange, Snapshot, SourceGraph,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -95,22 +100,84 @@ pub(crate) fn note_refresh() {
     REFRESHED.with(|t| t.set(t.get() + 1));
 }
 
-/// Whether `snapshot`'s whole graph is held by nothing but the snapshot (the `Arc` is taken out of it to be edited).
-fn unshared(snapshot: &Snapshot) -> bool {
-    snapshot
-        .full_graph
-        .as_ref()
-        .is_some_and(|g| Arc::strong_count(g) == 1)
+/// The whole graph a plan reads: a `Graph` (a session that is not bounded, judging a `queryWrite`) or the chunked source of a bounded
+/// session. Positions are those of the lists, in either.
+#[derive(Clone, Copy)]
+pub(crate) enum Src<'a> {
+    Flat(&'a Graph),
+    Chunked(&'a SourceGraph),
+}
+
+impl<'a> Src<'a> {
+    fn node(&self, at: usize) -> &'a Node {
+        match self {
+            Src::Flat(g) => &g.nodes[at],
+            Src::Chunked(g) => &g.nodes()[at],
+        }
+    }
+    fn edge(&self, at: usize) -> &'a Edge {
+        match self {
+            Src::Flat(g) => &g.edges[at],
+            Src::Chunked(g) => &g.edges()[at],
+        }
+    }
+    fn n_nodes(&self) -> usize {
+        match self {
+            Src::Flat(g) => g.nodes.len(),
+            Src::Chunked(g) => g.nodes().len(),
+        }
+    }
+    fn n_edges(&self) -> usize {
+        match self {
+            Src::Flat(g) => g.edges.len(),
+            Src::Chunked(g) => g.edges().len(),
+        }
+    }
+    fn nodes_iter(&self) -> impl Iterator<Item = (usize, &'a Node)> {
+        let s = *self;
+        (0..s.n_nodes()).map(move |p| (p, s.node(p)))
+    }
+    fn edges_iter(&self) -> impl Iterator<Item = (usize, &'a Edge)> {
+        let s = *self;
+        (0..s.n_edges()).map(move |p| (p, s.edge(p)))
+    }
+    fn rest(&self) -> &'a Graph {
+        match self {
+            Src::Flat(g) => g,
+            Src::Chunked(g) => g.rest(),
+        }
+    }
+    fn ports(&self) -> &'a [arqlet_model::Port] {
+        &self.rest().ports
+    }
+    fn edge_ports(&self) -> &'a [arqlet_model::EdgePorts] {
+        &self.rest().edge_ports
+    }
+    fn buses(&self) -> &'a [arqlet_model::Bus] {
+        &self.rest().buses
+    }
+    fn memberships(&self) -> &'a Memberships {
+        &self.rest().memberships
+    }
+}
+
+impl crate::content::Positions for Src<'_> {
+    fn node_id(&self, at: usize) -> &str {
+        self.node(at).id.as_str()
+    }
+    fn edge_id(&self, at: usize) -> &str {
+        self.edge(at).id.as_str()
+    }
 }
 
 /// The positions of the nodes `named` and of everything below them, ascending; `None` for an id that is not a node, a name twice
 /// and a subtree deeper than `MAX_LEVELS`. One pass over the node list a level: a node is below a removed one when its parent
 /// is (the graph is acyclic, it passed `validate`).
-fn subtrees(graph: &Graph, ids: &GraphIds, named: &[String]) -> Option<Vec<usize>> {
+fn subtrees(graph: Src<'_>, ids: &GraphIds, named: &[String]) -> Option<Vec<usize>> {
     let mut all: Vec<usize> = Vec::with_capacity(named.len());
     let mut seen: HashSet<usize> = HashSet::with_capacity(named.len());
     for id in named {
-        let at = ids.node_position(graph, id)?;
+        let at = ids.node_position(&graph, id)?;
         if !seen.insert(at) {
             return None;
         }
@@ -118,9 +185,9 @@ fn subtrees(graph: &Graph, ids: &GraphIds, named: &[String]) -> Option<Vec<usize
     }
     let mut frontier = all.clone();
     for _ in 0..MAX_LEVELS {
-        let index = IdIndex::first(frontier.iter().map(|&p| graph.nodes[p].id.as_str()));
+        let index = IdIndex::first(frontier.iter().map(|&p| graph.node(p).id.as_str()));
         let mut next = Vec::new();
-        for (p, n) in graph.nodes.iter().enumerate() {
+        for (p, n) in graph.nodes_iter() {
             if n.parent_id.as_deref().is_some_and(|x| index.contains(x)) && seen.insert(p) {
                 next.push(p);
             }
@@ -148,12 +215,14 @@ pub(crate) fn plan<'p>(
     patch: &'p GraphPatch,
     exclusive: bool,
 ) -> Option<Plan<'p>> {
-    let arc = snapshot.whole_arc()?;
-    let graph: &Graph = arc;
+    let graph = match (&snapshot.full_graph, &snapshot.source_graph) {
+        (Some(whole), _) => ids.describes_source(whole).then_some(Src::Chunked(whole))?,
+        (None, Some(arc)) => ids.describes(arc).then_some(Src::Flat(arc))?,
+        (None, None) => return None,
+    };
     let touches_memberships = patch.memberships.is_some() || !patch.remove_memberships.is_empty();
     if disabled()
-        || (exclusive && (snapshot.full_graph.is_none() || !unshared(snapshot)))
-        || !ids.describes(arc)
+        || (exclusive && snapshot.full_graph.is_none())
         || (patch.nodes.is_empty()
             && patch.edges.is_empty()
             && patch.remove_edges.is_empty()
@@ -161,8 +230,8 @@ pub(crate) fn plan<'p>(
             && patch.remove_nodes.is_empty()
             && patch.change_edges.is_empty()
             && !touches_memberships)
-        || graph.nodes.len() + patch.nodes.len() > MAX_IDS
-        || graph.edges.len() + patch.edges.len() > MAX_IDS
+        || graph.n_nodes() + patch.nodes.len() > MAX_IDS
+        || graph.n_edges() + patch.edges.len() > MAX_IDS
     {
         return None;
     }
@@ -170,27 +239,27 @@ pub(crate) fn plan<'p>(
     // or ports at those nodes is left to it).
     let mut removed_nodes: Vec<usize> = Vec::new();
     if !patch.remove_nodes.is_empty() {
-        if !graph.edge_ports.is_empty() || !graph.buses.is_empty() {
+        if !graph.edge_ports().is_empty() || !graph.buses().is_empty() {
             return None;
         }
         removed_nodes = subtrees(graph, ids, &patch.remove_nodes)?;
-        if !graph.ports.is_empty() {
-            let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.nodes[p].id.as_str()));
-            if graph.ports.iter().any(|p| gone.contains(&p.node_id)) {
+        if !graph.ports().is_empty() {
+            let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.node(p).id.as_str()));
+            if graph.ports().iter().any(|p| gone.contains(&p.node_id)) {
                 return None;
             }
         }
     }
     // A node that exists and stays.
     let stays = |id: &str| {
-        ids.node_position(graph, id)
+        ids.node_position(&graph, id)
             .is_some_and(|p| removed_nodes.binary_search(&p).is_err())
     };
     // New nodes: an id that is new and not empty, a parent that exists (and stays) or comes earlier in the patch.
     let mut fresh: HashMap<&str, Option<&str>> = HashMap::with_capacity(patch.nodes.len());
     for node in &patch.nodes {
         if node.id.is_empty()
-            || ids.node_position(graph, &node.id).is_some()
+            || ids.node_position(&graph, &node.id).is_some()
             || fresh.contains_key(node.id.as_str())
         {
             return None;
@@ -209,7 +278,7 @@ pub(crate) fn plan<'p>(
     let mut omitted_new = 0;
     for edge in &patch.edges {
         if !new_ids.insert(edge.id.as_str())
-            || ids.edge_position(graph, &edge.id).is_some()
+            || ids.edge_position(&graph, &edge.id).is_some()
             || pending.is_some_and(|p| p.edges.removed.contains(&edge.id))
         {
             return None;
@@ -227,7 +296,7 @@ pub(crate) fn plan<'p>(
     // graph has no port bindings or buses that name them.
     let mut removed: Vec<usize> = Vec::with_capacity(patch.remove_edges.len());
     if !patch.remove_edges.is_empty() {
-        if !graph.edge_ports.is_empty() || !graph.buses.is_empty() {
+        if !graph.edge_ports().is_empty() || !graph.buses().is_empty() {
             return None;
         }
         let mut seen: HashSet<&str> = HashSet::with_capacity(patch.remove_edges.len());
@@ -235,13 +304,13 @@ pub(crate) fn plan<'p>(
             if !seen.insert(id.as_str()) || new_ids.contains(id.as_str()) {
                 return None;
             }
-            removed.push(ids.edge_position(graph, id)?);
+            removed.push(ids.edge_position(&graph, id)?);
         }
     }
     let named_edges = removed.len();
     if !removed_nodes.is_empty() {
-        let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.nodes[p].id.as_str()));
-        for (p, e) in graph.edges.iter().enumerate() {
+        let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.node(p).id.as_str()));
+        for (p, e) in graph.edges_iter() {
             if gone.contains(&e.source) || e.target.as_deref().is_some_and(|t| gone.contains(t)) {
                 removed.push(p);
             }
@@ -264,7 +333,7 @@ pub(crate) fn plan<'p>(
         if !seen.insert(change.id.as_str()) {
             return None;
         }
-        let at = ids.node_position(graph, &change.id)?;
+        let at = ids.node_position(&graph, &change.id)?;
         if removed_nodes.binary_search(&at).is_ok() {
             return None;
         }
@@ -279,14 +348,14 @@ pub(crate) fn plan<'p>(
                 }
             }
             moves_to.insert(change.id.as_str(), parent);
-            if graph.nodes[at].parent_id.as_deref() != parent {
+            if graph.node(at).parent_id.as_deref() != parent {
                 moved.push(at);
             }
         }
         changes.push((at, change));
     }
     if !moves_to.is_empty() {
-        let limit = graph.nodes.len() + patch.nodes.len();
+        let limit = graph.n_nodes() + patch.nodes.len();
         for (&id, &first) in &moves_to {
             let mut at = first;
             let mut steps = 0usize;
@@ -299,7 +368,8 @@ pub(crate) fn plan<'p>(
                     Some(&p) => p,
                     None => match fresh.get(up) {
                         Some(&p) => p,
-                        None => graph.nodes[ids.node_position(graph, up)?]
+                        None => graph
+                            .node(ids.node_position(&graph, up)?)
                             .parent_id
                             .as_deref(),
                     },
@@ -318,13 +388,13 @@ pub(crate) fn plan<'p>(
         if !seen.insert(change.id.as_str()) {
             return None;
         }
-        let at = ids.edge_position(graph, &change.id)?;
+        let at = ids.edge_position(&graph, &change.id)?;
         if removed.binary_search(&at).is_ok() || change.weight == Some(Some(0)) {
             return None;
         }
-        let edge = &graph.edges[at];
+        let edge = graph.edge(at);
         if change.source.is_some() || change.target.is_some() {
-            if !graph.edge_ports.is_empty() || !graph.buses.is_empty() {
+            if !graph.edge_ports().is_empty() || !graph.buses().is_empty() {
                 return None;
             }
             if change.source.as_deref().is_some_and(|s| !has_node(s))
@@ -346,7 +416,7 @@ pub(crate) fn plan<'p>(
     re_ended.sort_unstable();
     // Memberships: the patched ones must validate (what the whole-graph path judges with the graph).
     let memberships = if touches_memberships {
-        let patched = super::patched_memberships(&graph.memberships, patch).ok()?;
+        let patched = super::patched_memberships(graph.memberships(), patch).ok()?;
         patched.validate().ok()?;
         Some(patched)
     } else {
@@ -366,56 +436,41 @@ pub(crate) fn plan<'p>(
     })
 }
 
-/// What `apply` took back out of the way: the edit's inverse.
+/// What a refused request needs to put the session's id tables back (the graph itself is the previous revision, which the stash holds:
+/// the write built the next one beside it and shared every chunk it did not touch).
 pub(crate) struct Undo {
-    /// Nodes and edges after the removals and before the additions.
-    nodes: usize,
-    edges: usize,
-    /// The removed nodes and edges with their positions (ascending), and the nodes and edges `changeNodes` and `changeEdges`
-    /// changed, as they were (positions as before the removals).
-    removed: Vec<(usize, Edge)>,
-    removed_nodes: Vec<(usize, Node)>,
-    replaced: Vec<(usize, Node)>,
-    replaced_edges: Vec<(usize, Edge)>,
-    /// The memberships before, when the patch changed them.
-    memberships: Option<Memberships>,
     /// The tables of the graph before, to make the id tables of it again.
     tables: (Table, Table),
 }
 
-/// A patch applied in place.
+/// A patch applied.
 pub(crate) struct Applied {
     pub staged: Staged,
     pub undo: Undo,
-    /// The id tables of the edited graph (its `Arc` is `staged.source`).
+    /// The id tables of the edited graph (`staged.whole`).
     pub ids: GraphIds,
     /// Whether `refresh_view` can bring the view up to date from this patch (else `Pending::unread`).
     pub reads_view: bool,
 }
 
-/// Edits the whole graph of `snapshot` where it is, as `plan` found for `patch`, and takes it out of the snapshot: the edited
-/// graph is `Applied::staged.source` (the caller puts it back). `ids` describe the graph before; they are consumed (they hold it
-/// weakly, which would keep it from being taken out) and made again for the edited one. `Err` hands them back, with nothing
-/// changed, when the graph turns out to be shared after all.
+/// The whole graph of `snapshot` after the patch, as `plan` found for it (#521, step d1): the next revision of the chunked source,
+/// built beside the one the snapshot has (the snapshot is not changed). A chunk the patch touches is copied when another revision
+/// holds it (a reader, the stash of the request) and edited where it stands when none does; every other chunk is shared. The patch
+/// is checked by `plan` (what it touches, through the id tables), so nothing validates the whole graph (decision E). A removal
+/// renumbers the entries behind it (`ChunkedVec::take_sorted`: O(N) at the worst, decision C); additions and changes cost the chunks
+/// they touch. `ids` describe the graph before; they are consumed and made again for the next revision.
 pub(crate) fn apply(
-    snapshot: &mut Snapshot,
+    snapshot: &Snapshot,
     ids: GraphIds,
     plan: Plan<'_>,
     patch: &GraphPatch,
     omitted_before: usize,
-) -> Result<Applied, GraphIds> {
-    let Some(arc) = snapshot.full_graph.take() else {
-        return Err(ids);
-    };
+) -> Applied {
+    let before = snapshot
+        .full_graph
+        .as_ref()
+        .expect("a plan for an edit is made on a bounded view");
     let (node_table, edge_table) = ids.into_tables();
-    let mut graph = match Arc::try_unwrap(arc) {
-        Ok(graph) => graph,
-        Err(arc) => {
-            let ids = GraphIds::from_tables(&arc, node_table, edge_table);
-            snapshot.full_graph = Some(arc);
-            return Err(ids);
-        }
-    };
     #[cfg(test)]
     {
         SHAPES.with(|c| {
@@ -428,16 +483,16 @@ pub(crate) fn apply(
         });
     }
     let reads_view = plan.reads_view();
-    let (nodes_before, edges_before) = (graph.nodes.len(), graph.edges.len());
+    let (nodes_before, edges_before) = (before.nodes().len(), before.edges().len());
     // What the staged patch names, by the positions of the graph before the edit (the order of the whole-graph path: the lists of the
     // graph).
     let ids_at = |list: &[usize], nodes: bool| -> Vec<String> {
         list.iter()
             .map(|&p| {
                 if nodes {
-                    graph.nodes[p].id.clone()
+                    before.nodes()[p].id.clone()
                 } else {
-                    graph.edges[p].id.clone()
+                    before.edges()[p].id.clone()
                 }
             })
             .collect()
@@ -445,20 +500,14 @@ pub(crate) fn apply(
     let nodes_moved = ids_at(&plan.moved, true);
     let edges_re_ended = ids_at(&plan.re_ended, false);
     let removed_ids: BTreeSet<String> = ids_at(&plan.removed_nodes, true).into_iter().collect();
-    let mut undo = Undo {
-        nodes: nodes_before - plan.removed_nodes.len(),
-        edges: edges_before - plan.removed.len(),
-        removed: Vec::with_capacity(plan.removed.len()),
-        removed_nodes: Vec::with_capacity(plan.removed_nodes.len()),
-        replaced: Vec::with_capacity(plan.changes.len()),
-        replaced_edges: Vec::with_capacity(plan.edge_changes.len()),
-        memberships: None,
+    let undo = Undo {
         tables: (node_table.clone(), edge_table.clone()),
     };
+    let mut next: SourceGraph = (**before).clone();
+    let (rest, nodes, edges) = next.parts_mut();
     // The order of the whole-graph path: changes in place, then the removals, then the additions.
     for &(at, change) in &plan.changes {
-        undo.replaced.push((at, graph.nodes[at].clone()));
-        let node = &mut graph.nodes[at];
+        let node = nodes.get_mut(at).expect("a planned position");
         if let Some(kind) = &change.kind {
             node.kind = kind.clone();
         }
@@ -473,8 +522,7 @@ pub(crate) fn apply(
         }
     }
     for &(at, change) in &plan.edge_changes {
-        undo.replaced_edges.push((at, graph.edges[at].clone()));
-        let edge = &mut graph.edges[at];
+        let edge = edges.get_mut(at).expect("a planned position");
         if let Some(kind) = &change.kind {
             edge.kind = kind.clone();
         }
@@ -488,29 +536,35 @@ pub(crate) fn apply(
             edge.target = Some(target.clone());
         }
     }
-    if !plan.removed.is_empty() {
-        take_at(&mut graph.edges, &plan.removed, &mut undo.removed);
-    }
+    let dropped: Vec<String> = if plan.removed.is_empty() {
+        Vec::new()
+    } else {
+        edges
+            .take_sorted(&plan.removed)
+            .into_iter()
+            .map(|(_, e)| e.id)
+            .collect()
+    };
     if !plan.removed_nodes.is_empty() {
-        take_at(
-            &mut graph.nodes,
-            &plan.removed_nodes,
-            &mut undo.removed_nodes,
-        );
+        nodes.take_sorted(&plan.removed_nodes);
     }
-    graph.nodes.extend(plan.new_nodes.iter().cloned());
-    graph
-        .edges
-        .extend(plan.new_edges.iter().map(|e| (*e).clone()));
+    for node in plan.new_nodes {
+        nodes.push(node.clone());
+    }
+    for edge in &plan.new_edges {
+        edges.push((*edge).clone());
+    }
     if let Some(memberships) = plan.memberships {
-        undo.memberships = Some(std::mem::replace(&mut graph.memberships, memberships));
+        rest.memberships = memberships;
     }
+    let (n_nodes, n_edges) = (nodes.len(), edges.len());
     // The slots of a table keep their place (a slot depends on the id only): the removed ids are marked gone and the positions
     // behind them move down, with no id hashed but the new ones.
+    let source = Arc::new(next);
     let nodes = if !plan.removed_nodes.is_empty() {
-        let kept = graph.nodes.len() - plan.new_nodes.len();
+        let kept = n_nodes - plan.new_nodes.len();
         node_table.renumbered(
-            graph.nodes.len(),
+            n_nodes,
             kept,
             |p| {
                 let below = plan.removed_nodes.partition_point(|&r| r < p);
@@ -520,19 +574,17 @@ pub(crate) fn apply(
                     Some(p - below)
                 }
             },
-            |i| graph.nodes[i].id.as_str(),
+            |i| source.nodes()[i].id.as_str(),
         )
-    } else if graph.nodes.len() == nodes_before {
+    } else if n_nodes == nodes_before {
         node_table
     } else {
-        node_table.extended(graph.nodes.len(), nodes_before, |i| {
-            graph.nodes[i].id.as_str()
-        })
+        node_table.extended(n_nodes, nodes_before, |i| source.nodes()[i].id.as_str())
     };
     let edges = if !plan.removed.is_empty() {
-        let kept = graph.edges.len() - plan.new_edges.len();
+        let kept = n_edges - plan.new_edges.len();
         edge_table.renumbered(
-            graph.edges.len(),
+            n_edges,
             kept,
             |p| {
                 let below = plan.removed.partition_point(|&r| r < p);
@@ -542,20 +594,17 @@ pub(crate) fn apply(
                     Some(p - below)
                 }
             },
-            |i| graph.edges[i].id.as_str(),
+            |i| source.edges()[i].id.as_str(),
         )
-    } else if graph.edges.len() == edges_before {
+    } else if n_edges == edges_before {
         edge_table
     } else {
-        edge_table.extended(graph.edges.len(), edges_before, |i| {
-            graph.edges[i].id.as_str()
-        })
+        edge_table.extended(n_edges, edges_before, |i| source.edges()[i].id.as_str())
     };
-    let dropped: Vec<String> = undo.removed.iter().map(|(_, e)| e.id.clone()).collect();
-    let source = Arc::new(graph);
-    let ids = GraphIds::from_tables(&source, nodes, edges);
+    let ids = GraphIds::from_source_tables(&source, nodes, edges);
     let staged = Staged {
-        source,
+        source: Arc::new(source.rest().clone()),
+        whole: Some(source),
         omitted: omitted_before + plan.omitted_new,
         removed: removed_ids,
         structure: None,
@@ -570,12 +619,19 @@ pub(crate) fn apply(
     };
     #[cfg(test)]
     TAKEN.with(|t| t.set(t.get() + 1));
-    Ok(Applied {
+    Applied {
         staged,
         undo,
         ids,
         reads_view,
-    })
+    }
+}
+
+impl Undo {
+    /// The id tables of the graph `before` (the previous revision), as they were.
+    pub(crate) fn ids(self, before: &Arc<SourceGraph>) -> GraphIds {
+        GraphIds::from_source_tables(before, self.tables.0, self.tables.1)
+    }
 }
 
 /// Whether the next in-place edit is to be refused after it (tests: the hook of the unbounded in-place patch,
@@ -583,71 +639,6 @@ pub(crate) fn apply(
 #[cfg(test)]
 pub(crate) fn forced_refusal() -> bool {
     super::fast::REFUSE_AFTER_EDIT.with(std::cell::Cell::take)
-}
-
-/// Takes the items at `positions` (ascending) out of `list`, in order, into `out`. A few come out by `remove`; many by one pass (each
-/// `remove` moves the tail of the list, so a patch of hundreds of removals would move it hundreds of times).
-fn take_at<T>(list: &mut Vec<T>, positions: &[usize], out: &mut Vec<(usize, T)>) {
-    if positions.len() <= 4 {
-        for &at in positions.iter().rev() {
-            out.push((at, list.remove(at)));
-        }
-        out.reverse();
-        return;
-    }
-    let old = std::mem::take(list);
-    list.reserve(old.len() - positions.len());
-    let mut next = positions.iter().copied().peekable();
-    for (i, item) in old.into_iter().enumerate() {
-        if next.peek() == Some(&i) {
-            next.next();
-            out.push((i, item));
-        } else {
-            list.push(item);
-        }
-    }
-}
-
-/// The inverse of `take_at`: puts the items back at their positions (ascending).
-fn put_at<T>(list: &mut Vec<T>, removed: Vec<(usize, T)>) {
-    if removed.len() <= 4 {
-        for (at, item) in removed {
-            list.insert(at, item);
-        }
-        return;
-    }
-    let old = std::mem::take(list);
-    list.reserve(old.len() + removed.len());
-    let mut kept = old.into_iter();
-    for (at, item) in removed {
-        while list.len() < at {
-            list.push(kept.next().expect("the items before a removed one"));
-        }
-        list.push(item);
-    }
-    list.extend(kept);
-}
-
-/// Puts `graph` (the edited whole graph, given back by the snapshot) as it was before `apply`: the same list of nodes and edges
-/// and the same id tables, in a new `Arc` (the identity of the edited graph is gone with the refusal).
-pub(crate) fn revert(edited: Arc<Graph>, undo: Undo) -> (Arc<Graph>, GraphIds) {
-    let mut graph = Arc::try_unwrap(edited).unwrap_or_else(|shared| (*shared).clone());
-    graph.nodes.truncate(undo.nodes);
-    graph.edges.truncate(undo.edges);
-    put_at(&mut graph.edges, undo.removed);
-    put_at(&mut graph.nodes, undo.removed_nodes);
-    for (at, node) in undo.replaced {
-        graph.nodes[at] = node;
-    }
-    for (at, edge) in undo.replaced_edges {
-        graph.edges[at] = edge;
-    }
-    if let Some(memberships) = undo.memberships {
-        graph.memberships = memberships;
-    }
-    let arc = Arc::new(graph);
-    let ids = GraphIds::from_tables(&arc, undo.tables.0, undo.tables.1);
-    (arc, ids)
 }
 
 /// The selection of a patch (`next_selection` for the shapes `plan` accepts, with the lookups of the id tables instead of passes
@@ -658,7 +649,7 @@ pub(crate) fn select_added(
     removed: &BTreeSet<String>,
     added: &[String],
     moved: &[String],
-    full: &Graph,
+    full: Src<'_>,
     ids: &GraphIds,
     limit: usize,
 ) -> usize {
@@ -668,7 +659,7 @@ pub(crate) fn select_added(
     let mut left_out = 0;
     let mut start: Vec<&str> = Vec::new();
     for id in added {
-        if ids.node_position(full, id).is_none() || selection.contains(id) {
+        if ids.node_position(&full, id).is_none() || selection.contains(id) {
             continue;
         }
         if selection.len() < limit {
@@ -686,15 +677,17 @@ pub(crate) fn select_added(
     );
     for id in start {
         let mut at = ids
-            .node_position(full, id)
-            .and_then(|p| full.nodes[p].parent_id.as_deref());
+            .node_position(&full, id)
+            .map(|p| full.node(p))
+            .and_then(|n| n.parent_id.as_deref());
         while let Some(parent) = at {
             if !selection.insert(parent.to_string()) {
                 break;
             }
             at = ids
-                .node_position(full, parent)
-                .and_then(|p| full.nodes[p].parent_id.as_deref());
+                .node_position(&full, parent)
+                .map(|p| full.node(p))
+                .and_then(|n| n.parent_id.as_deref());
         }
     }
     left_out
@@ -709,7 +702,7 @@ pub(crate) fn select_added(
 /// graph.
 pub(crate) fn refresh_view(
     old: &Graph,
-    full: &Graph,
+    full: Src<'_>,
     ids: &GraphIds,
     pending: &Pending,
     selection: &BTreeSet<String>,
@@ -737,7 +730,7 @@ pub(crate) fn refresh_view(
         if !pending.added.contains(id) {
             return None;
         }
-        joined.push((ids.node_position(full, id)?, id.as_str()));
+        joined.push((ids.node_position(&full, id)?, id.as_str()));
     }
     if kept != at.len() {
         return None;
@@ -757,15 +750,15 @@ pub(crate) fn refresh_view(
     for id in &pending.changed {
         // A node the patches added and changed is read when it joins; one the view lacks is no change of the view.
         if let Some(&i) = at.get(id.as_str()) {
-            reread.push((i, ids.node_position(full, id)?));
+            reread.push((i, ids.node_position(&full, id)?));
         }
     }
     drop(at);
     for (i, p) in reread {
-        view.nodes[i] = full.nodes[p].clone();
+        view.nodes[i] = full.node(p).clone();
     }
     view.nodes
-        .extend(joined.iter().map(|&(p, _)| full.nodes[p].clone()));
+        .extend(joined.iter().map(|&(p, _)| full.node(p).clone()));
     let touched = &pending.edges_changed;
     if !pending.edges.removed.is_empty() {
         view.edges
@@ -776,15 +769,15 @@ pub(crate) fn refresh_view(
     };
     let mut added: Vec<usize> = Vec::with_capacity(pending.edges.added.len());
     for id in &pending.edges.added {
-        let p = ids.edge_position(full, id)?;
-        if in_view(&full.edges[p]) {
+        let p = ids.edge_position(&full, id)?;
+        if in_view(full.edge(p)) {
             added.push(p);
         }
     }
     added.sort_unstable();
     if touched.is_empty() && pending.edges.re_ended().is_empty() {
         view.edges
-            .extend(added.into_iter().map(|p| full.edges[p].clone()));
+            .extend(added.into_iter().map(|p| full.edge(p).clone()));
     } else {
         // Edges that were changed (kept or given other ends) go where the whole graph has them: every edge of the view is placed
         // by its position, the changed ones read again.
@@ -793,17 +786,17 @@ pub(crate) fn refresh_view(
             if touched.contains(&e.id) || pending.edges.re_ended().contains(&e.id) {
                 continue;
             }
-            placed.push((ids.edge_position(full, &e.id)?, e.clone()));
+            placed.push((ids.edge_position(&full, &e.id)?, e.clone()));
         }
         for id in touched.iter().chain(pending.edges.re_ended().iter()) {
-            let p = ids.edge_position(full, id)?;
-            if in_view(&full.edges[p]) {
+            let p = ids.edge_position(&full, id)?;
+            if in_view(full.edge(p)) {
                 added.push(p);
             }
         }
         added.sort_unstable();
         added.dedup();
-        placed.extend(added.into_iter().map(|p| (p, full.edges[p].clone())));
+        placed.extend(added.into_iter().map(|p| (p, full.edge(p).clone())));
         placed.sort_unstable_by_key(|(p, _)| *p);
         view.edges = placed
             .into_iter()
@@ -812,51 +805,4 @@ pub(crate) fn refresh_view(
             .into();
     }
     Some(view)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn list(n: usize) -> Vec<Edge> {
-        (0..n)
-            .map(|i| Edge {
-                id: format!("e{i}"),
-                kind: "k".into(),
-                source: "a".into(),
-                target: Some("b".into()),
-                weight: None,
-            })
-            .collect()
-    }
-
-    /// Removing edges by position and putting them back gives the list again, for few and for many removals.
-    #[test]
-    fn taking_edges_out_and_putting_them_back_is_the_identity() {
-        for positions in [
-            vec![],
-            vec![0],
-            vec![9],
-            vec![2, 5],
-            vec![0, 1, 2, 3, 4],
-            vec![0, 3, 4, 8, 9],
-            vec![1, 2, 3, 4, 5, 6, 7, 8],
-            (0..10).collect(),
-        ] {
-            let before = list(10);
-            let mut edges = before.clone();
-            let mut out = Vec::new();
-            take_at(&mut edges, &positions, &mut out);
-            assert_eq!(out.iter().map(|(at, _)| *at).collect::<Vec<_>>(), positions);
-            assert!(out.iter().all(|(at, e)| e.id == format!("e{at}")));
-            assert_eq!(edges.len(), 10 - positions.len());
-            assert!(edges.iter().all(|e| !out.iter().any(|(_, o)| o.id == e.id)));
-            put_at(&mut edges, out);
-            assert_eq!(
-                edges.iter().map(|e| &e.id).collect::<Vec<_>>(),
-                before.iter().map(|e| &e.id).collect::<Vec<_>>(),
-                "{positions:?}"
-            );
-        }
-    }
 }

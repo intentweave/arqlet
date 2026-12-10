@@ -194,6 +194,9 @@ struct OrderEntry {
     order: std::sync::Arc<arqlet_query_model::NodeOrder>,
 }
 
+/// The prefix of the name an edge key's property index has in the map of the property indexes (#539).
+const EDGE_PREFIX: &str = "\u{1}edge:";
+
 /// The index of `key` over the nodes (made on first use, kept in `orders` while the column and the row assignment stay), when
 /// the session can use one: the content is complete, the column is of one type, and the row maps exist for `nodes` nodes.
 fn order_of(
@@ -202,6 +205,7 @@ fn order_of(
     maps: &RowMaps,
     key: &str,
     nodes: usize,
+    edges: bool,
 ) -> Option<(
     std::sync::Arc<arqlet_query_model::NodeOrder>,
     crate::content::Kind,
@@ -209,20 +213,28 @@ fn order_of(
     if content.loaded.is_some() {
         return None;
     }
-    let side = content.side(true);
+    let side = content.side(!edges);
     let column = side.column(key)?;
     let kind = column.kind()?;
-    if maps.nodes.len() != nodes {
+    let rows = if edges { &maps.edges } else { &maps.nodes };
+    if rows.len() != nodes {
         return None;
     }
-    if let Some(e) = orders.get(key) {
+    // The index of an edge key (provisional, #539) lives in the same map under a name no node key has; a patch carries only the
+    // node ones (`carry_columns` finds no node column of that name and lets it go), and what drops the others drops it.
+    let name = if edges {
+        format!("{EDGE_PREFIX}{key}")
+    } else {
+        key.to_string()
+    };
+    if let Some(e) = orders.get(&name) {
         if e.layout == side.layout() && e.stamp == column.stamp() {
             return Some((e.order.clone(), kind));
         }
     }
-    let order = std::sync::Arc::new(build_order(column, kind, &maps.nodes));
+    let order = std::sync::Arc::new(build_order(column, kind, rows));
     orders.insert(
-        key.to_string(),
+        name,
         OrderEntry {
             layout: side.layout(),
             stamp: column.stamp(),
@@ -1066,7 +1078,14 @@ impl QueryCache {
                 kept.orders.clear();
             }
             let maps = kept.rows.as_ref()?;
-            order_of(&mut kept.orders, content, maps, key, graph.nodes.len())
+            order_of(
+                &mut kept.orders,
+                content,
+                maps,
+                key,
+                graph.nodes.len(),
+                false,
+            )
         }
     }
 
@@ -1539,12 +1558,14 @@ fn answer_on(
         /// column (the other comparisons, an integer with a float say, are the scan's); a float that is NaN is never asked.
         fn comparator(
             &self,
+            of_nodes: bool,
             key: &str,
             kind: Kind,
             value: &Cell,
         ) -> Option<Box<dyn Fn(u32) -> Ordering + '_>> {
-            let column = self.content?.side(true).column(key)?;
-            let rows = &self.rows?.nodes;
+            let column = self.content?.side(of_nodes).column(key)?;
+            let maps = self.rows?;
+            let rows = if of_nodes { &maps.nodes } else { &maps.edges };
             let at = move |p: u32| column.cell(rows[p as usize] as usize);
             Some(match (kind, value) {
                 (Kind::Int, Cell::Int(w)) => {
@@ -1581,13 +1602,142 @@ fn answer_on(
         /// The index of `key` over the nodes (made on first use, kept while the column and the row assignment stay), when the
         /// session can use one: the content is complete, the column is of one type, and the row maps exist.
         fn order(&self, key: &str, nodes: usize) -> Option<(std::sync::Arc<NodeOrder>, Kind)> {
+            self.order_for(true, key, nodes)
+        }
+        /// [`ContentSource::order`] over the nodes or, with `of_nodes` false, over the edges (#539).
+        fn order_for(
+            &self,
+            of_nodes: bool,
+            key: &str,
+            count: usize,
+        ) -> Option<(std::sync::Arc<NodeOrder>, Kind)> {
             order_of(
                 &mut self.orders.borrow_mut(),
                 self.content?,
                 self.rows?,
                 key,
-                nodes,
+                count,
+                !of_nodes,
             )
+        }
+
+        fn equal_in(
+            &self,
+            of_nodes: bool,
+            key: &str,
+            value: &Cell,
+            nodes: usize,
+        ) -> Option<(Vec<u32>, bool)> {
+            let (order, kind) = self.order_for(of_nodes, key, nodes)?;
+            let compare = self.comparator(of_nodes, key, kind, value)?;
+            let lo = order
+                .order
+                .partition_point(|&p| compare(p) == Ordering::Less);
+            let hi = order
+                .order
+                .partition_point(|&p| compare(p) != Ordering::Greater);
+            Some((
+                ascending(&order.order[lo..hi], nodes),
+                order.order.len() == nodes,
+            ))
+        }
+        fn range_in(
+            &self,
+            of_nodes: bool,
+            key: &str,
+            range: &PropertyRange,
+            nodes: usize,
+        ) -> Option<(Vec<u32>, bool)> {
+            let (order, kind) = self.order_for(of_nodes, key, nodes)?;
+            let list = &order.order;
+            let (lo, hi) = match range {
+                PropertyRange::Lt(w) | PropertyRange::Ge(w) => {
+                    let below = self.comparator(of_nodes, key, kind, w)?;
+                    let at = list.partition_point(|&p| below(p) == Ordering::Less);
+                    if matches!(range, PropertyRange::Lt(_)) {
+                        (0, at)
+                    } else {
+                        (at, list.len())
+                    }
+                }
+                PropertyRange::Le(w) | PropertyRange::Gt(w) => {
+                    let upto = self.comparator(of_nodes, key, kind, w)?;
+                    let at = list.partition_point(|&p| upto(p) != Ordering::Greater);
+                    if matches!(range, PropertyRange::Le(_)) {
+                        (0, at)
+                    } else {
+                        (at, list.len())
+                    }
+                }
+                PropertyRange::StartsWith(prefix) => {
+                    if kind != Kind::Str {
+                        return None;
+                    }
+                    let column = self.content?.side(of_nodes).column(key)?;
+                    let maps = self.rows?;
+                    let rows = if of_nodes { &maps.nodes } else { &maps.edges };
+                    let text = |p: u32| match column.cell(rows[p as usize] as usize) {
+                        Some(Stored::Str(s)) => s,
+                        _ => "",
+                    };
+                    // Strings that start with the prefix are consecutive in byte order, from the first that is not below it.
+                    let lo = list.partition_point(|&p| text(p) < prefix.as_str());
+                    let n = list[lo..].partition_point(|&p| text(p).starts_with(prefix.as_str()));
+                    (lo, lo + n)
+                }
+            };
+            Some((ascending(&list[lo..hi], nodes), list.len() == nodes))
+        }
+        fn seek_possible_in(
+            &self,
+            of_nodes: bool,
+            key: &str,
+            probe: arqlet_query::SeekProbe<'_>,
+            nodes: usize,
+        ) -> bool {
+            // The conditions of `order_of` and `comparator`, without building the index or reading a position (#411).
+            let (Some(content), Some(maps)) = (self.content, self.rows) else {
+                return false;
+            };
+            let held = if of_nodes {
+                maps.nodes.len()
+            } else {
+                maps.edges.len()
+            };
+            if content.loaded.is_some() || held != nodes {
+                return false;
+            }
+            let Some(kind) = content.side(of_nodes).column(key).and_then(|c| c.kind()) else {
+                return false;
+            };
+            use crate::content::Kind;
+            match probe {
+                arqlet_query::SeekProbe::Order(_) => true,
+                arqlet_query::SeekProbe::Property(_, v) => {
+                    matches!(
+                        (kind, v),
+                        (Kind::Int, Cell::Int(_))
+                            | (Kind::Str, Cell::String(_))
+                            | (Kind::Bool, Cell::Bool(_))
+                    ) || matches!((kind, v), (Kind::Float, Cell::Float(w)) if !w.is_nan())
+                }
+                arqlet_query::SeekProbe::Range(_, arqlet_query::PropertyRange::StartsWith(_)) => {
+                    kind == Kind::Str
+                }
+                arqlet_query::SeekProbe::Range(_, r) => {
+                    use arqlet_query::PropertyRange as R;
+                    let (R::Lt(w) | R::Le(w) | R::Gt(w) | R::Ge(w)) = r else {
+                        return false;
+                    };
+                    matches!(
+                        (kind, w),
+                        (Kind::Int, Cell::Int(_))
+                            | (Kind::Str, Cell::String(_))
+                            | (Kind::Bool, Cell::Bool(_))
+                    ) || matches!((kind, w), (Kind::Float, Cell::Float(x)) if !x.is_nan())
+                }
+                _ => false,
+            }
         }
     }
     /// The positions of a slice of an index, ascending: sorted, or read off a bitmap when the slice is a good part of the nodes.
@@ -1644,18 +1794,7 @@ fn answer_on(
             self.read(false, self.row(false, Some(position), id), key)
         }
         fn node_equal(&self, key: &str, value: &Cell, nodes: usize) -> Option<(Vec<u32>, bool)> {
-            let (order, kind) = self.order(key, nodes)?;
-            let compare = self.comparator(key, kind, value)?;
-            let lo = order
-                .order
-                .partition_point(|&p| compare(p) == Ordering::Less);
-            let hi = order
-                .order
-                .partition_point(|&p| compare(p) != Ordering::Greater);
-            Some((
-                ascending(&order.order[lo..hi], nodes),
-                order.order.len() == nodes,
-            ))
+            self.equal_in(true, key, value, nodes)
         }
         fn node_range(
             &self,
@@ -1663,44 +1802,7 @@ fn answer_on(
             range: &PropertyRange,
             nodes: usize,
         ) -> Option<(Vec<u32>, bool)> {
-            let (order, kind) = self.order(key, nodes)?;
-            let list = &order.order;
-            let (lo, hi) = match range {
-                PropertyRange::Lt(w) | PropertyRange::Ge(w) => {
-                    let below = self.comparator(key, kind, w)?;
-                    let at = list.partition_point(|&p| below(p) == Ordering::Less);
-                    if matches!(range, PropertyRange::Lt(_)) {
-                        (0, at)
-                    } else {
-                        (at, list.len())
-                    }
-                }
-                PropertyRange::Le(w) | PropertyRange::Gt(w) => {
-                    let upto = self.comparator(key, kind, w)?;
-                    let at = list.partition_point(|&p| upto(p) != Ordering::Greater);
-                    if matches!(range, PropertyRange::Le(_)) {
-                        (0, at)
-                    } else {
-                        (at, list.len())
-                    }
-                }
-                PropertyRange::StartsWith(prefix) => {
-                    if kind != Kind::Str {
-                        return None;
-                    }
-                    let column = self.content?.side(true).column(key)?;
-                    let rows = &self.rows?.nodes;
-                    let text = |p: u32| match column.cell(rows[p as usize] as usize) {
-                        Some(Stored::Str(s)) => s,
-                        _ => "",
-                    };
-                    // Strings that start with the prefix are consecutive in byte order, from the first that is not below it.
-                    let lo = list.partition_point(|&p| text(p) < prefix.as_str());
-                    let n = list[lo..].partition_point(|&p| text(p).starts_with(prefix.as_str()));
-                    (lo, lo + n)
-                }
-            };
-            Some((ascending(&list[lo..hi], nodes), list.len() == nodes))
+            self.range_in(true, key, range, nodes)
         }
         fn node_seek_possible(
             &self,
@@ -1708,44 +1810,37 @@ fn answer_on(
             probe: arqlet_query::SeekProbe<'_>,
             nodes: usize,
         ) -> bool {
-            // The conditions of `order_of` and `comparator`, without building the index or reading a position (#411).
-            let (Some(content), Some(maps)) = (self.content, self.rows) else {
-                return false;
+            self.seek_possible_in(true, key, probe, nodes)
+        }
+        fn edge_equal(&self, key: &str, value: &Cell, edges: usize) -> Option<(Vec<u32>, bool)> {
+            self.equal_in(false, key, value, edges)
+        }
+        fn edge_range(
+            &self,
+            key: &str,
+            range: &PropertyRange,
+            edges: usize,
+        ) -> Option<(Vec<u32>, bool)> {
+            self.range_in(false, key, range, edges)
+        }
+        fn edge_order(&self, key: &str, edges: usize) -> Option<std::sync::Arc<NodeOrder>> {
+            self.order_for(false, key, edges).map(|(order, _)| order)
+        }
+        fn edge_seek_possible(
+            &self,
+            key: &str,
+            probe: arqlet_query::SeekProbe<'_>,
+            edges: usize,
+        ) -> bool {
+            // `Order` of an edge key is `edge_order`'s; the two seeks are the node ones' conditions over the edge column.
+            let probe = match probe {
+                arqlet_query::SeekProbe::EdgeProperty(k, v) => {
+                    arqlet_query::SeekProbe::Property(k, v)
+                }
+                arqlet_query::SeekProbe::EdgeRange(k, r) => arqlet_query::SeekProbe::Range(k, r),
+                other => other,
             };
-            if content.loaded.is_some() || maps.nodes.len() != nodes {
-                return false;
-            }
-            let Some(kind) = content.side(true).column(key).and_then(|c| c.kind()) else {
-                return false;
-            };
-            use crate::content::Kind;
-            match probe {
-                arqlet_query::SeekProbe::Order(_) => true,
-                arqlet_query::SeekProbe::Property(_, v) => {
-                    matches!(
-                        (kind, v),
-                        (Kind::Int, Cell::Int(_))
-                            | (Kind::Str, Cell::String(_))
-                            | (Kind::Bool, Cell::Bool(_))
-                    ) || matches!((kind, v), (Kind::Float, Cell::Float(w)) if !w.is_nan())
-                }
-                arqlet_query::SeekProbe::Range(_, arqlet_query::PropertyRange::StartsWith(_)) => {
-                    kind == Kind::Str
-                }
-                arqlet_query::SeekProbe::Range(_, r) => {
-                    use arqlet_query::PropertyRange as R;
-                    let (R::Lt(w) | R::Le(w) | R::Gt(w) | R::Ge(w)) = r else {
-                        return false;
-                    };
-                    matches!(
-                        (kind, w),
-                        (Kind::Int, Cell::Int(_))
-                            | (Kind::Str, Cell::String(_))
-                            | (Kind::Bool, Cell::Bool(_))
-                    ) || matches!((kind, w), (Kind::Float, Cell::Float(x)) if !x.is_nan())
-                }
-                _ => false,
-            }
+            self.seek_possible_in(false, key, probe, edges)
         }
         fn node_order(&self, key: &str, nodes: usize) -> Option<std::sync::Arc<NodeOrder>> {
             self.order(key, nodes).map(|(order, _)| order)

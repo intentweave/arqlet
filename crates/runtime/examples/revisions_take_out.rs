@@ -8,7 +8,6 @@
 //! imported into a `SharedSessionStore` session. `SAMPLES` (default 10) writes per measure. One JSON line per measure. Where the
 //! platform tells (macOS, `proc_pid_rusage`) each line carries the instructions retired and the cycles of the whole process per
 //! sample, which hold on a loaded machine where the times do not, and the 1-minute load average.
-use arqlet_model::Graph;
 use arqlet_runtime::shared_sessions::SharedSessionStore;
 use serde_json::{json, Value};
 use std::hint::black_box;
@@ -346,11 +345,11 @@ fn main() {
         collapsed_ids,
         options
     );
-    // The whole source graph is behind an `Arc` in the snapshot; a write beside the revision copies it once to change it.
+    // The whole source graph is chunked since #521 (d1): a write beside the revision copies the chunks it touches; this is the cost of a flat copy of it.
     if let Some(full) = snapshot.full_graph.as_ref() {
         let before = counters();
         let t = time(&|| {
-            black_box(Graph::clone(full));
+            black_box(full.to_graph());
         });
         let after = counters();
         parts.insert("full_graph_deep".into(), json!(t));
@@ -360,8 +359,8 @@ fn main() {
                 json!((b.0 - a.0) / reps as u64),
             );
         }
-        parts.insert("full_graph_nodes".into(), json!(full.nodes.len()));
-        parts.insert("full_graph_edges".into(), json!(full.edges.len()));
+        parts.insert("full_graph_nodes".into(), json!(full.nodes().len()));
+        parts.insert("full_graph_edges".into(), json!(full.edges().len()));
     }
     let mut line = json!({"size": n, "measure": "snapshot_copy", "wholeMsP50": whole, "partsMsP50": parts,
         "viewNodes": snapshot.graph.nodes.len(), "viewEdges": snapshot.graph.edges.len(),

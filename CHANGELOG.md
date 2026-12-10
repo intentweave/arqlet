@@ -21,6 +21,26 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `apply: true` and with `apply: false` plus `change`, with a ratchet. New [ADR 0021 addendum](docs/adr/0021-addendum-cypher-writes.md) (proposed): the subset, the
   mapping, the semantics, determinism, limits, the deployment modes, and nine open questions (decided 2026-12-10: the counter rule; `MERGE` with openCypher semantics, first on `id` and simple property patterns with index seeks; `RETURN` after writes stays refused until the overlay store, built with `MERGE`; none of the last two built). The request and answer shape are unchanged; the one changed answer is the `propertiesSet` of a `SET n.k = null` on an absent key (1 before, now 0).
   Not built: `MERGE`, `RETURN` after writes, label sets, `queryWrite` in the query-only module.
+- **Structural sharing between revisions: baseline and design (#521, provisional; no behaviour change).** Measured
+  (`benchmarks/results/structural-sharing-baseline-20261210.md`): by default every write on a shared session copies the source graph
+  (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
+  (chunks of 1 024 behind `Arc`, serialized as a plain list), wired into nothing; ADR 0041 section 11 holds the design, the cost model
+  and the step plan. Examples `structural_sharing_baseline` and `chunked_cost`.
+- **Query: edge property seeks (#539, ADR 0021 addendum, provisional).** `PayloadSource` gains `edge_equal`, `edge_range`, `edge_order` and `edge_seek_possible`
+  (defaults: none, so existing sources behave as before); `ModelStore` and the runtime session's source use them, with the same lazy build, invalidation and
+  memory accounting as the node indexes. A pattern of one relationship with an equality, `IN`, range or `STARTS WITH` condition on a payload key and no anchored end
+  starts from the edges the index names instead of walking every node; rows and their order are those of the scan. Not offered under on-demand loading (#278), in
+  partial runs, inside `EXISTS` or under a first-k cap; `explain` says `edge seek on ...`. Measured (Apple M3, release, load about 120, ~0.1% selectivity): 1M edges,
+  `since = 7`: 2.50M steps and 1157 ms before, 3004 steps and 0.7 ms after; `> 998`: 2.50M steps and 1264 ms, 2845 steps and 0.76 ms
+  (`benchmarks/results/edge-seek-20261210.md`).
+- **Query: list predicates and path predicates on `shortestPath` (#518, ADR 0021 addendum, provisional).** `all`, `any`, `none` and `single` over a list with
+  openCypher's three-valued logic (null list: null; a null among the values: null unless every reading of it agrees). In the `WHERE` of a `shortestPath` or
+  `allShortestPaths` pattern, `all(...)` and `none(...)` over `relationships(p)`, `nodes(p)` or the relationship variable, with a predicate that reads only its
+  element, are applied during the search: the answer is the shortest path among those that pass (it can be longer than the shortest of all; before, the first shortest path
+  was chosen and the row dropped when it failed). Other path predicates (`any`, `single`, an index into `nodes(p)`, ...): `shortestPath` keeps the first of its shortest
+  paths that passes (before, it lost the row when its first tie failed); `allShortestPaths` was already exact. Queries without these forms answer as before (the support matrix's
+  steps are unchanged). Tests `path_predicates.rs` (random multigraphs against a reference), oracle cases `lp-*` and `pathp-*`, ratchet 327 to 354.
+
 - **Overviews: the containment lens mode (#530, ADR 0034 section 13, provisional, opt-in).** `options.containment: true` or `{split: N}` (a lens's `options` or a
   request's; `OverviewLayoutOptions.containment`) makes the overview hierarchy the canonical containment: communities divide only a container with more
   than `split` children (`true` and `{}`: none, the request's `nodeBudget` plays no part, so one lens divides the same way for every budget), and a graph without any containment as `communities` says; detected communities nest
