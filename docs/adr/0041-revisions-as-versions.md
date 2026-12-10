@@ -880,6 +880,20 @@ modes unchanged. The steps refine (d) and (e) of section 8.
    `bounded_tests.rs` (in place against copying) on every patch kind of #477; byte-identical answers; `write_beside` and
    `structural_sharing_baseline` show a bounded `change` beside a held revision at O(change): the bar is the take-out's 5 ms
    (deferred) and 144 ms (with layout) at 1M, with `stage.whole` gone from the phases.
+   **Done (2026-12-10, `benchmarks/results/structural-sharing-d1-20261210.md`), with one gate open.** `arqlet_model::SourceGraph`
+   (`crates/model/src/source.rs`: `rest` = a `Graph` without nodes and edges, two `ChunkedVec`s, and a lazily made flat `Arc<Graph>` for
+   readers) is `Snapshot::full_graph` of bounded sessions; unbounded sessions and the view's `Graph` are unchanged (A, D); snapshots
+   and answers serialize as before. `bounded::plan` reads it through `Src`, `bounded::apply` builds the next revision beside the
+   previous one (the undo log is gone: the stash holds the previous revision), `refresh_view` and `select_added` read by position, and
+   a write validates only what it touches (`plan`, E; whole-graph `validate` stays for import and load). **Removals renumber in O(N)**
+   in `ChunkedVec::take_sorted` (chunks before the first removed position stay shared, the rest are rebuilt; moved out of unshared
+   chunks, cloned out of shared ones: decision C) and in the existing `Table::renumbered` (not new; the id tables renumber as before). The cost of a removal is not measured at this step. The memory estimate counts the chunks of `full_graph` always, and its flat form only when that form is not the shared graph (after `SourceGraph::from_arc` the flat form is the shared graph and the chunks are a separate copy; the first version skipped them); views share the source's chunked graph (they copied it with `from_arc` before, which the first estimate hid); retained stagings count their `whole` chunks (conservatively, all of them, though some are shared with the live revision). At 1M with no query index kept: a deferred `change`
+   835 to 6.7 ms (6.9e9 to 5.3e7 instructions), with a reader holding the revision 723 to 6.6 ms; with layout 1 001 to 146 ms;
+   `stage.whole` in none of the phases; reads unchanged (0.024 ms). Gates held: stream twins and a held-reader twin, 15 default
+   fingerprints identical, platform parity digests byte-identical to the previous revision. **Open:** with a query index kept
+   (any earlier read), `QueryCache::carry` needs the flat form of the new revision, so each write still makes an O(N) copy (4.7e9
+   instructions, 229 ms at 1M, against 6.9e9 and 737 ms before): the query store has to read chunks first (belongs to (d2)'s "query
+   scan"), and a revision that was read through `whole_graph()` holds the flat form beside the chunks (about one more copy).
 3. **(d2) Per-access cost gate** (section 8): `validate`, the index build, a query scan and the view restriction on the chunked source,
    native and WASM, K = 1 024 against 4 096; section 10, decision 6, settled.
 4. **(d3) Id tables and tombstones:** the tail compaction rule, removals without renumbering, `GraphIds` by stamp. Gate: id-table tests,
