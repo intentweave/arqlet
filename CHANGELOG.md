@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Structural sharing (d2): the query index reads the chunked source (#521, provisional).** A write on a session that keeps a query
+  index no longer builds the flat graph: at 1M a deferred write goes from 4.8e9 to 1.3e8 instructions, a write with layout from 6.7e9 to
+  2.2e9 (`benchmarks/results/structural-sharing-d2-20261210.md`, under load; instructions are the primary figure). New public items:
+  `arqlet_model::GraphRead` (provisional: methods may still be added), `GraphRef`, `Whole`, `Snapshot::whole` and `Snapshot::whole_ref`,
+  `ChunkedVec::iter_from`, `arqlet_layout::has_bus_nodes`. `ModelIndex`, `ModelStore<'a, G = Graph>` and the functions of
+  `arqlet-query-model` and `arqlet-query-json` (`run`, `write`, `run_indexed`, `ModelStore::new`, `ModelIndex::new`, `fits`,
+  `apply_patch`) take `&impl GraphRead`: source-compatible for callers passing `&Graph`, but not for code that coerces them to a
+  `fn(&Graph, ..)` pointer or names them with a turbofish. Answers, fingerprints and platform parity are unchanged.
 - **Structural sharing between revisions: baseline and design (#521, provisional; no behaviour change).** Measured
   (`benchmarks/results/structural-sharing-baseline-20261210.md`): by default every write on a shared session copies the source graph
   (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`

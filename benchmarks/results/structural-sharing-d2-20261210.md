@@ -18,7 +18,7 @@ back to back per size. The default-fingerprint check was made at a load below 10
 `reads`, `details`, `trace` and `neighbourhood` no longer make the whole-graph form to find out whether buses are nodes; the
 `payload` content check reads through `GraphRef`. A write with a kept index no longer makes the flat form.
 
-Writes (p50 ms, instructions per write; `change` of one node and one edge or a deferred `patch`; "held" = a reader holds the
+Writes (p50 ms, mean instructions per write; `change` of one node and one edge or a deferred `patch`; "held" = a reader holds the
 revision; "indexed" = a read made the session keep its query index):
 
 | write | 100k before | 100k after | 1M before | 1M after |
@@ -75,7 +75,7 @@ property probe 9 % to 36 % (23.6 against 32.2; 59 against 66); the edge scan 40 
 (26.6 against 24.5; 54.6 against 60.0). The flat node scan (2.9 ns) and label probe (2.3 ns) came out slower than the chunked ones
 (0.9 and 1.35 ns) in every run, which this driver does not explain (the flat variant runs first on a fresh heap). The WASM engine
 was not changed: the random-access cost there is of the order of the +2 % to +40 % above, which decision F accepted
-("if the (d2) gate confirms it": native confirms it at +2 % to +20 % for the operations a query does; WASM is higher for
+("if the (d2) gate confirms it": native confirms it at +2 % to +21 % for seeks, expansions and probes, with full scans at +20 % (nodes) and +69 % (edges); WASM is higher for
 expansions). Section 10, decision 6 (keep unchunked tables in WASM only if measurably faster): recommendation: not adopted (no
 unchunked variant for WASM), because the write path wins 36 times at 1M while a query's expansion costs 14 % to 31 % more
 in WASM; the owner decides.
