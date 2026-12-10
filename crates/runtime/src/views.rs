@@ -645,13 +645,21 @@ impl Source {
                 // The live graph: nothing beside the source's own.
                 continue;
             }
-            kept += staged.source.nodes.len();
+            // Conservative: all of `whole`'s nodes and chunks count, though some are shared with the live revision.
+            kept += staged
+                .whole
+                .as_ref()
+                .map_or(staged.source.nodes.len(), |w| w.nodes().len());
             if cut || kept > self.staging_keep_nodes {
                 cut = true;
                 written.staged = None;
                 written.staged_bytes = 0;
             } else if written.staged_bytes == 0 {
-                written.staged_bytes = crate::memory::graph(&staged.source);
+                written.staged_bytes = crate::memory::graph(&staged.source)
+                    + staged
+                        .whole
+                        .as_ref()
+                        .map_or(0, |w| crate::memory::source_graph(w));
             }
         }
     }
@@ -1390,11 +1398,27 @@ impl View {
             limit as usize,
             &options,
         )?;
+        // The view's whole graph is the source's chunked graph, not the copy `from_arc` made of the shared one.
+        let share = |snapshot: &mut Snapshot| {
+            if let (Some(own), Some(theirs)) = (
+                snapshot.full_graph.as_mut(),
+                source
+                    .owner
+                    .snapshot_ref()
+                    .and_then(|s| s.full_graph.as_ref()),
+            ) {
+                if Arc::ptr_eq(own.flat(), graph) && Arc::ptr_eq(theirs.flat(), graph) {
+                    *own = theirs.clone();
+                }
+            }
+        };
         if defer {
-            let (snapshot, initial) = crate::defer_prepared(prepared);
+            let (mut snapshot, initial) = crate::defer_prepared(prepared);
+            share(&mut snapshot);
             return Ok((snapshot, Some(initial), id));
         }
-        let (snapshot, _) = crate::layout_prepared_keeping(prepared).map_err(|(e, _)| e)?;
+        let (mut snapshot, _) = crate::layout_prepared_keeping(prepared).map_err(|(e, _)| e)?;
+        share(&mut snapshot);
         Ok((snapshot, None, id))
     }
 
@@ -1421,7 +1445,11 @@ impl View {
             return self.lens_heap(source);
         }
         let graph = source.owner.snapshot_ref().and_then(|s| s.whole_arc());
-        self.session.heap_estimate_beside(graph)
+        let full = source
+            .owner
+            .snapshot_ref()
+            .and_then(|s| s.full_graph.as_ref());
+        self.session.heap_estimate_beside(graph, full)
             + self
                 .state
                 .edits
@@ -1655,8 +1683,14 @@ impl View {
         }
         let touch = Touch::of(snapshot, &patches);
         if !touch.any {
-            self.session
-                .adopt_whole_graph(graph.clone(), source.omitted());
+            self.session.adopt_whole_graph(
+                graph.clone(),
+                source
+                    .owner
+                    .snapshot_ref()
+                    .and_then(|s| s.full_graph.as_ref()),
+                source.omitted(),
+            );
             self.graph_id = source.graph_version;
             return Ok(("none", 0, 0));
         }
@@ -1743,8 +1777,14 @@ impl View {
         };
         crate::patch::patched_view_acceptable(&before, &after, changed_edges)?;
         self.mark = Some(after);
-        self.session
-            .adopt_whole_graph(graph.clone(), source.omitted());
+        self.session.adopt_whole_graph(
+            graph.clone(),
+            source
+                .owner
+                .snapshot_ref()
+                .and_then(|s| s.full_graph.as_ref()),
+            source.omitted(),
+        );
         self.graph_id = source.graph_version;
         self.patched = self.patched.saturating_add(drift);
         Ok(("patch", patches.len(), shared.iter().flatten().count()))

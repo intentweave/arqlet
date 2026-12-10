@@ -48,6 +48,28 @@ are gone; the flat copy remains). So the **step's gate holds for sessions that d
 ones that do. Closing it needs the query store to read chunks (the ADR's (d2) gate names "a query scan" on the chunked source), or the
 carry to be deferred until the flat form is wanted. Not done here.
 
+## Not measured: removals (decision C)
+
+Every write here adds or changes a node and an edge. The cost of a **removal** (the O(N) renumber of `ChunkedVec::take_sorted`, which
+rebuilds every chunk behind the first removed position and clones those another revision holds, and the existing `Table::renumbered`)
+is not measured; the twin tests cover its correctness only. A 100k removal row was not added: the load average was above 50 when this
+was fixed (other builds on the machine), so a timing would say little.
+
+## Memory estimate after review
+
+The review found that `heap_estimate` skipped the chunks of `full_graph` whenever its flat form was the shared graph. That is the
+`SourceGraph::from_arc` (copy fallback) case, where the chunks are a separate deep copy, so their bytes went uncounted. Fixed: the
+chunks are always counted (`memory::source_graph_beside`), the flat form only when it is not the shared graph; the `memory` operation's
+`fullGraph` part uses the same. Retained stagings (`keep_stagings`) now count the nodes and bytes of `Staged.whole` (all its chunks,
+conservatively: the part shared with the live revision is not subtracted), so the `staging_keep_nodes` limit bounds retained history again.
+Counting the chunks exposed a real cost in the first version of d1: a **view** opened or caught up from the source made its own
+chunked whole graph with `SourceGraph::from_arc` (a deep copy of every node and edge, O(N) per view), which the old estimate hid
+(`a_view_costs_far_less_than_its_source` failed at 7 to 10 times a view's weight). Fixed: `View::draw` and `adopt_whole_graph` take
+the source's `Arc<SourceGraph>` when its flat form is the graph they were given, so a view shares the chunks (the estimate counts
+them once, with the source: `heap_estimate_beside(shared, shared_full)`). Not re-measured here: view-open times and the timings above
+were taken before this fix.
+The numbers above are timings and instructions and are not affected.
+
 ## Reads (to catch the access cost)
 
 Twenty reads (`neighbourhood`) after each write, and reads alone (300, after one write):

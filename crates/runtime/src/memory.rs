@@ -50,6 +50,16 @@ pub fn graph(g: &Graph) -> usize {
 /// The heap of a chunked whole graph (#521): its small fields, its chunks (a chunk is allocated for `CHUNK` entries) and every string in
 /// them, and the flat form when it has been made. Chunks that another revision shares are counted here as well.
 pub fn source_graph(g: &arqlet_model::SourceGraph) -> usize {
+    source_graph_beside(g, None)
+}
+
+/// The heap of a chunked source graph whose flat form may be `shared` (counted elsewhere): the chunks are always counted (a
+/// flat form made by `SourceGraph::from_arc` is the shared graph, the chunks are a separate copy), the flat form only when it
+/// is not that graph.
+pub fn source_graph_beside(
+    g: &arqlet_model::SourceGraph,
+    shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+) -> usize {
     let node_strings: usize = g
         .nodes()
         .iter()
@@ -70,7 +80,11 @@ pub fn source_graph(g: &arqlet_model::SourceGraph) -> usize {
         + g.edges().chunk_count() * chunk * size_of::<arqlet_model::Edge>()
         + g.edges().spine_bytes()
         + edge_strings
-        + if g.has_flat() { graph(g.flat()) } else { 0 }
+        + if g.has_flat() && !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, g.flat())) {
+            graph(g.flat())
+        } else {
+            0
+        }
 }
 
 /// The heap of a graph that may share its edges with `other` (a structure's view shares the source graph's list, #263):
@@ -320,4 +334,35 @@ pub fn with_adapter_heap_peak(
     }
     out.push('}');
     out
+}
+
+#[cfg(test)]
+mod source_graph_tests {
+    use super::*;
+    use arqlet_model::{Graph, SourceGraph};
+    use std::sync::Arc;
+
+    fn make(n: usize) -> Graph {
+        let nodes: Vec<String> = (0..n)
+            .map(|i| format!("{{\"id\":\"n{i}\",\"kind\":\"k\",\"label\":\"l{i}\"}}"))
+            .collect();
+        serde_json::from_str(&format!("{{\"nodes\":[{}],\"edges\":[]}}", nodes.join(","))).unwrap()
+    }
+
+    /// After `from_arc` (the copy fallback) the flat form is the shared graph and the chunks are a separate copy: beside that graph
+    /// the chunks still count, the flat form does not.
+    #[test]
+    fn chunks_of_a_from_arc_source_count_beside_the_shared_flat_graph() {
+        let shared = Arc::new(make(500));
+        let source = SourceGraph::from_arc(shared.clone());
+        assert!(source.has_flat());
+        let alone = source_graph(&source);
+        let beside = source_graph_beside(&source, Some(&shared));
+        assert_eq!(alone - beside, graph(&shared));
+        // The chunks (a copy of the nodes) weigh about what the flat nodes do: nothing like zero.
+        assert!(beside > graph(&shared) / 2, "{beside}");
+        // Another graph is not the flat form: counted.
+        let other = Arc::new(make(1));
+        assert_eq!(source_graph_beside(&source, Some(&other)), alone);
+    }
 }

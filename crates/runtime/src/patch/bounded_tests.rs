@@ -299,10 +299,18 @@ fn a_write_refused_after_the_edit_leaves_a_bounded_session_as_it_was() {
         assert_eq!(s.run_value(&warm)["ok"], true);
         untouched.run_value(&warm);
         let before = state(&mut s);
+        let weight = (s.heap_estimate(), s.heap_estimate_fresh());
         let taken = crate::patch::bounded_edits();
         crate::patch::refuse_next_in_place_after_edit();
         let refused = s.run_value(&request);
         assert_eq!(refused["ok"], false, "{request}: {refused}");
+        // The weight (the id tables included) is as it was, and the tables describe the graph.
+        assert_eq!(
+            (s.heap_estimate(), s.heap_estimate_fresh()),
+            weight,
+            "{request}: heap estimate"
+        );
+        s.verify_graph_ids().unwrap();
         assert_eq!(
             crate::patch::bounded_edits(),
             taken + 1,

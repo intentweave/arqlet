@@ -887,7 +887,7 @@ modes unchanged. The steps refine (d) and (e) of section 8.
    previous one (the undo log is gone: the stash holds the previous revision), `refresh_view` and `select_added` read by position, and
    a write validates only what it touches (`plan`, E; whole-graph `validate` stays for import and load). **Removals renumber in O(N)**
    in `ChunkedVec::take_sorted` (chunks before the first removed position stay shared, the rest are rebuilt; moved out of unshared
-   chunks, cloned out of shared ones: decision C) and in `Table::renumbered`. At 1M with no query index kept: a deferred `change`
+   chunks, cloned out of shared ones: decision C) and in the existing `Table::renumbered` (not new; the id tables renumber as before). The cost of a removal is not measured at this step. The memory estimate counts the chunks of `full_graph` always, and its flat form only when that form is not the shared graph (after `SourceGraph::from_arc` the flat form is the shared graph and the chunks are a separate copy; the first version skipped them); views share the source's chunked graph (they copied it with `from_arc` before, which the first estimate hid); retained stagings count their `whole` chunks (conservatively, all of them, though some are shared with the live revision). At 1M with no query index kept: a deferred `change`
    835 to 6.7 ms (6.9e9 to 5.3e7 instructions), with a reader holding the revision 723 to 6.6 ms; with layout 1 001 to 146 ms;
    `stage.whole` in none of the phases; reads unchanged (0.024 ms). Gates held: stream twins and a held-reader twin, 15 default
    fingerprints identical, platform parity digests byte-identical to the previous revision. **Open:** with a query index kept

@@ -241,6 +241,24 @@ mod tests {
 
     type C = ChunkedVec<String, 4>;
 
+    #[test]
+    fn take_sorted_removes_the_first_and_the_last_position_in_one_call() {
+        for n in [2, 3, 4, 5, 8, 9, 13] {
+            let list = strings(n);
+            let mut c = C::from_vec(list.clone());
+            let kept = c.clone();
+            let taken = c.take_sorted(&[0, n - 1]);
+            assert_eq!(
+                taken,
+                vec![(0, list[0].clone()), (n - 1, list[n - 1].clone())]
+            );
+            assert_eq!(c.len(), n - 2);
+            assert_eq!(c.to_vec(), list[1..n - 1].to_vec(), "n = {n}");
+            // The clone made before is untouched.
+            assert_eq!(kept.to_vec(), list);
+        }
+    }
+
     fn strings(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("v{i}")).collect()
     }

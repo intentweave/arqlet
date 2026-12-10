@@ -462,6 +462,7 @@ impl EngineSession {
     pub(crate) fn adopt_whole_graph(
         &mut self,
         graph: std::sync::Arc<arqlet_model::Graph>,
+        full: Option<&std::sync::Arc<arqlet_model::SourceGraph>>,
         omitted: usize,
     ) {
         let Some(snapshot) = self.snapshot.as_mut() else {
@@ -470,9 +471,11 @@ impl EngineSession {
         snapshot.omitted_unresolved_edges = omitted;
         if snapshot.full_graph.is_some() {
             snapshot.source_bounded = Some(graph.nodes.len());
-            snapshot.full_graph = Some(std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(
-                graph,
-            )));
+            // The source's chunked graph when it is the one `graph` is the flat form of (shared, not copied).
+            snapshot.full_graph = Some(match full {
+                Some(full) if std::sync::Arc::ptr_eq(full.flat(), &graph) => full.clone(),
+                _ => std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(graph)),
+            });
         } else {
             snapshot.source_graph = Some(graph);
             if snapshot.structure.is_some() {
@@ -530,8 +533,9 @@ impl EngineSession {
     pub(crate) fn heap_estimate_beside(
         &self,
         shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+        shared_full: Option<&std::sync::Arc<arqlet_model::SourceGraph>>,
     ) -> usize {
-        self.heap_estimate_rest_beside(shared) + self.query_cache.heap_bytes_unshared()
+        self.heap_estimate_rest_beside(shared, shared_full) + self.query_cache.heap_bytes_unshared()
     }
 
     /// Provisional (#488): the parts of a lens view's session beside its source's graph, by name: the overview session's
@@ -539,11 +543,13 @@ impl EngineSession {
     pub(crate) fn lens_heap_parts(
         &self,
         shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+        shared_full: Option<&std::sync::Arc<arqlet_model::SourceGraph>>,
     ) -> Vec<(&'static str, usize)> {
         let mut parts = self.overview.heap_parts_beside(shared);
         parts.push((
             "snapshotAndRest",
-            self.heap_estimate_rest_beside(shared) - self.overview.heap_estimate_beside(shared),
+            self.heap_estimate_rest_beside(shared, shared_full)
+                - self.overview.heap_estimate_beside(shared),
         ));
         parts.push(("queryCache", self.query_cache.heap_bytes_unshared()));
         parts
@@ -1850,13 +1856,14 @@ impl EngineSession {
 
     /// The parts of `heap_estimate` that only a request that is not `reads_only` changes.
     fn heap_estimate_rest(&self) -> usize {
-        self.heap_estimate_rest_beside(None)
+        self.heap_estimate_rest_beside(None, None)
     }
 
     /// `heap_estimate_rest`, leaving out the whole graph `shared` (a view's weight beside its source's, ADR 0033 step 2).
     fn heap_estimate_rest_beside(
         &self,
         shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+        shared_full: Option<&std::sync::Arc<arqlet_model::SourceGraph>>,
     ) -> usize {
         use crate::memory;
         let is_shared = |g: &std::sync::Arc<arqlet_model::Graph>| {
@@ -1878,12 +1885,14 @@ impl EngineSession {
             if s.source_graph.is_some() {
                 total += memory::graph(&s.graph);
             }
+            // The chunks of the whole graph count unless this very chunked graph is the source's (a view that shares it). A flat form
+            // that is the shared graph does not hold the chunks: after `from_arc` they are a copy, and count.
             if let Some(full) = s
                 .full_graph
                 .as_ref()
-                .filter(|f| !(f.has_flat() && is_shared(f.flat())))
+                .filter(|f| !shared_full.is_some_and(|x| std::sync::Arc::ptr_eq(x, f)))
             {
-                total += memory::source_graph(full);
+                total += memory::source_graph_beside(full, shared);
             }
             if let Some(structure) = &s.structure {
                 let shared = s
@@ -1925,7 +1934,10 @@ impl EngineSession {
             parts.insert("sourceGraph".into(), json!(memory::graph(source)));
             // Provisional (#349): the whole graph of a bounded import, beside the selection the view is derived from.
             if let Some(full) = &s.full_graph {
-                parts.insert("fullGraph".into(), json!(memory::source_graph(full)));
+                parts.insert(
+                    "fullGraph".into(),
+                    json!(memory::source_graph_beside(full, s.source_graph.as_ref())),
+                );
             }
             if s.source_graph.is_some() {
                 parts.insert("viewGraph".into(), json!(memory::graph(&s.graph)));
