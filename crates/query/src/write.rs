@@ -230,6 +230,8 @@ pub fn build_change(
     let mut created_nodes: BTreeSet<String> = BTreeSet::new();
     let mut created_edges: BTreeSet<String> = BTreeSet::new();
     let (mut next_node, mut next_edge) = (0usize, 0usize);
+    // Whether a key has a value after the last `SET` of this change on it (a `SET` follows the ones before it).
+    let mut last_set: BTreeMap<(Element, String, String), bool> = BTreeMap::new();
     // Per row: the id of each node the row's CREATE steps made (indexed by the n-th CreateNode step).
     for row in &rows {
         if change.nodes.len() + change.edges.len() + change.sets.len() > max_writes {
@@ -313,31 +315,64 @@ pub fn build_change(
                     });
                 }
                 WriteStep::SetProperty { target, key, value } => {
-                    let (element, id) = match target {
-                        Target::Column(c) => match &row[*c] {
-                            Value::Node(n) => (Element::Node, node_id(store, *n)?),
-                            Value::Edge(e) => (Element::Edge, edge_id(store, *e)?),
-                            Value::Null => continue, // SET on a null (an unmatched OPTIONAL MATCH) does nothing
-                            other => {
-                                return Err(QueryError::runtime(format!(
-                                    "SET needs a node or a relationship, not a {}",
-                                    other.kind()
-                                )))
+                    // `held`: whether the element has a value for the key before this step (the store's, or what an earlier
+                    // step of this change left).
+                    let (element, id, held) =
+                        match target {
+                            Target::Column(c) => match &row[*c] {
+                                Value::Node(n) => (
+                                    Element::Node,
+                                    node_id(store, *n)?,
+                                    !store.node_property(*n, key).is_null(),
+                                ),
+                                Value::Edge(e) => (
+                                    Element::Edge,
+                                    edge_id(store, *e)?,
+                                    !store.edge_property(*e, key).is_null(),
+                                ),
+                                Value::Null => continue, // SET on a null (an unmatched OPTIONAL MATCH) does nothing
+                                other => {
+                                    return Err(QueryError::runtime(format!(
+                                        "SET needs a node or a relationship, not a {}",
+                                        other.kind()
+                                    )))
+                                }
+                            },
+                            Target::Created(k) => {
+                                let id = made_by_step(&made, *k)?;
+                                let held =
+                                    change.nodes.iter().rev().find(|n| n.id == id).is_some_and(
+                                        |n| {
+                                            n.props.contains_key(key)
+                                                || key == "label"
+                                                || (key == "parentId" && n.parent_id.is_some())
+                                        },
+                                    );
+                                (Element::Node, id, held)
                             }
-                        },
-                        Target::Created(k) => (Element::Node, made_by_step(&made, *k)?),
-                    };
+                        };
                     if key == "id" {
                         return Err(QueryError::unsupported(
                             "SET n.id: an id names the element and never changes (delete and create instead)",
                         ));
+                    }
+                    let held = match last_set.get(&(element, id.clone(), key.clone())) {
+                        Some(&known) => known,
+                        None => held,
+                    };
+                    let value = row[*value].clone();
+                    last_set.insert((element, id.clone(), key.clone()), !value.is_null());
+                    // As in Neo4j: removing a key the element does not have (`REMOVE n.k`, `SET n.k = null`) counts nothing and
+                    // changes nothing; every other assignment counts, also one that leaves the value as it was.
+                    if value.is_null() && !held {
+                        continue;
                     }
                     change.counters.properties_set += 1;
                     change.sets.push(PropertySet {
                         element,
                         id,
                         key: key.clone(),
-                        value: row[*value].clone(),
+                        value,
                     });
                 }
                 WriteStep::Delete { target, detach } => match &row[*target] {

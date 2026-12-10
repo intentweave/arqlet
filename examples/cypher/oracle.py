@@ -1092,6 +1092,9 @@ class WGraph:
         self.c["relationshipsCreated"] += 1
 
     def set_node(self, nid, key, value):
+        # Neo4j's rule: removing a key the element does not have counts nothing; every other assignment counts.
+        if value is None and (nid not in self.nodes or self.nodes[nid].get(key) is None):
+            return
         self.c["propertiesSet"] += 1
         if nid not in self.nodes:  # removed by this query: counted, leaves nothing
             return
@@ -1101,6 +1104,8 @@ class WGraph:
             self.nodes[nid][key] = value
 
     def set_edge(self, eid, key, value):
+        if value is None and (eid not in self.edges or self.edges[eid]["props"].get(key) is None):
+            return
         self.c["propertiesSet"] += 1
         if eid not in self.edges:
             return
@@ -1146,7 +1151,8 @@ class WGraph:
             rest = {k: v for k, v in e["props"].items() if k not in VIRTUAL}
             if rest:
                 content["edges"][e["id"]] = rest
-        return {"nodes": nodes, "edges": edges, "content": content}
+        weights = {e["id"]: e["props"].get("weight", 1) for e in sorted(self.edges.values(), key=lambda e: e["id"])}  # the engine reads 1 for an edge without a weight
+        return {"nodes": nodes, "edges": edges, "content": content, "weights": weights}
 
 
 def write_cases():
@@ -1176,7 +1182,7 @@ def write_cases():
         assert w.delete_node("a", True)
 
     add("write-03", "small", "MATCH (n {id: 'a'}) DETACH DELETE n", "supported", c03, note="the self-loop counts once; the parallel pair counts twice; four edges go")
-    add("write-04", "small", "MATCH (n {id: 'a'}) DELETE n", "supported", error="runtime", note="a node with relationships needs DETACH, as in Cypher; the patch would remove them silently, so the lowering refuses")
+    add("write-04", "small", "MATCH (n {id: 'a'}) DELETE n", "supported", error="runtime", note="a node with relationships needs DETACH, as in Cypher; the patch would remove them silently, so the executor refuses")
 
     def c05(w):
         w.delete_edge("ab2")
@@ -1271,9 +1277,19 @@ def write_cases():
 
     add("write-28", "spike", "MATCH (p:Person) SET p.tmp = 1 REMOVE p.tmp", "supported", s09, payload=P, note="clauses apply in the order written, per row; the key is gone, eight assignments are counted")
 
+    def s10(w):
+        w.set_node("dee", "nokey", None)
+
+    add("write-29", "spike", "MATCH (p {id: 'dee'}) REMOVE p.nokey", "supported", s10, payload=P, note="REMOVE of a key the element does not have: nothing changes and nothing is counted (as in Neo4j; decided by the owner 2026-12-10, ADR 0021 addendum question 1); SET k = null on an absent key is the same")
+
+    def s11(w):
+        w.set_node("dee", "nokey", None)
+
+    add("write-34", "spike", "MATCH (p {id: 'dee'}) SET p.nokey = null", "supported", s11, payload=P, note="SET to null of an absent key: the same as REMOVE, nothing counted")
+
     add("write-30", "spike", "MATCH (p {id: 'dee'}) REMOVE p:Person", "supported", error="unsupported", payload=P, note="labels are the kind; label sets are #303")
     add("write-31", "spike", "MATCH (p {id: 'dee'}) MERGE (q {id: 'zed'})", "supported", error="unsupported", payload=P, note="MERGE is not built (the addendum asks for the overlay store first)")
-    add("write-32", "spike", "MATCH (p {id: 'dee'}) REMOVE p.label", "supported", error="unsupported", payload=P, note="label is a field and cannot be null")
+    add("write-32", "spike", "MATCH (p {id: 'dee'}) REMOVE p.label", "supported", error="unsupported", payload=P, note="label is a field and cannot be removed; refused in the lowering, with no row needed")
     add("write-33", "spike", "MATCH (p {id: 'dee'}) CREATE (q:Person {id: 'zed'}) RETURN q", "supported", error="unsupported", payload=P, note="RETURN after a write: the reads of a write query see the state before it")
 
     return W
@@ -1292,20 +1308,21 @@ def build_writes():
         record["query"] = query
         record["status"] = status
         record["idPrefix"] = prefix
+        before = WGraph(graphs[key])
+        w = WGraph(graphs[key])
         if error:
             record["error"] = error
+            w = before  # a refusal leaves the graph as it was: the test compares it
         else:
-            before = WGraph(graphs[key])
-            w = WGraph(graphs[key])
             fn(w)
             record["counters"] = w.c
             record["after"] = w.state()
-            keys = set()
-            for part in (before.state()["content"], w.state()["content"]):
-                for table in part.values():
-                    for props in table.values():
-                        keys |= set(props)
-            record["keys"] = sorted(keys)
+        keys = set()
+        for part in (before.state()["content"], w.state()["content"]):
+            for table in part.values():
+                for props in table.values():
+                    keys |= set(props)
+        record["keys"] = sorted(keys)
         if note:
             record["note"] = note
         lines.append(json.dumps(record, ensure_ascii=False))

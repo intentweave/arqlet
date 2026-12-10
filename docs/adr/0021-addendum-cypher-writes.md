@@ -31,8 +31,8 @@ Every item says whether it is **built**, **built in this slice**, or **not built
 | Clause | Status | Form |
 |---|---|---|
 | `CREATE` | built | nodes with at most one label, properties; single-hop relationships with exactly one type and a direction, properties; ends bound by an earlier `MATCH` or created in the same clause |
-| `SET` | built | `SET n.key = value`, `SET r.key = value`; `null` removes; also the fields `label`, `kind`, `parentId`, and a relationship's `weight` |
-| `REMOVE` | **built in this slice** | `REMOVE n.key`, `REMOVE r.key` (the same as `SET n.key = null`) |
+| `SET` | built | `SET n.key = value`, `SET r.key = value`; `null` removes; also the fields `label`, `kind` (retypes the node), `parentId`, and a relationship's `weight` |
+| `REMOVE` | **built in this slice** | `REMOVE n.key`, `REMOVE r.key` (the same as `SET n.key = null`); `parentId` too (top level); `id`, `label` and `kind` are refused early, in the lowering, by name |
 | `DELETE`, `DETACH DELETE` | built | variables bound by a `MATCH`; Cypher's rule: a node with relationships or with nodes below it needs `DETACH` |
 | `MERGE` | not built | refused by name |
 | reads before the first write | built | anything the executor runs in one query part (`MATCH`, `OPTIONAL MATCH`, `WHERE`, `UNWIND`, parameters); a `WITH` makes a second part and is refused |
@@ -43,7 +43,7 @@ Refused by name (guard and lowering; each refusal names the construct, tests in 
 label expression, a path variable or a quantified pattern in `CREATE`, several types, a missing direction or a variable length in
 a `CREATE` relationship, writes inside `CALL`, `EXISTS`, subqueries and `UNION`, `LOAD CSV`, procedures, schema commands,
 `WITH` or `RETURN` after a write, a second query part, `DELETE` of an expression or of an element the same query creates, `SET n.id`
-and `REMOVE n.id`, `REMOVE n.label` (a field that cannot be null), `CREATE` of an id that exists. The read path (`query`) still refuses
+and `REMOVE n.id`, `REMOVE n.label` and `REMOVE n.kind` (fields that cannot be removed; refused in the lowering with a message that names `REMOVE`, whether or not a row matches), a property key that is empty or unresolved, `CREATE` of an id that exists. The read path (`query`) still refuses
 every write.
 
 ## 3. Mapping to the engine's patch and payload (built)
@@ -73,16 +73,25 @@ list, map); a node, relationship or path as a value is refused. Content that loa
   does not implement that: the read part runs to completion first, every write is built from its rows, and a read that would have to
   see a write (`WITH` or `RETURN` after a write, a second part, `MATCH` after `CREATE`) is **refused by name**, never answered
   differently. A created element is visible as a *variable* to the later steps of the same row (`CREATE (a:K {id: 'x'}), (a)-[:R]->(b)`),
-  not to a match. This is the only deviation from openCypher the subset can show, and it is a refusal, not a silent difference
-  (built; read-your-writes needs the overlay store of ADR 0039 section 5, not built).
+  not to a match (built; read-your-writes needs the overlay store of ADR 0039 section 5, not built).
+- **Departures from openCypher** (all of them; items 1, 2 and 4 provisional until the owner decides, questions 4 and 8; the `REMOVE` counter is no departure since the owner's decision of 2026-12-10, question 1):
+  1. no read-your-writes: a read that would see a write is refused by name (a refusal, not a silent difference);
+  2. rows outer, steps inner (next item), which changes the order of generated ids and nothing else the subset can show;
+  3. (none: `REMOVE` of a key the element does not have, and `SET n.k = null` on an absent key, count 0 as in Neo4j, see Counters);
+  4. `DELETE r, a` without `DETACH` is refused when `a` still has `r`, although Cypher accepts it when `r` goes in the same query.
 - **Order is rows outer, steps inner.** Rows come in the executor's fixed order, and for each row the steps in the order written. Cypher
   evaluates clause by clause over the whole table; the difference is observable only in the order of generated ids when several
   `CREATE` clauses run over several rows, and in which assignment wins when two write the same key (the later one, in both orders).
-  The choice is deterministic (built, documented here; open question 4).
+  The choice is deterministic (built, documented here; **provisional, pending the owner's decision**, open question 4).
 - **Counters** are Cypher's: `nodesCreated`, `relationshipsCreated`, `propertiesSet`, `nodesDeleted`, `relationshipsDeleted`
-  (`labelsAdded` and `labelsRemoved` with #303). Every assignment counts, also one that leaves the value as it was, a `SET` on an
-  element the same query deletes (it leaves nothing), and, in this slice, `REMOVE` of a key whether or not the element had it
-  (it is `SET n.key = null`). A deleted subtree counts whole; a self-loop counts once.
+  (`labelsAdded` and `labelsRemoved` with #303). Every assignment of a value counts, also one that leaves the value as it was and a `SET` on an
+  element the same query deletes (it leaves nothing). **Decided by the owner, 2026-12-10 (question 1): as in Neo4j, a removal counts
+  only a key that existed.** `REMOVE n.k` and `SET n.k = null` are one step, and one rule covers both: when the element has no value
+  for the key (in the store, or after an earlier step of the same change: `SET p.tmp = 1 REMOVE p.tmp` counts both), the step
+  counts 0 and adds nothing to the change (no `unset`). **Counters that changed with this decision:** `propertiesSet` of a
+  removal or a `SET` to null of an absent key (before: 1, now: 0; the oracle cases `write-29` and `write-34` pin 0). A removal of a
+  present key (`write-21`, `write-22`, `write-23`, `write-28`), a `SET` to a value and every other counter are unchanged. A deleted
+  subtree counts whole; a self-loop counts once.
 - **Atomic.** The first violation is an error and no change is returned; a change the model refuses is refused by `apply: false`
   with the same reason as `apply: true` (built).
 
@@ -96,7 +105,7 @@ bytes. Known limit: a session restarted from a log or snapshot that resets the s
 query again; a clash is refused, never merged (pass `idPrefix`). Native and WASM give the same answers in the tests that run both;
 `tools/platform-parity.mjs` has **no write case yet** (not built).
 
-## 6. `MERGE` matching rules (not built; recommended)
+## 6. `MERGE` matching rules (not built; decided 2026-12-10: Cypher's semantics, first on `id` and simple property patterns)
 
 Recommended, as in ADR 0039 section 3: Cypher's semantics (option C), match the whole pattern (label as kind, the given properties,
 for a relationship its type, direction and given properties) and create when none matches, executed with the store's seeks
@@ -132,26 +141,25 @@ shape of the request and answer is unchanged by this slice, so neither the WASM 
 the write to its own copy of the graph in plain Python, with no Cypher, patch or payload, and records the counters, the nodes, edges
 and content that must result, or the error class. `oracle_write_cases` in `crates/runtime/tests/cypher_writes.rs` runs every case
 through `queryWrite`, once with `apply: true` and once with `apply: false` followed by `change`, and compares counters and the whole
-state read back with ordinary queries; an error case must be refused by both and leave the graph as it was. The ratchet
+state read back with ordinary queries (nodes, edges, content, relationship weights); an error case must be refused by both with the class the oracle names (`unsupported` or `runtime`, the prefix of the error text) and leave the whole session as it was (snapshot with its revision, content with its revision, the sequence). The ratchet
 `MIN_WRITE_CASES` only goes up. The earlier sketch `writes-sketch.jsonl` is replaced by it. Property tests with generated writes
 (#385) are not built.
 
 ## 10. Open questions for the owner
 
-1. **`REMOVE` and `SET n.k = null` counters.** Neo4j counts `propertiesSet` for a removal only when the property existed; this engine counts
-   every assignment, as ADR 0039 chose for `SET`, and the store cannot cheaply know the old content of a computed key. Keep, or count only
-   what existed (the oracle would follow)?
-2. **`MERGE`**: option C as in section 6, or a declared key per kind (option B)? And may it wait for the overlay store, or should a `MERGE` on
-   `id` only (a seek, no overlay) come first?
-3. **`RETURN` after writes and read-your-writes**: the overlay store (section 4), or keep the refusal? Which `RETURN` forms matter to hosts
-   (the created ids, the counters are already in the answer)?
+1. **`REMOVE` and `SET n.k = null` counters. Decided (owner, 2026-12-10): count like Neo4j, only keys that existed** (built: a removal of a
+   missing key counts 0 and changes nothing; see Counters in section 4 for what changed; the oracle follows).
+2. **`MERGE`. Decided (owner, 2026-12-10): openCypher semantics (option C of section 6).** The first `MERGE` to build is on `id` and simple
+   property patterns, with index seeks (no declared keys, no full pattern search). **Not built in this PR.**
+3. **`RETURN` after writes and read-your-writes. Decided (owner, 2026-12-10): keep the refusal for now.** The overlay store is built
+   together with `MERGE`, which needs it too (in-query visibility). **Not built in this PR**; the refusal by name stays.
 4. **Row order versus clause order.** Keep rows outer (cheap, deterministic) and document the id-order difference, or follow Cypher's
    clause-at-a-time order?
 5. **Default `maxWrites` (10 000)** and the default `idPrefix` (`w{sequence}`): measured defaults, or keep?
 6. **`queryWrite` in the query-only module**: give `@arqlet/query` a payload that lists keys so the change can clean content, or leave writes
    to the engine only?
 7. **Labels (#303)**: before or after `MERGE`; `SET n:L` and `REMOVE n:L` need `addLabels`/`removeLabels` in `changeNodes`.
-8. **`DELETE r, a` without `DETACH`** is refused when `a` still has `r`, although Cypher accepts it when `r` goes in the same query. Accept?
+8. **`DELETE r, a` without `DETACH`** (current behaviour, provisional: refused) is refused when `a` still has `r`, although Cypher accepts it when `r` goes in the same query. Accept?
 9. **Bulk writes**: the batch writer (#493) records `queryWrite` as an ordinary write inside a batch; should a write query be allowed to read
    the batch's uncommitted state?
 

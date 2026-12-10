@@ -127,8 +127,13 @@ fn set_equals_the_hand_written_change() {
         "w1",
     )
     .unwrap();
-    // Two matched nodes, three sets each.
-    assert_eq!(answer["counters"]["propertiesSet"], 6);
+    // Two matched nodes, three sets each; p0/f0 has no `loc`, so its `SET n.loc = null` counts nothing and adds nothing to the
+    // change (Neo4j's rule, owner's decision 2026-12-10): five. The graph equals the hand-written change, which unsets both.
+    assert_eq!(answer["counters"]["propertiesSet"], 5);
+    assert_eq!(
+        answer["change"]["payload"]["unset"]["nodes"],
+        json!({"p1/f1": ["loc"]})
+    );
     let mut via_cypher = session();
     assert_eq!(apply(&mut via_cypher, &answer["change"])["ok"], true);
     let mut by_hand = session();
@@ -338,6 +343,12 @@ fn what_step_1_refuses_is_named() {
         ("MATCH (n) CALL { CREATE (:fn) }", "CALL"),
         ("CREATE (:A:B {id: 'x'})", "several labels"),
         ("MATCH (a {id: 'p0'}) SET a.id = 'q'", "id"),
+        ("MATCH (n {id: 'p0'}) REMOVE n:Extra", "REMOVE of labels"),
+        ("MATCH (n {id: 'p0'}) REMOVE n.id", "REMOVE n.id"),
+        ("MATCH (n {id: 'p0'}) REMOVE n.label", "REMOVE n.label"),
+        ("MATCH (n {id: 'p0'}) REMOVE n.kind", "REMOVE n.kind"),
+        // Refused early: no row has to match.
+        ("MATCH (n {id: 'nope'}) REMOVE n.label", "REMOVE n.label"),
     ] {
         let e = write(q, "w1").unwrap_err();
         assert!(e.contains(word), "{q}: {e}");
@@ -348,7 +359,7 @@ fn what_step_1_refuses_is_named() {
 }
 
 /// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
-const MIN_WRITE_CASES: usize = 27;
+const MIN_WRITE_CASES: usize = 29;
 
 fn oracle_graph(name: &str) -> Value {
     let text =
@@ -380,7 +391,24 @@ fn oracle_state(s: &mut EngineSession, keys: &[String]) -> Value {
             }
         }
     }
-    json!({"nodes": nodes, "edges": edges, "content": content})
+    // The weight of a relationship is a field, not content.
+    let mut weights = json!({});
+    for row in q(
+        s,
+        "MATCH ()-[r]->() WHERE r.weight IS NOT NULL RETURN r.id, r.weight",
+    ) {
+        weights[row[0].as_str().unwrap()] = row[1].clone();
+    }
+    json!({"nodes": nodes, "edges": edges, "content": content, "weights": weights})
+}
+
+/// The whole of a session: the snapshot (graph, revision), the content with its revision and the change log's sequence.
+fn whole(s: &mut EngineSession) -> (Value, Value) {
+    let snapshot = s.run_value(&json!({"op": "export"}));
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    let content = s.run_value(&json!({"op": "content"}));
+    assert_eq!(content["ok"], true, "{content}");
+    (snapshot["snapshot"].clone(), content)
 }
 
 fn oracle_expected(after: &Value) -> Value {
@@ -389,7 +417,7 @@ fn oracle_expected(after: &Value) -> Value {
         rows.sort_by_key(|r| r.to_string());
         Value::Array(rows)
     };
-    json!({"nodes": sorted(&after["nodes"]), "edges": sorted(&after["edges"]), "content": after["content"]})
+    json!({"nodes": sorted(&after["nodes"]), "edges": sorted(&after["edges"]), "content": after["content"], "weights": after["weights"]})
 }
 
 #[test]
@@ -427,14 +455,27 @@ fn oracle_write_cases() {
         if case.get("error").is_some() {
             let mut s = fresh();
             let before = oracle_state(&mut s, &keys);
+            let whole_before = whole(&mut s);
+            // The class the oracle names (`unsupported`: the lowering or the executor does not run it; `runtime`: it runs and a
+            // value or the graph stops it): the error text starts with `query <class>:`.
+            let class = case["error"].as_str().unwrap();
             for apply in [false, true] {
                 let e = write_in(&mut s, request(apply)).expect_err(id);
-                assert!(!e.is_empty(), "{id}");
+                assert!(
+                    e.starts_with(&format!("query {class}:")),
+                    "{id}: the oracle names the class {class}, the engine said: {e}"
+                );
             }
             assert_eq!(
                 oracle_state(&mut s, &keys),
                 before,
                 "{id}: a refused write changed the graph"
+            );
+            // Nothing else moved either: the snapshot (revision included), the content and its revision and the sequence.
+            assert_eq!(
+                whole(&mut s),
+                whole_before,
+                "{id}: a refused write changed the session"
             );
             passing += 1;
             continue;

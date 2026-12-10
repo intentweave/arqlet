@@ -143,8 +143,8 @@ In-query visibility comes from the overlay store of section 5, not from a mutabl
   a *preview of the next revision* (the host can run a read on "the graph if this change were applied" without applying it),
   which is also what a view over a source at revision plus a pending change would read (ADR 0033).
 - **Counters** are Cypher's: `nodesCreated`, `relationshipsCreated`, `propertiesSet`, `nodesDeleted`, `relationshipsDeleted`
-  (`labelsAdded`/`labelsRemoved` with #303). Every assignment counts, also one that leaves the value as it was (as Neo4j counts
-  it). The answer says what the change is; counters say what Cypher says.
+  (`labelsAdded`/`labelsRemoved` with #303). Every assignment of a value counts, also one that leaves the value as it was (as Neo4j counts
+  it); a removal (`REMOVE n.k`, `SET n.k = null`) counts only a key that existed (owner, 2026-12-10; [addendum](0021-addendum-cypher-writes.md), section 4). The answer says what the change is; counters say what Cypher says.
 
 ### 6. Concurrency with reads, deployment modes
 

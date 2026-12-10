@@ -1633,6 +1633,20 @@ struct WriteLowering {
     created_nodes: usize,
 }
 
+/// The name of a property key of a write clause; a key the arena does not know is refused, never read as `""`.
+fn property_key(
+    l: &Lowering,
+    key: decypher::hir::arena::PropertyKeyId,
+    clause: &str,
+) -> Result<String, QueryError> {
+    match l.arenas.property_keys.name_of(key) {
+        Some(name) if !name.is_empty() => Ok(name.to_string()),
+        _ => Err(QueryError::unsupported(format!(
+            "{clause} names a property key that is empty or unresolved"
+        ))),
+    }
+}
+
 impl WriteLowering {
     fn column(&mut self, l: &mut Lowering, expr: Expr) -> usize {
         if let Some(i) = self.items.iter().position(|(e, _)| *e == expr) {
@@ -1755,12 +1769,7 @@ impl WriteLowering {
                     "SET names a property of a variable (`n.key`)",
                 ));
             };
-            let key = l
-                .arenas
-                .property_keys
-                .name_of(*key)
-                .unwrap_or("")
-                .to_string();
+            let key = property_key(l, *key, "SET")?;
             let target = self.variable(l, *base)?;
             let value = l.expr(*value)?;
             let value = self.column(l, value);
@@ -1783,12 +1792,12 @@ impl WriteLowering {
                     "REMOVE names a property of a variable (`n.key`)",
                 ));
             };
-            let key = l
-                .arenas
-                .property_keys
-                .name_of(*key)
-                .unwrap_or("")
-                .to_string();
+            let key = property_key(l, *key, "REMOVE")?;
+            if matches!(key.as_str(), "id" | "label" | "kind") {
+                return Err(QueryError::unsupported(format!(
+                    "REMOVE n.{key}: `{key}` is a field of the element and cannot be removed (an id names the element; label and kind are strings); only content keys and parentId can be removed"
+                )));
+            }
             let target = self.variable(l, *base)?;
             let value = self.column(l, Expr::Literal(Value::Null));
             self.steps
@@ -1830,5 +1839,27 @@ mod tests {
         for name in ["id", "elementid", "type", "labels", "size", "coalesce"] {
             assert!(crate::FUNCTIONS.contains(&name), "{name}");
         }
+    }
+
+    #[test]
+    fn remove_of_a_property_lowers_to_a_set_of_null_and_the_fields_are_refused_by_name() {
+        let plan = lower_write("MATCH (n) REMOVE n.owner, n.parentId").unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        for (step, want) in plan.steps.iter().zip(["owner", "parentId"]) {
+            match step {
+                WriteStep::SetProperty { key, .. } => assert_eq!(key, want),
+                other => panic!("{other:?}"),
+            }
+        }
+        for key in ["id", "label", "kind"] {
+            let e = lower_write(&format!("MATCH (n) REMOVE n.{key}")).unwrap_err();
+            assert_eq!(e.class, arqlet_query::ErrorClass::Unsupported, "{key}");
+            assert!(e.message.contains(&format!("REMOVE n.{key}")), "{e}");
+        }
+        let e = lower_write("MATCH (n) REMOVE n:Label").unwrap_err();
+        assert_eq!(e.class, arqlet_query::ErrorClass::Unsupported);
+        assert!(e.message.contains("REMOVE of labels"), "{e}");
+        // SET keeps its own message for the id.
+        assert!(lower_write("MATCH (n) SET n.owner = null").is_ok());
     }
 }
