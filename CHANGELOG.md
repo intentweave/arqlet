@@ -5,6 +5,49 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.15.0 — 2026-12-10
+
+A release about revisions, the write path and slow paths. **Revisions and the write path:** a session publishes revisions whose
+marks of on-demand loading (`Content.loaded`) are shared instead of copied (#508); in a bounded session `patch`, `change` and
+`queryWrite` edit the graph in place, now also removals, moves, edge changes and memberships (#487, #477), so a deferred write
+at 1M nodes costs microseconds to milliseconds where it copied the whole graph; and a batch writer (`batch`: `begin`, `write`,
+`commit`, `abort`; #493, #497) is provisional and opt-in. **Slow paths:** the layout rounds were sped up (#515), overviews keep a
+hierarchy index per revision and a result cache for identical requests (#513, #489), and a source cache view resyncs its
+controller from the session's change log and no longer through a full snapshot (#403). **Query findings:** more shapes of the
+shape matrix have a fast plan (#411 batches 3 and 4, #313, #429), and a budget that runs out inside `EXISTS` is a partial answer
+with `overBudget: "answer"` (#424). **Detail tiers:** an optional second gate after the ordering (`detailSecondGate`, off;
+#481). Default layouts are unchanged: against `fingerprints-20261207-default-0.14.0.jsonl` the 14 comparable reference views
+differ in metadata only (the engine version) at threads 1 and 4 (`fingerprints-20261210-default-0.15.0.jsonl`);
+`layerweave-code` cannot be compared (its local input changed). Figures in the entries below were measured on a loaded shared
+machine and are indicative. ADR 0042 (storage adapter) and ADR 0043 (partial-graph sessions) are *Proposed* and open for
+feedback; nothing in them is built.
+
+### Upgrading from 0.14
+
+- **The engine version is `0.15.0`**: a snapshot from an earlier engine is refused by every operation that edits it (the same
+  rule as in each release since 0.5), so import the graph again; a host that stores snapshots re-imports or re-lays them out.
+  Default layouts of the reference views are unchanged (metadata only).
+- **The `memory` answer counts the marks of `Content.loaded`** (#508): its `content` part, and with it `total` and
+  `heap_estimate`, is larger for a session that tracks `loaded` (it was not counted before). Other sessions are unchanged.
+- **Query answers (#424, #313, #429, #411):** which of several shortest paths `shortestPath` and `LIMIT 1` on a variable-length
+  path keep, the order of `allShortestPaths` and of unordered rows may differ; a budget that runs out inside `EXISTS` with
+  `overBudget: "answer"` is a cut (`truncated: true`) and no longer a limit error. The coverage test's allow lines for walks that
+  are decided and not built changed from "finding" to "walk, decided: not built".
+- **New options and fields, all provisional and omitted at their defaults:** `levelOfDetail.detailSecondGate` (`warn` or
+  `simplify`, with `detail`) and `Snapshot.detail.second`; `exportLenses({full, derived})` with the optional `derived` object
+  and `derivedExport`; `cache.view(id, {resync})` and `refresh()` answering `resync: 'log' | 'snapshot'`; the session operation
+  `batch`; `run.trimMemory()` in `@arqlet/node`. Requests, descriptors and snapshots without them are byte-identical to 0.14.
+- **Presets:** `presetState` and `applyPreset` are deprecated (#499); the preset files moved to `benchmarks/presets/`.
+- **Rust types:** `Content.loaded` is behind an `Arc` (copy on write); `arqlet_model::clock::mark` is new.
+
+
+- **Layout: three rounds of pure speedups on the first layout of large abstract views (#461, #315, #310, #515, #522).** The channel pair loop, the
+  crossing-driven ordering, the string-keyed scans of the ordering setup and of the routing realization were replaced by integer ranks and
+  hash lookups. No option was added and the output is byte-identical to the base for every input measured. The gains are modest and are not a
+  change of exponent: instructions retired fell by 6.7 % (50k) and 17.2 % (100k) in round 2 and by 4 to 5 % at every size in round 3
+  (`benchmarks/results/layout-slow-paths-20261209.md`, `-2-20261209.md`, `-3-20261210.md`; loaded machine, instruction counts are the reliable
+  column). Open: peak memory at 100k is about 0.5 GB higher after round 2 (#523); the remaining quadratic phases (#315, #310).
+
 - **Detail tiers: a second gate after the ordering (#481, step 3 of #460, provisional, off).** `levelOfDetail.detailSecondGate: "warn" | "simplify"`
   (with `detail`): after the ordering, before the plan and the channel growth, the layout counts the crossings X and the boxes B and
   estimates `2.8 µs · X + 0.37 ms · B` (`detail::second_estimate_us`, counts only, never wall time). Over `detailTargetMs` it warns
@@ -86,7 +129,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   above steady 303 and 356 to 97 and 110 MB (`benchmarks/results/lens-memory-20261209.md`). Answers are byte-identical. A lens view's
   `memory` answers `parts` (estimated bytes by structure); the native module's `memory` answers `heapPeakBytes`; `@arqlet/node` has
   `run.trimMemory()` (glibc and macOS; `false` elsewhere and in the WASM engine; never called on its own).
-- Provisional (#493): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`. Resident session only, through the raw `run` of an `EngineSession`; `server.py` passes it to sessions (its allow-list covers every op the dispatcher knows), but it is not yet in the engine-client, the playground UI, platform parity or the deployment modes. `commit` lays out through `change` unless the session is in on-demand mode or `layout` is passed. While a batch is open only reads and `batch` run.
+- Provisional (#493, first state; #497 below adds the clients): the session operation `batch` (`begin`, `write`, `commit`, `abort`, `properties`), an opt-in batch writer MVP; see `crates/runtime/src/batch.rs`. Resident session only, through the raw `run` of an `EngineSession`; `server.py` passes it to sessions (its allow-list covers every op the dispatcher knows), but it is not yet in the engine-client, the playground UI, platform parity or the deployment modes. `commit` lays out through `change` unless the session is in on-demand mode or `layout` is passed. While a batch is open only reads and `batch` run.
 - Provisional (#497): the batch writer in all three deployment modes. `session.batch.begin/write/commit/abort/properties` in `@arqlet/engine-client` (hand-written `.d.ts`; resident sessions; a commit is journaled as one `change`, a stale commit answers `stale: true`, a batch lost to a session rebuild answers `lost: true`); `server.py` sessions and the WASM and Node sessions answer it; `tools/platform-parity.mjs` compares a batch session across WASM, `layout-command` and `@arqlet/node` byte for byte; `estimate` knows `batch`. The commit answers `batch.replay` (the applied `change`) when the request says `journal: true`, and with `timings: true` its top-level `timings` has `batchNet` and `batchChange` (wall clock, provisional, non-deterministic).
 - **Presets deprecated (#499).** `presetState` and `applyPreset` (`@arqlet/engine-client/presets.js`, re-exported by `arqlet`) are marked `@deprecated` and stay for this release; a later release removes them. The five preset files moved from `presets/` to `benchmarks/presets/` as benchmark and test inputs (ids and versions unchanged, so results files that name a preset keep their meaning); the cluster overview of the playground still reads `auto` from there through `generated/presets/index.json`.
 
