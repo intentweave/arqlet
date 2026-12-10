@@ -334,9 +334,114 @@ fn a_change_the_model_refuses_is_refused_by_apply_false_too() {
 }
 
 #[test]
+fn merge_is_deterministic_and_finds_what_an_earlier_row_made() {
+    let q = "UNWIND [1, 1, 2, 3, 2] AS i MERGE (n:fn {rank: i}) ON CREATE SET n.fresh = true ON MATCH SET n.again = i";
+    let a = write(q, "w7").unwrap();
+    assert_eq!(a, write(q, "w7").unwrap());
+    assert_eq!(a["counters"]["nodesCreated"], 3);
+    // three creations and two matches: three `rank` in the pattern, three `fresh`, two `again`
+    assert_eq!(a["counters"]["propertiesSet"], 8);
+    let ids: Vec<&str> = a["change"]["patch"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["w7-n0", "w7-n1", "w7-n2"]);
+    // A MERGE that matches changes nothing and does not move the revision.
+    let mut s = session();
+    let before = whole_of(&mut s);
+    let a = write_in(
+        &mut s,
+        json!({"query": "MERGE (n:fn {id: 'p0/f0'})", "apply": true}),
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["nodesCreated"], 0);
+    assert_eq!(whole_of(&mut s), before);
+    // A seek is no change of meaning: the same MERGE by a content key finds the node the seek names.
+    let a = write(
+        "MERGE (n:fn {owner: 'bob'}) ON MATCH SET n.hit = true",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["nodesCreated"], 0);
+    assert_eq!(a["counters"]["propertiesSet"], 1);
+}
+
+#[test]
+fn an_action_reads_the_merged_element_whatever_it_sets() {
+    // The SET targets another element than the merged one: the value is the merged element's, not null (it was, silently).
+    let sets = |a: &Value| a["change"]["payload"]["set"].clone();
+    let a = write(
+        "MATCH (o {id: 'p1/f2'}) MERGE (n {id: 'p1/f1'}) ON MATCH SET o.copy = n.owner",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["propertiesSet"], 1, "{a}");
+    assert_eq!(sets(&a)["nodes"]["p1/f2"]["copy"], "ann", "{a}");
+    // A target bound by an earlier MATCH that spans several rows: each row sets its own node.
+    let a = write(
+        "MATCH (m) WHERE m.id STARTS WITH 'p1/f' MERGE (n {id: 'p1/f1'}) ON MATCH SET m.l = n.loc",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["propertiesSet"], 4, "{a}");
+    for f in 0..4 {
+        assert_eq!(sets(&a)["nodes"][format!("p1/f{f}")]["l"], 10, "{a}");
+    }
+    // A relationship MERGE with a node target reads the relationship's property.
+    let a = write(
+        "MATCH (a {id: 'p1/f1'}), (b {id: 'p2/f1'}) MERGE (a)-[r:calls {id: 'par1'}]->(b) ON MATCH SET a.x = r.since",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["propertiesSet"], 1, "{a}");
+    assert_eq!(sets(&a)["nodes"]["p1/f1"]["x"], 2020, "{a}");
+    // Several matches set the same target in id order: the last one's value stays.
+    let a = write(
+        "MATCH (o {id: 'p0/f0'}) MERGE (n:fn {owner: 'ann'}) ON MATCH SET o.last = n.loc",
+        "w1",
+    )
+    .unwrap();
+    // p0/f0 (no loc: a null, which counts nothing) then p1/f1 (loc 10): one set, the last match's value.
+    assert_eq!(a["counters"]["propertiesSet"], 1, "{a}");
+    assert_eq!(sets(&a)["nodes"]["p0/f0"]["last"], 10, "{a}");
+}
+
+fn whole_of(s: &mut EngineSession) -> (Value, Value) {
+    (
+        s.run_value(&json!({"op": "export"}))["snapshot"].clone(),
+        s.run_value(&json!({"op": "content"})),
+    )
+}
+
+#[test]
 fn what_step_1_refuses_is_named() {
     for (q, word) in [
-        ("MERGE (n:fn {id: 'x'})", "MERGE"),
+        ("MERGE (n:fn {id: 'x'}) RETURN n", "after a write"),
+        (
+            "MERGE (a:fn {id: 'x'})-[:calls]->(b:fn {id: 'y'})",
+            "both ends bound",
+        ),
+        (
+            "MATCH (a {id: 'p0'}) MERGE (a)-[:calls]->(b)-[:calls]->(c)",
+            "longer than one hop",
+        ),
+        (
+            "MATCH (a {id: 'p0'}) MERGE (n:fn {id: 'x'}) DETACH DELETE a",
+            "MERGE and DELETE",
+        ),
+        ("MERGE (n:fn {kind: 'x'})", "kind"),
+        ("MERGE (n:fn {id: null})", "null property"),
+        ("MERGE (n:fn {id: 'x'}) ON MATCH SET n = {a: 1}", "SET n = "),
+        (
+            "MERGE (n:fn {id: 'x'}) ON CREATE SET n.v = n",
+            "not the element itself",
+        ),
+        (
+            "MERGE (n:fn {id: 'p0/f0', label: 'other'})",
+            "exists already",
+        ),
         ("MATCH (n {id: 'p0'}) SET n:Extra", "SET n:Label"),
         ("MATCH (n {id: 'p0'}) SET n += {a: 1}", "SET n = "),
         ("CREATE (n:fn {id: 'x'}) RETURN n", "after a write"),
@@ -359,7 +464,7 @@ fn what_step_1_refuses_is_named() {
 }
 
 /// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
-const MIN_WRITE_CASES: usize = 29;
+const MIN_WRITE_CASES: usize = 75;
 
 fn oracle_graph(name: &str) -> Value {
     let text =
@@ -577,7 +682,7 @@ fn apply_true_is_one_change_one_revision_one_log_group() {
     assert_eq!(a["sequence"].as_u64().unwrap(), seq + 1);
     assert_eq!(a["counters"]["nodesCreated"], 1);
     assert_eq!(a["counters"]["relationshipsCreated"], 1);
-    assert_eq!(a["counters"]["propertiesSet"], 1);
+    assert_eq!(a["counters"]["propertiesSet"], 7);
     let log = s.run_value(&json!({"op": "changesSince", "sequence": seq}));
     let groups = log["changes"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{log}");
@@ -950,4 +1055,60 @@ fn everything_else_the_guard_cannot_run_is_refused_with_its_name_and_nothing_is_
         assert!(e.contains(word), "{q}: {e}");
     }
     assert_eq!(state(&mut s), before);
+}
+
+#[test]
+fn a_merge_scan_is_metered_by_max_steps_and_a_cancelled_one_stops_and_changes_nothing() {
+    use arqlet_runtime::guard::{self, CancelFlag};
+    use std::sync::atomic::Ordering;
+    // No seek helps a content key without a label: every row scans, and the nodes the statement made are scanned too.
+    let q = "UNWIND $xs AS i MERGE (n {rank: i}) ON CREATE SET n.fresh = true";
+    let xs = || (1..=300).collect::<Vec<i64>>();
+    let mut s = session();
+    let before = whole_of(&mut s);
+    // Within the default budget it runs.
+    let a = write_in(
+        &mut s,
+        json!({"query": q, "params": {"xs": xs()}, "apply": false}),
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["nodesCreated"], 300);
+    // Over the budget: the same class of error as a read that runs out of steps, and nothing applied.
+    let e = write_in(
+        &mut s,
+        json!({"query": q, "params": {"xs": xs()}, "apply": true, "maxSteps": 2000}),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("query limit") && e.contains("work budget"),
+        "{e}"
+    );
+    assert_eq!(whole_of(&mut s), before);
+    let read = s.run_value(
+        &json!({"op": "query", "query": "MATCH (a), (b), (c) RETURN count(*)", "maxSteps": 500}),
+    );
+    assert_eq!(read["ok"], false, "{read}");
+    assert!(
+        read["error"].as_str().unwrap().contains("query limit"),
+        "{read}"
+    );
+    // The same MERGE over relationships.
+    let e = write_in(
+        &mut s,
+        json!({"query": "MATCH (a {id: 'p1/f1'}), (b {id: 'p2/f1'}) UNWIND $xs AS i MERGE (a)-[:calls {w: i}]->(b)", "params": {"xs": xs()}, "apply": true, "maxSteps": 600}),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("query limit") && e.contains("work budget"),
+        "{e}"
+    );
+    assert_eq!(whole_of(&mut s), before);
+    // Cancelled: the flag is checked between rows.
+    let flag: CancelFlag = Default::default();
+    flag.store(true, Ordering::Relaxed);
+    let ask = json!({"op": "queryWrite", "query": q, "apply": true, "params": {"xs": xs()}, "scene": false});
+    let a = guard::scope(Some(flag), || s.run_value(&ask));
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(a["error"].as_str().unwrap().ends_with("cancelled"), "{a}");
+    assert_eq!(whole_of(&mut s), before);
 }

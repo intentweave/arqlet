@@ -104,7 +104,7 @@ test('queryWrite (ADR 0039): the default engine refuses it; the query module ans
   const described = await session.queryWrite(text);
   assert.equal(described.ok, true, described.error);
   assert.equal(described.applied, false);
-  assert.deepEqual(described.counters, {nodesCreated: 1, relationshipsCreated: 1, propertiesSet: 1, nodesDeleted: 0, relationshipsDeleted: 0});
+  assert.deepEqual(described.counters, {nodesCreated: 1, relationshipsCreated: 1, propertiesSet: 6, nodesDeleted: 0, relationshipsDeleted: 0});
   assert.equal(described.change.patch.nodes[0].id, 'z');
   assert.equal((await session.query("MATCH (n {id: 'z'}) RETURN n.id")).rows.length, 0, 'nothing applied yet');
   // The host applies the change it was given, with the token it read at.
