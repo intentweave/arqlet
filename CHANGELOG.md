@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overviews: a hierarchy index per revision, a shared result cache, derived data in the lens set (#513, ADR 0034 section 12, provisional).** What the
+  overview derives from a revision of the graph (the graph with a lens's groups, its base hierarchy, the hierarchies of the cluster options, and the result
+  cache of the layout phase) is one `RevisionDerived` per graph, shared by `Arc` by the lens views of a source (a separate type, never part of `Graph`). A
+  request without places takes the kept hierarchy; `focus`, `carry` and `expand` clone the base and cluster it from the places instead of reading the graph and
+  adding the groups again. Views of one lens share one index and each other's results; it is counted once, with the source (`memory`: `sharedDerived`, a view's `parts.hierarchyIndex`). A content-only
+  revision keeps the index and drops the results; a revision that changes the graph starts new derived data (rebuilt lazily; no incremental carry over structural patches yet). `exportLenses({full, derived})` carries the
+  index and the kept small pictures (up to 2000 shown nodes unless `whole`) as an optional `derived` object (`derivedExport` reports it); without it the set is byte-identical.
+  `openSource({lensSet})` checks it against the engine version, the source digest, the shape of every part and a checksum, and discards all of it with a reason
+  (`derived.discarded`) otherwise. Answers are unchanged (tests `overview_index::`); measured as single runs under load (native `fast` build, no WASM): a lens view's `focus` takes 19 to 54 % less time than before the index (40k to 1M nodes); the cold first picture is not faster; a set with `derived` is 22 to 27 % larger and its first picture after loading takes 44, 324 and 1,302 ms against 293, 982 and 10,145 ms at 40k, 200k and 1M (`benchmarks/results/overview-index-20261210.md`).
+
 - **Revisions: the marks of on-demand loading are shared (#508, ADR 0041 addendum, provisional).** `Content.loaded` is behind an `Arc`
   (copy on write), so publishing a revision and a `payload` write that marks nothing no longer deep-clone the marks (about 2.6 ms per
   publish at 100k marks, now a count; `benchmarks/results/revisions-take-out-20261210.md`). **Changed answer:** the `memory` answer's
@@ -39,7 +49,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `release` of `overview`, an engine session's write, import, load, diff or batch, and when a lens view catches up with another source revision; a stale `refines` is
   refused before it is asked; its estimate is in `memory` (`parts.overview`, a lens view's `parts.resultCache`, and `overviewCache` with entries, hits and misses). Answers are
   unchanged. Measured as single runs under load (`benchmarks/results/overview-floor-20261209.md`): a repeated whole 1M lens overview 2.2 s against 109 s; a repeated 2000-node picture 0.71 s against
-  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. A hierarchy index is not built. `arqlet_model::clock::mark` records phase marks for measurements.
+  5.9 s (lens, 1M); the hierarchy is 47 % of a lens's first picture at 200k and 1M nodes. The hierarchy index followed (entry above). `arqlet_model::clock::mark` records phase marks for measurements.
 
 - **Bounded views: writes edit the whole graph in place (#487, ADR 0041 step e, provisional).** In a bounded session `patch`, `change` and
   `queryWrite` no longer copy and validate the whole graph (`full_graph`) when nothing else holds it: the patch is judged through the id

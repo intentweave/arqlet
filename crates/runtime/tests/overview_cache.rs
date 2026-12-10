@@ -356,7 +356,7 @@ fn a_lens_view_serves_a_repeated_request_and_drops_its_results_with_the_source_r
         let m = parse(&store.view_run(view, r#"{"op":"memory"}"#));
         (
             m["overviewCache"].clone(),
-            m["parts"]["resultCache"].as_u64().unwrap(),
+            m["sharedDerived"]["resultCache"].as_u64().unwrap(),
         )
     };
     let first = ok(ask(json!({"nodeBudget": 6})));
@@ -402,6 +402,7 @@ fn a_restore_drops_the_results() {
     assert_eq!(stats(&s).0, 1);
     s.restore(
         std::sync::Arc::new(serde_json::from_value(graph(3, 3, 6)).unwrap()),
+        None,
         &state,
     )
     .unwrap();

@@ -622,14 +622,22 @@ impl EngineSession {
     pub(crate) fn run_overview_shared(
         &mut self,
         request: &Value,
-        graph: Option<std::sync::Arc<arqlet_model::Graph>>,
+        graph: Option<(
+            std::sync::Arc<arqlet_model::Graph>,
+            std::sync::Arc<crate::overview::RevisionDerived>,
+        )>,
         lens: Option<(&str, Value)>,
     ) -> Value {
         let threads = request["threads"]
             .as_u64()
             .unwrap_or(1)
             .clamp(1, crate::MAX_THREADS as u64) as usize;
-        let answer = self.overview.run_arc_lens(request, graph, threads, lens);
+        let answer = self.overview.run_arc_derived(
+            request,
+            graph.map(|(graph, derived)| (graph, Some(derived))),
+            threads,
+            lens,
+        );
         // The caller hands the lens with every request: the session keeps none of it.
         self.overview.forget_lenses();
         answer
@@ -671,9 +679,10 @@ impl EngineSession {
     pub(crate) fn restore_overview(
         &mut self,
         graph: std::sync::Arc<arqlet_model::Graph>,
+        derived: std::sync::Arc<crate::overview::RevisionDerived>,
         state: &Value,
     ) -> Result<(), String> {
-        self.overview.restore(graph, state)
+        self.overview.restore(graph, Some(derived), state)
     }
 
     /// The numbers of the last `overview` request with `columns: true`, valid until the session's next overview request.
