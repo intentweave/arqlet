@@ -4,7 +4,7 @@
 //! cargo run --profile fast -p arqlet-runtime --example overview_floor -- MODE NODES BUDGET [FOCUS_REPEATS]
 //! ```
 //!
-//! `MODE` is `set` (a source and its lens set as a snapshot, with and without the derived data: the measurement of #513 step 4), `lens` (a source with one lens and a lens view, as `benchmarks/first-overview.mjs --case lens`) or `asis` (an engine
+//! `MODE` is `containment` or `communities` (#530: an engine session given the graph, as `asis`, with the containment lens or with the default communities), `set` (a source and its lens set as a snapshot, with and without the derived data: the measurement of #513 step 4), `lens` (a source with one lens and a lens view, as `benchmarks/first-overview.mjs --case lens`) or `asis` (an engine
 //! session given the graph, the as-is overview of its containment). `NODES` counts the graph's nodes (a synthetic tree of three container
 //! levels with leaves and 1.5 edges per node, seed fixed, the graph of `lens_memory.rs`; `benchmarks/generate.py`'s
 //! `synthetic` has no lens groups and no 1M size, so it is not used). `BUDGET` is the `nodeBudget` (0: none, the whole overview).
@@ -45,10 +45,27 @@ fn graph(nodes: usize) -> (Value, Map<String, Value>) {
         list.push(json!({"id": format!("c2-{i}"), "kind": "folder", "label": format!("Low {i}"), "parentId": format!("c1-{}", i % mids)}));
     }
     let leaves = nodes - list.len();
+    // Provisional (#530): `OVERSIZED=a,b` puts the first `a` leaves directly under `c0-0` and the next `b` under `c0-1`: two
+    // wide containers, one above a node budget of 2000 and one between the default `communities` (120) and it.
+    let oversized: Vec<usize> = std::env::var("OVERSIZED")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_default();
+    let (wide, mid) = (
+        oversized.first().copied().unwrap_or(0),
+        oversized.get(1).copied().unwrap_or(0),
+    );
     let mut groups = Map::new();
     for i in 0..leaves {
         let low = i % lows;
-        list.push(json!({"id": format!("n{i}"), "kind": kinds[i % kinds.len()], "label": format!("Node {i}"), "parentId": format!("c2-{low}")}));
+        let parent = if i < wide {
+            "c0-0".to_string()
+        } else if i < wide + mid {
+            "c0-1".to_string()
+        } else {
+            format!("c2-{low}")
+        };
+        list.push(json!({"id": format!("n{i}"), "kind": kinds[i % kinds.len()], "label": format!("Node {i}"), "parentId": parent}));
         groups.insert(
             format!("n{i}"),
             json!([
@@ -80,10 +97,17 @@ fn main() {
     let (graph, groups) = graph(nodes);
     println!(
         "{}",
-        json!({"header": true, "issue": 513, "mode": mode, "nodes": nodes, "budget": budget, "focusRepeats": repeats,
+        json!({"header": true, "issue": 513, "oversized": std::env::var("OVERSIZED").ok(), "mode": mode, "nodes": nodes, "budget": budget, "focusRepeats": repeats,
             "edges": graph["edges"].as_array().map_or(0, Vec::len), "build": "fast (target/fast)", "threads": 1})
     );
-    let mut request = json!({"op": "overview", "options": {"communities": 0}});
+    // `containment` (#530): the containment lens, communities only in a container above the budget; `communities`: the default
+    // communities (120 children) on the same graph, for comparison; the other modes: containment as it is, no communities.
+    let options = match mode.as_str() {
+        "containment" => json!({"containment": true}),
+        "communities" => json!({}),
+        _ => json!({"communities": 0}),
+    };
+    let mut request = json!({"op": "overview", "options": options});
     if budget > 0 {
         request["nodeBudget"] = json!(budget);
     }

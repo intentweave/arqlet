@@ -5601,6 +5601,12 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub community_resolution: Option<f64>,
+    /// Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`); communities divide only a
+    /// container with more children than the request's `nodeBudget` (never without one), and a graph without any containment as
+    /// `communities` says (false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub containment: Option<bool>,
 }
 
 /// Provisional: where an overview continues from. Positions of a previous overview, either `x`, `y`, `r` by node index

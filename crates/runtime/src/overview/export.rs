@@ -352,9 +352,11 @@ fn fresh_key_names_base(key: &str, base_key: &str) -> bool {
     ]
     .iter()
     .all(|f| k.contains_key(*f))
-        && b.len() == 2
+        && b.len() == 2 + usize::from(b.contains_key("containment"))
         && k.get("groups") == b.get("groups")
         && k.get("compressGroups") == b.get("compressGroups")
+        && k.get("containment") == b.get("containment")
+        && (k.contains_key("splitOver") == k.contains_key("containment"))
 }
 
 /// Whether `key` is a base key as `hierarchy_of` writes it: an object of the groups (absent or a digest `g:...`) and compressGroups.
@@ -362,7 +364,9 @@ fn base_key_valid(key: &str) -> bool {
     let Ok(Value::Object(b)) = serde_json::from_str::<Value>(key) else {
         return false;
     };
-    b.len() == 2
+    // Provisional (#530): a containment lens's key also has `containment: true`.
+    b.len() == 2 + usize::from(b.contains_key("containment"))
+        && b.get("containment").is_none_or(|c| c == &Value::Bool(true))
         && b.contains_key("compressGroups")
         && match b.get("groups") {
             Some(Value::Null) => true,

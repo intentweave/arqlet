@@ -60,4 +60,10 @@ communityAlgorithm?: CommunityAlgorithm,
 /**
  * Provisional (#237): the resolution of modularity (1; > 0), as `LayoutOptions::community_resolution`.
  */
-communityResolution?: number, };
+communityResolution?: number,
+/**
+ * Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`); communities divide only a
+ * container with more children than the request's `nodeBudget` (never without one), and a graph without any containment as
+ * `communities` says (false).
+ */
+containment?: boolean, };
