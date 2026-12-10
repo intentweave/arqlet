@@ -10,7 +10,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 A release about revisions, the write path and slow paths. **Revisions and the write path:** a session publishes revisions whose
 marks of on-demand loading (`Content.loaded`) are shared instead of copied (#508); in a bounded session `patch`, `change` and
 `queryWrite` edit the graph in place, now also removals, moves, edge changes and memberships (#487, #477), so a deferred write
-at 1M nodes costs microseconds to milliseconds where it copied the whole graph; and a batch writer (`batch`: `begin`, `write`,
+at 1M nodes that no reader holds costs microseconds to milliseconds where it copied the whole graph; and a batch writer (`batch`: `begin`, `write`,
 `commit`, `abort`; #493, #497) is provisional and opt-in. **Slow paths:** the layout rounds were sped up (#515), overviews keep a
 hierarchy index per revision and a result cache for identical requests (#513, #489), and a source cache view resyncs its
 controller from the session's change log and no longer through a full snapshot (#403). **Query findings:** more shapes of the
@@ -20,7 +20,10 @@ with `overBudget: "answer"` (#424). **Detail tiers:** an optional second gate af
 differ in metadata only (the engine version) at threads 1 and 4 (`fingerprints-20261210-default-0.15.0.jsonl`);
 `layerweave-code` cannot be compared (its local input changed). Figures in the entries below were measured on a loaded shared
 machine and are indicative. ADR 0042 (storage adapter) and ADR 0043 (partial-graph sessions) are *Proposed* and open for
-feedback; nothing in them is built.
+feedback; nothing in them is built. **Known limits:** a write on a shared session whose revision a reader holds still copies the
+whole source graph (79 % of a one-node change at 1M; structural sharing is #521, 0.16); one query shape stays a known cliff in
+the coverage test (`finding:` in `allow.txt`): the edges of a path by `relationships(p)` or `size(r)` walk every path, while
+`UNWIND r` has the fused breadth-first plan.
 
 ### Upgrading from 0.14
 
