@@ -164,6 +164,8 @@ mod overview_index;
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
 mod overview_lenses;
+#[path = "overview_naming.rs"]
+mod overview_naming;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]
