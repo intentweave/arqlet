@@ -290,6 +290,7 @@ pub fn find_answer_on_with(
                 parents,
                 shown_as: map.owner(&n.id),
                 value: key.and_then(|key| content?.side(true).value(&n.id, key)),
+                place: None,
             }
         })
         .collect();
@@ -478,6 +479,7 @@ fn find_answer_kept(
                 parents: reads.parents(p),
                 shown_as: map.owner(&n.id),
                 value: key.and_then(|key| content.side(true).value(&n.id, key)),
+                place: None,
             }
         })
         .collect();

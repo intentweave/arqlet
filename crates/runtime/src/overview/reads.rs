@@ -45,6 +45,26 @@ impl OverviewSession {
         parents
     }
 
+    /// Provisional (#464, ADR 0034 section 15): when item `i` is a reference, the index of its node. `at` is the lookup of ids, made on first use.
+    fn reference_node<'a>(
+        h: &'a overview::Hierarchy,
+        kinds: &[&str],
+        i: usize,
+        at: &mut Option<BTreeMap<&'a str, usize>>,
+    ) -> Option<usize> {
+        if kinds.get(i).copied() != Some(arqlet_layout::communities::REFERENCE_KIND) {
+            return None;
+        }
+        let (_, node) = arqlet_layout::communities::parse_reference(&h.ids[i])?;
+        let at = at.get_or_insert_with(|| {
+            (0..kinds.len())
+                .filter(|&j| kinds[j] != arqlet_layout::communities::REFERENCE_KIND)
+                .map(|j| (h.ids[j].as_str(), j))
+                .collect()
+        });
+        at.get(node.as_str()).copied()
+    }
+
     /// The label and kind of every item (the clusters the overview added are named as it names them).
     fn lens_names<'a>(
         grouped: &'a Grouped,
@@ -117,15 +137,22 @@ impl OverviewSession {
         found.sort_by(|a, b| (a.0, &a.1, &h.ids[a.2]).cmp(&(b.0, &b.1, &h.ids[b.2])));
         let total = found.len();
         found.truncate(limit);
+        // Provisional (#464, ADR 0034 section 15): a match at a reference is a match of its node (`place` names the reference).
+        let mut at: Option<BTreeMap<&str, usize>> = None;
         let matches = found
             .into_iter()
-            .map(|(_, _, i)| FindMatch {
-                id: h.ids[i].clone(),
-                label: label_of(i).to_string(),
-                kind: kind_of(i).to_string(),
-                parents: Self::lens_parents(h, i),
-                shown_as: Some(h.ids[i].clone()),
-                value: key.and_then(|key| content.side(true).value(&h.ids[i], key)),
+            .map(|(_, _, i)| {
+                let node = Self::reference_node(h, &node_kinds, i, &mut at);
+                let n = node.unwrap_or(i);
+                FindMatch {
+                    id: h.ids[n].clone(),
+                    label: label_of(i).to_string(),
+                    kind: kind_of(n).to_string(),
+                    parents: Self::lens_parents(h, i),
+                    shown_as: Some(h.ids[i].clone()),
+                    value: key.and_then(|key| content.side(true).value(&h.ids[n], key)),
+                    place: node.map(|_| h.ids[i].clone()),
+                }
             })
             .collect();
         crate::trace::answered(&FindAnswer {
@@ -162,6 +189,12 @@ impl OverviewSession {
                 .position(|x| x == id)
                 .ok_or_else(|| format!("Unknown node: {id}"))?;
             let (labels, communities, kinds) = Self::lens_names(grouped, h);
+            // Provisional (#464): a reference id answers for its node; `place` names the reference.
+            let place = Self::reference_node(h, &kinds, i, &mut None).map(|n| (n, id.to_string()));
+            let (i, id) = match &place {
+                Some((n, _)) => (*n, h.ids[*n].as_str()),
+                None => (i, id),
+            };
             let label = labels
                 .get(i)
                 .copied()
@@ -199,6 +232,7 @@ impl OverviewSession {
                 outgoing: graph.edges.iter().filter(|e| e.source == id).count(),
                 properties: content.node(id).unwrap_or_default(),
                 groupings: Vec::new(),
+                place: place.map(|(_, p)| p),
             });
         }
         if let Some(id) = edge_id {

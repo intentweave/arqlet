@@ -821,7 +821,11 @@ export interface OverviewSession {
    * is the primary place, each other path gets a reference leaf (kind `reference`, id `ref:<group>:<node>`) listed in the answer's
    * `references: {reference, of}` (indices into `ids`). Provisional (ADR 0034 section 13, #530): `options.containment: true` or `{split: N}` makes the hierarchy the canonical
    * containment (`parentId`); communities divide only a container with more than N children (`true` and `{}`: none, whatever the request's `nodeBudget`),
-   * and a graph without any containment as `communities` says. */
+   * and a graph without any containment as `communities` says. Provisional (ADR 0034 section 15, #464): `options.referenceEdges: 'attributed'` (needs a list of
+   * paths in `groups`) draws an edge at the reference of a node whose group is deepest in common with the other end, once and in its logical direction (default `'none'`: every
+   * edge at the primary place); `stats.references` counts the reference leaves in `stats.nodes`. `focus` on a reference id anchors that reference's place (it needs an earlier place
+   * of that id); `details` and `find` on a lens view answer for the node of a reference, with `place` naming the reference. A node with places in a group and in an ancestor or
+   * descendant of it is refused. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;

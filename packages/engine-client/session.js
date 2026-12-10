@@ -1336,13 +1336,13 @@ function placesAtIndex(o, start) {
 }
 
 // The options the overview's clusters depend on; a continuation needs the same ones (as the engine's session checks).
-// Defaults as the engine's (`communities` 120, `satellites` 0); `groups`, `hubs` and `compressGroups` compared as given; `containment` (#530) only when set.
+// Defaults as the engine's (`communities` 120, `satellites` 0); `groups`, `hubs` and `compressGroups` compared as given; `containment` (#530) and `referenceEdges` (#464) only when set.
 // A `lens` (ADR 0034) brings its groups and options, from the request's `lenses` or those registered before (`lenses`).
 const clustersOf = (options, lens, lenses) => {
   const def = lens ? lenses?.[lens] : null;
   const cut = groups => def?.depth == null || !groups ? groups : Object.fromEntries(Object.entries(groups).map(([id, path]) => [id, path.slice(0, def.depth)]));
   const o = def ? {...def.options, ...options, groups: cut(def.groups ?? def.options?.groups) ?? options?.groups} : options;
-  return JSON.stringify([o?.communities ?? 120, o?.satellites ?? 0, o?.groups ?? null, o?.hubs ?? null, o?.compressGroups ?? false, ...(o?.containment ? [o.containment === true ? {} : o.containment] : [])]);
+  return JSON.stringify([o?.communities ?? 120, o?.satellites ?? 0, o?.groups ?? null, o?.hubs ?? null, o?.compressGroups ?? false, ...(o?.containment ? [o.containment === true ? {} : o.containment] : []), ...(o?.referenceEdges === 'attributed' ? ['attributed'] : [])]);
 };
 
 /**
