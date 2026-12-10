@@ -5176,8 +5176,12 @@ static IMPORT_HYBRID_PER_CHILD: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);
 /// 0: the layout decides, 1: the proxy plan per level, 2: the global order.
 static IMPORT_PLAN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static SEPARATE_STATS: std::sync::Mutex<Option<arqlet_layout::separate::Stats>> =
-    std::sync::Mutex::new(None);
+// Per thread, not per process: the integration tests run in one binary, in parallel, and a layout on another thread must not
+// replace the statistics a test is about to read. A layout stores them on the thread that called it.
+thread_local! {
+    static SEPARATE_STATS: std::cell::RefCell<Option<arqlet_layout::separate::Stats>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Provisional (ADR 0038, spike): the number of threads an import with `separateContainers` lays out the containers of a
 /// level with (1 by default; capped at `MAX_THREADS`). The answer does not depend on it. A process-wide setting because the
@@ -5230,10 +5234,10 @@ fn import_threads() -> usize {
     IMPORT_THREADS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Provisional (ADR 0038, spike): the times of the last layout with `separateContainers` in this process, for drivers.
+/// Provisional (ADR 0038, spike): the times of the last layout with `separateContainers` called on this thread, for drivers.
 #[doc(hidden)]
 pub fn take_separate_stats() -> Option<arqlet_layout::separate::Stats> {
-    SEPARATE_STATS.lock().ok()?.take()
+    SEPARATE_STATS.with(|last| last.borrow_mut().take())
 }
 
 /// Provisional (ADR 0038, round 3, for drivers): the view an import with `limit` and `options` would lay out (selection,
@@ -5292,9 +5296,7 @@ pub fn layout_separate_cached(
         variant,
         previous,
     )?;
-    if let Ok(mut last) = SEPARATE_STATS.lock() {
-        *last = Some(stats.clone());
-    }
+    SEPARATE_STATS.with(|last| *last.borrow_mut() = Some(stats.clone()));
     Ok((snapshot, stats))
 }
 
@@ -5311,9 +5313,7 @@ pub fn layout_separate_variant(
         &|items, f| parallel_map(items, threads, |c| f(c)),
         variant,
     )?;
-    if let Ok(mut last) = SEPARATE_STATS.lock() {
-        *last = Some(stats);
-    }
+    SEPARATE_STATS.with(|last| *last.borrow_mut() = Some(stats));
     Ok(snapshot)
 }
 
