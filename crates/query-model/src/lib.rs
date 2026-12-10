@@ -19,7 +19,7 @@
 #![forbid(unsafe_code)]
 
 use arqlet_model::ids::Table;
-use arqlet_model::Graph;
+use arqlet_model::{Graph, GraphRead};
 use arqlet_query::{
     Direction, EdgeId, EdgeRef, GraphStore, NodeId, OrderedPage, PropertySeek, Value,
 };
@@ -392,23 +392,23 @@ const GONE: u32 = u32::MAX;
 
 impl ModelIndex {
     /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
-    pub fn new(graph: &Graph) -> ModelIndex {
-        let (node_ids, repeat) = Table::last(graph.nodes.len(), |i| graph.nodes[i].id.as_str());
+    pub fn new(graph: &impl GraphRead) -> ModelIndex {
+        let (node_ids, repeat) = Table::last(graph.node_count(), |i| graph.node(i).id.as_str());
         let mut index = ModelIndex {
             node_ids,
             repeated_node_id: repeat.is_some(),
-            nodes: graph.nodes.len(),
-            graph_edges: graph.edges.len(),
-            address: graph as *const Graph as usize,
+            nodes: graph.node_count(),
+            graph_edges: graph.edge_count(),
+            address: graph.address(),
             ..ModelIndex::default()
         };
-        index.label_of = Vec::with_capacity(graph.nodes.len());
-        for (i, node) in graph.nodes.iter().enumerate() {
+        index.label_of = Vec::with_capacity(graph.node_count());
+        for (i, node) in graph.node_iter().enumerate() {
             let at = index.label_place(&node.kind);
             index.postings[at].1.push(i as u32);
             index.label_of.push(at as u32);
         }
-        for (i, edge) in graph.edges.iter().enumerate() {
+        for (i, edge) in graph.edge_iter().enumerate() {
             let source = index.node_of(graph, &edge.source);
             let target = edge.target.as_deref().and_then(|t| index.node_of(graph, t));
             let (Some(source), Some(target)) = (source, target) else {
@@ -418,7 +418,7 @@ impl ModelIndex {
             index.edges.push((i as u32, source, target));
         }
         let (edge_ids, _) = Table::first(index.edges.len(), |p| {
-            graph.edges[index.edges[p].0 as usize].id.as_str()
+            graph.edge(index.edges[p].0 as usize).id.as_str()
         });
         index.edge_ids = edge_ids;
         index.fold_rows();
@@ -472,30 +472,30 @@ impl ModelIndex {
     /// Whether the index may describe this graph: the same object (address) of the same size. A host that keeps an index
     /// checks this on every use, so that an invalidation it missed rebuilds instead of answering for another graph; it
     /// still drops the index when it changes the graph (an edit in place keeps address and size).
-    pub fn fits(&self, graph: &Graph) -> bool {
-        self.address == graph as *const Graph as usize
-            && self.nodes == graph.nodes.len()
-            && self.graph_edges == graph.edges.len()
+    pub fn fits(&self, graph: &impl GraphRead) -> bool {
+        self.address == graph.address()
+            && self.nodes == graph.node_count()
+            && self.graph_edges == graph.edge_count()
     }
 
     /// The last node with this id.
-    fn node_of(&self, graph: &Graph, id: &str) -> Option<u32> {
+    fn node_of(&self, graph: &impl GraphRead, id: &str) -> Option<u32> {
         self.node_ids
-            .get(id, |p| graph.nodes[p].id.as_str())
+            .get(id, |p| graph.node(p).id.as_str())
             .map(|p| p as u32)
     }
 
-    fn has_resolved_edge(&self, graph: &Graph, id: &str) -> bool {
+    fn has_resolved_edge(&self, graph: &impl GraphRead, id: &str) -> bool {
         self.edge_of(graph, id).is_some()
     }
 
     /// Whether `graph` has a resolved edge (one the store holds) with this id.
-    pub fn has_edge(&self, graph: &Graph, id: &str) -> bool {
+    pub fn has_edge(&self, graph: &impl GraphRead, id: &str) -> bool {
         self.has_resolved_edge(graph, id)
     }
 
     /// Provisional (#352): the position in the graph of the node with this id (the last one, as a map of the nodes gives).
-    pub fn node_position(&self, graph: &Graph, id: &str) -> Option<u32> {
+    pub fn node_position(&self, graph: &impl GraphRead, id: &str) -> Option<u32> {
         self.node_of(graph, id)
     }
 
@@ -506,7 +506,7 @@ impl ModelIndex {
 
     /// Provisional (#352): the resolved edge with this id: its position in `graph.edges`, the positions of its source and
     /// of its target. `None` for an id no edge has, and for an unresolved edge (see [`ModelIndex::unresolved_edges`]).
-    pub fn resolved_edge(&self, graph: &Graph, id: &str) -> Option<(u32, u32, u32)> {
+    pub fn resolved_edge(&self, graph: &impl GraphRead, id: &str) -> Option<(u32, u32, u32)> {
         self.edge_of(graph, id).map(|p| self.edges[p])
     }
 
@@ -530,13 +530,13 @@ impl ModelIndex {
     }
 
     /// The place in `edges` of the resolved edge with this id.
-    fn edge_of(&self, graph: &Graph, id: &str) -> Option<usize> {
+    fn edge_of(&self, graph: &impl GraphRead, id: &str) -> Option<usize> {
         self.edge_ids
-            .get(id, |p| graph.edges[self.edges[p].0 as usize].id.as_str())
+            .get(id, |p| graph.edge(self.edges[p].0 as usize).id.as_str())
     }
 
     /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
-    pub fn ignored_payload(&self, graph: &Graph, payload: &dyn PayloadSource) -> usize {
+    pub fn ignored_payload(&self, graph: &impl GraphRead, payload: &dyn PayloadSource) -> usize {
         payload.unknown(&|id| self.node_of(graph, id).is_some(), &|id| {
             self.has_resolved_edge(graph, id)
         })
@@ -604,7 +604,7 @@ impl ModelIndex {
     /// Whether this index answers every read as `other` does for `graph` (the graph both describe): the same resolved
     /// edges and ends, the same edges of every node in both directions, the same label lists in the same order, the same
     /// id lookups. For tests of [`ModelIndex::apply_patch`] against a fresh index.
-    pub fn equivalent(&self, other: &ModelIndex, graph: &Graph) -> Result<(), String> {
+    pub fn equivalent(&self, other: &ModelIndex, graph: &impl GraphRead) -> Result<(), String> {
         let same = |what: &str, ok: bool| {
             if ok {
                 Ok(())
@@ -633,13 +633,13 @@ impl ModelIndex {
         for n in 0..self.nodes as u32 {
             same("out", self.out.get(n) == other.out.get(n))?;
             same("in", self.incoming.get(n) == other.incoming.get(n))?;
-            let id = &graph.nodes[n as usize].id;
+            let id = &graph.node(n as usize).id;
             same(
                 "node id",
                 self.node_of(graph, id) == other.node_of(graph, id),
             )?;
         }
-        for e in graph.edges.iter() {
+        for e in graph.edge_iter() {
             same(
                 "edge id",
                 self.edge_of(graph, &e.id) == other.edge_of(graph, &e.id),
@@ -660,8 +660,8 @@ impl ModelIndex {
     /// resolved or unresolved, an added node that resolves an edge left out before, and any mismatch of the sizes.
     pub fn apply_patch(
         &mut self,
-        old: &Graph,
-        new: &Graph,
+        old: &impl GraphRead,
+        new: &impl GraphRead,
         patch: &arqlet_model::GraphPatch,
     ) -> Result<Applied, &'static str> {
         if !self.fits(old) {
@@ -676,16 +676,16 @@ impl ModelIndex {
     /// `apply_patch` does not cover.
     pub fn apply_appended(
         &mut self,
-        new: &Graph,
+        new: &impl GraphRead,
         patch: &arqlet_model::GraphPatch,
     ) -> Result<Applied, &'static str> {
-        self.apply_patch_from(None, new, patch)
+        self.apply_patch_from(None::<&Graph>, new, patch)
     }
 
     fn apply_patch_from(
         &mut self,
-        old: Option<&Graph>,
-        new: &Graph,
+        old: Option<&impl GraphRead>,
+        new: &impl GraphRead,
         patch: &arqlet_model::GraphPatch,
     ) -> Result<Applied, &'static str> {
         if self.repeated_node_id {
@@ -699,8 +699,8 @@ impl ModelIndex {
         let removing = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
         if old.is_none()
             && (removing
-                || new.nodes.len() != self.nodes + added_nodes
-                || new.edges.len() != self.graph_edges + fresh_edges.len())
+                || new.node_count() != self.nodes + added_nodes
+                || new.edge_count() != self.graph_edges + fresh_edges.len())
         {
             return Err("the new graph is not the old one with what the patch adds");
         }
@@ -712,19 +712,17 @@ impl ModelIndex {
         // 1. Removals: what stays, in the old order, and where it goes.
         if let (true, Some(old)) = (removing, old) {
             kept_nodes = new
-                .nodes
-                .len()
+                .node_count()
                 .checked_sub(added_nodes)
                 .ok_or("fewer nodes than added")?;
             kept_graph_edges = new
-                .edges
-                .len()
+                .edge_count()
                 .checked_sub(fresh_edges.len())
                 .ok_or("fewer edges than added")?;
             let mut node_map = vec![GONE; old_nodes];
             let mut j = 0usize;
-            for (i, node) in old.nodes.iter().enumerate() {
-                if j < kept_nodes && new.nodes[j].id == node.id {
+            for (i, node) in old.node_iter().enumerate() {
+                if j < kept_nodes && new.node(j).id == node.id {
                     node_map[i] = j as u32;
                     j += 1;
                 }
@@ -732,10 +730,10 @@ impl ModelIndex {
             if j != kept_nodes {
                 return Err("the nodes left are not the old ones in order");
             }
-            let mut graph_edge_map = vec![GONE; old.edges.len()];
+            let mut graph_edge_map = vec![GONE; old.edge_count()];
             let mut k = 0usize;
-            for (g, edge) in old.edges.iter().enumerate() {
-                if k < kept_graph_edges && new.edges[k].id == edge.id {
+            for (g, edge) in old.edge_iter().enumerate() {
+                if k < kept_graph_edges && new.edge(k).id == edge.id {
                     graph_edge_map[g] = k as u32;
                     k += 1;
                 }
@@ -776,7 +774,7 @@ impl ModelIndex {
                     GONE => None,
                     q => Some(q as usize),
                 },
-                |p| new.nodes[p].id.as_str(),
+                |p| new.node(p).id.as_str(),
             );
             // Labels.
             let mut label_of = Vec::with_capacity(kept_nodes + added_nodes);
@@ -802,8 +800,8 @@ impl ModelIndex {
             kept_nodes = old_nodes;
             kept_graph_edges = self.graph_edges;
         }
-        if new.nodes.len() != kept_nodes + added_nodes
-            || new.edges.len() != kept_graph_edges + fresh_edges.len()
+        if new.node_count() != kept_nodes + added_nodes
+            || new.edge_count() != kept_graph_edges + fresh_edges.len()
         {
             return Err("the new graph has other sizes than the patch makes");
         }
@@ -817,7 +815,7 @@ impl ModelIndex {
             else {
                 return Err("a changed node is not in the new graph");
             };
-            let to = self.label_place(&new.nodes[i as usize].kind);
+            let to = self.label_place(&new.node(i as usize).kind);
             let from = self.label_of[i as usize] as usize;
             if from == to {
                 continue;
@@ -840,17 +838,17 @@ impl ModelIndex {
         if !removing {
             self.node_ids = self
                 .node_ids
-                .extended(new.nodes.len(), old_nodes, |p| new.nodes[p].id.as_str());
+                .extended(new.node_count(), old_nodes, |p| new.node(p).id.as_str());
         }
-        self.nodes = new.nodes.len();
+        self.nodes = new.node_count();
         for (k, node) in patch.nodes.iter().enumerate() {
             let at = kept_nodes + k;
-            if new.nodes[at].id != node.id
-                || self.node_ids.get(&node.id, |p| new.nodes[p].id.as_str()) != Some(at)
+            if new.node(at).id != node.id
+                || self.node_ids.get(&node.id, |p| new.node(p).id.as_str()) != Some(at)
             {
                 return Err("an added node is not where the patch puts it");
             }
-            let place = self.label_place(&new.nodes[at].kind);
+            let place = self.label_place(&new.node(at).kind);
             self.postings[place].1.push(at as u32);
             self.label_of.push(place as u32);
         }
@@ -859,11 +857,12 @@ impl ModelIndex {
         let edges_before = self.edges.len();
         for (k, edge) in fresh_edges.iter().enumerate() {
             let g = kept_graph_edges + k;
-            if new.edges[g].id != edge.id {
+            if new.edge(g).id != edge.id {
                 return Err("an added edge is not where the patch puts it");
             }
-            let source = self.node_of(new, &new.edges[g].source);
-            let target = new.edges[g]
+            let source = self.node_of(new, &new.edge(g).source);
+            let target = new
+                .edge(g)
                 .target
                 .as_deref()
                 .and_then(|t| self.node_of(new, t));
@@ -874,7 +873,7 @@ impl ModelIndex {
         }
         let table = {
             let edges = &self.edges;
-            let id_of = |p: usize| new.edges[edges[p].0 as usize].id.as_str();
+            let id_of = |p: usize| new.edge(edges[p].0 as usize).id.as_str();
             match renumber {
                 Some((table, edge_map, _)) => table.renumbered(
                     edges.len(),
@@ -896,7 +895,7 @@ impl ModelIndex {
                 if (g as usize) >= kept_graph_edges {
                     continue; // the patch's own, resolved against the new nodes above
                 }
-                let e = &new.edges[g as usize];
+                let e = &new.edge(g as usize);
                 let source = self.node_of(new, &e.source);
                 let target = e.target.as_deref().and_then(|t| self.node_of(new, t));
                 if source.is_some() && target.is_some() {
@@ -925,7 +924,7 @@ impl ModelIndex {
                 return Err("a changed edge is not in the store");
             };
             let g = self.edges[q].0 as usize;
-            let e = &new.edges[g];
+            let e = &new.edge(g);
             let source = self.node_of(new, &e.source);
             let target = e.target.as_deref().and_then(|t| self.node_of(new, t));
             let (Some(s2), Some(t2)) = (source, target) else {
@@ -965,11 +964,11 @@ impl ModelIndex {
             self.fold_rows();
             compacted = true;
         }
-        if self.edges.len() + self.unresolved.len() != new.edges.len() {
+        if self.edges.len() + self.unresolved.len() != new.edge_count() {
             return Err("the edges of the index do not add up to the new graph's");
         }
-        self.graph_edges = new.edges.len();
-        self.address = new as *const Graph as usize;
+        self.graph_edges = new.edge_count();
+        self.address = new.address();
         Ok(if compacted {
             Applied::Compacted
         } else {
@@ -994,16 +993,16 @@ impl std::ops::Deref for IndexRef<'_> {
 }
 
 /// A graph and its payload as a [`GraphStore`].
-pub struct ModelStore<'a> {
-    graph: &'a Graph,
+pub struct ModelStore<'a, G: GraphRead = Graph> {
+    graph: &'a G,
     payload: &'a dyn PayloadSource,
     index: IndexRef<'a>,
     ignored: usize,
 }
 
-impl<'a> ModelStore<'a> {
+impl<'a, G: GraphRead> ModelStore<'a, G> {
     /// Indexes the graph. Cost: one pass over the nodes and the edges.
-    pub fn new(graph: &'a Graph, payload: &'a dyn PayloadSource) -> ModelStore<'a> {
+    pub fn new(graph: &'a G, payload: &'a dyn PayloadSource) -> ModelStore<'a, G> {
         let index = ModelIndex::new(graph);
         let ignored = index.ignored_payload(graph, payload);
         ModelStore {
@@ -1018,11 +1017,11 @@ impl<'a> ModelStore<'a> {
     /// same payload ([`ModelIndex::ignored_payload`]). Cost: none that grows with the graph. Panics when the index was built
     /// for a graph of another size.
     pub fn with_index(
-        graph: &'a Graph,
+        graph: &'a G,
         index: &'a ModelIndex,
         payload: &'a dyn PayloadSource,
         ignored: usize,
-    ) -> ModelStore<'a> {
+    ) -> ModelStore<'a, G> {
         assert!(index.fits(graph), "the index belongs to another graph");
         ModelStore {
             graph,
@@ -1039,12 +1038,15 @@ impl<'a> ModelStore<'a> {
 
     /// The id of a node of the graph.
     pub fn node_id(&self, node: NodeId) -> &str {
-        &self.graph.nodes[node.0 as usize].id
+        &self.graph.node(node.0 as usize).id
     }
 
     /// The id of an edge of the graph.
     pub fn edge_id(&self, edge: EdgeId) -> &str {
-        &self.graph.edges[self.index.edges[edge.0 as usize].0 as usize].id
+        &self
+            .graph
+            .edge(self.index.edges[edge.0 as usize].0 as usize)
+            .id
     }
 }
 
@@ -1052,7 +1054,7 @@ fn payload_value(map: Option<&BTreeMap<String, Value>>, key: &str) -> Value {
     map.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null)
 }
 
-impl GraphStore for ModelStore<'_> {
+impl<G: GraphRead> GraphStore for ModelStore<'_, G> {
     fn can_seek(&self, probe: arqlet_query::SeekProbe<'_>) -> bool {
         use arqlet_query::SeekProbe as P;
         match probe {
@@ -1063,21 +1065,21 @@ impl GraphStore for ModelStore<'_> {
                     && !self.payload.on_demand()
                     && self
                         .payload
-                        .node_seek_possible(k, probe, self.graph.nodes.len())
+                        .node_seek_possible(k, probe, self.graph.node_count())
             }
         }
     }
 
     fn node_count(&self) -> usize {
-        self.graph.nodes.len()
+        self.graph.node_count()
     }
 
     fn node_label(&self, node: NodeId) -> &str {
-        &self.graph.nodes[node.0 as usize].kind
+        &self.graph.node(node.0 as usize).kind
     }
 
     fn node_property(&self, node: NodeId, key: &str) -> Value {
-        let n = &self.graph.nodes[node.0 as usize];
+        let n = &self.graph.node(node.0 as usize);
         match key {
             "id" => Value::String(n.id.clone()),
             "kind" => Value::String(n.kind.clone()),
@@ -1092,11 +1094,16 @@ impl GraphStore for ModelStore<'_> {
     }
 
     fn edge_type(&self, edge: EdgeId) -> &str {
-        &self.graph.edges[self.index.edges[edge.0 as usize].0 as usize].kind
+        &self
+            .graph
+            .edge(self.index.edges[edge.0 as usize].0 as usize)
+            .kind
     }
 
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
-        let e = &self.graph.edges[self.index.edges[edge.0 as usize].0 as usize];
+        let e = &self
+            .graph
+            .edge(self.index.edges[edge.0 as usize].0 as usize);
         match key {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
@@ -1134,7 +1141,7 @@ impl GraphStore for ModelStore<'_> {
         }
         let (positions, total) = self
             .payload
-            .node_equal(key, value, self.graph.nodes.len())?;
+            .node_equal(key, value, self.graph.node_count())?;
         Some(PropertySeek {
             nodes: positions.into_iter().map(NodeId).collect(),
             total,
@@ -1151,7 +1158,7 @@ impl GraphStore for ModelStore<'_> {
         }
         let (positions, total) = self
             .payload
-            .node_range(key, range, self.graph.nodes.len())?;
+            .node_range(key, range, self.graph.node_count())?;
         Some(PropertySeek {
             nodes: positions.into_iter().map(NodeId).collect(),
             total,
@@ -1176,12 +1183,13 @@ impl GraphStore for ModelStore<'_> {
         if VIRTUAL_KEYS.contains(&key) || self.payload.on_demand() {
             return None;
         }
-        let nodes = &self.graph.nodes;
-        let order = self.payload.node_order(key, nodes.len())?;
-        let in_label = |p: u32| label.is_none_or(|l| nodes[p as usize].kind == l);
+        let graph = self.graph;
+        let count = graph.node_count();
+        let order = self.payload.node_order(key, count)?;
+        let in_label = |p: u32| label.is_none_or(|l| graph.node(p as usize).kind == l);
         let candidates = match label {
             Some(l) => self.index.nodes_labelled(l).len(),
-            None => nodes.len(),
+            None => count,
         };
         let with_value = match label {
             None => order.order.len(),
@@ -1213,7 +1221,7 @@ impl GraphStore for ModelStore<'_> {
                     }
                 }
                 None => {
-                    for p in 0..nodes.len() as u32 {
+                    for p in 0..count as u32 {
                         if !order.has_value(p) && !visit(p) {
                             return;
                         }

@@ -19,7 +19,7 @@
 //! step limit, #351; see `arqlet_query_json`), optional `view`. A stateless `dispatch` request also carries the `snapshot`
 //! and may carry `content` (`{"nodes": {id: {key: value}}, "edges": {…}}`); a session uses its own.
 use crate::content::{Content, VIRTUAL_KEYS};
-use arqlet_model::Snapshot;
+use arqlet_model::{GraphRead, Snapshot};
 use serde_json::{json, Value};
 
 /// A request that carries its snapshot (and, optionally, content with `loaded`, #278): the answer or an error.
@@ -148,7 +148,7 @@ struct Kept {
     content_revision: u64,
     snapshot_revision: u64,
     /// The source graph the index describes, when the snapshot holds one in an `Arc`.
-    source: Option<std::sync::Arc<arqlet_model::Graph>>,
+    source: Option<arqlet_model::Whole>,
     /// Provisional (#304): the content row of every node and edge of the source graph (by position), so that a read of a
     /// property needs no look-up by id; valid while the graph and the content's assignment of rows are the ones it was made for.
     rows: Option<std::sync::Arc<RowMaps>>,
@@ -233,7 +233,7 @@ fn order_of(
 }
 
 impl RowMaps {
-    fn new(graph: &arqlet_model::Graph, content: &Content) -> RowMaps {
+    fn new(graph: impl GraphRead, content: &Content) -> RowMaps {
         let (n, e) = (content.side(true), content.side(false));
         let row = |side: &crate::property_columns::Side, id: &str| {
             side.row_of(id).map_or(NONE, |r| r as u32)
@@ -241,16 +241,16 @@ impl RowMaps {
         RowMaps {
             node_layout: n.layout(),
             edge_layout: e.layout(),
-            nodes: graph.nodes.iter().map(|x| row(n, &x.id)).collect(),
-            edges: graph.edges.iter().map(|x| row(e, &x.id)).collect(),
+            nodes: graph.node_iter().map(|x| row(n, &x.id)).collect(),
+            edges: graph.edge_iter().map(|x| row(e, &x.id)).collect(),
         }
     }
 
-    fn fits(&self, graph: &arqlet_model::Graph, content: &Content) -> bool {
+    fn fits(&self, graph: impl GraphRead, content: &Content) -> bool {
         self.node_layout == content.side(true).layout()
             && self.edge_layout == content.side(false).layout()
-            && self.nodes.len() == graph.nodes.len()
-            && self.edges.len() == graph.edges.len()
+            && self.nodes.len() == graph.node_count()
+            && self.edges.len() == graph.edge_count()
     }
 }
 
@@ -262,8 +262,8 @@ impl Kept {
     /// made from. What cannot be shown to be so is dropped: the next query makes it again.
     fn carry_columns(
         &mut self,
-        old: (usize, usize, Option<&arqlet_model::Graph>),
-        new: &arqlet_model::Graph,
+        old: (usize, usize, Option<&arqlet_model::Whole>),
+        new: &arqlet_model::Whole,
         patch: &arqlet_model::GraphPatch,
         content: &Content,
     ) -> (bool, usize) {
@@ -283,8 +283,8 @@ impl Kept {
         }
         let added_edges = patch.edges.iter().filter(|e| e.target.is_some()).count();
         let (Some(kept_nodes), Some(kept_edges)) = (
-            new.nodes.len().checked_sub(patch.nodes.len()),
-            new.edges.len().checked_sub(added_edges),
+            new.node_count().checked_sub(patch.nodes.len()),
+            new.edge_count().checked_sub(added_edges),
         ) else {
             return (false, 0);
         };
@@ -292,16 +292,16 @@ impl Kept {
         let (node_map, edge_map) = if removing {
             let Some(old) = old else { return (false, 0) };
             let n = renumbering(
-                old.nodes.len(),
-                |i| old.nodes[i].id.as_str(),
+                old.node_count(),
+                |i| old.node(i).id.as_str(),
                 kept_nodes,
-                |i| new.nodes[i].id.as_str(),
+                |i| new.node(i).id.as_str(),
             );
             let e = renumbering(
-                old.edges.len(),
-                |i| old.edges[i].id.as_str(),
+                old.edge_count(),
+                |i| old.edge(i).id.as_str(),
                 kept_edges,
-                |i| new.edges[i].id.as_str(),
+                |i| new.edge(i).id.as_str(),
             );
             let (Some(n), Some(e)) = (n, e) else {
                 return (false, 0);
@@ -332,9 +332,9 @@ impl Kept {
             }
         };
         let mut node_rows = carry_list(rows.nodes, &node_map, kept_nodes);
-        node_rows.extend(new.nodes[kept_nodes..].iter().map(|x| row_of(nodes, &x.id)));
+        node_rows.extend(new.node_iter_from(kept_nodes).map(|x| row_of(nodes, &x.id)));
         let mut edge_rows = carry_list(rows.edges, &edge_map, kept_edges);
-        edge_rows.extend(new.edges[kept_edges..].iter().map(|x| row_of(edges, &x.id)));
+        edge_rows.extend(new.edge_iter_from(kept_edges).map(|x| row_of(edges, &x.id)));
         // Grown by pushes: trimmed, as the lists the row maps were made as are.
         node_rows.shrink_to_fit();
         edge_rows.shrink_to_fit();
@@ -385,7 +385,7 @@ pub struct Held {
 enum Old {
     /// The graph itself (a patch that removes or moves ends needs its content). Held, so a patch cannot edit the graph where it
     /// stands.
-    Whole(std::sync::Arc<arqlet_model::Graph>),
+    Whole(arqlet_model::Whole),
     /// Provisional (#249): for a patch that only adds, no more than what identifies it: the cache let go of the graph (the
     /// session's snapshot holds it alone, and the patch may edit it in place), and takes the new one when the patch is carried
     /// or the old one back when the patch is refused.
@@ -636,8 +636,8 @@ impl QueryCache {
         let Some(k) = self.kept_ref() else {
             return out;
         };
-        let shared = match (&k.source, snapshot.whole_arc()) {
-            (Some(kept), Some(now)) => std::sync::Arc::ptr_eq(kept, now) && k.index.fits(now),
+        let shared = match (&k.source, snapshot.whole()) {
+            (Some(kept), Some(now)) => kept.ptr_eq(&now) && k.index.fits(&now),
             _ => false,
         };
         if shared {
@@ -682,12 +682,7 @@ impl QueryCache {
     /// Provisional (ADR 0033 step 2): takes over what a view's cache built that this (the source's) cache lacks and that both
     /// describe the same index: the row maps, property indexes and the count of ignored content. The next view shares them
     /// instead of building its own. Whatever does not fit the content is checked on use, as for any kept part.
-    pub(crate) fn adopt(
-        &mut self,
-        view: &QueryCache,
-        graph: &arqlet_model::Graph,
-        content: &Content,
-    ) {
+    pub(crate) fn adopt(&mut self, view: &QueryCache, graph: impl GraphRead, content: &Content) {
         self.settle();
         let (Some(mine), Some(theirs)) = (self.kept.as_mut(), view.kept_ref()) else {
             return;
@@ -726,9 +721,9 @@ impl QueryCache {
     pub(crate) fn holds_source(&self, snapshot: &Snapshot) -> usize {
         match (
             self.kept_ref().and_then(|k| k.source.as_ref()),
-            snapshot.whole_arc(),
+            snapshot.whole(),
         ) {
-            (Some(kept), Some(now)) => usize::from(std::sync::Arc::ptr_eq(kept, now)),
+            (Some(kept), Some(now)) => usize::from(kept.ptr_eq(&now)),
             _ => 0,
         }
     }
@@ -745,8 +740,8 @@ impl QueryCache {
         self.settle();
         if self.kept.is_none() {
             self.kept = view.share_for(snapshot).kept;
-        } else if let Some(graph) = snapshot.whole_arc() {
-            self.adopt(view, graph, content);
+        } else if let Some(graph) = snapshot.whole() {
+            self.adopt(view, &graph, content);
         }
     }
 
@@ -825,7 +820,7 @@ impl QueryCache {
         let mut built = Vec::new();
         self.pending = false;
         // The same limit the `index` request keeps: a graph that grew past it since is left to the lazy path.
-        let nodes = crate::reads::graph_of(snapshot).nodes.len();
+        let nodes = crate::reads::graph_of(snapshot).node_count();
         if index_work(nodes, self.configured.len()) > self.index_cap() {
             return built;
         }
@@ -838,12 +833,12 @@ impl QueryCache {
     }
 
     /// Whether the kept index (if any) does not describe `graph` of this snapshot: another object, another revision.
-    fn is_stale(&self, graph: &arqlet_model::Graph, snapshot: &Snapshot) -> bool {
+    fn is_stale(&self, graph: impl GraphRead, snapshot: &Snapshot) -> bool {
         self.kept_ref().is_none_or(|k| {
-            !k.index.fits(graph)
+            !k.index.fits(&graph)
                 || k.snapshot_revision != snapshot.revision
-                || match (&k.source, snapshot.whole_arc()) {
-                    (Some(kept), Some(now)) => !std::sync::Arc::ptr_eq(kept, now),
+                || match (&k.source, snapshot.whole()) {
+                    (Some(kept), Some(now)) => !kept.ptr_eq(&now),
                     (None, None) => false,
                     _ => true,
                 }
@@ -885,7 +880,7 @@ impl QueryCache {
         let graph = crate::reads::graph_of(snapshot);
         if self.is_stale(graph, snapshot) {
             self.stats.builds += 1;
-            let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(graph));
+            let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(&graph));
             self.kept = Some(Kept {
                 index,
                 ignored: 0,
@@ -893,7 +888,7 @@ impl QueryCache {
                 recount: true,
                 content_revision: 0,
                 snapshot_revision: snapshot.revision,
-                source: snapshot.whole_arc().cloned(),
+                source: snapshot.whole(),
                 rows: None,
                 orders: std::collections::HashMap::new(),
                 tree: None,
@@ -1035,7 +1030,7 @@ impl QueryCache {
         let Some(kind) = column.kind() else {
             return Some(None);
         };
-        if maps.nodes.len() != graph.nodes.len() {
+        if maps.nodes.len() != graph.node_count() {
             return Some(None);
         }
         let e = kept.orders.get(key)?;
@@ -1066,7 +1061,7 @@ impl QueryCache {
                 kept.orders.clear();
             }
             let maps = kept.rows.as_ref()?;
-            order_of(&mut kept.orders, content, maps, key, graph.nodes.len())
+            order_of(&mut kept.orders, content, maps, key, graph.node_count())
         }
     }
 
@@ -1139,7 +1134,17 @@ impl QueryCache {
             let Some(kept) = self.kept_ref() else {
                 return Ok(());
             };
-            let graph = snapshot.whole_graph();
+            let graph = &snapshot.whole_ref();
+            // The index (carried over every write) is a fresh build's, read in the chunks and in the flat form alike (#521, d2).
+            if kept.index.fits(graph) {
+                kept.index
+                    .equivalent(&arqlet_query_model::ModelIndex::new(graph), graph)
+                    .map_err(|e| format!("the carried index differs from a fresh one: {e}"))?;
+                let flat = snapshot.whole_graph();
+                kept.index
+                    .equivalent(&arqlet_query_model::ModelIndex::new(flat), flat)
+                    .map_err(|e| format!("the carried index differs from the flat form's: {e}"))?;
+            }
             let Some(rows) = kept.rows.as_ref().filter(|r| r.fits(graph, content)) else {
                 return Ok(());
             };
@@ -1179,9 +1184,9 @@ impl QueryCache {
         let Some((kept, snapshot)) = self.kept.as_mut().zip(snapshot) else {
             return Held::default();
         };
-        let current_ok = match (kept.source.as_ref(), snapshot.whole_arc()) {
+        let current_ok = match (kept.source.as_ref(), snapshot.whole()) {
             (Some(source), Some(current)) => {
-                std::sync::Arc::ptr_eq(source, current)
+                source.ptr_eq(&current)
                     && kept.snapshot_revision == snapshot.revision
                     && kept.index.fits(source)
             }
@@ -1197,9 +1202,9 @@ impl QueryCache {
             return Held {
                 old: Some(Old::Appended {
                     revision: snapshot.revision,
-                    address: std::sync::Arc::as_ptr(&source) as usize,
-                    nodes: source.nodes.len(),
-                    edges: source.edges.len(),
+                    address: source.address(),
+                    nodes: source.node_count(),
+                    edges: source.edge_count(),
                 }),
             };
         }
@@ -1221,11 +1226,11 @@ impl QueryCache {
         };
         let back = snapshot
             .filter(|s| s.revision == revision)
-            .and_then(|s| s.whole_arc())
-            .filter(|a| std::sync::Arc::as_ptr(a) as usize == address);
+            .and_then(|s| s.whole())
+            .filter(|a| a.address() == address);
         self.settle();
         match (self.kept.as_mut(), back) {
-            (Some(kept), Some(arc)) => kept.source = Some(arc.clone()),
+            (Some(kept), Some(whole)) => kept.source = Some(whole),
             _ => self.clear(),
         }
     }
@@ -1267,15 +1272,16 @@ impl QueryCache {
         else {
             return Carried::Nothing;
         };
-        let Some(new) = snapshot.whole_arc() else {
+        let Some(new) = snapshot.whole() else {
             return Carried::Dropped;
         };
+        let new = &new;
         let (old_nodes, old_edges, old_graph, unchanged) = match &old {
             Old::Whole(graph) => (
-                graph.nodes.len(),
-                graph.edges.len(),
-                Some(&**graph),
-                std::sync::Arc::ptr_eq(graph, new),
+                graph.node_count(),
+                graph.edge_count(),
+                Some(graph),
+                graph.ptr_eq(new),
             ),
             Old::Appended {
                 revision,
@@ -1289,9 +1295,9 @@ impl QueryCache {
                 // The same graph at the same revision: a patch that did nothing. (A later revision with the address and the
                 // sizes of the old graph is followed by the sizes, not taken for the same graph.)
                 snapshot.revision == *revision
-                    && std::sync::Arc::as_ptr(new) as usize == *address
-                    && new.nodes.len() == *nodes
-                    && new.edges.len() == *edges,
+                    && new.address() == *address
+                    && new.node_count() == *nodes
+                    && new.edge_count() == *edges,
             ),
         };
         if unchanged {
@@ -1487,7 +1493,7 @@ fn answer_on(
     ids: Option<&crate::content::GraphIds>,
 ) -> Result<Value, String> {
     use crate::content::{Cell as Stored, Kind};
-    use arqlet_model::Graph;
+
     use arqlet_query::{PropertyRange, Value as Cell};
     use arqlet_query_model::{value_of, NodeOrder, PayloadSource};
     use std::cell::{Cell as Counter, RefCell};
@@ -1772,7 +1778,7 @@ fn answer_on(
     }
 
     // The source graph as the export has it, the same one `payload` counts against.
-    let graph: &Graph = snapshot.whole_graph();
+    let graph = &snapshot.whole_ref();
     let skipped = Counter::new(0);
     let plain = ContentSource {
         content,
@@ -1872,7 +1878,7 @@ fn answer_on(
             let stale = cache.is_stale(graph, snapshot);
             if stale {
                 cache.stats.builds += 1;
-                let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(graph));
+                let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(&graph));
                 let ignored = index.ignored_payload(graph, &plain);
                 cache.kept = Some(Kept {
                     index,
@@ -1880,7 +1886,7 @@ fn answer_on(
                     recount: false,
                     content_revision: revision,
                     snapshot_revision: snapshot.revision,
-                    source: snapshot.whole_arc().cloned(),
+                    source: snapshot.whole(),
                     rows: None,
                     orders: HashMap::new(),
                     tree: None,

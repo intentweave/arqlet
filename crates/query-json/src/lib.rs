@@ -28,7 +28,7 @@
 //! asks for every property of the listed elements. The request's `round` (0 for the first) is returned incremented.
 #![forbid(unsafe_code)]
 
-use arqlet_model::Graph;
+use arqlet_model::GraphRead;
 use arqlet_query::demand::{self, Target, Watching};
 use arqlet_query::{
     execute, execute_counted, execute_partial_report, EdgeId, GraphStore, Limits, NodeId,
@@ -57,13 +57,17 @@ pub const DEFAULT_MAX_DEMAND: u64 = 100_000;
 pub const DEFAULT_MAX_DEMAND_IDS: u64 = 256;
 
 /// Runs the request `v` over `graph` with the properties of `payload`.
-pub fn run(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Outcome, String> {
+pub fn run(
+    graph: &impl GraphRead,
+    payload: &dyn PayloadSource,
+    v: &Value,
+) -> Result<Outcome, String> {
     run_stoppable(graph, payload, v, None)
 }
 
 /// `run` that asks `stop` (provisional, #353).
 pub fn run_stoppable(
-    graph: &Graph,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -78,13 +82,17 @@ pub fn run_stoppable(
 /// `removed` lists every node and edge the change takes away (the subtrees and edges of deleted nodes included), so that a host
 /// that holds content can drop it in the same change. The store is only read; the host commits the change to its database, then
 /// applies it with `change` and the token it read at. A payload that loads on demand is refused: a write needs complete content.
-pub fn write(graph: &Graph, payload: &dyn PayloadSource, v: &Value) -> Result<Value, String> {
+pub fn write(
+    graph: &impl GraphRead,
+    payload: &dyn PayloadSource,
+    v: &Value,
+) -> Result<Value, String> {
     write_stoppable(graph, payload, v, None)
 }
 
 /// [`write`] that asks `stop` (see [`run_stoppable`]).
 pub fn write_stoppable(
-    graph: &Graph,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -94,7 +102,7 @@ pub fn write_stoppable(
 
 /// [`write`] over an index the host kept for the graph (see [`run_indexed`]): no index is built for the call.
 pub fn write_indexed(
-    graph: &Graph,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -105,7 +113,7 @@ pub fn write_indexed(
 
 /// [`write_indexed`] that asks `stop`.
 pub fn write_indexed_stoppable(
-    graph: &Graph,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -121,7 +129,7 @@ pub fn write_indexed_stoppable(
 }
 
 fn write_with(
-    store: &ModelStore,
+    store: &ModelStore<'_, impl GraphRead>,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -196,7 +204,7 @@ pub type Stop = fn() -> bool;
 /// `run` over an index the host kept for `graph` (see [`ModelIndex`]) and the count of payload entries that name ids the graph
 /// does not have ([`ModelIndex::ignored_payload`]): nothing in it grows with the graph. The same answer as `run`.
 pub fn run_indexed(
-    graph: &Graph,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -207,7 +215,7 @@ pub fn run_indexed(
 
 /// `run_indexed` that asks `stop` (provisional, #353).
 pub fn run_indexed_stoppable(
-    graph: &Graph,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -224,8 +232,8 @@ pub fn run_indexed_stoppable(
 }
 
 fn run_with(
-    store: ModelStore,
-    graph: &Graph,
+    store: ModelStore<'_, impl GraphRead>,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -300,7 +308,7 @@ fn run_with(
                 "rows": [],
                 "nodes": [],
                 "edges": [],
-                "graph": {"nodes": graph.nodes.len(), "edges": store.edge_count()},
+                "graph": {"nodes": graph.node_count(), "edges": store.edge_count()},
             }),
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -337,7 +345,7 @@ fn run_with(
         edge_set: BTreeSet<String>,
         edges: Vec<String>,
     }
-    fn show(store: &ModelStore, v: &Cell, seen: &mut Seen) -> Value {
+    fn show(store: &ModelStore<'_, impl GraphRead>, v: &Cell, seen: &mut Seen) -> Value {
         match v {
             Cell::Null => Value::Null,
             Cell::Bool(b) => json!(b),
@@ -395,7 +403,7 @@ fn run_with(
         "nodes": seen.nodes,
         "edges": seen.edges,
         // What the query could see: the graph it was given (resolved edges only).
-        "graph": {"nodes": graph.nodes.len(), "edges": store.edge_count()},
+        "graph": {"nodes": graph.node_count(), "edges": store.edge_count()},
     });
     if partial {
         answer["truncated"] = json!(truncated);
@@ -536,7 +544,7 @@ impl Needs {
 /// where that is no more than `maxDemandIds` per key. The host loads and repeats; each round is a fresh, deterministic run.
 fn run_on_demand(
     plan: &arqlet_query::Plan,
-    store: &ModelStore,
+    store: &ModelStore<'_, impl GraphRead>,
     payload: &dyn PayloadSource,
     params: &BTreeMap<String, Cell>,
     limits: Limits,
