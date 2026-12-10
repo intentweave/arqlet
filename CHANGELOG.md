@@ -5,6 +5,26 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Detail tiers: a second gate after the ordering (#481, step 3 of #460, provisional, off).** `levelOfDetail.detailSecondGate: "warn" | "simplify"`
+  (with `detail`): after the ordering, before the plan and the channel growth, the layout counts the crossings X and the boxes B and
+  estimates `2.8 µs · X + 0.37 ms · B` (`detail::second_estimate_us`, counts only, never wall time). Over `detailTargetMs` it warns
+  (`Snapshot.detail.second`, a layout diagnostic) or, with `auto`, stops and prepares the view again once with a tighter target.
+  The constants are the issue's and not calibrated (an idle-machine calibration for native and WASM is open). On 14 views the first
+  gate accepted, the second estimate was 1.11 to 1.75 times the first in 6 and over the target in all 6
+  (`benchmarks/results/second-gate-20261210.md`). Off by default and omitted when off: 14 of the 15 default
+  fingerprints are identical, `layerweave-code` is not comparable on the checkout this was measured on (a different graph).
+  The gate stops a layout only for the first layout of an import (`simplify` on a toggle, an add or a sub-layout only warns).
+  An engine change log counts a clear (import, `load`, a released log) as a change: `changesSince` at the old head now says
+  `resync`, so a controller resyncing from the log (#403) does not miss a new graph.
+
+- **Source cache views: a lighter controller resync (#403, provisional).** `cache.view(id).refresh()` no longer hands the controller the
+  whole `exportSnapshot()` (an export, a parse and a `load` back into the same session) when the session's change log covers the gap
+  since the controller last took a revision: the controller draws again from the shared session (`controller.resync()`). The
+  hand-over took 9 %, 31 % and 45 % of a refresh at 10k, 100k and 1M nodes (85 ms, 3.6 s, 43 s on a heavily loaded machine) and
+  now 6 ms, 22 ms and 97 ms (`benchmarks/results/controller-resync-20261210.md`). A gap in the log, an import, a load or a recovery
+  still hand over the snapshot; `cache.view(id, {resync: 'snapshot'})` always does. `refresh()` answers `resync: 'log' | 'snapshot'`.
+  Stale steps stay stale (tests `cache-view-resync.test.mjs`).
+
 - **Overviews: a hierarchy index per revision, a shared result cache, derived data in the lens set (#513, ADR 0034 section 12, provisional).** What the
   overview derives from a revision of the graph (the graph with a lens's groups, its base hierarchy, the hierarchies of the cluster options, and the result
   cache of the layout phase) is one `RevisionDerived` per graph, shared by `Arc` by the lens views of a source (a separate type, never part of `Graph`). A

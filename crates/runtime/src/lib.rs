@@ -1533,6 +1533,8 @@ pub(crate) enum PreparedImport {
         bounded: Option<Bounds>,
         /// Provisional (#460): what the detail tier did, recorded in the snapshot.
         detail: Option<arqlet_model::detail::DetailReport>,
+        /// Provisional (#481): what a second try needs (`detailSecondGate: simplify`); `None` otherwise.
+        retry: Option<std::sync::Arc<Retry>>,
     },
     /// The selected graph, laid out as it is.
     Plain {
@@ -1542,7 +1544,27 @@ pub(crate) enum PreparedImport {
         bounded: Option<Bounds>,
         /// Provisional (#460): the report of the tier, with the estimate and no search (a view that does not abstract).
         detail: Option<arqlet_model::detail::DetailReport>,
+        /// Provisional (#481): what a second try needs (`detailSecondGate: simplify`); `None` otherwise.
+        retry: Option<std::sync::Arc<Retry>>,
     },
+}
+
+/// Provisional (#481): what prepares an import again with a tighter detail target, where the second gate stopped its layout: the
+/// graph as the first preparation took it (resolved, shared), the count of edges it left out, the view limit and the options as
+/// they were given. Kept only with `detailSecondGate: simplify` on the tier `auto`.
+pub(crate) struct Retry {
+    graph: std::sync::Arc<Graph>,
+    omitted: usize,
+    limit: usize,
+    options: LayoutOptions,
+}
+
+/// Whether an import with these options may be stopped by the second gate and prepared again (see `Retry`).
+fn second_gate_retries(options: &LayoutOptions) -> bool {
+    options.level_of_detail.as_ref().is_some_and(|l| {
+        l.detail_second_gate == Some(arqlet_model::detail::SecondGate::Simplify)
+            && l.detail == Some(arqlet_model::detail::DetailTier::Auto)
+    })
 }
 
 /// Provisional (#349): what a bounded import keeps beside its selection: the whole graph, the node count of it and the limit
@@ -1580,6 +1602,42 @@ impl PreparedImport {
         match self {
             PreparedImport::Projected { projected, .. } => *projected = graph,
             PreparedImport::Plain { graph: slot, .. } => *slot = graph,
+        }
+    }
+
+    /// Provisional (#481): keeps what a second try needs.
+    fn set_retry(&mut self, kept: Option<std::sync::Arc<Retry>>) {
+        match self {
+            PreparedImport::Projected { retry, .. } | PreparedImport::Plain { retry, .. } => {
+                *retry = kept;
+            }
+        }
+    }
+
+    /// Provisional (#481): what a second try needs, if the second gate may stop this import.
+    fn retry(&self) -> Option<std::sync::Arc<Retry>> {
+        match self {
+            PreparedImport::Projected { retry, .. } | PreparedImport::Plain { retry, .. } => {
+                retry.clone()
+            }
+        }
+    }
+
+    /// Provisional (#481): the report of the detail tier.
+    fn detail_report(&self) -> Option<&arqlet_model::detail::DetailReport> {
+        match self {
+            PreparedImport::Projected { detail, .. } | PreparedImport::Plain { detail, .. } => {
+                detail.as_ref()
+            }
+        }
+    }
+
+    /// Provisional (#481): the layout options of the view.
+    fn layout_options_mut(&mut self) -> &mut LayoutOptions {
+        match self {
+            PreparedImport::Projected { options, .. } | PreparedImport::Plain { options, .. } => {
+                options
+            }
         }
     }
 
@@ -1648,6 +1706,7 @@ pub(crate) fn prepare_import(
     if limit == 0 || limit > MAX_VIEW_LIMIT {
         return Err(format!("View limit must be between 1 and {MAX_VIEW_LIMIT}"));
     }
+    let given = options;
     let single_pass = options
         .single_pass_auto
         .then(|| single_pass_options(options));
@@ -1672,11 +1731,21 @@ pub(crate) fn prepare_import(
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
     resolved_source(&mut graph);
+    let graph = std::sync::Arc::new(graph);
+    // Provisional (#481): kept for a second try (the graph is shared then, so a view that was its only owner clones it once).
+    let retry = second_gate_retries(given).then(|| {
+        std::sync::Arc::new(Retry {
+            graph: graph.clone(),
+            omitted,
+            limit,
+            options: given.clone(),
+        })
+    });
     if let Some(goal) = bind {
         // The resolved graph is cloned for every candidate that selects by what it shows.
         let resolved = || Ok(found.clone());
         let mut prepared = prepare_selection_searching(
-            std::sync::Arc::new(graph),
+            graph,
             &resolved,
             &select_connected,
             omitted,
@@ -1685,10 +1754,11 @@ pub(crate) fn prepare_import(
             goal,
         )?;
         record_detail(&mut prepared, base, user);
+        prepared.set_retry(retry);
         return Ok(prepared);
     }
     let mut prepared = prepare_selection(
-        std::sync::Arc::new(graph),
+        graph,
         || Ok(found),
         &select_connected,
         omitted,
@@ -1696,6 +1766,7 @@ pub(crate) fn prepare_import(
         options,
     )?;
     record_detail(&mut prepared, options, user);
+    prepared.set_retry(retry);
     Ok(prepared)
 }
 
@@ -1714,6 +1785,7 @@ pub(crate) fn prepare_import_shared(
     if limit == 0 || limit > MAX_VIEW_LIMIT {
         return Err(format!("View limit must be between 1 and {MAX_VIEW_LIMIT}"));
     }
+    let given = options;
     let single_pass = options
         .single_pass_auto
         .then(|| single_pass_options(options));
@@ -1732,6 +1804,14 @@ pub(crate) fn prepare_import_shared(
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let again = graph.clone();
+    let retry = second_gate_retries(given).then(|| {
+        std::sync::Arc::new(Retry {
+            graph: graph.clone(),
+            omitted,
+            limit,
+            options: given.clone(),
+        })
+    });
     if let Some(goal) = bind {
         let mut prepared = prepare_selection_searching(
             graph,
@@ -1743,6 +1823,7 @@ pub(crate) fn prepare_import_shared(
             goal,
         )?;
         record_detail(&mut prepared, base, user);
+        prepared.set_retry(retry);
         return Ok(prepared);
     }
     let mut prepared = prepare_selection(
@@ -1754,6 +1835,7 @@ pub(crate) fn prepare_import_shared(
         options,
     )?;
     record_detail(&mut prepared, options, user);
+    prepared.set_retry(retry);
     Ok(prepared)
 }
 
@@ -2116,6 +2198,7 @@ fn prepare_selection(
             omitted,
             bounded,
             detail: None,
+            retry: None,
         });
     }
     // Nothing of the selection's index is used: the graph is the only owner.
@@ -2133,6 +2216,7 @@ fn prepare_selection(
         omitted,
         bounded,
         detail: None,
+        retry: None,
     })
 }
 
@@ -2144,7 +2228,146 @@ fn layout_prepared(
 }
 
 /// `layout_prepared`, handing the prepared import back when its layout is refused (a deferred import keeps its state, #350).
+///
+/// Provisional (#481): with `detailSecondGate: simplify` on the tier `auto`, a layout the second gate stopped before the plan and
+/// the channel growth is made again once, from a view prepared with a target tightened by the ratio the first estimate was under
+/// (`detail::tightened_target_ms`); the second try only warns. Where that view is no smaller, or cannot be prepared, the first
+/// view is laid out with the gate set to warn.
 pub(crate) fn layout_prepared_keeping(
+    prepared: PreparedImport,
+) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
+    let Some(retry) = prepared.retry() else {
+        return lay_out_prepared(prepared);
+    };
+    let mut prepared = prepared;
+    // The gate may stop only this layout, the first of the import, which is prepared again here: the flag is set around it
+    // and taken off whatever comes back (a deferred import keeps its options, a snapshot records them).
+    set_gate_stop(&mut prepared, true);
+    match lay_out_prepared(prepared) {
+        Err((error, mut prepared)) => {
+            set_gate_stop(&mut prepared, false);
+            match arqlet_layout::parse_second_gate_over(&error) {
+                Some(counts) => second_try(prepared, &retry, counts),
+                None => Err((error, prepared)),
+            }
+        }
+        Ok((mut snapshot, stages)) => {
+            if let Some(level) = snapshot.options.level_of_detail.as_mut() {
+                level.second_gate_stop = false;
+            }
+            Ok((snapshot, stages))
+        }
+    }
+}
+
+fn set_gate_stop(prepared: &mut PreparedImport, on: bool) {
+    if let Some(level) = prepared.layout_options_mut().level_of_detail.as_mut() {
+        level.second_gate_stop = on;
+    }
+}
+
+/// The second try of `layout_prepared_keeping`: `counts` are the crossings and boxes the second gate stopped at.
+fn second_try(
+    mut prepared: PreparedImport,
+    retry: &Retry,
+    (crossings, boxes): (u64, u64),
+) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
+    use arqlet_model::detail as d;
+    let second_us = d::second_estimate_us(crossings, boxes);
+    let (target_ms, first_us, before) = match prepared.detail_report() {
+        Some(report) => (
+            report.target_ms,
+            d::estimate_us(report.boxes as u64, report.drawn_routes as u64),
+            Some((report.boxes, report.drawn_routes)),
+        ),
+        None => (d::DEFAULT_TARGET_MS, 0, None),
+    };
+    let mut options = retry.options.clone();
+    if let Some(level) = options.level_of_detail.as_mut() {
+        level.detail_target_ms = Some(d::tightened_target_ms(target_ms, first_us, second_us));
+        level.detail_second_gate = Some(d::SecondGate::Warn);
+    }
+    let again = prepare_import_shared(
+        retry.graph.clone(),
+        &select_connected,
+        retry.omitted,
+        retry.limit,
+        &options,
+    )
+    .ok()
+    .filter(|again| again.detail_report().map(|r| (r.boxes, r.drawn_routes)) != before);
+    let Some(again) = again else {
+        // Nothing smaller to lay out: the first view, with the gate set to warn.
+        if let Some(level) = prepared.layout_options_mut().level_of_detail.as_mut() {
+            level.detail_second_gate = Some(d::SecondGate::Warn);
+        }
+        let (mut snapshot, stages) = lay_out_prepared(prepared)?;
+        restore_gate(&mut snapshot, &retry.options);
+        return Ok((snapshot, stages));
+    };
+    let (mut snapshot, stages) = match lay_out_prepared(again) {
+        Ok(laid) => laid,
+        Err((error, _)) => return Err((error, prepared)),
+    };
+    // The snapshot records the user's target and gate, not the tightened ones; the report says what the first try found.
+    restore_gate(&mut snapshot, &retry.options);
+    if let Some(report) = snapshot.detail.as_mut() {
+        report.target_ms = target_ms;
+        report.within_target = d::estimate_us(report.boxes as u64, report.drawn_routes as u64)
+            <= target_ms.saturating_mul(1000);
+        // The second try judged itself against its tightened target: the verdict is the user's target's.
+        if let Some(second) = report.second.as_mut() {
+            let over = d::second_estimate_us(second.crossings, second.boxes)
+                > target_ms.saturating_mul(1000);
+            second.action = if over {
+                d::SecondGateAction::Warned
+            } else {
+                d::SecondGateAction::Simplified
+            };
+            second.stopped_estimate_ms = Some(second_us.div_ceil(1000));
+            second.stopped_crossings = Some(crossings);
+        }
+    }
+    snapshot
+        .layout_diagnostics
+        .retain(|note| !note.starts_with(SECOND_GATE_NOTE));
+    if let Some(report) = snapshot.detail.as_ref() {
+        if let Some(second) = report.second.as_ref() {
+            if second.action == d::SecondGateAction::Warned {
+                snapshot
+                    .layout_diagnostics
+                    .push(second_gate_note(second, report.target_ms));
+            }
+        }
+    }
+    Ok((snapshot, stages))
+}
+
+const SECOND_GATE_NOTE: &str = "Detail second gate: ";
+
+/// The layout diagnostic of a second gate that found its view over the target.
+fn second_gate_note(second: &arqlet_model::detail::SecondGateReport, target_ms: u64) -> String {
+    let tried = second
+        .stopped_estimate_ms
+        .map(|ms| format!("; a simpler view was tried after an estimate of {ms} ms"))
+        .unwrap_or_default();
+    format!(
+        "{SECOND_GATE_NOTE}{} crossings and {} boxes after the ordering, about {} ms, over the target of {target_ms} ms \
+         (the first estimate was {} ms){tried}",
+        second.crossings, second.boxes, second.estimate_ms, second.first_estimate_ms
+    )
+}
+
+/// Puts the user's second gate and target back into the options a snapshot records after a second try laid out another view.
+fn restore_gate(snapshot: &mut Snapshot, given: &LayoutOptions) {
+    let wanted = given.level_of_detail.as_ref();
+    if let Some(level) = snapshot.options.level_of_detail.as_mut() {
+        level.detail_second_gate = wanted.and_then(|l| l.detail_second_gate);
+        level.detail_target_ms = wanted.and_then(|l| l.detail_target_ms);
+    }
+}
+
+fn lay_out_prepared(
     prepared: PreparedImport,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
     // Provisional (ADR 0038, `separateContainers`): the containers of a level are laid out concurrently; what the option does
@@ -2181,6 +2404,35 @@ pub(crate) fn layout_prepared_keeping(
     }
 }
 
+/// Provisional (#481): the second gate's figures into the report of the tier, and a layout diagnostic where it is over the target.
+fn record_second_gate(snapshot: &mut Snapshot, stages: &arqlet_layout::SearchCounters) {
+    use arqlet_model::detail as d;
+    let (Some((crossings, boxes)), Some(report)) = (stages.second_gate, snapshot.detail.as_mut())
+    else {
+        return;
+    };
+    let second_us = d::second_estimate_us(crossings, boxes);
+    let first_us = d::estimate_us(report.boxes as u64, report.drawn_routes as u64);
+    let over = second_us > report.target_ms.saturating_mul(1000);
+    let second = d::SecondGateReport {
+        crossings,
+        boxes,
+        estimate_ms: second_us.div_ceil(1000),
+        first_estimate_ms: report.estimate_ms,
+        under_predicted: second_us > first_us,
+        action: if over {
+            d::SecondGateAction::Warned
+        } else {
+            d::SecondGateAction::Within
+        },
+        stopped_estimate_ms: None,
+        stopped_crossings: None,
+    };
+    let note = over.then(|| second_gate_note(&second, report.target_ms));
+    report.second = Some(second);
+    snapshot.layout_diagnostics.extend(note);
+}
+
 /// What an import records in the snapshot its layout made.
 fn finish_layout(
     prepared: PreparedImport,
@@ -2199,9 +2451,11 @@ fn finish_layout(
             omitted,
             bounded,
             detail,
+            ..
         } => {
             let mut snapshot = snapshot;
             snapshot.detail = detail;
+            record_second_gate(&mut snapshot, &stages);
             drop(projected);
             // The view's lists keep the room the projection grew them to (a third of a 300 000-node graph's edge list
             // for a view of 3 000 edges): trimmed, as the source graph is (#263).
@@ -2266,6 +2520,7 @@ fn finish_layout(
         } => {
             let mut snapshot = snapshot;
             snapshot.detail = detail;
+            record_second_gate(&mut snapshot, &stages);
             snapshot.source_graph = Some(graph.into());
             snapshot.omitted_unresolved_edges = omitted;
             if let Some(bounded) = bounded {

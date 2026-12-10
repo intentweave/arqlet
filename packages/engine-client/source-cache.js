@@ -700,12 +700,18 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
      * controller may run beside other calls for the source, and its `resolveDemand` is `resolve` (outside the lock, so it
      * is never nested). `handle.refresh()` brings the source to the host's latest revision and, if it changed, hands the
      * session's snapshot to the controller (`adopt`); a step the controller started on the old revision then answers stale.
+     * Provisional (#403): `resync` is how the controller takes a new revision. `'log'` (the default): the session is the entry's
+     * own, so the controller is not handed a snapshot (an export and a load of the whole of it) but draws again from the session,
+     * when the session's change log covers the gap since the controller last took it (`changesSince` of the sequence it saw: an
+     * import, a restore or a released log leave a gap); where it does not (also an engine without the log), the whole snapshot is
+     * handed over as before. `'snapshot'`: always the whole snapshot. `refresh()` says which one it was (`resync`).
      * `controllerOptions` are those of `createViewController`. The entry's session is shared with every other user of the
      * source: the controller's steps change it (as `use` callbacks that edit do). Properties are loaded for the revision held
      * (`loadProperties` is asked for it; a source without history throws for an older one, and the cache does not retry).
      */
     async view(sourceId, options = {}) {
-      const {controller: controllerOptions = {}, ...use} = options;
+      const {controller: controllerOptions = {}, resync: resyncMode = 'log', ...use} = options;
+      if (!['log', 'snapshot'].includes(resyncMode)) throw TypeError("resync is 'log' or 'snapshot'");
       if (closed) throw fail('closed', 'The source cache is closed');
       let released = false;
       enter(sourceId);
@@ -715,6 +721,15 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         // handle then says `evicted` (never "not a function") until `refresh()` binds it to the reloaded entry.
         let bound = await call(sourceId, use, entry => entry);
         let seen = bound.revision;   // the source revision the controller last took
+        // The number of the session's change log at that point (#403), or null where it is unknown (then the snapshot is handed over).
+        const logHead = async () => {
+          if (resyncMode !== 'log') return null;
+          try {
+            const answer = await call(sourceId, {refresh: 'never'}, e => e.session.content?.({nodeIds: []}));
+            return answer?.ok && Number.isSafeInteger(answer.sequence) ? answer.sequence : null;
+          } catch { return null; }
+        };
+        let sequence = await logHead();
         const gone = () => fail('evicted', `The session of ${sourceId} was dropped while the view held it; call refresh()`);
         const session = new Proxy({}, {
           get(_, name) {
@@ -748,10 +763,37 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
             const {info, entry, revision} = await call(sourceId, {...use, ...init}, (entry, info) => ({info, entry, revision: entry.revision}));
             const rebound = entry !== bound;
             bound = entry;
-            if (rebound || revision !== seen || (info.how && !['unchanged', 'behind'].includes(info.how))) {
-              const snapshot = await call(sourceId, {refresh: 'never'}, e => e.session.exportSnapshot());
-              if (snapshot) await controller.adopt(snapshot, {forget: rebound || ['import', 'load', 'recovered'].includes(info.how)});
+            let cleared = false;
+            let moved = rebound || revision !== seen || (info.how && !['unchanged', 'behind'].includes(info.how));
+            // A `use` callback may have imported into the shared session without moving the source revision: the clear of the
+            // log is then the only trace (the log says `resync`, or no longer knows the point).
+            if (!moved && sequence !== null) {
+              const log = await call(sourceId, {refresh: 'never'}, e => e.session.changesSince?.(sequence));
+              cleared = log !== undefined && (!log?.ok || log.resync === true);
+              moved = cleared;
+            }
+            if (moved) {
+              const forget = rebound || cleared || ['import', 'load', 'recovered'].includes(info.how);
+              let resync = 'snapshot';
+              // The log covers the gap when the session went on from the point the controller saw by logged changes alone.
+              if (!forget && sequence !== null) {
+                const log = await call(sourceId, {refresh: 'never'}, e => e.session.changesSince?.(sequence));
+                // A moved revision with no logged change is no gap the log covers (an engine that did not log it): the snapshot.
+                // A cancelled resync did not take the state, so `seen` and `sequence` stay and the snapshot is handed over.
+                if (log?.ok && !log.resync && Array.isArray(log.changes) && Number.isSafeInteger(log.sequence)
+                  && (revision === seen || log.changes.length > 0)) {
+                  const done = await controller.resync();
+                  if (done.ok) { resync = 'log'; sequence = log.sequence; }
+                }
+              }
+              if (resync === 'snapshot') {
+                const snapshot = await call(sourceId, {refresh: 'never'}, e => e.session.exportSnapshot());
+                if (snapshot) await controller.adopt(snapshot, {forget});
+                // After the hand-over: `adopt` loads the snapshot into the session, which clears its log (a clear is a change).
+                sequence = await logHead();
+              }
               seen = revision;
+              return {...info, resync};
             }
             return info;
           },
