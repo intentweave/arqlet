@@ -150,6 +150,8 @@ mod overview_355;
 mod overview_budget;
 #[path = "overview_cache.rs"]
 mod overview_cache;
+#[path = "overview_containment.rs"]
+mod overview_containment;
 #[path = "overview_cut.rs"]
 mod overview_cut;
 #[path = "overview_digest.rs"]

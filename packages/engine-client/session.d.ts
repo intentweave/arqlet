@@ -819,7 +819,9 @@ export interface OverviewSession {
    * the answer's `focusHeld` says whether it held (else `focusDisplacement`). The client resends the registered lenses with every request
    * that names a lens. Provisional (ADR 0034, #376): `options.groups[node]` may be a list of paths (multiple membership): the first
    * is the primary place, each other path gets a reference leaf (kind `reference`, id `ref:<group>:<node>`) listed in the answer's
-   * `references: {reference, of}` (indices into `ids`). */
+   * `references: {reference, of}` (indices into `ids`). Provisional (ADR 0034 section 13, #530): `options.containment: true` or `{split: N}` makes the hierarchy the canonical
+   * containment (`parentId`); communities divide only a container with more than N children (`true` and `{}`: none, whatever the request's `nodeBudget`),
+   * and a graph without any containment as `communities` says. */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;

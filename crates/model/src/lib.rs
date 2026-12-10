@@ -5551,6 +5551,27 @@ pub struct GroupIdentity {
     pub label: Option<String>,
 }
 
+/// Provisional (#530, ADR 0034 section 13): the overview option `containment`. A boolean (`true` is the shorthand of `{}`:
+/// nothing is divided) or the object `{split: N}`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum OverviewContainment {
+    Mode(bool),
+    Split(OverviewContainmentSplit),
+}
+
+/// Provisional (#530): the object form of `containment`; other keys are refused.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct OverviewContainmentSplit {
+    /// A container with more children than this (at least 1) is divided into communities; absent, none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub split: Option<u32>,
+}
+
 /// Provisional: the layout options of an overview (defaults in brackets).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -5616,6 +5637,12 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub community_resolution: Option<f64>,
+    /// Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`). `true` or `{}` divides
+    /// no container into communities; `{split: N}` divides a container with more than N children; a graph without any
+    /// containment is divided as `communities` says. `false` is the default (omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub containment: Option<OverviewContainment>,
 }
 
 /// Provisional: where an overview continues from. Positions of a previous overview, either `x`, `y`, `r` by node index
