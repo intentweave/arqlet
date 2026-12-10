@@ -8,8 +8,8 @@ Issues [#326](https://github.com/intentweave/arqlet/issues/326) and [#448](https
 **Relation to ADR 0032.** [ADR 0032](0032-partial-graph-sessions.md) is the design: scope kinds, stubs, boundary counts, block
 kinds, completeness table, eviction, revision rules, the measurement gate. It stays the reference for the detail. This ADR does
 four things on top of it: it puts the **questions a customer must answer** first; it fixes the **demand and resume protocol**
-over the host-side contract of [ADR 0042](0042-storage-adapter.md); it states which parts of 0032 it **narrows or decides**
-(marked "decided here"); and it names what **must be measured** and what it **depends on** (#521, ADR 0042). Where this ADR and
+over the host-side contract of [ADR 0042](0042-storage-adapter.md); it states which parts of 0032 it **narrows or proposes to
+decide** (marked "proposed here"; the status of this ADR is proposed); and it names what **must be measured** and what it **depends on** (#521, ADR 0042). Where this ADR and
 0032 differ once this one is accepted, this one wins; nothing in 0032 is deleted.
 
 Builds on [ADR 0031](0031-in-memory-graph-for-views.md) (source cache), [ADR 0041](0041-revisions-as-versions.md) (revisions as
@@ -19,13 +19,15 @@ sharing), #250 (recovery).
 
 ## Decisions for the customer
 
-Read these first. The recommendations are the defaults the rest of the ADR is written around.
+Read the one-page list "Questions to answer first" at the top of [ADR 0042](0042-storage-adapter.md#questions-to-answer-first)
+first: it holds the must-answer subset of both ADRs. The questions below are the detailed ones for partial sessions. The
+recommendations are the defaults the rest of the ADR is written around.
 
 1. **How big is the real graph, and what does a user look at?**
    - Number of nodes and edges, nesting depth, degree distribution (are there hubs?), growth rate; and the typical working
      context of a user (a subsystem, a neighbourhood of one item, a query result).
    - Recommend: bring these numbers before any decision below. If a session holding the whole structure fits the budget, none of
-     this is built (ADR 0032 section 0, the gate). Trade-off: none; it decides whether the rest matters. [section 9]
+     this is built. Trade-off: none; it decides whether the rest matters. [section 9; ADR 0032 section 0]
 2. **How is a scope declared?**
    - (a) A query evaluated by the store; (b) containment (a subtree, an area, a named part); (c) a neighbourhood of k hops around
      anchors; (d) a set of kinds or labels.
@@ -61,22 +63,21 @@ Read these first. The recommendations are the defaults the rest of the ADR is wr
      it every frontier costs an aggregate query and hub protection is weaker. Trade-off: the store maintains a number on every
      write. [sections 3, 4]
 9. **Visibility: what may a stub or a count reveal?**
-   - A principal that may not see a node must not see it as a member, a stub, or a count. Or: existence may be shown without
-     content.
-   - Recommend: the store's visibility rules apply to scope, blocks and counts alike, filtered in the adapter; the principal is
-     part of the source id, so sessions are not shared across different rights. Trade-off: no sharing of one in-memory part
-     between users with different visibility. [section 1; ADR 0042 section 2]
+   - The same question as Q8 of ADR 0042 (what a user may see, including through a stub or a count); answer it there once. For
+     partial sessions it matters in one more way: no in-memory part is shared between users with different visibility.
+     [section 1; ADR 0042 Q8 and section 2]
 10. **Dangling edges.** An edge that names an id the store does not have (or has no target).
     - Hidden (today's default); or drawn as an open end with its id and a count.
     - Recommend: an option, default as today, because it is data-quality information some users want and others find noisy.
-      Trade-off: the option and its drawing are a layout and scene change (#447). [section 3]
+      Trade-off: the option and its drawing are a layout and scene change. [section 3; #447]
 
 ## Context
 
 A session today holds the complete structure of one source and loads properties on demand (ADR 0031). Counted heap of a resident
-session after an import: 54, 157 and 516 MB at 100k, 300k and 1M generated nodes, about 0.5 KB per node, before the columns of
-#304 and the CSR of #314 (`benchmarks/results/memory-1m-20261128.md`: one machine, a counting allocator). Nothing is measured at
-5M or 10M; an extrapolation is not a result.
+session after an import: 54, 157 and 516 MB at 100k, 300k and 1M generated nodes (`benchmarks/results/memory-1m-20261128.md`).
+Caveats that belong to these figures: they were measured after the memory changes of 2026-11-28, on one machine, with a
+counting allocator, before the columns of #304 and the CSR of #314. The "about 0.5 KB per node" is derived from them (516 MB
+over 1M nodes), not measured on its own. Nothing is measured at 5M or 10M; an extrapolation is not a result.
 
 ADR 0032 asked for a gate before building: measure how far one full session reaches. The owner's position since then
 (addendum of 2026-12-05, ADR 0032) makes partial graphs a goal and not only a last resort: a session holds a **reachable
@@ -100,7 +101,7 @@ record.
   keys, sets sorted by id bytes, defaults omitted, a query's text and parameters byte for byte; ADR 0032 section 1). The
   principal is part of `sourceId` (ADR 0042). Two scopes with the same members but different declarations are different keys;
   equivalence is not decided and the host normalises if it wants sharing.
-- **Decided here: expansion is session-private.** A session grows past its declared scope by expansions (section 4). The cache
+- **Proposed here: expansion is session-private.** A session grows past its declared scope by expansions (section 4). The cache
   entry stays keyed by the **declared** scope, so a shared entry is never changed by one user's expansion. An expanded session
   is a private session that started from that entry; its snapshot records the declared scope, the revision and the expansions
   (which blocks, as marks), so it can be restored. Promoting an expanded state to a shared scope is the host declaring a new
@@ -141,7 +142,7 @@ The structural counterpart of the property demand (#278/#301), in the same envel
 ```
 engine → host:  {ok: false, error: "demand",
                  demand: {blocks: [{on: "adjacency", ids, direction?, types?}, ...], columns?, rows?, round}, demandSize}
-host → adapter: loadBlocks(sourceId, revision, demand.blocks, {signal, deadlineMs})
+host → adapter: loadBlocks(sourceId, demand.blocks, {revision, signal, deadlineMs})
 host → engine:  the same request again, with `payload.blocks` (the loaded blocks, each marked `complete`) and `round`
 engine → host:  an answer, or another demand with round + 1
 ```
@@ -150,7 +151,7 @@ engine → host:  an answer, or another demand with round + 1
   the resident part; a run that touched an incomplete part is discarded, never answered (as #278). The host loads, applies the
   blocks in one step, and sends the request again. This keeps the core synchronous and pure, and it is the same protocol in all
   three deployment modes.
-- **Demand unit (decided here, as ADR 0032 proposed):** the engine names **adjacency of a node set**; a host may return a
+- **Demand unit (proposed here, as ADR 0032 proposed):** the engine names **adjacency of a node set**; a host may return a
   larger block (a subtree, a page) as long as it is complete for what was asked. Subtrees and ranges are storage and eviction
   units inside the session, not demand names. Reason: the engine knows only what the query needs; the host knows its store's cheap unit.
 - **A block is applied all or nothing.** The engine checks what it can: the revision equals the session's, ends exist or are
@@ -198,10 +199,11 @@ the engine answers what the part can answer completely, or says it cannot (custo
 
 - The session keeps a **block table**; blocks are counted by `memory()` and `estimate`. When `blockBudgetBytes` is reached,
   blocks loaded by demand **beyond the declared scope** are evicted **least recently used**, where used means read by a run that
-  became an answer. The declared scope's own members are pinned: the scope is a floor.
+  became an answer. The declared scope's own members are pinned: they are never evicted, so the declared scope is the
+  smallest part a session ever holds.
 - **Eviction restores the frontier.** The evicted block's nodes become stubs (identity kept where cheap), its completeness marks
   are removed, and the neighbours' boundary counts go up; the next read demands again.
-- **What an open view shows, and its ancestors, is pinned.** When the pinned part plus the floor exceed the budget, the demand is
+- **What an open view shows, and its ancestors, is pinned.** When the pinned part plus the declared scope exceed the budget, the demand is
   refused (`budget`), as ADR 0031 refuses a load. The process budget of ADR 0031 (between sessions) is unchanged.
 - **Recovery and warm start** carry the scope, the revision and the marks of loaded blocks, not their content; the host loads
   them again (#250, #305). A stored snapshot is used only for the same scope digest.
@@ -266,7 +268,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
   therefore decided first; the in-memory adapter and its conformance suite come with the first build.
 - **#521 (structural sharing between revisions).** Each expansion or eviction changes the session, which means a new revision.
   Today a write copies the whole graph when a reader holds the current revision, which is the normal case for a shared session
-  (the issue puts it at about 0.5 to 1 s at 1M, O(graph)). With that cost, an expansion that adds a few thousand elements would
+  (an estimate from issue #521, not a measurement of this design: about 0.5 to 1 s at 1M, O(graph)). With that cost, an expansion that adds a few thousand elements would
   cost O(graph) and interactive exploration at 1M would not be interactive. With chunked structural sharing a round costs O(blocks
   touched). So #521 is a **prerequisite for large partial sessions on shared sources**; it is not needed for a private,
   single-owner session that takes its graph out for the write (ADR 0041 decision 5, opt-in) and it is not needed at sizes where a
