@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Cypher writes: `MERGE` (#288, ADR 0021 addendum section 6, provisional).** `queryWrite` accepts `MERGE (n:Label {k: v})` with `ON CREATE SET` and `ON MATCH SET`, and
+  `MERGE (a)-[r:TYPE {k: v}]->(b)` between two variables bound earlier (`->`, `<-` or undirected: undirected matches either direction and creates from the left node to the
+  right). openCypher's semantics (owner, 2026-12-10): match on the label (the kind) and the given properties, create one when nothing matches, bind every match
+  (the steps after it run once per match, in id order). A `MERGE` sees the statement's own change (nodes and relationships created by earlier rows, earlier assignments):
+  `UNWIND ['x','x'] AS k MERGE (:K {id: k})` creates one node. Matching uses the store's seeks (`nodes_by_id`, label, string/boolean property) and the adjacency for
+  relationships; created ids follow `idPrefix` as `CREATE`. Refused by name: patterns longer than one hop, unbound ends of a relationship `MERGE`, `MERGE` with `DELETE`,
+  null or element-valued keys, `kind`/`weight` as node keys, `ON CREATE`/`ON MATCH` values that read the merged variable, and `RETURN`/`WITH` after the writes (as before). The
+  oracle has an independent `MERGE` model (`WGraph.merge_node`, `merge_edge`) and 31 new write cases (60 in all, ratchet `MIN_WRITE_CASES`). Default answers are unchanged. No
+  performance claim (a content-key `MERGE` over many created nodes is quadratic; unmeasured). Not built: `RETURN` after writes (a general overlay store), `ON MATCH SET n.k = n.k + 1`.
 - **Cypher writes: `REMOVE n.key` and the oracle's write cases (#288, #357, ADR 0021 addendum, provisional).** `queryWrite` accepts `REMOVE n.key` and
   `REMOVE r.key` (the same change as `SET n.key = null`: a payload `unset`, counted as an assignment); `REMOVE n:Label`, `REMOVE n.id`, `REMOVE n.label` and `REMOVE n.kind`
   are refused by name (early, in the lowering); the counter follows Neo4j (owner's decision, 2026-12-10): `REMOVE n.k` and `SET n.k = null` count only a key that existed (before, an absent key counted 1 for `SET n.k = null`; now 0, and nothing is added to the change). `examples/cypher/writes.jsonl` (29 cases, written by `oracle.py`, which applies each write to its own copy of the graph and records counters,

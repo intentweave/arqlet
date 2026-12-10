@@ -334,9 +334,71 @@ fn a_change_the_model_refuses_is_refused_by_apply_false_too() {
 }
 
 #[test]
+fn merge_is_deterministic_and_finds_what_an_earlier_row_made() {
+    let q = "UNWIND [1, 1, 2, 3, 2] AS i MERGE (n:fn {rank: i}) ON CREATE SET n.fresh = true ON MATCH SET n.again = i";
+    let a = write(q, "w7").unwrap();
+    assert_eq!(a, write(q, "w7").unwrap());
+    assert_eq!(a["counters"]["nodesCreated"], 3);
+    // three creations and two matches: three `fresh`, two `again`
+    assert_eq!(a["counters"]["propertiesSet"], 5);
+    let ids: Vec<&str> = a["change"]["patch"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["w7-n0", "w7-n1", "w7-n2"]);
+    // A MERGE that matches changes nothing and does not move the revision.
+    let mut s = session();
+    let before = whole_of(&mut s);
+    let a = write_in(
+        &mut s,
+        json!({"query": "MERGE (n:fn {id: 'p0/f0'})", "apply": true}),
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["nodesCreated"], 0);
+    assert_eq!(whole_of(&mut s), before);
+    // A seek is no change of meaning: the same MERGE by a content key finds the node the seek names.
+    let a = write(
+        "MERGE (n:fn {owner: 'bob'}) ON MATCH SET n.hit = true",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["nodesCreated"], 0);
+    assert_eq!(a["counters"]["propertiesSet"], 1);
+}
+
+fn whole_of(s: &mut EngineSession) -> (Value, Value) {
+    (
+        s.run_value(&json!({"op": "export"}))["snapshot"].clone(),
+        s.run_value(&json!({"op": "content"})),
+    )
+}
+
+#[test]
 fn what_step_1_refuses_is_named() {
     for (q, word) in [
-        ("MERGE (n:fn {id: 'x'})", "MERGE"),
+        ("MERGE (n:fn {id: 'x'}) RETURN n", "after a write"),
+        (
+            "MERGE (a:fn {id: 'x'})-[:calls]->(b:fn {id: 'y'})",
+            "both ends bound",
+        ),
+        (
+            "MATCH (a {id: 'p0'}) MERGE (a)-[:calls]->(b)-[:calls]->(c)",
+            "longer than one hop",
+        ),
+        (
+            "MATCH (a {id: 'p0'}) MERGE (n:fn {id: 'x'}) DETACH DELETE a",
+            "MERGE and DELETE",
+        ),
+        ("MERGE (n:fn {kind: 'x'})", "kind"),
+        ("MERGE (n:fn {id: null})", "null property"),
+        ("MERGE (n:fn {id: 'x'}) ON MATCH SET n = {a: 1}", "SET n = "),
+        ("MERGE (n:fn {id: 'x'}) ON CREATE SET n.v = n.w", "n"),
+        (
+            "MERGE (n:fn {id: 'p0/f0', label: 'other'})",
+            "exists already",
+        ),
         ("MATCH (n {id: 'p0'}) SET n:Extra", "SET n:Label"),
         ("MATCH (n {id: 'p0'}) SET n += {a: 1}", "SET n = "),
         ("CREATE (n:fn {id: 'x'}) RETURN n", "after a write"),
@@ -359,7 +421,7 @@ fn what_step_1_refuses_is_named() {
 }
 
 /// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
-const MIN_WRITE_CASES: usize = 29;
+const MIN_WRITE_CASES: usize = 60;
 
 fn oracle_graph(name: &str) -> Value {
     let text =

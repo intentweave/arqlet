@@ -95,7 +95,7 @@ revision (same property inside one source), a content hash of query and paramete
 writes would collide and be refused). `CREATE` of an id that exists (in the graph or earlier in the same query) is an error, never
 a silent merge.
 
-*`MERGE`* (step 2, not in the prototype) is the one construct that needs the query's own writes to be visible to the query
+*`MERGE`* (step 2; built 2026-12-10 with openCypher's semantics, see the ADR 0021 addendum section 6; the text below is the decision's reasoning) is the one construct that needs the query's own writes to be visible to the query
 (`MERGE (:K {id: 'x'})` twice in one query must find the first one). Options: (A) the key is `id` only; (B) keys declared per kind in
 configuration, also enforced on `CREATE` (a constraint); (C) Cypher's semantics: match the whole pattern (label and the given
 properties) and create when none matches. **Recommend C, executed with the store's seeks** (`nodes_by_id`, `nodes_with_property`,

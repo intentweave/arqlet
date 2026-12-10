@@ -3475,7 +3475,7 @@ fn as_f64(v: &Value) -> Option<f64> {
 
 /// The equality of Cypher: `None` (null) when either side is null, an integer equals the float of the same value, a
 /// value of another kind is not equal.
-fn equals(a: &Value, b: &Value) -> Option<bool> {
+pub(crate) fn equals(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Null, _) | (_, Value::Null) => None,
         (Value::Int(x), Value::Int(y)) => Some(x == y),

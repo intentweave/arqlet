@@ -1114,6 +1114,42 @@ class WGraph:
         else:
             self.edges[eid]["props"][key] = value
 
+    # MERGE (openCypher): find the elements of the pattern in the graph as it is right now (rows before this one have already
+    # changed it), bind every one found, and create one only when none is found. ON CREATE / ON MATCH run on what was made / found.
+    def merge_node(self, prefix, kind, props, on_create=(), on_match=()):
+        found = [
+            i
+            for i in sorted(self.nodes)
+            if (kind is None or self.nodes[i]["kind"] == kind) and all(self.nodes[i].get(k) == v for k, v in props.items())
+        ]
+        if not found:
+            nid = self.create_node(prefix, kind=kind or "node", **props)
+            for key, value in on_create:
+                self.set_node(nid, key, value)
+            return [nid]
+        for i in found:
+            for key, value in on_match:
+                self.set_node(i, key, value)
+        return found
+
+    def merge_edge(self, prefix, a, b, kind, props, directed=True, on_create=(), on_match=()):
+        ends = {(a, b)} if directed else {(a, b), (b, a)}
+        found = [
+            e["id"]
+            for e in sorted(self.edges.values(), key=lambda e: e["id"])
+            if (e["source"], e["target"]) in ends and e["kind"] == kind and all(e["props"].get(k) == v for k, v in props.items())
+        ]
+        if not found:
+            self.create_edge(prefix, a, b, kind, **props)
+            eid = props.get("id", f"{prefix}-e{self.made_edges - 1}")
+            for key, value in on_create:
+                self.set_edge(eid, key, value)
+            return [eid]
+        for e in found:
+            for key, value in on_match:
+                self.set_edge(e, key, value)
+        return found
+
     def subtree(self, nid):
         out = [nid]
         for i, p in self.nodes.items():
@@ -1288,9 +1324,161 @@ def write_cases():
     add("write-34", "spike", "MATCH (p {id: 'dee'}) SET p.nokey = null", "supported", s11, payload=P, note="SET to null of an absent key: the same as REMOVE, nothing counted")
 
     add("write-30", "spike", "MATCH (p {id: 'dee'}) REMOVE p:Person", "supported", error="unsupported", payload=P, note="labels are the kind; label sets are #303")
-    add("write-31", "spike", "MATCH (p {id: 'dee'}) MERGE (q {id: 'zed'})", "supported", error="unsupported", payload=P, note="MERGE is not built (the addendum asks for the overlay store first)")
+    def m00(w):
+        w.merge_node("w", None, {"id": "zed"})
+
+    add("write-31", "spike", "MATCH (p {id: 'dee'}) MERGE (q {id: 'zed'})", "supported", m00, payload=P, note="MERGE without a label creates a node of the kind node (built 2026-12-10; it was refused by name before)")
     add("write-32", "spike", "MATCH (p {id: 'dee'}) REMOVE p.label", "supported", error="unsupported", payload=P, note="label is a field and cannot be removed; refused in the lowering, with no row needed")
     add("write-33", "spike", "MATCH (p {id: 'dee'}) CREATE (q:Person {id: 'zed'}) RETURN q", "supported", error="unsupported", payload=P, note="RETURN after a write: the reads of a write query see the state before it")
+
+    # MERGE (ADR 0021 addendum section 6, built 2026-12-10): openCypher's rule on a node pattern or on one relationship between
+    # bound nodes. The model is `WGraph.merge_node` / `merge_edge`: match on the live graph, bind all matches, else create.
+    add("write-40", "small", "MERGE (n:symbol {id: 'a'})", "supported", lambda w: w.merge_node("w", "symbol", {"id": "a"}), note="a match: nothing is created, nothing changes, all counters zero")
+
+    add("write-41", "small", "MERGE (n:symbol {id: 'c', label: 'New'})", "supported", lambda w: w.merge_node("w", "symbol", {"id": "c", "label": "New"}), note="no match: one node is created with the given properties")
+
+    add(
+        "write-42",
+        "small",
+        "MERGE (n:symbol {id: 'c'}) ON CREATE SET n.fresh = true ON MATCH SET n.fresh = false",
+        "supported",
+        lambda w: w.merge_node("w", "symbol", {"id": "c"}, on_create=[("fresh", True)], on_match=[("fresh", False)]),
+        note="ON CREATE runs on the node just made, ON MATCH does not run",
+    )
+    add(
+        "write-43",
+        "small",
+        "MERGE (n:symbol {id: 'a'}) ON CREATE SET n.fresh = true ON MATCH SET n.seen = 1",
+        "supported",
+        lambda w: w.merge_node("w", "symbol", {"id": "a"}, on_create=[("fresh", True)], on_match=[("seen", 1)]),
+        note="ON MATCH runs on the node found, ON CREATE does not run",
+    )
+    add(
+        "write-44",
+        "small",
+        "MERGE (n:symbol {parentId: 'root'}) ON MATCH SET n.hit = true",
+        "supported",
+        lambda w: w.merge_node("w", "symbol", {"parentId": "root"}, on_match=[("hit", True)]),
+        note="several matches: every one is bound, ON MATCH runs on each (a and b)",
+    )
+
+    def m05(w):
+        for k in ["x", "x", "y", "x"]:
+            w.merge_node("w", "symbol", {"id": k}, on_create=[("made", 1)], on_match=[("again", 1)])
+
+    add(
+        "write-45",
+        "small",
+        "UNWIND ['x', 'x', 'y', 'x'] AS k MERGE (n:symbol {id: k}) ON CREATE SET n.made = 1 ON MATCH SET n.again = 1",
+        "supported",
+        m05,
+        note="a duplicate in one statement: the second row finds the node the first made, so two nodes are created and x is matched twice",
+    )
+
+    def m06(w):
+        for i in [1, 1, 2]:
+            w.merge_node("w5", "symbol", {"rank": i})
+
+    add("write-46", "small", "UNWIND [1, 1, 2] AS i MERGE (n:symbol {rank: i})", "supported", m06, prefix="w5", note="a content key, no id: generated ids w5-n0 and w5-n1, in row order; the second row matches the first node")
+
+    def m07(w):
+        w.merge_node("w", None, {"id": "c"})
+        w.merge_node("w", None, {"id": "c"})
+
+    add("write-47", "small", "UNWIND [1, 2] AS i MERGE (n {id: 'c'})", "supported", m07, note="the same pattern on every row makes one node, and without a label it has the kind node")
+
+    def m08(w):
+        w.merge_node("w", "symbol", {"id": "c"}, on_create=[("k", 1)])
+        w.merge_node("w", "symbol", {"id": "c"}, on_match=[("k", 2)])
+
+    add(
+        "write-48",
+        "small",
+        "MERGE (n:symbol {id: 'c'}) ON CREATE SET n.k = 1 MERGE (m:symbol {id: 'c'}) ON MATCH SET m.k = 2",
+        "supported",
+        m08,
+        note="a second MERGE of the statement sees the node the first made; the later assignment wins",
+    )
+
+    def m09(w):
+        w.set_node("dee", "tag", "x")
+        w.merge_node("w", "Person", {"tag": "x"})
+
+    add("write-49", "spike", "MATCH (p {id: 'dee'}) SET p.tag = 'x' MERGE (q:Person {tag: 'x'})", "supported", m09, payload=P, note="a MERGE sees an assignment made before it in the same statement: it matches dee, nothing is created")
+
+    def m10(w):
+        w.merge_node("w", "Person", {"name": "Ann"})
+        w.merge_node("w", "Person", {"name": "Zed", "age": 3})
+
+    add("write-50", "spike", "MERGE (p:Person {name: 'Ann'}) MERGE (q:Person {name: 'Zed', age: 3})", "supported", m10, payload=P, note="a match on a content key, then a creation with generated id w-n0")
+
+    def m11(w):
+        w.merge_node("w", "Person", {"name": "Ann", "age": 31})
+
+    add("write-51", "spike", "MERGE (p:Person {name: 'Ann', age: 31})", "supported", m11, payload=P, note="all the given properties must match: Ann is 30, so a new node is created")
+
+    def r01(w):
+        w.merge_edge("w", "ann", "bob", "KNOWS", {}, on_match=[("seen", True)])
+
+    add("write-52", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[r:KNOWS]->(b) ON MATCH SET r.seen = true", "supported", r01, payload=P, note="parallel relationships e1 and e2 both match: both are bound, ON MATCH runs on each")
+
+    def r02(w):
+        w.merge_edge("w", "bob", "dee", "KNOWS", {"since": 2024}, on_create=[("new", True)])
+
+    add("write-53", "spike", "MATCH (a {id: 'bob'}), (b {id: 'dee'}) MERGE (a)-[r:KNOWS {since: 2024}]->(b) ON CREATE SET r.new = true", "supported", r02, payload=P, note="no match: one relationship is created with its properties, then ON CREATE")
+
+    def r03(w):
+        w.merge_edge("w", "bob", "ann", "KNOWS", {}, directed=False, on_match=[("m", 1)])
+
+    add("write-54", "spike", "MATCH (a {id: 'bob'}), (b {id: 'ann'}) MERGE (a)-[r:KNOWS]-(b) ON MATCH SET r.m = 1", "supported", r03, payload=P, note="undirected: matches either direction (e1 and e2 run ann to bob)")
+
+    def r04(w):
+        w.merge_edge("w", "bob", "dee", "FOLLOWS", {}, directed=False)
+
+    add("write-55", "spike", "MATCH (a {id: 'bob'}), (b {id: 'dee'}) MERGE (a)-[:FOLLOWS]-(b)", "supported", r04, payload=P, note="undirected, no match: created from the left node to the right node as written (bob to dee)")
+
+    def r05(w):
+        w.merge_edge("w", "dee", "bob", "FOLLOWS", {})
+
+    add("write-56", "spike", "MATCH (a {id: 'bob'}), (b {id: 'dee'}) MERGE (a)<-[:FOLLOWS]-(b)", "supported", r05, payload=P, note="a pattern that points left creates the relationship from the right node to the left (dee to bob)")
+
+    def r06(w):
+        for i in [1, 2]:
+            w.merge_edge("w", "bob", "dee", "KNOWS", {})
+
+    add("write-57", "spike", "MATCH (a {id: 'bob'}), (b {id: 'dee'}) UNWIND [1, 2] AS i MERGE (a)-[:KNOWS]->(b)", "supported", r06, payload=P, note="the second row finds the relationship the first made")
+
+    def r07(w):
+        w.merge_node("w", "Person", {"id": "zed"})
+        w.merge_edge("w", "zed", "bob", "KNOWS", {})
+
+    add("write-58", "spike", "MATCH (b {id: 'bob'}) MERGE (n:Person {id: 'zed'}) MERGE (n)-[:KNOWS]->(b)", "supported", r07, payload=P, note="a relationship between a node the statement merged and a matched one")
+
+    def r08(w):
+        w.merge_edge("w", "cid", "cid", "KNOWS", {})
+
+    add("write-59", "spike", "MATCH (c {id: 'cid'}) MERGE (c)-[r:KNOWS]->(c)", "supported", r08, payload=P, note="a self-loop pattern matches the self-loop e6; nothing is created")
+
+    def r09(w):
+        w.merge_edge("w", "dee", "dee", "KNOWS", {})
+
+    add("write-60", "spike", "MATCH (c {id: 'dee'}) MERGE (c)-[r:KNOWS]->(c)", "supported", r09, payload=P, note="no self-loop at dee: one is created")
+
+    def r10(w):
+        w.merge_edge("w", "ann", "bob", "KNOWS", {"since": 2019})
+
+    add("write-61", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[r:KNOWS {since: 2019}]->(b)", "supported", r10, payload=P, note="a property narrows the match to e1")
+
+    # What MERGE refuses, by name.
+    add("write-62", "spike", "MERGE (a:Person {id: 'a1'})-[:KNOWS]->(b:Person {id: 'b1'})", "supported", error="unsupported", payload=P, note="a relationship MERGE needs both ends bound earlier")
+    add("write-63", "spike", "MATCH (a {id: 'ann'}) MERGE (a)-[:KNOWS]->(:Person {id: 'x'})", "supported", error="unsupported", payload=P, note="an unbound end with a label and properties")
+    add("write-64", "spike", "MATCH (a {id: 'ann'}) MERGE (a)-[:KNOWS]->(b)-[:KNOWS]->(c)", "supported", error="unsupported", payload=P, note="a pattern longer than one hop")
+    add("write-65", "spike", "MERGE (n:Person {id: 'zed'}) RETURN n", "supported", error="unsupported", payload=P, note="RETURN after a write stays refused")
+    add("write-66", "spike", "MERGE (n:Person {id: null})", "supported", error="runtime", payload=P, note="a null property value cannot be merged on (openCypher refuses it too)")
+    add("write-67", "spike", "MERGE (n:Person {kind: 'x'})", "supported", error="unsupported", payload=P, note="kind is the label: write it as the label")
+    add("write-68", "spike", "MATCH (p {id: 'dee'}) MERGE (q:Person {id: 'zed'}) DETACH DELETE p", "supported", error="unsupported", payload=P, note="MERGE and DELETE in one statement are not supported")
+    add("write-69", "spike", "MERGE (n:Person {id: 'ann', label: 'Other'})", "supported", error="runtime", payload=P, note="no node matches id and label together, but the id exists: creating it would clash, so the statement is refused")
+    add("write-71", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[:KNOWS|FOLLOWS]->(b)", "supported", error="syntax", payload=P, note="the parser already requires exactly one type for a MERGE relationship")
 
     return W
 

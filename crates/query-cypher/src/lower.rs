@@ -16,7 +16,9 @@ use decypher::hir::arena::{BindingId, ExprId, HirArenas};
 use decypher::hir::expr::{
     BinaryOp, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
 };
-use decypher::hir::ops::{AggregateItem, Operation, RemoveItem, SetItem, SortDirection, UnionOp};
+use decypher::hir::ops::{
+    AggregateItem, MergeOp, Operation, RemoveItem, SetItem, SortDirection, UnionOp,
+};
 use decypher::hir::pattern::{
     GraphPattern, LabelExpr, NodePattern, PathSelector, RelationshipDirection, RelationshipLength,
 };
@@ -1533,11 +1535,15 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let is_write = |o: &Operation| {
         matches!(
             o,
-            Operation::Create(_) | Operation::Set(_) | Operation::Remove(_) | Operation::Delete(_)
+            Operation::Create(_)
+                | Operation::Merge(_)
+                | Operation::Set(_)
+                | Operation::Remove(_)
+                | Operation::Delete(_)
         )
     };
     let first = ops.iter().position(is_write).ok_or_else(|| {
-        QueryError::unsupported("a write query has no CREATE, SET, REMOVE or DELETE")
+        QueryError::unsupported("a write query has no CREATE, MERGE, SET, REMOVE or DELETE")
     })?;
     // A query that ends in a write has a final `Finish` in the HIR (no RETURN).
     let writes = &ops[first..];
@@ -1550,6 +1556,15 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
             "{} after a write is not supported in step 1 (reads come first; RETURN after writes is a later step)",
             format!("{bad:?}").split(['(', ' ', '{']).next().unwrap_or("?")
         )));
+    }
+    // `MERGE` finds its matches in what the statement has changed so far; a `DELETE` is resolved only at its end, so the two
+    // would not see each other. Refused by name rather than answered differently.
+    if writes.iter().any(|o| matches!(o, Operation::Merge(_)))
+        && writes.iter().any(|o| matches!(o, Operation::Delete(_)))
+    {
+        return Err(QueryError::unsupported(
+            "MERGE and DELETE in one statement are not supported (the deletes are resolved at the end of the statement, MERGE matches as it goes)",
+        ));
     }
     let slots = hir.arenas.bindings.iter().count();
     let mut lowering = Lowering {
@@ -1572,6 +1587,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     for op in writes {
         match op {
             Operation::Create(c) => w.create(&mut lowering, &c.pattern)?,
+            Operation::Merge(m) => w.merge(&mut lowering, m)?,
             Operation::Set(set) => w.set(&mut lowering, &set.items)?,
             Operation::Remove(r) => w.remove(&mut lowering, &r.items)?,
             Operation::Delete(d) => w.delete(&mut lowering, d.detach, &d.targets)?,
@@ -1597,7 +1613,18 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         ops: read_ops,
         columns,
     };
-    available(&read, &hir.arenas)?;
+    available(&read, &hir.arenas).map_err(|e| {
+        // The merged variable has no value in the row the values come from (the row before the MERGE).
+        if e.message.contains("has no value here")
+            && writes.iter().any(|o| matches!(o, Operation::Merge(_)))
+        {
+            QueryError::unsupported(
+                "ON CREATE SET and ON MATCH SET cannot read the merged variable or another one the MERGE binds: their values come from the row before the MERGE (use a parameter, a literal or an earlier variable)",
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(WritePlan {
         read,
         steps: w.steps,
@@ -1623,12 +1650,27 @@ pub fn run_write(
     )
 }
 
+/// What a `MERGE` pattern lowers to, before its `ON CREATE` and `ON MATCH` steps are known.
+enum MergeKind {
+    Node {
+        label: Option<String>,
+        props: Vec<(String, usize)>,
+    },
+    Edge {
+        from: Target,
+        to: Target,
+        kind: String,
+        directed: bool,
+        props: Vec<(String, usize)>,
+    },
+}
+
 #[derive(Default)]
 struct WriteLowering {
     steps: Vec<WriteStep>,
     /// The values the steps read: an expression per column of the read plan, with its slot.
     items: Vec<(Expr, usize)>,
-    /// Binding slot of a node the query creates, to the index of its `CreateNode` step among the created nodes.
+    /// Binding slot of an element the query creates or merges, to its slot among the bound elements of a row (`CreateNode`, `MergeNode`, `MergeEdge` take one each).
     created: BTreeMap<usize, usize>,
     created_nodes: usize,
 }
@@ -1757,6 +1799,147 @@ impl WriteLowering {
         Ok(())
     }
 
+    /// `MERGE` of one node, or of one relationship between two nodes that are bound already (ADR 0021 addendum, section 6).
+    /// `ON CREATE SET` and `ON MATCH SET` lower to `SetProperty` steps on the merged element's slot.
+    fn merge(&mut self, l: &mut Lowering, merge: &MergeOp) -> Result<(), QueryError> {
+        let pattern = &merge.pattern;
+        if !pattern.quantified.is_empty()
+            || pattern.paths.len() != 1
+            || pattern.paths.iter().any(|p| p.binding.is_some())
+        {
+            return Err(QueryError::unsupported(
+                "MERGE of a path variable or a quantified pattern is not supported",
+            ));
+        }
+        let (slot, kind) = match (pattern.nodes.as_slice(), pattern.relationships.as_slice()) {
+            ([node], []) => {
+                if node.predicate.is_some() {
+                    return Err(QueryError::unsupported(
+                        "MERGE does not take a WHERE inside the node pattern",
+                    ));
+                }
+                let slot = node.binding.map(|b| b.0);
+                if slot.is_some_and(|s| self.created.contains_key(&s) || l.bound.contains(&s)) {
+                    return Err(QueryError::unsupported(
+                        "MERGE of a variable that is bound already (it would match nothing new); MERGE a node by a pattern, or a relationship between two bound variables",
+                    ));
+                }
+                let (label, _) = l.node_constraints(&NodePattern {
+                    properties: None,
+                    ..node.clone()
+                })?;
+                let props = self.props(l, node.properties)?;
+                (slot, MergeKind::Node { label, props })
+            }
+            ([_, _], [rel]) => {
+                if rel.type_expression.is_some()
+                    || rel.types.len() != 1
+                    || !matches!(rel.length, RelationshipLength::Single)
+                {
+                    return Err(QueryError::unsupported(
+                        "MERGE of a relationship needs exactly one type and a single hop",
+                    ));
+                }
+                if rel.predicate.is_some() {
+                    return Err(QueryError::unsupported(
+                        "MERGE does not take a WHERE inside the relationship pattern",
+                    ));
+                }
+                let mut end = |at: usize| -> Result<Target, QueryError> {
+                    let node = &pattern.nodes[at];
+                    let known = node
+                        .binding
+                        .map(|b| b.0)
+                        .filter(|s| self.created.contains_key(s) || l.bound.contains(s));
+                    match known {
+                        Some(s)
+                            if node.labels.is_empty()
+                                && node.label_expression.is_none()
+                                && node.properties.is_none()
+                                && node.predicate.is_none() =>
+                        {
+                            self.binding(l, s)
+                        }
+                        _ => Err(QueryError::unsupported(
+                            "MERGE of a relationship needs both ends bound by an earlier MATCH or MERGE and written as plain variables (`MERGE (a)-[:T]->(b)`); a MERGE with unbound ends or labels and properties on them is not supported",
+                        )),
+                    }
+                };
+                let (left, right) = (end(rel.left)?, end(rel.right)?);
+                let (from, to, directed) = match rel.direction {
+                    RelationshipDirection::LeftToRight => (left, right, true),
+                    RelationshipDirection::RightToLeft => (right, left, true),
+                    RelationshipDirection::Undirected => (left, right, false),
+                    RelationshipDirection::Both => {
+                        return Err(QueryError::unsupported(
+                            "MERGE of a relationship with both directions (`<-[]->`) is not supported",
+                        ))
+                    }
+                };
+                let kind = l
+                    .arenas
+                    .relationship_types
+                    .name_of(rel.types[0])
+                    .unwrap_or("")
+                    .to_string();
+                let props = self.props(l, rel.properties)?;
+                (
+                    rel.binding.map(|b| b.0),
+                    MergeKind::Edge {
+                        from,
+                        to,
+                        kind,
+                        directed,
+                        props,
+                    },
+                )
+            }
+            _ => {
+                return Err(QueryError::unsupported(
+                    "MERGE of a pattern longer than one hop (or of several nodes) is not supported: MERGE one node, or one relationship between two bound nodes",
+                ))
+            }
+        };
+        // The element takes the next slot of the row's bound elements, whether it has a variable or not.
+        let k = self.created_nodes;
+        self.created_nodes += 1;
+        if let Some(s) = slot {
+            self.created.insert(s, k);
+        }
+        let mut actions = |items: &[SetItem]| -> Result<Vec<WriteStep>, QueryError> {
+            let outer = std::mem::take(&mut self.steps);
+            let done = self.set(l, items);
+            let inner = std::mem::replace(&mut self.steps, outer);
+            done.map(|()| inner)
+        };
+        let on_create = actions(&merge.on_create)?;
+        let on_match = actions(&merge.on_match)?;
+        self.steps.push(match kind {
+            MergeKind::Node { label, props } => WriteStep::MergeNode {
+                label,
+                props,
+                on_create,
+                on_match,
+            },
+            MergeKind::Edge {
+                from,
+                to,
+                kind,
+                directed,
+                props,
+            } => WriteStep::MergeEdge {
+                from,
+                to,
+                kind,
+                directed,
+                props,
+                on_create,
+                on_match,
+            },
+        });
+        Ok(())
+    }
+
     fn set(&mut self, l: &mut Lowering, items: &[SetItem]) -> Result<(), QueryError> {
         for item in items {
             let SetItem::SetProperty { target, value } = item else {
@@ -1861,5 +2044,58 @@ mod tests {
         assert!(e.message.contains("REMOVE of labels"), "{e}");
         // SET keeps its own message for the id.
         assert!(lower_write("MATCH (n) SET n.owner = null").is_ok());
+    }
+
+    #[test]
+    fn merge_lowers_to_one_step_with_its_actions_and_the_refusals_are_named() {
+        let plan = lower_write(
+            "MATCH (a {id: 'x'}) MERGE (n:K {id: 'n'}) ON CREATE SET n.c = 1 ON MATCH SET n.m = 2 MERGE (a)-[r:T]-(n) ON CREATE SET r.c = 1",
+        )
+        .unwrap();
+        let [WriteStep::MergeNode {
+            on_create,
+            on_match,
+            ..
+        }, WriteStep::MergeEdge {
+            directed,
+            on_create: edge_create,
+            ..
+        }] = plan.steps.as_slice()
+        else {
+            panic!("{:?}", plan.steps)
+        };
+        assert_eq!(
+            (on_create.len(), on_match.len(), edge_create.len()),
+            (1, 1, 1)
+        );
+        assert!(!directed);
+        for (query, word) in [
+            (
+                "MERGE (a:K {id: 'a'})-[:T]->(b:K {id: 'b'})",
+                "both ends bound",
+            ),
+            (
+                "MATCH (a) MERGE (a)-[:T]->(b)-[:T]->(c)",
+                "longer than one hop",
+            ),
+            ("MATCH (a) MERGE p = (a)-[:T]->(a)", "path variable"),
+            (
+                "MATCH (a) MERGE (n:K {id: 'n'}) DELETE a",
+                "MERGE and DELETE",
+            ),
+            ("MERGE (n:K {id: 'n'}) ON CREATE SET n:Other", "SET n:Label"),
+            ("MERGE (n:A:B {id: 'n'})", "label"),
+        ] {
+            let e = lower_write(query).unwrap_err();
+            assert_eq!(
+                e.class,
+                arqlet_query::ErrorClass::Unsupported,
+                "{query}: {e}"
+            );
+            assert!(e.message.contains(word), "{query}: {e}");
+        }
+        // The merged variable is not readable in its own actions: the values come from the row before the MERGE.
+        let e = lower_write("MERGE (n:K {id: 'n'}) ON CREATE SET n.v = n.w").unwrap_err();
+        assert!(e.message.contains("cannot read the merged variable"), "{e}");
     }
 }

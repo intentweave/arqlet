@@ -34,11 +34,11 @@ Every item says whether it is **built**, **built in this slice**, or **not built
 | `SET` | built | `SET n.key = value`, `SET r.key = value`; `null` removes; also the fields `label`, `kind` (retypes the node), `parentId`, and a relationship's `weight` |
 | `REMOVE` | **built in this slice** | `REMOVE n.key`, `REMOVE r.key` (the same as `SET n.key = null`); `parentId` too (top level); `id`, `label` and `kind` are refused early, in the lowering, by name |
 | `DELETE`, `DETACH DELETE` | built | variables bound by a `MATCH`; Cypher's rule: a node with relationships or with nodes below it needs `DETACH` |
-| `MERGE` | not built | refused by name |
+| `MERGE` | **built 2026-12-10** | `MERGE (n:Label {k: v, ..})` with optional `ON CREATE SET` and `ON MATCH SET` (node, section 6); `MERGE (a)-[r:TYPE {..}]->(b)` between two variables bound earlier, directed, left-pointing or undirected (section 6). Refused by name: a pattern of more than one hop, unbound ends or labels and properties on the ends of a relationship, a bound variable as the node, `MERGE` together with `DELETE`, a null or element-valued key, `kind` or `weight` on a node as a key |
 | reads before the first write | built | anything the executor runs in one query part (`MATCH`, `OPTIONAL MATCH`, `WHERE`, `UNWIND`, parameters); a `WITH` makes a second part and is refused |
 
 Refused by name (guard and lowering; each refusal names the construct, tests in `what_step_1_refuses_is_named` and
-`everything_else_the_guard_cannot_run_is_refused_with_its_name_and_nothing_is_applied`): `MERGE`, `FOREACH`, `SET n = {..}`,
+`everything_else_the_guard_cannot_run_is_refused_with_its_name_and_nothing_is_applied`): `FOREACH`, `MERGE` of a pattern longer than one hop, of a relationship with unbound ends, together with `DELETE`, or with `ON CREATE`/`ON MATCH` actions other than `SET n.key = v`, `SET n = {..}`,
 `SET n += {..}`, `SET n:Label` and `REMOVE n:Label` (label sets are #303; the label is the kind), `CREATE` with several labels or a
 label expression, a path variable or a quantified pattern in `CREATE`, several types, a missing direction or a variable length in
 a `CREATE` relationship, writes inside `CALL`, `EXISTS`, subqueries and `UNION`, `LOAD CSV`, procedures, schema commands,
@@ -69,11 +69,11 @@ list, map); a node, relationship or path as a value is refused. Content that loa
 - **One statement is one change and one revision.** The query builds one `change` (patch plus payload). `apply: true` applies it in
   the same exclusive call (one revision, one change-log group, all or nothing); `apply: false` answers it unapplied and the host
   applies it later with `change`. A query with an empty change applies nothing and moves nothing (built).
-- **Reads see the state before the statement; there is no read-your-writes.** openCypher lets a clause after a write read it. Step 1
+- **Reads see the state before the statement; there is no read-your-writes, except for `MERGE`'s own match (built 2026-12-10, section 6).** openCypher lets a clause after a write read it. Step 1
   does not implement that: the read part runs to completion first, every write is built from its rows, and a read that would have to
   see a write (`WITH` or `RETURN` after a write, a second part, `MATCH` after `CREATE`) is **refused by name**, never answered
   differently. A created element is visible as a *variable* to the later steps of the same row (`CREATE (a:K {id: 'x'}), (a)-[:R]->(b)`),
-  not to a match (built; read-your-writes needs the overlay store of ADR 0039 section 5, not built).
+  not to a `MATCH` (a `MATCH` after a write is refused). `MERGE` is the one reader of the statement's own change: its match sees what earlier rows and clauses created and assigned (section 6). Read-your-writes for `RETURN` and `MATCH` is not built.
 - **Departures from openCypher** (all of them; items 1, 2 and 4 provisional until the owner decides, questions 4 and 8; the `REMOVE` counter is no departure since the owner's decision of 2026-12-10, question 1):
   1. no read-your-writes: a read that would see a write is refused by name (a refusal, not a silent difference);
   2. rows outer, steps inner (next item), which changes the order of generated ids and nothing else the subset can show;
@@ -105,15 +105,52 @@ bytes. Known limit: a session restarted from a log or snapshot that resets the s
 query again; a clash is refused, never merged (pass `idPrefix`). Native and WASM give the same answers in the tests that run both;
 `tools/platform-parity.mjs` has **no write case yet** (not built).
 
-## 6. `MERGE` matching rules (not built; decided 2026-12-10: Cypher's semantics, first on `id` and simple property patterns)
+## 6. `MERGE` (built 2026-12-10; decided by the owner the same day: openCypher's semantics, first on `id` and simple property patterns)
 
-Recommended, as in ADR 0039 section 3: Cypher's semantics (option C), match the whole pattern (label as kind, the given properties,
-for a relationship its type, direction and given properties) and create when none matches, executed with the store's seeks
-(`nodes_by_id`, `nodes_with_property`); `id` is the usual key and a seek; several matches give several rows in id order;
-`ON CREATE SET` and `ON MATCH SET` lower to `SET` on the created or matched element. In-query visibility (`MERGE (:K {id: 'x'})` twice
-in one query must find the first) needs the overlay store `ChangedStore { base, change }` (read-only, per query, positions of
-created elements after the base's, deleted ones hidden), which also gives `RETURN` after writes and a preview of the next revision.
-Neither is built. Nothing in this slice decides them.
+**Node.** `MERGE (n:Label {k: v, ..}) [ON CREATE SET ..] [ON MATCH SET ..]`. The pattern matches a node whose kind is the label (no label: any kind)
+and whose properties equal the given ones (Cypher's equality: `1` equals `1.0`); `id`, `label`, `parentId` and content keys are all allowed
+as keys, `kind` (write it as the label) and `weight` are refused. If no node matches, one is created exactly as `CREATE` would (the given
+properties, kind `node` without a label, id from `id` or generated, section 5); if several match, **each is bound** and every later step of
+the row runs once per node, in id order. `ON CREATE SET` runs on the created node, `ON MATCH SET` on every node found. A null value in the
+pattern is an error (as in openCypher); so is a value that is a node, relationship or path. A pattern whose `id` exists on a node that does not
+match the rest (`MERGE (:A {id: 'x', label: 'other'})` with `x` existing) would create a second node with that id: refused as `CREATE` of an
+existing id is, and the session is unchanged.
+
+**Relationship.** `MERGE (a)-[r:TYPE {k: v}]->(b)`, where `a` and `b` are plain variables bound by an earlier `MATCH` or `MERGE` of the statement (no
+labels or properties on them). It matches the relationships of that type from `a` to `b` whose properties (`id`, `weight`, content) equal the
+given ones, binds all of them (parallel relationships included; a self-loop pattern `(a)-[:T]->(a)` matches self-loops) and creates one when
+none matches. **Direction:** `->` creates from the left node to the right, `<-` from the right node to the left (the arrow's tail is the
+source); **undirected `-[ ]-` matches either direction (each relationship once) and creates from the left node to the right node, as written.**
+`ON CREATE SET` and `ON MATCH SET` may set properties of the relationship through its variable.
+
+**Actions.** Only `SET var.key = value`; the values come from the row before the `MERGE` (a literal, a parameter, an earlier variable). They cannot read
+the merged variable itself (`ON MATCH SET n.hits = n.hits + 1` is refused by name; it would need the row to carry the merged element, which
+the first version does not do). `ON CREATE`/`ON MATCH` assignments count like `SET`.
+
+**Visibility (the overlay).** A `MERGE` matches against the store *and* the statement's own change so far (`Builder` in `crates/query/src/write.rs`):
+nodes and relationships created by earlier rows or earlier clauses, and assignments made before it (`SET p.tag = 'x' MERGE (q {tag: 'x'})` finds
+`p`). So `UNWIND ['x', 'x'] AS k MERGE (:K {id: k})` creates one node and matches it on the second row. This read view is deliberately the only
+reader of the change: it answers `node_value` and `edge_value` (the last assignment, else the created element, else the store) and
+candidates for a match. A general `ChangedStore { base, change }` implementing `GraphStore`, which `RETURN` and `MATCH` after writes need,
+is **not built**; those stay refused by name (owner, 2026-12-10).
+
+**Seeks.** The candidates of a node `MERGE` come from the store's seeks: `nodes_by_id` when the pattern has a string `id`; else `nodes_labelled`; else
+`nodes_with_property` on a string or boolean content key; else a scan of the nodes (a store without seeks). Nodes the statement assigned
+to are always candidates (a seek of the store does not know the assignments), except when the id decided the match. The relationships of a
+`MERGE` come from the adjacency of the first end (`edges_of`), a scan of that node's edges; the property seek on edges (PR #545) is not used.
+The nodes the statement created are searched linearly unless the pattern has an `id` (a content-key `MERGE` over many rows is quadratic in
+the created nodes: unmeasured, no performance claim).
+
+**Counters** are those of `CREATE` and `SET`: `nodesCreated` and `relationshipsCreated` for what the `MERGE` created, `propertiesSet` for each `ON CREATE`/`ON MATCH`
+assignment; a `MERGE` that only matches and has no action counts nothing, changes nothing and moves no revision. As for `CREATE`, the
+properties of the pattern itself are not counted in `propertiesSet` (Neo4j counts them; this engine does not for either clause, an existing
+departure, unchanged here).
+
+**Refused by name:** a pattern of more than one hop or with several nodes, a relationship `MERGE` with an unbound end or labels and properties on an end, several
+types (the parser), a path variable, a `WHERE` inside the pattern, `MERGE` together with `DELETE` in one statement (deletes are resolved at the
+end, `MERGE` matches as it goes), actions other than `SET var.key = value`, `RETURN` or `WITH` after the writes. Tests: the oracle's cases
+`write-31` and `write-40` to `write-71` (`examples/cypher/writes.jsonl`, the independent model is `WGraph.merge_node` and `merge_edge` in
+`oracle.py`), `merge_is_deterministic_and_finds_what_an_earlier_row_made`, `what_step_1_refuses_is_named`, and the lowering test in `lower.rs`.
 
 ## 7. Limits
 
@@ -150,9 +187,9 @@ state read back with ordinary queries (nodes, edges, content, relationship weigh
 1. **`REMOVE` and `SET n.k = null` counters. Decided (owner, 2026-12-10): count like Neo4j, only keys that existed** (built: a removal of a
    missing key counts 0 and changes nothing; see Counters in section 4 for what changed; the oracle follows).
 2. **`MERGE`. Decided (owner, 2026-12-10): openCypher semantics (option C of section 6).** The first `MERGE` to build is on `id` and simple
-   property patterns, with index seeks (no declared keys, no full pattern search). **Not built in this PR.**
-3. **`RETURN` after writes and read-your-writes. Decided (owner, 2026-12-10): keep the refusal for now.** The overlay store is built
-   together with `MERGE`, which needs it too (in-query visibility). **Not built in this PR**; the refusal by name stays.
+   property patterns, with index seeks (no declared keys, no full pattern search). **Built 2026-12-10 (section 6).**
+3. **`RETURN` after writes and read-your-writes. Decided (owner, 2026-12-10): keep the refusal for now.** The overlay `MERGE` needs (its
+   match sees the statement's own change) is built and used for `MERGE` only (section 6); `RETURN` and `MATCH` after writes stay refused by name.
 4. **Row order versus clause order.** Keep rows outer (cheap, deterministic) and document the id-order difference, or follow Cypher's
    clause-at-a-time order?
 5. **Default `maxWrites` (10 000)** and the default `idPrefix` (`w{sequence}`): measured defaults, or keep?
@@ -165,6 +202,6 @@ state read back with ordinary queries (nodes, edges, content, relationship weigh
 
 ## 11. Not built (summary)
 
-`MERGE`; `RETURN` and reads after writes (overlay store); label sets; `FOREACH`; `SET n = {..}` and `SET n += {..}`; a read-lock path for
+`RETURN` and reads after writes (a general overlay store; `MERGE`'s own is built); `MERGE` of a longer pattern or with unbound ends, `ON MATCH SET n.k = n.k + 1` (reading the merged element), `MERGE` with `DELETE`; label sets; `FOREACH`; `SET n = {..}` and `SET n += {..}`; a read-lock path for
 `apply: false`; the estimate class; `queryWrite` in `arqlet-query-wasm` and `@arqlet/query`; a cross-platform parity case; property tests
 (#385); a measured `maxWrites`. No performance claim is made here.
