@@ -356,7 +356,12 @@ fn fresh_key_names_base(key: &str, base_key: &str) -> bool {
         && k.get("groups") == b.get("groups")
         && k.get("compressGroups") == b.get("compressGroups")
         && k.get("containment") == b.get("containment")
-        && (k.contains_key("splitOver") == k.contains_key("containment"))
+        && (k.contains_key("split") == k.contains_key("containment"))
+        && k.get("split").is_none_or(|n| {
+            n.is_null()
+                || n.as_u64()
+                    .is_some_and(|n| (1..=u64::from(u32::MAX)).contains(&n))
+        })
 }
 
 /// Whether `key` is a base key as `hierarchy_of` writes it: an object of the groups (absent or a digest `g:...`) and compressGroups.

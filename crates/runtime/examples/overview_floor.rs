@@ -100,9 +100,10 @@ fn main() {
         json!({"header": true, "issue": 513, "oversized": std::env::var("OVERSIZED").ok(), "mode": mode, "nodes": nodes, "budget": budget, "focusRepeats": repeats,
             "edges": graph["edges"].as_array().map_or(0, Vec::len), "build": "fast (target/fast)", "threads": 1})
     );
-    // `containment` (#530): the containment lens, communities only in a container above the budget; `communities`: the default
+    // `containment` (#530): the containment lens, communities only in a container above `split` (the budget); `communities`: the default
     // communities (120 children) on the same graph, for comparison; the other modes: containment as it is, no communities.
     let options = match mode.as_str() {
+        "containment" if budget > 0 => json!({"containment": {"split": budget}}),
         "containment" => json!({"containment": true}),
         "communities" => json!({}),
         _ => json!({"communities": 0}),

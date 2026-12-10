@@ -315,28 +315,32 @@ hierarchy is the containment first, and communities then divide each container w
 is a screen heuristic and splits containers a reader knows by name; the `containment` mode keeps the containment and divides only where it
 cannot be followed.
 
-- **The option.** `options.containment: true` (a lens's `options` or a request's; `OverviewLayoutOptions.containment`; default `false`, omitted
+- **The option.** `options.containment: true` or `{split: N}` (a lens's `options` or a request's; `OverviewLayoutOptions.containment`; default `false`, omitted
   from every key, snapshot and answer, so a request without it is byte for byte what it was). It is an option of the lens, not a new lens kind,
   so it combines with `groups`: the groups are containers of the containment like any other.
-- **The rule.** A container (the top level included) is divided into communities when it has more children than the request's `nodeBudget`
-  (nothing is divided without one: the containment is the answer). A graph without any containment (no node has a `parentId`, no group) is
-  *flat*: it is divided as `communities` says, as today, because there is nothing to follow. Detected communities nest under their container
+- **The rule.** A container (the top level included) is divided into communities when it has more children than `split`. `true` and `{}` have
+  no `split`: nothing is divided, the containment is the answer (the default of the shorthand, chosen because a threshold is a decision about a
+  screen or a reader and the code has no better one: `communities` (120) is the very heuristic the mode replaces, and a number taken from the
+  request's budget is what the owner decision of 2026-12-10 removed). `split` is a whole number of at least 1 (0, a fraction, a string and other
+  keys are refused). The request's `nodeBudget` plays no part in the division, so one lens divides the same way for every budget. A graph without
+  any containment (no node has a `parentId`, no group) is *flat*: it is divided as `communities` says, as today, because there is nothing to
+  follow; a flat container under the threshold is not divided. Detected communities nest under their container
   (`community:<container>:<level>.<k>`, as always), so one hierarchy holds both; `hubs`, `satellites`, `communityAlgorithm` and
-  `communityResolution` work inside them unchanged. The budget is read from the request, not the lens: the same lens is divided differently
-  for a smaller screen budget, which is what "too large to show" means.
-- **The key.** The base key of the hierarchy index gets `containment: true` and the hierarchy key `containment: true` and `splitOver: <nodeBudget>`;
+  `communityResolution` work inside them unchanged.
+- **The key.** The base key of the hierarchy index gets `containment: true` and the hierarchy key `containment: true` and `split: <N or null>`;
   only a containment lens has them, so the keys of every other lens are unchanged and a containment lens can never be served the hierarchy of a
-  plain one (or the other way round, or one made for another budget). A container that no budget exceeds is clustered with threshold 0 (the
-  containment as it stands), so the mode costs nothing where it divides nothing. The client's own cluster key (`session.js`) includes the option.
+  plain one (or the other way round, or one with another split). The key does not hold the request's budget, so one index entry serves every
+  budget. A container that no split exceeds is clustered with threshold 0 (the containment as it stands), so the mode costs nothing where it
+  divides nothing. The client's own cluster key (`session.js`) includes the option.
 - **Snapshot.** The lens set with `derived` validates the keys: a base key is `{groups, compressGroups}` plus `containment: true` when set, and an entry
-  of a hierarchy names a base of the same containment; a key that does not fit makes the set discard its derived data with a reason, as before.
+  of a hierarchy names a base of the same containment; the hierarchy key's `split` is null or a whole number of at least 1; a key that does not fit makes the set discard its derived data with a reason, as before.
 - **`focus`, `carry`, `expand`.** They work on the hierarchy as it is (carry by id, expand by container id), so they work unchanged; a `start`
   with places from a hierarchy of another budget continues by id, as across any lens switch.
 - **Not decided here:** whether this is the default of a view (the issue's open question: for every view, or above a size threshold), how the
   communities inside a container are ordered and named (#296), and whether "flat" should also mean a single container of leaves under the budget.
   The default is unchanged; the mode is opt-in until it is decided with measurements on real graphs.
 - **Measured** (`benchmarks/results/lens-containment-20261210.md`; single runs, native `fast` build, machine load 9 to 14 on 8 cores, no WASM): at
-  200k and 1M nodes, `nodeBudget: 2000`, the mode does about the same work as the as-is containment (instructions retired within 4 %), and
+  200k and 1M nodes, `nodeBudget: 2000` (run before the owner decision, with the budget as the threshold, which is `split: 2000` now), the mode does about the same work as the as-is containment (instructions retired within 4 %), and
   communities appear only in a container above the budget. Wall times of the runs are not comparable between modes (a factor of two between runs of
   the same work); no speed-up is claimed.
 

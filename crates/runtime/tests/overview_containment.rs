@@ -1,6 +1,6 @@
 //! Provisional (#530, ADR 0034 section 13): the containment mode of an overview lens (`options.containment`): the hierarchy is the
-//! canonical containment, and communities divide only a container with more children than the request's `nodeBudget` and a graph
-//! without any containment.
+//! canonical containment, and communities divide only a container with more children than `containment.split` (none for
+//! `true`) and a graph without any containment.
 use arqlet_runtime::overview::OverviewSession;
 use arqlet_runtime::shared_views::SharedViewStore;
 use serde_json::{json, Value};
@@ -127,9 +127,9 @@ fn a_pure_containment_tree_is_its_containment() {
         assert_eq!(got, plain, "communities {k}");
         assert!(communities(&got).is_empty());
     }
-    // ... and nothing with a budget that every container fits.
+    // ... and nothing with a split that every container fits.
     let cut = run(json!({"op": "overview", "graph": tree(), "nodeBudget": 100,
-        "options": {"containment": true, "communities": 2}}));
+        "options": {"containment": {"split": 100}, "communities": 2}}));
     let cut_plain = run(json!({"op": "overview", "graph": tree(), "nodeBudget": 100,
         "options": {"communities": 0}}));
     assert_eq!(cut["overview"]["ids"], cut_plain["overview"]["ids"]);
@@ -155,9 +155,9 @@ fn a_flat_graph_is_divided_as_today() {
 
 #[test]
 fn communities_appear_only_in_the_oversized_container() {
-    // `big` has 48 children, `small` 6: a budget of 40 is exceeded by `big` alone.
+    // `big` has 48 children, `small` 6: a split of 40 is exceeded by `big` alone.
     let a = run(json!({"op": "overview", "graph": mixed(), "nodeBudget": 40,
-        "expand": ["big", "small"], "options": {"containment": true}}));
+        "expand": ["big", "small"], "options": {"containment": {"split": 40}}}));
     let found = parents(&a);
     let under = |p: &str| -> Vec<&String> {
         found
@@ -183,18 +183,69 @@ fn communities_appear_only_in_the_oversized_container() {
     assert!(
         found.contains(&("big".to_string(), None)) && found.contains(&("small".to_string(), None))
     );
-    // A budget that `big` fits divides nothing.
-    let b = run(
-        json!({"op": "overview", "graph": mixed(), "nodeBudget": 60, "expand": ["big", "small"],
-        "options": {"containment": true}}),
-    );
-    assert!(communities(&b).is_empty());
+    // A split that `big` fits divides nothing, and so does `true` (no split) or an empty object.
+    for options in [
+        json!({"containment": {"split": 60}}),
+        json!({"containment": true}),
+        json!({"containment": {}}),
+    ] {
+        let b = run(
+            json!({"op": "overview", "graph": mixed(), "nodeBudget": 40, "expand": ["big", "small"],
+            "options": options}),
+        );
+        assert!(communities(&b).is_empty(), "{options}");
+    }
+}
+
+#[test]
+fn a_change_of_the_node_budget_does_not_change_the_division() {
+    let divided = |budget: u64| {
+        let a = run(
+            json!({"op": "overview", "graph": mixed(), "nodeBudget": budget,
+            "expand": ["big", "small"], "options": {"containment": {"split": 40}}}),
+        );
+        communities(&a)
+    };
+    // Whatever the budget, `big` (48 children) is divided and `small` (6) is not: a budget no longer says where.
+    let base = divided(500);
+    assert!(!base.is_empty());
+    for budget in [60, 100, 200] {
+        assert_eq!(divided(budget), base, "budget {budget}");
+    }
+    // One session keeps one hierarchy for every budget (the hierarchy key holds the split, not the budget).
+    let mut session = OverviewSession::default();
+    let mut first = json!({"op": "overview", "graph": mixed(), "nodeBudget": 100, "expand": ["big"],
+        "options": {"containment": {"split": 40}}});
+    assert_eq!(session.run(&first, 1)["ok"], json!(true));
+    first.as_object_mut().unwrap().remove("graph");
+    first["nodeBudget"] = json!(200);
+    assert_eq!(session.run(&first, 1)["ok"], json!(true));
+    // One base, and no second hierarchy for the other budget.
+    let stats = session.derived().index_stats();
+    assert_eq!((stats.0, stats.1), (1, 1), "{stats:?}");
+}
+
+#[test]
+fn the_option_is_validated() {
+    for bad in [
+        json!({"split": 0}),
+        json!({"split": "a"}),
+        json!({"split": 1.5}),
+        json!({"other": 1}),
+        json!(3),
+    ] {
+        let a = OverviewSession::default().run(
+            &json!({"op": "overview", "graph": tree(), "options": {"containment": bad}}),
+            1,
+        );
+        assert_eq!(a["ok"], json!(false), "{bad}: {a}");
+    }
 }
 
 #[test]
 fn the_answer_is_the_same_for_any_thread_count() {
     for (graph, budget) in [(mixed(), 40), (flat(), 0), (tree(), 20)] {
-        let mut r = json!({"op": "overview", "graph": graph, "options": {"containment": true, "communities": 8}});
+        let mut r = json!({"op": "overview", "graph": graph, "options": {"containment": {"split": 20}, "communities": 8}});
         if budget > 0 {
             r["nodeBudget"] = json!(budget);
         }
@@ -226,7 +277,7 @@ fn the_index_keeps_a_containment_lens_apart_from_a_plain_one() {
     let plain_ids = ids(&plain);
     let contained = ask(
         &mut session,
-        json!({"containment": true, "communities": 10}),
+        json!({"containment": {"split": 40}, "communities": 10}),
     );
     // Two lenses of one graph: two bases, and each answer is its own.
     assert_eq!(session.derived().index_stats().0, 2);
@@ -237,7 +288,7 @@ fn the_index_keeps_a_containment_lens_apart_from_a_plain_one() {
     assert_eq!(
         ids(&ask(
             &mut session,
-            json!({"containment": true, "communities": 10})
+            json!({"containment": {"split": 40}, "communities": 10})
         )),
         ids(&contained)
     );
@@ -248,7 +299,7 @@ fn the_index_keeps_a_containment_lens_apart_from_a_plain_one() {
     assert_eq!(
         ids(&ask(
             &mut session,
-            json!({"containment": true, "communities": 10})
+            json!({"containment": {"split": 40}, "communities": 10})
         )),
         ids(&contained)
     );
@@ -256,7 +307,7 @@ fn the_index_keeps_a_containment_lens_apart_from_a_plain_one() {
 
 #[test]
 fn focus_carry_and_expand_work_on_a_containment_lens() {
-    let options = json!({"containment": true});
+    let options = json!({"containment": {"split": 40}});
     let mut session = OverviewSession::default();
     let first = session.run(
         &json!({"op": "overview", "graph": mixed(), "nodeBudget": 40, "options": options}),
@@ -290,7 +341,7 @@ fn a_lens_set_with_derived_data_round_trips() {
     let store = SharedViewStore::default();
     let opened: Value = serde_json::from_str(
         &store.open_source(
-            &json!({"graph": mixed(), "lenses": {"contained": {"options": {"containment": true}},
+            &json!({"graph": mixed(), "lenses": {"contained": {"options": {"containment": {"split": 40}}},
             "plain": {"options": {"communities": 120}}}})
             .to_string(),
         ),

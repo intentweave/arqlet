@@ -67,9 +67,7 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
             // Provisional (#530, ADR 0034 section 13): read by `hierarchy_of` (`containment_split`).
             "containment" => {
-                value
-                    .as_bool()
-                    .ok_or("Overview option containment must be true or false")?;
+                containment_option(value)?;
             }
             "chains" => {
                 options.chains = value
@@ -1084,25 +1082,54 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     // Provisional (#530): only a containment lens has these keys, so the key of every other lens is as it was.
     if containment_of(v) {
         key["containment"] = json!(true);
-        key["splitOver"] = json!(node_budget_of(v));
+        key["split"] = json!(containment_split_of(v));
     }
     key
 }
 
-/// Provisional (#530, ADR 0034 section 13): whether the request asks for the containment mode (`options.containment`).
+/// Provisional (#530, ADR 0034 section 13): whether the request asks for the containment mode (`options.containment`: `true` or `{split}`).
 fn containment_of(v: &Value) -> bool {
-    v["options"].get("containment").and_then(Value::as_bool) == Some(true)
+    match v["options"].get("containment") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Object(_)) => true,
+        _ => false,
+    }
 }
 
-/// The request's `nodeBudget` (read again by the cut; the containment mode splits the containers that exceed it).
-fn node_budget_of(v: &Value) -> Option<u64> {
-    v.get("nodeBudget").and_then(Value::as_u64)
+/// Provisional (#530): reads the option `containment`: `true`, `false`, or `{split: N}` with N a whole number of at least 1.
+/// Returns the split (`None`: nothing is divided).
+fn containment_option(value: &Value) -> Result<Option<u64>, String> {
+    const MESSAGE: &str = "Overview option containment must be true, false or {split: N} with N a whole number of at least 1";
+    match value {
+        Value::Bool(_) => Ok(None),
+        Value::Object(o) => {
+            if o.keys().any(|k| k != "split") {
+                return Err(MESSAGE.to_string());
+            }
+            match o.get("split") {
+                None => Ok(None),
+                Some(n) => match n.as_u64() {
+                    Some(n) if (1..=u64::from(u32::MAX)).contains(&n) => Ok(Some(n)),
+                    _ => Err(MESSAGE.to_string()),
+                },
+            }
+        }
+        _ => Err(MESSAGE.to_string()),
+    }
+}
+
+/// The `split` of a containment request (`None`: never divide; read from a request that `options_of` accepted).
+fn containment_split_of(v: &Value) -> Option<u64> {
+    v["options"]
+        .get("containment")
+        .and_then(|c| containment_option(c).ok())
+        .flatten()
 }
 
 /// Provisional (#530): the number of children above which a container is divided into communities. Without the containment mode
-/// `options.communities`. In it the containment is the hierarchy: a container is divided only when it has more children than the
-/// request's `nodeBudget` (0, never, without one), and a graph without any containment (every node a root) as the default does,
-/// with `options.communities`.
+/// `options.communities`. In it the containment is the hierarchy: a container is divided only when it has more children than
+/// `containment.split` (0, never, without one; the request's `nodeBudget` plays no part), and a graph without any containment
+/// (every node a root) as the default does, with `options.communities`.
 fn containment_split(v: &Value, options: &OverviewOptions, h: &overview::Hierarchy) -> usize {
     if !containment_of(v) {
         return options.communities;
@@ -1110,7 +1137,7 @@ fn containment_split(v: &Value, options: &OverviewOptions, h: &overview::Hierarc
     if h.parent.iter().all(Option::is_none) {
         return options.communities;
     }
-    let over = node_budget_of(v).map_or(0, |b| usize::try_from(b).unwrap_or(usize::MAX));
+    let over = containment_split_of(v).map_or(0, |b| usize::try_from(b).unwrap_or(usize::MAX));
     // No container above it: the hierarchy is the containment as it stands (0 keeps no cluster, and skips the work of looking for them).
     if h.roots.len() <= over && h.children.iter().all(|c| c.len() <= over) {
         0
