@@ -2,6 +2,7 @@
 import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { GroupPaths } from "./GroupPaths";
+import type { OverviewContainment } from "./OverviewContainment";
 
 /**
  * Provisional: the layout options of an overview (defaults in brackets).
@@ -67,4 +68,10 @@ communityAlgorithm?: CommunityAlgorithm,
 /**
  * Provisional (#237): the resolution of modularity (1; > 0), as `LayoutOptions::community_resolution`.
  */
-communityResolution?: number, };
+communityResolution?: number,
+/**
+ * Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`). `true` or `{}` divides
+ * no container into communities; `{split: N}` divides a container with more than N children; a graph without any
+ * containment is divided as `communities` says. `false` is the default (omitted).
+ */
+containment?: OverviewContainment, };
