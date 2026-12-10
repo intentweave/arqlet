@@ -1,6 +1,6 @@
 # ADR 0039: Cypher writes as one change, for in-memory write-through
 
-Date: 2026-12-04.
+Date: 2026-12-04. See also the [addendum to ADR 0021](0021-addendum-cypher-writes.md) (2026-12-10): the subset, `REMOVE`, the oracle's write cases and the open questions.
 Status: proposed, step 1 built (issue #357, milestone 0.14): the operation `queryWrite` exists in `dispatch` (session, shared
 source, stateless answer-only) behind the runtime's cargo feature `query`, with CREATE, SET and DELETE; section "Step 1 as built"
 below lists what it does and the choices made where this ADR left a decision open. Steps 2 and later (MERGE, REMOVE, `RETURN` after
@@ -13,7 +13,7 @@ write-through shape of #288's patch), #252, #344, #366, #402, #376, #262, #303, 
 Evidence: `benchmarks/results/cypher-writes-spike-20261204.md` (indicative: the machine was loaded, two runs), the prototype
 (`crates/query/src/write.rs`, `lower_write` in `crates/query-cypher`, `change_to_json` in `crates/query-model`, `write` in
 `crates/query-json`) and its tests (`crates/runtime/tests/cypher_writes.rs`, run with `--features query`), and the sketched oracle
-cases `examples/cypher/writes-sketch.jsonl` (not wired into the ratchet).
+cases, now `examples/cypher/writes.jsonl` (written by `oracle.py`; see the addendum to ADR 0021).
 
 ## Context
 
@@ -182,7 +182,7 @@ What each read topic means for writes, in the order the measurements rank them
 | 5 | **Property indexes across a create with content** (#344.2 residual). Carry-over works for set, label change and delete (cold 0.02 to 0.09 ms against 1.8 to 9.5 ms dropped), but a create with properties makes the equality and ORDER BY indexes cold again (1.8 to 2.2 and 6.6 to 9.4 ms; no gain over dropped). Also an O(n) check after a payload change or a delete (3.5 to 8.6 ms and 6.2 to 9.4 ms for the first query at 100k, 0.1 to 0.25 ms at 10k), probably the recount of content that names ids the graph lacks. | M | per write, grows with n (about 10 times from 10k to 100k) | #344 item 2 |
 | 6 | **Overlay store** (`ChangedStore`) for `RETURN` after writes, `MERGE`, and a preview of the next revision. | M | no measurement needed; prerequisite of step 2 | #366 (a view over a source plus a pending change) |
 | 7 | **Labels as sets** (#303) before `SET n:L`, `REMOVE n:L`, `CREATE (:A:B)`. | M | n/a | #303 |
-| 8 | **Property tests and oracle**: write-then-read equals import-with-patch (the prototype's tests are the hand-written instance; generate random write queries over random graphs in the property harness, #385) and the write cases of the Python oracle (applies the write to its graph, compares graph and counters; `writes-sketch.jsonl` is the start) under a ratchet. | M | n/a | #385, ADR 0021 gate (b) |
+| 8 | **Property tests and oracle**: write-then-read equals import-with-patch (the prototype's tests are the hand-written instance; generate random write queries over random graphs in the property harness, #385) and the write cases of the Python oracle (applies the write to its graph, compares graph and counters; `examples/cypher/writes.jsonl` and `oracle_write_cases` are built, with a ratchet). | M | n/a | #385, ADR 0021 gate (b) |
 | 9 | **Per-lens cache** invalidation (#376): key a lens's prepared hierarchy by source revision; a graph change drops it, a content change drops it only for a lens that reads content (a membership or filter on a property). Build the cache keyed this way from the start, so writes cannot serve a stale lens. | S to M | n/a | #376, ADR 0034 |
 | 10 | **Interned ids** (#262): the write path resolves ids by string (target ids, uniqueness checks, subtree scans); positions would make `Target` resolution and the carry-over cheaper. Does not block anything. | L | n/a | #262 |
 
@@ -290,7 +290,7 @@ that resets the sequence can give the default ids of an earlier query again (a c
 *Not built in step 1:* a shared (read-lock) path for `apply: false`; `queryWrite` in `arqlet-query-wasm` and `@arqlet/query` (the
 change needs the content's keys for deletes, which that module's payload does not give; the `arqlet_query_json::write` function exists
 for it); the estimate class of `queryWrite` (`estimate` does not know it); property tests (#385) and the Python oracle's write cases
-(the sketch `examples/cypher/writes-sketch.jsonl` stays a Rust-checked sketch); cross-platform parity case in
+(built later: `examples/cypher/writes.jsonl`); cross-platform parity case in
 `tools/platform-parity.mjs` (the answer is built from `BTreeMap`/`BTreeSet` order and `u64`-safe counters, WASM and native give
 the same bytes in the tests that run both, but the parity script has no write case yet).
 

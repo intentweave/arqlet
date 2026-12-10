@@ -16,7 +16,7 @@ use decypher::hir::arena::{BindingId, ExprId, HirArenas};
 use decypher::hir::expr::{
     BinaryOp, ComparisonOperator, ExistsSubquery, ExprKind, Literal, UnaryOp,
 };
-use decypher::hir::ops::{AggregateItem, Operation, SetItem, SortDirection, UnionOp};
+use decypher::hir::ops::{AggregateItem, Operation, RemoveItem, SetItem, SortDirection, UnionOp};
 use decypher::hir::pattern::{
     GraphPattern, LabelExpr, NodePattern, PathSelector, RelationshipDirection, RelationshipLength,
 };
@@ -1515,7 +1515,7 @@ fn scalar(name: &str) -> Option<Function> {
 }
 
 /// Provisional (ADR 0039, step 1): lowers a write query into a [`WritePlan`]. Step 1: the clauses before the first write
-/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v` and `DELETE`/`DETACH DELETE`
+/// are the read part (any read the executor runs); after it only `CREATE`, `SET n.k = v`, `REMOVE n.k` and `DELETE`/`DETACH DELETE`
 /// follow, no `WITH` or `RETURN` after a write, one query part. Everything else is refused by name.
 pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let hir = crate::checked_with(query, true)?;
@@ -1533,13 +1533,12 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
     let is_write = |o: &Operation| {
         matches!(
             o,
-            Operation::Create(_) | Operation::Set(_) | Operation::Delete(_)
+            Operation::Create(_) | Operation::Set(_) | Operation::Remove(_) | Operation::Delete(_)
         )
     };
-    let first = ops
-        .iter()
-        .position(is_write)
-        .ok_or_else(|| QueryError::unsupported("a write query has no CREATE, SET or DELETE"))?;
+    let first = ops.iter().position(is_write).ok_or_else(|| {
+        QueryError::unsupported("a write query has no CREATE, SET, REMOVE or DELETE")
+    })?;
     // A query that ends in a write has a final `Finish` in the HIR (no RETURN).
     let writes = &ops[first..];
     let writes = match writes.split_last() {
@@ -1574,6 +1573,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         match op {
             Operation::Create(c) => w.create(&mut lowering, &c.pattern)?,
             Operation::Set(set) => w.set(&mut lowering, &set.items)?,
+            Operation::Remove(r) => w.remove(&mut lowering, &r.items)?,
             Operation::Delete(d) => w.delete(&mut lowering, d.detach, &d.targets)?,
             _ => unreachable!("checked above"),
         }
@@ -1764,6 +1764,33 @@ impl WriteLowering {
             let target = self.variable(l, *base)?;
             let value = l.expr(*value)?;
             let value = self.column(l, value);
+            self.steps
+                .push(WriteStep::SetProperty { target, key, value });
+        }
+        Ok(())
+    }
+
+    /// `REMOVE n.key` is `SET n.key = null` (a payload `unset`; the counters count it as an assignment, as `SET` does).
+    fn remove(&mut self, l: &mut Lowering, items: &[RemoveItem]) -> Result<(), QueryError> {
+        for item in items {
+            let RemoveItem::Property { target } = item else {
+                return Err(QueryError::unsupported(
+                    "REMOVE of labels (`REMOVE n:Label`) is not supported (label sets are #303); only `REMOVE n.key`",
+                ));
+            };
+            let ExprKind::Property { base, key } = &l.arenas.expressions.get(*target).kind else {
+                return Err(QueryError::unsupported(
+                    "REMOVE names a property of a variable (`n.key`)",
+                ));
+            };
+            let key = l
+                .arenas
+                .property_keys
+                .name_of(*key)
+                .unwrap_or("")
+                .to_string();
+            let target = self.variable(l, *base)?;
+            let value = self.column(l, Expr::Literal(Value::Null));
             self.steps
                 .push(WriteStep::SetProperty { target, key, value });
         }

@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Cypher writes: `REMOVE n.key` and the oracle's write cases (#288, #357, ADR 0021 addendum, provisional).** `queryWrite` accepts `REMOVE n.key` and
+  `REMOVE r.key` (the same change as `SET n.key = null`: a payload `unset`, counted as an assignment); `REMOVE n:Label`, `REMOVE n.id` and `REMOVE n.label`
+  are refused by name. `examples/cypher/writes.jsonl` (27 cases, written by `oracle.py`, which applies each write to its own copy of the graph and records counters,
+  nodes, edges and content; `oracle.py --check` verifies the file) replaces the sketch; the runtime test `oracle_write_cases` runs each through `queryWrite` with
+  `apply: true` and with `apply: false` plus `change`, with a ratchet. New [ADR 0021 addendum](docs/adr/0021-addendum-cypher-writes.md) (proposed): the subset, the
+  mapping, the semantics, determinism, limits, the deployment modes, and nine open questions. The request and answer shape and all default answers are unchanged.
+  Not built: `MERGE`, `RETURN` after writes, label sets, `queryWrite` in the query-only module.
 - **Overviews: the containment lens mode (#530, ADR 0034 section 13, provisional, opt-in).** `options.containment: true` or `{split: N}` (a lens's `options` or a
   request's; `OverviewLayoutOptions.containment`) makes the overview hierarchy the canonical containment: communities divide only a container with more
   than `split` children (`true` and `{}`: none, the request's `nodeBudget` plays no part, so one lens divides the same way for every budget), and a graph without any containment as `communities` says; detected communities nest
