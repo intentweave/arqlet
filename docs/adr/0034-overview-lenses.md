@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional; step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional (section 13, the containment mode, is proposed until the default is decided); step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -307,6 +307,42 @@ the `Arc` is the sharing) is the frame it follows.
   A picture is served only when the request that arrives computes the key it was stored under, so a stale or foreign picture is a miss, not a wrong answer.
 - **Measured** (`benchmarks/results/overview-index-20261210.md`; single runs on a loaded machine, load 22 to 58, native `fast` build, no WASM): a `focus` of a lens view takes 40 %, 47 to 54 % and 19 to 44 % less at 40k, 200k and 1M nodes than on the build before the index (the hierarchy share of it 112 to 27 ms at 40k and 5.2 and 3.9 s to 1.4 and 1.7 s at 1M); the cold first picture is not faster. A set with `derived` is 22 to 27 % larger and opens 8 to 14 % slower, and its first picture takes 44, 324 and 1,302 ms against 293, 982 and 10,145 ms from the plain set (40k, 200k, 1M).
 - **Not decided here:** an incremental carry over structural patches (above); sharing the per-node arrays of the answer (11 to 24 % of a first picture, a second floor); a storage adapter's own persistence of the index (#446).
+
+### 13. Containment as a lens mode (addendum, #530; provisional, status proposed until the default is decided)
+
+The containment (`parentId` of the canonical graph) is the hierarchy most graphs already have, and the overview always started from it: every
+hierarchy is the containment first, and communities then divide each container with more than `communities` children (120). That threshold
+is a screen heuristic and splits containers a reader knows by name; the `containment` mode keeps the containment and divides only where it
+cannot be followed.
+
+- **The option.** `options.containment: true` or `{split: N}` (a lens's `options` or a request's; `OverviewLayoutOptions.containment`; default `false`, omitted
+  from every key, snapshot and answer, so a request without it is byte for byte what it was). It is an option of the lens, not a new lens kind,
+  so it combines with `groups`: the groups are containers of the containment like any other.
+- **The rule.** A container (the top level included) is divided into communities when it has more children than `split`. `true` and `{}` have
+  no `split`: nothing is divided, the containment is the answer (the default of the shorthand, chosen because a threshold is a decision about a
+  screen or a reader and the code has no better one: `communities` (120) is the very heuristic the mode replaces, and a number taken from the
+  request's budget is what the owner decision of 2026-12-10 removed). `split` is a whole number of at least 1 (0, a fraction, a string and other
+  keys are refused). The request's `nodeBudget` plays no part in the division, so one lens divides the same way for every budget. A graph without
+  any containment (no node has a `parentId`, no group) is *flat*: it is divided as `communities` says, as today, because there is nothing to
+  follow; a flat container under the threshold is not divided. Detected communities nest under their container
+  (`community:<container>:<level>.<k>`, as always), so one hierarchy holds both; `hubs`, `satellites`, `communityAlgorithm` and
+  `communityResolution` work inside them unchanged.
+- **The key.** The base key of the hierarchy index gets `containment: true` and the hierarchy key `containment: true` and `split: <N or null>`;
+  only a containment lens has them, so the keys of every other lens are unchanged and a containment lens can never be served the hierarchy of a
+  plain one (or the other way round, or one with another split). The key does not hold the request's budget, so one index entry serves every
+  budget. A container that no split exceeds is clustered with threshold 0 (the containment as it stands), so the mode costs nothing where it
+  divides nothing. The client's own cluster key (`session.js`) includes the option.
+- **Snapshot.** The lens set with `derived` validates the keys: a base key is `{groups, compressGroups}` plus `containment: true` when set, and an entry
+  of a hierarchy names a base of the same containment; the hierarchy key's `split` is null or a whole number of at least 1; a key that does not fit makes the set discard its derived data with a reason, as before.
+- **`focus`, `carry`, `expand`.** They work on the hierarchy as it is (carry by id, expand by container id), so they work unchanged; a `start`
+  with places from a hierarchy of another budget continues by id, as across any lens switch.
+- **Not decided here:** whether this is the default of a view (the issue's open question: for every view, or above a size threshold), how the
+  communities inside a container are ordered and named (#296), and whether "flat" should also mean a single container of leaves under the budget.
+  The default is unchanged; the mode is opt-in until it is decided with measurements on real graphs.
+- **Measured** (`benchmarks/results/lens-containment-20261210.md`; single runs, native `fast` build, machine load 9 to 14 on 8 cores, no WASM): at
+  200k and 1M nodes, `nodeBudget: 2000` (run before the owner decision, with the budget as the threshold, which is `split: 2000` now), the mode does about the same work as the as-is containment (instructions retired within 4 %), and
+  communities appear only in a container above the budget. Wall times of the runs are not comparable between modes (a factor of two between runs of
+  the same work); no speed-up is claimed.
 
 ### 14. Addendum: drill-down by abstraction levels, and domain rules (Proposed; #532; 0.16; provisional)
 

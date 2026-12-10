@@ -337,6 +337,8 @@ requests.push(
   ['overview with identified groups', {op: 'overview', graph: large, options: {communities: 0, groups: identified}, shownBy: true}],
   ['overview with compressed groups, ignored samples', {op: 'overview', graph: large, options: {communities: 0, groups: chained, compressGroups: true},
     start: {nodes: {gone1: {x: 0, y: 0, r: 4}, gone2: {x: 0, y: 0, r: 4}, gone3: {x: 0, y: 0, r: 4}}}, ignoredSamples: 1}],
+  // #530: the containment mode divides a container above `split`, whatever the node budget.
+  ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
 // Lenses (#356, ADR 0034): a request that registers two and shows one.
 requests.push(
