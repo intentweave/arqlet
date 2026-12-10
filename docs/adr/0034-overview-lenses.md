@@ -402,7 +402,7 @@ Status: *Proposed*. Section 2 is built (a node's `groups` entry may be a list of
 
 - `focus` on a reference id anchors that reference's place, not the node's primary: **accepted by the owner, 2026-12-10**.
 - A node with a reference in a group and in that group's ancestor or descendant is refused (a new refusal for an input accepted today): **accepted by the owner, 2026-12-10**.
-- `details` and `find` accept a reference id and answer for its node (section 2 says they take node ids only and refuse a reference): **open, needs acceptance**.
+- `details` and `find` accept a reference id and answer for its node (section 2 says they take node ids only and refuse a reference): **accepted by the owner, 2026-12-10** (by analogy with `focus`).
 - A list of one path is canonicalised to a path in the key (`[[a, b]]` and `[a, b]`): **open, needs acceptance** (question 6).
 
 **The primary-place rule (kept).** The first path of the list is the primary. It carries the node's identity in `shownBy`, `details`, `find` and selection, and it is the place to which an edge goes when nothing better is chosen (below). There is still no explicit marker; the order of the list decides. A rule `pin` with `add: true` (section 14) appends a path and so
@@ -435,7 +435,7 @@ The option (provisional name `referenceEdges: "attributed"` in the lens's `optio
 - `focus` today takes a node id or a reference's id and maps both to the node (section 2), so the anchor is the primary. Proposed change: a node id anchors the primary (as now), and a **reference id anchors that reference's place**, since that is the place the user is looking at. It affects only requests that name a reference id, it is accepted by the owner (2026-12-10; the list of changes above), and it is provisional (question 4).
 - Anchoring the node's other places is not done: holding more than one place of a node would pull groups against each other, as anchoring the focus's neighbours in other groups did (section 3).
 
-**Selection.** Selecting a reference selects the node. The host maps `ids[i]` to `ids[references.of]` and highlights every place of the node (its primary and all references, which the answer's `references` columns give). The engine adds one thing, which is **open** (a change of built behaviour, see the list above): `details` and `find` accept a reference id and answer for its node, with `place` naming the reference asked about; today they refuse and say to map it. Until it is accepted, the host maps the id.
+**Selection.** Selecting a reference selects the node. The host maps `ids[i]` to `ids[references.of]` and highlights every place of the node (its primary and all references, which the answer's `references` columns give). The engine adds one thing, which is a change of built behaviour, **accepted by the owner, 2026-12-10** (see the list above): `details` and `find` accept a reference id and answer for its node, with `place` naming the reference asked about; today they refuse and say to map it.
 
 **Partial graphs ([ADR 0043](0043-partial-graph-sessions.md), [ADR 0032](0032-partial-graph-sessions.md)).** A session never answers silently from an incomplete graph; references add these cases:
 
@@ -470,6 +470,7 @@ refusals, including a node in a group and in that group's ancestor and in its de
 6. *Canonicalise a one-path list to a path in the key?* Recommend yes, with a test; it changes the key only for a spelling nobody documented.
 7. *May a node have a reference in a group and in that group's ancestor or descendant?* Recommend refuse: the node is already visible at the ancestor through the group, and a reference there is noise. Section 2 refuses the same group twice; this extends it, and would be a new refusal for a currently accepted input, so it needs the owner's acceptance. **Decided by the owner (2026-12-10): refuse.**
 8. *Hub references and membership references.* Both are leaves of kind `reference`; recommend one id scheme and one `references` column (as built) and a test that a node that is both a hub and a multi-member gets no duplicate reference in one group.
+9. *Should `details` and `find` accept a reference id?* Recommend yes, answering for the node with `place` naming the reference, since a user who selects a reference should get the node's details without mapping the id first; it changes a built behaviour (they refuse a reference today). **Decided by the owner (2026-12-10): yes**, by analogy with `focus`.
 
 ## Provisional and open
 
