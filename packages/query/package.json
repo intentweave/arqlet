@@ -1,6 +1,6 @@
 {
   "name": "@arqlet/query",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "Read-only openCypher queries over an Arqlet graph in the browser and Node via WebAssembly, without the layout engine. Provisional.",
   "keywords": [
     "graph",

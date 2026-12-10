@@ -1,6 +1,6 @@
 {
   "name": "@arqlet/node-linux-arm64-gnu",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "The native module of @arqlet/node for Linux arm64 (glibc). Install @arqlet/node, not this package. Provisional.",
   "keywords": [
     "graph",
