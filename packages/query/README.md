@@ -81,8 +81,8 @@ partial answer (`overBudget`, below).
 - `overBudget: 'answer'` (provisional) answers, where `maxSteps` or `maxRows` runs out in an expansion of the main pipeline
   (a variable-length step, or a one-hop step), with the rows that step had found and `truncated: true` instead of the error.
   The operations after it run on those rows within one further allowance: the budget of the whole query is then three times
-  `maxSteps`. Only the first cut is made; a later expansion, another operation or an `EXISTS` that runs out, and the hop limit,
-  are errors. A count or list is of what was found. When the operations after the expansion run out of budget, the answer is the
+  `maxSteps`. Only the first cut is made; a later expansion, another operation that runs out, and the hop limit,
+  are errors; a budget that runs out inside an `EXISTS` is a cut of the step or filter that evaluates it (#424). A count or list is of what was found. When the operations after the expansion run out of budget, the answer is the
   rest of the query over the longest prefix of the expansion's rows that fits (`truncated: true`); if that is the whole
   expansion the answer is complete and carries `exceededBudget: true` instead (#406). The default, `'error'`, is the limit error; the same budget gives the
   same answer.

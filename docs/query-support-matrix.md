@@ -14,15 +14,15 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 | | shapes |
 |---|---|
 | generated (pairwise) | 54 |
-| fast plan (`bfs`, `bfs-edges`, `shortest`) | 17 |
-| walk | 21 |
+| fast plan (`bfs`, `bfs-edges`, `shortest`) | 18 |
+| walk | 20 |
 | no variable-length step (`hop`) | 5 |
 | refused | 11 |
-| linear | 38 |
-| not linear, listed | 5 |
+| linear | 39 |
+| not linear, listed | 4 |
 | not linear, of these a fast plan | 0 |
-| regression corpus | 54 |
-| spelling instances (families) | 329 |
+| regression corpus | 58 |
+| spelling instances (families) | 342 |
 | spelling instances with a cost out of bound, listed | 2 |
 
 ## Generated shapes
@@ -31,10 +31,10 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 |---|---|---|---|---|
 | g000 | `MATCH (a)-[r*1..3]->(b) RETURN DISTINCT b.id AS v` | bfs | 30922 / 312211 | linear |
 | g001 | `MATCH (a:A)<-[r:K*0..2]-(b:B) WHERE b.w >= 1 WITH a, b, r RETURN a.id AS s, b.id AS v ORDER BY s, v SKIP 1 LIMIT 1` | walk: a projection reads the list of edges of the path | 9036 / 91291 | linear |
-| g002 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)-[r:K\|L*2..]-(b {id: 'n3'}) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN count(DISTINCT b.id) AS n` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: finding: min >= 2 with no depth bound walks every path |
+| g002 | `MATCH (a {id: 'n1'}) OPTIONAL MATCH (a)-[r:K\|L*2..]-(b {id: 'n3'}) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN count(DISTINCT b.id) AS n` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: walk: min >= 2 with no depth bound: the trails of at least two edges that repeat no edge a... |
 | g003 | `MATCH (a {id: 'n1'})-[r:K]->(b) WHERE NOT EXISTS { MATCH (b)<--() } WITH a, b, r RETURN a.id AS s, count(b.id) AS n ORDER BY s DESC LIMIT 3` | hop | 7 / 7 | linear |
 | g004 | `MATCH (a) OPTIONAL MATCH (a)<-[r]-(b {id: 'n3'}) WHERE 1 = 1 RETURN a.id AS s, collect(b.id) AS l, count(b.id) AS n ORDER BY s SKIP 1 LIMIT 3` | hop | 5000 / 50000 | linear |
-| g006 | `MATCH (a:A) OPTIONAL MATCH p = (a)-[r:K\|L*0..]->(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v DESC SKIP 1 LIMIT 1` | walk: an operation after the step is not a filter, projection or aggregation | budget / budget | budget, listed: finding: an operation between the step and its projection (UNWIND after a filter) keeps th... |
+| g006 | `MATCH (a:A) OPTIONAL MATCH p = (a)-[r:K\|L*0..]->(b) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v ORDER BY v DESC SKIP 1 LIMIT 1` | bfs-edges | 26765 / 273397 | linear |
 | g007 | `MATCH p = (a {id: 'n1'})<-[r*2..2]-(b:B) WHERE length(p) >= 1 RETURN length(p) AS v ORDER BY v DESC` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 45 / 45 | linear |
 | g008 | `MATCH p = (a)-[r:K*0..2]-(b {id: 'n3'}) WITH a, b, p UNWIND relationships(p) AS e RETURN e.id AS v LIMIT 1` | walk: a projection reads the list of edges of the path | 59 / 59 | linear |
 | g009 | `MATCH p = shortestPath((a)-[*]->(b:B)) WHERE EXISTS { MATCH (b)-[:K]->() } RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s, v LIMIT 3` | shortest | 123187 / 1222062 | linear |
@@ -45,7 +45,7 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 | g014 | `MATCH p = allShortestPaths((a {id: 'n1'})-[:K\|L*..3]-(b:B)) RETURN a.id AS s, b.id AS v ORDER BY s, v SKIP 1 LIMIT 3` | shortest | 203 / 203 | linear |
 | g019 | `MATCH p = shortestPath((a {id: 'n1'})-[*..2]->(b)) WHERE 1 = 1 UNWIND relationships(p) AS e RETURN e.id AS v` | shortest | 68 / 68 | linear |
 | g021 | `MATCH (a:A) OPTIONAL MATCH (a)<-[r:K\|L*2..2]-(b:B) WHERE NOT EXISTS { MATCH (b)<--() } RETURN DISTINCT size(r) AS v ORDER BY v SKIP 1 LIMIT 3` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 10251 / 103793 | linear |
-| g022 | `MATCH (a)-[r:K*2..]-(b:B) WHERE 1 = 1 WITH a, b, r RETURN DISTINCT size(r) AS v` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: finding: min >= 2 with no depth bound walks every path |
+| g022 | `MATCH (a)-[r:K*2..]-(b:B) WHERE 1 = 1 WITH a, b, r RETURN DISTINCT size(r) AS v` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: walk: min >= 2 with no depth bound: the trails of at least two edges that repeat no edge a... |
 | g023 | `MATCH (a)-[r:K\|L*0..3]->(b) WHERE size(r) >= 1 WITH a, b, r RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n LIMIT 3` | walk: a filter reads the list of edges of the path | 69660 / 700142 | linear |
 | g024 | `MATCH (a)-[r]->(b) WITH a, b, r RETURN DISTINCT a.id AS s, b.id AS v ORDER BY s DESC, v DESC` | hop | 10922 / 109052 | linear |
 | g025 | `MATCH (a) OPTIONAL MATCH (a)-[r]->(b) WHERE b.w >= 1 RETURN DISTINCT b.id AS v LIMIT 3` | hop | 6440 / 64461 | linear |
@@ -67,9 +67,9 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 | g042 | `MATCH p = allShortestPaths((a)-[*..3]->(b)) WHERE EXISTS { MATCH (b)-[:K]->() } UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | shortest | 201061 / 2087750 | linear |
 | g045 | `MATCH (a)<-[r:K*1..3]-(b) WHERE size(r) >= 1 WITH a, b, r RETURN count(DISTINCT b.id) AS n` | walk: a filter reads the list of edges of the path | 29882 / 298192 | linear |
 | g046 | `MATCH (a) OPTIONAL MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 1 RETURN DISTINCT a.id AS s, b.id AS v` | walk: a filter reads the list of edges of the path | 63187 / 635734 | linear |
-| g047 | `MATCH (a)-[r*0..]->(b) WHERE NOT EXISTS { MATCH (b)<--() } UNWIND r AS e RETURN DISTINCT e.id AS v` | walk: an operation after the step is not a filter, projection or aggregation | budget / budget | budget, listed: finding: an operation between the step and its projection (UNWIND after a filter) keeps th... |
+| g047 | `MATCH (a)-[r*0..]->(b) WHERE NOT EXISTS { MATCH (b)<--() } UNWIND r AS e RETURN DISTINCT e.id AS v` | walk: an operation after the step is not a filter, projection or aggregation | budget / budget | budget, listed: walk: UNWIND of the edges behind a filter on the end node keeps only the edges of trails t... |
 | g048 | `MATCH (a)-[r*1..3]->(b) WHERE size(r) >= 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | walk: a filter reads the list of edges of the path | 106792 / 1074432 | linear |
-| g051 | `MATCH (a)-[r*2..]->(b) WHERE b.w >= 1 RETURN DISTINCT b.id AS v` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: finding: min >= 2 with no depth bound walks every path |
+| g051 | `MATCH (a)-[r*2..]->(b) WHERE b.w >= 1 RETURN DISTINCT b.id AS v` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | budget / budget | budget, listed: walk: min >= 2 with no depth bound: the trails of at least two edges that repeat no edge a... |
 | g052 | `MATCH (a)-[r*0..3]->(b) RETURN a.id AS s, count(DISTINCT b.id) AS n` | bfs | 31068 / 314358 | linear |
 | g053 | `MATCH (a)-[r*2..3]->(b) RETURN a.id AS s, collect(DISTINCT b.id) AS l, count(DISTINCT b.id) AS n` | walk: min >= 2 (edge uniqueness makes (node, depth) states inexact) | 37212 / 374034 | linear |
 
@@ -97,13 +97,13 @@ Each instance runs two spellings of one question: the rows must be the same (sma
 |---|---|---|---|
 | count-node-vs-id | 19 | 19 | 0 |
 | end-in-where | 13 | 13 | 0 |
-| limit-is-a-prefix | 23 | 23 | 0 |
-| redundant-where | 90 | 90 | 0 |
-| reversed-direction | 96 | 96 | 0 |
+| limit-is-a-prefix | 24 | 24 | 0 |
+| redundant-where | 93 | 93 | 0 |
+| reversed-direction | 100 | 100 | 0 |
 | shortest-vs-order-limit-1 | 4 | 2 | 2 |
-| star-spelling | 69 | 69 | 0 |
-| type-order | 7 | 7 | 0 |
-| unwind-r-vs-relationships | 8 | 8 | 0 |
+| star-spelling | 71 | 71 | 0 |
+| type-order | 8 | 8 | 0 |
+| unwind-r-vs-relationships | 10 | 10 | 0 |
 
 Out of bound, by instance:
 
@@ -226,3 +226,11 @@ Generic query structures of `examples/cypher/regressions/cases.jsonl`; each goes
 | | allShortestPaths between two nodes with the end in a WHERE, one direction, the paths listed (#429) | | | |
 | reg-allshortest-in-bounded | `MATCH p = allShortestPaths((a {id: 'n1'})<-[*..3]-(b {id: 'n3'})) RETURN count(DISTINCT b.id) AS n` | shortest | 11 / 11 | linear |
 | | allShortestPaths inwards within a depth, counted (#429) | | | |
+| reg-optional-unwind-r | `MATCH (a) OPTIONAL MATCH (a)-[r:K\|L*0..]->(b) UNWIND r AS e RETURN DISTINCT e.id AS v` | bfs-edges | 37476 / 384732 | linear |
+| | the edges of the paths by UNWIND of the list inside an OPTIONAL MATCH, no depth bound: the plain match, since a start without a path unwinds to nothing (#411) | | | |
+| reg-optional-unwind-path | `MATCH (a) OPTIONAL MATCH p = (a)-[r*1..]-(b) UNWIND relationships(p) AS e RETURN DISTINCT e.id AS v` | bfs-edges | 84640 / 849034 | linear |
+| | the same through relationships(p) of the path variable, both directions, one hop minimum (#411) | | | |
+| reg-optional-unwind-redundant-where | `MATCH (a) OPTIONAL MATCH (a)<-[r*0..]-(b) WHERE 1 = 1 UNWIND r AS e RETURN DISTINCT e.id AS v` | bfs-edges | 36584 / 377362 | linear |
+| | the same with an always-true WHERE in the OPTIONAL MATCH, folded away (#411) | | | |
+| reg-limit1-two-named-ends | `MATCH (a {id: 'n1'})-[r*1..]-(b {id: 'n3'}) RETURN DISTINCT b.id AS v LIMIT 1` | bfs | 108 / 108 | linear |
+| | LIMIT 1 between a bound start and a bound end, in both directions: searched from both ends (#411) | | | |
