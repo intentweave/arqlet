@@ -54,6 +54,13 @@ compressGroups?: boolean,
  */
 hubs?: CommunityHubs,
 /**
+ * Provisional (#296, ADR 0034 addendum): how a community is named. Unset: after its most connected member. `hubs-excluded`:
+ * after its most connected member that is not a hub (`hubs`, else the 5 % most linked children of their container);
+ * `parent`: after the most common container of its members in the source graph, with its share; `property:<key>`: after
+ * the most common value of `kind`, `label` or `parentId`, with its share.
+ */
+naming?: string,
+/**
  * Provisional (#237): the algorithm that finds the communities (`louvain`), as `LayoutOptions::community_algorithm`.
  */
 communityAlgorithm?: CommunityAlgorithm,

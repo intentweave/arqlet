@@ -317,3 +317,27 @@ the `Arc` is the sharing) is the frame it follows.
 - Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) reference edges for multiple membership (not built); (c) a per-lens cache keyed by the source revision (#376; a session's switch back is
   measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) built (#356, section 7): focus and depth are view state, `carryFrom` continues from another view; (e) built (#376, section 7): `find`, `details` and `query` on a lens view. Still open: multiple membership as reference edges with an explicit primary marker (#376 item 1), the drawing text a lens view keeps for its snapshot (8 to 62 MB, the largest part of what remains), a hierarchy that is not built on a copy of the graph with its groups even transiently.
 - No performance claim is made.
+
+## Addendum: naming of communities (#296, provisional, opt-in; 2026-12-10)
+
+Status: *Proposed*, with the rest of this ADR. A community of an overview is named after its most connected member: the node below it
+with the most edges leaving its subtree. On a code graph that is often a generic helper. The overview option `naming` chooses another
+rule; unset, the answers are byte-identical to those without the option (test `overview_naming::an_answer_without_the_option_is_the_answer_with_it_null`).
+
+- **`naming: "hubs-excluded"`**: the most connected member that is not a hub. Hubs are detected as `hubs` does (`minLinks`, `top`, `nodes`),
+  by `arqlet_layout::overview::naming::hub_flags`, on the links of the container the member had before the clustering. The request's own
+  `hubs` are used when it gives some (those are already left out of the clustering, so the names then rarely change); otherwise the 5 % most
+  linked children of their container (`top: 0.05`, at least one). A community whose members are all hubs is named as by default.
+- **`naming: "parent"`**: the most common container of the members in the source graph (`parentId`, by label, else id), with its share:
+  `≈ layout · constructive (62 %)`. The share is the whole percent of the community's members (rounded half up, in `u64`); members without a value
+  count in the total only.
+- **`naming: "property:<key>"`**: the most common value of the key among the members, with its share. The keys the overview can read are
+  `kind`, `label` and `parentId`: it reads the graph, not the host's payload (ADR 0023); another key is refused with that reason.
+- **Ties** go to the smaller text for a value, to the smaller index for a member. A community with no value at all is named as by default.
+  A hub with its satellites is named as before under every rule. Names only: clusters, places and every other field are the same under every rule.
+- **Keys.** `naming` is part of the hierarchy key (only when given, so the key of a request without it is the key it was) and, through the
+  request's options, of the result cache's key, so a cached result or a kept hierarchy of one rule is never served for another.
+- **Limit of `parent` today.** A community is found among the children of one container, so under the containment hierarchy its members share
+  their source container and the share is 100 %; the rule tells something where the hierarchy is not the source's containment (the lens of #530).
+  Not built here, left in #296: colouring or grouping by a second partition (`colorBy`), purity per cluster, host-supplied properties
+  (payload) and a label function.

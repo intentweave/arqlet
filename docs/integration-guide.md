@@ -379,6 +379,17 @@ reported through `onStale`, never drawn. A host that draws in a worker uses the 
 (`coverage`, `enterDecision`, `leaveDecision`, `isStale`, `zoomAt`, `pinchView`, `keyView`) and keeps the renderers
 itself. The playground's overview page is built on it.
 
+### Naming the communities (provisional)
+
+An overview names a community after its most connected member, which on code is often a generic helper. The overview option
+`naming` chooses another rule: `'hubs-excluded'` (the most connected member that is not a hub: the request's `hubs`, else the 5 % most
+linked children of their container), `'parent'` (the most common source container of the members with its share, `≈ Alpha (62 %)`) or
+`'property:kind'` (also `label` and `parentId`). Ties go to the smaller text. Only the names change.
+
+```js
+run({op: 'overview', graph, options: {communities: 40, naming: 'hubs-excluded'}});
+```
+
 ### Choosing the community algorithm (provisional)
 
 The engine finds communities with Louvain by default. `communityAlgorithm: 'leiden'` finds them with Leiden (Traag,

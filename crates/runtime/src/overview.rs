@@ -20,6 +20,7 @@ mod export;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
 mod cut;
+mod naming;
 mod reads;
 
 /// Provisional (#513): the most results the result cache keeps per session (least recently used out first).
@@ -59,6 +60,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
             // Groups the data gives and hubs are read by `hierarchy_of`, which builds the clusters with them.
             "groups" | "hubs" => {}
+            // Provisional (#296): how a community is named; read again by `lay_out`.
+            "naming" => {
+                naming::rule_of(v)?;
+            }
             // Provisional (#355): read by `hierarchy_of`, with the groups.
             "compressGroups" => {
                 value
@@ -716,10 +721,10 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     let work = work_of(v)?;
     let mut budget = budget_of(work);
     // A one-off request keeps nothing: its own derived data is dropped with it.
-    let graph = std::sync::Arc::new(graph);
+    let source = std::sync::Arc::new(graph);
     let key = hierarchy_key(v, &options);
     let (graph, h, from_places) = hierarchy_of(
-        &graph,
+        &source,
         &derived::RevisionDerived::default(),
         &key,
         v,
@@ -727,6 +732,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         &mut budget,
     )?;
     lay_out(
+        &source,
         &graph,
         &h,
         from_places.as_ref(),
@@ -1066,7 +1072,7 @@ fn without_graph(v: &Value) -> Value {
 /// The groups, which are most of a lens's weight, are kept as their digest (length and hash of their text): a key that held them
 /// would hold a copy of them beside the lens's own, twice (the session's key and the last layout's).
 fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
-    json!({
+    let mut key = json!({
         "communities": options.communities,
         "communityAlgorithm": options.detection.algorithm,
         "communityResolution": options.detection.resolution,
@@ -1074,7 +1080,12 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         "groups": v["options"].get("groups").map(groups_digest),
         "compressGroups": v["options"].get("compressGroups"),
         "hubs": v["options"].get("hubs"),
-    })
+    });
+    // Provisional (#296): only when given, so the key of a request without a naming rule is the one it was.
+    if let Some(naming) = v["options"].get("naming").filter(|n| !n.is_null()) {
+        key["naming"] = naming.clone();
+    }
+    key
 }
 
 /// Provisional (#376): a request's `groups` must be the object the data gives, never a string: a string is the digest form
@@ -1295,6 +1306,7 @@ fn hierarchy_of(
 /// work budget (#211; its request and the budget the clustering left), the containers are arranged within it and the
 /// answer reports the work.
 fn lay_out(
+    source: &Graph,
     graph: &Grouped,
     h: &overview::Hierarchy,
     from_places: Option<&FromPlaces>,
@@ -1565,7 +1577,13 @@ fn lay_out(
         labels: labels
             .iter()
             .map(|l| l.to_string())
-            .chain(overview::cluster_labels(h, &labels))
+            .chain(naming::cluster_labels(
+                h,
+                &labels,
+                naming::rule_of(v)?.as_ref(),
+                source,
+                &naming::hubs(v)?,
+            ))
             .collect(),
         parent,
         x,
@@ -2369,6 +2387,7 @@ impl OverviewSession {
             None => {
                 let t = arqlet_model::clock::now();
                 let laid = lay_out(
+                    graph,
                     grouped,
                     h,
                     from_places,

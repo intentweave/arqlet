@@ -533,6 +533,7 @@ fn every_answer_is_the_typed_overview_contract() {
                 top: None,
                 nodes: vec!["g1".into()],
             }),
+            naming: None,
             community_algorithm: Some(arqlet_model::CommunityAlgorithm::Leiden),
             community_resolution: Some(1.5),
         }),

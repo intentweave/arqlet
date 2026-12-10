@@ -5,6 +5,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overviews: naming of communities without hubs, and other naming rules (#296, ADR 0034 addendum, provisional, opt-in).** The overview option `naming`
+  is `"hubs-excluded"` (the most connected member that is not a hub: the request's `hubs`, else the 5 % most linked children of their container),
+  `"parent"` (the most common source container of the members, with its share) or `"property:<key>"` (the most common value of `kind`, `label` or
+  `parentId`, with its share). Ties go to the smaller text or index. Names only; the rule is part of the hierarchy key and the result cache's key.
+  Without the option, answers are byte-identical (tests `overview_naming::`). Not built (left in #296): `colorBy`, purity per cluster, payload properties.
+
 - **Overviews: a hierarchy index per revision, a shared result cache, derived data in the lens set (#513, ADR 0034 section 12, provisional).** What the
   overview derives from a revision of the graph (the graph with a lens's groups, its base hierarchy, the hierarchies of the cluster options, and the result
   cache of the layout phase) is one `RevisionDerived` per graph, shared by `Arc` by the lens views of a source (a separate type, never part of `Graph`). A
