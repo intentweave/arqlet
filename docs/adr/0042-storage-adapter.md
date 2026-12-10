@@ -437,6 +437,7 @@ driver in `benchmarks/eval/storage-age/`). Ticked means measured there, with its
   is not set by this).
 - [ ] JSON against a columnar block: not measured.
 - Also measured: the edge-property filter of #539 (store with and without an index, and Arqlet's scan as the baseline).
+- Also measured (third schema): plain PostgreSQL with jsonb properties and versions and variants as snapshot plus overlays (an assumed customer-like schema), at 100k and 1M, with `loadScope`, `loadBlocks`, `commit` into an overlay, the overlay as feed, materialisation and the jsonb filters of #539 (GIN against btree): `benchmarks/results/storage-pg-jsonb-20261210.md` (jsonl beside it; its "What this says for ADR 0042" proposes the mapping of overlays to revisions and variants and lists open questions about a production schema; the 1M series ran under heavy, varying load (1-minute load up to 68), see the file). Reading through an overlay is a few ms and independent of chain depth when written as per-id lookups, and 40 to 130 times (100k) or 1,100 to 6,800 times (1M) slower as `IN (SELECT ...)`. The overlay reads agree in counts with the same view materialised (not an independent model; row content is not compared); an independent check and "a retry returns the original result" (only "a request id is never applied twice" is shown) are open.
 
 No performance claim in this ADR rests on anything other than the file named in the context section.
 

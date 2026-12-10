@@ -1,8 +1,8 @@
-# Storage adapter measurement: PostgreSQL and Apache AGE (ADR 0042 section 9)
+# Storage adapter measurement: PostgreSQL, Apache AGE and jsonb with overlays (ADR 0042 section 9)
 
 Evaluation only; nothing here is part of the engine. It measures the first items of ADR 0042 section 9 against a local
 PostgreSQL with Apache AGE: the round trips of `loadScope`, `loadBlocks` and `commit`, `storeChangesSince` against the engine's
-`diff` of a part, and the edge-property filter of #539. Results and caveats: `benchmarks/results/storage-age-20261210.md`.
+`diff` of a part, and the edge-property filter of #539. Results and caveats: `benchmarks/results/storage-age-20261210.md` (schemas R and G) and `benchmarks/results/storage-pg-jsonb-20261210.md` (schema J, below).
 
 ## Run
 
@@ -25,6 +25,11 @@ If the docker CLI fails on a missing credential helper, point `DOCKER_CONFIG` at
 (`node packages/node/build.mjs --profile release --features query`) if there is none. `pg` is not a dependency of the
 repository; no `package.json` names it.
 
+Schema J (plain PostgreSQL, a customer-like schema of entity and relationship tables with jsonb properties; versions and variants
+as a snapshot plus overlays) runs with a third argument, `sh benchmarks/eval/storage-age/run.sh out.jsonl "100000 1000000" j`
+(`rg` is the default, `rgj` all three schemas); `summarize-j.py out.jsonl` prints its tables. By hand:
+`node --expose-gc benchmarks/eval/storage-age/run-j.mjs --nodes 100000 --out out.jsonl [--phases load,base,overlay,commit] [--keep]`.
+
 One size by hand, against a running container:
 
 ```sh
@@ -41,7 +46,9 @@ node --expose-gc --max-old-space-size=6144 benchmarks/eval/storage-age/run.mjs -
 - `sql/`: schema R, indexes, the `loadScope` and `loadBlocks` queries of R, the commit statement, the filter queries, and the
   revision, change and request tables (`common.sql`, in both databases).
 - `cypher/`: the Cypher statements of schema G (`scope`, `blocks`, `filter`).
-- `summarize.py`: the tables of the results file.
+- `summarize.py`: the tables of the results file (R and G); `summarize-j.py`: those of schema J.
+- Schema J: `run-j.mjs` (driver), `j.mjs` (loader, overlay generator, merged views, materialisation), `sql/*-j.sql` (schema, indexes,
+  `loadScope`, `loadBlocks`, commit into an overlay). Schema R is loaded beside it as the reference for the agreement of the counts. `explain-j.mjs` prints a plan of the scope query through an overlay on a kept database; `atom-j.mjs` times the commit statement in a rolled-back transaction (diagnostics).
 
 ## What is measured
 
@@ -65,5 +72,13 @@ Change plans: mulberry32 seed 11.
   change. Edge weights stand in for `since` on the engine side (`weight = since + 1`).
 - **Filter**: `since = 500` and `since > 998` in R (with and without an index), in G (Cypher, with and without a btree
   expression index) and by Arqlet's query layer with the `since` payload.
+
+Schema J: `entity(id, kind, props jsonb)` and `relationship(id, kind, src, dst, props jsonb)` (label, parent and `since` live in
+`props`), GIN `jsonb_path_ops` on `props`, btree on `kind`, `src`, `dst`. `snapshot`, `overlay` (base snapshot or base overlay, so
+chains) and `overlay_entity` / `overlay_relationship` (op upsert or delete; an upsert replaces the whole row) hold versions and
+variants. A read is the base rows without those the chain touched, plus the newest upsert per element of the chain, as a SQL view
+in two styles (`lookup`: NOT EXISTS a newer row, index on (id, overlay id); `distinct`: DISTINCT ON). Overlays of chain depth 1 and
+3 at 0, 0.1, 1 and 10 % of the rows are generated from seeds (70 % modify, 15 % delete, 15 % add; 25 % of a level's picks come from the level below).
+The commit writes into the variant's top overlay.
 
 Not measured: the JSON against a columnar block (item 6 of ADR 0042 section 9).
