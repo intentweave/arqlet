@@ -2141,7 +2141,7 @@ impl WriteLowering {
         }
         let mut actions = |items: &[SetItem]| -> Result<Vec<WriteStep>, QueryError> {
             let outer = std::mem::take(&mut self.steps);
-            let done = self.set(l, items, slot);
+            let done = self.set(l, items, slot.map(|s| (s, k)));
             let inner = std::mem::replace(&mut self.steps, outer);
             done.map(|()| inner)
         };
@@ -2173,12 +2173,13 @@ impl WriteLowering {
         Ok(())
     }
 
-    /// `merged`: the variable of the `MERGE` the items are the actions of; its properties may be read in the values.
+    /// `merged`: the variable of the `MERGE` the items are the actions of, and the slot of its element among the bound ones;
+    /// its properties may be read in the values.
     fn set(
         &mut self,
         l: &mut Lowering,
         items: &[SetItem],
-        merged: Option<usize>,
+        merged: Option<(usize, usize)>,
     ) -> Result<(), QueryError> {
         for item in items {
             let SetItem::SetProperty { target, value } = item else {
@@ -2194,11 +2195,12 @@ impl WriteLowering {
             let key = property_key(l, *key, "SET")?;
             let target = self.variable(l, *base)?;
             let value = l.expr(*value)?;
-            if let Some(ms) = merged.filter(|ms| mentions(&value, *ms)) {
+            if let Some((ms, at)) = merged.filter(|(ms, _)| mentions(&value, *ms)) {
                 let (mut reads, mut columns) = (Vec::new(), Vec::new());
                 let expr = self.hole(l, &value, ms, &mut Vec::new(), &mut reads, &mut columns)?;
                 self.steps.push(WriteStep::SetComputed {
                     target,
+                    merged: at,
                     key,
                     expr,
                     reads,

@@ -1211,6 +1211,16 @@ class WGraph:
 
     # MERGE (openCypher): find the elements of the pattern in the graph as it is right now (rows before this one have already
     # changed it), bind every one found, and create one only when none is found. ON CREATE / ON MATCH run on what was made / found.
+    def act(self, action, own_props, own_set):
+        """One ON CREATE / ON MATCH item: (key, value) sets on the merged element; (key, value, other_node_id) on another node.
+        A callable value reads the merged element's properties as they stand."""
+        key, value, *other = action
+        value = value(own_props) if callable(value) else value
+        if other:
+            self.set_node(other[0], key, value)
+        else:
+            own_set(key, value)
+
     def merge_node(self, prefix, kind, props, on_create=(), on_match=()):
         found = [
             i
@@ -1219,12 +1229,12 @@ class WGraph:
         ]
         if not found:
             nid = self.create_node(prefix, kind=kind or "node", **props)
-            for key, value in on_create:
-                self.set_node(nid, key, value(self.nodes[nid]) if callable(value) else value)
+            for action in on_create:
+                self.act(action, self.nodes[nid], lambda k, v, nid=nid: self.set_node(nid, k, v))
             return [nid]
         for i in found:
-            for key, value in on_match:
-                self.set_node(i, key, value(self.nodes[i]) if callable(value) else value)
+            for action in on_match:
+                self.act(action, self.nodes[i], lambda k, v, i=i: self.set_node(i, k, v))
         return found
 
     def merge_edge(self, prefix, a, b, kind, props, directed=True, on_create=(), on_match=()):
@@ -1237,12 +1247,12 @@ class WGraph:
         if not found:
             self.create_edge(prefix, a, b, kind, **props)
             eid = props.get("id", f"{prefix}-e{self.made_edges - 1}")
-            for key, value in on_create:
-                self.set_edge(eid, key, value(self.edges[eid]["props"]) if callable(value) else value)
+            for action in on_create:
+                self.act(action, self.edges[eid]["props"], lambda k, v, eid=eid: self.set_edge(eid, k, v))
             return [eid]
         for e in found:
-            for key, value in on_match:
-                self.set_edge(e, key, value(self.edges[e]["props"]) if callable(value) else value)
+            for action in on_match:
+                self.act(action, self.edges[e]["props"], lambda k, v, e=e: self.set_edge(e, k, v))
         return found
 
     def subtree(self, nid):
@@ -1635,6 +1645,29 @@ def write_cases():
         w.merge_edge("w", "ann", "bob", "KNOWS", {"since": 2019}, on_match=[("w", lambda p: p["w"] + 1)])
 
     add("write-81", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MATCH (a)-[x:KNOWS {since: 2019}]->(b) SET x.w = 1 MERGE (a)-[r:KNOWS {since: 2019}]->(b) ON MATCH SET r.w = r.w + 1", "supported", h05, payload=P, note="a relationship MERGE: r.w reads the value the SET just left (1) and writes 2")
+
+    # The SET of an action may name another element than the merged one and still read the merged one's properties. With several
+    # matches the action runs once per match, in id order, so the last match's value stays on the same target.
+    def h06(w):
+        w.merge_node("w", None, {"id": "ann"}, on_match=[("copy", lambda p: p["name"], "bob")])
+
+    add("write-82", "spike", "MATCH (o {id: 'bob'}) MERGE (n {id: 'ann'}) ON MATCH SET o.copy = n.name", "supported", h06, payload=P, note="the SET targets another node (o) and reads the merged one (n): bob.copy is Ann's name")
+
+    def h07(w):
+        for m in ["ann", "bob", "cid", "dee"]:
+            w.merge_node("w", None, {"id": "ann"}, on_match=[("l", lambda p: p["name"], m)])
+
+    add("write-83", "spike", "MATCH (m:Person) MERGE (n {id: 'ann'}) ON MATCH SET m.l = n.name", "supported", h07, payload=P, note="the target is bound by an earlier MATCH over four rows: each row sets its own node from the merged one")
+
+    def h08(w):
+        w.merge_node("w", "Person", {}, on_match=[("last", lambda p: p["name"], "dee")])
+
+    add("write-84", "spike", "MATCH (o {id: 'dee'}) MERGE (n:Person) ON MATCH SET o.last = n.name", "supported", h08, payload=P, note="four matches set the same target in id order (ann, bob, cid, dee): the last, Dee's name, stays; four properties set")
+
+    def h09(w):
+        w.merge_edge("w", "ann", "bob", "KNOWS", {"id": "e1"}, on_match=[("x", lambda p: p["since"], "ann")])
+
+    add("write-85", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MERGE (a)-[r:KNOWS {id: 'e1'}]->(b) ON MATCH SET a.x = r.since", "supported", h09, payload=P, note="a relationship MERGE whose SET targets a node and reads r.since")
 
     return W
 

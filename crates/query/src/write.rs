@@ -13,7 +13,7 @@
 //! order. The caller chooses `prefix` (the recommendation is `w{source revision}`), so a replay at the same revision with the
 //! same query and parameters gives the same ids and nothing is ever random.
 
-use crate::exec::{equals, execute, execute_counted, Limits, CANCELLED, STOP_EVERY};
+use crate::exec::{equals, execute_counted, Limits, CANCELLED, STOP_EVERY};
 use crate::plan::Plan;
 use crate::plan::{Column, Expr, Op};
 use crate::store::{Direction, GraphStore};
@@ -55,9 +55,13 @@ pub enum WriteStep {
     /// `SET target.key = expr` in an `ON CREATE` / `ON MATCH` action whose value reads properties of the merged element
     /// (`ON MATCH SET n.hits = n.hits + 1`). `expr` is evaluated when the step runs, over the change as it stands: the
     /// parameter `\u{1}m{i}` of `expr` is the value of the merged element's property `reads[i]` at that point (earlier `SET`s
-    /// of the statement included), the parameter `\u{1}c{c}` is column `c` of the row.
+    /// of the statement included), the parameter `\u{1}c{c}` is column `c` of the row. `merged` is the slot
+    /// (`Target::Created(merged)`) of the merged element, independent of `target`, which may be any other bound element
+    /// (`MATCH (o) MERGE (n {..}) ON MATCH SET o.copy = n.owner`). With several matches the `SET` runs once per match, in id
+    /// order, so the last match's value stays on the same target.
     SetComputed {
         target: Target,
+        merged: usize,
         key: String,
         expr: Expr,
         reads: Vec<String>,
@@ -419,6 +423,7 @@ impl Builder<'_> {
                     on_create,
                     on_match,
                 } => {
+                    // No check against `deleted_nodes` / `deleted_edges`: `lower.rs` refuses a MERGE together with a DELETE.
                     let props = props_of(props);
                     for (key, value) in &props {
                         mergeable(key, value)?;
@@ -450,6 +455,7 @@ impl Builder<'_> {
                     on_create,
                     on_match,
                 } => {
+                    // No check against `deleted_nodes` / `deleted_edges`: `lower.rs` refuses a MERGE together with a DELETE.
                     let props = props_of(props);
                     for (key, value) in &props {
                         mergeable(key, value)?;
@@ -486,12 +492,13 @@ impl Builder<'_> {
                 }
                 WriteStep::SetComputed {
                     target,
+                    merged,
                     key,
                     expr,
                     reads,
                     columns,
                 } => {
-                    let value = self.computed(target, expr, reads, columns, row, made)?;
+                    let value = self.computed(*merged, expr, reads, columns, row, made)?;
                     self.set_property(target, key, value, row, made)?;
                 }
                 WriteStep::Delete { target, detach } => match &row[*target] {
@@ -584,17 +591,14 @@ impl Builder<'_> {
     /// The value of the expression of a `SetComputed`: the merged element's properties as the change so far leaves them.
     fn computed(
         &self,
-        target: &Target,
+        merged: usize,
         expr: &Expr,
         reads: &[String],
         columns: &[usize],
         row: &[Value],
         made: &[Bound],
     ) -> Result<Value, QueryError> {
-        let bound = match target {
-            Target::Created(k) => made.get(*k),
-            Target::Column(_) => None,
-        };
+        let bound = made.get(merged);
         let mut params = self.params.clone();
         for (i, key) in reads.iter().enumerate() {
             let value = match bound {
@@ -619,7 +623,18 @@ impl Builder<'_> {
                 slot: 0,
             }],
         };
-        let rows = execute(&plan, self.store, &params, self.limits)?.rows;
+        // The inner run gets what is left of the shared budget and its steps are charged to the shared counter.
+        let left = Limits {
+            max_steps: self
+                .limits
+                .max_steps
+                .saturating_sub(self.steps.get())
+                .max(1),
+            ..self.limits
+        };
+        let (done, spent) = execute_counted(&plan, self.store, &params, left, false);
+        self.tick(spent as usize)?;
+        let rows = done?.0.rows;
         Ok(rows
             .into_iter()
             .next()

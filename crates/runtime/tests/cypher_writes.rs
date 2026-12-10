@@ -368,6 +368,46 @@ fn merge_is_deterministic_and_finds_what_an_earlier_row_made() {
     assert_eq!(a["counters"]["propertiesSet"], 1);
 }
 
+#[test]
+fn an_action_reads_the_merged_element_whatever_it_sets() {
+    // The SET targets another element than the merged one: the value is the merged element's, not null (it was, silently).
+    let sets = |a: &Value| a["change"]["payload"]["set"].clone();
+    let a = write(
+        "MATCH (o {id: 'p1/f2'}) MERGE (n {id: 'p1/f1'}) ON MATCH SET o.copy = n.owner",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["propertiesSet"], 1, "{a}");
+    assert_eq!(sets(&a)["nodes"]["p1/f2"]["copy"], "ann", "{a}");
+    // A target bound by an earlier MATCH that spans several rows: each row sets its own node.
+    let a = write(
+        "MATCH (m) WHERE m.id STARTS WITH 'p1/f' MERGE (n {id: 'p1/f1'}) ON MATCH SET m.l = n.loc",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["propertiesSet"], 4, "{a}");
+    for f in 0..4 {
+        assert_eq!(sets(&a)["nodes"][format!("p1/f{f}")]["l"], 10, "{a}");
+    }
+    // A relationship MERGE with a node target reads the relationship's property.
+    let a = write(
+        "MATCH (a {id: 'p1/f1'}), (b {id: 'p2/f1'}) MERGE (a)-[r:calls {id: 'par1'}]->(b) ON MATCH SET a.x = r.since",
+        "w1",
+    )
+    .unwrap();
+    assert_eq!(a["counters"]["propertiesSet"], 1, "{a}");
+    assert_eq!(sets(&a)["nodes"]["p1/f1"]["x"], 2020, "{a}");
+    // Several matches set the same target in id order: the last one's value stays.
+    let a = write(
+        "MATCH (o {id: 'p0/f0'}) MERGE (n:fn {owner: 'ann'}) ON MATCH SET o.last = n.loc",
+        "w1",
+    )
+    .unwrap();
+    // p0/f0 (no loc: a null, which counts nothing) then p1/f1 (loc 10): one set, the last match's value.
+    assert_eq!(a["counters"]["propertiesSet"], 1, "{a}");
+    assert_eq!(sets(&a)["nodes"]["p0/f0"]["last"], 10, "{a}");
+}
+
 fn whole_of(s: &mut EngineSession) -> (Value, Value) {
     (
         s.run_value(&json!({"op": "export"}))["snapshot"].clone(),
@@ -424,7 +464,7 @@ fn what_step_1_refuses_is_named() {
 }
 
 /// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
-const MIN_WRITE_CASES: usize = 71;
+const MIN_WRITE_CASES: usize = 75;
 
 fn oracle_graph(name: &str) -> Value {
     let text =
