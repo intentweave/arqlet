@@ -414,4 +414,45 @@ fn a_lens_set_with_derived_data_round_trips() {
             .unwrap();
     assert_eq!(opened["ok"], json!(true), "{opened}");
     assert!(opened["derived"].get("discarded").is_some(), "{opened}");
+    // Crafted `split` values in the hierarchy keys (`index.fresh`): the set opens, the derived data is discarded with a reason, no panic.
+    let fresh = exported["snapshot"]["derived"]["index"]["fresh"]
+        .as_array()
+        .expect("fresh hierarchies");
+    assert!(
+        fresh
+            .iter()
+            .any(|f| f["key"].as_str().unwrap().contains("\"split\"")),
+        "a containment hierarchy key: {exported}"
+    );
+    for (what, crafted) in [
+        ("split 0", json!(0)),
+        ("split as a string", json!("40")),
+        ("split above u32::MAX", json!(u64::from(u32::MAX) + 1)),
+        ("containment false", json!(false)),
+    ] {
+        let mut crafted_set = exported["snapshot"].clone();
+        for f in crafted_set["derived"]["index"]["fresh"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let mut key: Value = serde_json::from_str(f["key"].as_str().unwrap()).unwrap();
+            if key.get("containment").is_none() {
+                continue;
+            }
+            if what == "containment false" {
+                key["containment"] = crafted.clone();
+            } else {
+                key["split"] = crafted.clone();
+            }
+            f["key"] = json!(key.to_string());
+        }
+        let opened: Value =
+            serde_json::from_str(&other.open_source(&json!({"lensSet": crafted_set}).to_string()))
+                .unwrap();
+        assert_eq!(opened["ok"], json!(true), "{what}: {opened}");
+        assert!(
+            opened["derived"].get("discarded").is_some(),
+            "{what}: {opened}"
+        );
+    }
 }

@@ -12,6 +12,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `focus`, `carry` and `expand` work on it. Default off and omitted: default answers and fingerprints are unchanged. Tests `overview_containment::`;
   measured at 200k and 1M on synthetic data under load (`benchmarks/results/lens-containment-20261210.md`): the same work as the as-is containment,
   no timing claim. Open: whether it becomes the default (issue #530).
+
 ## 0.15.0 — 2026-12-10
 
 A release about revisions, the write path and slow paths. **Revisions and the write path:** a session publishes revisions whose

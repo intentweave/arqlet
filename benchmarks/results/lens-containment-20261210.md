@@ -5,6 +5,8 @@ reference), `NODES 2000 2` (`nodeBudget: 2000`, two `focus` repeats); an engine 
 LTO), one thread. Raw lines: `lens-containment-20261210.jsonl` (a `run` line per process with the load before it, wall time, peak resident
 set and instructions retired from `/usr/bin/time -l`, then one line per request with its marks).
 
+Note: these runs used the budget threshold (`nodeBudget: 2000`, `options: {containment: true}`), which this change replaces with `containment: {split: 2000}`. The `overview_floor` example maps the budget to `split`, so a rerun is equivalent.
+
 Modes (all on the same graph, `nodeBudget: 2000`):
 
 - `containment`: `options: {containment: true}`: the hierarchy is the containment; communities only in a container with more than 2000 children.
