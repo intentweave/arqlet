@@ -77,6 +77,7 @@ fn counters() -> Option<(u64, u64)> {
     None
 }
 
+#[cfg(unix)]
 fn load() -> f64 {
     extern "C" {
         fn getloadavg(averages: *mut f64, count: i32) -> i32;
@@ -84,6 +85,11 @@ fn load() -> f64 {
     let mut a = [0f64; 3];
     unsafe { getloadavg(a.as_mut_ptr(), 3) };
     a[0]
+}
+
+#[cfg(not(unix))]
+fn load() -> f64 {
+    0.
 }
 
 fn ms(d: Duration) -> f64 {
