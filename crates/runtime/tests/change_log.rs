@@ -165,18 +165,30 @@ fn a_change_is_one_group_all_or_nothing() {
         s.run_value(&json!({"op": "changesSince", "sequence": 9}))["ok"],
         false
     );
+    // The import counts as a change (#403): the sequence goes on by one, and a replica at the old head (3) resyncs too,
+    // it is not told "no changes".
     ok(s.run_value(&json!({"op": "import", "graph": graph(), "limit": 100, "scene": false})));
-    let after_import = ok(s.run_value(&json!({"op": "changesSince", "sequence": 2})));
+    for at in [2, 3] {
+        let after_import = ok(s.run_value(&json!({"op": "changesSince", "sequence": at})));
+        assert_eq!(
+            (
+                after_import["resync"].clone(),
+                after_import["sequence"].clone()
+            ),
+            (json!(true), json!(4)),
+            "since {at}"
+        );
+    }
     assert_eq!(
-        (
-            after_import["resync"].clone(),
-            after_import["sequence"].clone()
-        ),
-        (json!(true), json!(3))
-    );
-    assert_eq!(
-        ok(s.run_value(&json!({"op": "changesSince", "sequence": 3})))["changes"],
+        ok(s.run_value(&json!({"op": "changesSince", "sequence": 4})))["changes"],
         json!([])
+    );
+    // A released log is a gap as well, also for a replica at the head.
+    ok(s.run_value(&json!({"op": "release", "parts": ["changeLog"]})));
+    let released = ok(s.run_value(&json!({"op": "changesSince", "sequence": 4})));
+    assert_eq!(
+        (released["resync"].clone(), released["sequence"].clone()),
+        (json!(true), json!(5))
     );
 
     // Memberships through patch (ADR 0022 §5b): by dimension and group, removals first; a change of memberships only

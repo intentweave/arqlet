@@ -50,6 +50,8 @@ mod cypher_writes_bench;
 mod deferred_layout;
 #[path = "demand.rs"]
 mod demand;
+#[path = "detail_second_gate.rs"]
+mod detail_second_gate;
 #[path = "detail_tiers.rs"]
 mod detail_tiers;
 #[path = "details.rs"]
