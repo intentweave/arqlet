@@ -1786,7 +1786,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         match op {
             Operation::Create(c) => w.create(&mut lowering, &c.pattern)?,
             Operation::Merge(m) => w.merge(&mut lowering, m)?,
-            Operation::Set(set) => w.set(&mut lowering, &set.items)?,
+            Operation::Set(set) => w.set(&mut lowering, &set.items, None)?,
             Operation::Remove(r) => w.remove(&mut lowering, &r.items)?,
             Operation::Delete(d) => w.delete(&mut lowering, d.detach, &d.targets)?,
             _ => unreachable!("checked above"),
@@ -1811,18 +1811,7 @@ pub fn lower_write(query: &str) -> Result<WritePlan, QueryError> {
         ops: read_ops,
         columns,
     };
-    available(&read, &hir.arenas).map_err(|e| {
-        // The merged variable has no value in the row the values come from (the row before the MERGE).
-        if e.message.contains("has no value here")
-            && writes.iter().any(|o| matches!(o, Operation::Merge(_)))
-        {
-            QueryError::unsupported(
-                "ON CREATE SET and ON MATCH SET cannot read the merged variable or another one the MERGE binds: their values come from the row before the MERGE (use a parameter, a literal or an earlier variable)",
-            )
-        } else {
-            e
-        }
-    })?;
+    available(&read, &hir.arenas)?;
     Ok(WritePlan {
         read,
         steps: w.steps,
@@ -1846,6 +1835,52 @@ pub fn run_write(
         id_prefix,
         max_writes,
     )
+}
+
+/// Whether `e` reads the variable `slot` (also inside a comprehension or an existence test).
+fn mentions(e: &Expr, slot: usize) -> bool {
+    let any = |xs: &[Expr]| xs.iter().any(|x| mentions(x, slot));
+    match e {
+        Expr::Slot(s) => *s == slot,
+        Expr::Literal(_) | Expr::Param(_) => false,
+        Expr::Property(x, _)
+        | Expr::Not(x)
+        | Expr::Neg(x)
+        | Expr::IsNull(x, _)
+        | Expr::HasLabel(x, _) => mentions(x, slot),
+        Expr::List(xs) | Expr::Call(_, xs) => any(xs),
+        Expr::Binary(_, x, y) | Expr::In(x, y) | Expr::Index(x, y) => {
+            mentions(x, slot) || mentions(y, slot)
+        }
+        Expr::Compare(x, links) => {
+            mentions(x, slot) || links.iter().any(|(_, y)| mentions(y, slot))
+        }
+        Expr::Case {
+            scrutinee,
+            alternatives,
+            default,
+        } => {
+            scrutinee.as_ref().is_some_and(|x| mentions(x, slot))
+                || alternatives
+                    .iter()
+                    .any(|(w, t)| mentions(w, slot) || mentions(t, slot))
+                || default.as_ref().is_some_and(|x| mentions(x, slot))
+        }
+        Expr::Map(items) => items.iter().any(|(_, x)| mentions(x, slot)),
+        Expr::Slice(x, f, t) => {
+            mentions(x, slot)
+                || f.as_ref().is_some_and(|f| mentions(f, slot))
+                || t.as_ref().is_some_and(|t| mentions(t, slot))
+        }
+        Expr::Comprehension {
+            list, filter, map, ..
+        } => {
+            mentions(list, slot)
+                || filter.as_ref().is_some_and(|f| mentions(f, slot))
+                || map.as_ref().is_some_and(|m| mentions(m, slot))
+        }
+        Expr::Exists(x) => x.imports.iter().any(|(outer, _)| *outer == slot),
+    }
 }
 
 /// What a `MERGE` pattern lowers to, before its `ON CREATE` and `ON MATCH` steps are known.
@@ -2106,7 +2141,7 @@ impl WriteLowering {
         }
         let mut actions = |items: &[SetItem]| -> Result<Vec<WriteStep>, QueryError> {
             let outer = std::mem::take(&mut self.steps);
-            let done = self.set(l, items);
+            let done = self.set(l, items, slot);
             let inner = std::mem::replace(&mut self.steps, outer);
             done.map(|()| inner)
         };
@@ -2138,7 +2173,13 @@ impl WriteLowering {
         Ok(())
     }
 
-    fn set(&mut self, l: &mut Lowering, items: &[SetItem]) -> Result<(), QueryError> {
+    /// `merged`: the variable of the `MERGE` the items are the actions of; its properties may be read in the values.
+    fn set(
+        &mut self,
+        l: &mut Lowering,
+        items: &[SetItem],
+        merged: Option<usize>,
+    ) -> Result<(), QueryError> {
         for item in items {
             let SetItem::SetProperty { target, value } = item else {
                 return Err(QueryError::unsupported(
@@ -2153,11 +2194,145 @@ impl WriteLowering {
             let key = property_key(l, *key, "SET")?;
             let target = self.variable(l, *base)?;
             let value = l.expr(*value)?;
+            if let Some(ms) = merged.filter(|ms| mentions(&value, *ms)) {
+                let (mut reads, mut columns) = (Vec::new(), Vec::new());
+                let expr = self.hole(l, &value, ms, &mut Vec::new(), &mut reads, &mut columns)?;
+                self.steps.push(WriteStep::SetComputed {
+                    target,
+                    key,
+                    expr,
+                    reads,
+                    columns,
+                });
+                continue;
+            }
             let value = self.column(l, value);
             self.steps
                 .push(WriteStep::SetProperty { target, key, value });
         }
         Ok(())
+    }
+
+    /// Rewrites the value of an `ON CREATE` / `ON MATCH` action that reads the merged variable `ms`: each `ms.key` becomes
+    /// the parameter `\u{1}m{i}` (the build fills it with the element's value at that point of the statement), each other
+    /// variable the parameter `\u{1}c{c}` of the read plan's column `c`. `local` holds the variables of the comprehensions
+    /// the walk is inside of, which stay as they are. The merged variable itself (not a property of it) is refused.
+    fn hole(
+        &mut self,
+        l: &mut Lowering,
+        e: &Expr,
+        ms: usize,
+        local: &mut Vec<usize>,
+        reads: &mut Vec<String>,
+        columns: &mut Vec<usize>,
+    ) -> Result<Expr, QueryError> {
+        let mut go = |this: &mut Self, e: &Expr, local: &mut Vec<usize>| {
+            this.hole(l, e, ms, local, reads, columns)
+        };
+        let b = |x: Result<Expr, QueryError>| x.map(Box::new);
+        Ok(match e {
+            Expr::Property(base, key) if matches!(**base, Expr::Slot(s) if s == ms) => {
+                let i = reads.iter().position(|k| k == key).unwrap_or_else(|| {
+                    reads.push(key.clone());
+                    reads.len() - 1
+                });
+                Expr::Param(format!("\u{1}m{i}"))
+            }
+            Expr::Slot(s) if *s == ms => {
+                return Err(QueryError::unsupported(
+                    "ON CREATE SET and ON MATCH SET may read the merged element's properties (`n.key`), not the element itself",
+                ))
+            }
+            Expr::Slot(s) if local.contains(s) => e.clone(),
+            Expr::Slot(s) => {
+                // Not inside a read plan's scope: the row before the MERGE, as a column.
+                let c = self.column(l, Expr::Slot(*s));
+                if !columns.contains(&c) {
+                    columns.push(c);
+                }
+                Expr::Param(format!("\u{1}c{c}"))
+            }
+            Expr::Literal(_) | Expr::Param(_) => e.clone(),
+            Expr::Property(x, k) => Expr::Property(b(go(self, x, local))?, k.clone()),
+            Expr::List(xs) => Expr::List(
+                xs.iter()
+                    .map(|x| go(self, x, local))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Expr::Not(x) => Expr::Not(b(go(self, x, local))?),
+            Expr::Neg(x) => Expr::Neg(b(go(self, x, local))?),
+            Expr::Binary(op, x, y) => Expr::Binary(*op, b(go(self, x, local))?, b(go(self, y, local))?),
+            Expr::Compare(x, links) => Expr::Compare(
+                b(go(self, x, local))?,
+                links
+                    .iter()
+                    .map(|(op, y)| Ok((*op, go(self, y, local)?)))
+                    .collect::<Result<_, QueryError>>()?,
+            ),
+            Expr::IsNull(x, n) => Expr::IsNull(b(go(self, x, local))?, *n),
+            Expr::In(x, y) => Expr::In(b(go(self, x, local))?, b(go(self, y, local))?),
+            Expr::HasLabel(..) => {
+                return Err(QueryError::unsupported(
+                    "a label test on the merged variable is not supported in ON CREATE SET and ON MATCH SET",
+                ))
+            }
+            Expr::Case {
+                scrutinee,
+                alternatives,
+                default,
+            } => Expr::Case {
+                scrutinee: scrutinee
+                    .as_ref()
+                    .map(|x| b(go(self, x, local)))
+                    .transpose()?,
+                alternatives: alternatives
+                    .iter()
+                    .map(|(w, t)| Ok((go(self, w, local)?, go(self, t, local)?)))
+                    .collect::<Result<_, QueryError>>()?,
+                default: default.as_ref().map(|x| b(go(self, x, local))).transpose()?,
+            },
+            Expr::Call(f, xs) => Expr::Call(
+                *f,
+                xs.iter()
+                    .map(|x| go(self, x, local))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Expr::Map(items) => Expr::Map(
+                items
+                    .iter()
+                    .map(|(k, x)| Ok((k.clone(), go(self, x, local)?)))
+                    .collect::<Result<_, QueryError>>()?,
+            ),
+            Expr::Index(x, y) => Expr::Index(b(go(self, x, local))?, b(go(self, y, local))?),
+            Expr::Slice(x, from, to) => Expr::Slice(
+                b(go(self, x, local))?,
+                from.as_ref().map(|f| b(go(self, f, local))).transpose()?,
+                to.as_ref().map(|t| b(go(self, t, local))).transpose()?,
+            ),
+            Expr::Comprehension {
+                slot,
+                list,
+                filter,
+                map,
+            } => {
+                let list = b(go(self, list, local))?;
+                local.push(*slot);
+                let filter = filter.as_ref().map(|f| b(go(self, f, local))).transpose();
+                let map = map.as_ref().map(|m| b(go(self, m, local))).transpose();
+                local.pop();
+                Expr::Comprehension {
+                    slot: *slot,
+                    list,
+                    filter: filter?,
+                    map: map?,
+                }
+            }
+            Expr::Exists(_) => {
+                return Err(QueryError::unsupported(
+                    "an existence test in ON CREATE SET and ON MATCH SET that reads the merged variable is not supported",
+                ))
+            }
+        })
     }
 
     /// `REMOVE n.key` is `SET n.key = null` (a payload `unset`; the counters count it as an assignment, as `SET` does).
@@ -2292,8 +2467,13 @@ mod tests {
             );
             assert!(e.message.contains(word), "{query}: {e}");
         }
-        // The merged variable is not readable in its own actions: the values come from the row before the MERGE.
-        let e = lower_write("MERGE (n:K {id: 'n'}) ON CREATE SET n.v = n.w").unwrap_err();
-        assert!(e.message.contains("cannot read the merged variable"), "{e}");
+        // The merged variable's properties are readable in its own actions, the element itself is not.
+        let plan = lower_write("MERGE (n:K {id: 'n'}) ON MATCH SET n.v = n.v + 1").unwrap();
+        assert!(matches!(
+            &plan.steps[0],
+            WriteStep::MergeNode { on_match, .. } if matches!(on_match[0], WriteStep::SetComputed { .. })
+        ));
+        let e = lower_write("MERGE (n:K {id: 'n'}) ON CREATE SET n.v = n").unwrap_err();
+        assert!(e.message.contains("not the element itself"), "{e}");
     }
 }

@@ -339,8 +339,8 @@ fn merge_is_deterministic_and_finds_what_an_earlier_row_made() {
     let a = write(q, "w7").unwrap();
     assert_eq!(a, write(q, "w7").unwrap());
     assert_eq!(a["counters"]["nodesCreated"], 3);
-    // three creations and two matches: three `fresh`, two `again`
-    assert_eq!(a["counters"]["propertiesSet"], 5);
+    // three creations and two matches: three `rank` in the pattern, three `fresh`, two `again`
+    assert_eq!(a["counters"]["propertiesSet"], 8);
     let ids: Vec<&str> = a["change"]["patch"]["nodes"]
         .as_array()
         .unwrap()
@@ -394,7 +394,10 @@ fn what_step_1_refuses_is_named() {
         ("MERGE (n:fn {kind: 'x'})", "kind"),
         ("MERGE (n:fn {id: null})", "null property"),
         ("MERGE (n:fn {id: 'x'}) ON MATCH SET n = {a: 1}", "SET n = "),
-        ("MERGE (n:fn {id: 'x'}) ON CREATE SET n.v = n.w", "n"),
+        (
+            "MERGE (n:fn {id: 'x'}) ON CREATE SET n.v = n",
+            "not the element itself",
+        ),
         (
             "MERGE (n:fn {id: 'p0/f0', label: 'other'})",
             "exists already",
@@ -421,7 +424,7 @@ fn what_step_1_refuses_is_named() {
 }
 
 /// The ratchet of the write cases of the oracle (`examples/cypher/writes.jsonl`, written by `oracle.py`): it only goes up.
-const MIN_WRITE_CASES: usize = 66;
+const MIN_WRITE_CASES: usize = 71;
 
 fn oracle_graph(name: &str) -> Value {
     let text =
@@ -639,7 +642,7 @@ fn apply_true_is_one_change_one_revision_one_log_group() {
     assert_eq!(a["sequence"].as_u64().unwrap(), seq + 1);
     assert_eq!(a["counters"]["nodesCreated"], 1);
     assert_eq!(a["counters"]["relationshipsCreated"], 1);
-    assert_eq!(a["counters"]["propertiesSet"], 1);
+    assert_eq!(a["counters"]["propertiesSet"], 7);
     let log = s.run_value(&json!({"op": "changesSince", "sequence": seq}));
     let groups = log["changes"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{log}");

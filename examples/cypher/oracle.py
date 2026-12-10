@@ -1163,6 +1163,8 @@ class WGraph:
         return copy.deepcopy(self)
 
     def create_node(self, prefix, kind="node", **props):
+        # Neo4j counts every property the pattern gives (a null stores nothing and counts nothing), also id, label and parentId.
+        self.c["propertiesSet"] += sum(1 for v in props.values() if v is not None)
         nid = props.pop("id", None)
         if nid is None:
             nid = f"{prefix}-n{self.made_nodes}"
@@ -1175,6 +1177,7 @@ class WGraph:
         return nid
 
     def create_edge(self, prefix, source, target, kind, **props):
+        self.c["propertiesSet"] += sum(1 for v in props.values() if v is not None)
         eid = props.pop("id", None)
         if eid is None:
             eid = f"{prefix}-e{self.made_edges}"
@@ -1217,11 +1220,11 @@ class WGraph:
         if not found:
             nid = self.create_node(prefix, kind=kind or "node", **props)
             for key, value in on_create:
-                self.set_node(nid, key, value)
+                self.set_node(nid, key, value(self.nodes[nid]) if callable(value) else value)
             return [nid]
         for i in found:
             for key, value in on_match:
-                self.set_node(i, key, value)
+                self.set_node(i, key, value(self.nodes[i]) if callable(value) else value)
         return found
 
     def merge_edge(self, prefix, a, b, kind, props, directed=True, on_create=(), on_match=()):
@@ -1235,11 +1238,11 @@ class WGraph:
             self.create_edge(prefix, a, b, kind, **props)
             eid = props.get("id", f"{prefix}-e{self.made_edges - 1}")
             for key, value in on_create:
-                self.set_edge(eid, key, value)
+                self.set_edge(eid, key, value(self.edges[eid]["props"]) if callable(value) else value)
             return [eid]
         for e in found:
             for key, value in on_match:
-                self.set_edge(e, key, value)
+                self.set_edge(e, key, value(self.edges[e]["props"]) if callable(value) else value)
         return found
 
     def subtree(self, nid):
@@ -1602,6 +1605,36 @@ def write_cases():
         w.merge_node("w", "Person", {"flag": True})
 
     add("write-76", "spike", "MATCH (p {id: 'ann'}) SET p.flag = 1 MERGE (q:Person {flag: true})", "supported", x06, payload=P, note="a boolean key never equals an int (true is not 1): no match, a node is created")
+
+
+    # ON CREATE / ON MATCH values that read the merged variable: each action sees the element as the statement has left it.
+    def h01(w):
+        w.set_node("a", "hits", 5)
+        w.merge_node("w", "symbol", {"id": "a"}, on_create=[("hits", 1)], on_match=[("hits", lambda p: p["hits"] + 1)])
+
+    add("write-77", "small", "MATCH (n {id: 'a'}) SET n.hits = 5 MERGE (m:symbol {id: 'a'}) ON MATCH SET m.hits = m.hits + 1 ON CREATE SET m.hits = 1", "supported", h01, note="ON MATCH reads the value an earlier SET of the same statement left: 5 becomes 6")
+
+    def h02(w):
+        w.merge_node("w", "symbol", {"id": "q"}, on_create=[("hits", 1)], on_match=[("hits", lambda p: p["hits"] + 1)])
+
+    add("write-78", "small", "MERGE (m:symbol {id: 'q'}) ON MATCH SET m.hits = m.hits + 1 ON CREATE SET m.hits = 1", "supported", h02, note="no match: ON CREATE sets hits to 1; the pattern's id and the assignment are two properties set")
+
+    def h03(w):
+        for k in ["x", "x", "x"]:
+            w.merge_node("w", "symbol", {"id": k}, on_create=[("hits", 1)], on_match=[("hits", lambda p: p["hits"] + 1)])
+
+    add("write-79", "small", "UNWIND ['x', 'x', 'x'] AS k MERGE (m:symbol {id: k}) ON CREATE SET m.hits = 1 ON MATCH SET m.hits = m.hits + 1", "supported", h03, note="the first row creates, the next two match the node the statement made: hits is 3")
+
+    def h04(w):
+        w.merge_node("w", "Person", {}, on_match=[("age", lambda p: p["age"] + 1)])
+
+    add("write-80", "spike", "MERGE (p:Person) ON MATCH SET p.age = p.age + 1", "supported", h04, payload=P, note="four matches, each evaluates its own age and is incremented")
+
+    def h05(w):
+        w.set_edge("e1", "w", 1)
+        w.merge_edge("w", "ann", "bob", "KNOWS", {"since": 2019}, on_match=[("w", lambda p: p["w"] + 1)])
+
+    add("write-81", "spike", "MATCH (a {id: 'ann'}), (b {id: 'bob'}) MATCH (a)-[x:KNOWS {since: 2019}]->(b) SET x.w = 1 MERGE (a)-[r:KNOWS {since: 2019}]->(b) ON MATCH SET r.w = r.w + 1", "supported", h05, payload=P, note="a relationship MERGE: r.w reads the value the SET just left (1) and writes 2")
 
     return W
 

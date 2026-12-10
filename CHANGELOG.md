@@ -11,11 +11,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (the steps after it run once per match, in id order). A `MERGE` sees the statement's own change (nodes and relationships created by earlier rows, earlier assignments):
   `UNWIND ['x','x'] AS k MERGE (:K {id: k})` creates one node. Matching uses the store's seeks (`nodes_by_id`, label, string/boolean property) and the adjacency for
   relationships; created ids follow `idPrefix` as `CREATE`. Refused by name: patterns longer than one hop, unbound ends of a relationship `MERGE`, `MERGE` with `DELETE`,
-  null or element-valued keys, `kind`/`weight` as node keys, `ON CREATE`/`ON MATCH` values that read the merged variable, and `RETURN`/`WITH` after the writes (as before). The
-  oracle has an independent `MERGE` model (`WGraph.merge_node`, `merge_edge`) and 37 new write cases (66 in all, ratchet `MIN_WRITE_CASES`). Default answers are unchanged. No
+  null or element-valued keys, `kind`/`weight` as node keys, the merged element itself in an action, and `RETURN`/`WITH` after the writes (as before). The
+  oracle has an independent `MERGE` model (`WGraph.merge_node`, `merge_edge`) and 42 new write cases (71 in all, ratchet `MIN_WRITE_CASES`). Default answers are unchanged. No
   performance claim (a content-key `MERGE` over many created nodes is quadratic; unmeasured), but matching is metered: every candidate examined is a step against `maxSteps` (shared with
-  the read plan) and the cancel flag is checked, so a runaway `MERGE` fails with the limit error and changes nothing. Departure from Neo4j: properties written in the pattern itself are
-  not counted in `propertiesSet` for `CREATE` or `MERGE` (only `SET`, `ON CREATE SET`, `ON MATCH SET` and `REMOVE` count). Not built: `RETURN` after writes (a general overlay store), `ON MATCH SET n.k = n.k + 1`.
+  the read plan) and the cancel flag is checked, so a runaway `MERGE` fails with the limit error and changes nothing. `ON CREATE SET` / `ON MATCH SET` values may read the merged variable's properties
+  (`ON MATCH SET n.hits = n.hits + 1 ON CREATE SET n.hits = 1`), evaluated over the statement's own change. **Behaviour change for clients that read `propertiesSet`:** properties
+  given in the pattern of `CREATE` and `MERGE` now count, as in Neo4j (`CREATE (n:A {x: 1, y: 2})` is 2; a `MERGE` counts them only when it creates; `id`, `label`, `parentId` and `weight` count like
+  other keys; a null counts nothing). Before, only `SET` and `REMOVE` counted. Not built: `RETURN` after writes (a general overlay store).
 - **Cypher writes: `REMOVE n.key` and the oracle's write cases (#288, #357, ADR 0021 addendum, provisional).** `queryWrite` accepts `REMOVE n.key` and
   `REMOVE r.key` (the same change as `SET n.key = null`: a payload `unset`, counted as an assignment); `REMOVE n:Label`, `REMOVE n.id`, `REMOVE n.label` and `REMOVE n.kind`
   are refused by name (early, in the lowering); the counter follows Neo4j (owner's decision, 2026-12-10): `REMOVE n.k` and `SET n.k = null` count only a key that existed (before, an absent key counted 1 for `SET n.k = null`; now 0, and nothing is added to the change). `examples/cypher/writes.jsonl` (29 cases, written by `oracle.py`, which applies each write to its own copy of the graph and records counters,

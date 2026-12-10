@@ -123,16 +123,20 @@ none matches. **Direction:** `->` creates from the left node to the right, `<-` 
 source); **undirected `-[ ]-` matches either direction (each relationship once) and creates from the left node to the right node, as written.**
 `ON CREATE SET` and `ON MATCH SET` may set properties of the relationship through its variable.
 
-**Actions.** Only `SET var.key = value`; the values come from the row before the `MERGE` (a literal, a parameter, an earlier variable). They cannot read
-the merged variable itself (`ON MATCH SET n.hits = n.hits + 1` is refused by name; it would need the row to carry the merged element, which
-the first version does not do). `ON CREATE`/`ON MATCH` assignments count like `SET`.
+**Actions.** Only `SET var.key = value`. The values may read the properties of the merged variable (`ON MATCH SET n.hits = n.hits + 1 ON CREATE SET n.hits = 1`;
+built 2026-12-10, owner's decision): such an action is evaluated when it runs (`WriteStep::SetComputed`), with `n.key` read through the overlay, so it sees the
+element as the statement has left it at that point (earlier `SET`s of the same statement and of the same row included). With several matches each match evaluates
+its own values, and `UNWIND ['x','x','x'] AS k MERGE (m {id: k}) ON CREATE SET m.hits = 1 ON MATCH SET m.hits = m.hits + 1` ends with `hits = 3`. Other variables in
+the value come from the row before the `MERGE`, as before. Refused by name: the merged element itself (not a property of it) and a label test or `EXISTS` on it.
+`ON CREATE`/`ON MATCH` assignments count like `SET`.
 
 **Visibility (the overlay).** A `MERGE` matches against the store *and* the statement's own change so far (`Builder` in `crates/query/src/write.rs`):
 nodes and relationships created by earlier rows or earlier clauses, and assignments made before it (`SET p.tag = 'x' MERGE (q {tag: 'x'})` finds
 `p`). So `UNWIND ['x', 'x'] AS k MERGE (:K {id: k})` creates one node and matches it on the second row. This read view is deliberately the only
 reader of the change: it answers `node_value` and `edge_value` (the last assignment, else the created element, else the store) and
 candidates for a match. A general `ChangedStore { base, change }` implementing `GraphStore`, which `RETURN` and `MATCH` after writes need,
-is **not built**; those stay refused by name (owner, 2026-12-10).
+is **not built**; those stay refused by name. Decided (owner, 2026-12-10): this narrow, `MERGE`-only read view is enough; the general `ChangedStore` comes with
+`RETURN` after writes.
 
 **Seeks.** The candidates of a node `MERGE` come from the store's seeks: `nodes_by_id` when the pattern has a string `id`; else `nodes_labelled`; else
 `nodes_with_property` on a string or boolean content key; else a scan of the nodes (a store without seeks). Nodes the statement assigned
@@ -145,9 +149,10 @@ and the cancel flag is asked every 1024 steps and before each row. A statement o
 (`stopped after N steps (the work budget is M)`), and nothing is applied.
 
 **Counters** are those of `CREATE` and `SET`: `nodesCreated` and `relationshipsCreated` for what the `MERGE` created, `propertiesSet` for each `ON CREATE`/`ON MATCH`
-assignment; a `MERGE` that only matches and has no action counts nothing, changes nothing and moves no revision. As for `CREATE`, the
-properties of the pattern itself are not counted in `propertiesSet` (Neo4j counts them; this engine does not for either clause, an existing
-departure, unchanged here).
+assignment; a `MERGE` that only matches and has no action counts nothing, changes nothing and moves no revision. Properties given in the pattern itself count in
+`propertiesSet`, **as in Neo4j** (decided by the owner, 2026-12-10): `CREATE (n:A {x: 1, y: 2})` counts 2, a `MERGE` counts them only when it creates (a match
+counts nothing for them), a null value stores nothing and counts nothing. The keys the engine maps to fields of the element (`id`, `label`, `parentId` of a node;
+`id`, `weight` of a relationship) are user-visible properties in Cypher and count like any other key. This changes the counts of `CREATE` that clients saw before.
 
 **Refused by name:** a pattern of more than one hop or with several nodes, a relationship `MERGE` with an unbound end or labels and properties on an end, several
 types (the parser), a path variable, a `WHERE` inside the pattern, `MERGE` together with `DELETE` in one statement (deletes are resolved at the
@@ -205,6 +210,6 @@ state read back with ordinary queries (nodes, edges, content, relationship weigh
 
 ## 11. Not built (summary)
 
-`RETURN` and reads after writes (a general overlay store; `MERGE`'s own is built); `MERGE` of a longer pattern or with unbound ends, `ON MATCH SET n.k = n.k + 1` (reading the merged element), `MERGE` with `DELETE`; label sets; `FOREACH`; `SET n = {..}` and `SET n += {..}`; a read-lock path for
+`RETURN` and reads after writes (a general overlay store; `MERGE`'s own is built); `MERGE` of a longer pattern or with unbound ends, `MERGE` with `DELETE`; label sets; `FOREACH`; `SET n = {..}` and `SET n += {..}`; a read-lock path for
 `apply: false`; the estimate class; `queryWrite` in `arqlet-query-wasm` and `@arqlet/query`; a cross-platform parity case; property tests
 (#385); a measured `maxWrites`. No performance claim is made here.

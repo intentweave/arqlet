@@ -13,8 +13,9 @@
 //! order. The caller chooses `prefix` (the recommendation is `w{source revision}`), so a replay at the same revision with the
 //! same query and parameters gives the same ids and nothing is ever random.
 
-use crate::exec::{equals, execute_counted, Limits, CANCELLED, STOP_EVERY};
+use crate::exec::{equals, execute, execute_counted, Limits, CANCELLED, STOP_EVERY};
 use crate::plan::Plan;
+use crate::plan::{Column, Expr, Op};
 use crate::store::{Direction, GraphStore};
 use crate::value::{EdgeId, NodeId, Value};
 use crate::QueryError;
@@ -50,6 +51,17 @@ pub enum WriteStep {
         target: Target,
         key: String,
         value: usize,
+    },
+    /// `SET target.key = expr` in an `ON CREATE` / `ON MATCH` action whose value reads properties of the merged element
+    /// (`ON MATCH SET n.hits = n.hits + 1`). `expr` is evaluated when the step runs, over the change as it stands: the
+    /// parameter `\u{1}m{i}` of `expr` is the value of the merged element's property `reads[i]` at that point (earlier `SET`s
+    /// of the statement included), the parameter `\u{1}c{c}` is column `c` of the row.
+    SetComputed {
+        target: Target,
+        key: String,
+        expr: Expr,
+        reads: Vec<String>,
+        columns: Vec<usize>,
     },
     /// `DELETE target` / `DETACH DELETE target`.
     Delete { target: usize, detach: bool },
@@ -256,6 +268,7 @@ pub fn build_change(
     let mut b = Builder {
         store,
         limits,
+        params,
         steps: Cell::new(read_steps),
         id_prefix,
         change: Change::default(),
@@ -330,6 +343,7 @@ struct Builder<'a> {
     /// The work budget of the whole query: the read plan's steps and every candidate a `MERGE` examines count against
     /// `limits.max_steps`, and `limits.stop` is asked every `STOP_EVERY` steps.
     limits: Limits,
+    params: &'a BTreeMap<String, Value>,
     steps: Cell<u64>,
     id_prefix: &'a str,
     change: Change,
@@ -468,58 +482,17 @@ impl Builder<'_> {
                     return Ok(());
                 }
                 WriteStep::SetProperty { target, key, value } => {
-                    let (element, id, known) = match target {
-                        Target::Column(c) => match &row[*c] {
-                            Value::Node(n) => (Element::Node, node_id(self.store, *n)?, Some(n.0)),
-                            Value::Edge(e) => (Element::Edge, edge_id(self.store, *e)?, Some(e.0)),
-                            Value::Null => continue, // SET on a null (an unmatched OPTIONAL MATCH) does nothing
-                            other => {
-                                return Err(QueryError::runtime(format!(
-                                    "SET needs a node or a relationship, not a {}",
-                                    other.kind()
-                                )))
-                            }
-                        },
-                        Target::Created(k) => match made.get(*k) {
-                            Some(Bound::Node(id, n)) => (Element::Node, id.clone(), n.map(|n| n.0)),
-                            Some(Bound::Edge(id, e)) => (Element::Edge, id.clone(), e.map(|e| e.0)),
-                            None => {
-                                return Err(QueryError::runtime(
-                                    "a created node is used before its CREATE",
-                                ))
-                            }
-                        },
-                    };
-                    if key == "id" {
-                        return Err(QueryError::unsupported(
-                            "SET n.id: an id names the element and never changes (delete and create instead)",
-                        ));
-                    }
-                    // Whether the element has a value for the key before this step (the store's, or what an earlier step of
-                    // this change left).
-                    let held = !match element {
-                        Element::Node => self.node_value(&id, known.map(NodeId), key),
-                        Element::Edge => self.edge_value(&id, known.map(EdgeId), key),
-                    }
-                    .is_null();
-                    let value = row[*value].clone();
-                    self.pending
-                        .insert((element, id.clone(), key.clone()), value.clone());
-                    if let (Element::Node, Some(n)) = (element, known) {
-                        self.touched.insert(NodeId(n));
-                    }
-                    // As in Neo4j: removing a key the element does not have (`REMOVE n.k`, `SET n.k = null`) counts nothing and
-                    // changes nothing; every other assignment counts, also one that leaves the value as it was.
-                    if value.is_null() && !held {
-                        continue;
-                    }
-                    self.change.counters.properties_set += 1;
-                    self.change.sets.push(PropertySet {
-                        element,
-                        id,
-                        key: key.clone(),
-                        value,
-                    });
+                    self.set_property(target, key, row[*value].clone(), row, made)?;
+                }
+                WriteStep::SetComputed {
+                    target,
+                    key,
+                    expr,
+                    reads,
+                    columns,
+                } => {
+                    let value = self.computed(target, expr, reads, columns, row, made)?;
+                    self.set_property(target, key, value, row, made)?;
                 }
                 WriteStep::Delete { target, detach } => match &row[*target] {
                     Value::Node(n) => {
@@ -543,6 +516,115 @@ impl Builder<'_> {
             }
         }
         Ok(())
+    }
+
+    /// One `SET target.key = value` (also an `ON CREATE`/`ON MATCH` action).
+    fn set_property(
+        &mut self,
+        target: &Target,
+        key: &String,
+        value: Value,
+        row: &[Value],
+        made: &[Bound],
+    ) -> Result<(), QueryError> {
+        let (element, id, known) = match target {
+            Target::Column(c) => match &row[*c] {
+                Value::Node(n) => (Element::Node, node_id(self.store, *n)?, Some(n.0)),
+                Value::Edge(e) => (Element::Edge, edge_id(self.store, *e)?, Some(e.0)),
+                Value::Null => return Ok(()), // SET on a null (an unmatched OPTIONAL MATCH) does nothing
+                other => {
+                    return Err(QueryError::runtime(format!(
+                        "SET needs a node or a relationship, not a {}",
+                        other.kind()
+                    )))
+                }
+            },
+            Target::Created(k) => match made.get(*k) {
+                Some(Bound::Node(id, n)) => (Element::Node, id.clone(), n.map(|n| n.0)),
+                Some(Bound::Edge(id, e)) => (Element::Edge, id.clone(), e.map(|e| e.0)),
+                None => {
+                    return Err(QueryError::runtime(
+                        "a created node is used before its CREATE",
+                    ))
+                }
+            },
+        };
+        if key == "id" {
+            return Err(QueryError::unsupported(
+                "SET n.id: an id names the element and never changes (delete and create instead)",
+            ));
+        }
+        // Whether the element has a value for the key before this step (the store's, or what an earlier step of
+        // this change left).
+        let held = !match element {
+            Element::Node => self.node_value(&id, known.map(NodeId), key),
+            Element::Edge => self.edge_value(&id, known.map(EdgeId), key),
+        }
+        .is_null();
+        self.pending
+            .insert((element, id.clone(), key.clone()), value.clone());
+        if let (Element::Node, Some(n)) = (element, known) {
+            self.touched.insert(NodeId(n));
+        }
+        // As in Neo4j: removing a key the element does not have (`REMOVE n.k`, `SET n.k = null`) counts nothing and
+        // changes nothing; every other assignment counts, also one that leaves the value as it was.
+        if value.is_null() && !held {
+            return Ok(());
+        }
+        self.change.counters.properties_set += 1;
+        self.change.sets.push(PropertySet {
+            element,
+            id,
+            key: key.clone(),
+            value,
+        });
+        Ok(())
+    }
+
+    /// The value of the expression of a `SetComputed`: the merged element's properties as the change so far leaves them.
+    fn computed(
+        &self,
+        target: &Target,
+        expr: &Expr,
+        reads: &[String],
+        columns: &[usize],
+        row: &[Value],
+        made: &[Bound],
+    ) -> Result<Value, QueryError> {
+        let bound = match target {
+            Target::Created(k) => made.get(*k),
+            Target::Column(_) => None,
+        };
+        let mut params = self.params.clone();
+        for (i, key) in reads.iter().enumerate() {
+            let value = match bound {
+                Some(Bound::Node(id, n)) => self.node_value(id, *n, key),
+                Some(Bound::Edge(id, e)) => self.edge_value(id, *e, key),
+                None => Value::Null,
+            };
+            params.insert(format!("\u{1}m{i}"), value);
+        }
+        for c in columns {
+            params.insert(format!("\u{1}c{c}"), row[*c].clone());
+        }
+        self.tick(1)?;
+        let plan = Plan {
+            slots: 1,
+            ops: vec![Op::Project {
+                items: vec![(expr.clone(), 0)],
+                distinct: false,
+            }],
+            columns: vec![Column {
+                name: "v".to_string(),
+                slot: 0,
+            }],
+        };
+        let rows = execute(&plan, self.store, &params, self.limits)?.rows;
+        Ok(rows
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next())
+            .unwrap_or(Value::Null))
     }
 
     /// The node a relationship step's end names: its id, and the store's handle when the store has it.
@@ -578,6 +660,8 @@ impl Builder<'_> {
         label: &Option<String>,
         props: Vec<(String, Value)>,
     ) -> Result<String, QueryError> {
+        // As in Neo4j every property the pattern gives counts (a null stores nothing and does not), the built-in keys among them.
+        let given = props.iter().filter(|(_, v)| !v.is_null()).count() as u64;
         let (id, text, parent, _, rest) = split_keys(props, true)?;
         let id = id.unwrap_or_else(|| {
             self.next_node += 1;
@@ -594,6 +678,7 @@ impl Builder<'_> {
             )));
         }
         self.change.counters.nodes_created += 1;
+        self.change.counters.properties_set += given;
         self.node_at.insert(id.clone(), self.change.nodes.len());
         self.change.nodes.push(NewNode {
             id: id.clone(),
@@ -612,6 +697,7 @@ impl Builder<'_> {
         kind: &str,
         props: Vec<(String, Value)>,
     ) -> Result<String, QueryError> {
+        let given = props.iter().filter(|(_, v)| !v.is_null()).count() as u64;
         let (id, _, _, weight, rest) = split_keys(props, false)?;
         let id = id.unwrap_or_else(|| {
             self.next_edge += 1;
@@ -623,6 +709,7 @@ impl Builder<'_> {
             )));
         }
         self.change.counters.relationships_created += 1;
+        self.change.counters.properties_set += given;
         let at = self.change.edges.len();
         self.edge_at.insert(id.clone(), at);
         self.edges_between
