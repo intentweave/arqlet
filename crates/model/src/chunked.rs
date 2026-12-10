@@ -3,19 +3,22 @@
 //! (d1) of the plan, with the tests of the properties the design relies on (sharing, copy on write, byte-identical serialization) and
 //! the measurements of `crates/runtime/examples/chunked_cost.rs`.
 //!
+//! Append-and-modify only: there is no `remove` (removals renumber in the owner's list until tombstones, ADR 0041 decision C).
+//!
 //! Shape: a spine (`Arc<Vec<Arc<Vec<T>>>>`) of chunks of exactly `K` entries (the last may hold fewer). `K` is a power of two, so a
 //! position `i` is chunk `i >> SHIFT`, offset `i & (K - 1)`. Cloning is one count. A write copies the spine (one pointer per `K`
 //! entries) when another revision holds it and the touched chunk when another revision holds that, and nothing else.
 //!
-//! Positions are `usize` here for the API, but a list is limited to `u32::MAX` entries (the tables of ids hold `u32`), so no
-//! arithmetic here can overflow a 32-bit `usize` (WASM): `len <= u32::MAX` is enforced by `push` and `extend`.
+//! Positions are `usize` here for the API, but a list is limited to `MAX_IDS` entries (2^30, the bound of the id tables, which hold `u32`), so no
+//! arithmetic here can overflow a 32-bit `usize` (WASM): `len <= MAX_IDS` is enforced by `push`.
+use crate::ids::MAX_IDS;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
 /// The default chunk length: 1 024 entries (a node chunk is about 130 KB, an edge chunk about 140 KB; the spine of 1M nodes is 7.8 KB).
 pub const CHUNK: usize = 1024;
 
-/// A list in chunks of `K` entries (a power of two) shared between its clones until a write touches a chunk.
+/// A list in chunks of `K` entries (a power of two), append-and-modify only (no `remove`), shared between its clones until a write touches a chunk.
 pub struct ChunkedVec<T, const K: usize = CHUNK> {
     spine: Arc<Vec<Arc<Vec<T>>>>,
     len: usize,
@@ -114,7 +117,7 @@ impl<T: Clone, const K: usize> ChunkedVec<T, K> {
     /// Appends `value`. Copies the spine if another list holds it, and the last chunk if another holds that; a full last chunk is
     /// left alone (shared) and a new one starts.
     pub fn push(&mut self, value: T) {
-        assert!(self.len < u32::MAX as usize, "list too long");
+        assert!(self.len < MAX_IDS, "list too long");
         let spine = Arc::make_mut(&mut self.spine);
         if self.len & (K - 1) == 0 {
             let mut chunk = Vec::with_capacity(K);
@@ -290,6 +293,30 @@ mod tests {
         after.push("z".into());
         assert_eq!(after.chunk_count(), 4);
         assert_eq!(after.shared_chunks(&before), 2);
+    }
+
+    #[test]
+    fn a_push_onto_a_held_clone_with_a_full_last_chunk_starts_a_new_chunk() {
+        let before = C::from_vec(strings(8)); // chunks of 4, 4: the last is exactly full
+        let mut after = before.clone();
+        after.push("x".into());
+        assert_eq!(after.len(), 9);
+        assert_eq!(after.chunk_count(), 3);
+        assert_eq!(after.shared_chunks(&before), 2, "no full chunk is copied");
+        assert_eq!(before.to_vec(), strings(8));
+        assert_eq!(after.get(8).map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn an_empty_list_has_nothing_to_get_and_takes_a_push() {
+        let mut list = C::new();
+        assert!(list.is_empty());
+        assert_eq!(list.get(0), None);
+        assert_eq!(list.get_mut(0), None);
+        list.push("a".into());
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.get(0).map(String::as_str), Some("a"));
+        assert_eq!(list.get(1), None);
     }
 
     #[test]

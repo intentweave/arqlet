@@ -150,6 +150,8 @@ mod overview_355;
 mod overview_budget;
 #[path = "overview_cache.rs"]
 mod overview_cache;
+#[path = "overview_containment.rs"]
+mod overview_containment;
 #[path = "overview_cut.rs"]
 mod overview_cut;
 #[path = "overview_digest.rs"]
@@ -162,6 +164,8 @@ mod overview_index;
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
 mod overview_lenses;
+#[path = "overview_naming.rs"]
+mod overview_naming;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]

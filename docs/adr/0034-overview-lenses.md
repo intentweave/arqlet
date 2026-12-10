@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional; step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional (section 13, the containment mode, is proposed until the default is decided); step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -308,6 +308,206 @@ the `Arc` is the sharing) is the frame it follows.
 - **Measured** (`benchmarks/results/overview-index-20261210.md`; single runs on a loaded machine, load 22 to 58, native `fast` build, no WASM): a `focus` of a lens view takes 40 %, 47 to 54 % and 19 to 44 % less at 40k, 200k and 1M nodes than on the build before the index (the hierarchy share of it 112 to 27 ms at 40k and 5.2 and 3.9 s to 1.4 and 1.7 s at 1M); the cold first picture is not faster. A set with `derived` is 22 to 27 % larger and opens 8 to 14 % slower, and its first picture takes 44, 324 and 1,302 ms against 293, 982 and 10,145 ms from the plain set (40k, 200k, 1M).
 - **Not decided here:** an incremental carry over structural patches (above); sharing the per-node arrays of the answer (11 to 24 % of a first picture, a second floor); a storage adapter's own persistence of the index (#446).
 
+### 13. Containment as a lens mode (addendum, #530; provisional, status proposed until the default is decided)
+
+The containment (`parentId` of the canonical graph) is the hierarchy most graphs already have, and the overview always started from it: every
+hierarchy is the containment first, and communities then divide each container with more than `communities` children (120). That threshold
+is a screen heuristic and splits containers a reader knows by name; the `containment` mode keeps the containment and divides only where it
+cannot be followed.
+
+- **The option.** `options.containment: true` or `{split: N}` (a lens's `options` or a request's; `OverviewLayoutOptions.containment`; default `false`, omitted
+  from every key, snapshot and answer, so a request without it is byte for byte what it was). It is an option of the lens, not a new lens kind,
+  so it combines with `groups`: the groups are containers of the containment like any other.
+- **The rule.** A container (the top level included) is divided into communities when it has more children than `split`. `true` and `{}` have
+  no `split`: nothing is divided, the containment is the answer (the default of the shorthand, chosen because a threshold is a decision about a
+  screen or a reader and the code has no better one: `communities` (120) is the very heuristic the mode replaces, and a number taken from the
+  request's budget is what the owner decision of 2026-12-10 removed). `split` is a whole number of at least 1 (0, a fraction, a string and other
+  keys are refused). The request's `nodeBudget` plays no part in the division, so one lens divides the same way for every budget. A graph without
+  any containment (no node has a `parentId`, no group) is *flat*: it is divided as `communities` says, as today, because there is nothing to
+  follow; a flat container under the threshold is not divided. Detected communities nest under their container
+  (`community:<container>:<level>.<k>`, as always), so one hierarchy holds both; `hubs`, `satellites`, `communityAlgorithm` and
+  `communityResolution` work inside them unchanged.
+- **The key.** The base key of the hierarchy index gets `containment: true` and the hierarchy key `containment: true` and `split: <N or null>`;
+  only a containment lens has them, so the keys of every other lens are unchanged and a containment lens can never be served the hierarchy of a
+  plain one (or the other way round, or one with another split). The key does not hold the request's budget, so one index entry serves every
+  budget. A container that no split exceeds is clustered with threshold 0 (the containment as it stands), so the mode costs nothing where it
+  divides nothing. The client's own cluster key (`session.js`) includes the option.
+- **Snapshot.** The lens set with `derived` validates the keys: a base key is `{groups, compressGroups}` plus `containment: true` when set, and an entry
+  of a hierarchy names a base of the same containment; the hierarchy key's `split` is null or a whole number of at least 1; a key that does not fit makes the set discard its derived data with a reason, as before.
+- **`focus`, `carry`, `expand`.** They work on the hierarchy as it is (carry by id, expand by container id), so they work unchanged; a `start`
+  with places from a hierarchy of another budget continues by id, as across any lens switch.
+- **Not decided here:** whether this is the default of a view (the issue's open question: for every view, or above a size threshold), how the
+  communities inside a container are ordered and named (#296), and whether "flat" should also mean a single container of leaves under the budget.
+  The default is unchanged; the mode is opt-in until it is decided with measurements on real graphs.
+- **Measured** (`benchmarks/results/lens-containment-20261210.md`; single runs, native `fast` build, machine load 9 to 14 on 8 cores, no WASM): at
+  200k and 1M nodes, `nodeBudget: 2000` (run before the owner decision, with the budget as the threshold, which is `split: 2000` now), the mode does about the same work as the as-is containment (instructions retired within 4 %), and
+  communities appear only in a container above the budget. Wall times of the runs are not comparable between modes (a factor of two between runs of
+  the same work); no speed-up is claimed.
+
+### 14. Addendum: drill-down by abstraction levels, and domain rules (Proposed; #532; 0.16; provisional)
+
+Status: *Proposed*. Nothing here is built. It adds no behaviour to a request that does not use it: the new keys are omitted when unset, so defaults stay byte-identical. It is written to follow section 13 (the containment lens, #530, `containment: {split: N}`), which lands first; where the two meet, the text says how.
+
+**Why.** Today a drill-down jumps from a cluster (the overview, section 10's `expand`) straight to a full layered view of the members. In between there is nothing: the user sees either a disc or every port, row and routed bend. Communities are also
+detected without knowing the domain, so a drill-down can split what the domain says belongs together. This addendum defines the steps in between and a way to state what the domain knows.
+
+**The level model.** A level is what a container shows of its members. Levels are cumulative: each one shows everything the one above it shows, plus more. A view can hold different levels in different containers.
+
+| Level | Shows | Hides | Edges | Data it needs |
+|---|---|---|---|---|
+| 1. Clusters | The container as one disc (today's shut container in a `nodeBudget` cut, or a group of a lens). | Its members, their edges, ports, rows. | Edges with an end below it go to the container; several of one direction become one, with the sum in `edgeWeight` (section 10). Edges inside it are counted (`edgesInside`). | Structure counts only (below, edges inside). |
+| 2. Boxes | Each member as one box (its label and size), arranged by the overview's arrangement inside the container. | Ports and rows of every member. | Edges between members are drawn box to box, as straight lines between the places (no ports, no routing). Parallel edges of one direction between the same two boxes become one with a count; the two directions stay two edges; self-loops stay at the box with a count. An edge to a node outside is lifted to the outside node's visible place (a box, or its shut cluster at level 1). | The members and the edges among them and to them (ids, labels, kinds, sizes). |
+| 3. Ports and rows | The boxes grow their rows and ports. | Routing, bends, bundles, edge ordering at ports. | An edge attaches to its port or row (a row with no port: the box). Still straight segments. Lifting as at level 2. | Content of the members (ports, rows): the property protocol. |
+| 4. Full layout | The routed layered layout of the members: layers, order, ports, routed edges, bundles. | Nothing. | Routed, in logical direction. | Everything the layered view needs. |
+
+Logical edge direction is kept at every level, including in lifted and aggregated edges. A lifted edge says what it holds (the count, and at level 1 the sum in `edgeWeight`); no level shows an edge that is not in the model, and a count is
+never dropped.
+
+**Positions carry between levels** (continuity, as `focus` and `carry` do):
+
+- 1 to 2: the container's disc keeps its place and the members are arranged inside it by the arrangement the overview already runs for an open container (`expand`). Nothing outside moves. Level 2 is then the same arrangement as today's open container; only the footprint of a leaf and the
+  drawing of its edges differ (see the first step).
+- 2 to 3: every box keeps its centre. A box that grows is held while the others give way, as the anchor of `focus` holds a node (`simulate_held`); a box that does not grow does not move unless a neighbour's growth overlaps it.
+- 3 to 4: the layered layout orders by layers and crossings, not by earlier places, so there is no promise that members keep their places. What is carried is the anchor: the container's origin and the focus node stay where they stood (as `focus` today), and the host animates the rest. Whether the layered
+  layout may use the carried places as its initial order is open (question 2).
+- Going up is the same in reverse: a container that closes keeps the centre it had, and its members' places are kept in the session's `last` places so opening it again starts from them (`start.carry`).
+
+**Where the levels live in the request** (provisional names). Levels 1 and 2 are the overview: `expand` already opens containers; a new `levels: {containerId: n}` (view state like `focus` and `depth`: the last one given, `null` clears, part of the descriptor and the snapshot) names the level of a container, and a container in `expand` and not in `levels` is level 2.
+A container's level cannot be deeper than its ancestors' (a level 3 container inside a level 1 container is refused with the reason). Levels 3 and 4 are not overview drawings: they open a **layered view over the container's scope** (a view of the same source whose scope is the container's subtree, the existing layered operations, ADR 0033), with
+`carryFrom` naming the overview view for the anchor. A lens view still has no layered drawing; this adds none to it.
+
+**Deployment modes and `dispatch`.** Every level is an operation through `dispatch` and no level needs new graph semantics, so all three modes work by the same request:
+
+- *Split:* the backend lays out level 1 (the first picture, `nodeBudget`, section 10) and ships the snapshot; the browser opens containers at level 2 locally with `levels`/`expand` on the received snapshot (the members and their edges are in it; the arrangement of one container is cheap). Levels 3 and 4 are the layered view of one container, which the browser runs
+  locally or asks the backend for by the same operation, as refinement is routed today (`execute()`).
+- *Browser-only:* the WASM engine runs all four.
+- *Backend-only:* the backend runs all four and the browser sends the same requests and draws.
+- *Stale results:* a level change is a request of the view, answered against a version (`refines`, section 10) like any overview; an answer for an older picture is refused with `stale: true`, never applied.
+- *Partial graphs ([ADR 0043](0043-partial-graph-sessions.md)).* The levels line up with the demands: level 1 needs the boundary counts of a stub; level 2 needs the container's members and edges loaded (a demand for its block); level 3 needs the members' content (a property demand); level 4 needs
+  both. A level that cannot be drawn yet is a demand or a refusal that says what is missing, never a drawing from what happens to be resident. Counts of what is not loaded are boundary counts and say so.
+
+**Domain rules in the lens.** One more lens key, `rules`, beside `groups` (the keys of section 1 become `groups`, `options`, `configSet`, `intent`, `depth`, `rules`). A rule list is an ordered list of objects, one kind each:
+
+- `{group: {id, label?, where}}`: every node that matches `where` forms one group `id` ("these kinds always form one group"). `where` is a small closed set: `kinds: [...]`, `ids: [...]`, `idPrefix`, `under: containerId` (several keys are all required to hold). No query language in the first version (question 5).
+- `{keep: containerId}`: never split this container: community detection (`communities`, `satellites`) does not run inside it, and it is not dissolved by `compressGroups`. Its members stay the children the model or `groups` give.
+- `{pin: {nodes: [ids], group: id}}`: put these nodes into the named group, which is created under the lens's top if no `groups` path names it. Without `add`, it replaces the node's place from the model's own containment (`parentId`): the node leaves its model container for the group. It cannot replace a path that `groups` names explicitly: a node that has a `groups` entry, with a `pin` that has no `add`, is refused (see the precedence below). With `add: true` it is a further path (a reference, section 2), never the primary; that does not conflict with the `groups` paths, but the same group twice for one node is refused as in section 2.
+
+**Precedence (one rule).** Three tiers. (a) The lens's explicit `groups` paths: a rule never overrides them, and a rule that conflicts with one is **refused**. (b) Rules, which beat the model's own containment (`parentId`) and detected communities. (c) Detected communities, which yield to both. In detail:
+
+1. A rule is resolved into paths before the hierarchy is built, as a pure function of the graph (its ids, kinds, containment) and the rule list, so everything after (hierarchy, communities, carry, columns) reads ordinary groups. Detected communities then run inside what the rules and `groups` leave, and never move a node that a rule placed.
+2. Two rules that place one node in different groups, or a rule and an explicit `groups` path for the same node, are **refused** with both named ("give it in one place", as section 1). Nothing is overridden silently. Detected communities yield to a rule. So does the model's `parentId` containment: a `group` rule or a `pin` that places a node moves it out of its model container, and that is **not a conflict** (the containment is the default that domain rules exist to correct), but the answer says so: the `rules` counts (item 4) give the number of nodes that left a model container. A `keep` protects a container from communities, not from a `pin` (a `pin` moves a node out of it; a `pin` into it adds a member).
+3. Rules apply in list order for the matches they leave; a `keep` is checked last and refuses a rule that would split what it keeps.
+4. A rule that matches no node is not an error but is counted in the answer (`rules: [{matched, moved}]`, only when rules are given; `moved` is the number of nodes taken out of a model container), so a host sees a stale rule.
+
+**Key in the hierarchy index (section 12).** The lens's canonical text holds `rules`, so `lensKey` changes with them and a lens without `rules` is byte-identical to today's. The index must not become wrong:
+
+- *What the code does.* `compressGroups` **is** applied when the base hierarchy is built: `build_base` passes it to `with_group_references`, which runs `compress_chains` there, before `overview::hierarchy`; section 12 has it in the base key for that reason. It dissolves only the group containers that data added (a group that holds just one group); it never touches a container of the model's `parentId`. Communities and satellites run later, in the fresh hierarchy.
+- *Rules are in the base key.* `group`, `pin` and `where` change the resolved groups, so the digest of the rules (the same 128-bit, two-lane form as the groups' digest, over the rules in canonical form and not over what they resolve to, so the key is computed without resolving) joins the **base** key. Resolution then happens once inside the build, per revision, like the rest of the index.
+- *`keep` is in the base key too.* Because `keep` stops `compress_chains` from dissolving a group container, it changes the base hierarchy when `compressGroups` is on; a `keep` only in the fresh key would let a lens with `keep` be served the base of one without. `keep` is part of the one rules digest in the base key. The fresh hierarchies are filed under their base, so `keep`'s other effect (no communities or satellites inside the container) reaches them through it and needs no field of its own. Cost: two lenses that differ only in `keep` no longer share a base; accepted, since the base is built once per revision.
+- *`keep` and section 13's `containment: {split: N}`.* `keep` wins over `split` and over `communities`: a kept container is never divided, whatever its number of children and whatever `N` is. The keys combine without overlap: base key = groups, `compressGroups`, the rules digest (and section 13's `containment: true`); fresh key = the cluster options, `containment` and `split` as section 13 gives them, filed under that base. A kept container is clustered with threshold 0, like a container that no split exceeds. Test: a kept container above `split` stays whole, the same one without `keep` is divided.
+- *Canonical form of the rules.* The rule list keeps its order (rules apply in list order, so order is meaning). Inside a rule, sets are sorted before the digest: `kinds`, `ids` and `pin.nodes` as sorted lists without duplicates, and `keep` entries likewise when given as a list; objects write their keys sorted. Two spellings of one rule list give one key; another order gives another.
+- *Revisions.* A patch that changes a node's `kind` or `parentId` is a structural change (rules read kinds and containment) and makes a new `RevisionDerived`. Section 12's rule already covers it: only a revision that leaves the graph the same object keeps the index, and a patch that changes a node's structure makes a new graph object, so the index is rebuilt. A content-only patch keeps the index, which stays right because rules read no content. No new rule is needed; a test pins both cases.
+- The `derived` snapshot checks (section 12) add: a hierarchy's key names the base it is filed under including the rules' digest; a node a rule placed is under the group the rule names. As before, what cannot be checked is that detected clusters are what the options would find.
+
+**The first implementable step: level 2, boxes without ports.** The smallest step that gives the user something between a disc and the full layout, and touches no routing:
+
+- An opt-in request field (provisional: `leafShape: "box"`, default `"disc"`, omitted when default) on the overview: leaves of an opened container are drawn as boxes. The answer gains the boxes' width and height as columns (absent for discs). Edges stay the resolved edges of the overview, straight between places; clipping them at a box's border is the host's, as it is for discs.
+- The arrangement code is unchanged: a box enters the existing separation as the disc that encloses it (its half diagonal). The boxes cannot overlap, and the packing is looser than a rectangle packing would give. Rectangle-aware separation is a later, separate step (question 4); changing it would change the arrangement of defaults and is not part of this one.
+- Parallel edges between two boxes are merged with a count in `edgeWeight` (the same field the cut uses). As in section 10, `edgeWeight` is set only when `edgeData` is on, so the count of a merged box edge is in the answer only then. Decided by the owner (2026-12-10): `leafShape: "box"` turns `edgeData` on when the request does not set it, so a merged edge arrives with its count by default; an explicit `edgeData: false` is honoured and gives box edges without a count (explicit configuration is always allowed). Defaults of every other request are unchanged, since the implied value applies only with `leafShape: "box"`.
+- Tests: default requests byte-identical (stored fingerprints and `overview_lenses::`); box answers identical for threads 1 and 4; `focus`, `carry`, `carryFrom` and `expand` with boxes; and the same request answered the same by the runtime, the WASM engine client and a backend session (all three modes through `dispatch`). No performance claim; a measurement would come with the step.
+- `levels` (a level per container), level 3 and level 4 as a layered view over a scope, and `rules` follow in that order. Rules can come first if a customer needs them first: they need no drawing change.
+
+**Open questions, each with a recommendation.**
+
+1. *A level per request or per container?* Recommend per container (`levels`), because the user opens one container at a time; the first step may be request-wide.
+2. *May the layered layout of level 4 use the carried places as its initial order?* Recommend not in the first version: keep only the anchor, because a layered layout that follows earlier places may give up crossing quality, and quality gates decide that, not intuition. Measure how far members move, before and after, if it is tried.
+3. *Are levels 3 and 4 distinct enough to keep both?* Recommend keep four in the model and build level 2 first; decide level 3 after level 2 has been used, since it needs content and a place for rows.
+4. *Where does a box's size come from?* Recommend the node's own size as the layered view reads it, else one default size in the lens's options, so level 2 and level 4 show the same box; and rectangle-aware separation later behind an option.
+5. *Which rule language?* Recommend the closed set above (kinds, ids, prefix, containment), because it is deterministic, cheap to key and cannot read what a user may not see. A query as `where` (the Cypher layer) later, only if its result can be keyed by the revision.
+6. *A rule against an explicit `groups` path: refuse or let the rule win?* Recommend refuse (the one precedence rule above). It is the rule of section 1, it keeps a lens readable, and a host that wants the override can drop the path.
+7. *Does `keep` also stop the model's own containers from being flattened by `compressGroups`?* Answered by the code: `compressGroups` never touches the model's containers, only the group containers that data added. So `keep` stops it for the groups of `groups` and of rules, and there is nothing to stop for the model's containers. It needs a test against `compressGroups: true` for the first.
+8. *Do levels 3 and 4 extend the lens view or open a layered view of a scope?* Recommend the layered view of a scope with `carryFrom`, so the lens view stays an overview and nothing in it needs a layered drawing.
+9. *Does a rule's group have a stable id across lens switches?* Recommend the rule's `id` is the group id (the ids of #355), so `intent`, `radii`, `start` and `carry` name it as any group.
+
+### 15. Addendum: multiple membership, references with edges (Proposed; #464; 0.16; provisional)
+
+Status: *Proposed*. Section 2 is built (a node's `groups` entry may be a list of paths; the first is the primary place; every other path gets a reference leaf `ref:<group id>:<node id>` that has no edges; the answer names `references: {reference, of}`). This addendum settles what section 2 left open: how edges, counts,
+`focus`, selection and partial graphs treat references, and what the hierarchy index key holds. Nothing changes for a lens whose nodes have one path, and nothing is applied to a lens that does not ask for it: **a lens without lists, and a lens with lists but without the new option, is answered byte for byte as today.**
+
+**Changes to built behaviour (need the owner's acceptance).** Everything else here is new keys or new answers. These change what a request does today, and are listed in one place:
+
+- `focus` on a reference id anchors that reference's place, not the node's primary: **accepted by the owner, 2026-12-10**.
+- A node with a reference in a group and in that group's ancestor or descendant is refused (a new refusal for an input accepted today): **accepted by the owner, 2026-12-10**.
+- `details` and `find` accept a reference id and answer for its node (section 2 says they take node ids only and refuse a reference): **accepted by the owner, 2026-12-10** (by analogy with `focus`).
+- A list of one path is canonicalised to a path in the key (`[[a, b]]` and `[a, b]`): **open, needs acceptance** (question 6).
+
+**The primary-place rule (kept).** The first path of the list is the primary. It carries the node's identity in `shownBy`, `details`, `find` and selection, and it is the place to which an edge goes when nothing better is chosen (below). There is still no explicit marker; the order of the list decides. A rule `pin` with `add: true` (section 14) appends a path and so
+never changes the primary. An explicit marker is added only if a host needs the list order for another purpose (question 2).
+
+**Reference boxes (kept, one addition).** A reference is a leaf of kind `reference` in its group, drawn with the node's label and marked as a reference by `references.of`. At level 2 of section 14 it is a box like any member, but the host must draw it as a reference (it is not a second node). References are laid out like any leaf; they count in the group's room.
+
+**Edge attribution per reference** (new, behind an option). Today every edge of the node goes to the primary. When a node is also a reference in group G, an edge whose other end lies in G is clearer drawn at the reference. The rule, a pure function of the graph and the lens's paths:
+
+1. Every node has a list of **places**: its primary and its references, in list order.
+2. An edge with ends `a` and `b` is drawn between one place of `a` and one place of `b`: the pair whose deepest common ancestor group is deepest. A pair with no common group (the two places share only the root) counts as depth zero.
+3. Ties break by list order of `a`'s place, then `b`'s. So the choice is deterministic and the same for any thread count.
+4. **Each edge is drawn exactly once.** Attribution moves an edge's end to a reference; it never copies it, so the total of edges, the weights lifted to containers and every `edgeWeight` sum are the same as without attribution. Logical direction is kept: only the place at the end changes, not which end is the source.
+5. A self-loop stays at the primary. Parallel edges between the same two nodes choose the same pair of places (the choice depends on the nodes only), so they stay together.
+6. An optional faint link from a reference to its primary, as hub references are drawn, is not an edge of the model and not counted. It is the host's to draw from `references.of`; the engine adds nothing for it.
+
+The option (provisional name `referenceEdges: "attributed"` in the lens's `options`; default `"none"`, omitted) leaves today's drawing untouched when absent. Cost: the shared form of a lens view holds the positions of the resolved edges in the source's edge list; an attributed end adds a small list of
+(edge position, end, reference index) beside it. That is memory proportional to the edges that move. No figure is claimed; it is to be measured before any claim.
+
+**Counts.** There are two honest numbers, and the answer says which is which:
+
+- *Places* (boxes drawn): references count as leaves in the group's size, in `stats.nodes` and in `nodeBudget`, as in section 2, because layout and budget cost follow what is drawn.
+- *Distinct nodes*: each node once. The answer adds `stats.references` (the number of reference leaves; absent without references) so `stats.nodes - stats.references` is the distinct count, and a container's stats can say how many of its members are references. The edge counts are the same with and without attribution (rule 4).
+- A group never counts one node's two places in it twice in the distinct count (`[[A,x],[A,y]]` puts the node twice below `A`; `A` counts it once as distinct and twice as places).
+
+**`carryFrom` and `focus`.**
+
+- Reference ids are `ref:<group id>:<node id>`, stable across requests, so `start.carry` and `carryFrom` carry a reference's place by id inside one lens. Across a lens switch the reference of A has no counterpart in B unless B has the same group id and node: a reference without an earlier place starts where a new leaf starts (its group's
+  centre), and is **not** placed at the primary's place, because that would put it where its own group does not hold it. The primary carries by node id as today.
+- `focus` today takes a node id or a reference's id and maps both to the node (section 2), so the anchor is the primary. Proposed change: a node id anchors the primary (as now), and a **reference id anchors that reference's place**, since that is the place the user is looking at. It affects only requests that name a reference id, it is accepted by the owner (2026-12-10; the list of changes above), and it is provisional (question 4).
+- Anchoring the node's other places is not done: holding more than one place of a node would pull groups against each other, as anchoring the focus's neighbours in other groups did (section 3).
+
+**Selection.** Selecting a reference selects the node. The host maps `ids[i]` to `ids[references.of]` and highlights every place of the node (its primary and all references, which the answer's `references` columns give). The engine adds one thing, which is a change of built behaviour, **accepted by the owner, 2026-12-10** (see the list above): `details` and `find` accept a reference id and answer for its node, with `place` naming the reference asked about; today they refuse and say to map it.
+
+**Partial graphs ([ADR 0043](0043-partial-graph-sessions.md), [ADR 0032](0032-partial-graph-sessions.md)).** A session never answers silently from an incomplete graph; references add these cases:
+
+- *Where the paths live.* Membership comes from the lens's `groups`, which is host data and does not need the node resident. A stub carries its **full path list** (small) so that a reference can be drawn, and attribution (above) can be computed, without loading the node. Attribution is then a function of two nodes' path lists, so loading more of the graph never changes where an already drawn edge
+  ends: the picture is stable under demands. A path list is the names of groups, which is data a stub or a count may reveal: it falls under [ADR 0043](0043-partial-graph-sessions.md) question 9 (what a stub or a count may reveal; ADR 0042's Q8). Giving a stub its path list is an extension of the stub and **needs ADR 0043's agreement**; where 0043 and [ADR 0032](0032-partial-graph-sessions.md) differ, 0043 governs.
+- *A reference whose node is a stub.* It is drawn as a reference marked `stub`, its edges are boundary counts at that reference (open ends counted, not dropped), and `stats.references`, group sizes and distinct counts carry the completeness record of ADR 0043 (a lower bound, said so). Opening the reference's group loads its members, including nodes whose primary lies outside the scope; the primary is then a stub, and
+  the reference is where the loaded edges attach.
+- *An edge whose attributed place is not resident* is not drawn at another place to look complete: it is a boundary count of the place it was attributed to. The scope of a demand for a group includes the references of that group (the paths are in the demand's answer), so a user opening a group sees its references as stubs at once.
+- Loading is by node, not by place: a node loaded once serves all its places. Eviction (ADR 0043's budget rules) evicts a node's block, and with it all its references go back to stubs; what is on screen is not evicted.
+
+**The hierarchy index (section 12).** The groups digest hashes the lens's groups in canonical form, so a list of paths already changes the key and a lens without lists is unchanged. What the addendum needs added or checked:
+
+- *Canonical form of a one-path list.* `[[a, b]]` (a list of one path) and `[a, b]` (a path) are the same membership and the same hierarchy. `groups_digest` (`crates/runtime/src/overview.rs`) hashes the raw JSON text of the groups (`groups.to_string()`), so today the two spellings give **different** digests, `lensKey`s and index entries. The addendum canonicalises before hashing, so both share one entry, and a test shows the same key. Because the text of every list of one path changes, an old `derived` snapshot whose keys were made from the old text no longer passes the key check and is **discarded with a reason** (`derived: {discarded: {reason}}`, section 12); the views are still restored and the index is rebuilt. This is the only change that touches an existing key, and only for the degenerate list; it is in the list of changes above and needs the owner's acceptance (question 6).
+- *The base key.* References are nodes of the `Grouped` graph (after the graph's nodes, before the groups), and attribution only decides which place an edge's end names, so both are a pure function of the graph and the groups and stay inside the **base** key (groups and `compressGroups`). `referenceEdges` changes the base's edges, so it joins the base key; the
+  `depth` cut runs before the groups are read, so the key is of the cut paths, with paths that are equal after the cut already merged.
+- *Rules (section 14).* A `pin` with `add: true` adds a path before the groups are read, so the rules' digest is in the base key with the other rules'.
+- *The `derived` snapshot checks.* Every reference names a node (`of`) and a group that holds it; an attributed end names a reference of the node that edge has at that end (else refused); the links and counts add up with references counted as leaves. As before, the derived data is untrusted input and a crafted set can only show other clusters of the same graph, not break the engine.
+- *Patches.* A structural patch is a new `RevisionDerived`, rebuilt lazily (section 12); nothing here changes that. Carrying the index across a patch (#531) must treat a change of a node's path list as a structural change, because it moves references and attributed edges.
+
+**Refused (nothing changes):** as section 2 (the same group twice for one node, a path without a group, an id that starts with `ref:`), a reference in a group that is an ancestor or a descendant of another group that holds the node (question 7; a new refusal, accepted by the owner), and `referenceEdges` set without any list in `groups`, since it would do nothing and is likely a mistake.
+
+**Tests to ship with it:** attribution picks the deepest common group and breaks ties by list order; every edge once (the counts and `edgeWeight` sums equal those without the option); a node in two groups with edges to each; focus on a reference id anchors the reference; carry of a reference inside a lens and none across a switch; the same answers for threads 1 and 4 and for the runtime, WASM client and backend session;
+refusals, including a node in a group and in that group's ancestor and in its descendant; a lens without lists byte-identical to today; both spellings of a one-path list give one key. For partial graphs, once ADR 0043 is built: the demand for a group lists its references; a stub reference draws a boundary count; attribution does not change after a load.
+
+**Open questions, each with a recommendation.**
+
+1. *Which place gets an edge: the deepest common group, or always the primary plus a faint link?* Recommend the deepest common group, since it is what makes a reference useful (an edge to the neighbours in that group), and the option stays off by default so nobody gets it unasked.
+2. *An explicit primary marker?* Recommend not yet; list order has been enough and a marker is one more thing to key. Add it when a host cannot reorder.
+3. *Do references count against `nodeBudget`?* Recommend yes (they cost layout), with `stats.references` so the host sees how many of the budget are references.
+4. *Should `focus` on a reference id anchor the reference?* Recommend yes, because the user looks at that place, and it changes a built behaviour (see the list above); if the owner does not want to change it, keep the mapping to the node and add a separate `focusPlace`. **Decided by the owner (2026-12-10): yes.**
+5. *Does a stub carry its path list?* Recommend yes. A stub that does not would make references and attribution depend on what is loaded, which is the unstable picture the partial-graph rules exist to avoid. The cost is a small list per stub, to be measured with the stub's other fields.
+6. *Canonicalise a one-path list to a path in the key?* Recommend yes, with a test; it changes the key only for a spelling nobody documented.
+7. *May a node have a reference in a group and in that group's ancestor or descendant?* Recommend refuse: the node is already visible at the ancestor through the group, and a reference there is noise. Section 2 refuses the same group twice; this extends it, and would be a new refusal for a currently accepted input, so it needs the owner's acceptance. **Decided by the owner (2026-12-10): refuse.**
+8. *Hub references and membership references.* Both are leaves of kind `reference`; recommend one id scheme and one `references` column (as built) and a test that a node that is both a hub and a multi-member gets no duplicate reference in one group.
+9. *Should `details` and `find` accept a reference id?* Recommend yes, answering for the node with `place` naming the reference, since a user who selects a reference should get the node's details without mapping the id first; it changes a built behaviour (they refuse a reference today). **Decided by the owner (2026-12-10): yes**, by analogy with `focus`.
+
 ## Provisional and open
 
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
@@ -316,4 +516,29 @@ the `Arc` is the sharing) is the frame it follows.
 - Built (#430): lenses at the source, lens views, a snapshot per lens view, the lens set (section 7). Built (#376, #356): the shared hierarchy, reads on a lens view, focus and depth per view, `carryFrom` (section 7).
 - Next steps: (a) a size bound for the cut and anchoring the focus's group; (b) reference edges for multiple membership (not built); (c) a per-lens cache keyed by the source revision (#376; a session's switch back is
   measured in `benchmarks/results/lenses-as-views-20261204.md`: a new overview each time); (d) built (#356, section 7): focus and depth are view state, `carryFrom` continues from another view; (e) built (#376, section 7): `find`, `details` and `query` on a lens view. Still open: multiple membership as reference edges with an explicit primary marker (#376 item 1), the drawing text a lens view keeps for its snapshot (8 to 62 MB, the largest part of what remains), a hierarchy that is not built on a copy of the graph with its groups even transiently.
+- Proposed, not built: abstraction levels and domain rules (section 14, #532) and references with edges, counts and partial graphs for multiple membership (section 15, #464); both for 0.16. Section 13 (the containment lens, #530) is a separate addendum in its own change; sections 14 and 15 are written to follow it.
 - No performance claim is made.
+
+### 16. Naming of communities (addendum, #296; provisional, opt-in; 2026-12-10)
+
+Status: *Proposed*, with the rest of this ADR. A community of an overview is named after its most connected member: the node below it
+with the most edges leaving its subtree. On a code graph that is often a generic helper. The overview option `naming` chooses another
+rule; unset, the answers are byte-identical to those without the option (test `overview_naming::an_answer_without_the_option_is_the_answer_with_it_null`).
+
+- **`naming: "hubs-excluded"`**: the most connected member that is not a hub. Hubs are detected as `hubs` does (`minLinks`, `top`, `nodes`),
+  by `arqlet_layout::overview::naming::hub_flags`, on the links of the container the member had before the clustering. The request's own
+  `hubs` are used when it gives some (those are already left out of the clustering, so the names then rarely change); otherwise the 5 % most
+  linked children of their container (`top: 0.05`, at least one). A community whose members are all hubs is named as by default.
+- **`naming: "parent"`**: the most common container of the members in the source graph (`parentId`, by label, else id), with its share:
+  `≈ layout · constructive (62 %)`. The share is the whole percent of the community's members (rounded half up, in `u64`); members without a value
+  count in the total only.
+- **`naming: "property:<key>"`**: the most common value of the key among the members, with its share. The keys the overview can read are
+  `kind`, `label` and `parentId`: it reads the graph, not the host's payload (ADR 0023); another key is refused with that reason.
+- **Ties** go to the smaller text for a value, to the smaller index for a member. A community with no value at all is named as by default.
+  A hub with its satellites is named as before under every rule. Names only: clusters, places and every other field are the same under every rule.
+- **Keys.** `naming` is part of the hierarchy key (only when given, so the key of a request without it is the key it was) and, through the
+  request's options, of the result cache's key, so a cached result or a kept hierarchy of one rule is never served for another.
+- **Limit of `parent` today.** A community is found among the children of one container, so under the containment hierarchy its members share
+  their source container and the share is 100 %; the rule tells something where the hierarchy is not the source's containment (the lens of #530).
+  Not built here, left in #296: colouring or grouping by a second partition (`colorBy`), purity per cluster, host-supplied properties
+  (payload) and a label function.

@@ -3,7 +3,7 @@
 Provisional, indicative. Drivers `crates/runtime/examples/structural_sharing_baseline.rs` (parts A and B) and
 `crates/runtime/examples/chunked_cost.rs` (part C, the cost of the chunked list of `crates/model/src/chunked.rs`); raw lines in
 `structural-sharing-baseline-20261210.jsonl` (98 lines: 100k and 1M of each driver). `cargo build --profile fast`, rustc 1.99.0,
-Apple M3 (8 cores, 16 GB), macOS, base commit c8e89470 (origin/main) plus the uncommitted drivers. Graph and bounded import as in
+Apple M3 (8 cores, 16 GB), macOS, measured on origin/main c8e89470 with the drivers as committed on branch `structural-sharing-521`. Graph and bounded import as in
 `revisions-take-out-20261210.md` (10 modules, N leaves, 2.2 edges per leaf, `limit 1000`, seed 493), `SharedSessionStore`, `change`
 of one node and one edge (`scene: false`) or a `patch` with `layout: "defer"`.
 

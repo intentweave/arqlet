@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod continuation;
 pub mod cut;
 mod leiden;
+pub mod naming;
 pub use arqlet_model::CommunityAlgorithm;
 pub use continuation::{carry, clusters_by_id, clusters_by_id_within, continue_by_id};
 
@@ -941,6 +942,16 @@ fn with_satellites_where(
 /// smaller index). A community reads `≈ <name>`, a hub with its satellites `<name> +<satellites>`. A community inside
 /// another named after the same member takes the next one, so that nested communities do not share a name.
 pub fn cluster_labels(h: &Hierarchy, labels: &[&str]) -> Vec<String> {
+    cluster_labels_with(h, labels, &naming::NamingRule::MostConnected)
+}
+
+/// `cluster_labels` under another naming rule (#296, provisional): `MostConnected` is `cluster_labels` itself. A hub with its
+/// satellites is named as before under every rule.
+pub fn cluster_labels_with(
+    h: &Hierarchy,
+    labels: &[&str],
+    rule: &naming::NamingRule,
+) -> Vec<String> {
     let outward = outward_edges(h);
     let name = |i: usize| -> String {
         match labels.get(i) {
@@ -980,9 +991,24 @@ pub fn cluster_labels(h: &Hierarchy, labels: &[&str]) -> Vec<String> {
             }
         }
         members.sort_by(|&x, &y| outward[y].total_cmp(&outward[x]).then(x.cmp(&y)));
+        // Hubs go behind the others (a stable partition keeps the order by connection), unless every member is one.
+        if let naming::NamingRule::HubsExcluded { hub } = rule {
+            if !satellites(c) && members.iter().any(|&m| !hub[m]) {
+                members.retain(|&m| !hub[m]);
+            }
+        }
         let Some(&best) = members.first() else {
             continue;
         };
+        if let naming::NamingRule::MostCommon { value } = rule {
+            if !satellites(c) {
+                if let Some((v, n)) = naming::most_common(&members, value) {
+                    namesake.insert(c, best);
+                    out[c - h.real] = format!("≈ {}", naming::with_share(&v, n, members.len()));
+                    continue;
+                }
+            }
+        }
         if satellites(c) {
             namesake.insert(c, best);
             out[c - h.real] = format!("{} +{}", name(best), h.children[c].len() - 1);
