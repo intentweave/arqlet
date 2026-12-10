@@ -437,6 +437,7 @@ driver in `benchmarks/eval/storage-age/`). Ticked means measured there, with its
   is not set by this).
 - [ ] JSON against a columnar block: not measured.
 - Also measured: the edge-property filter of #539 (store with and without an index, and Arqlet's scan as the baseline).
+- Also measured (third schema): plain PostgreSQL with jsonb properties and versions and variants as snapshot plus overlays (an assumed customer-like schema), at 100k and 1M, with `loadScope`, `loadBlocks`, `commit` into an overlay, the overlay as feed, materialisation and the jsonb filters of #539 (GIN against btree): `benchmarks/results/storage-pg-jsonb-20261210.md` (jsonl beside it; its "What this says for ADR 0042" proposes the mapping of overlays to revisions and variants and lists questions for the customer; the 1M series ran under moderate load, see the file).
 
 No performance claim in this ADR rests on anything other than the file named in the context section.
 
