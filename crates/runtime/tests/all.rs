@@ -64,6 +64,8 @@ mod directions_first;
 mod division_clusters;
 #[path = "drag_region.rs"]
 mod drag_region;
+#[path = "edge_seek_bench.rs"]
+mod edge_seek_bench;
 #[path = "edge_weights.rs"]
 mod edge_weights;
 #[path = "edges_budget.rs"]

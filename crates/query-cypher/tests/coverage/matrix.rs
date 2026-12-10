@@ -106,6 +106,7 @@ pub fn render(a: &Analysis) -> String {
     let _ = writeln!(out, "- **steps**: the executor's work counter on the graphs of the sizes named, within a budget of {} steps per node (`budget`: it ran out). Steps, not time: the numbers are the same on every machine.", run::STEPS_PER_NODE);
     let _ = writeln!(out, "- **class**: `linear` (the steps grow no faster than the nodes), or a shape that is not and is listed in `crates/query-cypher/tests/coverage/allow.txt` with its reason (walk, known expensive; `finding:` is a cliff that #411 step 4 fixes). A shape that is neither fails the test.\n");
 
+    let _ = writeln!(out, "- **Which path of equal length** (`shortestPath`): no order is specified among shortest paths of the same length, and the one `shortestPath` returns can depend on how a row is answered. `all(...)` and `none(...)` over `relationships(p)` or `nodes(p)` in the `WHERE` of the pattern are applied during the search (the answer is the shortest path among those that pass, which can be longer than the shortest of all; #518). Any other predicate over the path is tested on the shortest paths in turn, and `shortestPath` returns the first that passes; it does not look for a longer path that would pass. `length(p)` is the same for all of them and is a filter after the search.\n");
     let _ = writeln!(out, "## Summary\n");
     let _ = writeln!(out, "| | shapes |\n|---|---|");
     let _ = writeln!(out, "| generated ({tier}) | {} |", generated.len());

@@ -100,6 +100,9 @@ impl Cx<'_> {
                         _ => later_filter(&plan.ops[i + 1..]),
                     };
                     let how = match mode {
+                        Mode::Rows if self.edge_seek_form(plan, i).is_some() => {
+                            self.edge_seek_form(plan, i).unwrap_or_default()
+                        }
                         Mode::Rows => self.scan_form(*slot, label, props, filter),
                         // `apply_op` scans with no `WHERE` fused in.
                         Mode::Optional | Mode::OptionalReach => {
@@ -166,6 +169,21 @@ impl Cx<'_> {
                             node_pattern(&x.to_label, &x.to_props)
                         }
                     );
+                    if let Some(f) = &sh.filter {
+                        let accept = match (f.accept.len(), sh.all) {
+                            (0, _) => String::new(),
+                            (n, false) => format!(
+                                "; {n} more over the whole path: the first of the shortest paths that passes is kept"
+                            ),
+                            (n, true) => format!("; {n} more over the whole path: filtered after the search"),
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{ind}  path predicates used by the search: {} per edge, {} per node{accept}",
+                            f.edges.len(),
+                            f.nodes.len()
+                        );
+                    }
                 }
                 Op::Optional(inner) => {
                     let _ = writeln!(out, "{ind}Optional");
@@ -472,7 +490,7 @@ impl Cx<'_> {
                     }
                 }
             }
-            if let Some(how) = self.filter_seek(filter, slot) {
+            if let Some(how) = self.filter_seek(filter, slot, false) {
                 // A seek named by a condition that is not the whole `WHERE` holds only when every node has a value of the key.
                 let whole = !matches!(filter, Expr::Binary(BinOp::And, _, _));
                 return if whole || how.starts_with("id seek") {
@@ -495,8 +513,65 @@ impl Cx<'_> {
         format!("full scan ({why})")
     }
 
+    /// How a pattern that starts from nodes nobody anchors starts from the edges instead (provisional, #539), when the store
+    /// seeks the relationship's key (see `crate::exec::edge_seek_shape`). Said for a plain run: a `LIMIT` without `ORDER BY`
+    /// or `overBudget: "answer"` scans.
+    fn edge_seek_form(&self, plan: &Plan, i: usize) -> Option<String> {
+        let shape = crate::exec::edge_seek_shape(plan, i)?;
+        let x = shape.expand;
+        let mut how = None;
+        if let Some((key, e)) = shape.equal {
+            if let Some(v) = self.constant(e) {
+                let plain = !matches!(
+                    v,
+                    Value::List(_)
+                        | Value::Null
+                        | Value::Map(_)
+                        | Value::Node(_)
+                        | Value::Edge(_)
+                        | Value::Path(_)
+                );
+                if plain && self.store.can_seek(SeekProbe::EdgeProperty(key, &v)) {
+                    how = Some(format!("property-index seek ({key} =)"));
+                }
+            }
+        }
+        if how.is_none() {
+            if let Some(filter) = shape.filter {
+                if let Some(found) = self.filter_seek(filter, x.rel, true) {
+                    let whole = !matches!(filter, Expr::Binary(BinOp::And, _, _));
+                    how = Some(if whole {
+                        found
+                    } else {
+                        format!("{found}; only if every edge has a value of the key, else a scan")
+                    });
+                }
+            }
+        }
+        how.map(|how| {
+            format!(
+                "edge seek on s{}: {how}; the expansion starts from the ends of the edges found, in the scan's order",
+                x.rel
+            )
+        })
+    }
+
     /// The seek a `WHERE` whose leftmost condition compares a property of the scanned node with a constant gives.
-    fn filter_seek(&self, filter: &Expr, slot: Slot) -> Option<String> {
+    fn filter_seek(&self, filter: &Expr, slot: Slot, edges: bool) -> Option<String> {
+        fn property_probe<'a>(edges: bool, key: &'a str, value: &'a Value) -> SeekProbe<'a> {
+            if edges {
+                SeekProbe::EdgeProperty(key, value)
+            } else {
+                SeekProbe::Property(key, value)
+            }
+        }
+        fn range_probe<'a>(edges: bool, key: &'a str, range: &'a PropertyRange) -> SeekProbe<'a> {
+            if edges {
+                SeekProbe::EdgeRange(key, range)
+            } else {
+                SeekProbe::Range(key, range)
+            }
+        }
         fn leftmost(f: &Expr) -> &Expr {
             match f {
                 Expr::Binary(BinOp::And, left, _) => leftmost(left),
@@ -531,7 +606,7 @@ impl Cx<'_> {
                             | Value::Node(_)
                             | Value::Edge(_)
                     );
-                    return (plain && self.store.can_seek(SeekProbe::Property(&key, &value)))
+                    return (plain && self.store.can_seek(property_probe(edges, &key, &value)))
                         .then(|| format!("property-index seek ({key} =, from WHERE)"));
                 }
                 if !matches!(
@@ -556,7 +631,7 @@ impl Cx<'_> {
                     _ => (PropertyRange::Ge(value), ">="),
                 };
                 self.store
-                    .can_seek(SeekProbe::Range(&key, &range))
+                    .can_seek(range_probe(edges, &key, &range))
                     .then(|| format!("range seek ({key} {sign}, from WHERE)"))
             }
             Expr::Binary(BinOp::StartsWith, property, prefix) if on_slot(property) => {
@@ -564,8 +639,9 @@ impl Cx<'_> {
                     return None;
                 };
                 let key = key_of(property);
+                let range = PropertyRange::StartsWith(p);
                 self.store
-                    .can_seek(SeekProbe::Range(&key, &PropertyRange::StartsWith(p)))
+                    .can_seek(range_probe(edges, &key, &range))
                     .then(|| format!("STARTS WITH seek ({key}, from WHERE)"))
             }
             Expr::In(property, list) if on_slot(property) => {
@@ -575,7 +651,7 @@ impl Cx<'_> {
                 };
                 let all = items.iter().all(|v| {
                     !matches!(v, Value::List(_) | Value::Null | Value::Map(_))
-                        && self.store.can_seek(SeekProbe::Property(&key, v))
+                        && self.store.can_seek(property_probe(edges, &key, v))
                 });
                 all.then(|| format!("property-index seek ({key} IN, from WHERE)"))
             }
