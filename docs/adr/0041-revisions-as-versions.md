@@ -895,7 +895,21 @@ modes unchanged. The steps refine (d) and (e) of section 8.
    instructions, 229 ms at 1M, against 6.9e9 and 737 ms before): the query store has to read chunks first (belongs to (d2)'s "query
    scan"), and a revision that was read through `whole_graph()` holds the flat form beside the chunks (about one more copy).
 3. **(d2) Per-access cost gate** (section 8): `validate`, the index build, a query scan and the view restriction on the chunked source,
-   native and WASM, K = 1 024 against 4 096; section 10, decision 6, settled.
+   native and WASM, K = 1 024 against 4 096; section 10, decision 6, measured (a recommendation, for the owner to settle).
+   **Done (2026-12-10, `benchmarks/results/structural-sharing-d2-20261210.md`); closes the open gate of (d1).** `arqlet_model::GraphRead`
+   (`crates/model/src/read.rs`; implemented by `Graph`, `SourceGraph`, `GraphRef`, `Whole`) is the small read trait the query crates are
+   generic over: `ModelIndex`, `ModelStore` and `arqlet-query-json` read nodes and edges by position and by iterator from either kind,
+   with no runtime dependency (`tools/check-query-isolation.mjs` green). The query cache keeps a `Whole` handle and carries the index over
+   a chunked revision; reads (`neighbourhood`, `details`, `trace`), the payload check and `QueryCache::carry` no longer make the flat
+   form. At 1M a deferred write with a kept index goes from 4.8e9 to 1.3e8 instructions (333.7 to 12.6 ms; held: 4.7e9 to 6.7e7), with
+   layout from 6.7e9 to 2.2e9 (528 to 224 ms), reads unchanged (3.5e5 instructions, 0.031 ms). Per-access cost (native, K = 1 024
+   against flat, instructions per operation): scans +20 % (nodes) and +69 % (edges), random probes +14 % to +21 %, id seek +5 %,
+   expansion +2 %, index build +5 %; K = 256, 1 024 and 4 096 are within 1 % in instructions and inside the noise in time, so **K stays
+   1 024** (decision B). In WASM (measured up to 300k leaves; 1M does not fit the address space) expansions cost 14 % to 31 % more chunked, property probes 9 % to 36 %; flat WASM scans came out slower than chunked ones in every run, which the driver does not explain; decision F (accept) is
+   confirmed for native, and an unchunked WASM variant (section 10, decision 6) is recommended against, for the owner to settle. Gates held:
+   query answers identical with and without chunks (oracle cases, random graphs across chunk borders, carried-index twin, session
+   stream against the copying path and the whole-graph path), 15 default fingerprints identical (load 9), platform parity 88 of 88.
+   Still flat: writes that fall back to the whole-graph restriction (declined shapes), `diff`, `content` exports. Removals unmeasured.
 4. **(d3) Id tables and tombstones:** the tail compaction rule, removals without renumbering, `GraphIds` by stamp. Gate: id-table tests,
    removal twin tests, bounded growth of a table over many writes.
 5. **(d4) Incremental validity:** `validate` off the write path (11.5), the assertion in every twin test. Gate: refusals identical (messages,

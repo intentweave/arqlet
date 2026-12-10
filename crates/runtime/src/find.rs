@@ -4,7 +4,7 @@
 use crate::guard::{ReadBudget, Steps};
 use crate::reads::Reads;
 use crate::trace::{answered, kept_reads, navigable, reads_apply, CacheRef, ViewMap};
-use arqlet_model::{FindAnswer, FindMatch, Snapshot};
+use arqlet_model::{FindAnswer, FindMatch, GraphRead, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,12 +51,11 @@ fn demand_of(
                 .map_err(|_| "Find nodeKinds must be a list of node kinds")?,
         ),
     };
-    let graph = snapshot.whole_graph();
+    let graph = snapshot.whole_ref();
     let in_scope = |kind: &str| kinds.as_ref().is_none_or(|k| k.contains(kind));
-    let scope = graph.nodes.iter().filter(|n| in_scope(&n.kind)).count() as u64;
+    let scope = graph.node_iter().filter(|n| in_scope(&n.kind)).count() as u64;
     let missing: Vec<String> = graph
-        .nodes
-        .iter()
+        .node_iter()
         .filter(|n| in_scope(&n.kind) && !content.known(true, &n.id, &n.kind, key))
         .map(|n| n.id.clone())
         .collect();
@@ -378,7 +377,7 @@ fn find_answer_kept(
     let in_scope = |p: u32| {
         kinds
             .as_ref()
-            .is_none_or(|k| k.contains(&graph.nodes[p as usize].kind))
+            .is_none_or(|k| k.contains(&graph.node(p as usize).kind))
     };
     // Ranked as (rank, label in lower case, position); the id breaks the ties as the whole-graph path's tuple does (ids are unique here).
     let mut found: Vec<(u8, String, u32)> = Vec::new();
@@ -387,7 +386,7 @@ fn find_answer_kept(
             // By run of equal values of the index: a value is ranked once, and every node of a matching run is a match.
             let side = content.side(true);
             let value_rank = |p: u32| -> Option<u8> {
-                let value = side.value(&graph.nodes[p as usize].id, key)?;
+                let value = side.value(&graph.node(p as usize).id, key)?;
                 rank(&searchable(&value)?, &query)
             };
             let list = &order.order;
@@ -411,7 +410,7 @@ fn find_answer_kept(
                         None => value_rank(p),
                     };
                     if let Some(best) = best {
-                        found.push((best, graph.nodes[p as usize].label.to_lowercase(), p));
+                        found.push((best, graph.node(p as usize).label.to_lowercase(), p));
                     }
                 }
                 i = j;
@@ -419,7 +418,7 @@ fn find_answer_kept(
         }
         (Some(key), None) => {
             let side = content.side(true);
-            for (p, n) in graph.nodes.iter().enumerate() {
+            for (p, n) in graph.node_iter().enumerate() {
                 if !steps.spend(1) {
                     break;
                 }
@@ -438,7 +437,7 @@ fn find_answer_kept(
             }
         }
         (None, _) => {
-            for (p, n) in graph.nodes.iter().enumerate() {
+            for (p, n) in graph.node_iter().enumerate() {
                 if !steps.spend(1) {
                     break;
                 }
@@ -455,7 +454,7 @@ fn find_answer_kept(
         }
     }
     let by = |a: &(u8, String, u32), b: &(u8, String, u32)| {
-        (a.0, &a.1, &graph.nodes[a.2 as usize].id).cmp(&(b.0, &b.1, &graph.nodes[b.2 as usize].id))
+        (a.0, &a.1, &graph.node(a.2 as usize).id).cmp(&(b.0, &b.1, &graph.node(b.2 as usize).id))
     };
     let total = found.len();
     if found.len() > limit {
@@ -471,7 +470,7 @@ fn find_answer_kept(
     let matches = found
         .into_iter()
         .map(|(_, _, p)| {
-            let n = &graph.nodes[p as usize];
+            let n = &graph.node(p as usize);
             FindMatch {
                 id: n.id.clone(),
                 label: n.label.clone(),

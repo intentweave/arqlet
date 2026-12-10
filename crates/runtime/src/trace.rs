@@ -3,7 +3,7 @@
 //! the collapsed container it is in), the routes that carry the path's edges, and how far every visible node is from the
 //! path, so that a renderer can highlight the path and fade the rest. Read only: the snapshot is not changed.
 use crate::structured;
-use arqlet_model::{NeighbourhoodAnswer, Snapshot, TraceAnswer, VisibleParts};
+use arqlet_model::{GraphRead, NeighbourhoodAnswer, Snapshot, TraceAnswer, VisibleParts};
 use arqlet_view::{
     neighbourhood, neighbourhood_bounded, trace_along, trace_along_bounded, Bound, Reach, TraceMode,
 };
@@ -78,8 +78,6 @@ fn trace_answer_with(
     };
     let kinds = edge_kinds_of(v, "Trace")?;
     let follow = |e: &arqlet_model::Edge| kinds.as_ref().is_none_or(|k| k.contains(&e.kind));
-    let navigable = navigable(snapshot);
-    let canonical = navigable.as_ref();
     let reads = kept_reads(snapshot, cache);
     // Provisional (#353): the work budget (`maxSteps`, `overBudget`) and the cancel flag of the call.
     let budget = crate::guard::ReadBudget::of(v, "Trace")?;
@@ -99,7 +97,8 @@ fn trace_answer_with(
             (found, mapped)
         }
         None => {
-            let found = trace_along_bounded(canonical, from, to, mode, follow, &bound)?;
+            let navigable = navigable(snapshot);
+            let found = trace_along_bounded(navigable.as_ref(), from, to, mode, follow, &bound)?;
             if found.1.is_some() && !budget.partial {
                 return Err(budget.error("Trace", found.1.map_or(0, |c| c.steps)));
             }
@@ -205,7 +204,7 @@ pub(crate) fn shared_ready(snapshot: &Snapshot, cache: &crate::query::QueryCache
 /// says: the graph has no buses given as data, and the options can be read (`reads::options_readable`).
 pub(crate) fn reads_apply(snapshot: &Snapshot) -> bool {
     crate::reads::options_readable(&snapshot.options)
-        && matches!(navigable(snapshot), std::borrow::Cow::Borrowed(_))
+        && !arqlet_layout::has_bus_nodes(snapshot.whole_ref().buses())
 }
 
 /// Provisional: how the current view shows the source graph: the visible box of every node (itself, or the outermost
@@ -269,8 +268,8 @@ impl ViewKey {
                 .source_graph
                 .as_ref()
                 .map_or(0, |a| std::sync::Arc::as_ptr(a) as usize as u64),
-            n(snapshot.graph.nodes.len()),
-            n(snapshot.graph.edges.len()),
+            n(snapshot.graph.node_count()),
+            n(snapshot.graph.edge_count()),
             n(snapshot.graph.buses.len()),
             n(snapshot.boxes.len()),
             n(snapshot.routes.len()),
@@ -530,7 +529,7 @@ impl<'a> ViewMap<'a> {
     pub(crate) fn up<'s>(&'s self, id: &'s str) -> impl Iterator<Item = &'s str> + 's {
         let bound = match &self.parent {
             Parents::Map(m) => m.len(),
-            Parents::Kept(r) => r.graph.nodes.len(),
+            Parents::Kept(r) => r.graph.node_count(),
         };
         let mut at = Some(id);
         let mut taken = 0usize;
@@ -752,8 +751,6 @@ fn neighbourhood_answer_with(
     };
     let kinds = edge_kinds_of(v, "Neighbourhood")?;
     let follow = |e: &arqlet_model::Edge| kinds.as_ref().is_none_or(|k| k.contains(&e.kind));
-    let navigable = navigable(snapshot);
-    let canonical = navigable.as_ref();
     // The structures of the session, when this view's graph is the source's (no buses as nodes, no derived structure).
     let reads = kept_reads(snapshot, cache);
     // Provisional (#353): the work budget (`maxSteps`, `overBudget`) and the cancel flag of the call, asked between the levels.
@@ -772,7 +769,10 @@ fn neighbourhood_answer_with(
             (found, nodes, routes, distance)
         }
         None => {
-            let found = neighbourhood_bounded(canonical, &starts, hops, reach, follow, &bound)?;
+            // Only this path makes the graph the whole-graph functions read (#521, d2: the kept path reads the chunks in place).
+            let navigable = navigable(snapshot);
+            let found =
+                neighbourhood_bounded(navigable.as_ref(), &starts, hops, reach, follow, &bound)?;
             let (nodes, routes, distance) =
                 on_view(snapshot, &found.0.nodes, &found.0.edges, &kinds)?;
             (found, nodes, routes, distance)

@@ -2,6 +2,8 @@
 pub mod chunked;
 pub mod source;
 pub use source::SourceGraph;
+pub mod read;
+pub use read::{GraphRead, GraphRef, Whole};
 pub mod clock;
 pub mod detail;
 pub mod grouping;
@@ -708,6 +710,24 @@ impl Snapshot {
         match self.full_graph.as_ref() {
             Some(full) => Some(full.flat()),
             None => self.source_graph.as_ref(),
+        }
+    }
+
+    /// Provisional (#521, d2): the whole graph as a shared handle, flat or chunked, without making the flat form of a chunked one
+    /// (`whole_arc` does). What a reader of nodes and edges by position takes (the query store).
+    pub fn whole(&self) -> Option<Whole> {
+        match self.full_graph.as_ref() {
+            Some(full) => Some(Whole::Chunked(full.clone())),
+            None => self.source_graph.clone().map(Whole::Flat),
+        }
+    }
+
+    /// `whole_graph` borrowed as either kind, with no flat form made (see `whole`).
+    pub fn whole_ref(&self) -> GraphRef<'_> {
+        match (self.full_graph.as_ref(), self.source_graph.as_ref()) {
+            (Some(full), _) => GraphRef::Chunked(full),
+            (None, Some(source)) => GraphRef::Flat(source),
+            (None, None) => GraphRef::Flat(&self.graph),
         }
     }
 

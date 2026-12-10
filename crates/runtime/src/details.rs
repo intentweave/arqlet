@@ -6,7 +6,9 @@ use crate::guard::Steps;
 use crate::reads::Reads;
 use crate::trace::{answered, kept_reads, navigable, CacheRef, ViewMap};
 use arqlet_model::math::PortableMath;
-use arqlet_model::{DetailsAnswer, EdgeDetails, LineDetails, NodeDetails, Rect, Snapshot};
+use arqlet_model::{
+    DetailsAnswer, EdgeDetails, GraphRead, LineDetails, NodeDetails, Rect, Snapshot,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -97,11 +99,11 @@ fn demand_of(
     let missing = |nodes: bool, id: &str| loaded.is_some_and(|l| !l.row_loaded(nodes, id));
     let has_node = |id: &str| match reads {
         Some(r) => r.node(id).is_some(),
-        None => graph.nodes.iter().any(|n| n.id == id),
+        None => graph.node_iter().any(|n| n.id == id),
     };
     let has_edge = |id: &str| match reads {
         Some(r) => r.edge(id).is_some(),
-        None => graph.edges.iter().any(|e| e.id == id),
+        None => graph.edge_iter().any(|e| e.id == id),
     };
     if let Some(id) = v["nodeId"].as_str() {
         if has_node(id) && missing(true, id) {
@@ -162,17 +164,28 @@ fn details_answer_with(
     // one step each; a cut answer has the counts so far. The cancel flag is looked at in the same loops.
     let budget = crate::guard::ReadBudget::of(v, "Details")?;
     let steps = Steps::new(budget);
-    let navigable = navigable(snapshot);
-    let canonical = navigable.as_ref();
+    // The whole-graph functions need the graph (with buses as nodes); a read from the session's structures reads the chunks in
+    // place and never makes it (#521, d2).
+    let navigable = reads.is_none().then(|| navigable(snapshot));
+    let canonical: Option<&arqlet_model::Graph> = navigable.as_ref().map(|n| n.as_ref());
     let map = match reads {
         Some(reads) => ViewMap::kept(snapshot, reads)?,
-        None => ViewMap::new(snapshot, canonical)?,
+        None => ViewMap::new(
+            snapshot,
+            canonical.expect("the graph of a whole-graph read"),
+        )?,
     };
     let mut answer = DetailsAnswer::default();
     if let Some(id) = node_id {
         let mut node = match reads {
             Some(reads) => node_details_kept(snapshot, reads, &map, id, &steps)?,
-            None => node_details(snapshot, canonical, &map, id, &steps)?,
+            None => node_details(
+                snapshot,
+                canonical.expect("the graph of a whole-graph read"),
+                &map,
+                id,
+                &steps,
+            )?,
         };
         if let Some(properties) = content.and_then(|c| c.node(id)) {
             node.properties = properties;
@@ -181,8 +194,12 @@ fn details_answer_with(
     }
     if let Some(id) = edge_id {
         let edge = match reads {
-            Some(reads) => reads.edge(id).map(|e| &reads.graph.edges[e]),
-            None => canonical.edges.iter().find(|e| e.id == id),
+            Some(reads) => reads.edge(id).map(|e| reads.graph.edge(e)),
+            None => canonical
+                .expect("the graph of a whole-graph read")
+                .edges
+                .iter()
+                .find(|e| e.id == id),
         };
         let carried = edge.and_then(|_| map.route_of(id, &None));
         answer.edge = edge.map(|e| EdgeDetails {
@@ -223,7 +240,7 @@ fn node_details_kept(
     let at = reads
         .node(id)
         .ok_or_else(|| format!("Unknown node: {id}"))?;
-    let node = &reads.graph.nodes[at as usize];
+    let node = reads.graph.node(at as usize);
     let (incoming, outgoing) = reads.degree(at);
     let shown_as = map.owner(id);
     let bounds = shown_as.as_deref().and_then(|s| absolute(snapshot, s));
@@ -393,7 +410,7 @@ fn absolute(snapshot: &Snapshot, id: &str) -> Option<Rect> {
 
 fn route_details(
     snapshot: &Snapshot,
-    canonical: &arqlet_model::Graph,
+    canonical: Option<&arqlet_model::Graph>,
     map: &ViewMap,
     id: &str,
     limit: usize,
@@ -402,8 +419,12 @@ fn route_details(
 ) -> Option<LineDetails> {
     let route = snapshot.routes.iter().find(|r| r.id == id);
     let source_edge = |id: &str| match reads {
-        Some(reads) => reads.edge(id).map(|e| &reads.graph.edges[e]),
-        None => canonical.edges.iter().find(|e| e.id == id),
+        Some(reads) => reads.edge(id).map(|e| reads.graph.edge(e)),
+        None => canonical
+            .expect("the graph of a whole-graph read")
+            .edges
+            .iter()
+            .find(|e| e.id == id),
     };
     let (source, target) = map.drawn.get(id).cloned().or_else(|| {
         // A line without a drawn edge of its id (a hub stub): the ends of the source edge as the view shows them.
@@ -444,7 +465,11 @@ fn route_details(
     // The edges a line carries have an end in the box of each of its ends (or are the line's own edge): of the whole list, only
     // those at the nodes of these boxes are asked (#352), in the list's order.
     let candidates: Vec<&arqlet_model::Edge> = match reads {
-        None => canonical.edges.iter().collect(),
+        None => canonical
+            .expect("the graph of a whole-graph read")
+            .edges
+            .iter()
+            .collect(),
         Some(reads) => {
             let lifted = snapshot.options.lifts_edges();
             let mut at: Vec<u32> = map.region(reads, &source, lifted);
@@ -453,7 +478,7 @@ fn route_details(
             edges.extend(reads.edge(id));
             edges.sort_unstable();
             edges.dedup();
-            edges.into_iter().map(|e| &reads.graph.edges[e]).collect()
+            edges.into_iter().map(|e| reads.graph.edge(e)).collect()
         }
     };
     for e in candidates {

@@ -858,6 +858,14 @@ pub fn apply_bus_lines(snapshot: &mut Snapshot) {
     bus_line::collapse_snapshot(snapshot);
 }
 
+/// Provisional (buses as data): whether `with_bus_nodes` would make nodes of these buses (some bus is given as members only). A
+/// read of a graph that has none can read it in place, the chunks of a bounded session included.
+pub fn has_bus_nodes(buses: &[arqlet_model::Bus]) -> bool {
+    buses
+        .iter()
+        .any(|b| !b.taps.is_empty() && b.edges.is_empty())
+}
+
 /// Provisional (buses as data): a graph whose buses are given as members (`Bus::taps`, no node of their own) with every
 /// such bus as a node of shape `busLine` and one edge per tap, as the layout sees it, so that queries on the graph
 /// (`trace`, `neighbourhood`) cross a bus as a shared medium. `None` without such a bus.

@@ -11,7 +11,7 @@
 //! and an answer carries is unchanged, byte for byte.
 use crate::property_columns::Side;
 pub use crate::property_columns::{Cell, Kind, Properties};
-use arqlet_model::Graph;
+use arqlet_model::{Graph, GraphRead};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
@@ -51,6 +51,15 @@ impl Positions for Graph {
     }
     fn edge_id(&self, at: usize) -> &str {
         self.edges[at].id.as_str()
+    }
+}
+
+impl Positions for arqlet_model::GraphRef<'_> {
+    fn node_id(&self, at: usize) -> &str {
+        arqlet_model::GraphRef::node(*self, at).id.as_str()
+    }
+    fn edge_id(&self, at: usize) -> &str {
+        arqlet_model::GraphRef::edge(*self, at).id.as_str()
     }
 }
 
@@ -327,7 +336,11 @@ impl Loaded {
 
     /// Reads a `loaded` description: `{columns: [{on, key, kinds | ids}], rows: {nodes: [id], edges: [id]}}`, marks it, and
     /// reports whether it said `complete: true`.
-    pub fn mark(&mut self, v: &Value, graph: Option<&Graph>) -> Result<(), String> {
+    pub fn mark(
+        &mut self,
+        v: &Value,
+        graph: Option<arqlet_model::GraphRef<'_>>,
+    ) -> Result<(), String> {
         let strings = |x: &Value, what: &str| -> Result<Vec<String>, String> {
             x.as_array()
                 .ok_or_else(|| format!("loaded {what} must be a list of strings"))?
@@ -367,14 +380,12 @@ impl Loaded {
                                 match graph {
                                     Some(g) => {
                                         let of_kind: BTreeSet<&str> = if nodes {
-                                            g.nodes
-                                                .iter()
+                                            g.node_iter()
                                                 .filter(|n| kinds.contains(&n.kind))
                                                 .map(|n| n.id.as_str())
                                                 .collect()
                                         } else {
-                                            g.edges
-                                                .iter()
+                                            g.edge_iter()
                                                 .filter(|e| kinds.contains(&e.kind))
                                                 .map(|e| e.id.as_str())
                                                 .collect()
@@ -768,7 +779,11 @@ impl Content {
     }
 
     /// What happens to the marks: the new ones, or an error of the `loaded` description. Independent of the properties.
-    fn marks(&self, v: &Value, graph: Option<&Graph>) -> Result<Option<Arc<Loaded>>, String> {
+    fn marks(
+        &self,
+        v: &Value,
+        graph: Option<arqlet_model::GraphRef<'_>>,
+    ) -> Result<Option<Arc<Loaded>>, String> {
         // Shared with `self` (an `Arc` count) unless a mark changes: copy on write.
         let mut loaded = self.loaded.clone();
         if v.get("clear").and_then(Value::as_bool) == Some(true) && loaded.is_some() {
@@ -796,7 +811,11 @@ impl Content {
     /// Changes the properties as the request says (`clear`, `dropKeys`, `set`, `unset`, in that order). Whether anything
     /// changed. Fails only where `check` could not tell beforehand. `track` is the source graph and its id tables when the count
     /// of ids with content that the graph lacks is to follow the change (otherwise that count is forgotten).
-    fn run(&mut self, v: &Value, track: Option<(&Graph, &GraphIds)>) -> Result<bool, String> {
+    fn run(
+        &mut self,
+        v: &Value,
+        track: Option<(arqlet_model::GraphRef<'_>, &GraphIds)>,
+    ) -> Result<bool, String> {
         // The count as of now, for the graph being tracked, as signed numbers (a change lowers it before it raises it).
         let mut counts: Option<[isize; 2]> = track
             .and_then(|(_, ids)| self.unknown.get(ids))
@@ -814,7 +833,7 @@ impl Content {
         // What `set` and `unset` do to the count: an id that gains or loses its row, and the graph does not have it.
         let mut note = |nodes: bool, id: &str, alive: bool| {
             if let (Some(c), Some((graph, ids))) = (counts.as_mut(), track) {
-                if !ids.has(nodes, graph, id) {
+                if !ids.has(nodes, &graph, id) {
                     c[usize::from(!nodes)] += if alive { 1 } else { -1 };
                 }
             }
@@ -935,7 +954,7 @@ impl Content {
     pub fn apply(
         &mut self,
         v: &Value,
-        graph: Option<&Graph>,
+        graph: Option<arqlet_model::GraphRef<'_>>,
         ids: Option<&GraphIds>,
     ) -> Result<Value, String> {
         let track = graph.zip(ids);
@@ -976,7 +995,11 @@ impl Content {
 
     /// The revision and the counts: ids with properties, keys, and ids the structure does not have (kept, counted). With the
     /// id tables of the graph the count of those ids is kept (and made once, here, when it is not known for this graph).
-    pub fn summary(&mut self, graph: Option<&Graph>, ids: Option<&GraphIds>) -> Value {
+    pub fn summary(
+        &mut self,
+        graph: Option<arqlet_model::GraphRef<'_>>,
+        ids: Option<&GraphIds>,
+    ) -> Value {
         let (unknown_nodes, unknown_edges) = match (graph, ids) {
             (None, _) => (0, 0),
             (Some(g), Some(ids)) => match self.unknown.get(ids) {
@@ -985,7 +1008,7 @@ impl Content {
                     let count = |nodes: bool| {
                         self.side(nodes)
                             .ids()
-                            .filter(|id| !ids.has(nodes, g, id))
+                            .filter(|id| !ids.has(nodes, &g, id))
                             .count()
                     };
                     let counts = (count(true), count(false));
@@ -996,9 +1019,9 @@ impl Content {
             (Some(g), None) => {
                 // Without tables: a set of the graph's ids, looked up only.
                 let node_ids: std::collections::HashSet<&str> =
-                    g.nodes.iter().map(|n| n.id.as_str()).collect();
+                    g.node_iter().map(|n| n.id.as_str()).collect();
                 let edge_ids: std::collections::HashSet<&str> =
-                    g.edges.iter().map(|e| e.id.as_str()).collect();
+                    g.edge_iter().map(|e| e.id.as_str()).collect();
                 (
                     self.nodes.ids().filter(|id| !node_ids.contains(id)).count(),
                     self.edges.ids().filter(|id| !edge_ids.contains(id)).count(),

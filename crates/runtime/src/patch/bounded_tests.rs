@@ -269,6 +269,120 @@ fn writes_beside_a_held_revision_answer_as_the_copying_path_and_leave_it_alone()
     }
 }
 
+/// The reads that go through the kept query index.
+fn reads(rng: &mut Rng, n: usize) -> Vec<Value> {
+    let node = |rng: &mut Rng| format!("n{}", rng.below(n));
+    vec![
+        json!({"op": "neighbourhood", "nodeId": node(rng), "hops": 2}),
+        json!({"op": "details", "nodeId": node(rng)}),
+        json!({"op": "find", "text": "fn 1"}),
+        json!({"op": "neighbourhood", "nodeId": format!("r{}", rng.below(4)), "hops": 1}),
+    ]
+}
+
+/// (#521, d2) A session that keeps its query index reads the chunks of the whole graph in place and carries the index over every
+/// write, with more nodes and edges than one chunk holds (so reads and carries cross chunk borders). Its reads are the whole-graph
+/// path's (`read_whole_graph`, over the flat form) and the copying session's, request by request; the carried index and the row maps
+/// are a fresh build's after every write (`verify_query_index`: read in the chunks and in the flat form); and most writes leave no
+/// flat form of the new revision behind (the clean shapes: see the next test, which is strict).
+#[test]
+fn a_kept_query_index_follows_writes_over_chunks_without_the_flat_form() {
+    let (mut free, mut applied) = (0usize, 0usize);
+    for seed in 1..=3u64 {
+        let n = 1400;
+        let mut fast = session(n, 20, seed);
+        let mut whole = session(n, 20, seed);
+        let mut rng = Rng(seed * 6007);
+        let first = reads(&mut rng, n);
+        for r in &first {
+            assert_eq!(fast.run_value(r), run_whole(&mut whole, r));
+        }
+        let chunks = fast.snapshot().unwrap().full_graph.as_ref().unwrap();
+        assert!(chunks.nodes().chunk_count() >= 2 && chunks.edges().chunk_count() >= 3);
+        for step in 0..45 {
+            let request = write(&mut rng, step, n);
+            let revision = fast.snapshot().unwrap().revision;
+            let a = fast.run_value(&request);
+            let b = run_whole(&mut whole, &request);
+            assert_eq!(a, b, "seed {seed} step {step}: {request}");
+            // Applied writes only (a refused one leaves the revision, which an earlier read may have flattened).
+            if a["ok"] == true && fast.snapshot().unwrap().revision != revision {
+                applied += 1;
+                free += usize::from(
+                    !fast
+                        .snapshot()
+                        .unwrap()
+                        .full_graph
+                        .as_ref()
+                        .unwrap()
+                        .has_flat(),
+                );
+            }
+            // The reads' own fields (what a read names), not the layout's marks, which a deferred write leaves unmade.
+            let strip = |mut v: Value| {
+                for key in ["laidOut", "layoutState"] {
+                    v.as_object_mut().map(|o| o.remove(key));
+                }
+                v
+            };
+            for read in reads(&mut rng, n) {
+                let a = strip(fast.run_value(&read));
+                assert_eq!(
+                    a,
+                    strip(run_whole(&mut whole, &read)),
+                    "seed {seed} step {step}: {read}"
+                );
+                assert_eq!(
+                    a,
+                    strip(fast.read_whole_graph(&read)),
+                    "seed {seed} step {step}: {read} against the whole-graph path"
+                );
+            }
+            fast.verify_query_index()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {request}"));
+        }
+        assert_eq!(state(&mut fast), state(&mut whole), "seed {seed}");
+    }
+    // The writes that fall back to the whole-graph restriction (declined shapes) make the flat form; the in-place ones do not.
+    assert!(
+        free * 3 > applied,
+        "the in-place writes made no flat form: {free} of {applied}"
+    );
+}
+
+/// (#521, d2) The gate of d1 that was open: with a kept query index, a clean write (deferred or laid out) of a bounded session
+/// reads and carries over the chunks and never makes the flat form of the whole graph; the reads between the writes do not either.
+#[test]
+fn clean_writes_with_a_kept_query_index_never_make_the_flat_form() {
+    for defer in ["defer", "now"] {
+        let n = 1400;
+        let mut s = session(n, 20, 5);
+        let read = |i: usize| json!({"op": "neighbourhood", "nodeId": format!("n{}", (i * 37) % n), "hops": 2});
+        assert_eq!(s.run_value(&read(0))["ok"], true);
+        // One write first: the session then holds what the next writes refresh the view from.
+        let warm = json!({"op": "patch", "layout": defer, "scene": false, "patch": {"nodes": [{"id": "wm", "kind": "fn", "label": "w", "parentId": "r0"}]}});
+        assert_eq!(s.run_value(&warm)["ok"], true);
+        assert_eq!(s.run_value(&read(1))["ok"], true);
+        let before = s.snapshot_ref().unwrap().revision;
+        for i in 0..30usize {
+            let request = json!({"op": "patch", "layout": defer, "scene": false, "patch": {
+                "nodes": [{"id": format!("w{i}"), "kind": "fn", "label": "w", "parentId": format!("r{}", i % 4)}],
+                "edges": [{"id": format!("we{i}"), "kind": "calls", "source": format!("n{}", i * 11), "target": format!("w{i}")}]}});
+            assert_eq!(s.run_value(&request)["ok"], true, "{request}");
+            let full = s.snapshot_ref().unwrap().full_graph.clone().unwrap();
+            assert!(!full.has_flat(), "{defer} write {i} made the flat form");
+            assert_eq!(s.run_value(&read(i + 1))["ok"], true);
+            let full = s.snapshot_ref().unwrap().full_graph.clone().unwrap();
+            assert!(
+                !full.has_flat(),
+                "{defer}: the read after write {i} made it"
+            );
+        }
+        assert!(s.snapshot_ref().unwrap().revision > before);
+        s.verify_query_index().unwrap();
+    }
+}
+
 /// The write the tests below make: a node under a container and an edge to it.
 fn small() -> Value {
     json!({"nodes": [{"id": "w1", "kind": "fn", "label": "w", "parentId": "r0"}],
