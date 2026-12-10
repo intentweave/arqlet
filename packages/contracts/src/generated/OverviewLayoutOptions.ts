@@ -3,6 +3,7 @@ import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { GroupPaths } from "./GroupPaths";
 import type { OverviewContainment } from "./OverviewContainment";
+import type { OverviewReferenceEdges } from "./OverviewReferenceEdges";
 
 /**
  * Provisional: the layout options of an overview (defaults in brackets).
@@ -74,4 +75,9 @@ communityResolution?: number,
  * no container into communities; `{split: N}` divides a container with more than N children; a graph without any
  * containment is divided as `communities` says. `false` is the default (omitted).
  */
-containment?: OverviewContainment, };
+containment?: OverviewContainment,
+/**
+ * Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
+ * once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
+ */
+referenceEdges?: OverviewReferenceEdges, };

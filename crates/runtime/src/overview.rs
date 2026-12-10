@@ -74,6 +74,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             "containment" => {
                 containment_option(value)?;
             }
+            // Provisional (#464, ADR 0034 section 15): read by `build_base` (it needs the groups).
+            "referenceEdges" => {
+                reference_edges_option(value)?;
+            }
             "chains" => {
                 options.chains = value
                     .as_bool()
@@ -481,11 +485,8 @@ const FOCUS_NEIGHBOURS: bool = true;
 fn focus_of(v: &Value) -> Result<Option<String>, String> {
     match v.get("focus") {
         None | Some(Value::Null) => Ok(None),
-        // A reference (ADR 0034, #376) stands for its node: the focus is the node.
-        Some(Value::String(id)) => Ok(Some(
-            arqlet_layout::communities::parse_reference(id)
-                .map_or_else(|| id.clone(), |(_, node)| node),
-        )),
+        // Provisional (#464, ADR 0034 section 15): a reference's id anchors that reference's place (before, the node's primary).
+        Some(Value::String(id)) => Ok(Some(id.clone())),
         Some(_) => Err("Overview focus must be a node id".into()),
     }
 }
@@ -1094,7 +1095,28 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         key["containment"] = json!(true);
         key["split"] = json!(containment_split_of(v));
     }
+    // Provisional (#464): only a lens with attributed reference edges has this key.
+    if reference_edges_of(v) {
+        key["referenceEdges"] = json!("attributed");
+    }
     key
+}
+
+/// Provisional (#464, ADR 0034 section 15): reads the option `referenceEdges`: `"none"` (false here) or `"attributed"` (true).
+fn reference_edges_option(value: &Value) -> Result<bool, String> {
+    match value.as_str() {
+        Some("none") => Ok(false),
+        Some("attributed") => Ok(true),
+        _ => Err("Overview option referenceEdges must be \"none\" or \"attributed\"".into()),
+    }
+}
+
+/// Whether the request attributes edges to references (`options.referenceEdges: "attributed"`; read from a request `options_of` accepted).
+fn reference_edges_of(v: &Value) -> bool {
+    v["options"]
+        .get("referenceEdges")
+        .and_then(|r| reference_edges_option(r).ok())
+        .unwrap_or(false)
 }
 
 /// Provisional (#530, ADR 0034 section 13): whether the request asks for the containment mode (`options.containment`: `true` or `{split}`).
@@ -1221,6 +1243,8 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
             .collect()
     };
     // Multiple membership (ADR 0034, #376): the first path of a list is the primary place, the others are references.
+    let attribute = reference_edges_of(v);
+    let mut any_list = false;
     let mut groups: BTreeMap<String, Vec<arqlet_layout::communities::GroupStep>> = BTreeMap::new();
     let mut others: BTreeMap<String, Vec<Vec<arqlet_layout::communities::GroupStep>>> =
         BTreeMap::new();
@@ -1230,6 +1254,7 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
                 groups.insert(node, steps(path));
             }
             arqlet_model::GroupPaths::Several(mut paths) => {
+                any_list = true;
                 if paths.is_empty() {
                     continue;
                 }
@@ -1240,6 +1265,13 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
                 }
             }
         }
+    }
+    // Provisional (#464): `referenceEdges` without a list of paths would do nothing and is likely a mistake.
+    if attribute && !any_list {
+        return Err(
+            "Overview option referenceEdges: \"attributed\" needs a list of paths in groups (a node in several groups)"
+                .into(),
+        );
     }
     let compress = v["options"]
         .get("compressGroups")
@@ -1255,6 +1287,7 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
         &groups,
         &others,
         compress,
+        attribute,
     )?;
     // The groups are in the graph now: do not hold them through the clustering (#488).
     drop((groups, others));
@@ -1263,7 +1296,8 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     let mut h = overview::hierarchy(&with_groups);
     arqlet_model::clock::mark("hierBase", t_base);
     let t_share = arqlet_model::clock::now();
-    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph));
+    // Attributed edges are the groups' own (their ends moved onto references): the graph's edge list is not shared then.
+    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph).filter(|_| !attribute));
     arqlet_model::clock::mark("hierShare", t_share);
     Ok(Base {
         grouped: std::sync::Arc::new(grouped),
@@ -1304,6 +1338,10 @@ fn hierarchy_of(
     // Provisional (#530): the containment mode is part of the lens's key (a plain lens keeps its key).
     if containment_of(v) {
         base_key_value["containment"] = json!(true);
+    }
+    // Provisional (#464): attribution changes the base's edges, so it is part of the lens's base key.
+    if reference_edges_of(v) {
+        base_key_value["referenceEdges"] = json!("attributed");
     }
     let base_key = base_key_value.to_string();
     let base = match derived.base(&base_key) {
@@ -1641,6 +1679,11 @@ fn lay_out(
         _ => (None, None),
     };
     let references = references_of(h, &kinds, &kind);
+    // Only a lens that asks for attributed edges says how many of its nodes are references: other answers stay as they were.
+    let reference_count = references
+        .as_ref()
+        .filter(|_| reference_edges_of(v))
+        .map(|r| count(r.reference.len()));
     let ignored_samples = ignored_samples_of(v)?;
     let mut overview = Overview {
         schema_version: 1,
@@ -1693,6 +1736,7 @@ fn lay_out(
             edges: count(h.edges.len()),
             unresolved_edges: count(graph.edge_count() - h.edges.len()),
             overlaps: count(o.overlaps),
+            references: reference_count,
         },
         edge_kinds,
         edge_kind,

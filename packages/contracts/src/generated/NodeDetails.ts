@@ -36,4 +36,9 @@ properties?: Record<string, unknown>,
  * containment of the source. Omitted when empty — always under the default priority — so a typed host built before
  * it keeps deserializing the answer.
  */
-groupings?: Array<NodeGrouping>, };
+groupings?: Array<NodeGrouping>,
+/**
+ * Provisional (#464, ADR 0034 section 15): on a lens view, the reference (`ref:<group>:<node>`) the read was asked about;
+ * `id` and the rest answer for its node. Omitted otherwise.
+ */
+place?: string, };

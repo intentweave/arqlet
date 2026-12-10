@@ -64,6 +64,8 @@ mod directions_first;
 mod division_clusters;
 #[path = "drag_region.rs"]
 mod drag_region;
+#[path = "edge_seek_bench.rs"]
+mod edge_seek_bench;
 #[path = "edge_weights.rs"]
 mod edge_weights;
 #[path = "edges_budget.rs"]
@@ -166,6 +168,8 @@ mod overview_leftovers;
 mod overview_lenses;
 #[path = "overview_naming.rs"]
 mod overview_naming;
+#[path = "overview_references.rs"]
+mod overview_references;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]

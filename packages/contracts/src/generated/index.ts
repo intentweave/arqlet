@@ -92,6 +92,7 @@ export * from './OverviewLayoutOptions';
 export * from './OverviewMovement';
 export * from './OverviewPlace';
 export * from './OverviewPositions';
+export * from './OverviewReferenceEdges';
 export * from './OverviewReferences';
 export * from './OverviewRepresentation';
 export * from './OverviewRequest';

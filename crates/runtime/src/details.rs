@@ -258,6 +258,7 @@ fn node_details_kept(
         outgoing,
         properties: BTreeMap::new(),
         groupings: Vec::new(),
+        place: None,
     })
 }
 
@@ -328,6 +329,7 @@ fn node_details(
         outgoing,
         properties: BTreeMap::new(),
         groupings: groupings(canonical, &snapshot.options.grouping_priority, &node.id),
+        place: None,
     })
 }
 

@@ -595,7 +595,7 @@ fn reference_ids_are_unambiguous() {
 }
 
 #[test]
-fn a_focus_on_a_reference_is_the_focus_on_its_node() {
+fn a_focus_on_a_reference_anchors_the_reference_not_its_node() {
     let lens = json!({"shared": {"groups": shared()}, "folders": {"groups": folders()}});
     let run = |focus: &str| {
         let mut s = OverviewSession::default();
@@ -612,5 +612,12 @@ fn a_focus_on_a_reference_is_the_focus_on_its_node() {
     };
     let by_node = run("a");
     assert_eq!(by_node["ok"], true, "{by_node}");
-    assert_eq!(run("ref:m\\:2:a"), by_node);
+    // Changed by #464 (accepted 2026-12-10): a reference's id anchors that reference's place, and the earlier overview (the folders)
+    // had none, so there is nothing to keep (it used to be read as the node).
+    let by_reference = run("ref:m\\:2:a");
+    assert_eq!(by_reference["ok"], false, "{by_reference}");
+    assert!(by_reference["error"]
+        .as_str()
+        .unwrap()
+        .contains("no earlier place"));
 }
