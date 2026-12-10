@@ -456,7 +456,11 @@ impl View {
     pub(super) fn lens_parts(&self, source: &Source) -> Value {
         let graph = source.graph();
         let mut parts = serde_json::Map::new();
-        for (name, bytes) in self.session.lens_heap_parts(Some(&graph)) {
+        let full = source
+            .owner
+            .snapshot_ref()
+            .and_then(|s| s.full_graph.as_ref());
+        for (name, bytes) in self.session.lens_heap_parts(Some(&graph), full) {
             parts.insert(name.into(), json!(bytes));
         }
         parts.insert(
@@ -486,7 +490,11 @@ impl View {
     /// The weight of what a lens view holds beside the source's graph.
     pub(super) fn lens_heap(&self, source: &Source) -> usize {
         let graph = source.graph();
-        self.session.heap_estimate_beside(Some(&graph))
+        let full = source
+            .owner
+            .snapshot_ref()
+            .and_then(|s| s.full_graph.as_ref());
+        self.session.heap_estimate_beside(Some(&graph), full)
             + self
                 .lens
                 .as_ref()

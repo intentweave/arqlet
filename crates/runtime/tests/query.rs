@@ -950,3 +950,113 @@ fn explain_and_the_budget_cover_the_path_operator() {
     let exact = ok(s.run_value(&json!({"op": "query", "query": q, "maxSteps": steps})));
     assert_eq!(exact["rows"], ran["rows"]);
 }
+
+/// #539: a pattern of one relationship that starts from nodes nobody anchors starts from the edges that the session's property
+/// index on the relationship's key names: the plan says so, the steps are a small multiple of the candidates, and the rows (and
+/// their order) are those of the scan (the same query with a condition no index serves).
+#[test]
+fn an_edge_pattern_of_a_session_starts_from_the_edge_seek() {
+    let n = 600usize;
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("l{i}")}))
+        .collect();
+    let edges: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({"id": format!("e{i}"), "kind": if i % 3 == 0 { "calls" } else { "uses" },
+                "source": format!("n{i}"), "target": format!("n{}", (i * 7 + 1) % n)})
+        })
+        .collect();
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": 1000, "scene": false})));
+    let content: serde_json::Map<String, Value> = (0..n)
+        .map(|i| {
+            (
+                format!("e{i}"),
+                json!({"since": i % 100, "tag": format!("t{}", i % 50)}),
+            )
+        })
+        .collect();
+    ok(s.run_value(&json!({"op": "payload", "set": {"edges": content}})));
+    let mut run = |q: &str| {
+        let a = ok(s.run_value(&json!({"op": "query", "query": q, "plan": true})));
+        (
+            a["steps"].as_u64().unwrap(),
+            a["rows"].clone(),
+            a["plan"].as_str().unwrap().to_string(),
+        )
+    };
+    // (seek query, the same rows by a condition that no index serves)
+    for (seek, scan, rows) in [
+        (
+            "MATCH (a)-[r {since: 7}]->(b) RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r]->(b) WHERE r.since + 0 = 7 RETURN a.id, r.id, b.id",
+            6,
+        ),
+        (
+            "MATCH (a)<-[r:calls {since: 9}]-(b) RETURN a.id, r.id, b.id",
+            "MATCH (a)<-[r:calls]-(b) WHERE r.since + 0 = 9 RETURN a.id, r.id, b.id",
+            2,
+        ),
+        (
+            "MATCH (a)-[r]-(b) WHERE r.since >= 98 RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r]-(b) WHERE r.since + 0 >= 98 RETURN a.id, r.id, b.id",
+            24,
+        ),
+        (
+            "MATCH (a)-[r]->(b) WHERE r.tag STARTS WITH 't4' RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r]->(b) WHERE left(r.tag, 2) = 't4' RETURN a.id, r.id, b.id",
+            132,
+        ),
+        (
+            "MATCH (a)-[r]->(b) WHERE r.since IN [1, 2] RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r]->(b) WHERE r.since + 0 IN [1, 2] RETURN a.id, r.id, b.id",
+            12,
+        ),
+    ] {
+        let (seek_steps, seek_rows, plan) = run(seek);
+        let (scan_steps, scan_rows, scan_plan) = run(scan);
+        assert_eq!(seek_rows, scan_rows, "{seek}");
+        assert_eq!(seek_rows.as_array().unwrap().len(), rows, "{seek}");
+        assert!(plan.contains("edge seek on"), "{seek}: {plan}");
+        assert!(!scan_plan.contains("edge seek"), "{scan}: {scan_plan}");
+        assert!(
+            seek_steps * 3 < scan_steps,
+            "{seek}: {seek_steps} steps against {scan_steps}"
+        );
+    }
+}
+
+/// #539: the property index of an edge key follows every change like the others: a kept store answers as a store built anew
+/// after edges are added, removed, moved and given other values.
+#[test]
+fn edge_seeks_of_a_kept_store_follow_every_change() {
+    let mut t = Twins::new(json!({"op": "import", "graph": graph(), "limit": 100, "scene": false}));
+    ok(t.both(&json!({"op": "payload", "set": {"edges": {"xa": {"since": 2024, "w": 1}, "ab": {"since": 2020, "w": 1}, "ghost": {"since": 1}}}})));
+    let ask = |t: &mut Twins| {
+        for q in [
+            "MATCH (a)-[r {since: 2024}]->(b) RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r {since: 2020}]-(b) RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r]->(b) WHERE r.since >= 2020 RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r]->(b) WHERE r.since < 2021 RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r {w: 1}]->(b) RETURN a.id, r.id, b.id",
+            "MATCH (a)-[r {since: 'x'}]->(b) RETURN r.id",
+            "MATCH (a)-[r {since: 1.5}]->(b) RETURN r.id",
+        ] {
+            let a = t.query(json!({"query": q}));
+            assert_eq!(a["ok"], true, "{a}");
+        }
+    };
+    ask(&mut t);
+    ok(t.both(&json!({"op": "patch", "scene": false, "patch": {"edges": [{"id": "bx", "kind": "calls", "source": "b", "target": "x"}]}})));
+    ok(t.both(&json!({"op": "payload", "set": {"edges": {"bx": {"since": 2024, "w": 2}}}})));
+    ask(&mut t);
+    ok(t.both(&json!({"op": "patch", "scene": false, "patch": {"removeEdges": ["xa"]}})));
+    ask(&mut t);
+    ok(t.both(&json!({"op": "payload", "set": {"edges": {"ab": {"since": 2025}}}})));
+    ask(&mut t);
+    // A value of another type in the column: no index, the scan answers.
+    ok(t.both(&json!({"op": "payload", "set": {"edges": {"bx": {"since": "late"}}}})));
+    ask(&mut t);
+    ok(t.both(&json!({"op": "import", "graph": graph(), "limit": 100, "scene": false})));
+    ask(&mut t);
+}

@@ -125,8 +125,9 @@ fn checked(query: &str) -> Result<HirQuery, QueryError> {
     checked_with(query, false)
 }
 
-/// [`checked`]; with `writes` the guard lets `CREATE`, `SET` and `DELETE` through (ADR 0039, step 1: only
-/// [`lower_write`] asks for it, and it refuses what it does not lower). `MERGE`, `REMOVE` and `FOREACH` stay refused.
+/// [`checked`]; with `writes` the guard lets `CREATE`, `SET`, `REMOVE` and `DELETE` through (ADR 0039, step 1: only
+/// [`lower_write`] asks for it, and it refuses what it does not lower). `REMOVE` of a property is a write since the addendum
+/// of ADR 0021 (writes); `MERGE` and `FOREACH` stay refused.
 fn checked_with(query: &str, writes: bool) -> Result<HirQuery, QueryError> {
     if query.len() > MAX_QUERY_BYTES {
         return Err(QueryError::unsupported(format!(
@@ -341,9 +342,9 @@ fn guard(tree: &SyntaxNode, writes: bool) -> Result<(), QueryError> {
 fn reject(element: &SyntaxElement, writes: bool) -> Option<String> {
     let kind = element.kind();
     let reason = match kind {
-        K::CREATE_CLAUSE | K::SET_CLAUSE | K::DELETE_CLAUSE if writes => return None,
-        K::MERGE_CLAUSE | K::REMOVE_CLAUSE | K::FOREACH_CLAUSE if writes => {
-            "MERGE, REMOVE and FOREACH are not part of step 1 of the writes (ADR 0039)"
+        K::CREATE_CLAUSE | K::SET_CLAUSE | K::REMOVE_CLAUSE | K::DELETE_CLAUSE if writes => return None,
+        K::MERGE_CLAUSE | K::FOREACH_CLAUSE if writes => {
+            "MERGE and FOREACH are not part of the writes built so far (ADR 0039)"
         }
         // Writes and administration: the first release only reads.
         K::CREATE_CLAUSE | K::MERGE_CLAUSE | K::SET_CLAUSE | K::DELETE_CLAUSE | K::REMOVE_CLAUSE | K::FOREACH_CLAUSE => {
@@ -399,6 +400,18 @@ fn reject(element: &SyntaxElement, writes: bool) -> Option<String> {
                 .map(|c| c.text().to_string())
                 .unwrap_or_default();
             if FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name.trim())) {
+                return None;
+            }
+            // `all(x IN list WHERE pred)` and its kin (#518): a call with the `x IN list WHERE …` form inside; `all(x)` is a
+            // call of a function that does not exist.
+            if ["all", "any", "none", "single"]
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(name.trim()))
+                && node.children().any(|c| {
+                    c.kind() == K::FILTER_EXPRESSION
+                        && c.children().any(|w| w.kind() == K::WHERE_CLAUSE)
+                })
+            {
                 return None;
             }
             if name.trim().eq_ignore_ascii_case("exists") {

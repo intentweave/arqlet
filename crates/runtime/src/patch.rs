@@ -89,7 +89,7 @@ pub mod phases {
 use crate::{abstracts, project_view_on, view_options, View};
 use arqlet_model::ids::IdIndex;
 use arqlet_model::{
-    validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot, ViewStructure,
+    validate, Graph, GraphPatch, LayoutOptions, NodeShape, Snapshot, SourceGraph, ViewStructure,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -372,8 +372,10 @@ fn patch_with(
             snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT),
         );
         let re_ended: BTreeSet<String> = staged.edges_re_ended.iter().cloned().collect();
+        let full = Arc::new(SourceGraph::from_arc(staged.source.clone()));
         return lay_out_bounded(
             snapshot,
+            full,
             &selection,
             &re_ended,
             Laid {
@@ -786,7 +788,12 @@ fn property_only(
 /// keeps this and lays out later).
 #[derive(Clone)]
 pub(crate) struct Staged {
+    /// The source graph after the patch. For a patch applied to the chunked whole graph of a bounded view (`whole` is set) this is
+    /// only the graph's small fields (no nodes, no edges): read `whole`.
     pub source: Arc<Graph>,
+    /// Provisional (#521, step d1): the whole graph of a bounded view after the patch, when `bounded::apply` made it beside the
+    /// previous revision (sharing its chunks).
+    pub whole: Option<Arc<SourceGraph>>,
     pub omitted: usize,
     /// The ids of the removed nodes.
     pub removed: BTreeSet<String>,
@@ -823,7 +830,7 @@ pub(crate) fn stage(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, S
 /// The whole-graph path: the structure the snapshot keeps is the selection's.
 fn stage_bounded(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
     let mut whole = phases::time("stage.snapshot_clone", || snapshot.clone());
-    whole.source_graph = whole.full_graph.take();
+    whole.source_graph = whole.full_graph.take().map(|full| full.flat().clone());
     whole.structure = None;
     whole.source_bounded = None;
     stage_with(&whole, patch, false)
@@ -894,17 +901,17 @@ pub(crate) fn next_selection(
 /// an unbounded view of the same selection.
 pub(crate) fn lay_out_bounded(
     snapshot: &Snapshot,
+    full: Arc<SourceGraph>,
     selection: &BTreeSet<String>,
     re_ended: &BTreeSet<String>,
     laid: Laid,
     view: Option<Graph>,
 ) -> Result<Snapshot, String> {
-    let full = laid.source.clone();
     // The view of the selection: given (ADR 0041 step e: refreshed from the drawing's view and what changed since) or made from
     // the whole graph.
     let view = match view {
         Some(view) => view,
-        None => phases::time("layout.restrict", || restrict(&full, selection)),
+        None => phases::time("layout.restrict", || restrict(full.flat(), selection)),
     };
     let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let (changed, before_len) = phases::time("layout.edge_share", || {
@@ -931,7 +938,7 @@ pub(crate) fn lay_out_bounded(
             },
         )
     })?;
-    result.source_bounded = Some(full.nodes.len());
+    result.source_bounded = Some(full.nodes().len());
     result.view_limit = snapshot.view_limit;
     result.full_graph = Some(full);
     Ok(result)
@@ -1006,6 +1013,7 @@ fn stage_with(
     };
     Ok(Staged {
         source,
+        whole: None,
         omitted,
         removed,
         structure,
@@ -1392,11 +1400,7 @@ fn patched_whole(
 /// a bounded view), without a layout and without keeping the result. The reason is the one `patch` gives. Only the graph is
 /// judged: what a layout or a deferral may still refuse is not known before it runs.
 pub fn check_patch(snapshot: &Snapshot, patch: &GraphPatch) -> Result<(), String> {
-    let base = snapshot
-        .full_graph
-        .as_deref()
-        .or(snapshot.source_graph.as_deref())
-        .unwrap_or(&snapshot.graph);
+    let base = snapshot.whole_graph();
     patched_whole_of(base, snapshot.omitted_unresolved_edges, patch).map(|_| ())
 }
 

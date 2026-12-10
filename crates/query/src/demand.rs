@@ -166,6 +166,12 @@ impl Walker<'_> {
                     }
                 }
                 Op::Expand(e) | Op::Shortest(Shortest { expand: e, .. }) => {
+                    if let Op::Shortest(Shortest {
+                        filter: Some(f), ..
+                    }) = op
+                    {
+                        f.accept.iter().for_each(|e| self.expr(e));
+                    }
                     for (key, expr) in &e.props {
                         self.slot_key(e.rel, key);
                         self.expr(expr);
