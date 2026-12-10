@@ -394,6 +394,15 @@ impl Lowering<'_> {
                 let expr = self.expr(u.expression)?;
                 let slot = u.variable.0;
                 self.bound.insert(slot);
+                // `OPTIONAL MATCH` whose list of edges is unwound at once (#411): a start that reaches nothing gets null for the
+                // list, and `UNWIND null` gives no row, so the rows are those of the plain `MATCH`; the pattern is spelled as
+                // that one, and the plan is the plan of the plain match.
+                if matches!(self.ops.last(), Some(Op::Optional(inner)) if unwinds_what_it_binds(inner, &expr))
+                {
+                    if let Some(Op::Optional(inner)) = self.ops.pop() {
+                        self.ops.extend(inner);
+                    }
+                }
                 self.ops.push(Op::Unwind { expr, slot });
                 Ok(())
             }
@@ -526,6 +535,20 @@ impl Lowering<'_> {
                 },
                 _ => Expr::Compare(left, chain),
             },
+            // `NOT`, `OR` and `XOR` of conditions that are constants (#411): only when every operand is a boolean literal
+            // after folding, so a term that could be null or raise an error is never dropped.
+            Expr::Not(inner) => match self.simplify(*inner) {
+                Expr::Literal(Value::Bool(b)) => Expr::Literal(Value::Bool(!b)),
+                other => Expr::Not(Box::new(other)),
+            },
+            Expr::Binary(op @ (BinOp::Or | BinOp::Xor), a, b) => {
+                match (self.simplify(*a), self.simplify(*b)) {
+                    (Expr::Literal(Value::Bool(x)), Expr::Literal(Value::Bool(y))) => {
+                        Expr::Literal(Value::Bool(if op == BinOp::Or { x || y } else { x ^ y }))
+                    }
+                    (a, b) => Expr::Binary(op, Box::new(a), Box::new(b)),
+                }
+            }
             Expr::IsNull(inner, true) => match &*inner {
                 Expr::Slot(slot) if self.sure.contains(slot) => truth,
                 _ => Expr::IsNull(inner, true),
@@ -1395,6 +1418,36 @@ impl Lowering<'_> {
             })
             .collect()
     }
+}
+
+/// Whether `expr`, the expression of an `UNWIND` right after an `OPTIONAL MATCH` with the operations `inner`, reads a list
+/// that the pattern itself binds (the edges of a variable-length step, that list turned round, or the relationships of the
+/// path variable): for a start with no match the list is null and the `UNWIND` gives no row.
+fn unwinds_what_it_binds(inner: &[Op], expr: &Expr) -> bool {
+    // (the slot read, whether it is a path read through `relationships`)
+    let (slot, of_path) = match expr {
+        Expr::Slot(s) => (*s, false),
+        Expr::Call(Function::Relationships, args) => match args.as_slice() {
+            [Expr::Slot(p)] => (*p, true),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    inner.iter().any(|op| match op {
+        Op::Expand(x) => !of_path && x.hops.is_some() && !x.rel_bound && x.rel == slot,
+        Op::Project {
+            items,
+            distinct: false,
+        } => items.iter().any(|(e, s)| {
+            *s == slot
+                && matches!(
+                    (e, of_path),
+                    (Expr::Call(Function::Reverse, _), false)
+                        | (Expr::Call(Function::PathOf, _), true)
+                )
+        }),
+        _ => false,
+    })
 }
 
 /// The result of comparing two literals of the same kind (integers, strings, booleans); `None` for anything else, which is left

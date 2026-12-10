@@ -25,6 +25,28 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   still hand over the snapshot; `cache.view(id, {resync: 'snapshot'})` always does. `refresh()` answers `resync: 'log' | 'snapshot'`.
   Stale steps stay stale (tests `cache-view-resync.test.mjs`).
 
+- **Query: findings of #411, batch 4, and partial answers inside `EXISTS` (#424, provisional).** Changed answers (details in the
+  ADR 0021 addendum "Batch 4"; steps in `benchmarks/results/query-findings-2-20261210.md`):
+  - `overBudget: "answer"`: a budget that runs out inside an `EXISTS` is now a cut (`truncated: true`), no longer a limit error, so a
+    larger budget never answers less. Without `overBudget` nothing changes.
+  - `OPTIONAL MATCH (a)-[r*..]->(b) UNWIND r AS e` (also `relationships(p)`) is planned as the plain `MATCH`: the same rows (a start
+    without a path unwinds to nothing), breadth first where the plain match is (26 765 steps against the budget at 1 000 nodes).
+  - `LIMIT 1` between two nodes named by id (or bound) searches from both ends, a path of the fewest edges as before, though which
+    of several shortest paths it returns may differ (100 000 nodes: 1 051 steps against 78 751). A `LIMIT` that cannot be satisfied costs
+    about a tenth more than the query without it (up to 2.3 times before) when the run is a scan, expansions and filters; a second scan
+    (cartesian product), `UNWIND` and an `EXISTS` filter keep the cap and cost up to twice the query without `LIMIT`, as before.
+  - `WHERE` conditions made of `NOT`, `OR` and `XOR` of constants are folded like `AND` (the plan loses a filter, the rows do not change).
+  - Decided, not built: `min >= 2` without a depth bound and `UNWIND r` behind a filter on the end node stay on the path walk; the
+    budget error of a walk of `min >= 2` now says how to bound it. To be plain: the coverage test's allow lines for these walks
+    (`min >= 2` without a depth bound, `UNWIND` behind a filter on the end node, and the `OPTIONAL MATCH` `UNWIND` lines, four
+    lines in all) changed from "finding" to "walk, decided: not built". They are no longer listed as open findings.
+- **Bounded views: removals, moves, edge changes and memberships in place (#477, ADR 0041 step e, provisional).** The in-place write of a
+  bounded session now also takes `removeNodes` (with what is under them and their edges), moves (`changeNodes` with `parentId`),
+  `changeEdges` and memberships, with every refusal of the copying path (containment cycle, missing or removed parent or end, change of
+  what the patch removes, memberships that do not validate); a graph with port bindings or buses that the patch would prune, a move beside
+  a removal, and subtrees deeper than 8 levels still copy. Deferred writes at 1M nodes: move, edge change and membership 3.3 to 5.0 s to
+  under 1 ms, removal of a leaf 6.5 s to 0.56 s (`benchmarks/results/write-inplace-2-20261210.md`, loaded machine). Answers and state
+  are those of the copying path (extended twin tests).
 - **Overviews: the first-picture floor measured, and a result cache for identical requests (#513, #489, provisional).** An overview session (an engine
   session's, each lens view's) keeps the result of the layout phase of up to 4 requests (256 MiB estimated, least recently used out first) under a key of everything
   that phase reads, and answers an identical request without it, byte for byte as recomputing (tests `overview_cache::`). It is dropped with the graph, a restore,
