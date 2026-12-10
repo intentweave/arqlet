@@ -10,6 +10,18 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
   (chunks of 1 024 behind `Arc`, serialized as a plain list), wired into nothing; ADR 0041 section 11 holds the design, the cost model
   and the step plan. Examples `structural_sharing_baseline` and `chunked_cost`.
+- **Overviews: the containment lens mode (#530, ADR 0034 section 13, provisional, opt-in).** `options.containment: true` or `{split: N}` (a lens's `options` or a
+  request's; `OverviewLayoutOptions.containment`) makes the overview hierarchy the canonical containment: communities divide only a container with more
+  than `split` children (`true` and `{}`: none, the request's `nodeBudget` plays no part, so one lens divides the same way for every budget), and a graph without any containment as `communities` says; detected communities nest
+  under their container. The hierarchy index keys the mode and the split (the keys of every other lens are unchanged), the lens set with `derived` validates it, and
+  `focus`, `carry` and `expand` work on it. Default off and omitted: default answers and fingerprints are unchanged. Tests `overview_containment::`;
+  measured at 200k and 1M on synthetic data under load (`benchmarks/results/lens-containment-20261210.md`): the same work as the as-is containment,
+  no timing claim. Open: whether it becomes the default (issue #530).
+- **Overviews: naming of communities without hubs, and other naming rules (#296, ADR 0034 section 16, provisional, opt-in).** The overview option `naming`
+  is `"hubs-excluded"` (the most connected member that is not a hub: the request's `hubs`, else the 5 % most linked children of their container),
+  `"parent"` (the most common source container of the members, with its share) or `"property:<key>"` (the most common value of `kind`, `label` or
+  `parentId`, with its share). Ties go to the smaller text or index. Names only; the rule is part of the hierarchy key and the result cache's key.
+  Without the option, answers are byte-identical (tests `overview_naming::`). Not built (left in #296): `colorBy`, purity per cluster, payload properties.
 
 ## 0.15.0 — 2026-12-10
 

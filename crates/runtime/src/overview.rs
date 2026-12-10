@@ -20,6 +20,7 @@ mod export;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
 mod cut;
+mod naming;
 mod reads;
 
 /// Provisional (#513): the most results the result cache keeps per session (least recently used out first).
@@ -59,11 +60,19 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
             // Groups the data gives and hubs are read by `hierarchy_of`, which builds the clusters with them.
             "groups" | "hubs" => {}
+            // Provisional (#296): how a community is named; read again by `lay_out`.
+            "naming" => {
+                naming::rule_of(v)?;
+            }
             // Provisional (#355): read by `hierarchy_of`, with the groups.
             "compressGroups" => {
                 value
                     .as_bool()
                     .ok_or("Overview option compressGroups must be true or false")?;
+            }
+            // Provisional (#530, ADR 0034 section 13): read by `hierarchy_of` (`containment_split`).
+            "containment" => {
+                containment_option(value)?;
             }
             "chains" => {
                 options.chains = value
@@ -716,10 +725,10 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     let work = work_of(v)?;
     let mut budget = budget_of(work);
     // A one-off request keeps nothing: its own derived data is dropped with it.
-    let graph = std::sync::Arc::new(graph);
+    let source = std::sync::Arc::new(graph);
     let key = hierarchy_key(v, &options);
     let (graph, h, from_places) = hierarchy_of(
-        &graph,
+        &source,
         &derived::RevisionDerived::default(),
         &key,
         v,
@@ -727,6 +736,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         &mut budget,
     )?;
     lay_out(
+        &source,
         &graph,
         &h,
         from_places.as_ref(),
@@ -1066,7 +1076,7 @@ fn without_graph(v: &Value) -> Value {
 /// The groups, which are most of a lens's weight, are kept as their digest (length and hash of their text): a key that held them
 /// would hold a copy of them beside the lens's own, twice (the session's key and the last layout's).
 fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
-    json!({
+    let mut key = json!({
         "communities": options.communities,
         "communityAlgorithm": options.detection.algorithm,
         "communityResolution": options.detection.resolution,
@@ -1074,7 +1084,76 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         "groups": v["options"].get("groups").map(groups_digest),
         "compressGroups": v["options"].get("compressGroups"),
         "hubs": v["options"].get("hubs"),
-    })
+    });
+    // Provisional (#296): only when given, so the key of a request without a naming rule is the one it was.
+    if let Some(naming) = v["options"].get("naming").filter(|n| !n.is_null()) {
+        key["naming"] = naming.clone();
+    }
+    // Provisional (#530): only a containment lens has these keys, so the key of every other lens is as it was.
+    if containment_of(v) {
+        key["containment"] = json!(true);
+        key["split"] = json!(containment_split_of(v));
+    }
+    key
+}
+
+/// Provisional (#530, ADR 0034 section 13): whether the request asks for the containment mode (`options.containment`: `true` or `{split}`).
+fn containment_of(v: &Value) -> bool {
+    match v["options"].get("containment") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Object(_)) => true,
+        _ => false,
+    }
+}
+
+/// Provisional (#530): reads the option `containment`: `true`, `false`, or `{split: N}` with N a whole number of at least 1.
+/// Returns the split (`None`: nothing is divided).
+fn containment_option(value: &Value) -> Result<Option<u64>, String> {
+    const MESSAGE: &str = "Overview option containment must be true, false or {split: N} with N a whole number of at least 1";
+    match value {
+        Value::Bool(_) => Ok(None),
+        Value::Object(o) => {
+            if o.keys().any(|k| k != "split") {
+                return Err(MESSAGE.to_string());
+            }
+            match o.get("split") {
+                None => Ok(None),
+                Some(n) => match n.as_u64() {
+                    Some(n) if (1..=u64::from(u32::MAX)).contains(&n) => Ok(Some(n)),
+                    _ => Err(MESSAGE.to_string()),
+                },
+            }
+        }
+        _ => Err(MESSAGE.to_string()),
+    }
+}
+
+/// The `split` of a containment request (`None`: never divide; read from a request that `options_of` accepted).
+fn containment_split_of(v: &Value) -> Option<u64> {
+    v["options"]
+        .get("containment")
+        .and_then(|c| containment_option(c).ok())
+        .flatten()
+}
+
+/// Provisional (#530): the number of children above which a container is divided into communities. Without the containment mode
+/// `options.communities`. In it the containment is the hierarchy: a container is divided only when it has more children than
+/// `containment.split` (0, never, without one; the request's `nodeBudget` plays no part), and a graph without any containment
+/// (every node a root) as the default does, with `options.communities`.
+fn containment_split(v: &Value, options: &OverviewOptions, h: &overview::Hierarchy) -> usize {
+    if !containment_of(v) {
+        return options.communities;
+    }
+    if h.parent.iter().all(Option::is_none) {
+        return options.communities;
+    }
+    let over = containment_split_of(v).map_or(0, |b| usize::try_from(b).unwrap_or(usize::MAX));
+    // No container above it: the hierarchy is the containment as it stands (0 keeps no cluster, and skips the work of looking for them).
+    if h.roots.len() <= over && h.children.iter().all(|c| c.len() <= over) {
+        0
+    } else {
+        over
+    }
 }
 
 /// Provisional (#376): a request's `groups` must be the object the data gives, never a string: a string is the digest form
@@ -1220,8 +1299,13 @@ fn hierarchy_of(
     options: &OverviewOptions,
     budget: &mut Budget,
 ) -> Result<Built, String> {
-    let base_key =
-        json!({"groups": key["groups"], "compressGroups": key["compressGroups"]}).to_string();
+    let mut base_key_value =
+        json!({"groups": key["groups"], "compressGroups": key["compressGroups"]});
+    // Provisional (#530): the containment mode is part of the lens's key (a plain lens keeps its key).
+    if containment_of(v) {
+        base_key_value["containment"] = json!(true);
+    }
+    let base_key = base_key_value.to_string();
     let base = match derived.base(&base_key) {
         Some(base) => base,
         None => {
@@ -1236,12 +1320,13 @@ fn hierarchy_of(
         None => Default::default(),
     };
     let hubs = crate::hubs_of(&hubs);
+    let split_over = containment_split(v, options, &base.h);
     if let Some(places) = places_of(v)? {
         let t_clusters = arqlet_model::clock::now();
         let (mut h, kept) = overview::clusters_by_id_within(
             (*base.h).clone(),
             &places,
-            options.communities,
+            split_over,
             &hubs,
             &options.detection,
             options.satellites,
@@ -1267,7 +1352,7 @@ fn hierarchy_of(
     let mut h = overview::with_satellites(
         overview::with_communities_within(
             (*base.h).clone(),
-            options.communities,
+            split_over,
             &hubs,
             &options.detection,
             budget,
@@ -1295,6 +1380,7 @@ fn hierarchy_of(
 /// work budget (#211; its request and the budget the clustering left), the containers are arranged within it and the
 /// answer reports the work.
 fn lay_out(
+    source: &Graph,
     graph: &Grouped,
     h: &overview::Hierarchy,
     from_places: Option<&FromPlaces>,
@@ -1565,7 +1651,13 @@ fn lay_out(
         labels: labels
             .iter()
             .map(|l| l.to_string())
-            .chain(overview::cluster_labels(h, &labels))
+            .chain(naming::cluster_labels(
+                h,
+                &labels,
+                naming::rule_of(v)?.as_ref(),
+                source,
+                &naming::hubs(v)?,
+            ))
             .collect(),
         parent,
         x,
@@ -2369,6 +2461,7 @@ impl OverviewSession {
             None => {
                 let t = arqlet_model::clock::now();
                 let laid = lay_out(
+                    graph,
                     grouped,
                     h,
                     from_places,
