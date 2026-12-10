@@ -675,6 +675,12 @@ impl Run<'_> {
             // Fused steps (#322): the answer and the steps counted are those of the operations one by one.
             let (next, used) = match op {
                 Op::ScanNodes { slot, label, props } => {
+                    if let Some(out) = self.edge_seek_start(plan, i, &rows)? {
+                        rows = out;
+                        self.within_row_limit(rows.len())?;
+                        i += 2;
+                        continue;
+                    }
                     if i == 0 {
                         if let Some((out, used)) = self.ordered_from_index(plan)? {
                             rows = out;
@@ -1046,6 +1052,13 @@ impl Run<'_> {
     /// evaluated when the condition is the whole `WHERE`, or when it is false (not null) for every node that is not a
     /// candidate: that is what `total` says.
     fn filter_seek(&self, filter: &Expr, slot: Slot) -> Option<Vec<NodeId>> {
+        self.filter_seek_side(filter, slot, false)
+            .map(|ids| ids.into_iter().map(NodeId).collect())
+    }
+
+    /// [`Run::filter_seek`] for the nodes (`edges` false) or for the edges (`edges` true, #539) of the store: the positions
+    /// that the seeks of the store name, ascending.
+    fn filter_seek_side(&self, filter: &Expr, slot: Slot, edges: bool) -> Option<Vec<u32>> {
         fn leftmost(filter: &Expr) -> (&Expr, bool) {
             match filter {
                 Expr::Binary(BinOp::And, left, _) => (leftmost(left).0, false),
@@ -1071,7 +1084,7 @@ impl Run<'_> {
                     return None;
                 };
                 if *op == CmpOp::Eq {
-                    self.property_seek(&key_of(property), constant)?
+                    self.seek_equal(edges, &key_of(property), constant)?
                 } else {
                     // `c < n.k` is `n.k > c`.
                     let op = match (op, flipped) {
@@ -1096,38 +1109,151 @@ impl Run<'_> {
                         CmpOp::Gt => PropertyRange::Gt(value),
                         _ => PropertyRange::Ge(value),
                     };
-                    self.store.nodes_in_range(&key_of(property), &range)?
+                    self.seek_range(edges, &key_of(property), &range)?
                 }
             }
             Expr::Binary(BinOp::StartsWith, property, prefix) if on_slot(property) => {
                 let Value::String(prefix) = self.anchor_value(prefix)? else {
                     return None;
                 };
-                self.store
-                    .nodes_in_range(&key_of(property), &PropertyRange::StartsWith(prefix))?
+                self.seek_range(edges, &key_of(property), &PropertyRange::StartsWith(prefix))?
             }
             Expr::In(property, list) if on_slot(property) => {
                 let key = key_of(property);
                 let Value::List(items) = self.anchor_value(list)? else {
                     return None;
                 };
-                let mut nodes: Vec<NodeId> = Vec::new();
+                let mut nodes: Vec<u32> = Vec::new();
                 let mut total = true;
                 for item in &items {
                     if matches!(item, Value::List(_) | Value::Null | Value::Map(_)) {
                         return None;
                     }
-                    let one = self.store.nodes_with_property(&key, item)?;
-                    total &= one.total;
-                    nodes.extend(one.nodes);
+                    let one = self.seek_equal_value(edges, &key, item)?;
+                    total &= one.1;
+                    nodes.extend(one.0);
                 }
                 nodes.sort_unstable();
                 nodes.dedup();
-                crate::store::PropertySeek { nodes, total }
+                (nodes, total)
             }
             _ => return None,
         };
-        (exact || found.total).then_some(found.nodes)
+        (exact || found.1).then_some(found.0)
+    }
+
+    /// The positions of the nodes (or edges) whose property `key` equals the constant `expr`, with whether all have a value.
+    fn seek_equal(&self, edges: bool, key: &str, expr: &Expr) -> Option<(Vec<u32>, bool)> {
+        match self.anchor_value(expr)? {
+            Value::List(_)
+            | Value::Null
+            | Value::Map(_)
+            | Value::Node(_)
+            | Value::Edge(_)
+            | Value::Path(_) => None,
+            value => self.seek_equal_value(edges, key, &value),
+        }
+    }
+
+    fn seek_equal_value(&self, edges: bool, key: &str, value: &Value) -> Option<(Vec<u32>, bool)> {
+        if edges {
+            let found = self.store.edges_with_property(key, value)?;
+            Some((found.edges.iter().map(|e| e.0).collect(), found.total))
+        } else {
+            let found = self.store.nodes_with_property(key, value)?;
+            Some((found.nodes.iter().map(|n| n.0).collect(), found.total))
+        }
+    }
+
+    fn seek_range(
+        &self,
+        edges: bool,
+        key: &str,
+        range: &PropertyRange,
+    ) -> Option<(Vec<u32>, bool)> {
+        if edges {
+            let found = self.store.edges_in_range(key, range)?;
+            Some((found.edges.iter().map(|e| e.0).collect(), found.total))
+        } else {
+            let found = self.store.nodes_in_range(key, range)?;
+            Some((found.nodes.iter().map(|n| n.0).collect(), found.total))
+        }
+    }
+
+    /// A pattern of one relationship that starts from nodes nobody anchors, `MATCH ()-[r:T {k: v}]->()` or the same with
+    /// `WHERE r.k > v` (the scan at `plan.ops[i]` and the one-hop expansion after it), starts from the edges that the store
+    /// names for the condition instead of from every node (provisional, #539). The rows, their order (by the node the
+    /// expansion starts at, then by edge) and the row limit are the scan's; steps are one for the lookup of each input row
+    /// and one for each candidate edge. Not done (the scan decides) when the store cannot seek the key, when the run keeps
+    /// only a prefix of the rows (a `LIMIT` without `ORDER BY`, `overBudget: "answer"`) or is inside `EXISTS`.
+    fn edge_seek_start(
+        &self,
+        plan: &Plan,
+        i: usize,
+        rows: &[Row],
+    ) -> Result<Option<Vec<Row>>, QueryError> {
+        if self.partial || self.nested.get() != 0 || self.cap.get() != usize::MAX {
+            return Ok(None);
+        }
+        let Some(shape) = edge_seek_shape(plan, i) else {
+            return Ok(None);
+        };
+        let Op::ScanNodes { slot, .. } = &plan.ops[i] else {
+            return Ok(None);
+        };
+        let x = shape.expand;
+        let mut candidates: Option<Vec<u32>> = None;
+        if let Some((key, expr)) = shape.equal {
+            // The properties of the pattern are checked for every candidate, in order; the seek only names them.
+            candidates = self.seek_equal(true, key, expr).map(|found| found.0);
+        }
+        if candidates.is_none() {
+            if let Some(filter) = shape.filter {
+                candidates = self.filter_seek_side(filter, x.rel, true);
+            }
+        }
+        let Some(candidates) = candidates else {
+            return Ok(None);
+        };
+        // (start node of the expansion, edge, the node at the other end), in the order the scan meets them: by start node,
+        // then by edge. A self-loop is one step of an undirected expansion.
+        let mut pairs: Vec<(u32, u32, u32)> = Vec::with_capacity(candidates.len());
+        for &e in &candidates {
+            let Some((source, target)) = self.store.edge_ends(EdgeId(e)) else {
+                return Ok(None);
+            };
+            match x.direction {
+                Direction::Out => pairs.push((source.0, e, target.0)),
+                Direction::In => pairs.push((target.0, e, source.0)),
+                Direction::Both => {
+                    pairs.push((source.0, e, target.0));
+                    if source != target {
+                        pairs.push((target.0, e, source.0));
+                    }
+                }
+            }
+        }
+        pairs.sort_unstable();
+        // The scan hands on every node, whatever follows.
+        self.within_row_limit(self.store.node_count().saturating_mul(rows.len()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            self.tick_each(1)?;
+            for &(start, e, other) in &pairs {
+                self.tick_each(1)?;
+                let edge = EdgeId(e);
+                if !self.edge_fits(x, edge, row, &[])? {
+                    continue;
+                }
+                let mut next = row.clone();
+                next[*slot] = Value::Node(NodeId(start));
+                next[x.rel] = Value::Edge(edge);
+                next[x.to] = Value::Node(NodeId(other));
+                out.push(next);
+                self.within_row_limit(out.len())?;
+            }
+        }
+        Ok(Some(out))
     }
 
     /// `MATCH (n[:L]) [WHERE n.k IS NOT NULL] RETURN … ORDER BY n.k [DESC] [SKIP s] LIMIT k` as the first operations of a plan
@@ -4424,6 +4550,56 @@ pub(crate) fn edge_reach_decision(plan: &Plan, i: usize, props: bool) -> Result<
 
 /// The `WHERE` conditions between the variable-length step `plan.ops[i]` and the `LIMIT` ([`first_path_decision`] has checked
 /// that they read neither the path nor anything computed after the step): the search for the first path tests them on each end node it finds.
+/// What names the edges of a pattern that starts from nodes nobody anchors (#539, see [`Run::edge_seek_start`]).
+pub(crate) struct EdgeSeekShape<'a> {
+    pub expand: &'a Expand,
+    /// The first property of the relationship pattern, `{key: value}`.
+    pub equal: Option<(&'a str, &'a Expr)>,
+    /// The `WHERE` right after the expansion.
+    pub filter: Option<&'a Expr>,
+}
+
+/// The scan at `plan.ops[i]` of all the nodes (no label, no property), followed by a one-hop expansion that leaves its far
+/// node free (no label, no property, not bound, not the same variable) and uses no other relationship's edges: the shape
+/// for which a seek on the relationship's properties can name the edges (#539). `None` for any other plan.
+pub(crate) fn edge_seek_shape(plan: &Plan, i: usize) -> Option<EdgeSeekShape<'_>> {
+    let Op::ScanNodes {
+        slot,
+        label: None,
+        props,
+    } = plan.ops.get(i)?
+    else {
+        return None;
+    };
+    if !props.is_empty() {
+        return None;
+    }
+    let Op::Expand(x) = plan.ops.get(i + 1)? else {
+        return None;
+    };
+    if x.from != *slot
+        || x.to == x.from
+        || x.hops.is_some()
+        || x.to_bound
+        || x.rel_bound
+        || x.to_label.is_some()
+        || !x.to_props.is_empty()
+        || !x.distinct_from.is_empty()
+    {
+        return None;
+    }
+    let equal = x.props.first().map(|(k, e)| (k.as_str(), e));
+    let filter = match plan.ops.get(i + 2) {
+        Some(Op::Filter(e)) => Some(e),
+        _ => None,
+    };
+    (equal.is_some() || filter.is_some()).then_some(EdgeSeekShape {
+        expand: x,
+        equal,
+        filter,
+    })
+}
+
 pub(crate) fn first_path_filters(plan: &Plan, i: usize) -> Vec<&Expr> {
     plan.ops[i + 1..]
         .iter()

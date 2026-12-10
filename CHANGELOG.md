@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: edge property seeks (#539, ADR 0021 addendum, provisional).** `PayloadSource` gains `edge_equal`, `edge_range`, `edge_order` and `edge_seek_possible`
+  (defaults: none, so existing sources behave as before); `ModelStore` and the runtime session's source use them, with the same lazy build, invalidation and
+  memory accounting as the node indexes. A pattern of one relationship with an equality, `IN`, range or `STARTS WITH` condition on a payload key and no anchored end
+  starts from the edges the index names instead of walking every node; rows and their order are those of the scan. Not offered under on-demand loading (#278), in
+  partial runs, inside `EXISTS` or under a first-k cap; `explain` says `edge seek on ...`. Measured (Apple M3, release, load about 120, ~0.1% selectivity): 1M edges,
+  `since = 7`: 2.50M steps and 1157 ms before, 3004 steps and 0.7 ms after; `> 998`: 2.50M steps and 1264 ms, 2845 steps and 0.76 ms
+  (`benchmarks/results/edge-seek-20261210.md`).
 - **Query: list predicates and path predicates on `shortestPath` (#518, ADR 0021 addendum, provisional).** `all`, `any`, `none` and `single` over a list with
   openCypher's three-valued logic (null list: null; a null among the values: null unless every reading of it agrees). In the `WHERE` of a `shortestPath` or
   `allShortestPaths` pattern, `all(...)` and `none(...)` over `relationships(p)`, `nodes(p)` or the relationship variable, with a predicate that reads only its

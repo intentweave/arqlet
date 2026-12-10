@@ -753,6 +753,15 @@ Provisional. What changed in an answer, and what stays open. Rows are the same s
 
 Step counts and the driver: `benchmarks/results/query-findings-2-20261210.md`.
 
+## Edge property seeks (#539; 2026-12-10)
+
+`PayloadSource` has `edge_equal`, `edge_range`, `edge_order` and `edge_seek_possible` beside the node ones (defaults: none). The planner starts a pattern of one
+relationship from them when the relationship has an equality, `IN`, range or `STARTS WITH` condition on a payload key and no end is anchored; the demand and the
+refusals are the node seek's (#278: never under on-demand loading). The seek is skipped in partial runs, inside `EXISTS` and under a first-k cap, where the scan's
+early stop is cheaper or the answer would differ. Rows come back in the scan's order (start node, then edge). The session keeps edge indexes in the map of the node
+ones under a prefixed name, so a patch drops them and the next query rebuilds. There is no ordered edge page (`ORDER BY ... LIMIT` over edges): `edge_order` is
+the index only. Measurements: `benchmarks/results/edge-seek-20261210.md`.
+
 ## Not decided here
 
 - Syntax and scoring of search operators; hybrid ranking; embedding source.
