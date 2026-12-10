@@ -64,7 +64,7 @@ Proposals for review. Nothing is decided here; the numbers are a local floor on 
 6. **Commit into an overlay** costs 3 to 18 ms for 1 to 100 elements (the 100-element commits of whole-graph picks on the depth-1 overlay: 60 ms) and 0.2 to 0.8 s for 10,000 at 1M (this is `maxChangeBytes` territory: 500 KB of JSON); the write path is the variant's own, so a main-line commit to the base table has not been measured. Two writers in the same variant serialise on the revision row (as in R); writers of different variants do not if the counter is per variant.
 7. **Not for the adapter to decide:** whether a delete in an overlay cascades to the edges (here it does at commit, not in the generated overlays), and whether an upsert is a whole-row replacement or a merge patch (here a replacement; a merge patch makes the commit's `set` cheaper (no read of the current row) and every merged read dearer (a per-key merge across the chain)). Both are questions below.
 
-## Questions for the customer
+## Open questions about a production schema
 
 1. **The real schema.** Are the tables entities and relationships with a jsonb `props`, or typed columns per kind (and jsonb only for the rest)? Is `id` a text key, a uuid, a bigint? Is `parent` a column, a key inside `props`, or an edge of a containment kind? Are `since` and the other properties typed (in jsonb: numbers or strings)? Is there any array or nested object in `props` that a filter would reach into?
 2. **The indexes that exist.** GIN on `props` (which operator class: `jsonb_ops` or `jsonb_path_ops`)? btree expression indexes on hot keys? btree on `src`, `dst`, `kind`, `parent`? Partial or covering indexes? Are `src` and `dst` foreign keys with a cascade?
@@ -79,7 +79,7 @@ Proposals for review. Nothing is decided here; the numbers are a local floor on 
 
 ## Not measured
 
-- The customer's hardware, network, graph size, rights filtering, concurrent readers and writers (one connection per role, no load from other sessions on the database).
+- A production installation's hardware, network, graph size, rights filtering, concurrent readers and writers (one connection per role, no load from other sessions on the database).
 - Chain depths above 3, overlay sizes above 10 %, a main-line commit to the base tables, a merge of variants, a rebase, and compaction other than materialisation into a new snapshot (which is timed, not scheduled).
 - The jsonb columns against typed columns (the same graph with `label` and `since` as columns is R: the base reads match R within noise, so the difference is the storage size and the missing planner statistics on keys inside jsonb, which this file does not isolate).
 - GIN `jsonb_ops`; a GIN on the overlay props; row-level security; logical decoding or `LISTEN/NOTIFY` for `subscribe`; partitioning of the snapshot tables.
