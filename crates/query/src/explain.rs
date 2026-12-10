@@ -166,6 +166,21 @@ impl Cx<'_> {
                             node_pattern(&x.to_label, &x.to_props)
                         }
                     );
+                    if let Some(f) = &sh.filter {
+                        let accept = match (f.accept.len(), sh.all) {
+                            (0, _) => String::new(),
+                            (n, false) => format!(
+                                "; {n} more over the whole path: the first of the shortest paths that passes is kept"
+                            ),
+                            (n, true) => format!("; {n} more over the whole path: filtered after the search"),
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{ind}  path predicates used by the search: {} per edge, {} per node{accept}",
+                            f.edges.len(),
+                            f.nodes.len()
+                        );
+                    }
                 }
                 Op::Optional(inner) => {
                     let _ = writeln!(out, "{ind}Optional");

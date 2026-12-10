@@ -1727,9 +1727,22 @@ impl Run<'_> {
             }
             Op::Shortest(s) => {
                 let mut out = Vec::new();
+                // `shortestPath` with a path predicate that is not per element (#518): the search goes through the shortest
+                // paths in the documented order (as `allShortestPaths` does) and keeps the first that passes the predicate.
+                let widened;
+                let (s, one) = match &s.filter {
+                    Some(f) if !s.all && !f.accept.is_empty() => {
+                        widened = Shortest {
+                            all: true,
+                            ..s.clone()
+                        };
+                        (&widened, true)
+                    }
+                    _ => (s, false),
+                };
                 let mut shared = SharedSearches::plan(s, &rows);
                 for row in &rows {
-                    self.shortest(s, row, &mut shared, &mut out)?;
+                    self.shortest(s, row, &mut shared, one, &mut out)?;
                 }
                 Ok(out)
             }
@@ -1891,6 +1904,7 @@ impl Run<'_> {
         s: &Shortest,
         row: &Row,
         shared: &mut SharedSearches,
+        one: bool,
         out: &mut Vec<Row>,
     ) -> Result<(), QueryError> {
         let x = &s.expand;
@@ -1899,23 +1913,49 @@ impl Run<'_> {
             return Ok(());
         };
         self.tick(1)?;
+        // The nodes of a path all pass the node predicates of the `WHERE` (#518), the ends too.
+        if !self.node_passes(s, from, row)? {
+            return Ok(());
+        }
+        // With `one` the paths of a pair are offered in order, and the first that the path predicate accepts is the row (the
+        // closure then ends the enumeration of this pair with `stop()`).
         let push = |out: &mut Vec<Row>, to: NodeId, edges: Vec<EdgeId>| -> Result<(), QueryError> {
             let mut next = row.clone();
             next[x.rel] = Value::List(edges.into_iter().map(Value::Edge).collect());
             if !x.to_bound {
                 next[x.to] = Value::Node(to);
             }
+            if one {
+                if let Some(f) = &s.filter {
+                    if let Some((slot, build)) = &f.path {
+                        next[*slot] = self.eval(build, &next)?;
+                    }
+                    for accept in &f.accept {
+                        self.tick(1)?;
+                        if truth(&self.eval(accept, &next)?, "WHERE")? != Some(true) {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             out.push(next);
-            self.within_row_limit(out.len())
+            self.within_row_limit(out.len())?;
+            if one {
+                return Err(stop());
+            }
+            Ok(())
         };
         if x.to_bound {
             let Value::Node(to) = row[x.to] else {
                 return Ok(());
             };
+            if !self.node_passes(s, to, row)? {
+                return Ok(());
+            }
             if from == to {
                 // Neo4j gives no path for a start equal to the end; a minimum of 0 asks for the path of no edges.
                 return if min == 0 {
-                    push(out, to, Vec::new())
+                    stopped(push(out, to, Vec::new()))
                 } else {
                     Ok(())
                 };
@@ -1927,9 +1967,11 @@ impl Run<'_> {
                 let (parents, _) =
                     self.shortest_search(s, row, from, x.direction, Stop::All(&ends))?;
                 if parents.contains_key(&to) {
-                    self.shortest_paths(s, &parents, from, to, true, &mut |edges| {
-                        push(out, to, edges)
-                    })?;
+                    stopped(
+                        self.shortest_paths(s, &parents, from, to, true, &mut |edges| {
+                            push(out, to, edges)
+                        }),
+                    )?;
                 }
                 return Ok(());
             }
@@ -1950,15 +1992,17 @@ impl Run<'_> {
                 let parents = shared.get(key, forward);
                 let (root, end) = if forward { (from, to) } else { (to, from) };
                 if parents.contains_key(&end) {
-                    self.shortest_paths(s, parents, root, end, forward, &mut |edges| {
-                        push(out, to, edges)
-                    })?;
+                    stopped(
+                        self.shortest_paths(s, parents, root, end, forward, &mut |edges| {
+                            push(out, to, edges)
+                        }),
+                    )?;
                 }
                 shared.done(key, forward, if forward { to } else { from });
                 return Ok(());
             }
             let before = self.steps.get();
-            self.shortest_between(s, row, from, to, &mut |edges| push(out, to, edges))?;
+            stopped(self.shortest_between(s, row, from, to, &mut |edges| push(out, to, edges)))?;
             if let Some((key, forward)) = group {
                 shared.spend(key, forward, self.steps.get() - before);
                 shared.done(key, forward, if forward { to } else { from });
@@ -1995,11 +2039,13 @@ impl Run<'_> {
                 continue;
             }
             if to == from {
-                push(out, to, Vec::new())?;
+                stopped(push(out, to, Vec::new()))?;
             } else {
-                self.shortest_paths(s, parents, from, to, true, &mut |edges| {
-                    push(out, to, edges)
-                })?;
+                stopped(
+                    self.shortest_paths(s, parents, from, to, true, &mut |edges| {
+                        push(out, to, edges)
+                    }),
+                )?;
             }
         }
         shared.left(from);
@@ -2108,11 +2154,16 @@ impl Run<'_> {
                     Some(_) if !s.all => continue,
                     _ => {}
                 }
-                if !self.edge_fits(x, edge.edge, row, &[])? {
+                if !self.edge_fits(x, edge.edge, row, &[])?
+                    || !self.edge_passes(s, edge.edge, row)?
+                {
                     continue;
                 }
                 match side.dist.get(&edge.other) {
                     None => {
+                        if !self.node_passes(s, edge.other, row)? {
+                            continue;
+                        }
                         side.dist.insert(edge.other, depth);
                         side.parents.insert(edge.other, vec![(edge.edge, node)]);
                         next.push(edge.other);
@@ -2178,11 +2229,16 @@ impl Run<'_> {
                         Some(_) if !s.all => continue,
                         _ => {}
                     }
-                    if !self.edge_fits(x, found.edge, row, &[])? {
+                    if !self.edge_fits(x, found.edge, row, &[])?
+                        || !self.edge_passes(s, found.edge, row)?
+                    {
                         continue;
                     }
                     match dist.get(&found.other) {
                         None => {
+                            if !self.node_passes(s, found.other, row)? {
+                                continue;
+                            }
                             dist.insert(found.other, depth);
                             parents.insert(found.other, vec![(found.edge, node)]);
                             next.push(found.other);
@@ -2399,6 +2455,41 @@ impl Run<'_> {
     }
 
     /// Whether an edge may be taken by a step: its type, the edges already used in this pattern or path, its properties.
+    /// Whether the edge passes the per-edge predicates of the `WHERE` of a path selector (#518): `all(r IN relationships(p)
+    /// WHERE pred)` wants `pred` true for it, `none(...)` false for it (null is neither).
+    fn edge_passes(&self, s: &Shortest, edge: EdgeId, row: &Row) -> Result<bool, QueryError> {
+        match &s.filter {
+            Some(f) if !f.edges.is_empty() => self.element_passes(&f.edges, Value::Edge(edge), row),
+            _ => Ok(true),
+        }
+    }
+
+    /// [`Run::edge_passes`] for the nodes of the path (`nodes(p)`), the start and the end included.
+    fn node_passes(&self, s: &Shortest, node: NodeId, row: &Row) -> Result<bool, QueryError> {
+        match &s.filter {
+            Some(f) if !f.nodes.is_empty() => self.element_passes(&f.nodes, Value::Node(node), row),
+            _ => Ok(true),
+        }
+    }
+
+    fn element_passes(
+        &self,
+        predicates: &[(usize, Expr, bool)],
+        element: Value,
+        row: &Row,
+    ) -> Result<bool, QueryError> {
+        for (slot, predicate, wanted) in predicates {
+            self.tick(1)?;
+            self.locals.borrow_mut().push((*slot, element.clone()));
+            let value = self.eval(predicate, row);
+            self.locals.borrow_mut().pop();
+            if truth(&value?, "WHERE")? != Some(*wanted) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn edge_fits(
         &self,
         x: &Expand,
@@ -2580,6 +2671,7 @@ impl Run<'_> {
             let s = Shortest {
                 expand: x.clone(),
                 all: false,
+                filter: None,
             };
             let mut path: Option<Vec<EdgeId>> = None;
             self.shortest_between(&s, row, from, to, &mut |edges| {
@@ -3315,6 +3407,18 @@ impl Run<'_> {
                 self.store.node_label(*n).to_string(),
             )])),
             (Function::Labels, [other]) => Err(wrong("a node", other)),
+            (
+                Function::AllOf | Function::AnyOf | Function::NoneOf | Function::SingleOf,
+                [Value::Null],
+            ) => Ok(Value::Null),
+            (
+                Function::AllOf | Function::AnyOf | Function::NoneOf | Function::SingleOf,
+                [Value::List(items)],
+            ) => quantify(function, items),
+            (
+                Function::AllOf | Function::AnyOf | Function::NoneOf | Function::SingleOf,
+                [other],
+            ) => Err(wrong("a list", other)),
             (Function::Nodes | Function::Relationships | Function::Length, [Value::Null]) => {
                 Ok(Value::Null)
             }
@@ -3427,6 +3531,89 @@ fn uses_edge(v: &Value, edge: EdgeId) -> bool {
         Value::Edge(e) => *e == edge,
         Value::List(items) => items.iter().any(|i| uses_edge(i, edge)),
         _ => false,
+    }
+}
+
+/// `all`, `any`, `none` and `single` over the values of the predicate, one per item (#518), with openCypher's three-valued
+/// logic. A value other than a boolean or null is an error (a predicate is a boolean).
+///
+/// - `all`: false when some item gave false, else null when some gave null, else true (true for no item).
+/// - `any`: true when some gave true, else null when some gave null, else false.
+/// - `none`: false when some gave true, else null when some gave null, else true.
+/// - `single`: false when two or more gave true; with exactly one true, null if some gave null (the null might be a second
+///   true), else true; with no true, null if some gave null (it might be the one), else false.
+///
+/// Decided here (the TCK has no case for a null in `single`): the rules above give the answer that every way of reading
+/// the nulls as booleans agrees on, and null where those ways disagree.
+fn quantify(function: Function, items: &[Value]) -> Result<Value, QueryError> {
+    let (mut trues, mut falses, mut nulls) = (0usize, 0usize, 0usize);
+    for item in items {
+        match item {
+            Value::Bool(true) => trues += 1,
+            Value::Bool(false) => falses += 1,
+            Value::Null => nulls += 1,
+            other => {
+                return Err(QueryError::runtime(format!(
+                    "the predicate of `{}` must give a boolean or null, not a {}",
+                    function.name(),
+                    other.kind()
+                )))
+            }
+        }
+    }
+    let answer = match function {
+        Function::AllOf => {
+            if falses > 0 {
+                Some(false)
+            } else if nulls > 0 {
+                None
+            } else {
+                Some(true)
+            }
+        }
+        Function::AnyOf => {
+            if trues > 0 {
+                Some(true)
+            } else if nulls > 0 {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Function::NoneOf => {
+            if trues > 0 {
+                Some(false)
+            } else if nulls > 0 {
+                None
+            } else {
+                Some(true)
+            }
+        }
+        _ => {
+            if trues > 1 {
+                Some(false)
+            } else if nulls > 0 {
+                None
+            } else {
+                Some(trues == 1)
+            }
+        }
+    };
+    Ok(answer.map_or(Value::Null, Value::Bool))
+}
+
+/// What ends the enumeration of the paths of one pair early (the first path that a path predicate accepts, #518): an error
+/// that [`stopped`] turns back into `Ok`, where the enumeration was started. It never leaves [`Run::shortest`].
+const STOP: &str = "\u{0}stop";
+
+fn stop() -> QueryError {
+    QueryError::runtime(STOP)
+}
+
+fn stopped(result: Result<(), QueryError>) -> Result<(), QueryError> {
+    match result {
+        Err(e) if e.message == STOP => Ok(()),
+        other => other,
     }
 }
 

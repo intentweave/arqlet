@@ -401,6 +401,18 @@ fn reject(element: &SyntaxElement, writes: bool) -> Option<String> {
             if FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name.trim())) {
                 return None;
             }
+            // `all(x IN list WHERE pred)` and its kin (#518): a call with the `x IN list WHERE …` form inside; `all(x)` is a
+            // call of a function that does not exist.
+            if ["all", "any", "none", "single"]
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(name.trim()))
+                && node.children().any(|c| {
+                    c.kind() == K::FILTER_EXPRESSION
+                        && c.children().any(|w| w.kind() == K::WHERE_CLAUSE)
+                })
+            {
+                return None;
+            }
             if name.trim().eq_ignore_ascii_case("exists") {
                 return Some(
                     "`exists(n.prop)` (property existence) is not supported: write `n.prop IS NOT NULL` \

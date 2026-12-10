@@ -121,6 +121,32 @@ pub struct Expand {
 pub struct Shortest {
     pub expand: Expand,
     pub all: bool,
+    /// Path predicates of the `WHERE` of the pattern that the search applies itself (provisional, #518); `None` when the
+    /// query has none that it can use. See [`ShortestWhere`].
+    pub filter: Option<ShortestWhere>,
+}
+
+/// The conjuncts of the `WHERE` of a `shortestPath` or `allShortestPaths` pattern, in the forms the search can use
+/// (provisional, #518). The `WHERE` itself stays in the plan as a filter after the search, so a conjunct used here can only
+/// remove rows the filter would remove anyway.
+///
+/// - `edges` and `nodes`: from `all(r IN relationships(p) WHERE pred)` and `none(...)` (and the same over `nodes(p)`) with a
+///   `pred` that reads nothing but its own variable (`slot`) and constants. An edge (a node) may be on the path only when
+///   `pred` is `true` for it (`all`) or `false` for it (`none`); the search looks at no other, so it finds the shortest
+///   path *among the paths that pass*, as Neo4j does, and not the shortest one of all that may then fail. The start
+///   node and the end node are nodes of the path and are tested too.
+/// - `accept`: the other conjuncts that read the path (`length(p)`, `any(...)`, `single(...)`, an index into `nodes(p)`).
+///   They cannot be tested per element. For `shortestPath` the search goes through the shortest paths in the documented
+///   order and keeps the first that `accept` is `true` for (`path` is where the path value is put for it); for
+///   `allShortestPaths` the filter after the search is the same thing and `accept` is not used.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShortestWhere {
+    /// `(slot of the variable, predicate, the value it must have)`.
+    pub edges: Vec<(Slot, Expr, bool)>,
+    pub nodes: Vec<(Slot, Expr, bool)>,
+    pub accept: Vec<Expr>,
+    /// The slot of the path variable and the expression that builds it from the row (`pathOf`).
+    pub path: Option<(Slot, Expr)>,
 }
 
 /// One key of an `ORDER BY`.
@@ -244,6 +270,16 @@ pub enum Function {
     /// at the node and takes the edges, reversed when the pattern was walked from its right end. Null when the node or the
     /// edges are null. Not a function of the language (no name resolves to it).
     PathOf,
+    /// Internal, `all(x IN list WHERE pred)`: the argument is the list of the values of `pred` for the items (a boolean or
+    /// null each); the result is the openCypher three-valued answer (null for a null list; see `quantify` in the
+    /// executor). Not reachable by name: the lowering builds it from the list predicate (#518).
+    AllOf,
+    /// Internal, `any(x IN list WHERE pred)`, as [`Function::AllOf`].
+    AnyOf,
+    /// Internal, `none(x IN list WHERE pred)`, as [`Function::AllOf`].
+    NoneOf,
+    /// Internal, `single(x IN list WHERE pred)`, as [`Function::AllOf`].
+    SingleOf,
 }
 
 impl Function {
@@ -271,6 +307,10 @@ impl Function {
             Function::Relationships => "relationships",
             Function::Length => "length",
             Function::PathOf => "pathOf",
+            Function::AllOf => "all",
+            Function::AnyOf => "any",
+            Function::NoneOf => "none",
+            Function::SingleOf => "single",
         }
     }
 

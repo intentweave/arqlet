@@ -209,13 +209,32 @@ def step_edges(g, kinds, direction):
     return steps
 
 
-def shortest_paths(g, src, dst, kinds=(), direction="out", lo=1, hi=None, keep=lambda e: True):
+def quant(kind, values):
+    """`all`, `any`, `none` and `single` of a list of booleans and nulls (#518), by the definition and not by counting: the
+    answer is true (false) when it is true (false) for every way of reading each null as a boolean, and null when the ways
+    disagree."""
+    import itertools
+
+    holes = [i for i, v in enumerate(values) if v is None]
+    answers = set()
+    for fill in itertools.product([False, True], repeat=len(holes)):
+        full = list(values)
+        for i, b in zip(holes, fill):
+            full[i] = b
+        t = sum(full)
+        answers.add({"all": t == len(full), "any": t > 0, "none": t == 0, "single": t == 1}[kind])
+    return answers.pop() if len(answers) == 1 else None
+
+
+def shortest_paths(g, src, dst, kinds=(), direction="out", lo=1, hi=None, keep=lambda e: True, keep_node=lambda n: True):
     """Every shortest path from `src` to `dst` as (node ids, edge ids) (#427; independent of the engine's parent pointers):
     the distance of every node from `src` by levels, then every walk from `src` whose levels rise by one and that ends at
     `dst` at its distance. `src` equal to `dst` gives the path of no edges when `lo` is 0, none otherwise; no path, none."""
+    if not keep_node(src) or not keep_node(dst):
+        return []
     if src == dst:
         return [([src], [])] if lo == 0 else []
-    steps = [s for s in step_edges(g, kinds, direction) if keep(s[0])]
+    steps = [s for s in step_edges(g, kinds, direction) if keep(s[0]) and keep_node(s[1]) and keep_node(s[2])]
     dist = {src: 0}
     level = 0
     while dst not in dist and (hi is None or level < hi):
@@ -519,7 +538,7 @@ def cases():
     add("shadow-08", "spike", "WITH 3 AS x, [1, 2] AS l RETURN [y IN l | [x IN [y] | x + y]] AS a, x, [x IN l WHERE x > 1] AS b", "supported", lambda g: [[[[2], [4]], 3, [2]]], ["a", "x", "b"], payload=P, note="side by side: one comprehension reads the outer x, another declares its own")
 
     # The same through a quantifier and reduce: the function table does not have them yet (later).
-    add("shadow-09", "spike", "WITH 5 AS x RETURN any(x IN [1, 2] WHERE x > 1) AS a, all(x IN [1, 2] WHERE x > 0) AS b, none(x IN [1, 2] WHERE x > 5) AS c, single(x IN [1, 2] WHERE x > 1) AS d, x", "later", lambda g: [[True, True, True, True, 5]], ["a", "b", "c", "d", "x"], payload=P, error="unsupported", note="a quantifier variable named like a projected alias")
+    add("shadow-09", "spike", "WITH 5 AS x RETURN any(x IN [1, 2] WHERE x > 1) AS a, all(x IN [1, 2] WHERE x > 0) AS b, none(x IN [1, 2] WHERE x > 5) AS c, single(x IN [1, 2] WHERE x > 1) AS d, x", "supported", lambda g: [[True, True, True, True, 5]], ["a", "b", "c", "d", "x"], payload=P, note="a quantifier variable named like a projected alias (supported since #518; the outer x keeps its value)")
     add("shadow-10", "spike", "WITH [1, 2, 3] AS x, 10 AS s RETURN reduce(s = 0, x IN x | s + x) AS r, s, x", "later", lambda g: [[6, 10, [1, 2, 3]]], ["r", "s", "x"], payload=P, error="unsupported", note="reduce: the accumulator and the variable are named like projected aliases")
 
     # The WHERE of a WITH applies after its ORDER BY, SKIP and LIMIT (#184).
@@ -1040,6 +1059,71 @@ def cases():
     add("path-43", "spike", "MATCH (a:Person) WHERE NOT 1 = 1 XOR 1 = 1 RETURN count(*) AS c", "supported", lambda g: count(len(people(g))), ["c"], payload=P, note="NOT binds tighter than XOR: false XOR true")
     add("path-44", "spike", "MATCH (a:Person) OPTIONAL MATCH (a)-[:FOLLOWS]->(b) WHERE 1 = 2 OR NOT 1 = 1 RETURN a.name AS n, b.name AS m ORDER BY n", "supported", lambda g: [[q["name"], None] for q in sorted(people(g), key=lambda q: q["name"])], ["n", "m"], ordered=True, payload=P, note="a condition that is always false: every row is the null row")
     add("path-45", "spike", "MATCH (a:Person) OPTIONAL MATCH (a)-[r:FOLLOWS*1..2]->(b) UNWIND r AS e RETURN a.name AS n, count(e) AS c ORDER BY n", "supported", lambda g: [[q["name"], c] for q in sorted(people(g), key=lambda q: q["name"]) for c in [sum(len(e) for (n, e) in trails(g, q["id"], ("FOLLOWS",), 1, 2))] if c > 0], ["n", "c"], ordered=True, payload=P, note="a start that reaches nothing has a null list: it unwinds to no row, so it is not in the result")
+
+    # List predicates (#518): `all`, `any`, `none` and `single` with three-valued logic. The oracle (`quant`) answers by reading
+    # every null both ways, not by counting.
+    def preds(items, test):
+        return [test(x) for x in items]
+
+    add("lp-01", "spike", "RETURN all(x IN [1, 2, 3] WHERE x > 0) AS a, all(x IN [1, 2, 3] WHERE x > 1) AS b, any(x IN [1, 2, 3] WHERE x > 2) AS c, any(x IN [1, 2, 3] WHERE x > 3) AS d", "supported", lambda g: [[quant("all", preds([1, 2, 3], lambda x: x > 0)), quant("all", preds([1, 2, 3], lambda x: x > 1)), quant("any", preds([1, 2, 3], lambda x: x > 2)), quant("any", preds([1, 2, 3], lambda x: x > 3))]], ["a", "b", "c", "d"], payload=P, note="plain booleans")
+    add("lp-02", "spike", "RETURN none(x IN [1, 2, 3] WHERE x > 3) AS a, none(x IN [1, 2, 3] WHERE x > 2) AS b, single(x IN [1, 2, 3] WHERE x > 2) AS c, single(x IN [1, 2, 3] WHERE x > 1) AS d", "supported", lambda g: [[quant("none", preds([1, 2, 3], lambda x: x > 3)), quant("none", preds([1, 2, 3], lambda x: x > 2)), quant("single", preds([1, 2, 3], lambda x: x > 2)), quant("single", preds([1, 2, 3], lambda x: x > 1))]], ["a", "b", "c", "d"], payload=P, note="none and single: exactly one item for single")
+    add("lp-03", "spike", "RETURN all(x IN [] WHERE false) AS a, any(x IN [] WHERE true) AS b, none(x IN [] WHERE true) AS c, single(x IN [] WHERE true) AS d", "supported", lambda g: [[quant("all", []), quant("any", []), quant("none", []), quant("single", [])]], ["a", "b", "c", "d"], payload=P, note="the empty list: all and none are true, any and single false")
+    add("lp-04", "spike", "WITH null AS l RETURN all(x IN l WHERE x > 0) AS a, any(x IN l WHERE x > 0) AS b, none(x IN l WHERE x > 0) AS c, single(x IN l WHERE x > 0) AS d", "supported", lambda g: [[None, None, None, None]], ["a", "b", "c", "d"], payload=P, note="a null list gives null")
+    def with_null(kind, test):
+        return quant(kind, preds([1, None, 3], test))
+    add("lp-05", "spike", "WITH [1, null, 3] AS l RETURN all(x IN l WHERE x > 0) AS a, all(x IN l WHERE x > 1) AS b, any(x IN l WHERE x > 2) AS c, any(x IN l WHERE x > 3) AS d, none(x IN l WHERE x > 2) AS e, none(x IN l WHERE x > 3) AS f, single(x IN l WHERE x > 2) AS g, single(x IN l WHERE x > 3) AS h", "supported", lambda g: [[with_null("all", lambda x: None if x is None else x > 0), with_null("all", lambda x: None if x is None else x > 1), with_null("any", lambda x: None if x is None else x > 2), with_null("any", lambda x: None if x is None else x > 3), with_null("none", lambda x: None if x is None else x > 2), with_null("none", lambda x: None if x is None else x > 3), with_null("single", lambda x: None if x is None else x > 2), with_null("single", lambda x: None if x is None else x > 3)]], ["a", "b", "c", "d", "e", "f", "g", "h"], payload=P, note="a null among the items: false and true win over null where every reading agrees, else null")
+    add("lp-06", "spike", "WITH [true, null, true] AS l RETURN single(x IN l WHERE x) AS a, all(x IN l WHERE x) AS b, any(x IN l WHERE x) AS c, none(x IN l WHERE x) AS d, single(x IN [null, null] WHERE x) AS e, single(x IN [false, null] WHERE x) AS f, single(x IN [true, true, null] WHERE x) AS g", "supported", lambda g: [[quant("single", [True, None, True]), quant("all", [True, None, True]), quant("any", [True, None, True]), quant("none", [True, None, True]), quant("single", [None, None]), quant("single", [False, None]), quant("single", [True, True, None])]], ["a", "b", "c", "d", "e", "f", "g"], payload=P, note="single with nulls: two true items are false whatever the null is; a null that could be the one makes it null")
+    add("lp-07", "spike", "MATCH (a:Person) RETURN a.name AS n, any(x IN [20, 35] WHERE a.age > x) AS o, all(x IN [20, 35] WHERE a.age > x) AS e ORDER BY n", "supported", lambda g: [[q["name"], quant("any", [q["age"] > 20, q["age"] > 35]), quant("all", [q["age"] > 20, q["age"] > 35])] for q in sorted(people(g), key=lambda q: q["name"])], ["n", "o", "e"], ordered=True, payload=P, note="the predicate reads a variable of the row")
+    add("lp-08", "spike", "MATCH (a:Person) WHERE all(x IN [18, 20] WHERE a.age > x) RETURN a.name ORDER BY a.name", "supported", lambda g: [[q["name"]] for q in sorted(people(g), key=lambda q: q["name"]) if q["age"] > 20], ["a.name"], ordered=True, payload=P, note="in a WHERE; Dee (17) fails")
+    add("lp-09", "spike", "MATCH (a:Person) WHERE none(x IN [1, 2] WHERE a.nope > x) RETURN count(*) AS c", "supported", lambda g: count(0), ["c"], payload=P, note="none over unknown is unknown, and a WHERE keeps true only")
+    add("lp-10", "spike", "RETURN all(x IN [y IN [1, 2, 3] WHERE y > 1 | y * 2] WHERE x > 3) AS a, any(x IN [y IN [1, 2, 3] | y * 2] WHERE x > 5) AS b", "supported", lambda g: [[quant("all", [x > 3 for x in [4, 6]]), quant("any", [x > 5 for x in [2, 4, 6]])]], ["a", "b"], payload=P, note="a comprehension as the list")
+    add("lp-11", "spike", "WITH 5 AS x RETURN all(x IN [1, 2] WHERE x < 3) AS a, x", "supported", lambda g: [[True, 5]], ["a", "x"], payload=P, note="the variable of the predicate shadows an outer one inside, the outer keeps its value")
+    add("lp-12", "spike", "RETURN all(x IN [1, 2] WHERE all(y IN [3, 4] WHERE y > x)) AS a, any(x IN [1, 2] WHERE none(y IN [1, 2] WHERE y = x)) AS b", "supported", lambda g: [[quant("all", [quant("all", [y > x for y in [3, 4]]) for x in [1, 2]]), quant("any", [quant("none", [y == x for y in [1, 2]]) for x in [1, 2]])]], ["a", "b"], payload=P, note="list predicates inside list predicates")
+    add("lp-13", "spike", "RETURN all(x IN [1])", "rejected", error="unsupported", payload=P, note="a list predicate without WHERE is not built (openCypher's own grammar allows it)")
+    add("lp-14", "spike", "MATCH (a:Person {name: 'Ann'}) MATCH p = (a)-[:KNOWS*1..2]->(b) WHERE any(r IN relationships(p) WHERE r.since = 2020) RETURN length(p) AS l ORDER BY l", "supported", lambda g: [[len(e)] for (n, e) in sorted(trails(g, "ann", ("KNOWS",), 1, 2), key=lambda t: len(t[1])) if quant("any", [compare("=", ge(g, x).get("since"), 2020) for x in e]) is True], ["l"], ordered=True, payload=P, note="a path predicate over the relationships of a variable-length path (a filter after the walk)")
+
+    # Path predicates on shortestPath and allShortestPaths (#518). `all(r IN relationships(p) WHERE …)` and `none(…)` over
+    # relationships(p) or nodes(p) are applied during the search: the answer is the shortest path among those that pass (as in
+    # Neo4j), which can be longer than the shortest one of all. The oracle builds the subgraph of the edges (nodes) that pass
+    # and searches in it. Any other predicate over the path keeps the shortest length: `shortestPath` returns the first of the
+    # shortest paths that passes it. The cases are chosen so that the path that passes is the only one.
+    def ge(g, edge_id):
+        return [e for e in g.edges if e["id"] == edge_id][0]["props"]
+
+    def since(e, v):
+        return compare("=", e["props"].get("since"), v)
+
+    def accepted(f, test, first=True):
+        def run(g):
+            rows = [[edges] for (nodes, edges) in f(g) if test(g, nodes, edges)]
+            return rows[:1] if first else rows
+        return run
+
+    any_since_2020 = lambda g, nodes, edges: quant("any", [compare("=", ge(g, x).get("since"), 2020) for x in edges]) is True
+    RS = " RETURN [r IN relationships(p) | r.id] AS rs"
+    ANN_BOB = "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) WHERE "
+    add("pathp-01", "spike", ANN_BOB + "all(r IN relationships(p) WHERE r.since = 2020)" + RS, "supported", rel_ids(spike_paths("Ann", "Bob", ("KNOWS",), "out", keep=lambda e: since(e, 2020) is True)), ["rs"], payload=P, note="the first shortest path (e1) fails; another of the same length (e2) passes: the search only takes edges that pass (#518)")
+    add("pathp-02", "spike", ANN_BOB + "none(r IN relationships(p) WHERE r.since = 2019)" + RS, "supported", rel_ids(spike_paths("Ann", "Bob", ("KNOWS",), "out", keep=lambda e: since(e, 2019) is False)), ["rs"], payload=P, note="none: an edge passes when the predicate is false for it")
+    add("pathp-03", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) WHERE none(r IN relationships(p) WHERE r.id = 'e5')" + RS, "supported", rel_ids(spike_paths("Ann", "Cid", ("KNOWS",), "out", keep=lambda e: e["id"] != "e5")), ["rs"], payload=P, note="the one-edge path is excluded: the answer is the shortest of the others (two edges, over the parallel edges), longer than the shortest path of all")
+    add("pathp-04", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) WHERE none(r IN relationships(p) WHERE r.id = 'e5') RETURN length(p) AS l", "supported", lambda g: lengths(spike_paths("Ann", "Cid", ("KNOWS",), "out", keep=lambda e: e["id"] != "e5"))(g)[:1], ["l"], payload=P, note="the same for shortestPath: a path of two edges")
+    add("pathp-05", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Dee'})-[*]-(b:Person {name: 'Cid'})) WHERE none(n IN nodes(p) WHERE n.name = 'Ann') RETURN count(p) AS c", "supported", lambda g: count(len(shortest_paths(g, person_id(g, "Dee"), person_id(g, "Cid"), (), "both", keep_node=lambda n: g.nodes[n]["name"] != "Ann"))), ["c"], payload=P, note="Dee has one edge, to Ann: no path avoids Ann")
+    add("pathp-06", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) WHERE all(n IN nodes(p) WHERE n.age >= 30)" + RS, "supported", lambda g: [[edges] for (nodes, edges) in shortest_paths(g, person_id(g, "Ann"), person_id(g, "Cid"), ("KNOWS",), "out", keep_node=lambda n: g.nodes[n]["age"] >= 30)], ["rs"], payload=P, note="a predicate on the nodes of the path, the ends included: Bob (25) is out, the direct edge e5 stays")
+    add("pathp-07", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) WHERE all(n IN nodes(p) WHERE n.age >= 30) RETURN count(p) AS c", "supported", lambda g: count(len(shortest_paths(g, person_id(g, "Ann"), person_id(g, "Bob"), ("KNOWS",), "out", keep_node=lambda n: g.nodes[n]["age"] >= 30))), ["c"], payload=P, note="the end node itself fails the predicate: no path")
+    add("pathp-08", "spike", ANN_BOB + "any(r IN relationships(p) WHERE r.since = 2020)" + RS, "supported", accepted(spike_paths("Ann", "Bob", ("KNOWS",), "out"), any_since_2020), ["rs"], payload=P, note="a predicate that is not per element: shortestPath keeps the first of the shortest paths that passes it (e2), where the first one alone (e1) would have left no row")
+    add("pathp-09", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Bob'})) WHERE any(r IN relationships(p) WHERE r.since = 2020)" + RS, "supported", accepted(spike_paths("Ann", "Bob", ("KNOWS",), "out"), any_since_2020, first=False), ["rs"], payload=P, note="allShortestPaths: the paths that pass")
+    add("pathp-10", "spike", ANN_BOB + "single(r IN relationships(p) WHERE r.since = 2019)" + RS, "supported", accepted(spike_paths("Ann", "Bob", ("KNOWS",), "out"), lambda g, nodes, edges: quant("single", [compare("=", ge(g, x).get("since"), 2019) for x in edges]) is True), ["rs"], payload=P, note="single is not per element: the first path that passes")
+    add("pathp-11", "spike", ANN_BOB + "relationships(p)[0].since = 2020" + RS, "supported", accepted(spike_paths("Ann", "Bob", ("KNOWS",), "out"), lambda g, nodes, edges: compare("=", ge(g, edges[0]).get("since"), 2020) is True), ["rs"], payload=P, note="an index into the path")
+    add("pathp-12", "spike", "MATCH p = allShortestPaths((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person {name: 'Cid'})) WHERE none(r IN relationships(p) WHERE r.id = 'e5') AND any(r IN relationships(p) WHERE r.since = 2020)" + RS, "supported", accepted(spike_paths("Ann", "Cid", ("KNOWS",), "out", keep=lambda e: e["id"] != "e5"), any_since_2020, first=False), ["rs"], payload=P, note="both kinds: the edges that pass, then the paths of the shortest length among them that satisfy the rest")
+    def free_end(g):
+        ann, rows = person_id(g, "Ann"), []
+        for b in [q["id"] for q in people(g)]:
+            if b != ann:
+                ok = [e for (n, e) in shortest_paths(g, ann, b, ("KNOWS",), "out") if any_since_2020(g, n, e)]
+                if ok:
+                    rows.append([g.nodes[b]["name"], ok[0]])
+        return rows
+
+    add("pathp-13", "spike", "MATCH p = shortestPath((a:Person {name: 'Ann'})-[:KNOWS*]->(b:Person)) WHERE any(r IN relationships(p) WHERE r.since = 2020) RETURN b.name AS n, [r IN relationships(p) | r.id] AS rs", "supported", free_end, ["n", "rs"], payload=P, note="a free end: Bob through e2. Cid has only the one-edge shortest path e5 (no since): shortestPath looks among the shortest paths only, so there is no row for Cid, although a longer path passes")
     return C
 
 

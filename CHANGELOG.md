@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: list predicates and path predicates on `shortestPath` (#518, ADR 0021 addendum, provisional).** `all`, `any`, `none` and `single` over a list with
+  openCypher's three-valued logic (null list: null; a null among the values: null unless every reading of it agrees). In the `WHERE` of a `shortestPath` or
+  `allShortestPaths` pattern, `all(...)` and `none(...)` over `relationships(p)`, `nodes(p)` or the relationship variable, with a predicate that reads only its
+  element, are applied during the search: the answer is the shortest path among those that pass (it can be longer than the shortest of all; before, the first shortest path
+  was chosen and the row dropped when it failed). Other path predicates (`any`, `single`, an index into `nodes(p)`, ...): `shortestPath` keeps the first of its shortest
+  paths that passes (before, it lost the row when its first tie failed); `allShortestPaths` was already exact. Queries without these forms answer as before (the support matrix's
+  steps are unchanged). Tests `path_predicates.rs` (random multigraphs against a reference), oracle cases `lp-*` and `pathp-*`, ratchet 327 to 354.
+
 - **Overviews: the containment lens mode (#530, ADR 0034 section 13, provisional, opt-in).** `options.containment: true` or `{split: N}` (a lens's `options` or a
   request's; `OverviewLayoutOptions.containment`) makes the overview hierarchy the canonical containment: communities divide only a container with more
   than `split` children (`true` and `{}`: none, the request's `nodeBudget` plays no part, so one lens divides the same way for every budget), and a graph without any containment as `communities` says; detected communities nest
