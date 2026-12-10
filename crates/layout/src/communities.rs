@@ -250,7 +250,7 @@ pub fn with_identified_groups(
     groups: &BTreeMap<String, Vec<GroupStep>>,
     compress: bool,
 ) -> Result<Graph, String> {
-    with_group_references(graph, groups, &BTreeMap::new(), compress).map(|(graph, _)| graph)
+    with_group_references(graph, groups, &BTreeMap::new(), compress, false).map(|(graph, _)| graph)
 }
 
 /// The kind of a reference (provisional, ADR 0034, #376): the other place of a node that is in several groups.
@@ -308,6 +308,7 @@ pub fn with_group_references(
     groups: &BTreeMap<String, Vec<GroupStep>>,
     others: &BTreeMap<String, Vec<Vec<GroupStep>>>,
     compress: bool,
+    attribute: bool,
 ) -> Result<(Graph, Vec<GroupReference>), String> {
     if groups.is_empty() && others.is_empty() {
         return Ok((graph.clone(), Vec::new()));
@@ -332,6 +333,11 @@ pub fn with_group_references(
     let mut added: Vec<Node> = Vec::new();
     let mut references: Vec<GroupReference> = Vec::new();
     let mut leaves: Vec<Node> = Vec::new();
+    // Provisional (#464, ADR 0034 section 15): the places (node id, last group) of the nodes that have references, in list order;
+    // and, when edges are attributed, the primary group of every node that is in a group.
+    let mut places: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+    let mut primary_group: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut multi: Vec<(String, Vec<String>)> = Vec::new();
     // The groups of one path, nested in `container`; the id of the last one.
     let mut walk = |container: Option<String>,
                     path: &[GroupStep]|
@@ -393,8 +399,12 @@ pub fn with_group_references(
         };
         let container = node.parent_id.clone();
         let primary = walk(container.clone(), path)?;
+        if attribute {
+            primary_group.insert(node.id.clone(), primary.clone());
+        }
         if let Some(paths) = others.get(&node.id) {
-            let mut places = vec![primary.clone()];
+            let mut held = vec![primary.clone()];
+            let mut mine = vec![(node.id.clone(), primary.clone())];
             for path in paths {
                 if path.is_empty() {
                     return Err(format!(
@@ -403,16 +413,17 @@ pub fn with_group_references(
                     ));
                 }
                 let group = walk(container.clone(), path)?;
-                if places.contains(&group) {
+                if held.contains(&group) {
                     return Err(format!(
                         "The node {} is listed twice in the group {}",
                         node.id,
                         group.as_deref().unwrap_or_default()
                     ));
                 }
-                places.push(group.clone());
+                held.push(group.clone());
                 let group = group.unwrap_or_default();
                 let id = reference_id(&group, &node.id);
+                mine.push((id.clone(), Some(group.clone())));
                 leaves.push(Node {
                     id: id.clone(),
                     kind: REFERENCE_KIND.into(),
@@ -426,15 +437,135 @@ pub fn with_group_references(
                     group,
                 });
             }
+            multi.push((node.id.clone(), held.iter().flatten().cloned().collect()));
+            if attribute {
+                places.insert(node.id.clone(), mine);
+            }
         }
         node.parent_id = primary;
     }
     out.nodes.extend(leaves);
+    // Provisional (#464, ADR 0034 section 15): a reference in an ancestor or a descendant group of another place of the node is refused.
+    for (node, groups) in &multi {
+        for (i, a) in groups.iter().enumerate() {
+            for b in &groups[i + 1..] {
+                let (up, down) = if group_above(&added, &made, a, b) {
+                    (a, b)
+                } else if group_above(&added, &made, b, a) {
+                    (b, a)
+                } else {
+                    continue;
+                };
+                return Err(format!(
+                    "The node {node} is in the group {down} and in {up}, which holds it: a place in an ancestor or a descendant group of another place of the node is refused"
+                ));
+            }
+        }
+    }
+    if attribute && !places.is_empty() {
+        attribute_edges(&mut out, &added, &made, &places, &primary_group);
+    }
     if compress {
         compress_chains(&out.nodes, &mut added);
     }
     out.nodes.extend(added);
     Ok((out, references))
+}
+
+/// Whether the group `above` is a proper ancestor of the group `below` (both made by `with_group_references`).
+fn group_above(added: &[Node], made: &BTreeMap<String, usize>, above: &str, below: &str) -> bool {
+    let mut at = made.get(below).and_then(|&i| added[i].parent_id.as_deref());
+    while let Some(id) = at {
+        if id == above {
+            return true;
+        }
+        at = made.get(id).and_then(|&i| added[i].parent_id.as_deref());
+    }
+    false
+}
+
+/// The groups from the outermost to `group` itself.
+fn group_chain<'a>(
+    added: &'a [Node],
+    made: &BTreeMap<String, usize>,
+    group: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut chain = Vec::new();
+    let mut at = group;
+    while let Some(id) = at {
+        let Some(&i) = made.get(id) else { break };
+        chain.push(added[i].id.as_str());
+        at = added[i].parent_id.as_deref();
+    }
+    chain.reverse();
+    chain
+}
+
+/// Provisional (#464, ADR 0034 section 15): moves the ends of edges onto references. An edge is drawn between one place of each
+/// end: the pair whose deepest common group is deepest, ties to the earlier place of the source, then of the target (the
+/// primary is the first place, so an edge stays at the primary unless a reference is strictly deeper). Each edge is moved,
+/// never copied; the source stays the source; a self-loop stays at the primary.
+fn attribute_edges(
+    out: &mut Graph,
+    added: &[Node],
+    made: &BTreeMap<String, usize>,
+    places: &BTreeMap<String, Vec<(String, Option<String>)>>,
+    primary_group: &BTreeMap<String, Option<String>>,
+) {
+    // A place: its node id (the node or a reference) and the groups above it, outermost first.
+    type Place = (String, Vec<String>);
+    let chain = |group: Option<&str>| -> Vec<String> {
+        group_chain(added, made, group)
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    };
+    let mut held: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
+    for (node, list) in places {
+        held.insert(
+            node.as_str(),
+            list.iter()
+                .map(|(id, group)| (id.clone(), chain(group.as_deref())))
+                .collect(),
+        );
+    }
+    let single = |node: &str| -> Vec<Place> {
+        vec![(
+            node.to_string(),
+            chain(primary_group.get(node).and_then(|g| g.as_deref())),
+        )]
+    };
+    for edge in out.edges.iter_mut() {
+        let Some(target) = edge.target.clone() else {
+            continue;
+        };
+        if edge.source == target
+            || !(held.contains_key(edge.source.as_str()) || held.contains_key(target.as_str()))
+        {
+            continue;
+        }
+        let from = held
+            .get(edge.source.as_str())
+            .cloned()
+            .unwrap_or_else(|| single(&edge.source));
+        let to = held
+            .get(target.as_str())
+            .cloned()
+            .unwrap_or_else(|| single(&target));
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (i, a) in from.iter().enumerate() {
+            for (j, b) in to.iter().enumerate() {
+                let depth = a.1.iter().zip(&b.1).take_while(|(x, y)| x == y).count();
+                if best.is_none_or(|(d, _, _)| depth > d) {
+                    best = Some((depth, i, j));
+                }
+            }
+        }
+        if let Some((_, i, j)) = best {
+            edge.source = from[i].0.clone();
+            edge.target = Some(to[j].0.clone());
+        }
+    }
 }
 
 /// Merges every group whose only child is a group into that child (outer groups come first in `added`, so a chain

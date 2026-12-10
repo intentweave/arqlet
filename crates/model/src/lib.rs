@@ -5170,6 +5170,11 @@ pub struct NodeDetails {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<NodeGrouping>>"))]
     pub groupings: Vec<NodeGrouping>,
+    /// Provisional (#464, ADR 0034 section 15): on a lens view, the reference (`ref:<group>:<node>`) the read was asked about;
+    /// `id` and the rest answer for its node. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub place: Option<String>,
 }
 
 /// Provisional: an edge of the source graph (`details`).
@@ -5253,6 +5258,11 @@ pub struct FindMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "unknown"))]
     pub value: Option<serde_json::Value>,
+    /// Provisional (#464, ADR 0034 section 15): on a lens view, a match at a reference (`ref:<group>:<node>`) is a match of its node
+    /// (`id`, `label`, `kind`); `place` names the reference. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub place: Option<String>,
 }
 
 /// Provisional: the answer of `neighbourhood` (besides `ok`): the nodes within some hops of nodes, the edges they were
@@ -5386,6 +5396,11 @@ pub struct OverviewStats {
     pub edges: u32,
     pub unresolved_edges: u32,
     pub overlaps: u32,
+    /// Provisional (#464, ADR 0034 section 15): how many of `nodes` are references (`references.reference`); `nodes - references` is
+    /// the number of distinct nodes (and groups). Present only with `referenceEdges: "attributed"` and references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub references: Option<u32>,
 }
 
 /// Provisional (ADR 0018, addendum): the representation values of an overview request, as the engine checked them.
@@ -5597,6 +5612,17 @@ pub struct OverviewContainmentSplit {
     pub split: Option<u32>,
 }
 
+/// Provisional (#464, ADR 0034 section 15): which place of a node with references an edge is drawn at.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OverviewReferenceEdges {
+    /// Every edge of a node is drawn at its primary place (the default; omitted).
+    None,
+    /// An edge is drawn between the places of its ends whose deepest common group is deepest; ties to list order.
+    Attributed,
+}
+
 /// Provisional: the layout options of an overview (defaults in brackets).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -5675,6 +5701,11 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub containment: Option<OverviewContainment>,
+    /// Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
+    /// once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reference_edges: Option<OverviewReferenceEdges>,
 }
 
 /// Provisional: where an overview continues from. Positions of a previous overview, either `x`, `y`, `r` by node index
