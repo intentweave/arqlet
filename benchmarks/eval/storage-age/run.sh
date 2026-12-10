@@ -18,7 +18,7 @@ image='apache/age@sha256:cd6e62c12924b0e04f69f5f23326c94a55ac13e77a66c7594da1c4f
 name=arqlet-age
 
 docker rm -fv "$name" >/dev/null 2>&1 || true
-cleanup() { docker rm -fv "$name" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -fv "$name" >/dev/null 2>&1 || true; rm -f "$out".*.part "$out".*.jpart; }
 trap cleanup EXIT
 trap 'cleanup; exit 1' INT TERM
 

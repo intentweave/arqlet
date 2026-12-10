@@ -1,7 +1,7 @@
 -- The data part of commit on schema J: a change written into the overlay $3 (the variant's own write path; the sets and the removals read the current rows by a lateral lookup per id), the change rows by the
 -- same statement. $1 = the change as in commit-r.sql, $2 = the new revision, $3 = the overlay id. {{EV}} and {{XV}} are the merged
 -- views of the variant: a set reads the current row through them (an upsert replaces the whole row), and the removal of a node reads
--- the edges at it. A removal is a tombstone row; removing a node removes its edges, as in R.
+-- the edges at it. A removal is a tombstone row; removing a node removes its edges, as in R. Removing an element that does not exist writes no tombstone (the lateral read finds no row). The `DISTINCT ON (id) ... ORDER BY id, cop DESC` below keeps one row per id within a change: for the same id, 'set' sorts above 'remove' (and 'add' below both), so a 'set' beats a 'remove' of the same id in one change.
 WITH p AS (SELECT $1::jsonb AS d),
 ent AS (
   SELECT x.id, 'add' AS cop, 'upsert' AS op, x.kind, jsonb_build_object('label', x.label) AS props
