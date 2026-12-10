@@ -10,6 +10,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   (80 % of the instructions of a layout write at 1M; edge and node arrays 77 % of the copy, validation 21 %). New `arqlet_model::chunked::ChunkedVec`
   (chunks of 1 024 behind `Arc`, serialized as a plain list), wired into nothing; ADR 0041 section 11 holds the design, the cost model
   and the step plan. Examples `structural_sharing_baseline` and `chunked_cost`.
+
 ## 0.15.0 — 2026-12-10
 
 A release about revisions, the write path and slow paths. **Revisions and the write path:** a session publishes revisions whose

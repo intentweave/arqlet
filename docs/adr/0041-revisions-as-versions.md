@@ -1,7 +1,7 @@
 # ADR 0041: Revisions as versions: readers on a published revision, one writer building the next beside it
 
 Date: 2026-12-09.
-Status: accepted (2026-12-09) as the direction; decision 5 is decided (readers never wait by default); the open items 10 to 17 of section 10 stay open and are decided per step. Nothing is built yet; the batch writer MVP (#493) is the first step. Provisional throughout.
+Status: accepted (2026-12-09) as the direction; decision 5 is decided (readers never wait by default); the open items 10 to 17 of section 10 stay open and are decided per step. Section 11 step (d0), the `ChunkedVec` container, is built (not yet wired into any graph type); the batch writer MVP (#493) is the first step of the rest. Provisional throughout.
 Issues: [#491](https://github.com/intentweave/arqlet/issues/491) (reads wait behind a slow read), [#487](https://github.com/intentweave/arqlet/issues/487)
 (write path for bounded views, `change` and `queryWrite`), [#477](https://github.com/intentweave/arqlet/issues/477) (in-place removals, moves,
 `changeEdges`), [#249](https://github.com/intentweave/arqlet/issues/249) (throughput at ~1M, step 7: views per revision), [#488](https://github.com/intentweave/arqlet/issues/488)
@@ -756,22 +756,23 @@ property columns) are not.
 - **Chunk:** `Arc<Vec<T>>` of exactly `K` entries (the last holds fewer), `K = 1 024` as a constant of the type (`ChunkedVec<T, K>`),
   a power of two so that a position is a shift and a mask. Spine: `Arc<Vec<Arc<Vec<T>>>>`; cloning a list is one count. At 1M the
   spine a write copies is 7.8 KB (nodes) and 15.6 KB (edges); an edge chunk is 142 KB. A sweep at 4 096 belongs to the gate of (d2).
-- **Positions are `u32`-bounded** (`MAX_IDS`, as the id tables): the container refuses more, so no position arithmetic overflows a
+- **Positions are bounded by `ids::MAX_IDS`** (2^30, as the id tables): `push` refuses more, so no position arithmetic overflows a
   32-bit `usize` in WASM.
 - **An API, not `Deref`.** `Graph.edges` is a `SharedVec<Edge>` that derefs to `Vec<Edge>` and `Graph.nodes` a `Vec<Node>`: about 1 100
   and 840 mentions of `.nodes` and `.edges` in the crates (layout 330 and 298, runtime 588 and 385). A chunked list cannot be a
-  slice. The container offers `len`, `get`, `Index`, `iter`, `chunks()` (slices, for whole-list passes), `push`, `get_mut`.
+  slice. The container offers `len`, `get`, `Index`, `iter`, `chunks()` (slices, for whole-list passes), `push`, `get_mut`. `ChunkedVec` is append-and-modify only: it has no `remove` (decision C).
   **Layout, routing and scene do not get a chunked list**: they work on the view's graph (bounded, 11k nodes), which stays a plain
   `Vec` in its own type (decision A). That keeps the layout crates untouched.
 
 ### 11.3 Id tables
 
 `ids::Table` (hash slots of `(hash, position)`, reading the id from the graph at the position) already shares its base and extends by a
-tail. It stays valid under chunking because positions are global and stable; its id source becomes `|i| nodes[i].id`. Plan:
+tail. It stays valid under chunking because positions are global and stable for additions and changes (removals renumber until (d3)); its id source becomes `|i| nodes[i].id`. Plan:
 
 - **Additions:** a new tail per revision (exists), O(added). When the tail passes an eighth of the base, the writer builds a merged
   table into the new revision (compaction, O(N), amortized; the old revision keeps its own).
-- **Removals and moves:** positions must not renumber (that rewrites every chunk after the removal). A removed node leaves a
+- **Removals and moves (from (d3); decision C):** until (d3) a removal renumbers in O(N) as today, and only additions and changes keep positions
+  stable. At (d3) positions must not renumber (that rewrites every chunk after the removal). A removed node leaves a
   **tombstone**: a chunked `alive` bit list on the same grid, or a per-revision sorted list of removed positions that lookups
   consult after the slot hit. A move changes `parent_id` in place (one chunk) and `parent`, `children`, `degree` in theirs.
   Compaction when tombstones pass a fraction (writer-side, a new revision with rebuilt chunks: the numbering half of #477); until
@@ -794,7 +795,7 @@ A write builds the next revision from the published one by cloning the lists (co
   `PatchCache`; the `Detached` take-out, the `Shell` and the `Undo` of the in-place path retire. Communities and `ViewStructure`
   are carried as today by `project_delta` on the chunk grid (the structure holds the shared source; the community overlay is per
   revision). That is #528's second half and needs its own measurement; this design makes the first half (copy and validation) go away.
-- **Removals, moves, `changeEdges`, memberships (#477):** removals tombstone (11.3). `subtrees` walks the whole node list once per
+- **Removals, moves, `changeEdges`, memberships (#477):** removals renumber in O(N) until (d3), then tombstone (11.3; decision C). `subtrees` walks the whole node list once per
   removal today (`bounded.rs`); that stays O(N) until a children index per container exists (a follow-up, not designed here). Each
   of these writes touches the chunks of the entries it names, found through the id tables.
 - A patch that touches many chunks (a bulk label change over the graph) copies them all, i.e. as much as the copy today: the cost
@@ -865,7 +866,7 @@ From part C (1M, K = 1 024, load 8):
   measurement); with 11.5 it leaves the write path, so it matters for import only.
 - **Memory:** the spine plus one allocation header per chunk, and a revision costs the chunks it wrote. The `Vec` copy today is 130 MB (nodes)
   and 280 MB (edges) per revision at 1M.
-- **WASM:** the same two loads; the chunked variant stays only if measured not slower on the layout and index passes (decision 6).
+- **WASM:** the same two loads; the chunked variant stays only if measured not slower on the layout and index passes (section 10, decision 6).
 
 ### 11.10 Plan with gates
 
@@ -880,7 +881,7 @@ modes unchanged. The steps refine (d) and (e) of section 8.
    `structural_sharing_baseline` show a bounded `change` beside a held revision at O(change): the bar is the take-out's 5 ms
    (deferred) and 144 ms (with layout) at 1M, with `stage.whole` gone from the phases.
 3. **(d2) Per-access cost gate** (section 8): `validate`, the index build, a query scan and the view restriction on the chunked source,
-   native and WASM, K = 1 024 against 4 096; decision 6 settled.
+   native and WASM, K = 1 024 against 4 096; section 10, decision 6, settled.
 4. **(d3) Id tables and tombstones:** the tail compaction rule, removals without renumbering, `GraphIds` by stamp. Gate: id-table tests,
    removal twin tests, bounded growth of a table over many writes.
 5. **(d4) Incremental validity:** `validate` off the write path (11.5), the assertion in every twin test. Gate: refusals identical (messages,
@@ -892,16 +893,15 @@ modes unchanged. The steps refine (d) and (e) of section 8.
 8. **(d7) Derived data** (#531): parent link and touched chunks for the hierarchy index. Gate as #531: equal to a fresh build on every patch
    kind, a one-node edit at 1M measured before and after.
 
-### 11.11 Decisions this addendum asks for
+### 11.11 Decisions of the owner (2026-12-10, #521)
 
-A. **Two graph types or one.** Recommended: keep `Graph` (with `Vec`) for the view and the layout, add a chunked `SourceGraph` for the whole
-   graph. One type would touch about 1 100 sites including the layout crates. The price is a conversion for the few paths that want a
-   `Graph` of the whole source.
-B. **Chunk size:** 1 024 to start; the sweep of (d2) decides; the storage adapter (#446) may want its own.
-C. **Tombstones or renumbering for removals.** Tombstones with compaction (positions stable), or keep O(N) on removal as today and share only
-   for additions and changes. The second is much simpler and covers the measured writes (adds and changes). Proposal: the second in (d1),
-   (d3) when a removal-heavy workload is measured.
-D. **Unbounded sessions in (d1)?** Recommended no: they lay out the whole view per write anyway, so sharing saves less; they come at (d6).
-E. **Validation under sharing:** off the write path as in 11.5 (recommended), or an optional full check behind a flag for debugging.
-F. **Read cost on positional paths:** accept the 1.7x on random probes for now (recommended), or keep a lazily built contiguous node list per
-   revision for whoever scans positionally (one 130 MB copy per revision that is scanned that way).
+Decided by the owner on 2026-12-10 (recommendations A to F accepted):
+
+A. **Decided: two graph types.** The view's `Graph` stays a `Vec` (layout, routing and scene untouched); the source graph is chunked
+   (`SourceGraph`). The price is a conversion for the few paths that want a `Graph` of the whole source.
+B. **Decided: K = 1 024** until the sweep of (d2); the storage adapter (#446) may want its own.
+C. **Decided: removals renumber in O(N) at first.** Positions stay stable for additions and changes; tombstones with compaction come later,
+   in (d3), once a removal-heavy workload is measured.
+D. **Decided: unbounded sessions come in (d6)**, not (d1): they lay out the whole view per write anyway, so sharing saves less.
+E. **Decided: no whole-graph `validate` on the write path** (11.5). It stays for import and load.
+F. **Decided: the random-access cost is accepted** (the 1.7x on random probes), if the (d2) gate confirms it.
