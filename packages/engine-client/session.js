@@ -206,6 +206,12 @@ const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', '
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
 const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
+// Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
+const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
+  'rounds', 'expanded', 'added'];
+const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));
+// The most rounds `openScopeWith` and `expandScopeWith` take by default: a scope of `h` hops needs `h + 1` (at most 17).
+const DEFAULT_MAX_ROUNDS = 20;
 // A rough size of a journal entry: graphs and snapshots by their counts, the rest by their text.
 function weigh(request) {
   let bytes = 0;
@@ -335,6 +341,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     // A `queryWrite` that was not applied (`apply: false`, or nothing to change) is a read.
     if (op === 'queryWrite' && answer.applied !== true) return;
     if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
+    // Provisional (#448): a scope session is rebuilt from blocks the host holds, not from a graph; recovery does not replay it.
+    if (op === 'openScope' || op === 'expandScope') {
+      rec.base = null;
+      rec.journal = [];
+      rec.bytes = 0;
+      rec.failed = 'A scope session cannot be recovered yet: open the scope again';
+      return;
+    }
     if (op === 'import') {
       rec.graph = keepSource ? request.graph : null;
       rec.digest = null;
@@ -542,7 +556,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
       ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {}),
       // Provisional (#497): what a `batch` request answers (the commit's net change, the open batch's counts).
-      ...(answer.batch !== undefined ? {batch: answer.batch} : {})};
+      ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
+      // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
+      ...(answer.scopeKey !== undefined || answer.expanded !== undefined ? scopeFieldsOf(answer) : {})};
   };
 
   // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
@@ -648,14 +664,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   };
 
   // A change to the current snapshot; called inside a queued step.
-  const send = request => {
+  const send = (request, init) => {
     if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
     return call({
       ...request,
       snapshot,
       expectedRevision: snapshot.revision,
       expectedLayoutVersion: snapshot.layoutVersion,
-    });
+    }, init);
   };
   const change = request => enqueue(() => send(request));
 
@@ -678,6 +694,53 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       queue = indexInit;
     }
   }
+
+  // Provisional (#448): the demand loop of `openScope` / `expandScope` against a host's `loadBlocks(demand, {revision, round})`, which
+  // answers the blocks (a list, or `{ok, blocks}` as `referenceBlocks`). Every round repeats the request with all blocks so far.
+  const driveScope = async (ask, loadBlocks, {maxRounds = DEFAULT_MAX_ROUNDS, revision, signal} = {}) => {
+    if (typeof loadBlocks !== 'function') throw TypeError('loadBlocks is a function: (demand) => blocks');
+    if (!Number.isInteger(maxRounds) || maxRounds < 1) throw TypeError('maxRounds is a positive integer');
+    const blocks = [];
+    const held = new Set();
+    let round;
+    for (let n = 1; n <= maxRounds; n++) {
+      if (signal?.aborted) return cancelled();
+      const answer = await ask({blocks: [...blocks], ...(round === undefined ? {} : {round})});
+      if (answer.ok || answer.error !== 'demand') return answer;
+      if (n === maxRounds) return {ok: false, error: 'demandRounds', maxRounds, demand: answer.demand, demandSize: answer.demandSize};
+      let loaded;
+      try {
+        loaded = await loadBlocks(answer.demand, {round: answer.demand.round, ...(revision === undefined ? {} : {revision}), ...(signal ? {signal} : {})});
+      } catch (error) {
+        return {ok: false, error: `loadBlocks failed: ${error?.message ?? error}`, demand: answer.demand};
+      }
+      if (signal?.aborted) return cancelled();
+      const more = Array.isArray(loaded) ? loaded : loaded?.blocks;
+      if (!Array.isArray(more) || loaded?.ok === false) return {ok: false, error: loaded?.error ?? 'loadBlocks gave no blocks', demand: answer.demand};
+      // A block whose nodes are all held already adds nothing: repeats do not pile up over the rounds.
+      for (const block of more) {
+        const ids = Array.isArray(block?.ids) ? block.ids : null;
+        if (ids && ids.length && ids.every(id => held.has(id))) continue;
+        for (const id of ids ?? []) held.add(id);
+        blocks.push(block);
+      }
+      round = answer.demand.round;
+    }
+  };
+  const scopeRequest = (op, body, {blocks, round, maxDemand, revision, storeRevision}) => ({op, ...body,
+    ...(blocks?.length ? {blocks} : {}), ...(round !== undefined ? {round} : {}), ...(maxDemand !== undefined ? {maxDemand} : {}),
+    ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {})});
+  const openScope = (scope, init = {}) => {
+    const {options, layout, scene, signal} = init;
+    if (!resident) return Promise.resolve({ok: false, error: 'openScope needs a resident session'});
+    return enqueue(() => call(scopeRequest('openScope', {open: true, scope, ...(options ? {options} : {}),
+      ...(layout ? {layout} : {}), ...(scene === false ? {scene: false} : {})}, init), {signal}));
+  };
+  const expandScope = (options = {}, init = {}) => {
+    const {signal} = init;
+    if (!resident) return Promise.resolve({ok: false, error: 'expandScope needs a resident session'});
+    return enqueue(() => send(scopeRequest('expandScope', options, init), {signal}));
+  };
 
   return {
     /** The current snapshot, or null before the first import. */
@@ -1014,6 +1077,35 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'details', snapshot, ...target, ...(limit !== undefined ? {limit} : {}),
         ...budgetOf({maxSteps, overBudget}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});
+    },
+
+    /**
+     * Provisional (#448, ADR 0043): opens a partial-graph scope as this session's graph (a resident session). `scope` is
+     * `{kind: 'neighbourhood', anchors, hops, direction?, edgeTypes?}`; `blocks` are the adjacency blocks the host loaded
+     * (with `revision`, the store's revision, and `round`, from the last demand). While blocks are missing the answer is
+     * `{ok: false, error: 'demand', demand}` and the session is unchanged; `openScopeWith` runs that loop.
+     */
+    openScope,
+
+    /**
+     * Provisional (#448): `openScope` with the demand loop run against `loadBlocks(demand, {round, revision})`, which answers
+     * the blocks (a list, or `{ok, blocks}` as the `referenceBlocks` operation does). At most `maxRounds` rounds (default 20;
+     * a scope of `h` hops needs `h + 1`), then `{ok: false, error: 'demandRounds'}`.
+     */
+    openScopeWith(scope, loadBlocks, init = {}) {
+      return driveScope(round => openScope(scope, {...init, ...round}), loadBlocks, init);
+    },
+
+    /**
+     * Provisional (#448): grows the scope of this session (`expandScope`): `{at?, hops?, moreHops?, direction?, edgeTypes?,
+     * layout?}`. The new members come through the patch path (`layout: 'fresh'`: a new layout of the larger scope). A demand
+     * names only nodes that are not members yet; `expandScopeWith` runs the loop.
+     */
+    expandScope,
+
+    /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`, as `openScopeWith`. */
+    expandScopeWith(options, loadBlocks, init = {}) {
+      return driveScope(round => expandScope(options, {...init, ...round}), loadBlocks, init);
     },
 
     async neighbourhood(nodeId, {hops, direction, edgeKinds, maxSteps, overBudget, signal} = {}) {

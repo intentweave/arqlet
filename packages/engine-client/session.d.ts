@@ -437,7 +437,172 @@ export interface QueryAnswer {
   shown?: {nodes: Record<string, string | null>; edges: Record<string, string | null>};
 }
 
-export type ReadAnswer<T> = ({ok: true} & T) | {ok: false; error: string};
+export type ReadAnswer<T> = ({ok: true} & T & {completeness?: ScopeCompleteness}) | {ok: false; error: string};
+
+/**
+ * Provisional (#448, ADR 0043 step 2): on the reads (`neighbourhood`, `details`, `find`, `trace`, `query`) of a session opened on a
+ * scope (`openScope`): whether the answer is complete or cut by the scope's boundary. Absent in a full session.
+ */
+export interface ScopeCompleteness {
+  complete: boolean;
+  /** The store revision the session reads. */
+  storeRevision: number | string;
+  /** `boundary`: a member the walk reached has an edge across the cut; `scope`: the answer reads the whole scope and it has a cut. */
+  reason?: 'boundary' | 'scope';
+  /** The number of cut edges (open ends) the answer touches. */
+  openEnds?: number;
+  /** The members that have them. */
+  boundaryNodes?: string[];
+  boundary?: ScopeBoundaryEdge[];
+}
+
+/** Provisional (#448): the completeness `openScope` and `expandScope` state: `complete` only without a stub and a boundary edge. */
+export interface ScopeOpenCompleteness {
+  complete: boolean;
+  reason?: 'frontier' | 'stubs';
+  stubs: number;
+  boundary: number;
+}
+
+/** Provisional (#448): an edge with exactly one end in the scope. */
+export interface ScopeBoundaryEdge {
+  edge: string;
+  kind: string;
+  source: string;
+  target?: string;
+  member: string;
+  /** The member's side: `out` if the member is the source. */
+  direction: 'out' | 'in';
+  /** `stub`: the other end exists outside the scope; `unresolved`: the store does not have it; `noTarget`: the edge has none. */
+  end: 'stub' | 'unresolved' | 'noTarget';
+  other?: string;
+  weight?: number;
+}
+
+/** Provisional (#448): a node outside the scope whose identity is known (never a node of the graph, never drawn as a node). */
+export interface ScopeStub {
+  id: string;
+  kind: string;
+  label: string;
+  parentId?: string | null;
+  reasons: Array<'boundary' | 'ancestor'>;
+  adjacency: {out: 'notLoaded'; in: 'notLoaded'};
+}
+
+/** Provisional (#448): the scope `openScope` resolves; only `neighbourhood` exists. */
+export interface ScopeSpec {
+  kind: 'neighbourhood';
+  anchors: string[];
+  /** At most 16. */
+  hops: number;
+  direction?: 'out' | 'in' | 'both';
+  edgeTypes?: string[];
+}
+
+/** What a demand of the scope operations asks for: the adjacency of `ids`, answered by one block per demand (`referenceBlocks`). */
+export interface ScopeDemand {
+  blocks: Array<{on: 'adjacency'; ids: string[]; direction: 'both'}>;
+  round: number;
+}
+
+/**
+ * Provisional (#448): an adjacency block, as the host's `loadBlocks` answers it (ADR 0043 step 1: it certifies itself:
+ * `complete`, `counts` for every id, `missing` for what the store does not have). Opaque to the session.
+ */
+export interface ScopeBlock {
+  on: 'adjacency';
+  ids: string[];
+  direction: 'both';
+  revision: number | string;
+  complete: true;
+  nodes: unknown[];
+  edges: unknown[];
+  counts: Record<string, {out: number; in: number}>;
+  missing: string[];
+}
+
+/** What a host's `loadBlocks(demand)` gives back: blocks, or the answer of `referenceBlocks` (`{ok, blocks}`). */
+export type LoadBlocks = (demand: ScopeDemand, context: {round: number; revision?: number | string; signal?: AbortSignal}) =>
+  ScopeBlocks | Promise<ScopeBlocks>;
+export type ScopeBlocks = ScopeBlock[] | {ok: true; blocks: ScopeBlock[]} | {ok: false; error: string};
+
+/** Provisional (#448): what the scope operations take besides their request. */
+export interface ScopeInit {
+  /** The blocks the host holds (all of them, every round). */
+  blocks?: ScopeBlock[];
+  /** The `round` of the last demand. */
+  round?: number;
+  /** A demand over this many ids loads nothing (`demandTooLarge`); default 10000. */
+  maxDemand?: number;
+  /** The store revision the blocks are of (a block of another one is refused as `stale`). */
+  revision?: number | string;
+  /** The revision the host knows to be current; another than the session's is refused as `stale`. */
+  storeRevision?: number | string;
+  signal?: AbortSignal;
+}
+
+/** Provisional (#448): `ScopeInit` for the `...With` methods, which hold the blocks and the round themselves. */
+export interface ScopeLoopInit extends Omit<ScopeInit, 'blocks' | 'round'> {
+  /** The most demand rounds (default 20; a scope of `h` hops needs `h + 1`); beyond it `{ok: false, error: 'demandRounds'}`. */
+  maxRounds?: number;
+}
+
+/** Provisional (#448): the request of `openScope`. */
+export interface OpenScopeInit extends ScopeInit {
+  /** Layout options of the import; `appearance: {openEnds: true}` draws the open ends (`scene.openEnds`). */
+  options?: Record<string, unknown>;
+  layout?: 'defer';
+  scene?: false;
+}
+
+/** Provisional (#448): what a scope operation reports besides the session's state. */
+export interface ScopeResult extends SessionResult {
+  ok: true;
+  /** The session's revision and layout version after the step. */
+  revision?: number;
+  layoutVersion?: number;
+  /** The canonical scope, its canonical text, and the store revision it is read at. */
+  scope?: ScopeSpec;
+  scopeKey?: string;
+  storeRevision?: number | string;
+  completeness?: ScopeOpenCompleteness;
+  stubs?: ScopeStub[];
+  boundary?: ScopeBoundaryEdge[];
+  boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; end: string; count: number}>;
+  reparented?: Array<{id: string; parentId: string}>;
+  rounds?: number;
+  /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
+  expanded?: boolean;
+  added?: {nodes: number; edges: number};
+}
+
+/** Provisional (#448): a scope operation answers with its result, or asks for blocks (`demand`), or is refused. */
+export type ScopeAnswer = ScopeResult | ScopeDemandAnswer;
+
+export interface ScopeDemandAnswer {
+  ok: false;
+  /** `demand`: load `demand` and repeat; `demandTooLarge`, `stale`, `blockMismatch`, `unknownAnchor`, `scope`, `demandRounds` (the loop's cap), others as the engine words them. */
+  error: string;
+  demand?: ScopeDemand;
+  demandSize?: number;
+  maxDemand?: number;
+  maxRounds?: number;
+  storeRevision?: number | string;
+}
+
+/** Provisional (#448): the request of `expandScope`. */
+export interface ExpandScopeRequest {
+  /** The nodes to expand from (members, stubs, or any id of the store); default the frontier. */
+  at?: string[];
+  /** How far (default 0: the nodes of `at` join themselves). */
+  hops?: number;
+  /** `k` more hops from the declared anchors; then no `at` and no `hops`. */
+  moreHops?: number;
+  direction?: 'out' | 'in' | 'both';
+  edgeTypes?: string[];
+  /** `fresh`: lay the larger scope out anew instead of the patch path. */
+  layout?: 'fresh';
+}
 
 /** Provisional (#278): the answer of a read that may ask for properties (`query`, `details`, `find`). */
 export type DemandReadAnswer<T> = ReadAnswer<T> | DemandAnswer | DemandRefused;
@@ -521,6 +686,25 @@ export interface Session {
    * Ask again after the layout (`layout()`, `scene()`); a view controller does so itself.
    */
   details(target: DetailTarget, init?: {limit?: number} & BudgetInit & DemandInit): Promise<DemandReadAnswer<DetailsAnswer & {layoutPending?: true}>>;
+  /**
+   * Provisional (#448, ADR 0043): opens a scope of a partial graph as the session's graph (resident sessions only): the members
+   * come from adjacency blocks the host loads. While blocks are missing the answer is `{ok: false, error: 'demand', demand}` and
+   * the session is unchanged; repeat with all blocks and `round: demand.round` (or use {@link Session.openScopeWith}).
+   * Writes are refused on a scope session; `completeness` says on the reads whether an answer is cut by the scope.
+   */
+  openScope(scope: ScopeSpec, init?: OpenScopeInit): Promise<ScopeAnswer>;
+  /**
+   * Provisional (#448): `openScope`, the demand loop run against the host's `loadBlocks(demand)` (blocks as a list or as the
+   * answer of `referenceBlocks`), at most `maxRounds` rounds (default 20).
+   */
+  openScopeWith(scope: ScopeSpec, loadBlocks: LoadBlocks, init?: OpenScopeInit & ScopeLoopInit): Promise<ScopeAnswer>;
+  /**
+   * Provisional (#448): grows the scope of the session (`expandScope`): by default the frontier by 0 hops, which equals the scope of
+   * one more hop. The demand names only nodes that are not members yet; `expanded: false` means nothing new was reachable.
+   */
+  expandScope(options?: ExpandScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
+  /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`. */
+  expandScopeWith(options: ExpandScopeRequest | undefined, loadBlocks: LoadBlocks, init?: ScopeLoopInit): Promise<ScopeAnswer>;
   /**
    * Provisional (read only): the nodes whose label or id contains `query` (ignoring case), best first, with the box that
    * shows each; at most `limit` (default 20), only `nodeKinds` if given.
