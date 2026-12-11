@@ -640,12 +640,14 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
 - **Block contract (additive, optional).** A new demand, `{on: "kind", kinds: [..], limit, after?: {kind: id}}`, and a new block, `{on: "kind", kinds,
   revision, complete: true, nodes, kindCounts: {kind: n}, byKind: {kind: [ids]}, more?: [kinds]}`. `kindCounts` is the host's count of all the
   nodes of a kind; `byKind` lists them ascending by id (after the cursor `after`, at most `limit` per kind); `nodes` carries the listed nodes and
-  their ancestors. A list that is a page is named in `more` (and lists at least one id); the demand after it carries `after[kind]` = the last id
+  their ancestors. The order of a list and the cursor `after` are the **byte order** of the ids (UTF-8, as `str` compares in Rust; not a locale collation: a host that
+  sorts or pages by a collation breaks the cursor). A list that is a page is named in `more` and must advance: it lists at least one id the blocks do not hold
+  yet (a repeated page, or one that ignored `after`, is `blockMismatch` instead of being demanded for ever); the demand after it carries `after[kind]` = the last id
   collected and `limit` = `maxDemand`, so no demand names or loads more than `maxDemand` ids. Certified like edges and children, each case
   `blockMismatch` with nothing applied: a count that differs from the lists at the end of the kind (above or below), a node listed twice, listed
   under a kind it is not of or missing from the block, a node of a certified kind that any block of the request (or, on an expansion, the session:
   a member or a stub) holds and the list lacks, two blocks that disagree on a count, a kind block that carries edges, counts or children, a
-  `kindCounts` or `byKind` for a kind the block does not answer, a page with more to come that lists nothing. Limit, as for edges and children: a host
+  `kindCounts` or `byKind` for a kind the block does not answer, a page with more to come that lists nothing new. Limit, as for edges and children: a host
   that drops a node *consistently* (list, count, and the node appearing in no other block) cannot be told from a store without it. An anchored labels
   scope asks for the adjacency of the anchors, then of the members it reaches, and needs no list of a kind (a reached node carries its kind). The
   adjacency of the members of a labels scope is demanded `maxDemand` ids a round (never `demandTooLarge`: the volume of a kind is not known before it
@@ -653,8 +655,12 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   demand with the same bytes as before; it answers the kind demand (`kinds`, `after`, `limit`).
 - **Expansion.** `expandScope` on a labels scope grows by `at` with `hops` (and `direction`, `edgeTypes`) as for a neighbourhood (any kind joins; default
   `at`: the `boundary` stubs), by `moreKinds: [..]`, or both (the union). `moreKinds` without anchors adds every node of the new kinds (a kind the scope
-  declares is left out; nothing new is `expanded: false`); with anchors it is the scope opened with the kinds added (`kinds` and `moreKinds`, the same
-  anchors and hops). `hops`, `direction` and `edgeTypes` need `at` when `moreKinds` is given. `depth`, `moreDepth` and `moreHops` are refused on a labels
+  declares is left out; nothing new is `expanded: false`); with anchors it is the scope opened with the kinds added: the declared `kinds`, the kinds
+  of the earlier expansions (`partial.expansions[*].moreKinds`) and this request's `moreKinds`, the same anchors and hops. So expanding by `A` and then by
+  `B` equals opening `kinds + A + B` at once, also for a node reachable only through `A` nodes, and after an export and a load (the record carries
+  `moreKinds`). This holds while nothing was evicted in between: an evicted `A` node is a stub, and the later traversal reads it from the blocks, but
+  `A` is not re-added unless it is expanded again. Each round of an anchored `moreKinds` traverses the reached part again from the anchors (the session
+  keeps nothing between rounds), so a large kind costs its adjacency demand once per hop level and per expansion; this is not measured. `hops`, `direction` and `edgeTypes` need `at` when `moreKinds` is given. `depth`, `moreDepth` and `moreHops` are refused on a labels
   scope, and `moreKinds` on a neighbourhood or subtree scope (`error: "scope"`). The scope key does not move; `partial.expansions` records `{at, hops?,
   moreKinds?}` (`at` is `[]` for kinds alone). Staleness, `blockMismatch`, the unchanged session on refusal, the patch and fresh merge, the cleared
   log and the write refusal are as in step 4.
@@ -671,7 +677,8 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   evaluator for nineteen (kinds, anchors, hops) combinations (cycle, self-loops, parallel edges, an unresolved and a target-less edge across the border; the
   scene equals an ordinary import); the canonical key and refused scopes; the demand, the block and old blocks; paging within `maxDemand`; thirteen ways a host
   can tamper with the kind blocks and two on an expansion, each `blockMismatch` with the session unchanged; stale blocks; expanding by kinds equals opening
-  the larger scope (patch and fresh, scene byte for byte with fresh); expanding at nodes equals the evaluator; refused parameters; eviction (evict then
+  the larger scope (patch and fresh, scene byte for byte with fresh), also in two to four steps and after an export and a load; a repeated page and an adjacency
+  block without `ids` are refused; expanding at nodes equals the evaluator; refused parameters; eviction (evict then
   expand again, pinned declared members, a node budget making room, refusals); text path = value path, block order and padding; export, load and damaged records;
   completeness, open ends and refused writes. Native = WASM = Node module: the line `scope labels` of `tools/platform-parity.mjs`. Default fingerprints identical
   (no default path changed).

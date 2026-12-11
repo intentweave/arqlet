@@ -733,6 +733,14 @@ fn certify_kind_block(
                 format!("blocks disagree on the count of kind {kind}"),
             ));
         }
+        // A page with more to come must advance the list: a repeated page (or one that ignored the cursor `after`) would make the
+        // engine demand the same page again for ever.
+        if more && set.iter().all(|id| entry.ids.contains(*id)) {
+            return Err(mismatch(
+                i,
+                format!("kind {kind}: a page with more to come lists no node beyond the cursor"),
+            ));
+        }
         entry.ids.extend(set.iter().map(|s| s.to_string()));
         entry.last |= !more;
         if entry.ids.len() > entry.count {
@@ -781,6 +789,23 @@ fn chunked_adjacency_demand(mut need: Vec<String>, round: u64, max_demand: usize
         "demandSize": need.len()})
 }
 
+/// The blocks of a request. A block `on: "kind"` has no `ids`; every other block must have them (as before step 5b).
+fn parse_blocks(v: &Value) -> Result<Vec<Block>, Value> {
+    let malformed = |m: String| refusal("blockMismatch", format!("blocks are malformed: {m}"));
+    let Some(b) = v.get("blocks").filter(|b| !b.is_null()) else {
+        return Ok(Vec::new());
+    };
+    if let Some(list) = b.as_array() {
+        if list
+            .iter()
+            .any(|x| x.get("on").and_then(Value::as_str) != Some("kind") && x.get("ids").is_none())
+        {
+            return Err(malformed("missing field `ids`".into()));
+        }
+    }
+    serde_json::from_value(b.clone()).map_err(|e| malformed(e.to_string()))
+}
+
 /// `openScope`: the members, stubs and boundary edges of a neighbourhood scope, or the demand for the blocks it still needs.
 pub fn open_scope_response(v: &Value) -> Value {
     match open_scope(v) {
@@ -794,11 +819,7 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
     let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
         usize::try_from(m).unwrap_or(usize::MAX)
     });
-    let blocks: Vec<Block> = match v.get("blocks") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(b) => serde_json::from_value(b.clone())
-            .map_err(|e| refusal("blockMismatch", format!("blocks are malformed: {e}")))?,
-    };
+    let blocks = parse_blocks(v)?;
     let mut revision = v.get("revision").filter(|r| !r.is_null()).cloned();
     let loaded = load_blocks(&blocks, &mut revision)?;
 

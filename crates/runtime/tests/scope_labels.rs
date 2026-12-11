@@ -675,6 +675,58 @@ fn large_kinds_are_paged_within_max_demand() {
     );
     assert_eq!(r["error"], "blockMismatch", "{r}");
     assert!(r["message"].as_str().unwrap().contains("counts 3"), "{r}");
+    // A host that answers the next page with the page it gave before (it ignored the cursor `after`) is refused, instead of being
+    // asked for the same page for ever.
+    let mut again = page["blocks"].as_array().unwrap().clone();
+    again.push(again[0].clone());
+    let r = call(
+        json!({"op": "openScope", "scope": labels(&["module"], None, None), "revision": 7, "maxDemand": 2, "blocks": again, "round": 2}),
+    );
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    assert!(
+        r["message"].as_str().unwrap().contains("beyond the cursor"),
+        "{r}"
+    );
+    // The same through the loop of a host that ignores `after`.
+    let mut s = EngineSession::default();
+    let mut request = json!({"op": "openScope", "open": true, "scope": labels(&["module"], None, None), "revision": 7, "maxDemand": 2});
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut refused = None;
+    for round in 0..6 {
+        request["round"] = json!(round);
+        request["blocks"] = json!(blocks);
+        let r = s.run_value(&request);
+        if r["error"] != "demand" {
+            refused = Some(r);
+            break;
+        }
+        let mut stale = r["demand"]["blocks"].clone();
+        for d in stale.as_array_mut().unwrap() {
+            d.as_object_mut().unwrap().remove("after");
+        }
+        let loaded =
+            call(json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": stale}));
+        blocks.extend(loaded["blocks"].as_array().unwrap().iter().cloned());
+    }
+    let r = refused.expect("the loop ended");
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+}
+
+/// A block that is not on a kind and has no `ids` is malformed, as it was before blocks on kinds existed.
+#[test]
+fn an_adjacency_block_without_ids_is_malformed() {
+    let r = call(
+        json!({"op": "openScope", "scope": {"kind": "neighbourhood", "anchors": ["m1"], "hops": 1}, "revision": 7,
+        "blocks": [{"on": "adjacency", "revision": 7}], "round": 1}),
+    );
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing field `ids`"),
+        "{r}"
+    );
 }
 
 /// A host that lies about a kind is refused with `blockMismatch`, and nothing is applied.
@@ -915,9 +967,9 @@ fn expanding_by_kinds_equals_opening_the_larger_scope() {
             labels(&["module", "signal"], Some(&["m1"]), Some(1)),
         ),
         (
-            labels(&["module"], Some(&["m1"]), Some(1)),
+            labels(&["module"], Some(&["m1"]), Some(2)),
             json!({"moreKinds": ["signal"]}),
-            labels(&["module", "signal"], Some(&["m1"]), Some(1)),
+            labels(&["module", "signal"], Some(&["m1"]), Some(2)),
         ),
         (
             labels(&["module"], Some(&["h1"]), Some(2)),
@@ -984,6 +1036,100 @@ fn expanding_by_kinds_equals_opening_the_larger_scope() {
         assert_eq!(r["expanded"], false, "{request}: {r}");
     }
     assert_eq!(s.run_value(&json!({"op": "export"})), before);
+}
+
+/// Kinds added in several steps equal opening the scope with all of them at once: a node reachable only through the kinds of an
+/// earlier step is found by a later one (also after an export and a load, which keep the earlier `moreKinds`).
+#[test]
+fn expanding_by_kinds_in_steps_equals_opening_the_larger_scope() {
+    let g = graph();
+    // (declared, anchors, hops, the steps of moreKinds): signal nodes are reached through module m1 from the flow f1, hw nodes
+    // through signal s3 or module m3.
+    let cases: Vec<(Vec<&str>, Vec<&str>, u64, Vec<Vec<&str>>)> = vec![
+        (
+            vec!["flow"],
+            vec!["f1"],
+            3,
+            vec![vec!["module"], vec!["signal"]],
+        ),
+        (
+            vec!["flow"],
+            vec!["f1"],
+            4,
+            vec![vec!["module"], vec!["signal"], vec!["hw"]],
+        ),
+        (
+            vec!["flow"],
+            vec!["f1"],
+            5,
+            vec![vec!["module"], vec!["signal"], vec!["hw"], vec!["pkg"]],
+        ),
+        (
+            vec!["module"],
+            vec!["m1"],
+            4,
+            vec![vec!["signal"], vec!["hw"], vec!["signal"]],
+        ),
+    ];
+    for (kinds, anchors, hops, steps) in cases {
+        for fresh in [true, false] {
+            for reload in [false, true] {
+                let what =
+                    format!("{kinds:?} {anchors:?} {hops} {steps:?} fresh={fresh} reload={reload}");
+                let opened = labels(&kinds, Some(&anchors), Some(hops));
+                let (mut s, _) = open(&g, &opened, json!({}));
+                let mut all: Vec<&str> = kinds.clone();
+                let mut last = Value::Null;
+                for (i, step) in steps.iter().enumerate() {
+                    if reload && i > 0 {
+                        let exported = s.run_value(&json!({"op": "export"}));
+                        let mut replica = EngineSession::default();
+                        let loaded = replica
+                            .run_value(&json!({"op": "load", "snapshot": exported["snapshot"]}));
+                        assert_eq!(loaded["ok"], true, "{what}: {loaded}");
+                        s = replica;
+                    }
+                    let mut request = json!({"moreKinds": step});
+                    if fresh {
+                        request["layout"] = json!("fresh");
+                    }
+                    let answer = expand(&mut s, &g, request);
+                    assert_eq!(answer["ok"], true, "{what} step {i}: {answer}");
+                    if answer["expanded"] != false {
+                        last = answer;
+                    }
+                    for k in step {
+                        if !all.contains(k) {
+                            all.push(k);
+                        }
+                    }
+                }
+                let (mut direct, d) =
+                    open(&g, &labels(&all, Some(&anchors), Some(hops)), json!({}));
+                assert_eq!(state(&last), state(&d), "{what}");
+                assert_eq!(
+                    snapshot_graph(&mut s),
+                    snapshot_graph(&mut direct),
+                    "{what}"
+                );
+                if fresh {
+                    assert_eq!(
+                        s.run_value(&json!({"op": "scene"})),
+                        direct.run_value(&json!({"op": "scene"})),
+                        "{what}"
+                    );
+                }
+                let exported = s.run_value(&json!({"op": "export"}));
+                let recorded: Vec<Value> = exported["snapshot"]["partial"]["expansions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|e| e.get("moreKinds").cloned())
+                    .collect();
+                assert!(!recorded.is_empty(), "{what}: the record carries moreKinds");
+            }
+        }
+    }
 }
 
 /// Expanding at nodes with hops (any kind, as for a neighbourhood), and by kinds together with it, equals the independent evaluator.

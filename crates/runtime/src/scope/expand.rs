@@ -38,6 +38,8 @@ pub(crate) enum Outcome {
 /// declare already).
 struct LabelsRequest {
     declared: Labels,
+    /// The kinds that earlier expansions added (`partial.expansions[*].moreKinds`): part of the scope as it stands.
+    earlier: Vec<String>,
     more_kinds: Vec<String>,
 }
 
@@ -114,14 +116,24 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
             }
         }
     }
-    let labels = labels.map(|declared| LabelsRequest {
-        more_kinds: requested
+    let labels = labels.map(|declared| {
+        let earlier: Vec<String> = p
+            .expansions
             .iter()
+            .filter_map(|e| e.get("moreKinds").and_then(Value::as_array))
             .flatten()
-            .filter(|k| !declared.kinds.contains(k))
-            .cloned()
-            .collect(),
-        declared,
+            .filter_map(|k| k.as_str().map(str::to_string))
+            .collect();
+        LabelsRequest {
+            more_kinds: requested
+                .iter()
+                .flatten()
+                .filter(|k| !declared.kinds.contains(k))
+                .cloned()
+                .collect(),
+            earlier,
+            declared,
+        }
     });
     let direction = match v.get("direction").and_then(Value::as_str) {
         None => None,
@@ -311,11 +323,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             }
         }
     }
-    let blocks: Vec<Block> = match v.get("blocks") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(b) => serde_json::from_value(b.clone())
-            .map_err(|e| refusal("blockMismatch", format!("blocks are malformed: {e}")))?,
-    };
+    let blocks = parse_blocks(v)?;
     let mut revision = Some(p.store_revision.clone());
     let loaded = load_blocks(&blocks, &mut revision).map_err(|mut e| {
         if e["error"] == "stale" {
@@ -576,6 +584,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     .declared
                     .kinds
                     .iter()
+                    .chain(l.earlier.iter())
                     .chain(l.more_kinds.iter())
                     .map(String::as_str)
                     .collect();
