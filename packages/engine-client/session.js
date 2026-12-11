@@ -239,7 +239,10 @@ export function columnarSet(rows) {
   return {ids, columns};
 }
 
-export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption} = {}) {
+export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption, writes: writesOption} = {}) {
+  if (writesOption !== undefined && writesOption !== 'copy' && writesOption !== 'inPlace') throw Error('writes must be "copy" or "inPlace"');
+  // Provisional (ADR 0041, decision 5, addendum): handed to `openSession` only when set, so that the default call stays what it was.
+  const openArgs = writesOption === undefined ? [] : [{writes: writesOption}];
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;
   let snapshot = null;
@@ -253,7 +256,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const scenes = new WeakMap();
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
-  let opened = resident ? Promise.resolve(run.openSession()) : null;
+  let opened = resident ? Promise.resolve(run.openSession(...openArgs)) : null;
   if (recoveryOption && !resident) throw Error('recovery needs a resident session');
   const recoveryOptions = recoveryOption ? (recoveryOption === true ? {} : recoveryOption) : null;
   const recovers = recoveryOptions !== null;
@@ -425,7 +428,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // The rebuilt session is idle between two replayed requests, so the engine may drop it for its byte limit while other
       // sessions run (#328): a rebuild that finds its session gone starts again, a few times (the replay is deterministic).
       for (let attempt = 1; ; attempt++) {
-        const fresh = await run.openSession();
+        const fresh = await run.openSession(...openArgs);
         try {
           const done = await rebuild(fresh);
           rec.recoveries++;
@@ -1282,7 +1285,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         if (!exported.ok) return exported;
         const content = await engineRun({op: 'content'});
         if (!content.ok) return content;
-        const fresh = await newEngine.openSession();
+        const fresh = await newEngine.openSession(...openArgs);
         // No scene in the answer: the host has it already, and writing it would grow the new engine's memory.
         const loaded = await fresh.run({op: 'load', scene: false, snapshot: exported.snapshot, sequence: content.sequence,
           content: {contentRevision: content.contentRevision, nodes: content.nodes, edges: content.edges,

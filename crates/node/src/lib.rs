@@ -12,12 +12,16 @@
 //! only briefly, never during a computation. The JavaScript loader (`packages/node`) sends a session's next request only
 //! after the answer to the previous one, so they also run in order.
 //!
+//! Reads of a session (`sessionRead`, #553) run on the module's own threads, more than the cores, so that a short read is not
+//! queued behind slow ones in libuv's pool of four; the shared store lets them run together.
+//!
 //! Only this crate touches Node; the engine's crates stay free of it (CLAUDE.md).
 #![deny(clippy::all)]
 
-use arqlet_runtime::shared_sessions::{Missing, SharedSessionStore};
+use arqlet_runtime::shared_sessions::{Missing, SharedSessionStore, Writes};
 use arqlet_runtime::shared_views::SharedViewStore;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Env, Task};
 use napi_derive::napi;
 use std::sync::Arc;
@@ -127,11 +131,22 @@ impl NativeEngine {
         })
     }
 
-    /// Opens an empty session and answers its handle (never 0; handles are not reused).
+    /// Opens an empty session and answers its handle (never 0; handles are not reused). Provisional (ADR 0041, decision 5,
+    /// addendum): `writes` is `"copy"` (the default: a write builds beside the published revision, readers never wait) or
+    /// `"inPlace"` (a write takes the revision out and edits it in place when nobody holds it; a reader that arrives meanwhile waits
+    /// for the write; for sessions nobody reads while they are written). It is this session's alone. Any other text is an error.
     #[napi]
-    pub fn open_session(&self) -> u32 {
+    pub fn open_session(&self, writes: Option<String>) -> napi::Result<u32> {
+        let writes = match writes.as_deref() {
+            None => Writes::Copy,
+            Some(text) => Writes::parse(text).ok_or_else(|| {
+                napi::Error::from_reason(format!(
+                    "Unknown writes option {text:?} (expected \"copy\" or \"inPlace\")"
+                ))
+            })?,
+        };
         // Handles count up from 1; more than 2^32 sessions in one engine would wrap, which a host does not reach.
-        self.store.open() as u32
+        Ok(self.store.open_with(writes) as u32)
     }
 
     /// Closes a session and frees its snapshot; answers whether it was open. A request running on it still answers.
@@ -159,6 +174,34 @@ impl NativeEngine {
             cancel: cancel.map(|t| Arc::clone(&t.flag)),
             views: None,
         })
+    }
+
+    /// Provisional (#553): a read (`query`, `neighbourhood`, `details`, `find`, `trace`) of session `id` on the engine's own
+    /// read threads instead of libuv's pool; `callback(answer)` is called on the main thread with the answer text.
+    ///
+    /// libuv's pool has four threads by default and also serves the other calls: four slow reads in flight fill it, and a read
+    /// that takes a millisecond then waits for one of them to finish (seconds). The read threads outnumber the cores
+    /// (`ARQLET_READ_THREADS`, default `max(16, 4 * cores)`), so the system's scheduler gives a short read its share of the
+    /// cores while long reads run. The answers are the bytes of `sessionRun`; the loader (`packages/node`) sends only reads here.
+    #[napi]
+    pub fn session_read(
+        &self,
+        id: u32,
+        request: String,
+        cancel: Option<&CancelToken>,
+        callback: ThreadsafeFunction<String, ()>,
+    ) {
+        let store = Arc::clone(&self.store);
+        let flag = cancel.map(|t| Arc::clone(&t.flag));
+        read_pool().submit(Box::new(move || {
+            let answer = guarded(|| {
+                let answer = arqlet_runtime::guard::run_cancellable(flag, || {
+                    store.run(u64::from(id), &request)
+                });
+                with_heap(&request, answer)
+            });
+            callback.call(Ok(answer), ThreadsafeFunctionCallMode::NonBlocking);
+        }));
     }
 
     /// Runs a `columns` request, or an `overview` request with `columns: true` (`overview`), on session `id` and copies
@@ -298,6 +341,84 @@ impl NativeEngine {
     pub fn views(&self) -> String {
         self.views.list()
     }
+}
+
+type ReadJob = Box<dyn FnOnce() + Send>;
+
+/// Provisional (#553): the threads that run reads of sessions (`session_read`), started when needed up to a limit, each taking
+/// the next job of one queue (first come, first served).
+struct ReadPool {
+    state: std::sync::Mutex<ReadPoolState>,
+    wake: std::sync::Condvar,
+    limit: usize,
+}
+
+#[derive(Default)]
+struct ReadPoolState {
+    queue: std::collections::VecDeque<ReadJob>,
+    threads: usize,
+    idle: usize,
+}
+
+impl ReadPool {
+    fn submit(&'static self, job: ReadJob) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.queue.push_back(job);
+        // An idle thread takes it; otherwise one more starts, up to the limit.
+        if state.idle >= state.queue.len() || state.threads >= self.limit {
+            drop(state);
+            self.wake.notify_one();
+            return;
+        }
+        state.threads += 1;
+        drop(state);
+        let started = std::thread::Builder::new()
+            .name("arqlet-read".into())
+            .spawn(move || self.work());
+        if started.is_err() {
+            // No thread to be had: an earlier thread takes the job; with none, it runs here.
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.threads -= 1;
+            if state.threads == 0 {
+                if let Some(job) = state.queue.pop_front() {
+                    drop(state);
+                    job();
+                }
+            }
+        }
+    }
+
+    fn work(&'static self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(job) = state.queue.pop_front() {
+                drop(state);
+                job();
+                state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            } else {
+                state.idle += 1;
+                state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                state.idle -= 1;
+            }
+        }
+    }
+}
+
+fn read_pool() -> &'static ReadPool {
+    static POOL: std::sync::OnceLock<ReadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let limit = std::env::var("ARQLET_READ_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| (4 * cores).max(16));
+        ReadPool {
+            state: Default::default(),
+            wake: std::sync::Condvar::new(),
+            limit,
+        }
+    })
 }
 
 /// What a `ViewTask` does.
