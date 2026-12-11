@@ -42,6 +42,26 @@ fn instructions() -> Option<u64> {
 fn instructions() -> Option<u64> {
     None
 }
+/// CPU time of the calling thread in ms (the request path, without a thread the engine started: the release of a replaced revision).
+#[cfg(unix)]
+fn thread_cpu_ms() -> Option<f64> {
+    #[repr(C)]
+    struct Timespec {
+        sec: i64,
+        nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, t: *mut Timespec) -> i32;
+    }
+    // CLOCK_THREAD_CPUTIME_ID: 16 on macOS, 3 on Linux.
+    let id = if cfg!(target_os = "macos") { 16 } else { 3 };
+    let mut t = Timespec { sec: 0, nsec: 0 };
+    (unsafe { clock_gettime(id, &mut t) } == 0).then(|| t.sec as f64 * 1e3 + t.nsec as f64 / 1e6)
+}
+#[cfg(not(unix))]
+fn thread_cpu_ms() -> Option<f64> {
+    None
+}
 /// The 1-minute load average, on Unix; 0 elsewhere (Windows has no `getloadavg`).
 #[cfg(unix)]
 fn load() -> f64 {
@@ -152,11 +172,16 @@ fn run(s: &mut EngineSession, request: &str) -> Value {
 fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
     let mut times = Vec::new();
     let mut ins = Vec::new();
+    let mut cpu = Vec::new();
     for r in 0..reps {
         let a = instructions();
+        let c = thread_cpu_ms();
         let t = Instant::now();
         f(r);
         times.push(t.elapsed().as_secs_f64() * 1e3);
+        if let (Some(c), Some(d)) = (c, thread_cpu_ms()) {
+            cpu.push(d - c);
+        }
         if let (Some(a), Some(b)) = (a, instructions()) {
             ins.push((b - a) / 1_000_000);
         }
@@ -164,10 +189,11 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
     let mut sorted = times.clone();
     sorted.sort_by(|x, y| x.partial_cmp(y).unwrap());
     ins.sort();
+    cpu.sort_by(|x, y| x.partial_cmp(y).unwrap());
     println!(
         "{}",
         json!({"op": name, "reps": reps, "p50Ms": (sorted[sorted.len() / 2] * 10.).round() / 10., "minMs": (sorted[0] * 10.).round() / 10.,
-            "p50MInstr": ins.get(ins.len() / 2), "load": load()})
+            "p50MInstr": ins.get(ins.len() / 2), "p50ThreadCpuMs": cpu.get(cpu.len() / 2).map(|c| (c * 10.).round() / 10.), "load": load()})
     );
 }
 
@@ -199,6 +225,21 @@ fn main() {
             let mut s2 = EngineSession::new();
             run(&mut s2, &import);
             keep = Some(s2);
+        });
+    }
+    if want("close") {
+        // The price of dropping a laid-out revision of this graph (what a write that replaces one has to free), measured on its own.
+        let mut dead: Vec<EngineSession> = (0..reps)
+            .map(|_| {
+                let mut c = EngineSession::new();
+                run(&mut c, &import);
+                run(&mut c, "{\"op\":\"layout\",\"scene\":false}");
+                c
+            })
+            .collect();
+        measure("close_session", reps, |_| {
+            let c = dead.pop().unwrap();
+            c.0.close(c.1);
         });
     }
     run(&mut s, &import);

@@ -132,6 +132,29 @@ impl Session {
     }
 }
 
+/// The weight (`Revision::bytes`) from which the replaced revision is dropped on a thread of its own (#551).
+const RELEASE_ASIDE_BYTES: usize = 8 << 20;
+
+/// Drops the revision a write has replaced. Freeing the graph of a large one (a hundred thousand nodes, each with its strings) is a
+/// good part of what the write that replaced it costs, and nothing waits for the result, so on native builds a large one that no
+/// reader holds is freed on a thread of its own, after the readers' lock is released (parallelism belongs in the runtime; the
+/// answers and every later revision are the same). Small ones, and `wasm32` (no threads), are dropped here, and so is one when
+/// no thread can be made.
+fn release(old: Option<Arc<Revision>>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(o) = old {
+        if o.bytes >= RELEASE_ASIDE_BYTES && Arc::strong_count(&o) == 1 {
+            // A failed spawn drops the closure, and the revision with it, on this thread.
+            let _ = std::thread::Builder::new()
+                .name("arqlet-release".into())
+                .spawn(move || drop(o));
+        }
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    drop(old);
+}
+
 impl Session {
     fn published(&self) -> MutexGuard<'_, Published> {
         // Held for an `Arc` clone, a take or an assignment: a poisoned lock is taken over.
@@ -215,8 +238,12 @@ impl Session {
             self.changed.notify_all();
             old
         };
-        old.filter(|o| Arc::strong_count(o) > 1)
-            .map_or(0, |o| o.session.copy_bytes_beside(writer))
+        let beside = old
+            .as_ref()
+            .filter(|o| Arc::strong_count(o) > 1)
+            .map_or(0, |o| o.session.copy_bytes_beside(writer));
+        release(old);
+        beside
     }
 
     /// A write that panicked or found its lock poisoned: readers get no revision (the session is answered as failed), and no
