@@ -207,43 +207,58 @@ function syncScope(){
  $('scope-expand').disabled=!!pending||!partial||!scopeSession||!(partial.boundary??[]).length;
  $('scope-close').disabled=!partial;
 }
-// Takes the scope session's whole snapshot as the page's view.
-async function showScope(answer,message){
+// Takes the scope session's whole snapshot as the page's view. `current()` is false once the page moved on (another graph, budget
+// or mode: `reset()`), and the answer is then dropped, never applied.
+async function showScope(answer,message,current){
  if(!answer.ok){status(`Scope: ${answer.error}${answer.demand?' (not resolved)':''}`);return false;}
- snapshot=await scopeSession.exportSnapshot();
+ const exported=await scopeSession?.exportSnapshot();
+ if(!current())return false;
+ if(!exported){status('Scope: the scope could not be exported.');return false;}
+ snapshot=exported;
  await adopt(snapshot,{forget:true});
+ if(!current())return false;
  status(message);draw(true);
  return true;
 }
+function closeScopeSession(){const old=scopeSession;scopeSession=null;old?.close().catch(()=>{});}
+// A scope step belongs to the graph (`loadToken`) and the mode it began in, and to its own `pending` mark (`reset()` clears it): if
+// the graph or the mode changed, its answer is stale.
+function scopeGuard(){const token=loadToken,m=mode(),mine={scope:true};return{mine,current:()=>token===loadToken&&m===mode()&&pending===mine};}
 async function openScope(){
  if(!snapshot||pending||!selected)return;
  if(!snapshot.partial)scopeStore=snapshot.sourceGraph??snapshot.graph;
  const hops=Math.min(16,Math.max(0,Math.round(Number($('scope-hops').value))||0));
  const base=snapshot.partial?{}:snapshot.options??{};
  const options={...base,appearance:{...(base.appearance??{}),openEnds:$('scope-open-ends').checked}};
- scopeSession=createLayoutSession(scopeRun(),{resident:true});
- pending={scope:true};syncScope();
+ closeScopeSession();
+ const session=scopeSession=createLayoutSession(scopeRun(),{resident:true});
+ const {mine,current}=scopeGuard();
+ pending=mine;syncScope();
  try{
-  const answer=await scopeSession.openScopeWith({kind:'neighbourhood',anchors:[selected],hops},loadScopeBlocks,{revision:STORE_REVISION,options});
-  await showScope(answer,`Scope of ${hops} hop${hops===1?'':'s'} around ${selected}: ${answer.ok?answer.completeness.stubs:0} nodes outside`);
- }catch(e){status(`Scope: ${e.message}`);}
- finally{pending=null;syncScope();}
+  const answer=await session.openScopeWith({kind:'neighbourhood',anchors:[selected],hops},loadScopeBlocks,{revision:STORE_REVISION,options});
+  if(!current())return;
+  await showScope(answer,`Scope of ${hops} hop${hops===1?'':'s'} around ${selected}: ${answer.ok?answer.completeness.stubs:0} nodes outside`,current);
+ }catch(e){if(current())status(`Scope: ${e.message}`);}
+ finally{if(pending===mine){pending=null;syncScope();}if(scopeSession!==session)session.close().catch(()=>{});}
 }
 // Expands at an open end (its stubs, or its node by one hop) or, without one, the frontier by one hop.
 async function expandScope(end){
  if(!scopeSession||!snapshot?.partial||pending)return;
  const request=!end?{}:end.end==='stub'&&end.farEnds.length===end.farEndCount?{at:end.farEnds}:{at:[end.node],hops:1};
- pending={scope:true};syncScope();
+ const session=scopeSession;
+ const {mine,current}=scopeGuard();
+ pending=mine;syncScope();
  try{
-  const answer=await scopeSession.expandScopeWith(request,loadScopeBlocks,{revision:STORE_REVISION});
+  const answer=await session.expandScopeWith(request,loadScopeBlocks,{revision:STORE_REVISION});
+  if(!current()||scopeSession!==session)return;
   if(answer.ok&&answer.expanded===false)status('Nothing more to reach there.');
-  else await showScope(answer,`Scope expanded: ${answer.ok?answer.added.nodes:0} nodes, ${answer.ok?answer.added.edges:0} edges added`);
- }catch(e){status(`Scope: ${e.message}`);}
- finally{pending=null;syncScope();}
+  else await showScope(answer,`Scope expanded: ${answer.ok?answer.added.nodes:0} nodes, ${answer.ok?answer.added.edges:0} edges added`,current);
+ }catch(e){if(current())status(`Scope: ${e.message}`);}
+ finally{if(pending===mine){pending=null;syncScope();}}
 }
 $('scope-open').onclick=openScope;
 $('scope-expand').onclick=()=>expandScope(null);
-$('scope-close').onclick=()=>{scopeSession=null;scopeStore=null;reset();};
+$('scope-close').onclick=()=>{closeScopeSession();scopeStore=null;reset();};
 const viewController=createViewController(layoutSession,{page:PAGE,scenes:false,
  refine:(request,{onPublication,signal})=>execute('refine',request,signal,onPublication?publication=>onPublication(publication):undefined)});
 viewController.subscribe(()=>{syncHistoryButtons();syncPeekButton();showDetails();showPeek();});
@@ -977,6 +992,7 @@ const sceneEngine=loadEngine('./generated/arqlet.wasm').then(run=>{sceneRun=run;
 // The view link in the address is opened once, after the first load.
 let linkOpened=false;
 async function reset(){
+ closeScopeSession();
  tracker?.end('modelchange');
  const token=++loadToken;epoch++;cancelRefinement();curation=null;pending=null;selected=null;treeSignature=null;userSizes.clear();geometry.clear();selection.clear();$('add').disabled=true;
  try{await sceneEngine;const loaded=await loadInitial();if(token!==loadToken)return;snapshot=loaded.snapshot;await adopt(snapshot,{forget:true});status(loaded.message);$('selected').textContent='Select a node in the diagram.';draw(true);if(!linkOpened){linkOpened=true;await openViewLink();}if(liveFromScratch())return;scheduleRefinement();}

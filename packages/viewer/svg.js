@@ -279,8 +279,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
    // With `onOpenEnd(end, event)` a press on the stub (a wide invisible line along it) reports the end, so a host can expand there.
    if(onOpenEnd){
     g.append(element('polyline',{points:end.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':14,'pointer-events':'stroke',class:'lw-hit'}));
-    g.setAttribute('role','button');g.setAttribute('style','cursor:pointer');
+    g.setAttribute('role','button');g.setAttribute('tabindex','0');g.setAttribute('style','cursor:pointer');
     g.onclick=e=>onOpenEnd(end,e);
+    g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault?.();onOpenEnd(end,e);}};
    }
    g.append(element('polyline',{points:end.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:T.route,'stroke-width':1.6,'stroke-dasharray':'4 3','stroke-opacity':active?.2:.85,'marker-end':`url(#${markerId})`}));
    g.append(element('circle',{cx:free.x,cy:free.y,r:3,fill:T.route,'fill-opacity':active?.2:.85}));

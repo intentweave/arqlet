@@ -697,17 +697,30 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const driveScope = async (ask, loadBlocks, {maxRounds = DEFAULT_MAX_ROUNDS, revision, signal} = {}) => {
     if (typeof loadBlocks !== 'function') throw TypeError('loadBlocks is a function: (demand) => blocks');
     if (!Number.isInteger(maxRounds) || maxRounds < 1) throw TypeError('maxRounds is a positive integer');
-    let blocks = [];
+    const blocks = [];
+    const held = new Set();
     let round;
     for (let n = 1; n <= maxRounds; n++) {
       if (signal?.aborted) return cancelled();
-      const answer = await ask({blocks, ...(round === undefined ? {} : {round})});
+      const answer = await ask({blocks: [...blocks], ...(round === undefined ? {} : {round})});
       if (answer.ok || answer.error !== 'demand') return answer;
       if (n === maxRounds) return {ok: false, error: 'demandRounds', maxRounds, demand: answer.demand, demandSize: answer.demandSize};
-      const loaded = await loadBlocks(answer.demand, {round: answer.demand.round, ...(revision === undefined ? {} : {revision})});
+      let loaded;
+      try {
+        loaded = await loadBlocks(answer.demand, {round: answer.demand.round, ...(revision === undefined ? {} : {revision}), ...(signal ? {signal} : {})});
+      } catch (error) {
+        return {ok: false, error: `loadBlocks failed: ${error?.message ?? error}`, demand: answer.demand};
+      }
+      if (signal?.aborted) return cancelled();
       const more = Array.isArray(loaded) ? loaded : loaded?.blocks;
       if (!Array.isArray(more) || loaded?.ok === false) return {ok: false, error: loaded?.error ?? 'loadBlocks gave no blocks', demand: answer.demand};
-      blocks = [...blocks, ...more];
+      // A block whose nodes are all held already adds nothing: repeats do not pile up over the rounds.
+      for (const block of more) {
+        const ids = Array.isArray(block?.ids) ? block.ids : null;
+        if (ids && ids.length && ids.every(id => held.has(id))) continue;
+        for (const id of ids ?? []) held.add(id);
+        blocks.push(block);
+      }
       round = answer.demand.round;
     }
   };

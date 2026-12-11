@@ -68,3 +68,16 @@ test('with onOpenEnd a press on the stub reports the end; without it nothing is 
   group.onclick({});
   assert.deepEqual(pressed, ['open:a:out:stub']);
 });
+
+test('a pressable open end is focusable and answers Enter and Space, not other keys', () => {
+  const svg = new Element('svg');
+  const pressed = [];
+  renderSvg(svg, sceneWith([end('out', 2, [{x: 90, y: 30}, {x: 120, y: 30}])]), {document, onOpenEnd: e => pressed.push(e.id)});
+  const group = svg.find('g').find(g => g.attrs.class === 'lw-open-end');
+  assert.equal(group.attrs.role, 'button');
+  assert.equal(group.attrs.tabindex, '0');
+  group.onkeydown({key: 'Enter'});
+  group.onkeydown({key: ' '});
+  group.onkeydown({key: 'a'});
+  assert.equal(pressed.length, 2);
+});

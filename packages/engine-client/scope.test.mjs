@@ -176,3 +176,23 @@ test('a session without a resident engine session refuses scopes plainly', {skip
   const answer = await session.openScope(scope, {revision});
   assert.deepEqual([answer.ok, answer.error], [false, 'openScope needs a resident session']);
 });
+
+test('a throwing loadBlocks is an answer, not a rejection; the signal reaches it and is rechecked', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const thrown = await session.openScopeWith(scope, async () => { throw Error('store down'); }, {revision});
+  assert.equal(thrown.ok, false);
+  assert.match(thrown.error, /store down/);
+  assert.equal(session.snapshot, null);
+  const controller = new AbortController();
+  let seen;
+  const aborted = await session.openScopeWith(scope, async (demand, context) => {
+    seen = context.signal;
+    controller.abort();
+    return engine({op: 'referenceBlocks', graph, revision, demands: demand.blocks});
+  }, {revision, signal: controller.signal});
+  assert.equal(seen, controller.signal);
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.cancelled, true);
+  assert.equal(session.snapshot, null);
+});

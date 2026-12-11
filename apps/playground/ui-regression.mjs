@@ -57,7 +57,7 @@ const autoSinglePass=async mode=>{
 };
 get('auto').checked=true;get('name').value='Test node';get('mode').value='split';get('example').value='default';
 const timers=new Map();let tid=0,backendCalls=0,latest=null;const backendOps=[];
-const backendSessions=new Map(),sessionOps=[];let sessionKey=0;
+const backendSessions=new Map(),sessionOps=[];let sessionKey=0,closedSessions=0;
 // The requests that change something (the view controller also reads the scene and the remembered decisions).
 const changeOps=()=>backendOps.filter(op=>op!=='scene'&&op!=='intent');
 let holdReplies=false;const heldReplies=[];
@@ -80,7 +80,7 @@ const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneVie
      const body=JSON.parse(options.body);
      if(body.session==='open'){const key=++sessionKey;backendSessions.set(key,engine.openSession());return {ok:true,json:async()=>({ok:true,session:key})};}
      const open=backendSessions.get(body.session);
-     if(body.close){open?.close?.();backendSessions.delete(body.session);return {ok:true,json:async()=>({ok:true})};}
+     if(body.close){closedSessions++;open?.close?.();backendSessions.delete(body.session);return {ok:true,json:async()=>({ok:true})};}
      sessionOps.push(body.request.op);
      return {ok:true,json:async()=>open.run(body.request)};
    }
@@ -243,43 +243,57 @@ console.log('Split mode passed: initial auto, collapse/expand, LR/TB/hybrid and 
 // the scope lives in a backend session (`/api/session`); otherwise in the page's own engine.
 const scopeFlow=async mode=>{
  const read=source=>runInNewContext(source,context);
+ // Polls for the expected state instead of sleeping a fixed number of ticks.
+ const until=async(what,test)=>{for(let i=0;i<400;i++){if(test())return;await new Promise(resolve=>setImmediate(resolve));}assert.fail(`${mode}: timed out waiting for ${what}: ${get('status').textContent}`);};
  const onScope=()=>read('snapshot.partial?1:0')===1;
  const anchor=read("(()=>{const edge=(snapshot.sourceGraph??snapshot.graph).edges.find(e=>e.target&&e.source!==e.target&&!e.parallel);return edge.source;})()");
- const sessionBefore=sessionOps.length;
+ const sessionBefore=sessionOps.length,closedBefore=closedSessions,openBefore=backendSessions.size;
  assert.equal(onScope(),false,`${mode}: the whole graph is shown first`);
- read(`selectNode(${JSON.stringify(anchor)})`);await settle();
- assert.equal(get('scope-open').disabled,false,`${mode}: a selected node can open a scope`);
+ read(`selectNode(${JSON.stringify(anchor)})`);
+ await until('the scope control',()=>!get('scope-open').disabled);
  get('scope-hops').value='0';get('scope-open-ends').checked=true;
- get('scope-open').click();await settle();await settle();
- assert.equal(onScope(),true,`${mode}: the scope is shown: ${get('status').textContent}`);
+ get('scope-open').click();
+ await until('the scope',onScope);await until('the scope to settle',()=>read('pending')===null);
  const members=read('snapshot.graph.nodes.length'),ends=read('snapshot.partial.boundary.length');
  assert.ok(members>0&&ends>0,`${mode}: the scope has a boundary`);
  assert.match(get('scope-badge').textContent,new RegExp(`^partial: ${ends} open ends?$`),`${mode}: the badge counts the open ends`);
  assert.ok(!get('scope-badge').hidden,`${mode}: the badge shows`);
  const drawn=read('sceneOf(sceneRun,snapshot).openEnds??[]');
  assert.equal(drawn.reduce((n,e)=>n+e.count,0),ends,`${mode}: the scene's open ends stand for the boundary`);
- // Expand at a clicked open end (what the viewer's `onOpenEnd` reports) and at the frontier.
- const end=drawn.find(e=>e.end==='stub');
- assert.ok(end,`${mode}: an open end leads to a stub`);
- await read(`expandScope(${JSON.stringify(end)})`);await settle();
+ // Expand the frontier (the boundary is not empty, asserted above), then at a clicked open end (what the viewer's `onOpenEnd` reports).
+ assert.equal(get('scope-expand').disabled,false,`${mode}: the frontier can be expanded`);
+ get('scope-expand').click();
+ await until('the frontier expansion',()=>read('snapshot.partial.expansions?.length??0')===1&&read('pending')===null);
  const grown=read('snapshot.graph.nodes.length');
- assert.ok(grown>members,`${mode}: expanding at an open end adds nodes (${members} -> ${grown})`);
- assert.equal(read('snapshot.partial.expansions.length'),1);
- assert.ok(!get('scope-expand').disabled||read('snapshot.partial.boundary.length')===0);
- if(read('snapshot.partial.boundary.length')>0){
-  get('scope-expand').click();await settle();await settle();
-  assert.ok(read('snapshot.graph.nodes.length')>=grown,`${mode}: expanding the frontier keeps the scope`);
-  assert.equal(read('snapshot.partial.expansions.length'),2);
-  assert.match(get('scope-badge').textContent,/^(partial: \d+ open ends?|complete)$/);
-  assert.equal(read('sceneOf(sceneRun,snapshot).openEnds?.length??0')>0||read('snapshot.partial.boundary.length')===0,true,`${mode}: the open ends follow the boundary`);
+ assert.ok(grown>members,`${mode}: expanding the frontier adds nodes (${members} -> ${grown})`);
+ assert.match(get('scope-badge').textContent,/^(partial: \d+ open ends?|complete)$/);
+ const boundary=read('snapshot.partial.boundary.length');
+ assert.equal(read('sceneOf(sceneRun,snapshot).openEnds?.length??0')>0,boundary>0,`${mode}: the open ends follow the boundary`);
+ const end=read('sceneOf(sceneRun,snapshot).openEnds??[]').find(e=>e.end==='stub');
+ if(end){
+  await read(`expandScope(${JSON.stringify(end)})`);
+  await until('the expansion at an open end',()=>read('snapshot.partial.expansions?.length??0')===2&&read('pending')===null);
+  assert.ok(read('snapshot.graph.nodes.length')>grown,`${mode}: expanding at an open end adds nodes`);
  }
  if(mode==='backend')assert.ok(['openScope','expandScope'].every(op=>sessionOps.slice(sessionBefore).includes(op)),`${mode}: the scope runs in the backend session`);
  else assert.equal(sessionOps.length,sessionBefore,`${mode}: the scope stays in the browser`);
- // The whole graph again.
+ // The whole graph again; the scope session is closed (it holds a backend slot).
  get('scope-close').click();await flush();
  assert.equal(onScope(),false,`${mode}: the whole graph is back`);
  assert.ok(get('scope-badge').hidden,`${mode}: no badge on the whole graph`);
- console.log(`Scope passed in ${mode} mode: ${members} members and ${ends} open ends opened, expanded to ${grown}, whole graph again.`);
+ if(mode==='backend'){assert.ok(closedSessions>closedBefore,`${mode}: closing the scope closes its backend session`);assert.equal(backendSessions.size,openBefore,`${mode}: no scope session stays open`);};
+ // A scope still being computed when the graph changes (a reload) is dropped, not adopted over the new graph.
+ read(`selectNode(${JSON.stringify(anchor)})`);
+ await until('the scope control',()=>!get('scope-open').disabled);
+ get('scope-open').click();
+ const reloaded=read('reset()');
+ await reloaded;await flush();
+ for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(onScope(),false,`${mode}: a scope answer that came after a reload is not adopted`);
+ assert.ok(get('scope-badge').hidden,`${mode}: no badge after the reload`);
+ assert.equal(read('scopeSession'),null,`${mode}: the reload closed the scope session`);
+ if(mode==='backend')assert.equal(backendSessions.size,openBefore,`${mode}: the reload closes the scope session (no slot leaks)`);
+ console.log(`Scope passed in ${mode} mode: ${members} members and ${ends} open ends opened, expanded to ${grown}, whole graph again, stale scope dropped.`);
 };
 
 // Browser-only: import, edits and refinement stay in the WASM workers; the backend is never called.

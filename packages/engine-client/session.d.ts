@@ -522,7 +522,7 @@ export interface ScopeBlock {
 }
 
 /** What a host's `loadBlocks(demand)` gives back: blocks, or the answer of `referenceBlocks` (`{ok, blocks}`). */
-export type LoadBlocks = (demand: ScopeDemand, context: {round: number; revision?: number | string}) =>
+export type LoadBlocks = (demand: ScopeDemand, context: {round: number; revision?: number | string; signal?: AbortSignal}) =>
   ScopeBlocks | Promise<ScopeBlocks>;
 export type ScopeBlocks = ScopeBlock[] | {ok: true; blocks: ScopeBlock[]} | {ok: false; error: string};
 
@@ -558,6 +558,9 @@ export interface OpenScopeInit extends ScopeInit {
 /** Provisional (#448): what a scope operation reports besides the session's state. */
 export interface ScopeResult extends SessionResult {
   ok: true;
+  /** The session's revision and layout version after the step. */
+  revision?: number;
+  layoutVersion?: number;
   /** The canonical scope, its canonical text, and the store revision it is read at. */
   scope?: ScopeSpec;
   scopeKey?: string;
@@ -568,7 +571,7 @@ export interface ScopeResult extends SessionResult {
   boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; end: string; count: number}>;
   reparented?: Array<{id: string; parentId: string}>;
   rounds?: number;
-  /** `expandScope`: false when it reached nothing new (nothing changed). */
+  /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
 }
