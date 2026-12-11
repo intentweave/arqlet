@@ -12,7 +12,7 @@ import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {createEngine} from '@arqlet/engine-client/wasm-client.js';
 import {refinementFits} from './revisions.js';
-import {createSession as createLayoutSession} from '@arqlet/engine-client/session.js';
+import {createSession as createLayoutSession,httpRun} from '@arqlet/engine-client/session.js';
 import {createViewController} from '@arqlet/engine-client/view-controller.js';
 import {GeometryReports} from './geometry.js';
 import {describeDetails} from './details-text.js';
@@ -57,6 +57,7 @@ const autoSinglePass=async mode=>{
 };
 get('auto').checked=true;get('name').value='Test node';get('mode').value='split';get('example').value='default';
 const timers=new Map();let tid=0,backendCalls=0,latest=null;const backendOps=[];
+const backendSessions=new Map(),sessionOps=[];let sessionKey=0;
 // The requests that change something (the view controller also reads the scene and the remembered decisions).
 const changeOps=()=>backendOps.filter(op=>op!=='scene'&&op!=='intent');
 let holdReplies=false;const heldReplies=[];
@@ -69,11 +70,20 @@ const listeners={};
 const sceneViews=[];let sceneNavigation=null;
 const fakeSceneView=async(host,scene,options)=>{const v={backend:'webgl2',layer:'far',host,options,scenes:[scene],states:[options.state],destroyed:false,view:{centreX:0,centreY:0,scale:1},
  setScene(next){this.scenes.push(next);},setState(state){this.states.push(state);},fit(){this.fitted=true;},resize(){},setView(view){this.view=view;},pick:()=>v.nextPick,destroy(){this.destroyed=true;}};sceneViews.push(v);return v;};
-const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
+const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,httpRun,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
  setTimeout:fn=>{timers.set(++tid,fn);return tid;},clearTimeout:id=>timers.delete(id),
  fetch:async(url,options)=>{
    if(url.includes('snapshot.json')){latest=structuredClone(initial);return {ok:true,json:async()=>structuredClone(initial)};}
    if(url.includes('graph.json'))return {ok:true,json:async()=>structuredClone(graph)};
+   if(url==='/api/session'){
+     // The backend's session API on the WASM engine: the sessions the page opens (the scope session of backend mode).
+     const body=JSON.parse(options.body);
+     if(body.session==='open'){const key=++sessionKey;backendSessions.set(key,engine.openSession());return {ok:true,json:async()=>({ok:true,session:key})};}
+     const open=backendSessions.get(body.session);
+     if(body.close){open?.close?.();backendSessions.delete(body.session);return {ok:true,json:async()=>({ok:true})};}
+     sessionOps.push(body.request.op);
+     return {ok:true,json:async()=>open.run(body.request)};
+   }
    if(url==='/api/op'){const request=JSON.parse(options.body);backendOps.push(request.op);if(request.op==='refine')backendCalls++;const result=engine(request);if(result.ok&&result.snapshot)latest=result.snapshot;return {ok:result.ok,json:async()=>result};}
    if(url==='./generated/examples/index.json')return {ok:true,json:async()=>structuredClone(exampleIndex)};
    if(url==='./generated/arqlet.wasm')return {ok:true,arrayBuffer:async()=>readFileSync(new URL('./generated/arqlet.wasm',import.meta.url))};
@@ -228,6 +238,50 @@ console.log('Split mode passed: initial auto, collapse/expand, LR/TB/hybrid and 
  }
 }
 
+// Partial-graph scope (ADR 0043, provisional): open a scope around the selected node, expand it, and check the badge and the open
+// ends. The page plays the host and answers the engine's demands with `referenceBlocks` from the graph it holds. In backend mode
+// the scope lives in a backend session (`/api/session`); otherwise in the page's own engine.
+const scopeFlow=async mode=>{
+ const read=source=>runInNewContext(source,context);
+ const onScope=()=>read('snapshot.partial?1:0')===1;
+ const anchor=read("(()=>{const edge=(snapshot.sourceGraph??snapshot.graph).edges.find(e=>e.target&&e.source!==e.target&&!e.parallel);return edge.source;})()");
+ const sessionBefore=sessionOps.length;
+ assert.equal(onScope(),false,`${mode}: the whole graph is shown first`);
+ read(`selectNode(${JSON.stringify(anchor)})`);await settle();
+ assert.equal(get('scope-open').disabled,false,`${mode}: a selected node can open a scope`);
+ get('scope-hops').value='0';get('scope-open-ends').checked=true;
+ get('scope-open').click();await settle();await settle();
+ assert.equal(onScope(),true,`${mode}: the scope is shown: ${get('status').textContent}`);
+ const members=read('snapshot.graph.nodes.length'),ends=read('snapshot.partial.boundary.length');
+ assert.ok(members>0&&ends>0,`${mode}: the scope has a boundary`);
+ assert.match(get('scope-badge').textContent,new RegExp(`^partial: ${ends} open ends?$`),`${mode}: the badge counts the open ends`);
+ assert.ok(!get('scope-badge').hidden,`${mode}: the badge shows`);
+ const drawn=read('sceneOf(sceneRun,snapshot).openEnds??[]');
+ assert.equal(drawn.reduce((n,e)=>n+e.count,0),ends,`${mode}: the scene's open ends stand for the boundary`);
+ // Expand at a clicked open end (what the viewer's `onOpenEnd` reports) and at the frontier.
+ const end=drawn.find(e=>e.end==='stub');
+ assert.ok(end,`${mode}: an open end leads to a stub`);
+ await read(`expandScope(${JSON.stringify(end)})`);await settle();
+ const grown=read('snapshot.graph.nodes.length');
+ assert.ok(grown>members,`${mode}: expanding at an open end adds nodes (${members} -> ${grown})`);
+ assert.equal(read('snapshot.partial.expansions.length'),1);
+ assert.ok(!get('scope-expand').disabled||read('snapshot.partial.boundary.length')===0);
+ if(read('snapshot.partial.boundary.length')>0){
+  get('scope-expand').click();await settle();await settle();
+  assert.ok(read('snapshot.graph.nodes.length')>=grown,`${mode}: expanding the frontier keeps the scope`);
+  assert.equal(read('snapshot.partial.expansions.length'),2);
+  assert.match(get('scope-badge').textContent,/^(partial: \d+ open ends?|complete)$/);
+  assert.equal(read('sceneOf(sceneRun,snapshot).openEnds?.length??0')>0||read('snapshot.partial.boundary.length')===0,true,`${mode}: the open ends follow the boundary`);
+ }
+ if(mode==='backend')assert.ok(['openScope','expandScope'].every(op=>sessionOps.slice(sessionBefore).includes(op)),`${mode}: the scope runs in the backend session`);
+ else assert.equal(sessionOps.length,sessionBefore,`${mode}: the scope stays in the browser`);
+ // The whole graph again.
+ get('scope-close').click();await flush();
+ assert.equal(onScope(),false,`${mode}: the whole graph is back`);
+ assert.ok(get('scope-badge').hidden,`${mode}: no badge on the whole graph`);
+ console.log(`Scope passed in ${mode} mode: ${members} members and ${ends} open ends opened, expanded to ${grown}, whole graph again.`);
+};
+
 // Browser-only: import, edits and refinement stay in the WASM workers; the backend is never called.
 const splitOps=backendOps.length,splitRefines=backendCalls;
 get('mode').value='browser';get('mode').onchange();await flush();
@@ -243,6 +297,7 @@ assert.equal(backendOps.length,opsBeforeBrowser,'browser-only structured optimiz
 assert.equal(latest.layoutVersion,layoutBeforeBrowser+1,'the browser result is applied with the layout version advanced');
 await autoSinglePass('browser');
 console.log('Browser-only mode passed: graph imported in WASM, toggle and background refinement without backend.');
+await scopeFlow('browser');
 
 // A change while the structured optimization runs: both replies are held. The edit's reply is released first and its
 // view is shown; then the older structured result is released and must not replace the diagram.
@@ -270,6 +325,7 @@ assert.deepEqual(backendOps.slice(backendStart).filter(op=>op!=='scene'&&op!=='i
 assert.ok(backendOps.slice(backendStart).includes('refine'),'backend mode must send refinement to /api/op');
 await autoSinglePass('backend');
 console.log('Backend-only mode passed: edits and refinement run through /api/op.');
+await scopeFlow('backend');
 
 // Examples: any demo graph loads through the mode's import lane; the default graph stays native in split mode.
 assert.ok(exampleIndex.some(e=>e.name==='state-tcp'),'state-tcp example must be offered');

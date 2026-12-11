@@ -10,7 +10,7 @@ import {renderContainmentTree,settingsElementOf} from '@arqlet/containment-tree/
 import {refinementFits} from './revisions.js';
 import {MoveGesture,releaseOnDrop} from './drag.js';
 import {trackGesture} from './gesture.js';
-import {createSession as createLayoutSession} from '@arqlet/engine-client/session.js';
+import {createSession as createLayoutSession,httpRun} from '@arqlet/engine-client/session.js';
 import {createViewController} from '@arqlet/engine-client/view-controller.js';
 import {describeDetails} from './details-text.js';
 import {placementOnBorder,positionOnBorder} from './port-drag.js';
@@ -183,6 +183,67 @@ function toggleContainer(id,event){
 const layoutSession=createLayoutSession(request=>execute('edit',request),{resident:false});
 // Refinement runs on the refinement lane of the mode (`placement`): the background worker or the backend, never in the
 // interactive queue.
+// Provisional (#448, ADR 0043): a scope of the loaded graph. The playground plays the host of a partial graph: the engine asks for
+// adjacency blocks (a demand), and the page answers them with `referenceBlocks` from the whole graph it holds (`scopeStore`, taken
+// when the scope is opened; the store's revision is a constant). The scope lives in a session of its own: in the browser (the page's
+// WASM engine) in split and browser-only mode, in the backend (`/api/session`) in backend-only mode. After every step its snapshot
+// (`partial`: stubs, boundary) becomes the page's view, so the drawing, the badge and the open ends all come from the engine.
+const STORE_REVISION=1;
+let scopeStore=null,scopeSession=null;
+const loadScopeBlocks=demand=>execute('edit',{op:'referenceBlocks',graph:scopeStore,revision:STORE_REVISION,demands:demand.blocks});
+function scopeRun(){return mode()==='backend'?httpRun('/api',{fetchImpl:(url,init)=>fetch(url,init)}):sceneRun;}
+// The badge: what the engine says of the scope's completeness (`snapshot.partial`), as the sum of the open ends.
+function syncScope(){
+ const partial=snapshot?.partial;
+ const badge=$('scope-badge');
+ if(!partial){setHidden(badge,true);$('scope-info').textContent='';}
+ else{
+  const ends=(partial.boundary??[]).length,expansions=(partial.expansions??[]).length;
+  setHidden(badge,false);badge.className=ends?'partial':'complete';
+  badge.textContent=ends?`partial: ${ends} open end${ends===1?'':'s'}`:'complete';
+  $('scope-info').textContent=`Scope ${partial.scopeKey}: ${(partial.stubs??[]).length} nodes outside, ${expansions} expansion${expansions===1?'':'s'}.`;
+ }
+ $('scope-open').disabled=!!pending||!selected;
+ $('scope-expand').disabled=!!pending||!partial||!scopeSession||!(partial.boundary??[]).length;
+ $('scope-close').disabled=!partial;
+}
+// Takes the scope session's whole snapshot as the page's view.
+async function showScope(answer,message){
+ if(!answer.ok){status(`Scope: ${answer.error}${answer.demand?' (not resolved)':''}`);return false;}
+ snapshot=await scopeSession.exportSnapshot();
+ await adopt(snapshot,{forget:true});
+ status(message);draw(true);
+ return true;
+}
+async function openScope(){
+ if(!snapshot||pending||!selected)return;
+ if(!snapshot.partial)scopeStore=snapshot.sourceGraph??snapshot.graph;
+ const hops=Math.min(16,Math.max(0,Math.round(Number($('scope-hops').value))||0));
+ const base=snapshot.partial?{}:snapshot.options??{};
+ const options={...base,appearance:{...(base.appearance??{}),openEnds:$('scope-open-ends').checked}};
+ scopeSession=createLayoutSession(scopeRun(),{resident:true});
+ pending={scope:true};syncScope();
+ try{
+  const answer=await scopeSession.openScopeWith({kind:'neighbourhood',anchors:[selected],hops},loadScopeBlocks,{revision:STORE_REVISION,options});
+  await showScope(answer,`Scope of ${hops} hop${hops===1?'':'s'} around ${selected}: ${answer.ok?answer.completeness.stubs:0} nodes outside`);
+ }catch(e){status(`Scope: ${e.message}`);}
+ finally{pending=null;syncScope();}
+}
+// Expands at an open end (its stubs, or its node by one hop) or, without one, the frontier by one hop.
+async function expandScope(end){
+ if(!scopeSession||!snapshot?.partial||pending)return;
+ const request=!end?{}:end.end==='stub'&&end.farEnds.length===end.farEndCount?{at:end.farEnds}:{at:[end.node],hops:1};
+ pending={scope:true};syncScope();
+ try{
+  const answer=await scopeSession.expandScopeWith(request,loadScopeBlocks,{revision:STORE_REVISION});
+  if(answer.ok&&answer.expanded===false)status('Nothing more to reach there.');
+  else await showScope(answer,`Scope expanded: ${answer.ok?answer.added.nodes:0} nodes, ${answer.ok?answer.added.edges:0} edges added`);
+ }catch(e){status(`Scope: ${e.message}`);}
+ finally{pending=null;syncScope();}
+}
+$('scope-open').onclick=openScope;
+$('scope-expand').onclick=()=>expandScope(null);
+$('scope-close').onclick=()=>{scopeSession=null;scopeStore=null;reset();};
 const viewController=createViewController(layoutSession,{page:PAGE,scenes:false,
  refine:(request,{onPublication,signal})=>execute('refine',request,signal,onPublication?publication=>onPublication(publication):undefined)});
 viewController.subscribe(()=>{syncHistoryButtons();syncPeekButton();showDetails();showPeek();});
@@ -331,8 +392,9 @@ function draw(fit=false){
  const onPin=(id,on)=>{if(performance.now()<pinClickGuard)return;setPin(id,on);};
  farHandlers={onSelect,onSelectRoute,onPin};
  if(farWanted(shown))showFar(shown,fit);
- else{hideFar();renderSvg($('graph'),shown,{document,style:viewStyle??makeViewStyle(),trace:traceView(),onPortDragStart:(port,e)=>startPortDrag(port,e),onLabelDragStart:(label,e)=>startLabelDrag(label,e),onNodeDragStart:(n,e,opts)=>startDrag(n,e,opts),onToggle:toggleContainer,onPin,onReset:resetSize,onResize:startResize,sized:sizedAxes(),selected,selectedRoute,scale,pinned:new Set(Object.keys(effectiveOptions().pins)),onSelect,onSelectRoute});}
+ else{hideFar();renderSvg($('graph'),shown,{document,style:viewStyle??makeViewStyle(),trace:traceView(),onPortDragStart:(port,e)=>startPortDrag(port,e),onLabelDragStart:(label,e)=>startLabelDrag(label,e),onNodeDragStart:(n,e,opts)=>startDrag(n,e,opts),onToggle:toggleContainer,onPin,onReset:resetSize,onResize:startResize,sized:sizedAxes(),selected,selectedRoute,scale,pinned:new Set(Object.keys(effectiveOptions().pins)),onSelect,onSelectRoute,onOpenEnd:end=>expandScope(end)});}
  renderTreeView(scene);
+ syncScope();
   if(curation){markPending();bindCurationGestures($('graph'),curation,scene,{changed:()=>draw(),status,growContainers:()=>true,selectedNodes:()=>selection.nodes});}
  renderInspector();
  scheduleAutoReroute();

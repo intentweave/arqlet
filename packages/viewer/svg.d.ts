@@ -1,4 +1,4 @@
-import type {PlacedLabel, ResolvedPort, Scene, SceneNode} from '@arqlet/contracts';
+import type {PlacedLabel, ResolvedPort, Scene, SceneNode, SceneOpenEnd} from '@arqlet/contracts';
 import type {SceneColumnsLike} from './scene-columns.js';
 
 /** Provisional (#338): formatted view content, not part of the engine's portable scene protocol. */
@@ -24,6 +24,11 @@ export interface RenderSvgOptions {
   onSelectRoute?: (routeId: string) => void;
   /** Collapse or expand; the click or key event is passed along (for example Shift on a `+N more` box). */
   onToggle?: (nodeId: string, event?: Event) => void;
+  /**
+   * Provisional (#448): a press on an open end of a scope session (`scene.openEnds`); without it open ends take no pointer
+   * events. A host expands the scope there (`session.expandScope`).
+   */
+  onOpenEnd?: (end: SceneOpenEnd, event: Event) => void;
   onPin?: (nodeId: string, pin: boolean) => void;
   onReset?: (nodeId: string, axis: string) => void;
   onNodeDragStart?: (node: SceneNode, event: PointerEvent, detail?: {fromPin: boolean}) => void;

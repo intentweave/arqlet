@@ -45,7 +45,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,scale=1,document=host.ownerDocument,style}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,scale=1,document=host.ownerDocument,style}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // A corner radius from the style: a number, or 'pill' (half the shorter side).
@@ -274,8 +274,14 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   // Provisional (#447, `appearance.openEnds`): the edges across the cut of a scope session, one dashed stub per node, direction and
   // kind of end, in the edge's direction (the arrow at the end of the points, a thick end point at the free end), with the count beside it.
   for(const end of scene.openEnds??[]){
-   const g=element('g',{class:'lw-open-end','data-open-end':end.id,'pointer-events':'none'});
+   const g=element('g',{class:'lw-open-end','data-open-end':end.id,'pointer-events':onOpenEnd?'all':'none'});
    const free=end.direction==='out'?end.points[end.points.length-1]:end.points[0];
+   // With `onOpenEnd(end, event)` a press on the stub (a wide invisible line along it) reports the end, so a host can expand there.
+   if(onOpenEnd){
+    g.append(element('polyline',{points:end.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':14,'pointer-events':'stroke',class:'lw-hit'}));
+    g.setAttribute('role','button');g.setAttribute('style','cursor:pointer');
+    g.onclick=e=>onOpenEnd(end,e);
+   }
    g.append(element('polyline',{points:end.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:T.route,'stroke-width':1.6,'stroke-dasharray':'4 3','stroke-opacity':active?.2:.85,'marker-end':`url(#${markerId})`}));
    g.append(element('circle',{cx:free.x,cy:free.y,r:3,fill:T.route,'fill-opacity':active?.2:.85}));
    if(end.count>1)g.append(element('text',{x:end.label.x+end.label.width/2,y:end.label.y+end.label.height/2,'text-anchor':'middle','dominant-baseline':'middle',fill:T.busText,'font-size':10.5},String(end.count)));
