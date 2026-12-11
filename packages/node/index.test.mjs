@@ -186,6 +186,22 @@ test('memory and release answer the module heap', {skip: skipNative}, async () =
   assert.ok(released.heapBytes > 0);
 });
 
+// ADR 0041, decision 5, addendum: `writes: 'inPlace'` is a per-session opt-in; the answers are those of the default session.
+test('openSession({writes}) opts one session into in-place writes and answers the same', {skip: skipNative}, async () => {
+  const run = loadNativeEngine();
+  const [plain, fast] = [await run.openSession(), await run.openSession({writes: 'inPlace'})];
+  const requests = [
+    script(30)[0],
+    {op: 'patch', scene: false, patch: {nodes: [{id: 'w0', kind: 'service', label: 'W', parentId: 'g0'}]}},
+    {op: 'patch', scene: false, patch: {nodes: [{id: 'w1', kind: 'service', label: 'W', parentId: 'g0'}]}},
+    {op: 'patch', scene: false, patch: {changeNodes: [{id: 'n3', label: 'renamed'}]}},
+    {op: 'neighbourhood', nodeId: 'w1', hops: 1, direction: 'both'},
+  ];
+  for (const request of requests) assert.deepEqual(await fast.run(request), await plain.run(request), JSON.stringify(request).slice(0, 80));
+  await assert.rejects(() => run.openSession({writes: 'sideways'}), /Unknown writes option/);
+  assert.deepEqual(await (await run.openSession({writes: 'copy'})).close(), {ok: true});
+});
+
 test('trimMemory answers whether the platform can trim, and closing frees the live heap (#488)', {skip: skipNative}, async () => {
   const run = loadNativeEngine();
   assert.equal(typeof run.trimMemory(), 'boolean');
