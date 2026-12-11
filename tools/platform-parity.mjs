@@ -826,5 +826,83 @@ let subtreeDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${subtreeDiffer ? 'DIFFERENT' : 'same     '} scope subtree (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Budget and eviction of a scope session (#448 step 6, provisional): a budget at the opening, an expansion that evicts to make room,
+// an explicit eviction by `drop` and by `keep`, a refusal of a pinned member, a restore of the budgeted scope. The bytes budget
+// is a portable model, so the answers are the same on every platform. Every answer text must be the same bytes in WASM, in the
+// native `layout-command --sessions` and, with --node, in the native Node module.
+let evictDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.edges.find(e => e.target).source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 1};
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+  const probe = wasmText.open();
+  const send = r => JSON.parse(wasmText.session(probe, JSON.stringify(r)));
+  const sized = send({op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, budget: {nodes: 1000000}, scene: false});
+  const members = sized.scopeSize.nodes;
+  const stubs = sized.stubs.filter(x => x.reasons.includes('boundary')).map(x => x.id);
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, budget: {nodes: members + 1}, options: {appearance: {openEnds: true}}};
+  const script = [open];
+  send(open);
+  const [s1, s2, s3] = [stubs[0], stubs[1] ?? stubs[0], stubs[2] ?? stubs[0]];
+  for (const request of [
+    {op: 'expandScope', at: [s1]},
+    {op: 'expandScope', at: [s2]},
+    {op: 'evictScope', drop: [s2], layout: 'fresh'},
+    {op: 'expandScope', at: [s3], keep: [s1]},
+    {op: 'evictScope', drop: [anchor]},
+    {op: 'evictScope', keep: []},
+    {op: 'expandScope', at: [s1, s2], layout: 'fresh'},
+    {op: 'scene'},
+  ]) {
+    if (request.op === 'expandScope') {
+      const found = resolve(request, send);
+      script.push({...request, blocks: found.blocks, round: found.round});
+    } else {
+      script.push(request);
+      send(request);
+    }
+  }
+  script.push({op: 'export'});
+  wasmText.close(probe);
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+  const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+  const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'evictScope', keep: []}, {op: 'export'}];
+  restore.forEach(r => wasmAnswers.push(wasmText.session(handle, JSON.stringify(r))));
+  wasmText.close(handle);
+  const reqs = [...script, ...restore];
+  const lines = [{session: 'open'}, ...reqs.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of reqs) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const parsed = wasmAnswers.map(a => JSON.parse(a));
+  if (parsed[0].ok !== true || parsed[0].budget?.nodes !== members + 1) { evictDiffer++; console.error(`scope evict: not opened with the budget: ${wasmAnswers[0].slice(0, 200)}`); }
+  if (!(parsed[2].evicted?.length >= 1)) { evictDiffer++; console.error(`scope evict: the second expansion did not make room: ${wasmAnswers[2].slice(0, 200)}`); }
+  if (parsed[5].error !== 'pinned') { evictDiffer++; console.error(`scope evict: the anchor was not refused: ${wasmAnswers[5].slice(0, 200)}`); }
+  if (!(parsed[parsed.length - 4].snapshot?.partial?.evictions?.length >= 1)) { evictDiffer++; console.error('scope evict: the export lost the evictions'); }
+  reqs.forEach((r, i) => {
+    const tag = `${r.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { evictDiffer++; console.error(`scope evict: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { evictDiffer++; console.error(`scope evict: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${evictDiffer ? 'DIFFERENT' : 'same     '} scope evict (${reqs.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer || evictDiffer ? 1 : 0);

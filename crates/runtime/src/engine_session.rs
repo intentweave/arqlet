@@ -1340,6 +1340,17 @@ impl EngineSession {
                 "A batch is open: expandScope is refused until it is committed or aborted".into(),
             );
         }
+        let keep = match v.get("keep") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(k) => k
+                .as_array()
+                .and_then(|l| {
+                    l.iter()
+                        .map(|x| x.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or("expandScope: keep must be a list of strings")?,
+        };
         let current = self.current()?;
         let graph = current.source_graph.as_deref().unwrap_or(&current.graph);
         let expanded = match crate::scope::expand::expand(&partial, graph, v) {
@@ -1353,31 +1364,116 @@ impl EngineSession {
             }
             Err(refusal) => return Ok(refusal),
         };
+        // Step 6: a session with a budget makes room (evicts the farthest unpinned members) or refuses, before anything is applied.
+        let expanded = match crate::scope::evict::make_room(
+            &partial,
+            &graph.nodes,
+            &graph.edges,
+            expanded,
+            &keep,
+        ) {
+            Ok(e) => e,
+            Err(refusal) => return Ok(refusal),
+        };
         let added = json!({"nodes": expanded.nodes.len(), "edges": expanded.edges.len()});
+        let mut answer = self.merge_scope_change(v, expanded)?;
+        answer["expanded"] = json!(true);
+        answer["added"] = added;
+        Ok(answer)
+    }
+
+    /// Provisional (#448, step 6): `evictScope` takes members of a scope session back to stubs, on the host's say. Request:
+    /// `{keep: [ids]}` (everything that is not in the declared scope, in `keep` or an ancestor of those goes) or `{drop: [ids]}`
+    /// (exactly those members; a member of the declared scope is refused as `pinned`), with the patch's `layout` (`"patch"` or
+    /// `"fresh"`), `scene`, `expectedRevision` and `expectedLayoutVersion`. Ids that are no members are left out and listed as
+    /// `absent`. The change goes through the patch path like an expansion (in reverse): one revision, the log cleared, the open
+    /// ends and counts recomputed. Nothing to evict answers `{evicted: [], changed: false}` and changes nothing.
+    fn evict_scope(&mut self, v: &Value) -> Result<Value, String> {
+        let Some(partial) = self.partial.clone() else {
+            return Err("evictScope needs a scope session (openScope with open: true)".into());
+        };
+        if self.batch.is_some() {
+            return Err(
+                "A batch is open: evictScope is refused until it is committed or aborted".into(),
+            );
+        }
+        let current = self.current()?;
+        let graph = current.source_graph.as_deref().unwrap_or(&current.graph);
+        let (merge, absent) =
+            match crate::scope::evict::explicit(&partial, &graph.nodes, &graph.edges, v) {
+                Ok(done) => done,
+                Err(refusal) => return Ok(refusal),
+            };
+        let Some(merge) = merge else {
+            let mut answer = json!({"ok": true, "changed": false, "evicted": [], "absent": absent,
+                "revision": current.revision, "layoutVersion": current.layout_version});
+            answer["storeRevision"] = partial.store_revision.clone();
+            answer["completeness"] = crate::scope::expand::completeness_of(&partial);
+            return Ok(answer);
+        };
+        let mut answer = self.merge_scope_change(v, merge)?;
+        answer["changed"] = json!(true);
+        answer["absent"] = json!(absent);
+        Ok(answer)
+    }
+
+    /// The merge of an accepted change of a scope session's members (an expansion, an eviction, or both): through the patch path
+    /// under the session's own revision, or with `layout: "fresh"` through the import of the sorted union. The answer is the
+    /// patch's or the import's, plus the new scope record (`scope`, `scopeKey`, `storeRevision`, `completeness`, `stubs`,
+    /// `boundary`, `boundaryCounts`, `reparented`, `rounds`), `evicted` when members went back to stubs, and `scopeSize` and
+    /// `budget` for a session with a budget. A change that the patch path refuses leaves the scope as it was.
+    fn merge_scope_change(
+        &mut self,
+        v: &Value,
+        expanded: crate::scope::expand::Expanded,
+    ) -> Result<Value, String> {
         let fresh = match v.get("layout").and_then(Value::as_str) {
             None | Some("patch") => false,
             Some("fresh") => true,
             Some(other) => {
                 return Err(format!(
-                    "expandScope: layout must be \"patch\" or \"fresh\", not {other:?}"
+                    "{}: layout must be \"patch\" or \"fresh\", not {other:?}",
+                    v["op"].as_str().unwrap_or("expandScope")
                 ))
             }
         };
+        let gone: std::collections::BTreeSet<&str> =
+            expanded.remove.iter().map(String::as_str).collect();
         // The union a fresh layout imports (a copy, taken before the session is touched).
-        let union = fresh.then(|| {
-            let mut nodes: Vec<arqlet_model::Node> = graph.nodes.to_vec();
+        let union = if fresh {
+            let current = self.current()?;
+            let graph = current.source_graph.as_deref().unwrap_or(&current.graph);
+            let mut nodes: Vec<arqlet_model::Node> = graph
+                .nodes
+                .iter()
+                .filter(|n| !gone.contains(n.id.as_str()))
+                .cloned()
+                .collect();
             for n in &mut nodes {
                 if let Some((_, parent)) = expanded.reparent.iter().find(|(id, _)| *id == n.id) {
                     n.parent_id = Some(parent.clone());
                 }
+                if expanded.orphan.contains(&n.id) {
+                    n.parent_id = None;
+                }
             }
             nodes.extend(expanded.nodes.iter().cloned());
             nodes.sort_by(|a, b| a.id.cmp(&b.id));
-            let mut edges: Vec<arqlet_model::Edge> = graph.edges.to_vec();
+            let mut edges: Vec<arqlet_model::Edge> = graph
+                .edges
+                .iter()
+                .filter(|e| {
+                    !gone.contains(e.source.as_str())
+                        && !e.target.as_deref().is_some_and(|t| gone.contains(t))
+                })
+                .cloned()
+                .collect();
             edges.extend(expanded.edges.iter().cloned());
             edges.sort_by(|a, b| a.id.cmp(&b.id));
-            (nodes, edges)
-        });
+            Some((nodes, edges))
+        } else {
+            None
+        };
         let new_partial = std::sync::Arc::new(expanded.partial.clone());
         let before = self.partial.replace(new_partial);
         let result = if let Some((nodes, edges)) = union {
@@ -1394,14 +1490,23 @@ impl EngineSession {
                 answer
             })
         } else {
-            let changes: Vec<Value> = expanded
+            let mut changes: Vec<Value> = expanded
                 .reparent
                 .iter()
                 .map(|(id, parent)| json!({"id": id, "parentId": parent}))
                 .collect();
+            changes.extend(
+                expanded
+                    .orphan
+                    .iter()
+                    .map(|id| json!({"id": id, "parentId": null})),
+            );
             let mut patch = json!({"nodes": expanded.nodes, "edges": expanded.edges});
             if !changes.is_empty() {
                 patch["changeNodes"] = json!(changes);
+            }
+            if !expanded.remove.is_empty() {
+                patch["removeNodes"] = json!(expanded.remove);
             }
             let mut request = json!({"op": "patch", "patch": patch});
             for key in ["scene", "expectedRevision", "expectedLayoutVersion"] {
@@ -1426,8 +1531,6 @@ impl EngineSession {
             }
         };
         let p = &expanded.partial;
-        answer["expanded"] = json!(true);
-        answer["added"] = added;
         answer["scope"] = p.scope.clone();
         answer["scopeKey"] = json!(p.scope_key);
         answer["storeRevision"] = p.store_revision.clone();
@@ -1437,6 +1540,15 @@ impl EngineSession {
         answer["boundaryCounts"] = json!(crate::scope::expand::counts_of(p));
         answer["reparented"] = json!(p.reparented);
         answer["rounds"] = json!(v["round"].as_u64().unwrap_or(0));
+        if !expanded.remove.is_empty() || v["op"] == "evictScope" {
+            answer["evicted"] = json!(expanded.remove);
+        }
+        if let Some(size) = &expanded.size {
+            answer["scopeSize"] = size.json();
+        }
+        if let Some(budget) = &p.budget {
+            answer["budget"] = budget.clone();
+        }
         Ok(answer)
     }
 
@@ -1455,8 +1567,32 @@ impl EngineSession {
         if scoped["ok"].as_bool() != Some(true) {
             return Ok(scoped);
         }
-        let partial =
+        let mut partial =
             crate::scope::partial_of(&scoped).ok_or("openScope answered without a scope")?;
+        // Step 6: a budget. The declared scope is what a session never holds less than, so a scope that does not fit is refused.
+        let mut size = None;
+        if let Some(b) = v.get("budget").filter(|b| !b.is_null()) {
+            let budget = crate::scope::evict::parse_budget(b)
+                .map_err(|m| format!("openScope: budget: {m}"))?;
+            let nodes: Vec<arqlet_model::Node> =
+                serde_json::from_value(scoped["graph"]["nodes"].clone())
+                    .map_err(|e| e.to_string())?;
+            let edges: Vec<arqlet_model::Edge> =
+                serde_json::from_value(scoped["graph"]["edges"].clone())
+                    .map_err(|e| e.to_string())?;
+            match crate::scope::evict::check_open(&budget, &nodes, &edges, &partial) {
+                Ok(s) => size = Some(s),
+                Err(refusal) => return Ok(refusal),
+            }
+            let mut canonical = serde_json::Map::new();
+            if let Some(n) = budget.nodes {
+                canonical.insert("nodes".into(), json!(n));
+            }
+            if let Some(n) = budget.bytes {
+                canonical.insert("bytes".into(), json!(n));
+            }
+            partial.budget = Some(Value::Object(canonical));
+        }
         let members = scoped["graph"]["nodes"].as_array().map_or(0, Vec::len);
         let mut import = json!({"op": "import", "graph": scoped["graph"], "limit": members.max(1)});
         for key in ["options", "layout", "scene", "nextMark"] {
@@ -1487,6 +1623,12 @@ impl EngineSession {
             ("rounds", "rounds"),
         ] {
             answer[to] = scoped[from].clone();
+        }
+        if let Some(size) = size {
+            answer["scopeSize"] = size.json();
+        }
+        if let Some(budget) = self.partial.as_ref().and_then(|p| p.budget.clone()) {
+            answer["budget"] = budget;
         }
         Ok(answer)
     }
@@ -1883,6 +2025,7 @@ impl EngineSession {
         match v["op"].as_str() {
             Some("openScope") if v["open"].as_bool() == Some(true) => self.open_scope(v),
             Some("expandScope") => self.expand_scope(v),
+            Some("evictScope") => self.evict_scope(v),
             Some("import") => {
                 self.release_structure();
                 // Provisional (#250): `nextMark` sets the counter of `keep`'s marks (never lower), so that a session
@@ -3677,9 +3820,10 @@ impl EngineSession {
 /// leave the overview's graph as it is and keep the results (`release` of `overview` drops them itself).
 fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
     match op {
-        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite" | "expandScope") => {
-            true
-        }
+        Some(
+            "import" | "load" | "patch" | "change" | "diff" | "queryWrite" | "expandScope"
+            | "evictScope",
+        ) => true,
         Some("batch") => !matches!(action().as_deref(), Some("write" | "abort")),
         _ => false,
     }

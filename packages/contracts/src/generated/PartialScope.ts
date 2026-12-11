@@ -36,4 +36,15 @@ reparented: Array<unknown>,
  * `{at, hops, direction?, edgeTypes?}` with `at` the resolved ids. Omitted when there are none, so a scope that was never
  * expanded serializes as before.
  */
-expansions?: Array<unknown>, };
+expansions?: Array<unknown>,
+/**
+ * Provisional (#448, step 6): the memory budget of the session, `{nodes?, bytes?}` (`openScope` with `open: true` and
+ * `budget`). Omitted when the session has none, so a scope without a budget serializes as before.
+ */
+budget?: unknown,
+/**
+ * Provisional (#448, step 6): the evictions the session took (`evictScope`, or an expansion that made room), in order,
+ * each `{ids, reason}` with `ids` the members that became stubs again and `reason` `"budget"` or `"explicit"`. Omitted
+ * when there are none.
+ */
+evictions?: Array<unknown>, };

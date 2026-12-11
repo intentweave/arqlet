@@ -315,7 +315,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: steps 1, 2, 3, 4 and 5a are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built" and "Step 5a as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1, 2, 3, 4, 5a and 6 are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built", "Step 5a as built" and "Step 6 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -331,7 +331,7 @@ results file.
 | 3 (built in part) | **Open ends in layout and scene** (#447), behind an option (`appearance.openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path). **Built:** the segments with counts, for all three kinds of end including stubs. **Not built:** stubs as nodes, the aggregation via `liftEdges`, and therefore the quality gates on lifted edges below (nothing is lifted yet; the segments are placed after the layout and move nothing). See "Step 3 as built" | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
 | 4 (built) | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
 | 5 (5a built: `subtree`) | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
-| 6 | **Eviction to stubs** within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
+| 6 (built, refined) | **Eviction to stubs** within a budget (`budget: {nodes?, bytes?}` of `openScope`; refined in "Step 6 as built": distance from the anchors instead of least recently used, the declared scope pinned, `evictScope`), originally within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
 | 7 | **The host adapter for a real store** (PostgreSQL jsonb first, `benchmarks/results/storage-pg-jsonb-20261210.md`), the conformance suite of ADR 0042, and the three deployment modes' transport (backend loads and the browser asks it; browser-only loads in the page) | The conformance suite on the reference adapter and on the store; the round-trip cost per demand round measured on the machine and revision recorded |
 
 ### Step 1 as built
@@ -575,7 +575,7 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
 
 - **Scope.** `{kind: "subtree", root, depth?}`: the root, all its descendants, or down to `depth` levels below the root (`depth: 0` is the root
   alone; `null` is no depth). Canonical form: sorted keys, `depth` left out when absent, e.g. `{"depth":1,"kind":"subtree","root":"app"}`.
-  There is no cap on `depth` (a deep tree takes one round per level; the host caps rounds, as in step 1). An unknown root is `unknownAnchor`.
+  `depth` is capped at `MAX_DEPTH` = 65,536 since step 6 (#573; a deep tree takes one round per level; the host caps rounds, as in step 1). An unknown root is `unknownAnchor`.
 - **What the answer holds.** The same answer as for a neighbourhood scope: `graph` (members and the edges among them), `stubs`, `boundary`,
   `boundaryCounts`, `reparented`, `completeness`, `scope`, `scopeKey`, `rounds`. The members' adjacency is complete: an edge with one member end
   is a boundary entry and its far end a stub (`boundary`). The ancestor chain of the root (and of every stub) is stubs of reason `ancestor`; the
@@ -617,6 +617,72 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   fresh); expansion at an ancestor and at a far end; refused parameters; text path = value path; block order and padding; completeness, open ends, export and
   load, write refusal; a 30-level chain. Native = WASM = Node module: the line `scope subtree` of `tools/platform-parity.mjs`. Default fingerprints
   identical (see the run recorded in the PR).
+- **API status:** provisional.
+
+### Step 6 as built (#448, provisional): a memory budget and eviction
+
+- **The budget.** `openScope` with `open: true` takes `budget: {nodes?, bytes?}` (whole numbers of at least 1, at least one of the two, no other key;
+  anything else is refused when read, and `load` refuses a damaged one). It is carried in `partial.budget` (omitted when absent, so a scope without one
+  exports as before) and answered with `budget` and `scopeSize: {nodes, bytes}` on `openScope`, `expandScope` and `evictScope`. A scope whose own members
+  are over the budget is refused at the opening (`error: "budget"`), because the declared scope is what a session never holds less than (section 6). The
+  stateless `openScope` ignores `budget`, as it ignores `open`.
+- **What `bytes` counts.** A portable model, not the heap: a fixed cost per node (112) and edge (96) plus the lengths of their strings, and the length of
+  the JSON text of the stubs, the boundary and `reparented`. The heap estimate of `memory` depends on the build's pointer width (it is per target by
+  design, ADR 0023), and which members an eviction takes must be the same on every platform (native = WASM), so the unit of the budget is the model. It is
+  not a measurement and no claim is made about the heap. A host that budgets the process uses `memory` and `estimate` (ADR 0031) as before.
+- **When an expansion would go over.** The accepted expansion (after the demand rounds, before anything is applied) is measured; when the result is over the
+  budget the session evicts members back to stubs **in the same change** (one patch, one revision, one cleared log), or refuses.
+  - **Pinned** (never evicted): the declared scope (computed from the members and the scope, so it is the same after a `load`: the neighbourhood's
+    reach from the anchors, or the subtree down to its depth), the members the request names in `keep`, the members the expansion itself brings and its `at`
+    (an expansion is never undone by the eviction that serves it), and the member ancestors of all of these (what is on screen keeps its containers, section
+    6). Ids of `keep` that are not members after the expansion are ignored.
+  - **Order.** The other members, farthest first: distance is the number of hops over the members' edges and containment links (both ways) from the
+    anchors (or the subtree root), the `at` of the request and `keep`; a member no path reaches is the farthest; ties by id. The shortest prefix of that
+    list that fits is evicted (bisection over the prefix, the whole list first). For a node budget that is exactly `members - budget`. Bytes are not
+    monotone in the number evicted (an evicted member's edges become boundary entries, which cost more than the edge did), so the prefix found always fits
+    and is the shortest when sizes do fall with it; either way it is a function of the state and the request. The ADR's least-recently-used order is not
+    built: the engine does not know what a host read, and "far from the anchors and the points of the expansion" is deterministic and testable; the host
+    pins what it uses with `keep`.
+  - **Refusal.** When even the pinned part does not fit, the request is refused and nothing is applied: `{ok: false, error: "budget", message, budget,
+    pinned: {members, nodes, bytes}, wanted: {nodes, bytes}}` (`pinned` is the size of the session with everything evictable gone, `wanted` the size of the
+    expansion without eviction). A request that fits answers as before, plus `evicted` (the ids, sorted) when members went, and `scopeSize`; `added` counts
+    what joined.
+- **The state after an eviction is a function of the members that stay.** The edges among them stay in the graph; an edge to an evicted member is a
+  boundary entry of the member that stays (the evicted node a stub with reason `boundary`); an edge between two evicted members is gone; boundary entries
+  of evicted members are gone; a subtree scope's `child` stubs and the `ancestor` chain are recomputed; members whose parent left stay on top and are named
+  in `reparented`. So a session that evicted a part and expanded it again holds exactly what one that never evicted it holds (members, edges, stubs,
+  boundary, counts, `reparented`, completeness; the scene byte for byte with `layout: "fresh"`), and evicting what an expansion added gives the state of
+  the smaller scope opened at once (tested against an independent evaluator over every subset of a chain and of a tree). An evicted node that is neither
+  a far end of the boundary, a cut child, nor an ancestor is no stub: it is only known to the store, and the demand of an expansion names it like any
+  other non-member.
+- **The merge is the patch path in reverse.** `removeNodes` for the evicted (after `changeNodes` that put a member whose parent leaves on top), the
+  expansion's additions in the same patch, under `expectedRevision` and `expectedLayoutVersion`; with `layout: "fresh"` the sorted union is imported. As
+  for an expansion: `structure_changed` (content marks), the change log cleared (a replica's `changesSince` answers `resync`), `moves_revision` (the
+  overview's cache), the batch refusal, and the writes stay refused. The edges that leave with a member are removed with it.
+- **`partial.evictions`** records each eviction `{ids, reason}` (`reason`: `"budget"` or `"explicit"`), in order, beside `expansions` (omitted when
+  empty); `check_partial_shape` and `validate_partial` refuse a damaged `budget` or `evictions` on both `load` paths. The records grow with the session (as
+  `expansions` do); compaction is not built. `PartialScope` has the two new optional fields (contracts regenerated).
+- **`evictScope`** (a session operation, so also in the three deployment modes through `dispatch`; the stateless operation answers `error: "session"`):
+  `{keep: [ids]}` evicts every member that is not in the declared scope, in `keep` or the container of one of those; `{drop: [ids]}` evicts exactly
+  those members, refusing (`pinned`, with the ids, nothing applied) a member of the declared scope; unlike `keep`, `drop` does not protect the containers of declared members: dropping one leaves its children on top, named in `reparented` (a valid state, the host asked for it). Exactly one of the two. Ids that are no members are left
+  out and listed as `absent`. With `layout`, `scene`, `expectedRevision`, `expectedLayoutVersion` and `storeRevision` as `expandScope`. Nothing to evict
+  answers `{changed: false, evicted: []}` and changes nothing; it does not check `expectedRevision` or `expectedLayoutVersion` (nothing is applied, so the
+  answer confirms no revision). The answer carries the recomputed `stubs`, `boundary`, `boundaryCounts`, `reparented`,
+  `completeness` and the patch's `revision`, `layoutVersion` and `scene`. `expandScope` takes `keep` too.
+- **Cost.** An eviction builds the new state in one pass over the members, their edges and the scope's stubs and boundary (`O(members + edges + stubs +
+  boundary)`); a bytes budget repeats it `O(log members)` times per over-budget expansion. Measured: nothing. No claim is made about large sessions.
+- **#573 follow-ups, in this step.** `depth` and `moreDepth` are read as `u64` and refused above `MAX_DEPTH` (65,536; `depth` left out is still no
+  limit), so that native and wasm32 answer alike. The certification of children groups a block's nodes by parent once. **Block volume:** every round of
+  a subtree resends and parses all blocks again, so the total cost over a tree of height h is O(h^2) in block volume (the host's round cap bounds it);
+  a host that answers a demand with more than was asked (the whole subtree, which the protocol allows) flattens it. Tests added for blocks that disagree on
+  a node's children, a child that is also `missing`, a child another block carries that its parent does not list, and a parent cycle inside a subtree.
+- **Not in step 6:** least-recently-used eviction (the engine cannot know reads), a budget on the heap, a budget per process (ADR 0031), compaction of
+  `evictions`, a typed npm method (`expandScope` has none either; the generic request path reaches both), a playground control.
+- **Tests.** `scope_evict::` in `crates/runtime/tests/scope_evict.rs`: evict then expand again equals never evicted (five scope pairs, patch and fresh,
+  reads and scene), `keep`, every subset of a chain and of a tree against the independent evaluator, a subtree session, the budget in nodes (farthest first,
+  `keep`, ties by id), pinned members under any sequence, refusals with sizes and nothing applied, a bytes budget, determinism (twice, text path, shuffled
+  and padded blocks), export and load with budget and evictions (and damaged ones refused on both paths), the request's errors, the change log,
+  refused writes, open ends. `scope_subtree::` has the #573 tests. Native = WASM = Node module: the line `scope evict` of `tools/platform-parity.mjs`.
 - **API status:** provisional.
 
 ### Usability: npm methods and the playground (#448, provisional)
