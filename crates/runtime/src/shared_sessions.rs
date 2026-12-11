@@ -1001,6 +1001,72 @@ mod tests {
         }
     }
 
+    /// #491: cold reads started together after a change (as the Node module's read threads start them) take no exclusive way.
+    #[test]
+    fn cold_reads_started_together_take_no_exclusive_way() {
+        let n = 3000usize;
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        let mut s: u64 = 1;
+        let mut next = || {
+            s = (s * 1103515245 + 12345) % 2147483648;
+            (s as usize * n) / 2147483648
+        };
+        let nodes: Vec<String> = (0..n)
+            .map(|i| format!(r#"{{"id":"n{i}","kind":"service","label":"Node {i}"}}"#))
+            .collect();
+        let edges: Vec<String> = (0..n * 3 / 2)
+            .map(|i| {
+                let (a, b) = (next(), next());
+                format!(r#"{{"id":"e{i}","kind":"calls","source":"n{a}","target":"n{b}"}}"#)
+            })
+            .collect();
+        store.run(
+            id,
+            &format!(
+                r#"{{"op":"import","graph":{{"nodes":[{}],"edges":[{}]}},"limit":300}}"#,
+                nodes.join(","),
+                edges.join(",")
+            ),
+        );
+        let mut requests: Vec<String> = Vec::new();
+        for i in 0..40usize {
+            let a = format!("n{}", (i * 37 + 5) % n);
+            requests.push(format!(
+                r#"{{"op":"neighbourhood","nodeId":"{a}","hops":3}}"#
+            ));
+            requests.push(format!(r#"{{"op":"details","nodeId":"{a}"}}"#));
+            requests.push(format!(r#"{{"op":"find","query":"node {i}"}}"#));
+            requests.push(r#"{"op":"neighbourhood","nodeId":"missing"}"#.into());
+        }
+        requests.truncate(40);
+        if cfg!(feature = "query") {
+            requests.push(r#"{"op":"query","query":"MATCH (a {id: 'n1'})-[:calls*1..4]->(b) RETURN count(DISTINCT b) AS c"}"#.into());
+            requests.push(r#"{"op":"query","query":"MATCH (n) RETURN count(n) AS c"}"#.into());
+        }
+        let mut worst = 0;
+        for round in 0..100 {
+            store.run(
+                id,
+                &format!(
+                    r#"{{"op":"patch","scene":false,"patch":{{"nodes":[{{"id":"x{round}","kind":"service","label":"X"}}],"edges":[{{"id":"ex{round}","kind":"calls","source":"n1","target":"x{round}"}}]}}}}"#
+                ),
+            );
+            let before = store.exclusive_reads();
+            std::thread::scope(|scope| {
+                for r in &requests {
+                    let store = &store;
+                    scope.spawn(move || store.run(id, r));
+                }
+            });
+            worst = worst.max(store.exclusive_reads() - before);
+        }
+        assert_eq!(
+            worst, 0,
+            "reads that found the query store cold took the exclusive way"
+        );
+    }
+
     #[test]
     fn reads_held_together_answer_as_one_after_the_other() {
         let n = 400;
