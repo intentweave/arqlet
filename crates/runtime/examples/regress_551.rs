@@ -42,6 +42,8 @@ fn instructions() -> Option<u64> {
 fn instructions() -> Option<u64> {
     None
 }
+/// The 1-minute load average, on Unix; 0 elsewhere (Windows has no `getloadavg`).
+#[cfg(unix)]
 fn load() -> f64 {
     extern "C" {
         fn getloadavg(averages: *mut f64, count: i32) -> i32;
@@ -49,6 +51,10 @@ fn load() -> f64 {
     let mut a = [0f64; 3];
     unsafe { getloadavg(a.as_mut_ptr(), 3) };
     a[0]
+}
+#[cfg(not(unix))]
+fn load() -> f64 {
+    0.
 }
 
 struct Rng(u64);
