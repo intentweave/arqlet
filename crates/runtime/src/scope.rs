@@ -17,6 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod expand;
+
 /// The most hops a neighbourhood scope may have.
 pub const MAX_HOPS: u64 = 16;
 /// The most node ids one demand may name unless the request says otherwise (`maxDemand`); a larger one loads nothing.
@@ -667,6 +669,7 @@ pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
         stubs: list("stubs")?,
         boundary: list("boundary")?,
         reparented: list("reparented")?,
+        expansions: Vec::new(),
     })
 }
 
@@ -714,6 +717,16 @@ pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
     for key in ["stubs", "boundary"] {
         if !r[key].is_array() {
             return Err(format!("load: partial.{key} must be an array"));
+        }
+    }
+    if let Some(list) = r.get("expansions").filter(|x| !x.is_null()) {
+        let Some(list) = list.as_array() else {
+            return Err("load: partial.expansions must be an array".into());
+        };
+        if list.iter().any(|e| !e.is_object() || !e["at"].is_array()) {
+            return Err(
+                "load: partial.expansions entries must be objects with an `at` array".into(),
+            );
         }
     }
     Ok(())

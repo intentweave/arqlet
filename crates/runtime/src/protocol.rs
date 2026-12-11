@@ -220,6 +220,12 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#448, step 4): `expandScope` grows the scope of a scope session; it needs the session, so the stateless
+    /// operation refuses.
+    ExpandScope {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// Provisional (#448): the in-memory reference adapter, the blocks a store answers for a demand (read only).
     ReferenceBlocks {
         #[serde(flatten)]
@@ -950,6 +956,7 @@ impl Request {
             Some("find") => return Ok(Request::Find { body: body() }),
             Some("digest") => return Ok(Request::Digest { body: body() }),
             Some("openScope") => return Ok(Request::OpenScope { body: body() }),
+            Some("expandScope") => return Ok(Request::ExpandScope { body: body() }),
             Some("referenceBlocks") => return Ok(Request::ReferenceBlocks { body: body() }),
             Some("compactBookmark") => return Ok(Request::CompactBookmark { body: body() }),
             Some("readBookmark") => return Ok(Request::ReadBookmark { body: body() }),
@@ -1550,6 +1557,9 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         }
         Request::OpenScope { body } => Response::Encoded(
             crate::scope::open_scope_response(&with_op("openScope", body)).to_string(),
+        ),
+        Request::ExpandScope { .. } => Response::Encoded(
+            serde_json::json!({"ok": false, "error": "session", "message": "expandScope grows the scope of a scope session (openScope with open: true); the stateless operation has none"}).to_string(),
         ),
         Request::ReferenceBlocks { body } => Response::Encoded(
             crate::scope::reference_blocks_response(&with_op("referenceBlocks", body)).to_string(),

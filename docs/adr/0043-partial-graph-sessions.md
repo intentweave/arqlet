@@ -315,7 +315,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: steps 1, 2 and 3 are built (provisional, opt-in; step 3 in part, see "Step 3 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1, 2, 3 and 4 are built (provisional, opt-in; step 3 in part, see "Step 3 as built" and "Step 4 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -329,7 +329,7 @@ results file.
 | 1 (built) | `openScope`: a neighbourhood scope (anchors, hops, direction, edge kinds) from adjacency blocks the host supplies, stubs and boundary edges, stale and malformed blocks refused; `referenceBlocks`, the in-memory reference adapter | Members and internal edges equal an independent reachability; every cut edge once with its direction; answer identical for any block order, chunking and padding; cycles, self-loops, parallel edges across the border; stale and mismatching blocks refused with nothing applied; parity |
 | 2 (built) | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph). Only the neighbourhood kind exists in step 2; scope `all` does not exist yet (it arrives with the other kinds in step 5, and a session without a scope is the ordinary one). `completeness` on the reads `details`, `find`, `neighbourhood`, `trace` and `query` of such a session. Not built in step 2: `completeness` on layout metadata (step 3) and a query that reaches a stub demanding or refusing (it flags `reason: "scope"` instead; demand belongs to step 4). **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
 | 3 (built in part) | **Open ends in layout and scene** (#447), behind an option (`appearance.openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path). **Built:** the segments with counts, for all three kinds of end including stubs. **Not built:** stubs as nodes, the aggregation via `liftEdges`, and therefore the quality gates on lifted edges below (nothing is lifted yet; the segments are placed after the layout and move nothing). See "Step 3 as built" | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
-| 4 | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
+| 4 (built) | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
 | 5 | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
 | 6 | **Eviction to stubs** within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
 | 7 | **The host adapter for a real store** (PostgreSQL jsonb first, `benchmarks/results/storage-pg-jsonb-20261210.md`), the conformance suite of ADR 0042, and the three deployment modes' transport (backend loads and the browser asks it; browser-only loads in the page) | The conformance suite on the reference adapter and on the store; the round-trip cost per demand round measured on the machine and revision recorded |
@@ -501,3 +501,69 @@ results file.
   `packages/viewer/open-ends.test.mjs`. Native = WASM = Node module: the line `scope open ends` of `tools/platform-parity.mjs`.
 - **API status:** provisional; the field names, the grouping and the option may change.
 
+
+### Step 4 as built (#448, provisional)
+
+- **Operation `expandScope`** (a session operation: `EngineSession::run*`, so also `shared_sessions` and the WASM session handles; the
+  stateless `dispatch` answers `{ok: false, error: "session"}`; on a session that is not on a scope it is an error). Request:
+  `{op: "expandScope", at?, hops?, moreHops?, direction?, edgeTypes?, blocks?, round?, maxDemand?, layout?, scene?, expectedRevision?,
+  expectedLayoutVersion?, storeRevision?}`.
+  - **What grows.** `at` names the nodes to expand from (members, stubs, or any id the store has; default: the frontier, the stubs that end a
+    boundary edge) and `hops` how far (default 0: the nodes of `at` themselves join; `n`: their `n`-hop neighbourhood joins, through members
+    too), with the request's own `direction` (default both) and `edgeTypes`. `moreHops: k` is `k` more hops from the declared anchors with
+    the declared direction and edge kinds (`at` and `hops` are then not given). The new members are the union; **expanding the frontier of
+    a neighbourhood scope of `h` hops by 0 hops is the neighbourhood of `h + 1` hops**, and `moreHops: k` the one of `h + k` (both tested).
+    More than 16 hops, an unknown id (`unknownAnchor`) or a malformed request is refused (`scope`, `unknownAnchor`).
+  - **Demand.** The session already holds the complete adjacency of every member (internal edges in the graph, every edge across the cut in
+    `boundary`), so the demand names **only the nodes that are not members yet** (`{on: "adjacency", ids, direction: "both"}`, one round per
+    depth) and the host repeats the request with all blocks and `round`, capped by the host as in step 1 (`demandTooLarge` over `maxDemand`).
+    Blocks are certified as in step 1; in addition a block that states the adjacency of a member must equal the session's, a boundary edge
+    whose far end joins must be carried in full and identically by that member's block, and an edge a block holds to a member that the session
+    does not hold is refused (`blockMismatch`: the store changed under one revision).
+  - **Mixed revisions.** The session reads one store revision. A block of another revision, blocks of two revisions in one request, or a
+    request with `revision` or `storeRevision` other than the session's is refused as `stale` (the answer carries `storeRevision`); a newer
+    store revision is never applied silently, the session stays as it was, and the host opens the scope again at the new revision. Every
+    refusal and every demand leaves the session unchanged (tested against `export`).
+  - **Merge.** The accepted expansion joins the new members through the **patch path** under the session's own revision and layout version
+    (the request may state `expectedRevision` and `expectedLayoutVersion`): new nodes and edges, and `changeNodes` for members whose true
+    parent was a stub and is a member now (their `reparented` entry goes). The drawing keeps its state (collapse, filter, options), the
+    revision and layout version advance by one change, and the patch's own validity gates apply. With `layout: "fresh"` the sorted union
+    is imported instead (the import of `openScope` of the larger scope). **What `layout: "fresh"` keeps and resets:** kept are the
+    scope (the new one, with `expansions`) and the session's mode settings; the import moves the revision as any import does; reset are the view state and options other than the request's (`options`, `scene`, `nextMark`),
+    the content and its loaded marks (tracking ends, as after any `import`), the kept snapshots (`keep`/`recall`) and the change log.
+    The patch path resets none of these: the view state, kept snapshots and content stay, and the content marks follow the patch
+    (the new members count as not loaded, as after an ordinary `patch`: `structure_changed`).
+    **Change log.** The expansion is not a logged change group, but a replica that follows `changesSince` is told to resync: both
+    paths clear the log (the sequence goes on by one, so a replica at the old head is behind the cleared point and gets
+    `{resync: true}`, never "no changes"; with `layout: "fresh"` this is the import's own clear). The replica then takes `export`
+    (or expands through its own backend). An expansion that reaches nothing new does not touch the log. A refused or demanding
+    expansion changes nothing. The `overview`'s result cache is dropped as for any change of the graph (`moves_revision`).
+  - **Recomputed.** `stubs`, `boundary` (an entry whose far end joined is an ordinary edge now: it is no longer a boundary entry and is in
+    the graph), `boundaryCounts`, `reparented` and `completeness`; the answer carries them with `expanded`, `added: {nodes, edges}`, `scope`,
+    `scopeKey`, `storeRevision`, `rounds`, and the patch's `revision`, `layoutVersion` and `scene`. The declared `scope` and `scopeKey` do
+    **not** move (section 1); the session records `expansions: [{at, hops, direction?, edgeTypes?}]` in `partial` (and in the snapshot,
+    omitted when empty). An expansion that reaches nothing new answers `expanded: false` and changes nothing, not even the revision.
+  - **Completeness and open ends** follow: `completeness` of the reads is computed from the new stubs and boundary, and the scene's `openEnds`
+    are drawn from the new boundary (the sum of their counts equals the boundary list).
+  - **Snapshots.** `export` and `load` carry the expanded scope (`partial.expansions`); a restored replica equals the session and can expand
+    again. A scope never expanded exports byte-identically to step 3. `PartialScope` has the new optional `expansions` (contracts regenerated).
+- **What is guaranteed.** After an expansion the session answers as one opened directly on the larger scope: the same members and edges
+  (the exported graph), `stubs`, `boundary`, `boundaryCounts`, `reparented`, `completeness`, and every read (`details`, `find`,
+  `neighbourhood`, `trace`, `query`) equal. **Layout:** with `layout: "fresh"` the scene and the whole export graph equal the larger scope
+  opened at once, byte for byte; through the patch path (the default) the scene has the same nodes and routes and passes the patch path's
+  validity gates, but positions and route lengths are the patch path's, not those of a fresh layout (tests compare ids and conflicts there,
+  not coordinates). Nothing stronger is claimed.
+- **Writes stay refused** (`patch`, `change`, `diff`, `payload`, `queryWrite`, `batch`, `add`, `release` of `content`) on a scope session,
+  also after an expansion. Reason: a write must reach the store, and its boundary (counts, far ends, store revision) can only be kept
+  consistent by the store's own write path, which is the adapter of step 7. Allowing a local write now would make the session's cut
+  disagree with the store at the next revision. The expansion's own merge is the only writer: it calls the patch path directly (not the refused operation), so no flag is needed.
+- **Not in step 4:** other scope kinds (step 5), eviction (step 6), a store adapter and its transport (step 7), a typed npm method (reached
+  through the generic request path), the playground UI, an expansion as a logged change group (it clears the log instead), an expansion that keeps the view options under
+  `layout: "fresh"`, a cap on rounds in the core (the host's).
+- **Tests.** `scope_expand::` in `crates/runtime/tests/scope_expand.rs`: expand = open at once (six scope pairs, patch and fresh layout,
+  cycles, self-loops and parallel edges across the old cut, a container that was a stub, reads equal), the demand names only what is new,
+  mixed revisions and torn blocks refused with the session unchanged, text path and value path give the same answers and export, interior
+  edges, completeness, open ends and refused writes, export and load round trip, stateless and full-session refusals. Native = WASM: the
+  line `scope expansion` of `tools/platform-parity.mjs` (built with `--features query`). Default fingerprints of
+  `fingerprints-20261210-default-0.15.0.jsonl` identical on all 15 views (release `bench`, threads 1 and 4).
+- **API status:** provisional.

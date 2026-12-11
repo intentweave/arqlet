@@ -1322,6 +1322,124 @@ impl EngineSession {
         answer
     }
 
+    /// Provisional (#448, step 4): `expandScope` grows the scope of a scope session. Request: `at` (ids of stubs or members; by
+    /// default the stubs that end a boundary edge: the frontier) with `hops` (default 0: those nodes themselves become members),
+    /// or `moreHops: k` (k more hops from the declared anchors, with the declared direction and edge kinds); `direction` and
+    /// `edgeTypes` for the traversal; `blocks`, `round` and `maxDemand` as `openScope`; `layout: "fresh"` for a re-import of the
+    /// union instead of the patch; the patch's `expectedRevision` and `expectedLayoutVersion`; `scene`. A block of another store
+    /// revision is refused (`stale`), a request that needs blocks is answered with the demand, and the session is unchanged in
+    /// both cases. The new members join through the patch path (the drawing keeps its state and is laid out again by the patch's
+    /// own rules) or, with `layout: "fresh"`, through `import` of the sorted union, which is what `openScope` of the larger scope
+    /// gives. The change log is cleared (a replica's `changesSince` answers `resync`; it restores from `export`).
+    fn expand_scope(&mut self, v: &Value) -> Result<Value, String> {
+        let Some(partial) = self.partial.clone() else {
+            return Err("expandScope needs a scope session (openScope with open: true)".into());
+        };
+        if self.batch.is_some() {
+            return Err(
+                "A batch is open: expandScope is refused until it is committed or aborted".into(),
+            );
+        }
+        let current = self.current()?;
+        let graph = current.source_graph.as_deref().unwrap_or(&current.graph);
+        let expanded = match crate::scope::expand::expand(&partial, graph, v) {
+            Ok(crate::scope::expand::Outcome::Expanded(e)) => *e,
+            Ok(crate::scope::expand::Outcome::Nothing) => {
+                let mut answer = json!({"ok": true, "expanded": false, "revision": current.revision,
+                    "layoutVersion": current.layout_version, "added": {"nodes": 0, "edges": 0}});
+                answer["storeRevision"] = partial.store_revision.clone();
+                answer["completeness"] = crate::scope::expand::completeness_of(&partial);
+                return Ok(answer);
+            }
+            Err(refusal) => return Ok(refusal),
+        };
+        let added = json!({"nodes": expanded.nodes.len(), "edges": expanded.edges.len()});
+        let fresh = match v.get("layout").and_then(Value::as_str) {
+            None | Some("patch") => false,
+            Some("fresh") => true,
+            Some(other) => {
+                return Err(format!(
+                    "expandScope: layout must be \"patch\" or \"fresh\", not {other:?}"
+                ))
+            }
+        };
+        // The union a fresh layout imports (a copy, taken before the session is touched).
+        let union = fresh.then(|| {
+            let mut nodes: Vec<arqlet_model::Node> = graph.nodes.to_vec();
+            for n in &mut nodes {
+                if let Some((_, parent)) = expanded.reparent.iter().find(|(id, _)| *id == n.id) {
+                    n.parent_id = Some(parent.clone());
+                }
+            }
+            nodes.extend(expanded.nodes.iter().cloned());
+            nodes.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut edges: Vec<arqlet_model::Edge> = graph.edges.to_vec();
+            edges.extend(expanded.edges.iter().cloned());
+            edges.sort_by(|a, b| a.id.cmp(&b.id));
+            (nodes, edges)
+        });
+        let new_partial = std::sync::Arc::new(expanded.partial.clone());
+        let before = self.partial.replace(new_partial);
+        let result = if let Some((nodes, edges)) = union {
+            let members = nodes.len().max(1);
+            let mut import = json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": members});
+            for key in ["options", "scene", "nextMark"] {
+                if let Some(value) = v.get(key) {
+                    import[key] = value.clone();
+                }
+            }
+            self.answer(&import).map(|answer| {
+                // `import` makes the session ordinary again: the new scope goes back in.
+                self.partial = Some(std::sync::Arc::new(expanded.partial.clone()));
+                answer
+            })
+        } else {
+            let changes: Vec<Value> = expanded
+                .reparent
+                .iter()
+                .map(|(id, parent)| json!({"id": id, "parentId": parent}))
+                .collect();
+            let mut patch = json!({"nodes": expanded.nodes, "edges": expanded.edges});
+            if !changes.is_empty() {
+                patch["changeNodes"] = json!(changes);
+            }
+            let mut request = json!({"op": "patch", "patch": patch});
+            for key in ["scene", "expectedRevision", "expectedLayoutVersion"] {
+                if let Some(value) = v.get(key) {
+                    request[key] = value.clone();
+                }
+            }
+            let done = self.edit(&request, v["scene"].as_bool() != Some(false));
+            if done.is_ok() {
+                // As the `patch` operation: the content marks follow the new members (they have no content yet), and the
+                // change log is forgotten, so that a replica behind it resyncs (`changesSince` does not answer "no changes").
+                self.structure_changed(&request["patch"]);
+                self.log.clear();
+            }
+            done
+        };
+        let mut answer = match result {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.partial = before;
+                return Err(error);
+            }
+        };
+        let p = &expanded.partial;
+        answer["expanded"] = json!(true);
+        answer["added"] = added;
+        answer["scope"] = p.scope.clone();
+        answer["scopeKey"] = json!(p.scope_key);
+        answer["storeRevision"] = p.store_revision.clone();
+        answer["completeness"] = crate::scope::expand::completeness_of(p);
+        answer["stubs"] = json!(p.stubs);
+        answer["boundary"] = json!(p.boundary);
+        answer["boundaryCounts"] = json!(crate::scope::expand::counts_of(p));
+        answer["reparented"] = json!(p.reparented);
+        answer["rounds"] = json!(v["round"].as_u64().unwrap_or(0));
+        Ok(answer)
+    }
+
     /// Provisional (#448, step 2): `openScope` with `open: true`. The request is that of the stateless `openScope` (scope,
     /// blocks, revision, round, maxDemand) plus the import's `options`, `layout`, `scene` and `nextMark`. While blocks are
     /// still needed the answer is the demand (or a refusal) and the session is unchanged. Once the scope is resolved the
@@ -1680,7 +1798,7 @@ impl EngineSession {
             ));
         }
         // Provisional (#448, step 2): a scoped session reads one store revision and holds a cut of the graph; an edit of its graph
-        // would leave the boundary describing what is no longer there (reconciling it is the expansion of step 4), so none is applied.
+        // would leave the boundary describing what is no longer there (the writes belong to the store adapter, step 7; the expansion of step 4 is the only merge), so none is applied.
         if let Some(error) = self.scope_write_refusal(v["op"].as_str()) {
             return Err(error);
         }
@@ -1764,6 +1882,7 @@ impl EngineSession {
         }
         match v["op"].as_str() {
             Some("openScope") if v["open"].as_bool() == Some(true) => self.open_scope(v),
+            Some("expandScope") => self.expand_scope(v),
             Some("import") => {
                 self.release_structure();
                 // Provisional (#250): `nextMark` sets the counter of `keep`'s marks (never lower), so that a session
@@ -3558,7 +3677,9 @@ impl EngineSession {
 /// leave the overview's graph as it is and keep the results (`release` of `overview` drops them itself).
 fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
     match op {
-        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite") => true,
+        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite" | "expandScope") => {
+            true
+        }
         Some("batch") => !matches!(action().as_deref(), Some("write" | "abort")),
         _ => false,
     }

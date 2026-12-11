@@ -220,6 +220,8 @@ mod route_crossings;
 mod rows;
 #[path = "scope.rs"]
 mod scope;
+#[path = "scope_expand.rs"]
+mod scope_expand;
 #[path = "scope_session.rs"]
 mod scope_session;
 #[path = "search_cost.rs"]
