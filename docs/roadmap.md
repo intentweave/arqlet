@@ -132,8 +132,9 @@ speedups (#461, #315, #310), the overview hierarchy index and result cache (#513
 query findings (#411, #424) and the detail-tier second gate (#481). ADR 0042 (storage adapter) and ADR 0043 (partial-graph
 sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api repos/intentweave/arqlet/milestones`).
 
-- **0.16:** revisions with structural sharing (#521), the write path with Cypher writes (#288, #357, #528), the storage adapter
+- **0.16:** revisions with structural sharing (#521), the tabular write path (`patch`, `change`, the storage adapter's commit protocol; #528), the storage adapter
   ADR early for customer feedback (#446, #326), lenses (#530, #531, #532, #464), and the follow-ups of the query layer (#518).
+- **Parked (2026-12-11, milestone "Cypher writes (parked)"):** further Cypher write steps (#288, #357): `RETURN` or `WITH` after writes, the general `ChangedStore`, more `MERGE` shapes, the open Neo4j departures. `queryWrite` stays as built, a convenience layer over the tabular change; until a concrete user need arises nothing is planned for it (ADR 0039).
 - **0.17:** partial graphs (open ends in layout and scene #447, loading and expanding a reachable context #448, prebuilt
   traversal structures #314) and semantic search (ADR #455).
 - **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
