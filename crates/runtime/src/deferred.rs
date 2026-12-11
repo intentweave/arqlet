@@ -52,6 +52,10 @@ pub(crate) struct Pending {
     /// or attributes of edges, memberships, anything else the net change above does not say). The view of the drawing is then not
     /// brought up to date from the writes (`bounded::refresh_view` declines); the whole graph is restricted again.
     pub unread: bool,
+    /// ADR 0041 (#553): set only on the stand-in a published revision holds for its readers (`EngineSession::read_revision`): the
+    /// first layout was pending when it was published (`initial` itself is not copied), so that the reads of the placeholder can be
+    /// answered shared.
+    pub placeholder: bool,
 }
 
 impl Pending {
@@ -77,7 +81,13 @@ impl Pending {
             initial: None,
             selection: None,
             unread: false,
+            placeholder: false,
         }
+    }
+
+    /// Whether the first layout of an import is pending (the snapshot is a placeholder without geometry).
+    pub fn is_placeholder(&self) -> bool {
+        self.initial.is_some() || self.placeholder
     }
 
     /// Takes in one more patch. A node removed after it was added leaves no trace in the net change; the removed set keeps
@@ -121,7 +131,7 @@ impl Pending {
     /// The fields an answer carries while the layout is pending.
     pub fn describe(&self) -> Value {
         // The first layout of an import is pending: there is no drawing, so no revision it belongs to.
-        if self.initial.is_some() {
+        if self.is_placeholder() {
             return json!({"layoutPending": true, "layoutRevision": null, "pendingPatches": self.patches});
         }
         json!({"layoutPending": true, "layoutRevision": self.layout_revision, "pendingPatches": self.patches})
