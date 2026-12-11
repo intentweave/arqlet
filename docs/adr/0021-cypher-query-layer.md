@@ -391,6 +391,7 @@ first version. Names are matched without regard to case. Besides the aggregates 
 |---|---|
 | `id(x)`, `elementId(x)` | the model's string id of a node or relationship |
 | `type(r)`, `labels(n)` | the edge's `kind`; the list of the node's one label, its `kind` |
+| `startNode(r)`, `endNode(r)` | (#576, provisional) the node the edge starts and ends at, as stored (source and target), whatever the pattern's direction; null for null |
 | `size(x)`, `reverse(x)` | of a string (counted in characters, Unicode code points) or a list |
 | `coalesce(a, …)` | the first argument that is not null; later ones are not evaluated |
 | `toString(x)` | of a string, boolean, integer, or a float that is 0 or of magnitude from 0.001 up to 10 000 000 |

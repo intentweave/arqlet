@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// How many of the supported cases pass today. Raised by every stage that makes more of them pass.
-const MIN_PASSING: usize = 354;
+const MIN_PASSING: usize = 361;
 
 fn fixture(path: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -127,6 +127,10 @@ impl GraphStore for JsonStore {
             .get(key)
             .cloned()
             .unwrap_or(Value::Null)
+    }
+    fn edge_ends(&self, edge: EdgeId) -> Option<(NodeId, NodeId)> {
+        let (source, target, _, _) = self.edges.get(edge.0 as usize)?;
+        Some((NodeId(*source), NodeId(*target)))
     }
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
         let mut out = Vec::new();
@@ -272,6 +276,9 @@ fn functions_and_union_refuse_what_they_must() {
         "RETURN size(DISTINCT [1]) AS x",
         "MATCH (n) WHERE count(n) > 1 RETURN n",
         "MATCH (n) RETURN type(n) AS x",
+        "MATCH (n) RETURN startNode(n) AS x",
+        "RETURN endNode() AS x",
+        "RETURN startNode(1) AS x",
         "RETURN 1 AS x UNION RETURN 2 AS y",
         "RETURN 1 AS x UNION RETURN 2 AS x UNION ALL RETURN 3 AS x",
     ] {
@@ -292,6 +299,8 @@ fn functions_and_union_refuse_what_they_must() {
         "RETURN toString(10000000.0) AS x",
         // `length` is for paths only (#427), as in Neo4j 5.
         "MATCH (n) RETURN length(n.name) AS x",
+        // `startNode` and `endNode` are for relationships only (#576).
+        "MATCH (n) RETURN endNode(n.name) AS x",
     ] {
         assert_eq!(refused(query), ErrorClass::Runtime, "{query}");
     }

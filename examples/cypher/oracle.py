@@ -470,6 +470,35 @@ def cases():
     add("fn-19", "spike", "RETURN trim(LEADING 'x' FROM 'xxaxx') AS a, trim(TRAILING 'x' FROM 'xxaxx') AS b, trim(BOTH 'x' FROM 'xxaxx') AS c, trim('x' FROM 'xax') AS d", "supported", lambda g: [["xxaxx".lstrip("x"), "xxaxx".rstrip("x"), "xxaxx".strip("x"), "xax".strip("x")]], ["a", "b", "c", "d"], payload=P, note="trim(... FROM ...) with a character")
     add("fn-20", "spike", "RETURN trim(LEADING FROM '  a  ') AS a, trim(TRAILING FROM '  a  ') AS b, trim(BOTH FROM '  a  ') AS c", "supported", lambda g: [["  a  ".lstrip(), "  a  ".rstrip(), "  a  ".strip()]], ["a", "b", "c"], payload=P, note="trim(... FROM ...) without a character trims whitespace")
 
+    # #576: startNode and endNode are the stored source and target, whatever direction the pattern walks the edge in.
+    def ends(g, kinds, flip=False):
+        return [[e["id"], e["source"], e["target"]] + ([e["target"], e["source"]] if flip else []) for e in g.of_kind(*kinds)]
+
+    def undirected_ends(g):
+        rows = []
+        for e in g.of_kind("KNOWS"):
+            rows.append([e["source"], e["target"], e["source"], e["target"]])
+            if e["source"] != e["target"]:
+                rows.append([e["target"], e["source"], e["source"], e["target"]])
+        return rows
+
+    def start_end_or_null(g):
+        rows = []
+        for p in people(g):
+            follows = [e for e in g.of_kind("FOLLOWS") if e["source"] == p["id"]]
+            rows.extend([p["name"], e["source"], e["target"]] for e in follows)
+            if not follows:
+                rows.append([p["name"], None, None])
+        return rows
+
+    add("fn-21", "spike", "MATCH (a)-[r:KNOWS]->(b) RETURN id(r), id(startNode(r)), id(endNode(r))", "supported", lambda g: ends(g, ["KNOWS"]), ["id(r)", "id(startNode(r))", "id(endNode(r))"], payload=P, note="six edges, two of them parallel and one a self-loop: each has its own ends")
+    add("fn-22", "spike", "MATCH (a)<-[r:KNOWS]-(b) RETURN id(r), id(startNode(r)), id(endNode(r)), id(a), id(b)", "supported", lambda g: ends(g, ["KNOWS"], flip=True), ["id(r)", "id(startNode(r))", "id(endNode(r))", "id(a)", "id(b)"], payload=P, note="a reversed pattern: startNode is the stored source, which is b, not a")
+    add("fn-23", "spike", "MATCH (a)-[r:KNOWS]->(a) RETURN id(r), id(startNode(r)), id(endNode(r))", "supported", lambda g: [r for r in ends(g, ["KNOWS"]) if r[1] == r[2]], ["id(r)", "id(startNode(r))", "id(endNode(r))"], payload=P, note="a self-loop starts and ends at the same node")
+    add("fn-24", "spike", "MATCH (a)-[r:KNOWS]-(b) RETURN id(a), id(b), id(startNode(r)), id(endNode(r))", "supported", undirected_ends, ["id(a)", "id(b)", "id(startNode(r))", "id(endNode(r))"], payload=P, note="an undirected pattern: the self-loop once, any other edge in both orders, the ends the same in both")
+    add("fn-25", "spike", "MATCH (a)-[r:KNOWS]->(b) RETURN startNode(r) = a AS s, endNode(r) = b AS e, startNode(r) = b AS x", "supported", lambda g: [[True, True, e["source"] == e["target"]] for e in g.of_kind("KNOWS")], ["s", "e", "x"], payload=P, note="the values are nodes, equal to the nodes of the pattern")
+    add("fn-26", "spike", "MATCH (n:Person) OPTIONAL MATCH (n)-[r:FOLLOWS]->(m) RETURN n.name, id(startNode(r)), id(endNode(r))", "supported", start_end_or_null, ["n.name", "id(startNode(r))", "id(endNode(r))"], payload=P, note="null for a missing relationship")
+    add("fn-27", "spike", "MATCH (a {id: 'ann'})-[r:KNOWS*2]->(b) UNWIND r AS e RETURN id(e), id(startNode(e)), id(endNode(e))", "supported", lambda g: [[e["id"], e["source"], e["target"]] for p in knows_paths(g, 2, 2) if p[0]["source"] == "ann" for e in p], ["id(e)", "id(startNode(e))", "id(endNode(e))"], payload=P, note="the ids-only pattern of #576: the edges of a list, with their ends")
+
     def older(g, limit):
         return [p["name"] for p in people(g) if p["age"] > limit]
 
