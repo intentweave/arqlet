@@ -753,14 +753,20 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
 }
 
 /// Provisional (#555): an answer to a request without a `nodeBudget` that holds `OVERVIEW_HINT_NODES` nodes or more carries the hint that a
-/// budget would give a first picture sooner. Nothing else of the answer changes.
+/// budget would give a first picture sooner. Nothing else of the answer changes. A continuation (`refines`, or `start.carry`) has an
+/// earlier picture: the last step of a progressive sequence has no budget, and the host has followed the advice already.
 fn hint_large(v: &Value, overview: &mut Overview) {
-    if overview.cut.is_none()
+    let continues = v.get("refines").is_some_and(|r| !r.is_null())
+        || v.get("start")
+            .and_then(|s| s.get("carry"))
+            .is_some_and(|c| c.as_bool() == Some(true));
+    if !continues
+        && overview.cut.is_none()
         && !v.get("nodeBudget").is_some_and(|b| !b.is_null())
         && overview.ids.len() >= arqlet_model::OVERVIEW_HINT_NODES
     {
         overview.hint = Some(arqlet_model::OverviewHint {
-            nodes: overview.ids.len() as u32,
+            nodes: u32::try_from(overview.ids.len()).unwrap_or(u32::MAX),
             suggested_node_budget: arqlet_model::OVERVIEW_HINT_BUDGET,
         });
     }

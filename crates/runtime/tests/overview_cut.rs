@@ -446,3 +446,27 @@ fn a_large_overview_without_a_budget_carries_a_hint() {
     assert_eq!(all["ids"], whole["ids"]);
     assert_eq!(all["x"], whole["x"]);
 }
+
+/// Provisional (#555): the last step of a progressive sequence has no budget and continues the cut one (`refines`, `start.carry`); the
+/// host followed the advice already, so the whole answer carries no hint.
+#[test]
+fn the_unbudgeted_last_step_of_a_progressive_sequence_carries_no_hint() {
+    let g = graph(20, 20, 50);
+    let opts = serde_json::from_str::<Value>(OPTIONS).unwrap();
+    let mut session = EngineSession::new();
+    let first = session.run_value(&request(&g, json!({"nodeBudget": 2000})));
+    assert_eq!(first["ok"], true, "{first}");
+    let v1 = first["overview"]["version"].clone();
+    assert!(first["overview"].get("hint").is_none());
+    let full = session.run_value(
+        &json!({"op": "overview", "options": opts, "refines": v1, "start": {"carry": true}}),
+    );
+    assert_eq!(full["ok"], true, "{full}");
+    assert!(full["overview"]["ids"].as_array().unwrap().len() >= 20_000);
+    assert!(full["overview"].get("cut").is_none());
+    assert!(
+        full["overview"].get("hint").is_none(),
+        "{}",
+        full["overview"]["hint"]
+    );
+}
