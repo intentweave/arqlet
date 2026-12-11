@@ -133,21 +133,44 @@ impl Session {
 }
 
 /// The weight (`Revision::bytes`) from which the replaced revision is dropped on a thread of its own (#551).
+#[cfg(not(target_arch = "wasm32"))]
 const RELEASE_ASIDE_BYTES: usize = 8 << 20;
+
+/// How many replaced revisions may be in flight on release threads at once, process-wide (#579 review). Above it a revision is
+/// dropped on the writing thread, as before, so a burst of writes across many sessions keeps at most this many old revisions
+/// alive beside the published ones, and spawns at most this many threads.
+#[cfg(not(target_arch = "wasm32"))]
+const RELEASE_ASIDE_MAX: usize = 2;
+
+/// Replaced revisions currently being dropped on a release thread.
+#[cfg(not(target_arch = "wasm32"))]
+static RELEASE_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 /// Drops the revision a write has replaced. Freeing the graph of a large one (a hundred thousand nodes, each with its strings) is a
 /// good part of what the write that replaced it costs, and nothing waits for the result, so on native builds a large one that no
 /// reader holds is freed on a thread of its own, after the readers' lock is released (parallelism belongs in the runtime; the
-/// answers and every later revision are the same). Small ones, and `wasm32` (no threads), are dropped here, and so is one when
-/// no thread can be made.
+/// answers and every later revision are the same). At most `RELEASE_ASIDE_MAX` are in flight; small ones, one beyond that bound,
+/// and `wasm32` (no threads) are dropped here, and so is one when no thread can be made. Only the moment the memory is freed
+/// moves: a heap count read right after a write (`memory().heapBytes` in the Node host, `trimMemory`) may still include it.
 fn release(old: Option<Arc<Revision>>) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(o) = old {
         if o.bytes >= RELEASE_ASIDE_BYTES && Arc::strong_count(&o) == 1 {
-            // A failed spawn drops the closure, and the revision with it, on this thread.
-            let _ = std::thread::Builder::new()
-                .name("arqlet-release".into())
-                .spawn(move || drop(o));
+            let slot = RELEASE_IN_FLIGHT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < RELEASE_ASIDE_MAX).then_some(n + 1)
+            });
+            if slot.is_ok() {
+                let spawned = std::thread::Builder::new()
+                    .name("arqlet-release".into())
+                    .spawn(move || {
+                        drop(o);
+                        RELEASE_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+                    });
+                // A failed spawn drops the closure, and the revision with it, on this thread; give the slot back.
+                if spawned.is_err() {
+                    RELEASE_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
         }
         return;
     }
