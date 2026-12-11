@@ -594,6 +594,9 @@ let scopeDiffer = 0;
     {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'},
     {op: 'find', query: anchor, storeRevision: 2},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
+    {op: 'batch', action: 'begin'},
+    {op: 'add', sourceId: anchor, expectedRevision: 0},
+    {op: 'release', parts: ['content']},
     {op: 'export'},
   ];
   const handle = wasmText.open();

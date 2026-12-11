@@ -670,6 +670,71 @@ pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
     })
 }
 
+/// The shapes of a snapshot's `partial` that deserialization alone would refuse with a message about a struct (or accept, a
+/// null `storeRevision`): checked on the snapshot's JSON before it is read into its type.
+pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
+    let Some(r) = snapshot.get("partial").filter(|r| !r.is_null()) else {
+        return Ok(());
+    };
+    if !r["scopeKey"].is_string() {
+        return Err("load: partial.scopeKey must be a string".into());
+    }
+    if r["storeRevision"].is_null() {
+        return Err("load: partial.storeRevision is missing or null".into());
+    }
+    for key in ["stubs", "boundary"] {
+        if !r[key].is_array() {
+            return Err(format!("load: partial.{key} must be an array"));
+        }
+    }
+    Ok(())
+}
+
+/// A scope that a `load` brings is refused when it cannot be what `openScope` made (a host's mistake or a damaged snapshot,
+/// never applied silently). Cost: one pass over the stubs and the boundary, and over the nodes of the graph.
+pub(crate) fn validate_partial(p: &PartialScope, graph: &Graph) -> Result<(), String> {
+    if p.store_revision.is_null() {
+        return Err("load: partial.storeRevision is missing or null".into());
+    }
+    let mut stub_ids = BTreeSet::new();
+    for stub in &p.stubs {
+        let id = stub["id"]
+            .as_str()
+            .ok_or("load: partial.stubs entries need a string id")?;
+        stub_ids.insert(id);
+    }
+    let mut members = BTreeSet::new();
+    for entry in &p.boundary {
+        let member = entry["member"]
+            .as_str()
+            .ok_or("load: partial.boundary entries need a string member")?;
+        members.insert(member);
+    }
+    let mut found = 0;
+    for node in &graph.nodes {
+        if stub_ids.contains(node.id.as_str()) {
+            return Err(format!(
+                "load: partial.stubs names {}, which is a node of the graph (a stub is outside the scope)",
+                node.id
+            ));
+        }
+        if members.contains(node.id.as_str()) {
+            found += 1;
+        }
+    }
+    if found != members.len() {
+        let missing = members
+            .iter()
+            .find(|m| !graph.nodes.iter().any(|n| n.id == **m))
+            .copied()
+            .unwrap_or_default();
+        return Err(format!(
+            "load: partial.boundary names the member {missing}, which is not in the graph"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the session holds all the scope there is: no stub and no boundary edge.
 pub(crate) fn is_complete(p: &PartialScope) -> bool {
     p.stubs.is_empty() && p.boundary.is_empty()

@@ -367,6 +367,12 @@ fn a_stale_store_revision_is_refused_and_edits_of_the_cut_graph_are_not_applied(
         json!({"op": "patch", "patch": {"nodes": []}, "expectedRevision": 0}),
         json!({"op": "payload"}),
         json!({"op": "diff"}),
+        json!({"op": "batch", "action": "begin"}),
+        json!({"op": "batch", "action": "write", "payload": {"nodes": {"a": {"k": 1}}}}),
+        json!({"op": "batch", "action": "commit"}),
+        json!({"op": "add", "sourceId": "a", "expectedRevision": 0}),
+        json!({"op": "release", "parts": ["content"]}),
+        json!({"op": "queryWrite", "query": "MATCH (n) SET n.k = 1"}),
     ] {
         let refused = s.run_value(&request);
         assert_eq!(refused["ok"], false, "{request}");
@@ -467,4 +473,76 @@ fn a_query_over_a_partial_graph_is_flagged() {
             ["completeness"]
             .is_null()
     );
+}
+
+#[test]
+fn a_malformed_partial_is_refused_on_load_and_leaves_the_session_alone() {
+    let (mut s, _) = open(&scope("a", 1));
+    let exported = s.run_value(&json!({"op": "export"}));
+    let good = exported["snapshot"].clone();
+    assert!(good["partial"].is_object());
+    // The good one loads.
+    assert_eq!(
+        s.run_value(&json!({"op": "load", "snapshot": good}))["ok"],
+        true
+    );
+    let some_member = good["graph"]["nodes"][0]["id"].clone();
+    let mutate = |f: &dyn Fn(&mut Value)| {
+        let mut snapshot = good.clone();
+        f(&mut snapshot["partial"]);
+        snapshot
+    };
+    let cases: Vec<(&str, Value)> = vec![
+        ("scopeKey", mutate(&|p| p["scopeKey"] = json!(5))),
+        (
+            "storeRevision",
+            mutate(&|p| p["storeRevision"] = Value::Null),
+        ),
+        (
+            "storeRevision",
+            mutate(&|p| {
+                p.as_object_mut().unwrap().remove("storeRevision");
+            }),
+        ),
+        (
+            "stubs must be an array",
+            mutate(&|p| p["stubs"] = json!({})),
+        ),
+        (
+            "boundary must be an array",
+            mutate(&|p| p["boundary"] = json!("x")),
+        ),
+        (
+            "which is a node of the graph",
+            mutate(&|p| p["stubs"] = json!([{"id": some_member}])),
+        ),
+        (
+            "which is not in the graph",
+            mutate(&|p| p["boundary"] = json!([{"member": "nowhere"}])),
+        ),
+    ];
+    let before = s.run_value(&json!({"op": "export"}));
+    for (needle, snapshot) in cases {
+        let refused = s.run_value(&json!({"op": "load", "snapshot": snapshot}));
+        assert_eq!(refused["ok"], false, "{needle}: {refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(needle),
+            "{needle}: {refused}"
+        );
+        assert_eq!(s.run_value(&json!({"op": "export"})), before, "{needle}");
+    }
+}
+
+#[test]
+fn only_a_scoped_export_carries_the_marker() {
+    let (mut s, _) = open(&scope("a", 1));
+    let scoped = s.run_value(&json!({"op": "export"}));
+    assert_eq!(scoped["snapshot"]["schemaVersion"], 1);
+    assert_eq!(scoped["snapshot"]["partial"]["storeRevision"], 7);
+    // An ordinary export has no `partial` key at all.
+    let mut ordinary = EngineSession::default();
+    ordinary.run_value(&json!({"op": "import", "graph": graph(), "limit": 100}));
+    let plain = ordinary.run_value(&json!({"op": "export"}));
+    assert_eq!(plain["snapshot"]["schemaVersion"], 1);
+    assert!(plain["snapshot"].get("partial").is_none());
 }

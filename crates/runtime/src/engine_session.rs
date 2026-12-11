@@ -1074,6 +1074,17 @@ impl EngineSession {
             .full_graph
             .as_ref()
             .map(std::sync::Arc::downgrade);
+        if let Some(p) = &load.snapshot.partial {
+            let graph = load
+                .snapshot
+                .source_graph
+                .as_deref()
+                .unwrap_or(&load.snapshot.graph);
+            // Refused the general way, which answers the reason.
+            if crate::scope::validate_partial(p, graph).is_err() {
+                return None;
+            }
+        }
         self.partial = load.snapshot.partial.take();
         self.snapshot.set(load.snapshot);
         self.columns = None;
@@ -1614,13 +1625,24 @@ impl EngineSession {
         if self.partial.is_some()
             && matches!(
                 v["op"].as_str(),
-                Some("patch" | "change" | "diff" | "payload" | "queryWrite")
+                Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "batch" | "add")
             )
         {
             return Err(format!(
                 "{} is refused on a scope session: it holds a cut of the store's graph (open a scope again, or import a whole graph)",
                 v["op"].as_str().unwrap_or("")
             ));
+        }
+        // `release` of `content` drops properties of the cut as a `payload` does (the other parts are caches).
+        if self.partial.is_some()
+            && v["op"].as_str() == Some("release")
+            && v["parts"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|x| x.as_str() == Some("content")))
+        {
+            return Err(
+                "release of content is refused on a scope session: it holds the content of a cut of the store's graph".into(),
+            );
         }
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
@@ -1790,6 +1812,7 @@ impl EngineSession {
                             .into(),
                     );
                 }
+                crate::scope::check_partial_shape(&v["snapshot"])?;
                 let mut snapshot: Snapshot =
                     serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
                 let source = match v.get("source").filter(|g| !g.is_null()) {
@@ -1806,6 +1829,10 @@ impl EngineSession {
                     Some(c) => Some(crate::content::Content::from_answer(c)?),
                     None => None,
                 };
+                if let Some(p) = &snapshot.partial {
+                    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+                    crate::scope::validate_partial(p, graph)?;
+                }
                 self.partial = snapshot.partial.take();
                 self.snapshot.set(snapshot);
                 self.columns = None;
