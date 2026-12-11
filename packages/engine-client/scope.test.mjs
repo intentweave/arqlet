@@ -1,0 +1,198 @@
+// Provisional (#448, ADR 0043): the typed scope methods of a session (`openScope`, `openScopeWith`, `expandScope`,
+// `expandScopeWith`) on the WASM engine, with the reference adapter (`referenceBlocks`) as the host's `loadBlocks`.
+// Needs `arqlet.wasm` beside this module (`sh apps/playground/build.sh`), else the tests are skipped.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {defaultWasmUrl, loadEngine} from './engine.js';
+import {createSession} from './session.js';
+
+const has = existsSync(defaultWasmUrl);
+const skip = has ? false : 'no arqlet.wasm';
+
+// A path a-b-c-d-e-f, a self-loop on c and a second edge b-c: cycles, loops and parallel edges are in the scope.
+const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+const graph = {
+  nodes: ids.map(id => ({id, kind: 'fn', label: id})),
+  edges: [['a', 'b'], ['b', 'c'], ['c', 'd'], ['d', 'e'], ['e', 'f'], ['c', 'c'], ['b', 'c']].map(([source, target], i) =>
+    ({id: `e${i}`, kind: 'calls', source, target})),
+};
+const revision = 3;
+const scope = {kind: 'neighbourhood', anchors: ['c'], hops: 1};
+const options = {appearance: {openEnds: true}};
+
+// The host's adapter: the demand answered from the whole graph, counting what was asked.
+function host(engine) {
+  const asked = [];
+  const loadBlocks = async (demand, context) => {
+    asked.push({demand, context});
+    return engine({op: 'referenceBlocks', graph, revision, demands: demand.blocks});
+  };
+  return {asked, loadBlocks};
+}
+
+const sorted = list => [...list].sort();
+
+test('openScopeWith drives the demand loop and opens the scope as the session', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {asked, loadBlocks} = host(engine);
+  const answer = await session.openScopeWith(scope, loadBlocks, {revision, options});
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  // A scope of one hop takes two rounds with a host that answers exactly what is asked.
+  assert.equal(asked.length, 2);
+  assert.deepEqual(asked.map(a => a.context.round), [1, 2]);
+  assert.equal(answer.storeRevision, revision);
+  assert.equal(answer.completeness.complete, false);
+  assert.deepEqual(sorted(answer.stubs.map(s => s.id)), ['a', 'e']);
+  assert.equal(answer.boundary.length, 2);
+  assert.ok(answer.snapshot);
+  const scene = await session.scene();
+  assert.deepEqual(sorted(scene.nodes.map(n => n.id)), ['b', 'c', 'd']);
+  assert.equal(scene.openEnds.length, 2);
+  assert.equal(scene.openEnds.reduce((sum, end) => sum + end.count, 0), answer.boundary.length);
+});
+
+test('the reads of a scope session say whether they are complete', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  await session.openScopeWith(scope, host(engine).loadBlocks, {revision});
+  const found = await session.find('b');
+  assert.equal(found.ok, true);
+  assert.equal(found.completeness.complete, false);
+  assert.equal(found.completeness.storeRevision, revision);
+  assert.equal(found.completeness.openEnds, 1);
+  const near = await session.neighbourhood('c', {hops: 1});
+  assert.equal(near.ok, true);
+  assert.equal(near.completeness.complete, true);
+  // A full session has no completeness.
+  const full = createSession(engine);
+  await full.import(graph);
+  assert.equal((await full.find('b')).completeness, undefined);
+});
+
+test('manual rounds: a demand, then the blocks, with the round', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const first = await session.openScope(scope, {revision});
+  assert.equal(first.ok, false);
+  assert.equal(first.error, 'demand');
+  assert.deepEqual(first.demand.blocks[0].ids, ['c']);
+  assert.equal(session.snapshot, null);
+  const blocks = (await engine({op: 'referenceBlocks', graph, revision, demands: first.demand.blocks})).blocks;
+  const second = await session.openScope(scope, {revision, blocks, round: first.demand.round});
+  assert.equal(second.ok, false);
+  assert.equal(second.error, 'demand');
+  assert.deepEqual(sorted(second.demand.blocks[0].ids), ['b', 'd']);
+});
+
+test('maxRounds caps the loop, and loadBlocks failures are reported', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const capped = await session.openScopeWith({...scope, hops: 4}, host(engine).loadBlocks, {revision, maxRounds: 2});
+  assert.equal(capped.ok, false);
+  assert.equal(capped.error, 'demandRounds');
+  assert.equal(capped.maxRounds, 2);
+  assert.equal(session.snapshot, null);
+  const failing = await session.openScopeWith(scope, async () => ({ok: false, error: 'store down'}), {revision});
+  assert.deepEqual([failing.ok, failing.error], [false, 'store down']);
+  await assert.rejects(() => session.openScopeWith(scope, null), TypeError);
+  await assert.rejects(() => session.openScopeWith(scope, async () => [], {maxRounds: 0}), TypeError);
+  // A list of blocks is as good as the adapter's answer.
+  const plain = await session.openScopeWith(scope, async demand =>
+    (await engine({op: 'referenceBlocks', graph, revision, demands: demand.blocks})).blocks, {revision});
+  assert.equal(plain.ok, true);
+});
+
+test('a block of another revision is refused as stale and changes nothing', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const answer = await session.openScopeWith(scope, host(engine).loadBlocks, {revision: revision + 1});
+  assert.equal(answer.ok, false);
+  assert.equal(answer.error, 'stale');
+  assert.equal(session.snapshot, null);
+});
+
+test('expandScopeWith grows the frontier by one hop, as a scope opened at once', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {asked, loadBlocks} = host(engine);
+  await session.openScopeWith(scope, loadBlocks, {revision, options});
+  const before = session.snapshot.revision;
+  asked.length = 0;
+  const grown = await session.expandScopeWith({}, loadBlocks, {revision});
+  assert.equal(grown.ok, true, JSON.stringify(grown));
+  assert.equal(grown.expanded, true);
+  assert.deepEqual(grown.added, {nodes: 2, edges: 2});
+  assert.deepEqual(asked[0].demand.blocks[0].ids, ['a', 'e']);
+  assert.ok(session.snapshot.revision > before);
+  assert.deepEqual(sorted((await session.scene()).nodes.map(n => n.id)), ['a', 'b', 'c', 'd', 'e']);
+
+  // Equal to the scope of two hops opened at once: members, stubs, boundary and completeness.
+  const at2 = createSession(engine);
+  const direct = await at2.openScopeWith({...scope, hops: 2}, loadBlocks, {revision, options});
+  assert.deepEqual(grown.stubs, direct.stubs);
+  assert.deepEqual(grown.boundary, direct.boundary);
+  assert.deepEqual(grown.completeness, direct.completeness);
+  assert.deepEqual((await session.scene()).openEnds.map(e => [e.node, e.count]), (await at2.scene()).openEnds.map(e => [e.node, e.count]));
+
+  // The frontier reaches the rest of the graph; nothing left is complete, and a further expansion reaches nothing.
+  const last = await session.expandScopeWith({moreHops: 3}, loadBlocks, {revision});
+  assert.equal(last.ok, true);
+  assert.deepEqual(sorted((await session.scene()).nodes.map(n => n.id)), ids);
+  assert.equal((await session.find('f')).completeness.complete, true);
+  const none = await session.expandScopeWith({}, loadBlocks, {revision});
+  assert.equal(none.ok, true);
+  assert.equal(none.expanded, false);
+});
+
+test('expandScope: an expansion at a clicked id, a refusal and the guards', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {loadBlocks} = host(engine);
+  await session.openScopeWith(scope, loadBlocks, {revision});
+  // A write is refused on a scope session.
+  assert.equal((await session.patch({nodes: [{id: 'z', kind: 'fn', label: 'z'}]})).ok, false);
+  const unknown = await session.expandScopeWith({at: ['nope']}, loadBlocks, {revision});
+  assert.deepEqual([unknown.ok, unknown.error], [false, 'unknownAnchor']);
+  const one = await session.expandScopeWith({at: ['e']}, loadBlocks, {revision});
+  assert.equal(one.ok, true);
+  assert.equal(one.expanded, true);
+  assert.deepEqual(sorted((await session.scene()).nodes.map(n => n.id)), ['b', 'c', 'd', 'e']);
+  // A newer store revision is never applied silently.
+  const stale = await session.expandScopeWith({}, loadBlocks, {revision, storeRevision: revision + 1});
+  assert.deepEqual([stale.ok, stale.error], [false, 'stale']);
+  // Expanding a session that is not on a scope is an error; `layout: 'fresh'` lays the union out anew.
+  const full = createSession(engine);
+  await full.import(graph);
+  assert.equal((await full.expandScopeWith({}, loadBlocks)).ok, false);
+  const fresh = await session.expandScopeWith({moreHops: 1, layout: 'fresh'}, loadBlocks, {revision});
+  assert.equal(fresh.ok, true, JSON.stringify(fresh));
+});
+
+test('a session without a resident engine session refuses scopes plainly', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine, {resident: false});
+  const answer = await session.openScope(scope, {revision});
+  assert.deepEqual([answer.ok, answer.error], [false, 'openScope needs a resident session']);
+});
+
+test('a throwing loadBlocks is an answer, not a rejection; the signal reaches it and is rechecked', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const thrown = await session.openScopeWith(scope, async () => { throw Error('store down'); }, {revision});
+  assert.equal(thrown.ok, false);
+  assert.match(thrown.error, /store down/);
+  assert.equal(session.snapshot, null);
+  const controller = new AbortController();
+  let seen;
+  const aborted = await session.openScopeWith(scope, async (demand, context) => {
+    seen = context.signal;
+    controller.abort();
+    return engine({op: 'referenceBlocks', graph, revision, demands: demand.blocks});
+  }, {revision, signal: controller.signal});
+  assert.equal(seen, controller.signal);
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.cancelled, true);
+  assert.equal(session.snapshot, null);
+});

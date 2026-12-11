@@ -125,6 +125,13 @@ ok:f5879167c2fa1824	MATCH (n:Person) RETURN n.name ORDER BY size(n.name), toLowe
 unsupported	RETURN toInteger('1') AS x
 ok:2608c79120eadf9a	RETURN trim(LEADING 'x' FROM 'xxaxx') AS a, trim(TRAILING 'x' FROM 'xxaxx') AS b, trim(BOTH 'x' FROM 'xxaxx') AS c, trim('x' FROM 'xax') AS d
 ok:13561ac85deac8a9	RETURN trim(LEADING FROM '  a  ') AS a, trim(TRAILING FROM '  a  ') AS b, trim(BOTH FROM '  a  ') AS c
+ok:e11a2fb05de0b342	MATCH (a)-[r:KNOWS]->(b) RETURN id(r), id(startNode(r)), id(endNode(r))
+ok:dc030f198099d12d	MATCH (a)<-[r:KNOWS]-(b) RETURN id(r), id(startNode(r)), id(endNode(r)), id(a), id(b)
+ok:c3495f0c03cb0f61	MATCH (a)-[r:KNOWS]->(a) RETURN id(r), id(startNode(r)), id(endNode(r))
+ok:b51b5c9b95207839	MATCH (a)-[r:KNOWS]-(b) RETURN id(a), id(b), id(startNode(r)), id(endNode(r))
+ok:e8644e02d4034608	MATCH (a)-[r:KNOWS]->(b) RETURN startNode(r) = a AS s, endNode(r) = b AS e, startNode(r) = b AS x
+ok:5565ca4698640683	MATCH (n:Person) OPTIONAL MATCH (n)-[r:FOLLOWS]->(m) RETURN n.name, id(startNode(r)), id(endNode(r))
+ok:f297054a7a9cb68d	MATCH (a {id: 'ann'})-[r:KNOWS*2]->(b) UNWIND r AS e RETURN id(e), id(startNode(e)), id(endNode(e))
 ok:5a45727c36b200b2	MATCH (n:Person) WHERE n.age > 28 RETURN n.name AS x UNION MATCH (n:Person) WHERE n.age < 35 RETURN n.name AS x
 ok:fb8f53621b20fe45	MATCH (n:Person) WHERE n.age > 28 RETURN n.name AS x UNION ALL MATCH (n:Person) WHERE n.age < 35 RETURN n.name AS x
 ok:5087fc4db4854d74	RETURN 1 AS x UNION ALL RETURN 2 AS x UNION ALL RETURN 1 AS x

@@ -243,6 +243,11 @@ pub enum Function {
     Type,
     /// `labels(n)`: the list of the node's one label.
     Labels,
+    /// `startNode(r)`: the node the relationship starts at, as stored (the pattern's direction does not matter); null for null
+    /// (provisional, #576).
+    StartNode,
+    /// `endNode(r)`: the node the relationship ends at, as stored; null for null (provisional, #576).
+    EndNode,
     /// `size(x)`: the characters of a string, the items of a list.
     Size,
     /// `coalesce(a, …)`: the first argument that is not null; those after it are not evaluated.
@@ -289,6 +294,8 @@ impl Function {
             Function::Id => "id",
             Function::Type => "type",
             Function::Labels => "labels",
+            Function::StartNode => "startNode",
+            Function::EndNode => "endNode",
             Function::Size => "size",
             Function::Coalesce => "coalesce",
             Function::ToString => "toString",

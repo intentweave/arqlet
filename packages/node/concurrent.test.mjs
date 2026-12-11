@@ -166,13 +166,23 @@ test('cold reads in flight together after a change answer as one after the other
     {op: 'query', query: "MATCH (a {id: 'n1'})-[:calls*1..4]->(b) RETURN count(DISTINCT b) AS c"},
     {op: 'query', query: 'MATCH (n) RETURN count(n) AS c'},
   ];
+  // The counter is the engine's, so the serial session's reads are in it too: note which request moved it, so that a failure
+  // says whether it was a read of the serial run or one of the reads in flight together (and which).
   const expected = [];
-  for (const r of requests) expected.push(await serial.text(JSON.stringify(r)));
+  const moved = [];
+  let seen = engine.exclusiveReads();
+  for (const [i, r] of requests.entries()) {
+    expected.push(await serial.text(JSON.stringify(r)));
+    const now = engine.exclusiveReads();
+    if (now !== seen) moved.push(`serial #${i} ${JSON.stringify(r)}`);
+    seen = now;
+  }
   const before = engine.exclusiveReads();
   // The first reads after the change find the structures missing; all are sent at once.
   const got = await Promise.all(requests.map(r => session.text(JSON.stringify(r))));
   assert.deepEqual(got, expected);
-  assert.equal(engine.exclusiveReads(), before);
+  const after = engine.exclusiveReads();
+  assert.equal(after, before, `${after - before} of the reads in flight together took the exclusive way; before them: ${moved.join('; ') || 'none'}`);
 });
 
 test('a request that is long in bytes but short in characters is not taken for a short read', {skip}, async () => {

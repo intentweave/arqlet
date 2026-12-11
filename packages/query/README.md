@@ -63,10 +63,33 @@ Errors are answers, not exceptions: `{ok: false, error}`. A query error reads `q
   `relationships(p)` (or `rels(p)`) and `length(p)`. In an answer a path is `{path: {nodes: […], relationships: […]}}`,
   as a node is `{node: id}`; paths can be compared, grouped (`count(DISTINCT p)`) and sorted. No path variable for a
   pattern of several relationships, none inside `EXISTS`.
-- `id`, `elementId` (both give the string id; openCypher's `id` is an integer), `type`, `labels`, `size`, `coalesce`,
+- `id`, `elementId` (both give the string id; openCypher's `id` is an integer), `type`, `labels`, `startNode`, `endNode` (provisional, #576:
+  the node a relationship starts and ends at, as stored, whatever the direction its pattern is written in; null for null; an error for
+  anything but a relationship), `size`, `coalesce`,
   `toString`, `toUpper`, `toLower`, `trim`, `btrim`, `ltrim`, `rtrim` (each with an optional character to remove, and
   `trim([BOTH | LEADING | TRAILING] [c] FROM s)`), `replace`, `substring`, `left`, `right`, `split`, `reverse`. Text is counted in characters. `toString` of a float is limited to 0 and magnitudes from 0.001 up to
   10 000 000.
+
+### Id lists and ids-only rows for a host (provisional, #575, #576)
+
+A host that runs a search of its own (full text, semantic) and hydrates the rows from its store passes ids in and takes ids out.
+
+- **Ids in.** `MATCH (n) WHERE id(n) IN $ids RETURN ...` (also `n.id IN $ids`, `elementId(n) IN $ids`, and `{id: x}` after
+  `UNWIND $ids AS x`) all use the id seek. A list parameter, or a literal list of 16 items or more, is turned into a set once per
+  query, so the membership test costs the same per node for 10 000 ids as for 10 (it was quadratic before). The null rules are
+  openCypher's: a null in the list makes a miss `null` (not false), and `1` equals `1.0`. Strings are the ids; a number or a null in
+  an id list is a legal list, but it turns the seek off (the filter then runs for every node), so pass the ids as strings only.
+  The steps counted and the rows do not depend on the spelling.
+- **Ids out.** Return ids, not properties: `MATCH (a)-[r]->(b) RETURN id(r), id(startNode(r)), id(endNode(r))`, or for the edges of
+  a variable-length step `... UNWIND r AS e RETURN id(e), id(startNode(e)), id(endNode(e))`. `startNode` is the source as stored, so
+  `MATCH (a)<-[r]-(b)` gives `startNode(r) = b`. An id is a virtual property: it never asks the host for payload.
+- **Batch sizes.** The demand protocol (a payload that loads on demand) lists the missing elements of a key by id while at most
+  `maxDemandIds` (default 256) miss it, and asks for the whole kind beyond that; a query is refused when its demand exceeds
+  `maxDemand` cells, elements times keys (default 100 000). So hydrate in batches of at most 256 ids per round and keep
+  elements times keys under `maxDemand`. The operation `details` answers for one node or edge per request and lists at most 50
+  edge ids per direction (`limit`); for many elements use a query with the ids-only pattern above, not a `details` per element.
+- A session without a payload stays the lean path: ids, kinds and structure come from the graph in place, no demand round is made, and
+  `startNode`/`endNode` read neither.
 
 Not supported: writing, other functions (number conversions, list and mathematical functions),
 map projection (`n {.name}`), pattern comprehension, `all`/`any`/`none`/`single`, the power operator, path variables,
