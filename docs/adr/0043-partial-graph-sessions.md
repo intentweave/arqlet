@@ -528,9 +528,16 @@ results file.
     (the request may state `expectedRevision` and `expectedLayoutVersion`): new nodes and edges, and `changeNodes` for members whose true
     parent was a stub and is a member now (their `reparented` entry goes). The drawing keeps its state (collapse, filter, options), the
     revision and layout version advance by one change, and the patch's own validity gates apply. With `layout: "fresh"` the sorted union
-    is imported instead (the import of `openScope` of the larger scope; view state and options other than the request's are not kept).
-    The expansion is **not written to the change log** (`changesSince` does not carry it): a replica restores from `export` or expands
-    through its own backend.
+    is imported instead (the import of `openScope` of the larger scope). **What `layout: "fresh"` keeps and resets:** kept are the
+    scope (the new one, with `expansions`) and the session's mode settings; the import moves the revision as any import does; reset are the view state and options other than the request's (`options`, `scene`, `nextMark`),
+    the content and its loaded marks (tracking ends, as after any `import`), the kept snapshots (`keep`/`recall`) and the change log.
+    The patch path resets none of these: the view state, kept snapshots and content stay, and the content marks follow the patch
+    (the new members count as not loaded, as after an ordinary `patch`: `structure_changed`).
+    **Change log.** The expansion is not a logged change group, but a replica that follows `changesSince` is told to resync: both
+    paths clear the log (the sequence goes on by one, so a replica at the old head is behind the cleared point and gets
+    `{resync: true}`, never "no changes"; with `layout: "fresh"` this is the import's own clear). The replica then takes `export`
+    (or expands through its own backend). An expansion that reaches nothing new does not touch the log. A refused or demanding
+    expansion changes nothing. The `overview`'s result cache is dropped as for any change of the graph (`moves_revision`).
   - **Recomputed.** `stubs`, `boundary` (an entry whose far end joined is an ordinary edge now: it is no longer a boundary entry and is in
     the graph), `boundaryCounts`, `reparented` and `completeness`; the answer carries them with `expanded`, `added: {nodes, edges}`, `scope`,
     `scopeKey`, `storeRevision`, `rounds`, and the patch's `revision`, `layoutVersion` and `scene`. The declared `scope` and `scopeKey` do
@@ -549,9 +556,9 @@ results file.
 - **Writes stay refused** (`patch`, `change`, `diff`, `payload`, `queryWrite`, `batch`, `add`, `release` of `content`) on a scope session,
   also after an expansion. Reason: a write must reach the store, and its boundary (counts, far ends, store revision) can only be kept
   consistent by the store's own write path, which is the adapter of step 7. Allowing a local write now would make the session's cut
-  disagree with the store at the next revision. The expansion's own merge is the only writer (an internal flag during the call).
+  disagree with the store at the next revision. The expansion's own merge is the only writer: it calls the patch path directly (not the refused operation), so no flag is needed.
 - **Not in step 4:** other scope kinds (step 5), eviction (step 6), a store adapter and its transport (step 7), a typed npm method (reached
-  through the generic request path), the playground UI, expansion in the change log, an expansion that keeps the view options under
+  through the generic request path), the playground UI, an expansion as a logged change group (it clears the log instead), an expansion that keeps the view options under
   `layout: "fresh"`, a cap on rounds in the core (the host's).
 - **Tests.** `scope_expand::` in `crates/runtime/tests/scope_expand.rs`: expand = open at once (six scope pairs, patch and fresh layout,
   cycles, self-loops and parallel edges across the old cut, a container that was a stub, reads equal), the demand names only what is new,

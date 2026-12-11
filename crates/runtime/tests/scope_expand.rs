@@ -433,9 +433,114 @@ fn completeness_open_ends_and_writes_follow_the_new_scope() {
             "{r}"
         );
     }
-    // The flag does not stay set after an expansion.
+    // Refused again after the expansion, also on the text path.
     let r = s.run_value(&json!({"op": "patch", "patch": {"nodes": [node("zz", None)]}}));
     assert_eq!(r["ok"], false);
+    for request in [
+        json!({"op": "payload", "set": {"nodes": {"a": {"k": 1}}}}),
+        json!({"op": "diff", "graph": g, "apply": true}),
+        json!({"op": "patch", "patch": {"nodes": [node("zz", None)]}}),
+    ] {
+        let refused: Value = serde_json::from_str(&s.run(&request.to_string())).unwrap();
+        assert_eq!(refused["ok"], false, "{request}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("scope session"),
+            "{refused}"
+        );
+    }
+}
+
+/// A replica that follows `changesSince` must not be told "no changes" after an expansion (the log is cleared: `resync`), on
+/// the patch path and with a fresh layout; an expansion that reaches nothing leaves the log alone.
+#[test]
+fn changes_since_after_an_expansion_answers_resync() {
+    let g = graph();
+    for fresh in [false, true] {
+        let (mut s, _) = open(&g, &scope(&["a"], 1), json!({}));
+        let head = s.run_value(&json!({"op": "changesSince", "sequence": 0}));
+        assert_eq!(head["ok"], true, "{head}");
+        let since = head["sequence"].as_u64().unwrap();
+        let mut request = json!({"at": ["c"], "hops": 1});
+        if fresh {
+            request["layout"] = json!("fresh");
+        }
+        assert_eq!(expand(&mut s, &g, request)["ok"], true);
+        let after = s.run_value(&json!({"op": "changesSince", "sequence": since}));
+        assert_eq!(after["resync"], true, "fresh {fresh}: {after}");
+        let head = s.run_value(&json!({"op": "changesSince", "sequence": 0}));
+        let since = head["sequence"].as_u64().unwrap();
+        let none = expand(&mut s, &g, json!({"at": ["a"], "hops": 0}));
+        assert_eq!(none["expanded"], false, "{none}");
+        let r = s.run_value(&json!({"op": "changesSince", "sequence": since}));
+        assert!(r.get("resync").is_none(), "{r}");
+    }
+}
+
+/// A session that tracks what content was loaded: the members an expansion adds are not loaded (patch path); a fresh layout
+/// is an import, which ends the tracking.
+#[test]
+fn expansion_marks_the_new_members_as_not_loaded() {
+    let g = graph();
+    for fresh in [false, true] {
+        let (mut origin, _) = open(&g, &scope(&["a"], 1), json!({}));
+        let snapshot = origin.run_value(&json!({"op": "export"}))["snapshot"].clone();
+        let mut plain = EngineSession::default();
+        plain.run_value(&json!({"op": "import", "graph": g, "scene": false}));
+        plain.run_value(
+            &json!({"op": "payload", "loaded": {"columns": [{"on": "nodes", "key": "k"}]}}),
+        );
+        let content = plain.run_value(&json!({"op": "content"}));
+        let mut s = EngineSession::default();
+        let loaded = s.run_value(&json!({"op": "load", "snapshot": snapshot, "content": content}));
+        assert_eq!(loaded["ok"], true, "{loaded}");
+        let before = s.run_value(&json!({"op": "content"}));
+        assert!(
+            before["loaded"]["columns"][0].get("except").is_none(),
+            "{before}"
+        );
+        let mut request = json!({"at": ["c"], "hops": 1});
+        if fresh {
+            request["layout"] = json!("fresh");
+        }
+        assert_eq!(expand(&mut s, &g, request)["ok"], true);
+        let after = s.run_value(&json!({"op": "content"}));
+        if fresh {
+            assert!(after.get("loaded").is_none(), "{after}");
+        } else {
+            let except = after["loaded"]["columns"][0]["except"].to_string();
+            assert!(except.contains("\"c\""), "{after}");
+        }
+    }
+}
+
+/// `expandScope` through the shared session store (the exclusive path).
+#[test]
+fn expand_scope_runs_through_shared_sessions() {
+    let g = graph();
+    let store = arqlet_runtime::shared_sessions::SharedSessionStore::default();
+    let id = store.open();
+    let run = |request: Value| -> Value {
+        let mut blocks: Vec<Value> = Vec::new();
+        for round in 0..20 {
+            let mut r = request.clone();
+            r["blocks"] = json!(blocks);
+            r["round"] = json!(round);
+            let answer: Value = serde_json::from_str(&store.run(id, &r.to_string())).unwrap();
+            if answer["error"] != "demand" {
+                return answer;
+            }
+            let loaded = call(json!({"op": "referenceBlocks", "graph": g, "revision": 7,
+                "demands": answer["demand"]["blocks"]}));
+            blocks.extend(loaded["blocks"].as_array().unwrap().iter().cloned());
+        }
+        panic!("the demand never ended");
+    };
+    let opened =
+        run(json!({"op": "openScope", "open": true, "scope": scope(&["a"], 1), "revision": 7}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let expanded = run(json!({"op": "expandScope", "at": ["c"], "hops": 1}));
+    assert_eq!(expanded["ok"], true, "{expanded}");
+    assert_eq!(expanded["expanded"], true);
 }
 
 /// Export and load carry an expanded scope: a replica restores what the session is.

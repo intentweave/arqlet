@@ -719,6 +719,16 @@ pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
             return Err(format!("load: partial.{key} must be an array"));
         }
     }
+    if let Some(list) = r.get("expansions").filter(|x| !x.is_null()) {
+        let Some(list) = list.as_array() else {
+            return Err("load: partial.expansions must be an array".into());
+        };
+        if list.iter().any(|e| !e.is_object() || !e["at"].is_array()) {
+            return Err(
+                "load: partial.expansions entries must be objects with an `at` array".into(),
+            );
+        }
+    }
     Ok(())
 }
 

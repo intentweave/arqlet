@@ -146,9 +146,6 @@ pub struct EngineSession {
     /// the snapshot, never in it (an `export` stamps it into the snapshot it hands out, `load` takes it out again). `None` for every
     /// ordinary session, whose answers are then unchanged. A new `import` makes the session ordinary again.
     partial: Option<std::sync::Arc<arqlet_model::PartialScope>>,
-    /// Provisional (#448, step 4): set while `expandScope` merges its blocks through the patch (or import) path, which the write
-    /// refusal of a scope session would otherwise stop.
-    scope_expanding: bool,
 }
 
 /// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
@@ -1303,7 +1300,7 @@ impl EngineSession {
     /// revision is refused (`stale`), a request that needs blocks is answered with the demand, and the session is unchanged in
     /// both cases. The new members join through the patch path (the drawing keeps its state and is laid out again by the patch's
     /// own rules) or, with `layout: "fresh"`, through `import` of the sorted union, which is what `openScope` of the larger scope
-    /// gives. Nothing is written to the change log (a replica restores from `export`).
+    /// gives. The change log is cleared (a replica's `changesSince` answers `resync`; it restores from `export`).
     fn expand_scope(&mut self, v: &Value) -> Result<Value, String> {
         let Some(partial) = self.partial.clone() else {
             return Err("expandScope needs a scope session (openScope with open: true)".into());
@@ -1353,7 +1350,6 @@ impl EngineSession {
         });
         let new_partial = std::sync::Arc::new(expanded.partial.clone());
         let before = self.partial.replace(new_partial);
-        self.scope_expanding = true;
         let result = if let Some((nodes, edges)) = union {
             let members = nodes.len().max(1);
             let mut import = json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": members});
@@ -1383,9 +1379,15 @@ impl EngineSession {
                     request[key] = value.clone();
                 }
             }
-            self.edit(&request, v["scene"].as_bool() != Some(false))
+            let done = self.edit(&request, v["scene"].as_bool() != Some(false));
+            if done.is_ok() {
+                // As the `patch` operation: the content marks follow the new members (they have no content yet), and the
+                // change log is forgotten, so that a replica behind it resyncs (`changesSince` does not answer "no changes").
+                self.structure_changed(&request["patch"]);
+                self.log.clear();
+            }
+            done
         };
-        self.scope_expanding = false;
         let mut answer = match result {
             Ok(answer) => answer,
             Err(error) => {
@@ -1719,7 +1721,6 @@ impl EngineSession {
     /// into the session (the value path in `answer`, the text paths of `run_text` that read a graph into its type) asks it.
     fn scope_write_refusal(&self, op: Option<&str>) -> Option<String> {
         if self.partial.is_some()
-            && !self.scope_expanding
             && matches!(
                 op,
                 Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "batch" | "add")
@@ -3646,7 +3647,9 @@ impl EngineSession {
 /// leave the overview's graph as it is and keep the results (`release` of `overview` drops them itself).
 fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
     match op {
-        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite") => true,
+        Some("import" | "load" | "patch" | "change" | "diff" | "queryWrite" | "expandScope") => {
+            true
+        }
         Some("batch") => !matches!(action().as_deref(), Some("write" | "abort")),
         _ => false,
     }

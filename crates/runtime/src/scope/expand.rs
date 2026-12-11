@@ -351,7 +351,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             let same = text(b, "kind").as_deref() == Some(e.kind.as_str())
                 && text(b, "source").as_deref() == Some(e.source.as_str())
                 && text(b, "target") == e.target
-                && b.get("weight").and_then(Value::as_u64).map(|w| w as u32) == e.weight;
+                && b.get("weight").and_then(Value::as_u64) == e.weight.map(u64::from);
             if !same {
                 return Err(refusal(
                     "blockMismatch",

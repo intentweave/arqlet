@@ -513,6 +513,14 @@ fn a_malformed_partial_is_refused_on_load_and_leaves_the_session_alone() {
             mutate(&|p| p["boundary"] = json!("x")),
         ),
         (
+            "expansions must be an array",
+            mutate(&|p| p["expansions"] = json!(5)),
+        ),
+        (
+            "expansions entries",
+            mutate(&|p| p["expansions"] = json!([{"hops": 1}])),
+        ),
+        (
             "which is a node of the graph",
             mutate(&|p| p["stubs"] = json!([{"id": some_member}])),
         ),
