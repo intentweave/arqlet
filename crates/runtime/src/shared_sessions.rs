@@ -1694,11 +1694,7 @@ mod tests {
     // The per-session opt-in `Writes::InPlace` (ADR 0041, decision 5, addendum).
 
     /// A store with one imported session of `n` nodes opened with `writes`, and a lone session that did the same request.
-    fn opened_as(
-        store: &SharedSessionStore,
-        n: usize,
-        writes: Writes,
-    ) -> (u64, EngineSession) {
+    fn opened_as(store: &SharedSessionStore, n: usize, writes: Writes) -> (u64, EngineSession) {
         let id = store.open_with(writes);
         store.run(id, &script(n)[0]);
         let mut alone = EngineSession::new();
@@ -1768,11 +1764,17 @@ mod tests {
         let (plain, _) = opened_as(&store, 60, Writes::Copy);
         let later = store.open();
         store.run(later, &script(60)[0]);
+        // The first write after an import derives the structure and cannot be taken out (something else still holds it).
         for id in [fast, plain, later] {
             store.run(id, &change("w0"));
         }
         let taken = |id| store.publish_stats(id).unwrap().1;
-        assert_eq!((taken(fast), taken(plain), taken(later)), (1, 0, 0));
+        let base = taken(fast);
+        for id in [fast, plain, later] {
+            store.run(id, &change("w00"));
+        }
+        assert_eq!((taken(fast) - base, taken(plain), taken(later)), (1, 0, 0));
+        let base = taken(fast);
         // A write of the opted-in session held open: the others answer at once, whatever it does.
         let (building_tx, building_rx) = channel();
         let (finish_tx, finish_rx) = channel::<()>();
@@ -1792,12 +1794,12 @@ mod tests {
             writer.join().unwrap().unwrap();
         });
         // `with_session` counts as a write: it took the opted-in session's revision out, and nothing else's.
-        assert_eq!((taken(fast), taken(plain), taken(later)), (2, 0, 0));
+        assert_eq!((taken(fast) - base, taken(plain), taken(later)), (1, 0, 0));
         // Writes after it still follow each session's own choice.
         for id in [fast, plain, later] {
             store.run(id, &change("w9"));
         }
-        assert_eq!((taken(fast), taken(plain), taken(later)), (3, 0, 0));
+        assert_eq!((taken(fast) - base, taken(plain), taken(later)), (2, 0, 0));
     }
 
     /// With the option on, a reader that holds the revision makes the write copy (nothing is taken out), and the revision the reader
@@ -1808,6 +1810,10 @@ mod tests {
         let (id, mut alone) = opened_as(&store, 60, Writes::InPlace);
         store.run(id, &change("w0"));
         alone.run(&change("w0"));
+        store.run(id, &change("w00"));
+        alone.run(&change("w00"));
+        // Builds the read cache into the published revision, so that the holder can read it without building.
+        store.run(id, NEIGHBOURS);
         let taken = store.publish_stats(id).unwrap().1;
         let (held_before, held_after, placed, answer) = store
             .with_session_shared(id, |held| {
@@ -1863,7 +1869,10 @@ mod tests {
         // The next write works, in place, and gives what a lone session gives.
         let (placed, ok) = in_place(|| store.run(id, &change("w1")));
         assert!(placed, "{ok}");
-        assert!(ok.contains("\"ok\":true") && ok.contains("\"sequence\":2"), "{ok}");
+        assert!(
+            ok.contains("\"ok\":true") && ok.contains("\"sequence\":2"),
+            "{ok}"
+        );
         alone.run(&change("w1"));
         assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
     }
