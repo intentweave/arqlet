@@ -109,6 +109,13 @@ fn main() {
         _ => json!({"communities": 0}),
     };
     let mut request = json!({"op": "overview", "options": options});
+    // `THREADS=n` (#565): the request's `threads`.
+    if let Some(t) = std::env::var("THREADS")
+        .ok()
+        .and_then(|t| t.parse::<u64>().ok())
+    {
+        request["threads"] = json!(t);
+    }
     if budget > 0 {
         request["nodeBudget"] = json!(budget);
     }

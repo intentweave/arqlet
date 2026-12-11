@@ -23,6 +23,7 @@ const threads = Number(option('--threads', 1));
 const repeat = Number(option('--repeat', 1));
 const roots = Number(option('--roots', 10000));
 const skipWhole = args.includes('--skip-whole');
+const onlyWhole = args.includes('--only-whole'); // #565: the whole picture alone (no first picture, no ladder)
 const communities = option('--communities', undefined);
 const git = what => { try { return execFileSync('git', what, {encoding: 'utf8'}).trim(); } catch { return ''; } };
 const sh = (cmd, a) => { try { return execFileSync(cmd, a, {encoding: 'utf8'}).trim(); } catch { return ''; } };
@@ -54,7 +55,7 @@ const graph = {nodes: gnodes, edges};
 
 const engine = loadNativeEngine();
 const options = communities === undefined ? {} : {communities: Number(communities)};
-const base = {options, threads};
+const base = {options, threads, ...(process.env.TIMINGS ? {timings: true} : {})};
 console.log(JSON.stringify({
   header: true, issue: 490, case: kind, nodes, edges: edges.length, roots: kind === 'roots' ? roots : undefined, budgets, threads, communities,
   revision: git(['rev-parse', '--short', 'HEAD']), dirty: git(['status', '--porcelain', '--untracked-files=no']) !== '',
@@ -97,8 +98,10 @@ for (let round = 0; round < repeat; round++) {
     const [ms, answer] = await timed(() => w.layOut({}));
     if (!answer.ok) throw Error(answer.error);
     line('whole', {round, ms, ...summary(answer)});
+    if (answer.timings) console.log(JSON.stringify(answer.timings));
     await w.close();
   }
+  if (onlyWhole) continue;
   for (const budget of budgets.slice(0, 1)) {
     const f = await fresh();
     const [ms, answer] = await timed(() => f.layOut({nodeBudget: budget}));
