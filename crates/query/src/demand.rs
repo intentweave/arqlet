@@ -386,6 +386,11 @@ impl GraphStore for Watching<'_> {
         self.inner.edges_into(node, direction, out);
     }
 
+    // The ends of an edge are structure, not payload: `startNode` and `endNode` read no property.
+    fn edge_ends(&self, edge: EdgeId) -> Option<(NodeId, NodeId)> {
+        self.inner.edge_ends(edge)
+    }
+
     // A seek or a count that reads the model's own keys skips the scan's `known_node` asks, so it is offered only when the
     // host declared the key known for every node. The label list reads no property (a scan checks `node_label`).
     fn nodes_by_id(&self, id: &str) -> Option<Vec<NodeId>> {
