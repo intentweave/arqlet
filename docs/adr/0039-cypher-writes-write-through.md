@@ -1,7 +1,7 @@
 # ADR 0039: Cypher writes as one change, for in-memory write-through
 
 Date: 2026-12-04. See also the [addendum to ADR 0021](0021-addendum-cypher-writes.md) (2026-12-10): the subset, `REMOVE`, the oracle's write cases and the open questions.
-Status: proposed, step 1 built (issue #357, milestone 0.14): the operation `queryWrite` exists in `dispatch` (session, shared
+Status: proposed, step 1 built; **scope frozen at what is built (owner, 2026-12-11): tabular writes (`patch`, `change`, ADR 0042's commit protocol) are the primary path, Cypher writes stay a convenience layer, and everything not built is parked (see "Decision 2026-12-11" at the end)**. Step 1 built (issue #357, milestone 0.14): the operation `queryWrite` exists in `dispatch` (session, shared
 source, stateless answer-only) behind the runtime's cargo feature `query`, with CREATE, SET and DELETE; section "Step 1 as built"
 below lists what it does and the choices made where this ADR left a decision open. `REMOVE n.key` and `MERGE` (one node or one relationship between
 bound nodes, with `ON CREATE SET` / `ON MATCH SET`; the overlay of its match is in `crates/query/src/write.rs`, see the addendum) are built since 2026-12-10.
@@ -300,3 +300,25 @@ the same bytes in the tests that run both, but the parity script has no write ca
 The measured default of `maxWrites` (step 1 takes 10 000, unmeasured); whether `apply: true` also logs the Cypher text
 (the change log holds the change, not the text; auditing is the host's); transactions across queries, persistence and concurrent
 writers (out of scope, as in #288).
+
+## Decision 2026-12-11: tabular writes are the primary path; Cypher writes frozen
+
+Decided by the owner on 2026-12-11.
+
+- **The primary write path to a persistent store is tabular:** the `patch` and `change` operations, plus the commit protocol of the
+  storage adapter ([ADR 0042](0042-storage-adapter.md): conditional revision update, change table, request id). It maps 1:1 onto the
+  overlay rows of a snapshot-plus-overlays store: an upsert of an entity or relationship into an overlay, a tombstone for a removal,
+  and the revision bump.
+- **Cypher writes (`queryWrite`: `CREATE`, `SET`, `REMOVE`, `DELETE`, `MERGE`, as built) stay as a convenience layer.** They compile
+  into the same tabular change (`apply: false` returns it), so the store never sees Cypher.
+- **Their scope is frozen at what is built.** Parked until a concrete user need (milestone "Cypher writes (parked)", where #288 and
+  #357 now live): `RETURN` or `WITH` after writes; the general `ChangedStore` (read-your-writes beyond `MERGE`'s own match); further
+  `MERGE` shapes (longer patterns, `MERGE` together with `DELETE`, label lists); the Neo4j departures still open (ADR 0021 addendum,
+  sections 4 and 10).
+
+Reason: the plain-PostgreSQL measurement (`benchmarks/results/storage-pg-jsonb-20261210.md`) shows that writes to an overlay store are
+naturally row operations. Cypher writes add pattern-based edits and `MERGE` upserts, but carry a large semantic surface: the review of
+`MERGE` found three defects in one day. Pattern-based bulk edits of derived properties may be covered by the bulk property patch
+([ADR 0041](0041-revisions-as-versions.md) section 6.3), which is also tabular. Whether a user needs pattern-based edits is an open
+question for a production deployment. Steps 2 and later of this ADR that are not built are parked with it; nothing already built is
+removed.

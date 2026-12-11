@@ -5,6 +5,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Docs: tabular writes are the primary write path; Cypher writes frozen (owner, 2026-12-11).** `patch`, `change` and the commit protocol of ADR 0042 map 1:1 onto the overlay rows of a snapshot-plus-overlays store; `queryWrite` stays as built, a convenience layer that compiles into the same change. `RETURN` or `WITH` after writes, the general `ChangedStore`, further `MERGE` shapes and the open Neo4j departures are parked until a concrete user need (ADR 0039, ADR 0021 addendum, specification, roadmap).
 - **Cypher writes: `MERGE` (#288, ADR 0021 addendum section 6, provisional).** `queryWrite` accepts `MERGE (n:Label {k: v})` with `ON CREATE SET` and `ON MATCH SET`, and
   `MERGE (a)-[r:TYPE {k: v}]->(b)` between two variables bound earlier (`->`, `<-` or undirected: undirected matches either direction and creates from the left node to the
   right). openCypher's semantics (owner, 2026-12-10): match on the label (the kind) and the given properties, create one when nothing matches, bind every match
