@@ -546,3 +546,66 @@ fn only_a_scoped_export_carries_the_marker() {
     assert_eq!(plain["snapshot"]["schemaVersion"], 1);
     assert!(plain["snapshot"].get("partial").is_none());
 }
+
+/// The text path (`session.run(text)`) reads `payload` and `diff` with a graph into their types before the general way: it must
+/// refuse the writes of a scope session as the value path does, and change nothing.
+#[test]
+fn the_text_path_refuses_graph_writes_on_a_scope_session() {
+    let (mut s, _) = open(&scope("a", 1));
+    let before = s.run_value(&json!({"op": "export"}));
+    let mut next = graph();
+    next["nodes"].as_array_mut().unwrap().push(node("zz", None));
+    for request in [
+        json!({"op": "payload", "set": {"nodes": {"a": {"k": 1}}}}),
+        json!({"op": "diff", "graph": next, "apply": true}),
+        json!({"op": "diff", "graph": next, "apply": true, "scene": false}),
+    ] {
+        let refused: Value = serde_json::from_str(&s.run(&request.to_string())).unwrap();
+        assert_eq!(refused["ok"], false, "{request}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("scope session"),
+            "{refused}"
+        );
+        assert_eq!(s.run_value(&json!({"op": "export"})), before, "{request}");
+    }
+}
+
+/// The text path of `load` refuses a malformed `partial` before it touches the session: not the loaded view, not the flag that
+/// says whether the whole graph of a bounded view was validated.
+#[test]
+fn a_malformed_partial_is_refused_on_text_load_and_leaves_the_session_alone() {
+    let (mut scoped, _) = open(&scope("a", 1));
+    let good = scoped.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    // A bounded view that arrived by `load` (its whole graph is not validated), held by the session under test.
+    let mut big = graph();
+    for i in 0..20 {
+        big["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(node(&format!("n{i}"), None));
+    }
+    let mut bounded = EngineSession::default();
+    bounded.run_value(&json!({"op": "import", "graph": big, "limit": 5}));
+    let bounded_snapshot = bounded.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    let mut s = EngineSession::default();
+    let loaded = s.run(&json!({"op": "load", "snapshot": bounded_snapshot}).to_string());
+    assert!(loaded.contains("\"ok\":true"), "{loaded}");
+    let before = s.run_value(&json!({"op": "export"}));
+    let mutations: [fn(&mut Value); 4] = [
+        |p| p["scopeKey"] = json!(5),
+        |p| p["storeRevision"] = Value::Null,
+        |p| p["stubs"] = json!({}),
+        |p| p["boundary"] = json!([{"member": "nowhere"}]),
+    ];
+    for mutate in mutations {
+        let mut snapshot = good.clone();
+        // It carries a whole graph, as a bounded export does, so that the flag could be overwritten by it.
+        snapshot["fullGraph"] = bounded_snapshot["fullGraph"].clone();
+        mutate(&mut snapshot["partial"]);
+        let refused: Value =
+            serde_json::from_str(&s.run(&json!({"op": "load", "snapshot": snapshot}).to_string()))
+                .unwrap();
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(s.run_value(&json!({"op": "export"})), before);
+    }
+}

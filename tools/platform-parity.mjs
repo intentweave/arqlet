@@ -596,6 +596,8 @@ let scopeDiffer = 0;
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'batch', action: 'begin'},
     {op: 'add', sourceId: anchor, expectedRevision: 0},
+    {op: 'payload', set: {nodes: {[anchor]: {k: 1}}}},
+    {op: 'diff', graph: base, apply: true},
     {op: 'release', parts: ['content']},
     {op: 'export'},
   ];

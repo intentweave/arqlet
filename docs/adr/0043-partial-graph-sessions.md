@@ -431,7 +431,7 @@ results file.
   refused (`{ok: false, error: "stale", storeRevision}`), never applied. Every `completeness` carries the revision, so that the
   expansion of step 4 can refuse mixed revisions. Graph edits (`patch`, `change`, `diff`, `payload`, `queryWrite`, `batch`, `add`, and
   `release` of `content`) are refused on a scope session: the boundary would describe what is no longer there; step 4 merges
-  blocks through the patch path. Every other session operation was checked: `import` and `load` replace the whole session (and set
+  blocks through the patch path. The refusal is one helper (`scope_write_refusal`) asked on both ways into the session: the value path (`run_value`) and the text paths of `run` that read a graph into its type (`payload`, and `diff` with a `graph`, which go the general way on a scope session). Every other session operation was checked on both paths: `import` and `load` replace the whole session (and set
   or clear the scope), `recall` restores a snapshot of the same revision (kept snapshots are cleared by `import`), `index`,
   `keep`, `columns`, `estimate`, `memory`, `export` and the reads change no graph, and the view operations (`toggle`, `move`,
   `filter`, ...) change the drawing only.
