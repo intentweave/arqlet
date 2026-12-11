@@ -1,7 +1,7 @@
 # ADR 0032: Partial-graph sessions: scope, frontier, block loading, completeness
 
 Date: 2026-11-30.
-Status: proposed; direction agreed, building deferred (see the owner's position below; changed by the addendum of 2026-12-05: partial graphs are a goal, planned from 0.16). Provisional; nothing here is built. Issue #326 (milestone 0.14). Builds on
+Status: proposed; the detail reference for partial-graph sessions. **Decisions, the customer's questions, the demand protocol and what is built are in [ADR 0043](0043-partial-graph-sessions.md)**, which wins where the two differ; read it first. Building started in 0.16 (steps 1 to 4 of the ADR 0043 plan: `openScope`, a session on a scope, open ends in the scene, `expandScope`); the owner's position below (building deferred) is superseded by the addendum of 2026-12-05. Provisional. Issue #326 (milestone 0.14). Builds on
 [ADR 0031](0031-in-memory-graph-for-views.md) (the session as a cache per source; section 8 left "a partly loaded structure"
 open), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (primary store, change stream, S2 recovery, the demand
 protocol addendum), [ADR 0019](0019-engine-interface.md) (columnar data path, interned ids; decision 4 and the #262
