@@ -1,7 +1,7 @@
 # ADR 0021 addendum: Cypher writes, the supported subset and what is open
 
 Date: 2026-12-10.
-Status: **Proposed** (provisional; issues #288 and #357, milestone 0.16). Addendum to [ADR 0021](0021-cypher-query-layer.md), which
+Status: **Proposed**; scope frozen at what is built on 2026-12-11 (see the note at the end of section 11) (provisional; issues #288 and #357, milestone "Cypher writes (parked)"). Addendum to [ADR 0021](0021-cypher-query-layer.md), which
 made the query layer read-only. This addendum is the one place that states the *subset* of the write clauses, its mapping to the
 engine's patch and payload, its semantics, and which parts are built. The design and the measurements are in
 [ADR 0039](0039-cypher-writes-write-through.md) (write-through, step 1 as built); this text does not repeat them and does not
@@ -208,8 +208,22 @@ state read back with ordinary queries (nodes, edges, content, relationship weigh
 9. **Bulk writes**: the batch writer (#493) records `queryWrite` as an ordinary write inside a batch; should a write query be allowed to read
    the batch's uncommitted state?
 
-## 11. Not built (summary)
+## 11. Not built (summary; parked since 2026-12-11)
 
 `RETURN` and reads after writes (a general overlay store; `MERGE`'s own is built); `MERGE` of a longer pattern or with unbound ends, `MERGE` with `DELETE`; label sets; `FOREACH`; `SET n = {..}` and `SET n += {..}`; a read-lock path for
 `apply: false`; the estimate class; `queryWrite` in `arqlet-query-wasm` and `@arqlet/query`; a cross-platform parity case; property tests
 (#385); a measured `maxWrites`. No performance claim is made here.
+
+**Decision 2026-12-11 (owner).** The primary write path to a persistent store is tabular (`patch`, `change` and the commit protocol of
+[ADR 0042](0042-storage-adapter.md)); Cypher writes stay a convenience layer that compiles into the same tabular change, so a store
+never sees Cypher. Their scope is frozen at what is built. Parked until a concrete user need (milestone "Cypher writes (parked)", with
+#288 and #357), and no longer next steps:
+
+- `RETURN` or `WITH` after writes (open question 3 stays "refused");
+- the general `ChangedStore` (a general overlay store for reads after writes);
+- further `MERGE` shapes: longer patterns, unbound ends, `MERGE` together with `DELETE`, label lists;
+- the Neo4j departures still open (section 4, open questions 4, 5 and 8);
+- the other items of the list above (label sets, `FOREACH`, `SET n = {..}` and `SET n += {..}`, `queryWrite` in `arqlet-query-wasm`).
+
+Reason and details: [ADR 0039](0039-cypher-writes-write-through.md), section "Decision 2026-12-11".
+
