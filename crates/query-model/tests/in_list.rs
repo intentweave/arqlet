@@ -81,6 +81,18 @@ fn membership_keeps_the_null_rules_and_numeric_equality() {
             with(vec![f((1u64 << 53) as f64)]),
             b(true),
         ),
+        // The integer 2^53 + 1 equals the float 2^53 (compared as f64): neither may be keyed apart (#578 review).
+        (
+            f((1u64 << 53) as f64),
+            with(vec![i((1 << 53) + 1)]),
+            b(true),
+        ),
+        (
+            f(-((1u64 << 53) as f64)),
+            with(vec![i(-(1 << 53) - 1)]),
+            b(true),
+        ),
+        (f(0.5), with(vec![Value::Null]), Value::Null),
         (i(i64::MAX), with(vec![i(i64::MAX - 1)]), b(false)),
         (f(f64::NAN), with(vec![f(f64::NAN)]), b(false)),
     ];

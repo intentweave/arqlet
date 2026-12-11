@@ -3866,15 +3866,16 @@ fn as_f64(v: &Value) -> Option<f64> {
 /// A literal list is turned into a set for `IN` from this many items on (#575).
 const SET_MIN: usize = 16;
 
-/// The largest magnitude at which an integer and a float of the same value are both exact in `f64` (2^53): `equals`
-/// compares an integer with a float as `f64`, so below this bound the integers and the integral floats form one key space.
+/// 2^53: `equals` compares an integer with a float as `f64`, so strictly below this magnitude the integers and the
+/// integral floats form one key space. At 2^53 itself they do not: the integer 2^53 + 1 rounds to the float 2^53, so a
+/// number of magnitude 2^53 or more is left to the scan (as needle) and never keyed (as item).
 const EXACT: i64 = 1 << 53;
 
-/// The key of a number in the set: its integer value when that is exact in both `i64` and `f64`.
+/// The key of a number in the set: its integer value when its magnitude is below 2^53 (exact in both `i64` and `f64`).
 fn number_key(v: &Value) -> Option<i64> {
     match v {
-        Value::Int(i) if (-EXACT..=EXACT).contains(i) => Some(*i),
-        Value::Float(f) if f.fract() == 0.0 && f.abs() <= EXACT as f64 => Some(*f as i64),
+        Value::Int(i) if (-EXACT + 1..EXACT).contains(i) => Some(*i),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() < EXACT as f64 => Some(*f as i64),
         _ => None,
     }
 }
