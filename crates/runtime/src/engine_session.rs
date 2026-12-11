@@ -742,7 +742,7 @@ impl EngineSession {
     /// the time of the builds and not for the read itself, and answers it with `run_shared` after. A property index a query
     /// builds for its own use is not made here (it depends on the query); such a read still takes the exclusive way.
     pub fn prepare_read(&mut self, input: &str) {
-        if !Self::is_shared_read(input) || self.pending.is_some() {
+        if !self.shared_allowed(input) {
             return;
         }
         let Some(snapshot) = self.snapshot.as_ref() else {
@@ -770,7 +770,7 @@ impl EngineSession {
     /// wait for every running read and keep the new ones out while it waits. `false` when it built nothing (the store holds
     /// something already, or the read needs nothing of it); `prepare_read` then builds what is missing.
     pub fn prepare_read_shared(&self, input: &str) -> bool {
-        if !Self::is_shared_read(input) || self.pending.is_some() {
+        if !self.shared_allowed(input) {
             return false;
         }
         let Some(snapshot) = self.snapshot.as_ref() else {
@@ -789,7 +789,7 @@ impl EngineSession {
     /// the read needs (the first read after a change builds it, exclusively; the reads after it find it). The caller then
     /// calls `run`. A read changes nothing the next read or the weight of the session could see.
     pub fn run_shared(&self, input: &str) -> Option<String> {
-        if !Self::is_shared_read(input) || self.pending.is_some() {
+        if !self.shared_allowed(input) {
             return None;
         }
         let snapshot = self.snapshot.as_ref()?;
@@ -802,7 +802,13 @@ impl EngineSession {
             "find" => crate::find::find_shared(snapshot, &v, &self.content, cache)?,
             _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
         };
-        let mut answer = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
+        let answer = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
+        // As `answer` gives it: only `details` of a placeholder says the drawing is pending.
+        let mut answer = if self.pending.is_some() && v["op"].as_str() == Some("details") {
+            self.with_pending(answer)
+        } else {
+            answer
+        };
         if let Some(partial) = &self.partial {
             match crate::scope::check_store_revision(partial, &v) {
                 Ok(()) => crate::scope::annotate(partial, &v, &mut answer),
@@ -814,6 +820,26 @@ impl EngineSession {
         Some(answer.to_string())
     }
 
+    /// Provisional (#553): whether `input` may be answered with the session held shared (`run_shared`, `prepare_read_shared`):
+    /// a shared read, and either no layout is pending, or the read does not need the drawing: a `query` over the source graph
+    /// (not `view: true`) or a read that `answer` gives from the placeholder of a deferred first layout (`reads_from_placeholder`).
+    /// Anything else with a layout pending makes the layout first, which only the exclusive way may do.
+    fn shared_allowed(&self, input: &str) -> bool {
+        if !Self::is_shared_read(input) {
+            return false;
+        }
+        if self.pending.is_none() {
+            return true;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(input) else {
+            return false;
+        };
+        match v["op"].as_str() {
+            Some("query") => !crate::deferred::needs_layout(&v),
+            _ => self.reads_from_placeholder(&v),
+        }
+    }
+
     /// Provisional (ADR 0041, step a): the revision a reader holds: the snapshot, the content and the pending flag as they are,
     /// and a query store that shares what this one keeps (`share_for`). Immutable once published: readers use `run_shared` and
     /// `prepare_read_shared` on it, nothing else.
@@ -823,7 +849,11 @@ impl EngineSession {
             content: self.content.clone(),
             partial: self.partial.clone(),
             // Readers only ask whether a layout is pending.
-            pending: self.pending.as_ref().map(|_| Pending::new(0, 0)),
+            pending: self.pending.as_ref().map(|p| Pending {
+                patches: p.patches,
+                placeholder: p.is_placeholder(),
+                ..Pending::new(p.layout_revision, 0)
+            }),
             query_cache: self
                 .snapshot
                 .as_ref()
@@ -2139,7 +2169,7 @@ impl EngineSession {
         let (Some(pending), Some(snapshot)) = (&self.pending, self.snapshot.as_ref()) else {
             return false;
         };
-        if pending.initial.is_none()
+        if !pending.is_placeholder()
             || pending.patches > 0
             || !snapshot.graph.buses.is_empty()
             || snapshot.options.hub_refs.is_some()

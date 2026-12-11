@@ -86,6 +86,7 @@ export * from './OverviewContainmentSplit';
 export * from './OverviewContinuation';
 export * from './OverviewCut';
 export * from './OverviewFill';
+export * from './OverviewHint';
 export * from './OverviewIgnoredCounts';
 export * from './OverviewIntent';
 export * from './OverviewLayoutOptions';

@@ -4,6 +4,7 @@ import type { OverviewContainerStats } from "./OverviewContainerStats";
 import type { OverviewContinuation } from "./OverviewContinuation";
 import type { OverviewCut } from "./OverviewCut";
 import type { OverviewFill } from "./OverviewFill";
+import type { OverviewHint } from "./OverviewHint";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewReferences } from "./OverviewReferences";
@@ -139,4 +140,10 @@ cut?: OverviewCut,
  * the session after this answer. A later request that names it in `refines` is applied only if no other overview was
  * accepted since (else it is refused as stale).
  */
-version?: OverviewVersion, };
+version?: OverviewVersion,
+/**
+ * Provisional (#555), when the request names no `nodeBudget` and the answer holds at least `OVERVIEW_HINT_NODES` nodes: a hint
+ * that a budget would give a first picture much sooner (the time of an overview grows with its node count). The answer itself is
+ * the same as without the hint; no default changes.
+ */
+hint?: OverviewHint, };
