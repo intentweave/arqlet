@@ -339,8 +339,40 @@ impl SharedViewStore {
     }
 
     /// Closes a view; answers whether it was open. The source stays.
+    ///
+    /// Provisional (#554): when the last lens view of a source closes, what the overview derived for it (the hierarchy index and the
+    /// results of the layout phase, #513) is dropped too: nothing else uses it, and it was most of what stayed. A lens view opened
+    /// later derives it again (a cold first overview).
     pub fn close_view(&self, id: u64) -> bool {
-        self.book().views.remove(&id).is_some()
+        let release = {
+            let mut book = self.book();
+            let Some(entry) = book.views.remove(&id) else {
+                return false;
+            };
+            let last = entry.lens
+                && !book
+                    .views
+                    .values()
+                    .any(|v| v.lens && v.source == entry.source);
+            last.then(|| {
+                book.sources
+                    .get(&entry.source)
+                    .map(|s| (entry.source, s.source.clone()))
+            })
+            .flatten()
+        };
+        // Outside the book's lock: the source's lock is taken after it is let go, as everywhere else.
+        if let Some((id, source)) = release {
+            let bytes = {
+                let guard = source.read().unwrap_or_else(PoisonError::into_inner);
+                guard.release_derived();
+                guard.heap_estimate()
+            };
+            if let Some(entry) = self.book().sources.get_mut(&id) {
+                entry.bytes = bytes;
+            }
+        }
+        true
     }
 
     /// Closes a source and the views on it; answers whether it was open.

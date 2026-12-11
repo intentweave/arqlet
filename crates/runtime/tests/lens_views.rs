@@ -1261,3 +1261,33 @@ fn a_snapshot_whose_descriptor_lens_def_is_not_its_lens_is_refused() {
     let (_, answer) = open_lens(&store, source, json!({"snapshot": same}));
     assert_eq!(answer["restored"], true);
 }
+
+/// Provisional (#554): what the overview derived for a source (the hierarchy index and the results of the layout phase) is held while
+/// a lens view is open and dropped when the last one closes; the estimate of the source falls with it, and a view opened later
+/// draws what the first drew.
+#[test]
+fn closing_the_last_lens_view_drops_what_the_source_derived() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"id": "g"}));
+    let weight =
+        |store: &SharedViewStore| -> u64 { parse(&store.list())["bytes"].as_u64().unwrap() };
+    let (a, _) = drawn(&store, source, "folders");
+    let (b, _) = drawn(&store, source, "modules");
+    let held = weight(&store);
+    // Another lens view is open: the derived data stays.
+    assert!(store.close_view(a));
+    let one_left = weight(&store);
+    assert!(one_left < held, "the closed view's own weight goes");
+    let (c, _) = open_lens(&store, source, json!({"lens": "modules"}));
+    let first = run(&store, c, overview_request(json!({})));
+    assert!(store.close_view(b));
+    assert!(store.close_view(c));
+    let released = weight(&store);
+    // Not only the view: the derived data of the source goes, which is more than the view's own structures.
+    assert!(released < one_left, "{released} < {one_left}");
+    // The cost is a cold first overview; the answer is the same.
+    let (again, _) = open_lens(&store, source, json!({"lens": "modules"}));
+    let second = run(&store, again, overview_request(json!({})));
+    assert_eq!(bare(first), bare(second));
+    assert!(weight(&store) > released);
+}
