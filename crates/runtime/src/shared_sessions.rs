@@ -854,6 +854,50 @@ mod tests {
         }
     }
 
+    /// #553: an import with `layout: "defer"` leaves its first layout pending, and the reads that need no drawing (a `query` over the
+    /// source graph, `neighbourhood`, `trace`, `find` and `details` of a node, which `answer` gives from the placeholder) were all
+    /// taken the exclusive way, so a short read waited for a slow one. They are answered with the session held shared now, by the
+    /// very text a session alone gives (`details` says the layout is pending), and the layout stays pending.
+    #[test]
+    fn reads_of_a_deferred_first_layout_answer_shared() {
+        let n = 60;
+        let import = format!(
+            r#"{{"op":"import","graph":{},"limit":20,"layout":"defer"}}"#,
+            graph(n)
+        );
+        let store = SharedSessionStore::default();
+        let id = store.open();
+        store.run(id, &import);
+        let mut alone = EngineSession::new();
+        alone.run(&import);
+        assert!(alone.layout_pending());
+        for round in 0..3 {
+            for ask in reads(n, round) {
+                let expected = alone.run(&ask);
+                assert!(alone.layout_pending(), "{ask}");
+                // Warm what the read needs, as `run` does; then the shared way answers.
+                store.run(id, &ask);
+                let shared = store
+                    .with_session_shared(id, |s| s.run_shared(&ask))
+                    .unwrap();
+                assert_eq!(shared.as_deref(), Some(expected.as_str()), "{ask}");
+                let before = store.exclusive_reads();
+                assert_eq!(store.run(id, &ask), expected, "{ask}");
+                assert_eq!(store.exclusive_reads(), before, "{ask}");
+            }
+        }
+        // A read that needs the drawing still makes the layout, the exclusive way.
+        let scene = r#"{"op":"scene"}"#;
+        assert_eq!(store.run(id, scene), alone.run(scene));
+        assert!(!alone.layout_pending());
+        assert_eq!(
+            store
+                .with_session_shared(id, |s| s.layout_pending())
+                .unwrap(),
+            false
+        );
+    }
+
     /// #491: while one read is running (held here until released, however long it would take), a read that finds the query store
     /// cold builds it and answers without waiting for it: no write lock is asked for (a writer waits for the running read and
     /// keeps the new readers out while it waits). Deterministic: the running read waits on a channel, not on a clock; the timeout

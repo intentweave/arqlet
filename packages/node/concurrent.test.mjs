@@ -212,3 +212,29 @@ test('a short read answers while more slow reads than libuv has threads run on t
   assert.ok(answers.every(a => a.cancelled === true));
   assert.equal(await session.text(JSON.stringify(quick)), alone);
 });
+
+// Provisional (#553): a read that needs no drawing answers shared while the first layout of an import is deferred (`layout:
+// 'defer'`); it used to take the exclusive way, so a short read waited for a slow one even on a single slow read.
+test('a short read answers beside one slow read of a session whose first layout is deferred (#553)', {skip}, async t => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  const imported = await session.run({op: 'import', graph: graph(3000), limit: 500, layout: 'defer'});
+  assert.equal(imported.layoutPending, true);
+  if (!await withQuery(session)) { t.skip('the module was built without the feature query'); return; }
+  const quick = {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'};
+  const alone = await session.text(JSON.stringify(quick));
+  const controller = new AbortController();
+  let settled = false;
+  const slow = session.run(SLOW, {signal: controller.signal}).finally(() => { settled = true; });
+  await new Promise(r => setTimeout(r, 50));
+  const beside = await session.text(JSON.stringify(quick));
+  assert.equal(settled, false);
+  assert.equal(beside, alone);
+  // A node's neighbourhood and details are read from the placeholder too, and the layout stays pending.
+  const near = await session.run({op: 'neighbourhood', nodeId: 'n1', hops: 2});
+  assert.equal(near.ok, true);
+  assert.equal(settled, false);
+  controller.abort();
+  assert.equal((await slow).cancelled, true);
+  assert.equal((await session.run({op: 'details', nodeId: 'n1'})).layoutPending, true);
+});
