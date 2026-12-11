@@ -10,8 +10,8 @@ Builds compared (`fast` profile: optimisation level of release, no LTO):
 - **opt-in**: this branch, `WRITES=inPlace` (`SharedSessionStore::open_with(Writes::InPlace)`);
 - **v0.14.1** (d457f1b4): the driver copied in with the `Writes` lines removed (`store.open()`); its sessions edit in place.
 
-Branch revision: 99679109 (`inplace-optin`, base `origin/main` with #559 merged, plus the opt-in commits). Machine: Apple M3, macOS, `CARGO_BUILD_JOBS=3`.
-Two rounds, each run in the order default, opt-in, v0.14.1, one process each.
+Branch revision: head commit ad4ad157 of `inplace-optin` (base `origin/main` with #559 merged, plus the opt-in commits); the measured code equals 99679109 (ad4ad157 adds only the native test and these measurements). Machine: Apple M3, macOS, `CARGO_BUILD_JOBS=3`.
+Two rounds, one after the other (not interleaved): within each round the three builds ran in sequence in the order default, opt-in, v0.14.1, one process each.
 
 **Load: the machine was heavily shared (1-minute load average 22 to 39 during the runs), so wall time is not reliable. The instructions retired
 (`proc_pid_rusage`, millions per call) are the figure to read.** Both rounds agree to within 2 %.
@@ -30,7 +30,7 @@ Round 2 (instructions): `patch` add 10 `now` 674 / 1 174 / 643; `changeNodes` `n
 
 ## Reading
 
-- With the opt-in the `now` rows cost what 0.14.1 cost (about 5 % fewer instructions: 644 against 673), against 1.75 times for the default.
+- With the opt-in the `now` rows cost what 0.14.1 cost (about 4 % fewer instructions: 644 against 673), against 1.75 times for the default.
   The gap of the default is the copy on write of ADR 0041 decision 5 (node list, community labels), which the take-out avoids.
 - The `defer` rows were already below 0.14.1 in the default (the #551 fix); the opt-in takes a further 3 to 4 %.
 - The opt-in costs readers: one that arrives during a write waits for it. This driver has no readers, which is the case the option is for.

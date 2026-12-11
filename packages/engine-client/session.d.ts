@@ -680,7 +680,7 @@ export function createSession(
      * write builds beside the published revision, so readers never wait; `'inPlace'` a write takes the revision out and edits it in
      * place when nobody else holds it (the cost of 0.14.1), and a read that arrives during the write waits until it publishes. Only
      * for a session that nobody reads while it is written. When a reader holds the revision the write copies, so the answers are the
-     * same either way. The native engine's choice for this session alone; the WASM engine, a worker and the backend ignore it.
+     * same either way. The native engine's choice for this session alone; the WASM engine, a worker and the backend ignore it, and so does the second factory, `run.openSession()` taking no options (`createOverviewSession`, and the `openSession(): Promise<ResidentSession>` of `workerRun` and `httpRun`).
      */
     writes?: 'copy' | 'inPlace';
     /**

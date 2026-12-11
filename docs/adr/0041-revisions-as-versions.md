@@ -949,9 +949,11 @@ community labels). The owner chose an explicit opt-in for sessions that nobody r
   write waits until the write publishes. When someone holds the revision (a reader, or an older revision a slow reader keeps), the revision
   goes back at once and the write takes the copy path, so it is still correct and the reader does not wait. The answers are identical to
   the default's, byte for byte.
-- **A write that fails after the take-out** (a refusal of the in-place patch after its edit, a validation error, a panic is another case:
-  see item 6 of section 10, the session is then given up) restores the revision unchanged: the session answers as before and the next write
-  works.
+- **A write that fails after the take-out** restores the revision unchanged: the session answers as before and the next write works in
+  place. Tested (`shared_sessions.rs`) for a refusal of the in-place patch after its edit, for validation errors and for a `queryWrite`
+  cancelled through the cancel token; each such request takes the revision out and publishes the rolled-back content once. A panic is a
+  different case, as without the option (item 6 of section 10): the session is closed, readers find it failed, and no revision is
+  published for the half-edited state (tested). Other cancels (a layout stopped midway) are not tested here.
 - **The hint is best effort.** The write hint (`peek_op_early`, the first `op` wins) only decides whether to take the revision out. A
   request it misclassifies costs at worst a needless take-out (a reader waits for a request that changes nothing) or a copy; it never
   changes an answer.

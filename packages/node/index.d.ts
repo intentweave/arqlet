@@ -54,7 +54,7 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
    * while it is written: a write takes the published revision out and edits it in place when nobody else holds it (the cost of
    * 0.14.1), and a read that arrives during the write waits until it publishes. A write that finds the revision held copies instead,
    * so the answers are the same either way. `'copy'` (default): a write builds beside the revision and readers never wait. The choice
-   * is this session's alone; any other value throws. The `writes` hint (the request's first `op`) is best effort: a misclassified
+   * is this session's alone; the native engine throws on any other value, and `createSession` checks it first. The `writes` hint (the request's first `op`) is best effort: a misclassified
    * request costs a needless take-out or a copy, never a wrong answer.
    */
   openSession(options?: {writes?: 'copy' | 'inPlace'}): Promise<NativeSession>;

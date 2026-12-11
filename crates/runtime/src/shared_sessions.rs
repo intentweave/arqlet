@@ -1835,9 +1835,9 @@ mod tests {
         assert_eq!(store.publish_stats(id).unwrap().1, taken + 1);
     }
 
-    /// Item 3: with the option on, writes that fail after the take-out (a refusal of the in-place patch after its edit, and refusals
-    /// found before it) leave the revision as it was: the session answers as before, nothing is published for them, and the next
-    /// write goes through (in place again).
+    /// With the option on, writes that fail after the take-out (a refusal of the in-place patch after its edit, and refusals
+    /// found before it) leave the revision as it was: the session answers as before, and the next write goes through (in place
+    /// again). Each such request takes the revision out and publishes the rolled-back content once (a count, not a change).
     #[test]
     fn a_failed_write_after_the_take_out_restores_the_revision() {
         let store = SharedSessionStore::default();
@@ -1861,11 +1861,9 @@ mod tests {
         assert_eq!(store.run(id, r#"{"op":"digest"}"#), digest);
         let details = store.run(id, r#"{"op":"details","nodeId":"w1"}"#);
         assert!(details.contains("\"ok\":false"), "{details}");
-        // The revision was taken out for the first and put back for each: it is there, and nothing new was published for a failure
-        // that changed nothing (the revision put back counts as one publish each).
-        let (published_after, taken_after) = store.publish_stats(id).unwrap();
-        assert!(taken_after > taken, "{taken_after} {taken}");
-        assert!(published_after >= published);
+        // Three writes failed (the forced refusal, `bad_patch`, `stale`): each took the revision out and published the rolled-back
+        // content once.
+        assert_eq!(store.publish_stats(id).unwrap(), (published + 3, taken + 3));
         // The next write works, in place, and gives what a lone session gives.
         let (placed, ok) = in_place(|| store.run(id, &change("w1")));
         assert!(placed, "{ok}");
@@ -1875,6 +1873,78 @@ mod tests {
         );
         alone.run(&change("w1"));
         assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// With the option on and the revision taken out, a write that is cancelled through the cancel token (a `queryWrite` stops
+    /// between rows) changes nothing: the session answers as before and the next write is in place again.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_cancelled_write_after_the_take_out_restores_the_revision() {
+        use crate::guard::{self, CancelFlag};
+        let store = SharedSessionStore::default();
+        let (id, mut alone) = opened_as(&store, 60, Writes::InPlace);
+        store.run(id, &change("w0"));
+        alone.run(&change("w0"));
+        let before = store.run(id, NEIGHBOURS);
+        let digest = store.run(id, r#"{"op":"digest"}"#);
+        let (published, taken) = store.publish_stats(id).unwrap();
+        let write = json!({"op": "queryWrite", "apply": true, "scene": false,
+            "query": "MATCH (a {id: 'n1'}) CREATE (n:service {id: 'q1', label: 'Q'})-[:calls {id: 'eq1'}]->(a)"})
+        .to_string();
+        let flag: CancelFlag = Default::default();
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        let answer = guard::scope(Some(flag), || store.run(id, &write));
+        assert!(answer.contains("\"ok\":false"), "{answer}");
+        assert!(answer.contains("cancelled"), "{answer}");
+        // The revision was taken out and put back as it was.
+        assert_eq!(store.publish_stats(id).unwrap(), (published + 1, taken + 1));
+        assert_eq!(store.run(id, NEIGHBOURS), before);
+        assert_eq!(store.run(id, r#"{"op":"digest"}"#), digest);
+        let details = store.run(id, r#"{"op":"details","nodeId":"q1"}"#);
+        assert!(details.contains("\"ok\":false"), "{details}");
+        // The next write works, in place, and gives what a lone session gives.
+        let (placed, ok) = in_place(|| store.run(id, &change("w1")));
+        assert!(placed && ok.contains("\"ok\":true"), "{ok}");
+        alone.run(&change("w1"));
+        assert_eq!(store.run(id, NEIGHBOURS), alone.run(NEIGHBOURS));
+    }
+
+    /// With the option on, a request that panics after the take-out closes the session as for the default: readers find it failed,
+    /// no revision (least of all a half-edited one) is published, and the panic reaches the caller.
+    #[test]
+    fn a_panic_after_the_take_out_closes_an_opted_in_session() {
+        let store = SharedSessionStore::default();
+        let (id, _alone) = opened_as(&store, 60, Writes::InPlace);
+        let other = store.open();
+        store.run(id, &change("w0"));
+        let session = Arc::clone(&store.book().open.get(&id).unwrap().session);
+        let (published, taken) = store.publish_stats(id).unwrap();
+        let out = std::cell::Cell::new(false);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store
+                .with_session(id, |_| {
+                    // The revision is out (the write took it) when the request dies.
+                    out.set(session.published().building);
+                    panic!("deliberate")
+                })
+                .ok();
+        }));
+        assert!(result.is_err());
+        assert!(out.get(), "the revision was not out");
+        {
+            let p = session.published();
+            assert_eq!((p.published, p.taken), (published, taken + 1));
+            assert!(p.failed && p.revision.is_none() && !p.building);
+        }
+        // What a reader that held the handle meets: no revision.
+        assert!(session.current().is_none());
+        assert_eq!(store.ids(), vec![other]);
+        assert_eq!(
+            store.with_session(id, |_| ()).unwrap_err(),
+            Missing::Unknown
+        );
+        assert!(store.run(id, NEIGHBOURS).contains("Unknown session"));
+        assert!(store.run(other, &script(8)[0]).contains("\"ok\":true"));
     }
 
     /// Reads during writes of an opted-in session give the revision before a write or the one after it, never a mix, and a reader
