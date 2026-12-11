@@ -5,6 +5,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Regression of 0.15.0 on a resident session (#551).** `SharedSessionStore::run` read a request's whole graph to the end to classify it (`import` +20 %, `diff` +28 % instructions); it now stops at `op` (`protocol::peek_op_early`). A `patch` without new edges no longer copies the whole edge list of a revision another holder keeps (`patch::incremental::apply`; `patch` and `change` with `layout: "now"` 2.6 to 1.75 times the 0.14.1 cost, `defer` below it). The rest is the copy on write of ADR 0041 decision 5. Output byte-identical. Measurements: `benchmarks/results/regress-551-20261211.md`.
 - **Cypher writes: `MERGE` (#288, ADR 0021 addendum section 6, provisional).** `queryWrite` accepts `MERGE (n:Label {k: v})` with `ON CREATE SET` and `ON MATCH SET`, and
   `MERGE (a)-[r:TYPE {k: v}]->(b)` between two variables bound earlier (`->`, `<-` or undirected: undirected matches either direction and creates from the left node to the
   right). openCypher's semantics (owner, 2026-12-10): match on the label (the kind) and the given properties, create one when nothing matches, bind every match
