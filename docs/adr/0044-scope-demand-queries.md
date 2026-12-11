@@ -30,40 +30,57 @@ did not load.
 | 1 | Mechanism | Abort and **repeat from round 0**, as the property demand does; each round is a fresh pure run; the run is **not stopped at its first miss** but finishes on the resident part, so one round collects the whole frontier it touched. No suspension. |
 | 2 | Operators | Expand, var-length, `shortestPath`, `EXISTS`, and an id seek that finds no member can raise a structure demand; a scan of a kind cannot (it is a whole-graph question). Batch: every open node the run read, once, sorted. |
 | 3 | Where blocks go | A **query-local overlay**, discarded with the request; the session, its revision, change log and replicas are untouched. Promotion to members is a second, explicit step (`expandScope` with the blocks the host already holds). |
-| 4 | Determinism | The demand of a round is a function of (session state, resident overlay set, query, parameters). Answers equal the full graph's for any block order, padding and round split; row order is defined only with `ORDER BY`. |
+| 4 | Determinism | The demand of a round is a function of (session state, resident overlay set, query, parameters). Once a run reads no open end, its answer equals the full graph's for any block order, padding and round split; row order is defined only with `ORDER BY`, and `LIMIT` without it returns any `k` rows. |
 | 5 | Budgets | `maxSteps` stays per run and defines the answer; `maxRounds`, `maxDemand` and an overlay size bound stop the loop; a stop is an error, or with `allowPartial` a flagged partial answer. Eviction never runs during a query. |
-| 6 | Partial semantics | Three classes: exact when complete, **subset** (positive patterns), **lower bound** (`count`). Everything non-monotone is refused, never answered partially. A partial answer is never `complete: true`. |
+| 6 | Partial semantics | Three classes, carried **as a type of each value**: exact, **subset** (positive patterns), **lower bound** (`count` and degrees). Only monotone uses of a lower bound keep it; everything else is refused or demanded, never answered partially. A partial answer is never `complete: true`. |
 | 7 | Protocol | The step 1 envelope, `blocks` and `round`, on the `query` request; `queryWith(text, loadBlocks)` in `@arqlet/engine-client`; stateless, so it runs in all three modes. |
 | 8 | Visibility | The host filters before it builds blocks; counts after the filter; no stub for a hidden node. A host obligation, checked as far as the engine can. |
 | 9 | Latency | p95 under 1 s needs at most about 6 level-by-level rounds at 100 to 150 ms, or one to two rounds with a reach hint. Unmeasured. |
-| 10 | Build plan | Step 8a to 8f, expand first, then var-length with budgets, `count`, `shortestPath`, `EXISTS`, then the client, hint and promotion. Each with an equivalence oracle. |
+| 10 | Build plan | Step 8a to 8f. 8a builds the executor-side open flag (in `Adjacency`, not at the store seam) with expand, then var-length with budgets, `count`, `shortestPath`, `EXISTS`, then the client, hint and promotion. Each with an equivalence oracle. |
 
 ## 1. Mechanism: repeat, not suspend
 
-**Today's state, in code.** The executor reads adjacency through `GraphStore::edges_of` and `edges_into`
-(`crates/query/src/exec.rs`: expand, var-length, `shortestPath`, `EXISTS`, and the planner's degree pass) and the store has no way to
-say "this adjacency is incomplete". The property demand wraps the store in `Watching` (`crates/query/src/demand.rs`): an unknown
-property reads as null, is remembered, and the run goes on; its result is discarded and the host loads what was remembered. The
-runtime already keeps nothing between rounds.
+**Today's state, in code.** The executor does not read the store once per use. It reads adjacency through the per-run lazy cache
+`Adjacency` (`crates/query/src/adjacency.rs`): `Run::adj_range` calls `Adjacency::range`, which calls `GraphStore::edges_into` **once
+per (node, direction) per run** and serves every later read from a flat array. Expand, var-length, `shortestPath` and `EXISTS` all go
+through `adj_range`. Two planner paths read more than the outer rows need: the degree pass (the maximum degree per direction, a direct
+`edges_into` of every node, outside the cache) and `multi_build` (the multi-source `EXISTS`, a reverse breadth-first search from
+all targets, through `adj_range`). The property demand wraps the store in
+`Watching` (`crates/query/src/demand.rs`): an unknown property reads as null, is remembered, and the run goes on; its result is
+discarded and the host loads what was remembered. That works for properties because a property read is a read of the store each
+time. For adjacency it does not: **a wrapper at the store seam sees only the first read of a (node, direction)**. It cannot say
+which later decision used an open end (taint, section 6), and it cannot say at which walk depth a read happened. The runtime already
+keeps nothing between rounds.
 
-**Decision.** The same for structure.
+**Decision.** The same loop for structure, with the open flag in the executor, not at the store seam. This is the main design item of
+step 8a.
 
-- The store seam gets one optional method, `open_end(node, direction) -> bool` (default `false`: complete), true for a stub. A
-  wrapper (`Frontier`, beside `Watching`) records every open end the executor **reads** (not the planner's cost passes), with the
-  smallest walk depth at which the read happened. An open node's `edges_of` returns the edges the session knows (its boundary
-  entries whose far end is resident in the overlay), never an invented edge.
+- The store seam gets one optional method, `open_end(node, direction) -> bool` (default `false`: complete), true for a stub that no
+  block has resolved. `Adjacency` asks it when it loads a (node, direction) and keeps the answer **per node and direction** beside
+  the offset. `Run::adj_range` returns it with the range, and **every use of `adj_range` checks it**: the expansion of a pattern
+  step, the var-length walk, `shortestPath`, `EXISTS` (including `multi_build`, section 2). A use that has the flag records the node
+  in the run's frontier set with the smallest walk depth at which it was read, and sets a bit on the decision that used it (the
+  `read_open` of section 6). The walk depth of a read is known where the read happens: the depth of a var-length level, the BFS
+  depth `dist` of `shortest_search`, zero for one hop.
+- An open node's `edges_of` returns the edges the session knows (section 3), never an invented edge.
 - The run **continues** with what is resident. It does not abort at the first miss. One round therefore collects the whole frontier
   that the resident part exposes to this query, which is the breadth-first level of the walk. The result of a run that read an open
   end is discarded unless the decision it made is independent of it (section 6: a found `EXISTS`, `LIMIT` reached).
 - Next round: the host loads, the request repeats with all blocks and `round + 1` (section 7).
+- `Frontier` (beside `Watching`) is the type that holds the recorded set. It keeps **sorted sets only** (`BTreeSet`, `BTreeMap`),
+  never a hash iteration order, so the demand has no locale, hasher or `usize` difference between native and WASM.
+- **Rounds are monotone**: more resident nodes never remove a row that an earlier round found (a positive pattern only gains
+  matches), and the open set is finite, so the loop terminates at the latest when no open end is read, or at a budget (section 5).
 
 **Cost of repeating.** Let a query cross `d` levels beyond the resident part. It needs `d + 1` runs, the last of which answers.
-Each run costs the work `W_r` on the resident part of round `r`. Where the fan-out per level is `f > 1`, `W_r` grows geometrically and
-the sum is at most `W_last * f / (f - 1)`: the last round dominates and the rework is a small factor. For a chain (`f = 1`, the case of
-a path through modules) `W_r` is about constant and the total is `(d + 1) * W`: rework is linear in rounds, and it is the round trips
-that cost, not the runs (section 9). A second cost is volume: every round resends and re-validates all blocks (step 6 notes
-`O(h^2)` for a tree of height `h`). Both are cut by a host that answers with more than asked (the protocol allows it) and by the
-reach hint (section 7). Neither is measured; step 8a measures the engine side first (section 9).
+**Each run re-walks the resident prefix**: round `r` has the work `W_r` of everything resident, which is everything that rounds
+`0..r` loaded. For a chain (`f = 1`, the case of a path through modules) `W_r` grows by one level per round, so `W_r` is about
+`r * w` for the work `w` of a level, and the total is about `w * d^2 / 2`, not `(d + 1) * w`: **quadratic in the depth**. For a
+fan-out `f > 1`, `W_r` grows geometrically and the sum is at most `W_last * f / (f - 1)`; that figure is an **upper bound**, because
+with dedupe the fan-out saturates and the levels grow more slowly than `f^r`. A second cost is volume: every round resends and
+re-validates all blocks (step 6 notes `O(h^2)` for a tree of height `h`). Both are cut by a host that answers with more than
+asked (the protocol allows it) and by the reach hint (section 7). Neither is measured; step 8a measures the engine side first
+(section 9).
 
 **Rejected.**
 
@@ -78,15 +95,15 @@ reach hint (section 7). Neither is measured; step 8a measures the engine side fi
 
 ## 2. Which operators raise a structure demand
 
-A demand names **adjacency of nodes that are not members and not resolved in the overlay** (members' adjacency is complete; step 4
-relies on it). All blocks are the step 1 `{on: "adjacency", ids, direction: "both"}`. What each operator demands:
+A demand names **adjacency of nodes that are not members and not resolved in the overlay**. A member is not demanded: the session
+holds every boundary edge of a member with its far end's id (section 3), so a member's adjacency is complete. All blocks are the step 1 `{on: "adjacency", ids, direction: "both"}`. What each operator demands:
 
 | Operator | Reads an open end when | Demands | Not demanded |
 |---|---|---|---|
 | Expand (one hop) | the start node of the step is open | every open start node of this step, over all rows | the nodes it reaches (their identity is in the block's `nodes`, kind and label included) |
 | Var-length `*a..b` | the walk reaches an open node at depth `< b` | every open node reached at depth `< b`, with its depth | nodes at depth `b` (the walk reads no adjacency there); with `*` the bound is `maxHops` (default 64) |
-| `shortestPath`, `allShortestPaths` | the search expands an open node | the open nodes the **exactness rule** of section 6 requires, in BFS depth order | open nodes further out than the rule needs |
-| `EXISTS { ... }`, pattern predicates | the subquery reads an open end and decides `false` | the same as expand inside; a subquery that finds a match demands nothing | |
+| `shortestPath`, `allShortestPaths` | the search expands an open node | the open nodes the **exactness rule** of section 6 requires (`d(s)` from the `dist` map of `shortest_search`), in BFS depth order | open nodes further out than the rule needs |
+| `EXISTS { ... }`, pattern predicates | the subquery reads an open end and decides `false` | the same as expand inside, **per outer row**; a subquery that finds a match demands nothing | |
 | `MATCH (n {id: $x})` or `WHERE id(n) = $x` of a non-member | the id seek finds no member | that id (`ids: [x]`); the block answers the node, or lists it in `missing`, which makes absence certified | |
 | Scan of a kind (`MATCH (n:Kind)`) with no id anchor | never | nothing: a scan over a partial session ranges over the members and says so (`rows: "subset"`, reason `scan`); it is a whole-graph question and belongs to the store (ADR 0043 section 5) | |
 
@@ -100,22 +117,52 @@ anything loads, and the query stops with `reason: "hub"` naming it.
 node that only becomes resident in this round cannot be asked before it is resident, so properties are demanded in the next round
 (`columns` and `rows` of the existing demand). A traversal with a property filter on every hop therefore costs two demands per level
 unless the host's block carries the properties (it may: `loadBlocks` may answer with the content of those nodes through the
-existing `payload` path). This is the argument for the host answering with more than asked.
+existing `payload` path). This is the argument for the host answering with more than asked. A predicate on an **edge** property
+(`edge_fits`) needs the property demand of the edge too, and the edges of a boundary entry carry only kind and weight (section 3), so
+a filter on an edge property adds a third round to a level-by-level walk or to a hinted one (about 3 rounds, not 2: structure,
+then properties, then the run). `min 0` and `from == to` (a zero-length path) read no adjacency and are unaffected.
 
-**Planner passes are not reads.** The degree pass of the planner (`exec.rs`, the loop over `node_count()`) and the seeks read the
-resident store directly and do not record open ends. A seek by property or label over a partial session is skipped in the same way
-it is skipped in partial runs today; the scan it falls back to is flagged `scan`.
+**Planner passes and strategy.** The degree pass and `multi_build` read adjacency of nodes unrelated to the outer rows, so they are
+not "no reads" and not simply skippable:
+
+- The **degree pass** (`exec.rs`, the loop over `node_count()`) reads the resident store directly and does not go through
+  `Adjacency`, so it records no open end. It only chooses a strategy (the cost gate `cost <= max_steps / 8`). Its result depends on
+  the resident sizes, which change from round to round, so **the strategy may switch between rounds**. A strategy never changes an
+  answer, only the steps; this is why `maxSteps` needs the rule of section 5.
+- **`multi_build`** (a multi-source `EXISTS`: one reverse BFS from all targets, its `reaches` bits shared by every outer row) reads
+  open ends unrelated to any one row and gives each row a bit that depends on all of them. It would be tainted wholesale. The
+  decision: **`EXISTS` on a store that has open ends runs the per-row path**, so a row's taint is its own. The shared search is
+  used only when `has_open_ends()` of the run's store is false (the overlay has resolved every node it may read). The strategy
+  gates on `edge_count` (the shared-search limit `2 * edge_count`, the first-k gate) are as above: a function of the resident set,
+  never of the answer. The cost is that a query with `EXISTS` and a large resident part is slower on a partial session than on a
+  full one; step 8e measures it.
+- A seek by property or label over a partial session is skipped as it is in partial runs today; the scan it falls back to is flagged
+  `scan`.
 
 ## 3. Where the loaded blocks go: a query-local overlay
 
 **Decision (recommended):** the blocks of a query form an **overlay** beside the session's members for the duration of the request,
 and are discarded with it. Promotion to members is a separate explicit step.
 
-How it reads. The run's store is the session's members plus the overlay, indexed with the overlay's nodes after the members, all
-ordered by id (section 4). A member's adjacency is its internal edges plus those of its boundary entries whose far end is
-resident in the overlay; a block that contradicts the session's boundary entry of a member is `blockMismatch` (as step 4: a block
-that states the adjacency of a member must equal the session's). The overlay is built from the blocks of the request, certified by
-the step 1 contract; the engine keeps it only for the run.
+What `edges_of` returns. The session (ADR 0043 sections 2 and 3) holds, per member, every **boundary edge as an entry with its far
+end's id**: `{edge, kind, source, target, member, direction, end, other, weight?}`, with `end` one of `stub`, `unresolved` or `noTarget`
+(`crates/runtime/src/scope.rs`), and the stubs as nodes with id, kind, label and parent but with the adjacency `notLoaded`. The counts
+are derived from those entries. Not held: the properties of a boundary edge beyond kind and weight (property demand), and any edge
+between two stubs. So, on the run's store (members, stubs and overlay together):
+
+- **A member** returns its internal edges plus **all** its boundary entries whose end is `stub`; the far end is the stub node. The
+  member is complete: it is **not** an open end, whatever its boundary count. An entry whose end is `unresolved` or `noTarget` is a
+  certified dangling edge (not a node the walk can reach) and is excluded as an unresolved edge is today.
+- **A stub** that no block has resolved is an **open end**: its `edges_of` returns exactly the boundary entries that name it (the
+  edges to members), and `open_end` is true. A walk may arrive at it and match its kind and label; it cannot leave it.
+- **A stub after its block loaded** is resolved: its adjacency is the block's, which must contain every boundary entry that names it
+  and no member edge that the session lacks (`blockMismatch` otherwise, as step 4). The block's far ends that are not members
+  become stubs of the overlay (open) or are already resolved.
+- **An edge between two stubs** is not in the session. It exists only in the block of one of them, and appears when that block is
+  loaded. Before that, the walk cannot see it, which is the open end.
+
+The run's store is the session's members, its stubs and the overlay's nodes, all ordered by id (section 4). The overlay is built from
+the blocks of the request, certified by the step 1 contract; the engine keeps it only for the run.
 
 **Why not members.**
 
@@ -133,7 +180,13 @@ the step 1 contract; the engine keeps it only for the run.
 second there is the promotion: the host, after an answer it wants to keep, calls `expandScope` with the blocks it already holds
 (`at`: the ids; no further round, because the blocks are complete for what is named). The expansion is the step 4 and step 6 path
 unchanged: patch, revision, pinned `at`, eviction under the budget. `queryWith(..., {retain: true})` is only that call after the
-answer. Both together are therefore offered, one by default and one explicit; the engine has a single new mechanism.
+answer. Both together are therefore offered, one by default and one explicit; the engine has a single new mechanism. What `retain`
+means for the answer: **the answer is already given and is never changed by it.** If the budget of step 6 refuses the promotion, the
+answer stays valid and the result reports the retention as failed (`retained: false`, with the refusal). If the store revision moved
+meanwhile the promotion is `stale` (as any expansion) and is reported the same way, without a restart of the query. A successful
+promotion only **shrinks the overlay of the next query**: nodes that are members need no block. Who holds the blocks: the host loop
+holds them (it passes all of them every round). In Split mode the replica is sent the blocks every round, and the replica's own host
+loop is the one that keeps them for a promotion.
 
 **Pinning and eviction during a query.** None: the overlay is not evictable and no member is evicted by a read. The overlay has its
 own size bound (section 5). Members are never removed under a running query because the query is one request over one session
@@ -157,7 +210,8 @@ and complete for what they state:
 3. **No parallelism** enters: the query layer is synchronous and single-threaded; thread count does not exist for it.
 
 **Rows.** Node indices of the run are assigned in **id order over members and overlay together**, so the scan order and the order of
-expansions (edges in order of their ids, as the store contract says) are functions of ids, not of arrival. Then:
+expansions (edges in order of their ids, as the store contract says) are functions of ids, not of arrival. The merge of the members
+and the overlay by id costs `O(resident)` per round, on top of the run. Then:
 
 - *With `ORDER BY`* on a total key (ties broken by the query): the rows equal the full graph's, in order.
 - *Without `ORDER BY`*: the rows equal the full graph's **as a multiset**. Their order is deterministic for one resident set, and the
@@ -218,33 +272,59 @@ scope session answer of an old-style request (without `demand`), so existing ans
 `demand` option keep today's behaviour (members only, `reason: "scope"`); the structure demand is **opt-in** through the request
 (`demand: {structure: true, ...}`), so no existing caller changes meaning.
 
+**`maxSteps` under an open frontier.** Work is **not monotone in the graph**: a `LIMIT` stops early once enough rows exist, an
+`EXISTS` stops at its first match, and the strategy switches with the resident sizes (section 2). A run on the resident part may
+hit `maxSteps` where the same query on the full graph, or on a larger resident set, finishes in a few steps (a block that
+satisfies the `LIMIT` is not loaded yet). So a `maxSteps` stop in round `k` on a run that **read open ends** is never presented as
+"the full run would also exceed". The core does one of two things: it demands the open ends the run read before the stop (when
+there are some and a demand is within the bounds), and repeats; or, when it cannot, it answers `{ok: false, error: "frontier",
+reason: "work"}` with `undetermined: true`: the budget was spent on a part, and nothing is said of the whole. Only a `maxSteps`
+stop of a run that read **no** open end is the `maxSteps` error of ADR 0021.
+
 `overBudget: "answer"` (ADR 0021) keeps its meaning for `maxSteps`: rows found at the step limit and `truncated`. On a scope session
 it also carries the completeness record, and the two flags are independent.
 
 ## 6. Semantics over a partial frontier
 
 The rule: **a partial answer is never presented as complete, and a result that cannot be given meaning on partial data is not given.**
-Each plan is classified by its operators (the lowered plan is available, as for `demand::analyze`); the first match wins.
+Each plan is classified by its operators (the lowered plan is available, as for `demand::analyze`); the **first match wins, in the
+order of the table**, so the negative rows come before the positive pattern.
 
 | Construct | While the frontier is open | After the demand is answered | Partial answer allowed |
 |---|---|---|---|
-| Positive pattern: `MATCH`, `WHERE` without negation, var-length, `DISTINCT`, projection | each row found is a true row; rows may be missing | exact | **subset** |
-| `LIMIT k` with no `ORDER BY` over such a pattern | if `k` rows were found, they are a valid answer: **no demand**; fewer than `k`: demand the open ends | exact (any `k` rows) | subset |
+| `OPTIONAL MATCH` | a null row from an empty optional match is **not in the full answer** if the match exists beyond the frontier: absence, as `NOT EXISTS`; a row that found a match is true | demands the open ends the optional pattern read | **no**, unless every open end it read was resolved |
+| `EXISTS { }` false, and every `NOT EXISTS`, `NOT`, `<>` against an aggregate | **absence is what incompleteness destroys**; false is tainted when the subquery read an open end | demands those open ends | **no** |
+| `SKIP k` | the first `k` rows of a subset are not the first `k` rows of the answer | demands every open end the pattern can reach | **no** |
 | `ORDER BY ... LIMIT k` | the top `k` of a subset is not the top `k` | demands every open end the pattern can reach (bounded by the pattern, `maxHops`, `maxDemand`) | **no** |
-| `count(x)`, `count(DISTINCT x)` | a lower bound | exact | **lowerBound** (`lowerBound: true`) |
 | `sum`, `avg`, `min`, `max`, `collect` | meaningless as a bound | demands the open ends | **no** |
 | `shortestPath` / `allShortestPaths` | the length found is an **upper bound**; a shorter path may pass an open end | demands per the rule below | **no**: only a found path with the rule satisfied is exact; otherwise refused |
+| `count(x)`, `count(DISTINCT x)`, a degree, `size((n)-->())`, a pattern comprehension, `count { }` in value position | a **lower bound** (a value of that class, below) | exact | **lowerBound** (`lowerBound: true`) |
+| `LIMIT k` with no `ORDER BY` over a positive pattern | if `k` rows were found, they are a valid answer: **no demand**; fewer than `k`: demand the open ends | exact (any `k` rows) | subset |
+| `ORDER BY` without `LIMIT` over a positive pattern | the rows found, sorted, are a sorted subset: sorting does not break the class | exact | subset |
+| Positive pattern: `MATCH`, `WHERE` without negation, var-length, `DISTINCT`, projection | each row found is a true row; rows may be missing | exact | **subset** |
 | `EXISTS { }` true | exact (found) | | |
-| `EXISTS { }` false, and every `NOT EXISTS`, `OPTIONAL MATCH` that found nothing, `NOT`, `<>` against an aggregate | **absence is what incompleteness destroys**; false is tainted when the subquery read an open end | demands those open ends | **no** |
 | `UNION` | each branch classified; the answer takes the weakest | | the weakest |
-| `UNWIND`, `WITH` | pass the class through; a `WITH ... LIMIT` or `WITH ... ORDER BY` is classified as the `LIMIT` rows above | | |
+| `UNWIND`, `WITH` | classified by the values they carry (below); a `WITH ... LIMIT` is the `LIMIT` row, a `WITH ... ORDER BY` the `ORDER BY` rows above | | |
 | Scan of a kind without an id anchor | ranges over members only | cannot be completed by demand | subset, reason `scan` |
+
+**Values carry their class.** The class is not a property of the clause that passes a value through. It is a **type of each value**:
+*exact*, *subset* (a collection that may miss elements) or *lower-bounded* (a number that may be too small). `WITH` and `UNWIND` do
+not "pass the class through"; they pass the values, and each value keeps its class. A lower-bounded value used **monotonically**
+(`>`, `>=`, `+` with an exact or lower-bounded value, `count` of it as a number) stays lower-bounded and, in a predicate, a result
+that is true stays true. Anything else uses it non-monotonically and is refused or demanded: `WITH count(*) AS c WHERE c = 0`,
+`WHERE c < 3`, `RETURN c = 0`, `<>`, `NOT c > 2`, an `IN`, any function of it. The same holds for every construct that produces a
+lower-bounded value: `count(*)` (aggregate), `size((n)-->())` and a degree expression, a pattern comprehension (a subset list, whose
+`size` is lower-bounded and whose `[0]` is not meaningful), and `count { }` in value position. A subset collection used in `size`,
+`IN` or `collect` is classified the same way. The classification is a function of the lowered plan: it follows each slot from the
+operation that binds it to the operations that read it, as `demand::analyze` does for properties.
 
 **Taint, not blanket refusal.** A result is tainted only if the run read an open end *that the result depended on*. A positive
 `EXISTS` that found its match did not depend on an unread branch; a `NOT EXISTS` that found nothing, while the subquery read an open
-end, did. The executor therefore carries one bit per evaluated decision (`read_open`), and a plan whose negative decisions are all
-untainted answers `complete: true` even on a session with stubs. This is also why a query that stays inside complete parts is complete
-(ADR 0043 section 5: the record is about what the answer read).
+end, did. The executor carries one bit per evaluated decision (`read_open`). It is set where `Run::adj_range` returns the open flag
+(section 1): the flag lives in `Adjacency` per node and direction, so a **later** read of an already loaded open node sets it
+again, which a wrapper at the store seam could not do. A plan whose negative decisions are all untainted answers `complete: true`
+even on a session with stubs. This is also why a query that stays inside complete parts is complete (ADR 0043 section 5: the record
+is about what the answer read).
 
 **`shortestPath` exactness rule.** Let the search expand from the start in BFS order, and let `d(s)` be the distance from the start
 at which an open node `s` was reached in the partial graph. If a path of length `L` is found, a shorter path (length `< L`) has to use
@@ -252,7 +332,13 @@ an unknown edge of some open node `s` and costs at least `d(s) + 1`. So the path
 `d(s) <= L - 2`** (for `allShortestPaths`, no open node has `d(s) <= L - 1`, since a path of equal length also counts). The demand
 is the open nodes with `d(s)` at or below that bound, in depth order; each round either lowers the bound's open set to empty or
 finds a shorter path. When no path is found, the answer "no path" is exact only if no open node was reached at all; otherwise it is
-demanded, up to `maxHops`. The rule is conservative (it ignores the other end's distance) and exact in the sense that it never
+demanded, up to `maxHops`. The argument, spelled out: a path shorter than `L` that is not in the partial graph must contain an edge the partial graph does not
+have, and every missing edge is incident to an open node (a resolved node has all its edges), so it contains **the first open node on
+that path**, reached from the start by edges the partial graph has. That node `s` is at a partial distance `d(s)` (from the `dist` map of
+`shortest_search`), and the rest of the path has at least one more edge, so its length is at least `d(s) + 1`. `d(s)` is exact for the first open
+node on the path, because the prefix before it is in the partial graph. Predicates on edge properties in `edge_fits` need the property
+demand of the edges first (section 2); until they are resident the search skips those edges, so the same rule applies after the
+properties are loaded. A zero-length path (`min 0`, `from == to`) reads no adjacency and is unaffected. The rule is conservative (it ignores the other end's distance) and exact in the sense that it never
 returns a path as shortest that is not. A bidirectional variant that also uses the distance from the target is an optimisation of
 the demand size, not of correctness (open question 5).
 
@@ -280,14 +366,22 @@ this ADR makes more questions answerable on a part, not all of them.
 
 ```
 {ok: false, error: "demand",
- demand: {blocks: [{on: "adjacency", ids, direction: "both", reach?: {hops, types?}}], columns?, rows?, round},
+ demand: {blocks: [{on: "adjacency", ids, direction: "both", reach?: {hops, direction?, types?, maxNodes?}}], columns?, rows?, round},
  demandSize, steps}
 ```
 
 `round` is the request's plus one. `reach` is an advisory **hint**: the run may read up to `hops` further levels from these ids
-(from the remaining bound of a var-length, or `maxHops`). The host may answer with the closure to that depth, as complete blocks
-for every node in it, in one store call (a recursive read); the engine accepts it as it accepts any larger answer, because every
-block is certified alone. It never changes semantics; it changes the number of rounds from `d + 1` to two.
+(from the remaining bound of a var-length, or `maxHops`), over `direction` (the pattern's: `out`, `in` or `both`) and `types` (the
+pattern's edge types), and `maxNodes` is a **cap on the size of the closure** the host should return (the engine's `maxDemand` and
+`maxOverlay` apply as always). What the host needs for it is **a recursive adjacency read bounded by hops, direction and type,
+returning complete blocks for every node of the closure, the last level included** (the engine reads the adjacency of a node at
+depth `hops - 1`, so the nodes at the last level need their blocks too, or the walk meets open ends again). The engine accepts the
+answer as it accepts any larger one, because every block is certified alone. It never changes semantics; it changes the number of
+rounds from `d + 1` to two, and to about three where a filter on an edge property needs its property round (section 2). With `*`
+the hops are `maxHops` (64): the closure is **close to the whole component**, which is why `maxNodes` exists and why the hint of an
+unbounded `*` is not given unless the host asked for it. The default `maxRounds` of 16 is **below 64**: an unhinted `*` stops at
+`maxRounds` with the stop answer of section 5 (`error: "frontier"`, `reason: "rounds"`, and with `allowPartial` the flagged subset),
+not with the full answer.
 
 **Refusals** are step 1's: `stale` (a block of another store revision; the loop repeats from round 0 at the new revision, ADR 0043
 section 7), `blockMismatch` (a block that lists an id but drops edges, counts that differ, a block that contradicts the session's
@@ -304,7 +398,8 @@ session.queryWith(text, loadBlocks, init?)   // init: params, limits, demand, al
 The loop repeats the request with all blocks so far (deduplicated by id set) and the demand's `round`, pins
 `expectedRevision` of the session at the first round so that the whole loop runs over one session revision (a refresh or an expansion
 meanwhile makes the next round `stale` and the loop restarts, bounded), and stops at `maxRounds` as the core does. The result is the
-query answer plus `rounds` and `loaded`. `retain: true` calls `expandScope` with the blocks the loop holds after a complete answer.
+query answer plus `rounds` and `loaded`. `retain: true` calls `expandScope` with the blocks the loop holds after a complete answer (what it means for a refusal, a `stale`
+revision and the next overlay is in section 3).
 It adds a `.d.ts` beside the module (CLAUDE.md).
 
 **Three deployment modes.** The operation is a pure function of request and session, like `openScope`, so:
@@ -317,7 +412,8 @@ It adds a `.d.ts` beside the module (CLAUDE.md).
 
 **Text path and value path.** The text path (`run`, the WASM ABI) parses all blocks again each round; the value path (`run_value`,
 in-process) does not. Both must give the same answers and the same demands (tested as in step 4). The `O(h^2)` block volume of
-section 1 is paid on the text path; the remedies, in order: a host that pads, the reach hint, a droppable validated-block cache (8f).
+section 1 is paid on the text path, and in WASM the blocks cross the module boundary as a copy **every round** (all blocks, not only
+the new ones); the measurement of section 9 includes that copy; the remedies, in order: a host that pads, the reach hint, a droppable validated-block cache (8f).
 
 ## 8. Visibility and the block contract
 
@@ -351,12 +447,14 @@ call to the rows.
   likely several hops (each module crossing may take two to four), so `d` of 6 to 12 is plausible: **level by level this does not fit
   at 100 ms a round**, and it is why the reach hint exists. With the hint and a host that answers the closure, `R` is 2 (one demand,
   one answer), or a few when the chain's depth exceeds the hint's cap.
-- `t_store`: the one figure in the repository is `benchmarks/results/storage-pg-jsonb-20261210.md`, a `loadScope` of depth 2 to 3 at
-  1M nodes in 2 to 5 ms on a developer machine, a machine under load, the store local (no network). It is a floor for a depth-`k`
-  read, not for a block of a hub, and says nothing of production.
+- `t_store`: the one figure in the repository is `benchmarks/results/storage-pg-jsonb-20261210.md` (findings 1 and 2): `loadScope`
+  with k = 2 through an overlay of depth 3 (the lateral form) takes **2.3 to 5.1 ms**, on the base tables 0.7 to 1.7 ms, at 1M nodes on
+  a developer machine under load, the store local (no network). It is a **local floor on an assumed schema** (the adapter's own
+  SQL, finding "the read has to be written per id"), for a depth-`k` read, not for a block of a hub, and says nothing of production.
 - `t_net`: unknown, and decisive for level-by-level (a round trip of 20 ms makes 12 rounds 240 ms before any work).
 - `t_parse + t_run`: the repeat. Step 8a measures it on the resident sizes of a chain and a fan-out, native and WASM, with the
-  engine's counted steps (`execute_counted`).
+  engine's counted steps (`execute_counted`), **and the copy of all blocks across the WASM boundary each round**, not only the
+  native run.
 
 **Gate.** No claim before a results file with machine, build, seed and revision exists (CLAUDE.md). The gate for building past 8a:
 (a) the engine-side cost of rounds on a 20-level chain and a fan-out graph, text and value path; (b) the store's per-round cost for
@@ -371,12 +469,12 @@ playground build when the protocol changes).
 
 | Stage | What | Tests beyond the common gates |
 |---|---|---|
-| 8a | The seam (`open_end`, `Frontier`), the overlay store, the `demand: {structure}` request and the demand answer on **expand and var-length expand over positive patterns**, on neighbourhood and subtree scopes, stateless and in a session. Engine-side measurement (section 9a). | **Equivalence oracle** and its companions, below |
-| 8b | Var-length with bounds, `LIMIT` early stop, the budgets (`maxRounds`, `maxDemand`, `maxOverlay`), the stop answer and `allowPartial` for the subset class | Stop at each bound gives the flagged answer, never `complete: true`; `LIMIT k` demands nothing once `k` rows exist and demands while fewer; `maxSteps` independent of the round split |
-| 8c | `count` as a lower bound; refusal of the "no" rows; the classification table as a function of the plan, with `EXPLAIN`-style output of the class | A table-driven test of every row of section 6 against the corpus: refused or flagged, never silent |
-| 8d | `shortestPath` and `allShortestPaths` with the exactness rule | Against an independent BFS on the full graph over random graphs: exact length, never a longer path as shortest; a graph where the shorter path goes through an open node at the bound; "no path" only when exact |
-| 8e | `EXISTS`, `NOT EXISTS`, `OPTIONAL MATCH` with taint; id seeks of non-members; certified absence by `missing` | Taint: a `NOT EXISTS` over an open end demands, over complete parts it answers `complete: true`; an unknown id is certified absent by the block, not guessed |
-| 8f | `queryWith` in `@arqlet/engine-client` (+ `.d.ts`), the reach hint, `retain`, the playground control, the droppable validated-block cache if 8a measured the need, the measured gate of section 9 | Loop tests as for `expandScopeWith`; `retain` equals `expandScope` with the same blocks; the three modes; a results file |
+| 8a | **The executor-side open flag**: `open_end` on the store, the flag per node and direction in `Adjacency`, checked at every `adj_range` use, the walk depth of a read, the `read_open` bit per decision, and `Frontier` (section 1). This is the main item of the stage: taint (8e) and `shortestPath` (8d) depend on it. With it: the overlay store, the `demand: {structure}` request and the demand answer on **expand and var-length expand over positive patterns**, on neighbourhood and subtree scopes, stateless and in a session; the `multi_build` and strategy rule of section 2 (`EXISTS` on open ends runs per row). Engine-side measurement (section 9a). | **Equivalence oracle** and its companions, below; the demand is the same for the cached and an uncached read of a node (a node read twice by two steps is demanded once, and tainted at both); the strategy switch changes no answer |
+| 8b | Var-length with bounds, `LIMIT` early stop, the budgets (`maxRounds`, `maxDemand`, `maxOverlay`), the stop answer and `allowPartial` for the subset class | Stop at each bound gives the flagged answer, never `complete: true`; `LIMIT k` demands nothing once `k` rows exist and demands while fewer; `maxSteps` independent of the round split; **a query that hits `maxSteps` on the resident part but completes in a few steps once a block that satisfies its `LIMIT` is loaded: the answer is the demand (or `undetermined`), never the `maxSteps` error** |
+| 8c | `count` as a lower bound; refusal of the "no" rows; the value classes of section 6; the classification table as a function of the plan, with `EXPLAIN`-style output of the class | A table-driven test of every row of section 6 against the corpus: refused or flagged, never silent; **oracles for the propagation of a lower bound through `WITH` aggregates (`WITH count(*) AS c WHERE c = 0`, `c > 0`, `RETURN c = 0`), for `SKIP`, for `OPTIONAL MATCH` (a null row that the full graph does not have), and for degree expressions (`size((n)-->())`, pattern comprehensions)** |
+| 8d | `shortestPath` and `allShortestPaths` with the exactness rule (on the `dist` map and the flag of 8a) | Against an independent BFS on the full graph over random graphs: exact length, never a longer path as shortest; a graph where the shorter path goes through an open node at the bound; "no path" only when exact |
+| 8e | `EXISTS`, `NOT EXISTS`, `OPTIONAL MATCH` with taint (the bit of 8a); id seeks of non-members; certified absence by `missing` | Taint: a `NOT EXISTS` over an open end demands, over complete parts it answers `complete: true`; an unknown id is certified absent by the block, not guessed; a multi-source `EXISTS` on a store with and without open ends gives the same rows |
+| 8f | `queryWith` in `@arqlet/engine-client` (+ `.d.ts`), the reach hint, `retain`, the playground control, the droppable validated-block cache if 8a measured the need, the measured gate of section 9 | Loop tests as for `expandScopeWith`; `retain` equals `expandScope` with the same blocks, and its refusal or a `stale` leaves the answer unchanged; **an interleaving test of property demand and structure demand (`Watching` layered with `Frontier`: a property of a node that arrives in round `r`, a filter on an edge property per hop)**; the three modes; a results file |
 
 **The equivalence oracle (8a, extended per stage).** Over random graphs with cycles, self-loops, parallel edges, containment and
 unresolved edges, random scopes (neighbourhood and subtree) and the supported cases of the corpus in `examples/cypher/` plus a
@@ -387,7 +485,10 @@ generated set of traversals:
 - With the block order shuffled, blocks padded with unasked nodes, the demand answered whole, one level per round, and one node per
   round; text path = value path.
 - **Minimality:** the union of the ids demanded over the rounds is a subset of the nodes the full-graph run reads (never a node the
-  query does not need), for monotone queries without `LIMIT`.
+  query does not need), for monotone queries without `LIMIT`. **Caveat:** the strategy of the run depends on the resident sizes
+  (section 2), so a strategy that reads more nodes than the full graph's would break the property while changing no answer. The oracle
+  compares the demand with the nodes read by the **per-row strategy** (which `EXISTS` on open ends already runs), and a failing case
+  is a strategy finding, not a wrong answer.
 - **Never silent:** for every query and every cut, either `complete: true` and the answer equals the full graph's, or `complete:
   false` and the rows are a subset (or the count a lower bound) of the full answer. No third outcome.
 - The session is **byte-identical** after the query: `export`, revision, layout version, change log (`changesSince` unchanged),
@@ -425,7 +526,8 @@ session unchanged, and **no row derived from a refused block**.
 - The query layer gains one optional seam method and an overlay store; the core stays synchronous, pure and without I/O.
 - Every query operation has a class (table of section 6) that is tested against a full session.
 - A query that stays inside complete parts is complete even on a session with stubs; callers that use `demand` see `complete: true`
-  more often than `reason: "scope"` allowed. Callers that do not pass it see no change.
+  for the queries that anchor and traverse, more often than `reason: "scope"` allowed. A **scan** of a kind never reaches
+  `complete: true` on a scope session (section 2). Callers that do not pass it see no change.
 - Block volume per round is the cost of statelessness; the three levers are listed in section 7.
 - Row order without `ORDER BY` is not promised to equal a full session's; `LIMIT` without `ORDER BY` returns any valid `k`.
 
