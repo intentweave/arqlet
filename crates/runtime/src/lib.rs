@@ -34,6 +34,7 @@ mod property_index;
 pub mod protocol;
 pub mod query;
 pub(crate) mod reads;
+pub mod scope;
 pub mod session;
 pub mod session_store;
 pub mod settle;
@@ -6773,6 +6774,7 @@ mod tests {
             source_bounded: None,
             full_graph: None,
             view_limit: None,
+            partial: None,
             structure: None,
             separate_cache: None,
             source_digest: None,

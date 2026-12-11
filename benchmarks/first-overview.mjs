@@ -66,7 +66,7 @@ console.log(JSON.stringify({
 const timed = async f => { const t = performance.now(); const r = await f(); return [Math.round((performance.now() - t) * 10) / 10, r]; };
 const line = (what, extra) => console.log(JSON.stringify({what, nodes, case: kind, load: os.loadavg()[0].toFixed(2), ...extra}));
 const summary = answer => ({shown: answer.overview.ids.length, total: answer.overview.cut?.total ?? answer.overview.ids.length,
-  collapsed: answer.overview.cut?.collapsed.length ?? 0, version: answer.overview.version});
+  collapsed: answer.overview.cut?.collapsed.length ?? 0, version: answer.overview.version, hint: answer.overview.hint});
 
 // One way to lay out: a function opening a fresh overview of the graph (and the follow-ups of that session).
 async function fresh() {

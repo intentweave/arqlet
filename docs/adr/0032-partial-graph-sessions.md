@@ -1,7 +1,7 @@
 # ADR 0032: Partial-graph sessions: scope, frontier, block loading, completeness
 
 Date: 2026-11-30.
-Status: proposed; direction agreed, building deferred (see the owner's position below; changed by the addendum of 2026-12-05: partial graphs are a goal, planned from 0.16). Provisional; nothing here is built. Issue #326 (milestone 0.14). Builds on
+Status: proposed; the detail reference for partial-graph sessions. **Decisions, the customer's questions, the demand protocol and what is built are in [ADR 0043](0043-partial-graph-sessions.md)**, which wins where the two differ; read it first. Building started in 0.16 (steps 1 to 4 of the ADR 0043 plan: `openScope`, a session on a scope, open ends in the scene, `expandScope`); the owner's position below (building deferred) is superseded by the addendum of 2026-12-05. Provisional. Issue #326 (milestone 0.14). Builds on
 [ADR 0031](0031-in-memory-graph-for-views.md) (the session as a cache per source; section 8 left "a partly loaded structure"
 open), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (primary store, change stream, S2 recovery, the demand
 protocol addendum), [ADR 0019](0019-engine-interface.md) (columnar data path, interned ids; decision 4 and the #262
@@ -496,3 +496,9 @@ This is decided in its own ADR, to be written (#446). Its contract grows from `G
    container of the missing id when the id's parent is known.
 3. The order of work: the adapter ADR first, then open ends in layout and scene, then expansion. Or open ends first, because
    they need no store changes.
+
+## Addendum (2026-12-11): step plan and step 1
+
+The order of work (open question 3 above), the step plan for #448 and the first built step (`openScope`, stubs and boundary edges
+from adjacency blocks) are in the addendum of 2026-12-11 of [ADR 0043](0043-partial-graph-sessions.md). Open question 3 is answered
+there: the store-free steps first (scope from blocks, then a session on a scope), open ends in layout and scene before expansion.

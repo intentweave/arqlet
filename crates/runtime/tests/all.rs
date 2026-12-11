@@ -138,6 +138,8 @@ mod neighbourhood;
 mod nested_edges_by_detour;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "open_ends.rs"]
+mod open_ends;
 #[path = "option_defaults.rs"]
 mod option_defaults;
 #[path = "organic_forces.rs"]
@@ -218,6 +220,12 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
+#[path = "scope.rs"]
+mod scope;
+#[path = "scope_expand.rs"]
+mod scope_expand;
+#[path = "scope_session.rs"]
+mod scope_session;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]
