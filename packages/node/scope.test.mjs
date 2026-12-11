@@ -2,12 +2,17 @@
 // `loadEngine`, with the reference adapter (`referenceBlocks`) as the host's `loadBlocks`. Both must answer the same.
 // The native cases need the native module (see index.test.mjs).
 import test from 'node:test';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {loadEngine, nativeAvailable, nativeLoadError} from './index.js';
 import {createSession} from '@arqlet/engine-client/session.js';
 
 const native = nativeAvailable();
 if (!native && (process.env.CI || process.env.ARQLET_REQUIRE_NATIVE)) throw nativeLoadError();
+// The WASM fallback needs the engine-client's WASM build (`apps/playground/build.sh` copies it); without it the cases skip,
+// as in index.test.mjs.
+const skipWasm = existsSync(join(import.meta.dirname, '../engine-client/arqlet.wasm')) ? false : 'no WASM build in packages/engine-client/';
 
 const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
 const graph = {
@@ -36,7 +41,7 @@ async function flow(engine) {
   }
 }
 
-test('scope methods on the WASM fallback open, read and expand', async () => {
+test('scope methods on the WASM fallback open, read and expand', {skip: skipWasm}, async () => {
   const engine = await loadEngine({engine: 'wasm'});
   assert.equal(engine.kind, 'wasm');
   const out = await flow(engine);
@@ -48,7 +53,7 @@ test('scope methods on the WASM fallback open, read and expand', async () => {
   assert.equal(out.last.complete, true);
 });
 
-test('scope methods on the native module answer as the WASM engine does', {skip: native ? false : 'no native module'}, async () => {
+test('scope methods on the native module answer as the WASM engine does', {skip: native ? skipWasm : 'no native module'}, async () => {
   const nativeEngine = await loadEngine({engine: 'native'});
   assert.equal(nativeEngine.kind, 'native');
   const wasm = await loadEngine({engine: 'wasm'});
