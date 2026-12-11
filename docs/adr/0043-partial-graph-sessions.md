@@ -151,6 +151,7 @@ engine → host:  an answer, or another demand with round + 1
   the resident part; a run that touched an incomplete part is discarded, never answered (as #278). The host loads, applies the
   blocks in one step, and sends the request again. This keeps the core synchronous and pure, and it is the same protocol in all
   three deployment modes.
+  Queries and traversals use this protocol over a query-local overlay: [ADR 0044](0044-scope-demand-queries.md) (proposed, #582).
 - **Demand unit (proposed here, as ADR 0032 proposed):** the engine names **adjacency of a node set**; a host may return a
   larger block (a subtree, a page) as long as it is complete for what was asked. Subtrees and ranges are storage and eviction
   units inside the session, not demand names. Reason: the engine knows only what the query needs; the host knows its store's cheap unit.
@@ -315,7 +316,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: steps 1, 2, 3, 4, 5a and 6 are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built", "Step 5a as built" and "Step 6 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1, 2, 3, 4, 5a and 6 are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built", "Step 5a as built" and "Step 6 as built"); the other steps are a plan (step 8 is designed in ADR 0044). Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -333,6 +334,7 @@ results file.
 | 5 (5a built: `subtree`) | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
 | 6 (built, refined) | **Eviction to stubs** within a budget (`budget: {nodes?, bytes?}` of `openScope`; refined in "Step 6 as built": distance from the anchors instead of least recently used, the declared scope pinned, `evictScope`), originally within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
 | 7 | **The host adapter for a real store** (PostgreSQL jsonb first, `benchmarks/results/storage-pg-jsonb-20261210.md`), the conformance suite of ADR 0042, and the three deployment modes' transport (backend loads and the browser asks it; browser-only loads in the page) | The conformance suite on the reference adapter and on the store; the round-trip cost per demand round measured on the machine and revision recorded |
+| 8 (proposed) | **Queries and traversals that demand their missing frontier and resume** (#582): the structure counterpart of the property demand on the `query` operation, over a query-local overlay of blocks, with budgets, a completeness record and the classification of what may be answered partially. Design and stages 8a to 8f in [ADR 0044](0044-scope-demand-queries.md) | The equivalence oracle (query on a partial session with demand = query on the full graph), block tampering, the session byte-identical after a query; measured before any latency claim (ADR 0044 section 9) |
 
 ### Step 1 as built
 
