@@ -663,13 +663,26 @@ export interface ResidentSession {
   overview?(request: EngineRequest, init?: {copy?: boolean}): EngineResponse | Promise<EngineResponse>;
 }
 
+/** Provisional (ADR 0041, decision 5, addendum): what `openSession` takes; see `createSession`'s `writes`. */
+export interface OpenSessionOptions {
+  writes?: 'copy' | 'inPlace';
+}
+
 /** Creates a session on an engine `run`, synchronous (`loadEngine`) or asynchronous (`workerRun`). */
 export function createSession(
   run: (Run | ((request: EngineRequest) => Promise<EngineResponse>)) & {
-    openSession?: () => ResidentSession | Promise<ResidentSession>;
+    openSession?: (options?: OpenSessionOptions) => ResidentSession | Promise<ResidentSession>;
   },
   init?: {
     onChange?: (snapshot: Snapshot) => void;
+    /**
+     * Provisional (ADR 0041, decision 5, addendum), resident sessions on the native engine (`@arqlet/node`): `'copy'` (default) a
+     * write builds beside the published revision, so readers never wait; `'inPlace'` a write takes the revision out and edits it in
+     * place when nobody else holds it (the cost of 0.14.1), and a read that arrives during the write waits until it publishes. Only
+     * for a session that nobody reads while it is written. When a reader holds the revision the write copies, so the answers are the
+     * same either way. The native engine's choice for this session alone; the WASM engine, a worker and the backend ignore it, and so does the second factory, `run.openSession()` taking no options (`createOverviewSession`, and the `openSession(): Promise<ResidentSession>` of `workerRun` and `httpRun`).
+     */
+    writes?: 'copy' | 'inPlace';
     /**
      * Provisional (ADR 0019): keep the snapshot in the engine. Requests carry only the change and answers bring the
      * scene; `snapshot` is then the session's state (revision, layout version, collapsed containers). `'auto'` (default):

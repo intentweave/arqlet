@@ -11,7 +11,13 @@ struct EngineSession(SharedSessionStore, u64);
 impl EngineSession {
     fn new() -> Self {
         let store = SharedSessionStore::with_limit(None);
-        let id = store.open();
+        // `WRITES=inPlace` opens the session with the per-session opt-in (ADR 0041, decision 5, addendum); the default is `copy`.
+        // (Left out of the source for the 0.14.1 build of this driver, whose store has no such option.)
+        let writes = match std::env::var("WRITES").as_deref() {
+            Ok("inPlace") => arqlet_runtime::shared_sessions::Writes::InPlace,
+            _ => arqlet_runtime::shared_sessions::Writes::Copy,
+        };
+        let id = store.open_with(writes);
         EngineSession(store, id)
     }
     fn run(&mut self, request: &str) -> String {
@@ -178,7 +184,7 @@ fn main() {
     let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}}}},\"layout\":\"defer\",\"scene\":false}}");
     println!(
         "{}",
-        json!({"measure": "environment", "nodes": nodes, "edges": edges, "reps": reps, "load": load(), "counters": instructions().is_some()})
+        json!({"measure": "environment", "writes": std::env::var("WRITES").unwrap_or_default(), "nodes": nodes, "edges": edges, "reps": reps, "load": load(), "counters": instructions().is_some()})
     );
     let mut s = EngineSession::new();
     if want("import") {
