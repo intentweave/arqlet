@@ -218,6 +218,8 @@ mod route_crossings;
 mod rows;
 #[path = "scope.rs"]
 mod scope;
+#[path = "scope_session.rs"]
+mod scope_session;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]

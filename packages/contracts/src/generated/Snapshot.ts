@@ -15,6 +15,7 @@ import type { LayoutOptions } from "./LayoutOptions";
 import type { LayoutStrategy } from "./LayoutStrategy";
 import type { OptimizationReport } from "./OptimizationReport";
 import type { Orientation } from "./Orientation";
+import type { PartialScope } from "./PartialScope";
 import type { PlacedLabel } from "./PlacedLabel";
 import type { Rect } from "./Rect";
 import type { ResolvedPort } from "./ResolvedPort";
@@ -91,7 +92,12 @@ fullGraph?: Graph | null,
 /**
  * Provisional (#349): the view limit the bounded import selected with (`source_bounded` only).
  */
-viewLimit?: number, geometryIssues: Array<GeometryIssue>, resolvedPorts: Array<ResolvedPort>, boundaryCrossings: Array<BoundaryCrossing>,
+viewLimit?: number,
+/**
+ * Provisional (#448, step 2): the scope this snapshot's session was opened on; set only by `export` of a scoped session and
+ * taken back out by `load`. Omitted when absent, so ordinary snapshots are unchanged.
+ */
+partial?: PartialScope, geometryIssues: Array<GeometryIssue>, resolvedPorts: Array<ResolvedPort>, boundaryCrossings: Array<BoundaryCrossing>,
 /**
  * The edges drawn as straight segments (the others are orthogonal). Empty when every edge is orthogonal.
  */

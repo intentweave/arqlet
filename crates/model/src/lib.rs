@@ -803,6 +803,33 @@ fn one() -> usize {
 fn is_one(value: &usize) -> bool {
     *value == 1
 }
+/// Provisional (#448, ADR 0043, step 2): what a session over a scope of a larger graph knows about the part it does not hold.
+/// It lives beside the canonical graph, never in it: the members are the graph, the stubs and the boundary edges are not
+/// nodes and not edges. A snapshot carries it only when a session exports (`export`), so that a replica restored from it
+/// (`load`) knows it is partial. Absent for every ordinary snapshot, so their serialized form is unchanged.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PartialScope {
+    /// The scope as the store was asked for it (canonical form).
+    #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+    pub scope: serde_json::Value,
+    /// The canonical text of the scope (its cache key until the digest of ADR 0032 section 1 exists).
+    pub scope_key: String,
+    /// The store revision the blocks were read at.
+    #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+    pub store_revision: serde_json::Value,
+    /// The nodes outside the scope whose identity is known (`openScope`'s `stubs`).
+    #[cfg_attr(feature = "ts", ts(type = "Array<unknown>"))]
+    pub stubs: Vec<serde_json::Value>,
+    /// The edges with exactly one member end (`openScope`'s `boundary`): never resolved edges.
+    #[cfg_attr(feature = "ts", ts(type = "Array<unknown>"))]
+    pub boundary: Vec<serde_json::Value>,
+    /// The members whose true parent is a stub (`openScope`'s `reparented`).
+    #[cfg_attr(feature = "ts", ts(type = "Array<unknown>"))]
+    pub reparented: Vec<serde_json::Value>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -890,6 +917,11 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub view_limit: Option<usize>,
+    /// Provisional (#448, step 2): the scope this snapshot's session was opened on; set only by `export` of a scoped session and
+    /// taken back out by `load`. Omitted when absent, so ordinary snapshots are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub partial: Option<std::sync::Arc<PartialScope>>,
     /// Provisional (ADR 0019): the source graph as the view structures it (groups, communities, rests), kept with the
     /// snapshot so that the next view of the same source and the same structure options does not compute it again. Never
     /// serialized: a loaded snapshot computes it on first use.
