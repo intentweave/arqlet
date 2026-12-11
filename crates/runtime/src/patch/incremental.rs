@@ -273,7 +273,10 @@ pub(crate) fn apply(
     }
     phases::time("apply.edit", || {
         g.nodes.extend(patch.nodes.iter().cloned());
-        g.edges.extend(new_edges.iter().map(|e| (*e).clone()));
+        // An empty extension still copies a list another revision holds (`SharedVec`), the whole edge list of the graph (#551).
+        if !new_edges.is_empty() {
+            g.edges.extend(new_edges.iter().map(|e| (*e).clone()));
+        }
     });
     let touches_memberships = patch.memberships.is_some() || !patch.remove_memberships.is_empty();
     g.memberships = super::patched_memberships(&g.memberships, patch)?;
@@ -1238,6 +1241,27 @@ pub(crate) mod tests {
             _ => panic!("one path refuses, the other does not: {fast:?} {whole:?}"),
         }
         fast
+    }
+
+    /// #551: a patch that adds no edge does not copy the edge list a revision still holds (an empty `extend` of a `SharedVec` did).
+    #[test]
+    fn a_patch_without_new_edges_shares_the_edge_list() {
+        let s = start();
+        let base = base_of(&s).expect("a base");
+        let kept = base.source.edges.clone();
+        let applied = apply(&s, &base, &patch_of(symbols("d0/f0", "ps", 3, 0)))
+            .unwrap()
+            .expect("applied");
+        assert_eq!(applied.source.nodes.len(), base.source.nodes.len() + 3);
+        assert!(applied.source.edges.ptr_eq(&kept));
+        let applied = apply(
+            &s,
+            &base,
+            &patch_of(json!({"changeNodes": [{"id": "d0/f0/s1", "label": "changed"}]})),
+        )
+        .unwrap()
+        .expect("applied");
+        assert!(applied.source.edges.ptr_eq(&kept));
     }
 
     #[test]
