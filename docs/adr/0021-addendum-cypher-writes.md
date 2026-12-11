@@ -1,7 +1,7 @@
 # ADR 0021 addendum: Cypher writes, the supported subset and what is open
 
 Date: 2026-12-10.
-Status: **Proposed**; scope frozen at what is built on 2026-12-11 (see the note at the end of section 11) (provisional; issues #288 and #357, milestone 0.16). Addendum to [ADR 0021](0021-cypher-query-layer.md), which
+Status: **Proposed**; scope frozen at what is built on 2026-12-11 (see the note at the end of section 11) (provisional; issues #288 and #357, milestone "Cypher writes (parked)"). Addendum to [ADR 0021](0021-cypher-query-layer.md), which
 made the query layer read-only. This addendum is the one place that states the *subset* of the write clauses, its mapping to the
 engine's patch and payload, its semantics, and which parts are built. The design and the measurements are in
 [ADR 0039](0039-cypher-writes-write-through.md) (write-through, step 1 as built); this text does not repeat them and does not
