@@ -834,6 +834,17 @@ pub struct PartialScope {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, type = "Array<unknown>"))]
     pub expansions: Vec<serde_json::Value>,
+    /// Provisional (#448, step 6): the memory budget of the session, `{nodes?, bytes?}` (`openScope` with `open: true` and
+    /// `budget`). Omitted when the session has none, so a scope without a budget serializes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "unknown"))]
+    pub budget: Option<serde_json::Value>,
+    /// Provisional (#448, step 6): the evictions the session took (`evictScope`, or an expansion that made room), in order,
+    /// each `{ids, reason}` with `ids` the members that became stubs again and `reason` `"budget"` or `"explicit"`. Omitted
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "Array<unknown>"))]
+    pub evictions: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -837,3 +837,134 @@ fn a_deep_chain_takes_a_round_per_level() {
     assert_eq!(d["rounds"], 5);
     assert_eq!(ids(&snapshot_graph(&mut d_s)["nodes"]).len(), 5);
 }
+
+// ---- #573: the follow-ups of the review of subtree scopes ----
+
+/// The blocks the reference adapter answers for one demand with `children: true`.
+fn blocks_for(g: &Value, ids: &[&str]) -> Vec<Value> {
+    let loaded = call(json!({"op": "referenceBlocks", "graph": g, "revision": 7,
+        "demands": [{"on": "adjacency", "ids": ids, "direction": "both", "children": true}]}));
+    loaded["blocks"].as_array().unwrap().clone()
+}
+
+/// The stateless `openScope` of a subtree with the blocks given: the refusal of a torn set, whatever the rounds.
+fn open_with(scope: &Value, blocks: &[Value]) -> Value {
+    call(json!({"op": "openScope", "scope": scope, "revision": 7, "blocks": blocks, "round": 3}))
+}
+
+#[test]
+fn blocks_that_disagree_on_the_children_of_an_id_are_refused() {
+    let g = graph();
+    let a = blocks_for(&g, &["mod1"]).remove(0);
+    // A second block of the same id that is complete in itself but lists one child fewer (f2 is neither listed nor carried).
+    let mut b = a.clone();
+    b["children"]["mod1"] = json!(["f1"]);
+    b["childCounts"]["mod1"] = json!(1);
+    b["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|n| n["id"] != "f2");
+    let r = open_with(&scope("mod1", None), &[a, b]);
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("children of node mod1"),
+        "{r}"
+    );
+}
+
+#[test]
+fn a_child_that_is_also_declared_missing_is_refused() {
+    let g = graph();
+    let mut a = blocks_for(&g, &["mod1"]).remove(0);
+    a["missing"].as_array_mut().unwrap().push(json!("f1"));
+    let r = open_with(&scope("mod1", None), &[a]);
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    assert!(
+        r["message"].as_str().unwrap().contains("declared missing"),
+        "{r}"
+    );
+}
+
+/// A node another block carries names a parent whose children the store certified without it.
+#[test]
+fn a_child_another_block_carries_but_the_parent_does_not_list_is_refused() {
+    let g = graph();
+    let a = blocks_for(&g, &["mod1"]).remove(0);
+    // A block for `y` that also carries a node `f9` under mod1 (with its parent chain), which mod1's list lacks.
+    let mut b = blocks_for(&g, &["y"]).remove(0);
+    let nodes = b["nodes"].as_array_mut().unwrap();
+    for n in [
+        json!({"id": "org", "kind": "k", "label": "org"}),
+        json!({"id": "app", "kind": "k", "label": "app", "parentId": "org"}),
+        json!({"id": "mod1", "kind": "k", "label": "mod1", "parentId": "app"}),
+        json!({"id": "f9", "kind": "k", "label": "f9", "parentId": "mod1"}),
+    ] {
+        if !nodes.iter().any(|x| x["id"] == n["id"]) {
+            nodes.push(n);
+        }
+    }
+    let r = open_with(&scope("mod1", None), &[a, b]);
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    let m = r["message"].as_str().unwrap();
+    assert!(m.contains("f9") && m.contains("mod1"), "{r}");
+}
+
+/// A parent cycle among the nodes of a level below the root never ends: refused, with nothing applied to a session.
+#[test]
+fn a_parent_cycle_inside_a_subtree_is_refused() {
+    let g = graph();
+    // The second level's block gives f2 and g1 as each other's parents.
+    let first = blocks_for(&g, &["mod1"]).remove(0);
+    let mut second = blocks_for(&g, &["f2"]).remove(0);
+    for n in second["nodes"].as_array_mut().unwrap() {
+        match n["id"].as_str().unwrap() {
+            "f2" => n["parentId"] = json!("g1"),
+            "g1" => n["parentId"] = json!("f2"),
+            _ => {}
+        }
+    }
+    let r = open_with(&scope("mod1", None), &[first, second.clone()]);
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("cycle"), "{r}");
+    // On a session (an expansion) the same block leaves it unchanged.
+    let (mut s, _) = open(&g, &scope("app", Some(1)), json!({}));
+    let before = s.run_value(&json!({"op": "export"}));
+    let r =
+        s.run_value(&json!({"op": "expandScope", "at": ["f2"], "blocks": [second], "round": 3}));
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    assert_eq!(s.run_value(&json!({"op": "export"})), before);
+}
+
+/// `depth` and `moreDepth` are read as `u64` and capped, so that a 32-bit build (WASM) answers as a 64-bit one.
+#[test]
+fn depth_is_capped_the_same_on_every_platform() {
+    let g = graph();
+    let huge = 1u64 << 40;
+    let r = call(
+        json!({"op": "openScope", "scope": {"kind": "subtree", "root": "app", "depth": huge}, "revision": 7}),
+    );
+    assert_eq!(r["error"], "scope", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("limit"), "{r}");
+    // At the limit the scope is read (and asks for blocks).
+    let r = call(
+        json!({"op": "openScope", "scope": {"kind": "subtree", "root": "app", "depth": 65_536}, "revision": 7}),
+    );
+    assert_eq!(r["error"], "demand", "{r}");
+    let (mut s, _) = open(&g, &scope("app", Some(1)), json!({}));
+    for request in [
+        json!({"op": "expandScope", "depth": huge}),
+        json!({"op": "expandScope", "moreDepth": huge}),
+        json!({"op": "expandScope", "moreDepth": 65_536}),
+        json!({"op": "expandScope", "at": ["mod1"], "depth": u64::MAX}),
+    ] {
+        let r = s.run_value(&request);
+        assert_eq!(r["error"], "scope", "{request}: {r}");
+        assert!(
+            r["message"].as_str().unwrap().contains("limit"),
+            "{request}: {r}"
+        );
+    }
+}

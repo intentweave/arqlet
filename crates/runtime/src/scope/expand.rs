@@ -18,6 +18,14 @@ pub(crate) struct Expanded {
     pub edges: Vec<Edge>,
     /// Members of the session whose true parent became a member: `(id, parentId)`.
     pub reparent: Vec<(String, String)>,
+    /// The nodes the request expanded from (resolved ids; empty for an eviction alone).
+    pub at: Vec<String>,
+    /// Step 6: the members of the session that go back to stubs (the eviction merged into this change), sorted.
+    pub remove: Vec<String>,
+    /// Step 6: members that stay whose parent is among `remove`; they go to the top (the stub is their parent now).
+    pub orphan: Vec<String>,
+    /// Step 6: the sizes after the change, when a budget or an eviction measured them.
+    pub size: Option<super::evict::Sizes>,
 }
 
 pub(crate) enum Outcome {
@@ -146,11 +154,15 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
     let whole = |key: &str| -> Result<Option<usize>, Value> {
         match v.get(key) {
             None | Some(Value::Null) => Ok(None),
-            Some(x) => x
-                .as_u64()
-                .and_then(|x| usize::try_from(x).ok())
-                .map(Some)
-                .ok_or_else(|| bad(&format!("{key} must be a whole number"))),
+            Some(x) => {
+                let x = x
+                    .as_u64()
+                    .ok_or_else(|| bad(&format!("{key} must be a whole number")))?;
+                if x > MAX_DEPTH {
+                    return Err(bad(&format!("{key} over the limit of {MAX_DEPTH}")));
+                }
+                Ok(Some(x as usize))
+            }
         }
     };
     if let Some(more) = whole("moreDepth")? {
@@ -163,9 +175,12 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
                 "the subtree scope has no depth limit: nothing to extend",
             ));
         };
+        if (depth as u64).saturating_add(more as u64) > MAX_DEPTH {
+            return Err(bad(&format!("depth over the limit of {MAX_DEPTH}")));
+        }
         return Ok(Request {
             at: vec![declared.root.clone()],
-            hops: depth.saturating_add(more),
+            hops: depth + more,
             subtree: true,
             direction: Direction::Both,
             edge_types: None,
@@ -693,6 +708,10 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             .filter(|e| !known_edges.contains(e.id.as_str()))
             .collect(),
         reparent,
+        at: req.at.clone(),
+        remove: Vec::new(),
+        orphan: Vec::new(),
+        size: None,
     })))
 }
 

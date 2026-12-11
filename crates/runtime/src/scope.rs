@@ -18,10 +18,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod evict;
 pub(crate) mod expand;
 
 /// The most hops a neighbourhood scope may have.
 pub const MAX_HOPS: u64 = 16;
+/// The most levels a subtree scope may reach below its root (`depth`, `moreDepth`): the same limit on every platform, as `MAX_HOPS`
+/// is for hops (a `usize` is 32 bits in WASM, so a depth above 2^32 must not be read differently there; a host that wants the
+/// whole tree leaves `depth` out). A tree this deep takes a round per level (the host caps the rounds).
+pub const MAX_DEPTH: u64 = 65_536;
 /// The most node ids one demand may name unless the request says otherwise (`maxDemand`); a larger one loads nothing.
 pub const DEFAULT_MAX_DEMAND: usize = 10_000;
 
@@ -101,11 +106,15 @@ fn parse_scope(scope: &Value) -> Result<Scope, Value> {
                 .ok_or_else(|| bad("a subtree scope needs a root (a node id)"))?;
             let depth = match scope.get("depth") {
                 None | Some(Value::Null) => None,
-                Some(d) => Some(
-                    d.as_u64()
-                        .and_then(|d| usize::try_from(d).ok())
-                        .ok_or_else(|| bad("depth must be a whole number"))?,
-                ),
+                Some(d) => {
+                    let d = d
+                        .as_u64()
+                        .ok_or_else(|| bad("depth must be a whole number"))?;
+                    if d > MAX_DEPTH {
+                        return Err(bad(&format!("depth over the limit of {MAX_DEPTH}")));
+                    }
+                    Some(d as usize)
+                }
             };
             Ok(Scope::Subtree(Subtree {
                 root: root.to_string(),
@@ -303,6 +312,13 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 format!("children listed for {id}, which has no childCounts"),
             ));
         }
+        // The block's nodes by parent, once (not a search of every node for every id with a count).
+        let mut by_parent: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for n in &b.nodes {
+            if let Some(p) = n.parent_id.as_deref() {
+                by_parent.entry(p).or_default().push(n.id.as_str());
+            }
+        }
         let mut child_sets: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
         for (id, count) in &b.child_counts {
             if !ids.contains(id.as_str()) || !block_nodes.contains_key(id.as_str()) {
@@ -335,17 +351,13 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                     }
                 }
             }
-            if let Some(n) = b
-                .nodes
-                .iter()
-                .find(|n| n.parent_id.as_deref() == Some(id.as_str()) && !set.contains(&n.id))
+            if let Some(n) = by_parent
+                .get(id.as_str())
+                .and_then(|l| l.iter().find(|n| !set.contains(**n)))
             {
                 return Err(mismatch(
                     i,
-                    format!(
-                        "node {} has parent {id}, which does not list it as a child",
-                        n.id
-                    ),
+                    format!("node {n} has parent {id}, which does not list it as a child"),
                 ));
             }
             child_sets.insert(id.as_str(), set);
@@ -922,6 +934,8 @@ pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
         boundary: list("boundary")?,
         reparented: list("reparented")?,
         expansions: Vec::new(),
+        budget: None,
+        evictions: Vec::new(),
     })
 }
 
@@ -954,6 +968,18 @@ pub(crate) fn boundary_ends(p: &PartialScope) -> Vec<arqlet_scene::open_ends::Bo
         .collect()
 }
 
+const EVICTIONS_SHAPE: &str =
+    "load: partial.evictions entries must be objects with an `ids` array of strings and a `reason`";
+
+fn evictions_shaped(list: &[Value]) -> bool {
+    list.iter().all(|e| {
+        e["reason"].is_string()
+            && e["ids"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().all(Value::is_string))
+    })
+}
+
 /// The shapes of a snapshot's `partial` that deserialization alone would refuse with a message about a struct (or accept, a
 /// null `storeRevision`): checked on the snapshot's JSON before it is read into its type.
 pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
@@ -981,6 +1007,14 @@ pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
             );
         }
     }
+    if let Some(b) = r.get("budget").filter(|x| !x.is_null()) {
+        evict::parse_budget(b).map_err(|m| format!("load: partial.budget: {m}"))?;
+    }
+    if let Some(list) = r.get("evictions").filter(|x| !x.is_null()) {
+        if !list.as_array().is_some_and(|l| evictions_shaped(l)) {
+            return Err(EVICTIONS_SHAPE.into());
+        }
+    }
     Ok(())
 }
 
@@ -989,6 +1023,12 @@ pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
 pub(crate) fn validate_partial(p: &PartialScope, graph: &Graph) -> Result<(), String> {
     if p.store_revision.is_null() {
         return Err("load: partial.storeRevision is missing or null".into());
+    }
+    if let Some(b) = &p.budget {
+        evict::parse_budget(b).map_err(|m| format!("load: partial.budget: {m}"))?;
+    }
+    if !evictions_shaped(&p.evictions) {
+        return Err(EVICTIONS_SHAPE.into());
     }
     let mut stub_ids = BTreeSet::new();
     for stub in &p.stubs {
