@@ -14,7 +14,7 @@ interleaved (before, after, before, after, ...) for every thread count and round
 1. The containers of a level are independent (see below), and the runtime already arranged them with `parallel_map` (`crates/runtime/src/overview.rs`,
    `lay_out`, and `arrange_level` with a work budget). `threads` already reached it from a lens view and from a session. So no new parallel path was needed.
 2. Why `threads: 4` did not help: the many-body force (`QuadTree::force`, crates/layout/src/organic.rs) allocated a `Vec` for its stack for every
-   point and every tick, and the quadtree grew its cell vector the same way. The arrangement spent a large part of its time in the system allocator
+   point and every tick (the quadtree's cell vector still grows per build; this change does not touch it). The arrangement spent a large part of its time in the system allocator
    (a sample of the 4-thread run: most of the time in `force`, `realloc` and `free`), and the allocator serializes the threads. At 40k nodes the
    before build used 11 s of CPU for 3 s of wall at 4 threads (2.7 s of CPU at 1 thread), for the same instruction count.
 3. The change: `QuadTree::force_with` takes the walk's stack from the caller, who keeps one per tick. The result is bit for bit the same
@@ -50,8 +50,8 @@ CPU time (user seconds) at 4 threads, 40k: before 11.1, after 2.8; 180k: before 
 Reading:
 - Single thread: the instruction count falls by 38 % at every size (50.5 to 31.0, 227.3 to 139.9, 1,261.8 to 777.2 billion), and the wall time at 40k by 39 %.
 - Four threads: 40k 3,070 to 828 ms (3.7 times faster than before at 4 threads, 1.8 times faster than the after build at 1 thread); 180k 23.1 to 4.6 s
-  (about 5 times; against the after build at 1 thread, 10.7 s in the round at load 18, about 2.3 times; the other 1-thread after run, 22.8 s, ran at load 14 to 21 and is
-  not a fair base). Before the change, more threads were slower than one thread at 40k (3.1 s and 5.3 s against 2.4 s) and no faster at 180k.
+  (about 5 times). Against the after build at 1 thread the gain is uncertain: the median of its two runs is 16.7 s (3.7 times), the
+  best run 10.7 s (load 18, 2.3 times), the other 22.8 s (load 14 to 21); a fair 1-thread base needs an idle machine. Before the change, more threads were slower than one thread at 40k (3.1 s and 5.3 s against 2.4 s) and no faster at 180k.
 - Eight threads are not faster than four on this machine (4 performance and 4 efficiency cores, shared with other jobs).
 - 1M: the after build is 1.65 times faster at one thread (instructions) but shows no gain from four threads (37.3 s against 36.7 s) with 2.4 times the CPU time. This is
   not explained: the machine was loaded (load 8.8 in the 4-thread run), and one run per cell was made. The 1M figures are single runs; treat them as a finding, not a result.
@@ -66,6 +66,6 @@ Reading:
 - `overview_digest::answers_equal_the_stored_digests_of_the_engine_before_the_index` unchanged (no digest file changed).
 - Default fingerprints: `fingerprint_compare.py` of `fingerprints-20261210-default-0.15.0.jsonl` against a release `bench` run of the 15 views at threads 1 and 4:
   15 of 15 identical (including layerweave-code at 2778/8235, the local dataset of that file).
-- Platform parity (`tools/platform-parity.mjs --node`, native, WASM and Node module built with `--features query`, `--profile fast`): see the CHANGELOG entry for the result.
+- Platform parity (`tools/platform-parity.mjs --node`, native, WASM and Node module built with `--features query`, `--profile fast`): 89 of 89 requests identical between native and WASM, and the Node module equal to WASM byte for byte (macOS arm64 only).
 
 Not measured: instructions retired are of the whole Node process, including the construction of the synthetic graph and the JSON of the answer; the same in both builds.

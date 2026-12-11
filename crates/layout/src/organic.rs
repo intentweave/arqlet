@@ -1147,6 +1147,7 @@ impl QuadTree {
 
     /// The repulsion on point `i`: `strength · count / l²` along the direction to the cell (a negative strength repels). A
     /// cell counts as one body while its side is less than 0.9 of its distance (d3's θ) and it does not hold the point.
+    #[cfg(test)]
     pub(crate) fn force(&self, points: &[(f64, f64)], i: usize, strength: f64) -> (f64, f64) {
         self.force_with(points, i, strength, &mut Vec::new())
     }
