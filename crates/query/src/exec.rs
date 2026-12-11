@@ -2507,6 +2507,24 @@ impl Run<'_> {
         let mut best: Option<(Vec<Row>, u64, usize)> = None;
         // After a cut the whole of `found` failed above, within this very allowance; else it may fit the larger one.
         let (mut lo, mut hi) = (0usize, found.len() + usize::from(!truncated));
+        if !truncated {
+            // The first probe of the bisection would be the middle; but a whole expansion usually fits the larger allowance
+            // (the budget was run out by a little), and the bisection then goes up through about log2(rows) probes that
+            // each run most of the rest (#552). The whole one first: when it fits it is the longest prefix, the answer the
+            // bisection ends at (as far as the cost of the rest grows with its input), for one run instead of many.
+            self.steps.set(steps);
+            self.budget.set(allowance);
+            self.over_steps.set(false);
+            self.exists_sets.borrow_mut().clear();
+            match self.rows_from(plan, start, found.clone(), main) {
+                Ok(rows) => {
+                    best = Some((rows, self.steps.get(), found.len()));
+                    lo = found.len() + 1;
+                }
+                Err(_) if self.over_steps.get() => hi = found.len(),
+                Err(e) => return Err(e),
+            }
+        }
         // Invariant: the rest fails for `hi` rows (or `hi` is past the end), and may fit for fewer.
         while lo < hi {
             let mid = lo + (hi - lo) / 2;

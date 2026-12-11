@@ -5,6 +5,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query: `overBudget: "answer"` past the budget costs about a run with enough budget (#552).** A whole expansion whose rest (projection, `DISTINCT`, aggregation) ran past `maxSteps` was bisected for the longest prefix that fits, about 18 runs of the rest for 180k rows; the whole one is now tried first. Answers, `exceededBudget` and steps are unchanged; a 180k-row reach list at `maxSteps` 1e6 went from 974 ms to 108 ms (in-budget run 95 ms), `count(DISTINCT b)` from 564 ms to 80 ms (`benchmarks/results/overbudget-552-20261211.md`).
 - **Cypher writes: `MERGE` (#288, ADR 0021 addendum section 6, provisional).** `queryWrite` accepts `MERGE (n:Label {k: v})` with `ON CREATE SET` and `ON MATCH SET`, and
   `MERGE (a)-[r:TYPE {k: v}]->(b)` between two variables bound earlier (`->`, `<-` or undirected: undirected matches either direction and creates from the left node to the
   right). openCypher's semantics (owner, 2026-12-10): match on the label (the kind) and the given properties, create one when nothing matches, bind every match
