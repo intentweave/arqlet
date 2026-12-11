@@ -552,6 +552,39 @@ pub(crate) fn is_object_text(input: &str) -> bool {
     input.trim_start().starts_with('{')
 }
 
+/// The first top-level `op` of a request object when it is a string, found without reading the rest of the text (#551): a request
+/// that carries a graph (an `import`, a `diff`) has `op` in front, and `peek_field` would still skip the whole graph to see
+/// whether the key comes again. For a hint (what kind of request this is) that need not be exact: with a repeated `op` the first
+/// one counts here, the last one in `peek_field`. `None` when the text is not an object or `op` is not a string. A hint only, never a
+/// gate: the request is validated in full when it runs.
+pub(crate) fn peek_op_early(input: &str) -> Option<String> {
+    use serde::de::Error;
+    struct Visitor<'a>(&'a std::cell::RefCell<Option<String>>);
+    impl<'de> serde::de::Visitor<'de> for Visitor<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key::<std::borrow::Cow<str>>()? {
+                if key == "op" {
+                    if let Value::String(op) = map.next_value::<Value>()? {
+                        *self.0.borrow_mut() = Some(op);
+                    }
+                    // Stops the scan; the error is the way out of the parser, not a failure.
+                    return Err(A::Error::custom("found"));
+                }
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+    let found = std::cell::RefCell::new(None);
+    let mut de = serde_json::Deserializer::from_str(input);
+    let _ = serde::Deserializer::deserialize_map(&mut de, Visitor(&found));
+    found.into_inner()
+}
+
 /// A top-level field of a request object, read without a value of the rest: `None` when the text is not an object (or not
 /// JSON); when the key is there twice the last one counts, as in a JSON value.
 pub(crate) fn peek_field(input: &str, field: &'static str) -> Option<Value> {
@@ -608,6 +641,13 @@ mod peek_tests {
             "as in a JSON value"
         );
         assert_eq!(peek_field("[true, \"timings\"]", "timings"), None);
+        assert_eq!(
+            peek_op_early("{\"a\": [1, {\"op\": 2}], \"op\": \"patch\", \"graph\": {\"x\": 1}"),
+            Some("patch".into())
+        );
+        assert_eq!(peek_op_early("{\"op\": 3, \"graph\": {}}"), None);
+        assert_eq!(peek_op_early("{\"graph\": {}}"), None);
+        assert_eq!(peek_op_early("[\"op\"]"), None);
         assert_eq!(peek_field("{\"timings\": true} x", "timings"), None);
         assert_eq!(peek_field("{\"a\": 1}", "timings"), None);
         assert!(!is_object_text("[1]"));

@@ -597,10 +597,9 @@ impl SharedSessionStore {
         // every `batch write` (about a microsecond, nothing but the open batch changes) would take the revision out and keep readers
         // waiting, and a `commit` that fails re-opens the batch after `change` may have taken the revision (the session is whole, but
         // only because `change` restores it; that is not worth a wait per write). A commit builds beside the revision and publishes once.
+        // `peek_op_early`, not `peek_field`: this is a hint, and `peek_field` reads a request's whole graph to the end (#551).
         let write = matches!(
-            crate::protocol::peek_field(request, "op")
-                .as_ref()
-                .and_then(serde_json::Value::as_str),
+            crate::protocol::peek_op_early(request).as_deref(),
             Some("patch" | "change" | "queryWrite")
         );
         match self.exclusive(id, write, |session| session.run(request)) {
