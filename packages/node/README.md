@@ -82,6 +82,10 @@ call (`false` on Windows, musl and in the WASM engine). It runs on the calling t
 done on its own. Measured: on macOS it did not lower the footprint (`benchmarks/results/lens-memory-20261209.md`); glibc is not measured.
 Lowering the peaks (what the allocator keeps is the high-water mark) is what helped.
 
+One exception to "at once": on a shared session, the revision a large write replaced (8 MiB or more, no reader holding it) is freed
+on a release thread, at most two at a time (#551). Right after such a write, `heapBytes`, and a `trimMemory()` called at once, may
+still include it.
+
 ## Accepted gaps (ADR 0030, section 8)
 
 - **Progressive publications are not delivered.** `refineProgressive` answers with its final result only, as the WASM

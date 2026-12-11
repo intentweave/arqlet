@@ -629,21 +629,7 @@ pub fn community_cluster_labels(
     node_name: &dyn Fn(usize) -> String,
 ) -> Vec<String> {
     let total = real + cluster_ids.len();
-    // The graph nodes below every added cluster, and the best connected of them.
-    let mut below: Vec<usize> = vec![0; total];
-    let mut best: Vec<Option<usize>> = vec![None; total];
-    for node in 0..real {
-        let mut up = parent[node];
-        while let Some(cluster) = up {
-            if cluster >= real {
-                below[cluster] += 1;
-                if best[cluster].is_none_or(|b| degree[node] > degree[b]) {
-                    best[cluster] = Some(node);
-                }
-            }
-            up = parent[cluster];
-        }
-    }
+    let (below, best) = below_and_best(real, total, parent, degree);
     (real..total)
         .map(|cluster| {
             let name = best[cluster].map_or_else(|| "community".to_string(), node_name);
@@ -657,6 +643,56 @@ pub fn community_cluster_labels(
             }
         })
         .collect()
+}
+
+/// For every cluster (the entries of `parent` from `real` on) the number of graph nodes below it and the best connected of them (the
+/// most edges by `degree`, ties to the earlier node). One pass over the containment from the leaves up, each node read once and
+/// merged into its parent; walking up from every node reads the whole chain of every one of them (#551). The answer is the walk's.
+fn below_and_best(
+    real: usize,
+    total: usize,
+    parent: &[Option<usize>],
+    degree: &[usize],
+) -> (Vec<usize>, Vec<Option<usize>>) {
+    let mut count: Vec<usize> = vec![0; total];
+    let mut best: Vec<Option<usize>> = vec![None; total];
+    let mut children: Vec<usize> = vec![0; total];
+    for p in parent.iter().take(total).flatten() {
+        children[*p] += 1;
+    }
+    for n in 0..real {
+        count[n] = 1;
+        best[n] = Some(n);
+    }
+    let mut ready: Vec<usize> = (0..total).filter(|&n| children[n] == 0).collect();
+    let mut head = 0;
+    while head < ready.len() {
+        let n = ready[head];
+        head += 1;
+        if let Some(p) = parent[n] {
+            count[p] += count[n];
+            // The better of the two; equal degrees go to the earlier node.
+            best[p] = match (best[p], best[n]) {
+                (Some(a), Some(b)) => Some(
+                    if degree[b] > degree[a] || (degree[b] == degree[a] && b < a) {
+                        b
+                    } else {
+                        a
+                    },
+                ),
+                (a, b) => a.or(b),
+            };
+            children[p] -= 1;
+            if children[p] == 0 {
+                ready.push(p);
+            }
+        }
+    }
+    // A cluster is not a node of the graph: its own entry counted none of itself.
+    let below = (0..total)
+        .map(|n| if n < real { 0 } else { count[n] })
+        .collect();
+    (below, best)
 }
 
 /// `with_community_containers`, leaving the `hubs` out of Louvain (`with_communities_except`): a hub stays a direct
@@ -755,6 +791,58 @@ pub fn with_community_containers_cow<'a>(
 mod tests {
     use super::*;
     use crate::overview::COMMUNITY_PREFIX;
+
+    /// (#551) The one pass over the containment gives what walking up from every node gives: the count below each cluster and the
+    /// best connected node (ties to the earlier), on random forests of nodes and clusters with equal degrees often.
+    #[test]
+    fn below_and_best_equal_the_walk_up_from_every_node() {
+        let mut seed = 12345u64;
+        let mut next = |bound: usize| -> usize {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % bound.max(1)
+        };
+        for round in 0..300 {
+            let real = 1 + next(40);
+            let clusters = next(12);
+            let total = real + clusters;
+            // A parent has a higher place in a shuffled order than its children, so there is no cycle; the order of the indices is random.
+            let mut order: Vec<usize> = (0..total).collect();
+            for i in (1..total).rev() {
+                order.swap(i, next(i + 1));
+            }
+            let mut parent: Vec<Option<usize>> = vec![None; total];
+            for k in 0..total {
+                let n = order[k];
+                // Clusters have a container; graph nodes that are parents are real containers or clusters.
+                if k + 1 < total && (n >= real || next(4) != 0) {
+                    let up = order[k + 1 + next(total - k - 1)];
+                    parent[n] = Some(up);
+                }
+            }
+            let degree: Vec<usize> = (0..real).map(|_| next(4)).collect();
+            let mut below_ref = vec![0usize; total];
+            let mut best_ref: Vec<Option<usize>> = vec![None; total];
+            for node in 0..real {
+                let mut up = parent[node];
+                while let Some(cluster) = up {
+                    if cluster >= real {
+                        below_ref[cluster] += 1;
+                        if best_ref[cluster].is_none_or(|b| degree[node] > degree[b]) {
+                            best_ref[cluster] = Some(node);
+                        }
+                    }
+                    up = parent[cluster];
+                }
+            }
+            let (below, best) = below_and_best(real, total, &parent, &degree);
+            for c in real..total {
+                assert_eq!(below[c], below_ref[c], "round {round}, cluster {c}");
+                assert_eq!(best[c], best_ref[c], "round {round}, cluster {c}");
+            }
+        }
+    }
 
     /// A file of 40 functions in four groups of ten: each group a ring with chords, one edge between neighbouring groups.
     fn grouped() -> Graph {
