@@ -423,3 +423,26 @@ fn a_node_named_like_the_gathering_container_is_refused_with_a_budget() {
     // Without a budget it is an ordinary node.
     assert_eq!(run(&request(&g, json!({})))["ok"], true);
 }
+
+/// Provisional (#555): a large overview without a budget says that a budget would help; the answer is otherwise the same, a budget
+/// (or a small graph) carries no hint.
+#[test]
+fn a_large_overview_without_a_budget_carries_a_hint() {
+    let small = answer(&request(&graph(3, 3, 6), json!({})));
+    assert!(small.get("hint").is_none(), "{}", small["hint"]);
+    let g = graph(20, 20, 50);
+    let whole = answer(&request(&g, json!({})));
+    let n = whole["ids"].as_array().unwrap().len();
+    assert!(n >= 20_000, "{n}");
+    assert_eq!(
+        whole["hint"],
+        json!({"nodes": n, "suggestedNodeBudget": 2000})
+    );
+    // With a budget, the hint is gone, and the cut answer is the one of a budget.
+    let cut = answer(&request(&g, json!({"nodeBudget": 2000})));
+    assert!(cut.get("hint").is_none() && cut["cut"]["total"] == n as u64);
+    // The answer without the hint is the whole one: a budget holding everything shows the same nodes.
+    let all = answer(&request(&g, json!({"nodeBudget": 1000000})));
+    assert_eq!(all["ids"], whole["ids"]);
+    assert_eq!(all["x"], whole["x"]);
+}

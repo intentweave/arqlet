@@ -746,7 +746,24 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         threads,
         work.map(|w| (w, budget)),
     )
-    .map(|(overview, _)| overview)
+    .map(|(mut overview, _)| {
+        hint_large(v, &mut overview);
+        overview
+    })
+}
+
+/// Provisional (#555): an answer to a request without a `nodeBudget` that holds `OVERVIEW_HINT_NODES` nodes or more carries the hint that a
+/// budget would give a first picture sooner. Nothing else of the answer changes.
+fn hint_large(v: &Value, overview: &mut Overview) {
+    if overview.cut.is_none()
+        && !v.get("nodeBudget").is_some_and(|b| !b.is_null())
+        && overview.ids.len() >= arqlet_model::OVERVIEW_HINT_NODES
+    {
+        overview.hint = Some(arqlet_model::OverviewHint {
+            nodes: overview.ids.len() as u32,
+            suggested_node_budget: arqlet_model::OVERVIEW_HINT_BUDGET,
+        });
+    }
 }
 
 /// Provisional (#490): the epochs of sessions, in the order the sessions of this process (or module) start answering. Never a clock
@@ -1754,6 +1771,7 @@ fn lay_out(
         ignored_counts: None,
         cut: None,
         version: None,
+        hint: None,
     };
     if let Some(samples) = ignored_samples {
         compact_ignored(&mut overview, samples);
@@ -2586,6 +2604,7 @@ impl OverviewSession {
                 n: self.version,
             });
         }
+        hint_large(v, &mut overview);
         Ok((overview, same_clusters))
     }
 }
