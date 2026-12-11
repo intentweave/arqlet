@@ -6774,6 +6774,7 @@ mod tests {
             source_bounded: None,
             full_graph: None,
             view_limit: None,
+            partial: None,
             structure: None,
             separate_cache: None,
             source_digest: None,

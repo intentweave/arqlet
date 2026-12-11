@@ -315,7 +315,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: step 1 is built (provisional, opt-in); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1 and 2 are built (provisional, opt-in); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -327,7 +327,7 @@ results file.
 | Step | What | Gates beyond the common ones |
 |---|---|---|
 | 1 (built) | `openScope`: a neighbourhood scope (anchors, hops, direction, edge kinds) from adjacency blocks the host supplies, stubs and boundary edges, stale and malformed blocks refused; `referenceBlocks`, the in-memory reference adapter | Members and internal edges equal an independent reachability; every cut edge once with its direction; answer identical for any block order, chunking and padding; cycles, self-loops, parallel edges across the border; stale and mismatching blocks refused with nothing applied; parity |
-| 2 | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph; omitted when the scope is `all`). `completeness` on every answer of such a session (`details`, `find`, layout metadata); a query that reaches a stub demands or refuses. **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
+| 2 (built) | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph). Only the neighbourhood kind exists in step 2; scope `all` does not exist yet (it arrives with the other kinds in step 5, and a session without a scope is the ordinary one). `completeness` on the reads `details`, `find`, `neighbourhood`, `trace` and `query` of such a session. Not built in step 2: `completeness` on layout metadata (step 3) and a query that reaches a stub demanding or refusing (it flags `reason: "scope"` instead; demand belongs to step 4). **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
 | 3 | **Open ends in layout and scene** (#447), behind an option (name open: `openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path) | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
 | 4 | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
 | 5 | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
@@ -402,3 +402,51 @@ results file.
 - **API status:** provisional. Names and shapes may change before step 2. No typed method and no `.d.ts` are added: `openScope`
   is reached through the generic request path (`run`/`dispatch`) like other operations without a typed method; typed methods come
   with the session in step 2.
+
+### Step 2 as built
+
+- **Opening.** `openScope` with `open: true` through a session (`EngineSession::run*`, so also `shared_sessions` and the WASM session
+  handles); plus the import's `options`, `layout`, `scene`, `nextMark`; no `limit` (the scope is the bound). The stateless
+  operation ignores `open` and answers as in step 1. While blocks are needed the answer is the demand (or a refusal: `stale`,
+  `blockMismatch`, `unknownAnchor`, `demandTooLarge`) and the session is unchanged. When the scope resolves, its members are imported
+  through the import path (no new graph semantics; stubs and boundary edges are not nodes and not edges) and the answer is the
+  import's plus `scope`, `scopeKey`, `storeRevision`, `completeness`, `stubs`, `boundary`, `boundaryCounts`, `reparented`, `rounds`.
+  Layout simply lays out the members.
+- **What the session keeps** (`PartialScope`, beside the snapshot, never in the canonical graph): `scope` (canonical), `scopeKey`,
+  `storeRevision`, `stubs`, `boundary`, `reparented`. A later `import` makes the session ordinary again.
+- **Snapshots.** `export` stamps the scope into the snapshot it hands out (`snapshot.partial`, omitted for every other snapshot) and
+  `load` takes it out again into the session, so a restored replica says it is partial; export after load equals the original export.
+- **`completeness`** on `neighbourhood`, `details`, `find`, `trace`, `query` of a scoped session (absent in full sessions):
+  `{complete, storeRevision, reason?: "boundary" | "scope", openEnds?, boundaryNodes?, boundary?}`.
+  - `neighbourhood` and `details` are exact. `neighbourhood`: partial (`reason: "boundary"`) exactly when a member at a distance
+    below `hops` has a cut edge on a side the request's `direction` follows and of an `edgeKinds` kind it follows; `openEnds` counts
+    those edges, `boundaryNodes` names the members. The completeness uses the `hops` the request asked for: a walk that the
+    request's budget cut short is signalled separately by `truncated`, and a truncated answer is not thereby flagged partial. `details` of a node: its cut edges are listed as `boundary` entries (the
+    `boundary` shape of `openScope`), `openEnds` their count; `incoming`/`outgoing` count only resolved edges. `details` of an edge
+    is complete (a boundary edge is never an edge of the session).
+  - `find`, `trace`, `query` read the whole scope: `complete` false with `reason: "scope"` whenever the scope has a stub or a
+    boundary edge; `openEnds`/`boundaryNodes` for the members a `find` match or a `trace` path names.
+  - Errors carry no `completeness`.
+- **Staleness.** A request may carry `storeRevision` (the revision the host knows to be current): another value than the session's is
+  refused (`{ok: false, error: "stale", storeRevision}`), never applied. Every `completeness` carries the revision, so that the
+  expansion of step 4 can refuse mixed revisions. Graph edits (`patch`, `change`, `diff`, `payload`, `queryWrite`, `batch`, `add`, and
+  `release` of `content`) are refused on a scope session: the boundary would describe what is no longer there; step 4 merges
+  blocks through the patch path. The refusal is one helper (`scope_write_refusal`) asked on both ways into the session: the value path (`run_value`) and the text paths of `run` that read a graph into its type (`payload`, and `diff` with a `graph`, which go the general way on a scope session). Every other session operation was checked on both paths: `import` and `load` replace the whole session (and set
+  or clear the scope), `recall` restores a snapshot of the same revision (kept snapshots are cleared by `import`), `index`,
+  `keep`, `columns`, `estimate`, `memory`, `export` and the reads change no graph, and the view operations (`toggle`, `move`,
+  `filter`, ...) change the drawing only.
+- **Older readers.** A reader of 0.15.0 or earlier cannot be made to refuse a scoped snapshot cheaply. Its `load` does not check
+  `schemaVersion`; its reads (`find`, `details`, `neighbourhood`, `trace`, `query`, `export`) do not either (only edits and view
+  requests refuse a `schemaVersion` other than 1, and an `engineVersion` other than their own); `Snapshot` has no
+  `deny_unknown_fields`, so it ignores `partial` and answers as complete. A higher `schemaVersion` for scoped snapshots would
+  therefore refuse only edits, and would touch every `schemaVersion != 1` check of the current reader, so it is not written:
+  `schemaVersion` stays 1 and ordinary snapshots stay byte-identical. The limit: a host that sends a scoped snapshot to a reader
+  of an earlier engine must check `snapshot.partial` itself. The release that ships step 2 changes `engineVersion`, which refuses
+  the edits of an older reader on such a snapshot, but not its reads.
+- **`load` validates the scope.** A `partial` with a `scopeKey` that is not a string, a null or missing `storeRevision`, `stubs` or
+  `boundary` that are not arrays, a stub that names a node of the graph, or a boundary entry whose `member` is not in the graph is
+  refused with a reason, and the session is unchanged.
+- **Not in step 2:** open ends in layout and scene (step 3), `expandScope`, other scope kinds, eviction, a typed npm method (so no
+  `.d.ts` yet: reached through the generic request path), `completeness` on stateless `dispatch` reads of a snapshot that carries
+  `partial` (a replica loads it into a session, which flags).
+- **API status:** provisional.

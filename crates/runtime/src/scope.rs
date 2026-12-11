@@ -12,7 +12,7 @@
 //! in the request. Pure; used by the tests, the playground and as the model for host adapters.
 //!
 //! Provisional: the names, the block shape and the answer may change before the scoped snapshot (step 3 of the plan).
-use arqlet_model::{Edge, Graph, Node};
+use arqlet_model::{Edge, Graph, Node, PartialScope};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -653,4 +653,209 @@ pub fn reference_blocks_response(v: &Value) -> Value {
         }));
     }
     json!({"ok": true, "revision": revision, "blocks": blocks})
+}
+
+// ---- Step 2: a session on a scope (#448, ADR 0043 addendum 2026-12-11) ----
+
+/// The scope of an `openScope` answer, as a session keeps it. `None` when the answer is not an answer of an opened scope.
+pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
+    let list = |k: &str| answer.get(k).and_then(Value::as_array).cloned();
+    Some(PartialScope {
+        scope: answer.get("scope")?.clone(),
+        scope_key: answer.get("scopeKey")?.as_str()?.to_string(),
+        store_revision: answer.get("revision").cloned().unwrap_or(Value::Null),
+        stubs: list("stubs")?,
+        boundary: list("boundary")?,
+        reparented: list("reparented")?,
+    })
+}
+
+/// The shapes of a snapshot's `partial` that deserialization alone would refuse with a message about a struct (or accept, a
+/// null `storeRevision`): checked on the snapshot's JSON before it is read into its type.
+pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
+    let Some(r) = snapshot.get("partial").filter(|r| !r.is_null()) else {
+        return Ok(());
+    };
+    if !r["scopeKey"].is_string() {
+        return Err("load: partial.scopeKey must be a string".into());
+    }
+    if r["storeRevision"].is_null() {
+        return Err("load: partial.storeRevision is missing or null".into());
+    }
+    for key in ["stubs", "boundary"] {
+        if !r[key].is_array() {
+            return Err(format!("load: partial.{key} must be an array"));
+        }
+    }
+    Ok(())
+}
+
+/// A scope that a `load` brings is refused when it cannot be what `openScope` made (a host's mistake or a damaged snapshot,
+/// never applied silently). Cost: one pass over the stubs and the boundary, and over the nodes of the graph.
+pub(crate) fn validate_partial(p: &PartialScope, graph: &Graph) -> Result<(), String> {
+    if p.store_revision.is_null() {
+        return Err("load: partial.storeRevision is missing or null".into());
+    }
+    let mut stub_ids = BTreeSet::new();
+    for stub in &p.stubs {
+        let id = stub["id"]
+            .as_str()
+            .ok_or("load: partial.stubs entries need a string id")?;
+        stub_ids.insert(id);
+    }
+    let mut members = BTreeSet::new();
+    for entry in &p.boundary {
+        let member = entry["member"]
+            .as_str()
+            .ok_or("load: partial.boundary entries need a string member")?;
+        members.insert(member);
+    }
+    let mut found = 0;
+    for node in &graph.nodes {
+        if stub_ids.contains(node.id.as_str()) {
+            return Err(format!(
+                "load: partial.stubs names {}, which is a node of the graph (a stub is outside the scope)",
+                node.id
+            ));
+        }
+        if members.contains(node.id.as_str()) {
+            found += 1;
+        }
+    }
+    if found != members.len() {
+        let missing = members
+            .iter()
+            .find(|m| !graph.nodes.iter().any(|n| n.id == **m))
+            .copied()
+            .unwrap_or_default();
+        return Err(format!(
+            "load: partial.boundary names the member {missing}, which is not in the graph"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the session holds all the scope there is: no stub and no boundary edge.
+pub(crate) fn is_complete(p: &PartialScope) -> bool {
+    p.stubs.is_empty() && p.boundary.is_empty()
+}
+
+/// The refusal of a request that names a store revision other than the one the session was read at (never applied silently).
+pub(crate) fn check_store_revision(p: &PartialScope, request: &Value) -> Result<(), String> {
+    match request.get("storeRevision") {
+        None | Some(Value::Null) => Ok(()),
+        Some(r) if *r == p.store_revision => Ok(()),
+        Some(r) => Err(format!(
+            "stale: the request is for store revision {r}, the scope session was read at {} (open the scope again at the new revision)",
+            p.store_revision
+        )),
+    }
+}
+
+/// Adds `completeness` to the answer of a read of a scoped session (`query`, `neighbourhood`, `details`, `find`, `trace`):
+/// `{complete, storeRevision, reason?, openEnds?, boundaryNodes?, boundary?}`.
+/// - `neighbourhood` and `details` are exact: `complete` is false (`reason: "boundary"`) exactly when a member the result
+///   expanded from has an edge the session does not hold (a member at a distance below `hops`, through a direction and an edge
+///   kind the request follows; for `details` the node itself). `details` lists those edges as `boundary` entries: they are not
+///   resolved edges, and the node's `incoming` and `outgoing` count only the resolved ones.
+/// - `find`, `trace` and `query` read the whole scope, so they are partial (`reason: "scope"`) whenever the scope is; `openEnds`
+///   counts the cut edges of the members the result names (`find` matches, `trace` path) and `boundaryNodes` lists those members.
+///
+/// An answer that is an error is left as it is.
+pub(crate) fn annotate(p: &PartialScope, request: &Value, answer: &mut Value) {
+    if answer["ok"].as_bool() == Some(false) || !answer.is_object() {
+        return;
+    }
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let op = request["op"].as_str().unwrap_or_default();
+    let touched: BTreeSet<String>;
+    let mut follows: Box<dyn Fn(&Value) -> bool> = Box::new(|_| true);
+    let (reason, list_entries) = match op {
+        "neighbourhood" => {
+            let hops = request["hops"].as_u64().unwrap_or(1);
+            let direction = request["direction"].as_str().unwrap_or("both").to_string();
+            let kinds: Option<BTreeSet<String>> = request
+                .get("edgeKinds")
+                .filter(|k| k.is_array())
+                .map(|k| strs(k).into_iter().collect());
+            // The members the search expanded from: at a distance below `hops`.
+            touched = match answer["hops"].as_object() {
+                Some(map) => map
+                    .iter()
+                    .filter(|(_, d)| d.as_u64().is_some_and(|d| d < hops))
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+                None => strs(&answer["nodes"]).into_iter().collect(),
+            };
+            follows = Box::new(move |b: &Value| {
+                (direction == "both" || b["direction"].as_str() == Some(direction.as_str()))
+                    && kinds
+                        .as_ref()
+                        .is_none_or(|k| b["kind"].as_str().is_some_and(|x| k.contains(x)))
+            });
+            ("boundary", false)
+        }
+        "details" => {
+            touched = answer["node"]["id"]
+                .as_str()
+                .map(|id| BTreeSet::from([id.to_string()]))
+                .unwrap_or_default();
+            ("boundary", true)
+        }
+        "find" => {
+            touched = answer["matches"]
+                .as_array()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|x| x["id"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            ("scope", false)
+        }
+        "trace" => {
+            touched = strs(&answer["nodes"]).into_iter().collect();
+            ("scope", false)
+        }
+        "query" => {
+            touched = BTreeSet::new();
+            ("scope", false)
+        }
+        _ => return,
+    };
+    let entries: Vec<&Value> = p
+        .boundary
+        .iter()
+        .filter(|b| b["member"].as_str().is_some_and(|m| touched.contains(m)) && follows(b))
+        .collect();
+    let complete = if reason == "boundary" {
+        entries.is_empty()
+    } else {
+        is_complete(p)
+    };
+    let mut c = json!({"complete": complete, "storeRevision": p.store_revision});
+    if !complete {
+        c["reason"] = json!(reason);
+    }
+    if !entries.is_empty() {
+        c["openEnds"] = json!(entries.len());
+        if list_entries {
+            c["boundary"] = json!(entries);
+        } else {
+            let nodes: BTreeSet<&str> = entries
+                .iter()
+                .filter_map(|b| b["member"].as_str())
+                .collect();
+            c["boundaryNodes"] = json!(nodes);
+        }
+    }
+    answer["completeness"] = c;
 }

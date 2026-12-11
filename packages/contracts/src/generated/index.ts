@@ -102,6 +102,7 @@ export * from './OverviewStats';
 export * from './OverviewVersion';
 export * from './OverviewWork';
 export * from './PackComponents';
+export * from './PartialScope';
 export * from './PlacedLabel';
 export * from './Point';
 export * from './Port';

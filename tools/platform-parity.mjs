@@ -566,5 +566,68 @@ let batchDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${batchDiffer ? 'DIFFERENT' : 'same     '} batch session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// A session on a scope (#448 step 2, provisional): the demand, the opening, the reads with their `completeness`, the export that
+// carries the scope, and a restore. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions`
+// and, with --node, in the native Node module.
+let scopeDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.edges.find(e => e.target).source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 2};
+  let blocks = [];
+  for (let round = 0; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks, round});
+    if (answer.ok) break;
+    blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+  }
+  const resolved = nativeCall({op: 'openScope', scope, revision: 1, blocks, round: 3});
+  const cut = resolved.boundary[0];
+  const script = [
+    {op: 'openScope', open: true, scope, revision: 1, scene: false},
+    {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3},
+    {op: 'details', nodeId: cut.member, scene: false},
+    {op: 'neighbourhood', nodeId: cut.member, hops: 2},
+    {op: 'neighbourhood', nodeId: anchor, hops: 0},
+    {op: 'find', query: anchor},
+    {op: 'trace', from: anchor, to: cut.member},
+    {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'},
+    {op: 'find', query: anchor, storeRevision: 2},
+    {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
+    {op: 'batch', action: 'begin'},
+    {op: 'add', sourceId: anchor, expectedRevision: 0},
+    {op: 'payload', set: {nodes: {[anchor]: {k: 1}}}},
+    {op: 'diff', graph: base, apply: true},
+    {op: 'release', parts: ['content']},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+  const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'details', nodeId: cut.member, scene: false},
+    {op: 'find', query: anchor}, {op: 'export'}];
+  restore.forEach(request => wasmAnswers.push(wasmText.session(handle, JSON.stringify(request))));
+  wasmText.close(handle);
+  const all = [...script, ...restore];
+  const lines = [{session: 'open'}, ...all.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of all) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const opened = JSON.parse(wasmAnswers[1]);
+  if (opened.ok !== true || opened.completeness?.complete !== false || JSON.parse(wasmAnswers[2]).completeness?.openEnds < 1) { scopeDiffer++; console.error(`scope session: not flagged: ${wasmAnswers[1].slice(0, 200)}`); }
+  if (JSON.parse(wasmAnswers[wasmAnswers.length - 1]).snapshot?.partial?.storeRevision !== 1) { scopeDiffer++; console.error('scope session: the restored session lost its scope'); }
+  all.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { scopeDiffer++; console.error(`scope session: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { scopeDiffer++; console.error(`scope session: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${scopeDiffer ? 'DIFFERENT' : 'same     '} scope session (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer ? 1 : 0);

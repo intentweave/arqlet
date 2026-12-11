@@ -141,6 +141,11 @@ pub struct EngineSession {
     staging_out: Option<Vec<std::sync::Arc<crate::patch::Staged>>>,
     /// Provisional (#493, ADR 0041 section 6, MVP): the open batch, if any; see `crate::batch`.
     batch: Option<crate::batch::Batch>,
+    /// Provisional (#448, ADR 0043 addendum, step 2): the scope this session was opened on (`openScope` with `open: true`), or that a
+    /// `load` restored: the part of the graph it does not hold (stubs, boundary edges), the store revision it was read at. Beside
+    /// the snapshot, never in it (an `export` stamps it into the snapshot it hands out, `load` takes it out again). `None` for every
+    /// ordinary session, whose answers are then unchanged. A new `import` makes the session ordinary again.
+    partial: Option<std::sync::Arc<arqlet_model::PartialScope>>,
 }
 
 /// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
@@ -799,11 +804,19 @@ impl EngineSession {
         };
         let answer = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
         // As `answer` gives it: only `details` of a placeholder says the drawing is pending.
-        let answer = if self.pending.is_some() && v["op"].as_str() == Some("details") {
+        let mut answer = if self.pending.is_some() && v["op"].as_str() == Some("details") {
             self.with_pending(answer)
         } else {
             answer
         };
+        if let Some(partial) = &self.partial {
+            match crate::scope::check_store_revision(partial, &v) {
+                Ok(()) => crate::scope::annotate(partial, &v, &mut answer),
+                Err(error) => {
+                    answer = json!({"ok": false, "error": "stale", "message": error, "storeRevision": partial.store_revision})
+                }
+            }
+        }
         Some(answer.to_string())
     }
 
@@ -834,6 +847,7 @@ impl EngineSession {
         EngineSession {
             snapshot: self.snapshot.clone(),
             content: self.content.clone(),
+            partial: self.partial.clone(),
             // Readers only ask whether a layout is pending.
             pending: self.pending.as_ref().map(|p| Pending {
                 patches: p.patches,
@@ -1007,7 +1021,10 @@ impl EngineSession {
                         map.remove("timings");
                     }
                 }
-                if v["op"].as_str() == Some("payload") && v.get("timings").is_none() {
+                if v["op"].as_str() == Some("payload")
+                    && v.get("timings").is_none()
+                    && self.partial.is_none()
+                {
                     return self.payload_owned(v).to_string();
                 }
                 self.run_value(&v).to_string()
@@ -1085,11 +1102,23 @@ impl EngineSession {
             source.shrink_to_fit();
             load.snapshot.source_graph = Some(std::sync::Arc::new(source));
         }
+        if let Some(p) = &load.snapshot.partial {
+            let graph = load
+                .snapshot
+                .source_graph
+                .as_deref()
+                .unwrap_or(&load.snapshot.graph);
+            // Refused the general way, which answers the reason.
+            if crate::scope::validate_partial(p, graph).is_err() {
+                return None;
+            }
+        }
         self.unvalidated = load
             .snapshot
             .full_graph
             .as_ref()
             .map(std::sync::Arc::downgrade);
+        self.partial = load.snapshot.partial.take();
         self.snapshot.set(load.snapshot);
         self.columns = None;
         self.pending = None;
@@ -1158,6 +1187,7 @@ impl EngineSession {
                 self.log.clear();
                 // As the general `import`: the kept snapshots (#148) belong to the graph that was replaced.
                 self.kept.clear();
+                self.partial = None;
                 self.add_import_counts(&mut answer);
                 answer
             }
@@ -1275,10 +1305,63 @@ impl EngineSession {
         if v["op"].as_str() == Some("query") && self.query_cache.configured_pending() {
             self.build_configured_indexes();
         }
-        match self.answer(v) {
+        // Provisional (#448, step 2): a request for another store revision than the scope was read at is refused, and the reads
+        // that the cut can affect say what it cut.
+        if let Some(partial) = &self.partial {
+            if let Err(error) = crate::scope::check_store_revision(partial, v) {
+                return json!({"ok": false, "error": "stale", "message": error, "storeRevision": partial.store_revision});
+            }
+        }
+        let mut answer = match self.answer(v) {
             Ok(answer) => answer,
             Err(error) => json!({"ok": false, "error": error}),
+        };
+        if let Some(partial) = &self.partial {
+            crate::scope::annotate(partial, v, &mut answer);
         }
+        answer
+    }
+
+    /// Provisional (#448, step 2): `openScope` with `open: true`. The request is that of the stateless `openScope` (scope,
+    /// blocks, revision, round, maxDemand) plus the import's `options`, `layout`, `scene` and `nextMark`. While blocks are
+    /// still needed the answer is the demand (or a refusal) and the session is unchanged. Once the scope is resolved the
+    /// members are imported as an ordinary graph (the import path, no other graph semantics: stubs and boundary edges are not
+    /// nodes and not edges) and the session keeps the scope definition, the store revision, the stubs, the boundary and
+    /// `reparented`. The answer is the import's, plus `scope`, `scopeKey`, `storeRevision`, `completeness`, `stubs`, `boundary`,
+    /// `boundaryCounts`, `reparented` and `rounds`. Layout simply lays out the members (open ends in layout are step 3).
+    fn open_scope(&mut self, v: &Value) -> Result<Value, String> {
+        if v.get("limit").is_some_and(|l| !l.is_null()) {
+            return Err("openScope with open takes no `limit`: the scope is the bound".into());
+        }
+        let scoped = crate::scope::open_scope_response(v);
+        if scoped["ok"].as_bool() != Some(true) {
+            return Ok(scoped);
+        }
+        let partial =
+            crate::scope::partial_of(&scoped).ok_or("openScope answered without a scope")?;
+        let members = scoped["graph"]["nodes"].as_array().map_or(0, Vec::len);
+        let mut import = json!({"op": "import", "graph": scoped["graph"], "limit": members.max(1)});
+        for key in ["options", "layout", "scene", "nextMark"] {
+            if let Some(value) = v.get(key) {
+                import[key] = value.clone();
+            }
+        }
+        let mut answer = self.answer(&import)?;
+        self.partial = Some(std::sync::Arc::new(partial));
+        for (to, from) in [
+            ("scope", "scope"),
+            ("scopeKey", "scopeKey"),
+            ("storeRevision", "revision"),
+            ("completeness", "completeness"),
+            ("stubs", "stubs"),
+            ("boundary", "boundary"),
+            ("boundaryCounts", "boundaryCounts"),
+            ("reparented", "reparented"),
+            ("rounds", "rounds"),
+        ] {
+            answer[to] = scoped[from].clone();
+        }
+        Ok(answer)
     }
 
     /// Provisional (#344, item 7): builds the property indexes the session was configured with (`index`), now. Nothing
@@ -1537,6 +1620,23 @@ impl EngineSession {
         Ok((answer, log))
     }
 
+    /// Provisional (#448, step 2): the refusal of an operation that writes the graph of a scope session, `None` otherwise. Every way
+    /// into the session (the value path in `answer`, the text paths of `run_text` that read a graph into its type) asks it.
+    fn scope_write_refusal(&self, op: Option<&str>) -> Option<String> {
+        if self.partial.is_some()
+            && matches!(
+                op,
+                Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "batch" | "add")
+            )
+        {
+            return Some(format!(
+                "{} is refused on a scope session: it holds a cut of the store's graph (open a scope again, or import a whole graph)",
+                op.unwrap_or("")
+            ));
+        }
+        None
+    }
+
     /// `payload` for a request the session owns (read from text): its parts go into the change log by being moved, not copied.
     fn payload_owned(&mut self, mut v: Value) -> Value {
         if self.pending.is_some() && needs_layout(&v) {
@@ -1569,6 +1669,22 @@ impl EngineSession {
                 "A batch is open: {} is refused until it is committed or aborted (reads and batch requests run)",
                 v["op"].as_str().unwrap_or("")
             ));
+        }
+        // Provisional (#448, step 2): a scoped session reads one store revision and holds a cut of the graph; an edit of its graph
+        // would leave the boundary describing what is no longer there (reconciling it is the expansion of step 4), so none is applied.
+        if let Some(error) = self.scope_write_refusal(v["op"].as_str()) {
+            return Err(error);
+        }
+        // `release` of `content` drops properties of the cut as a `payload` does (the other parts are caches).
+        if self.partial.is_some()
+            && v["op"].as_str() == Some("release")
+            && v["parts"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|x| x.as_str() == Some("content")))
+        {
+            return Err(
+                "release of content is refused on a scope session: it holds the content of a cut of the store's graph".into(),
+            );
         }
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
@@ -1638,6 +1754,7 @@ impl EngineSession {
             };
         }
         match v["op"].as_str() {
+            Some("openScope") if v["open"].as_bool() == Some(true) => self.open_scope(v),
             Some("import") => {
                 self.release_structure();
                 // Provisional (#250): `nextMark` sets the counter of `keep`'s marks (never lower), so that a session
@@ -1664,6 +1781,7 @@ impl EngineSession {
                 self.content = Default::default();
                 self.log.clear();
                 self.kept.clear();
+                self.partial = None;
                 self.add_import_counts(&mut answer);
                 if let Some(next) = next_mark {
                     self.next_mark = self.next_mark.max(next);
@@ -1736,6 +1854,7 @@ impl EngineSession {
                             .into(),
                     );
                 }
+                crate::scope::check_partial_shape(&v["snapshot"])?;
                 let mut snapshot: Snapshot =
                     serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
                 let source = match v.get("source").filter(|g| !g.is_null()) {
@@ -1752,6 +1871,11 @@ impl EngineSession {
                     Some(c) => Some(crate::content::Content::from_answer(c)?),
                     None => None,
                 };
+                if let Some(p) = &snapshot.partial {
+                    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+                    crate::scope::validate_partial(p, graph)?;
+                }
+                self.partial = snapshot.partial.take();
                 self.snapshot.set(snapshot);
                 self.columns = None;
                 self.pending = None;
@@ -2836,6 +2960,9 @@ impl EngineSession {
             return None;
         }
         let graph = graph?;
+        if let Some(error) = self.scope_write_refusal(Some("diff")) {
+            return Some(json!({"ok": false, "error": error}));
+        }
         if strip_timings {
             rest.remove("timings");
         }
@@ -3332,7 +3459,17 @@ impl EngineSession {
     /// the source graph is the selection, and `fullGraph` the whole graph, #349) is always whole, `fullGraph` included: the
     /// host cannot hold what the selection kept, and a lean snapshot of it would need a second digest and a second graph.
     fn export(&self, v: &Value) -> Result<Value, String> {
-        let snapshot = self.current()?;
+        // A scoped session hands its scope out inside the snapshot, so that a replica restored from it knows it is partial.
+        let stamped;
+        let snapshot = match &self.partial {
+            Some(partial) => {
+                let mut copy = self.current()?.clone();
+                copy.partial = Some(partial.clone());
+                stamped = copy;
+                &stamped
+            }
+            None => self.current()?,
+        };
         if v["omitSource"].as_bool() != Some(true) {
             return Ok(json!({"ok": true, "snapshot": snapshot}));
         }
