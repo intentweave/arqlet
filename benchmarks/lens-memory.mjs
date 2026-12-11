@@ -66,12 +66,12 @@ const live = async () => {
   return m.heapBytes;
 };
 globalThis.gc?.();
-const base = {heap: await live(), rss: rss(), foot: footprint()};
+const base = {heap: await live(), rss: rss(), foot: footprint(), js: process.memoryUsage().heapUsed};
 const line = (what, extra = {}) => console.log(JSON.stringify({nodes, what, ...extra}));
 const mark = async (what, extra = {}) => {
   globalThis.gc?.();
   const heap = await live();
-  line(what, {heapMB: mb(heap - base.heap), peakMB: mb(peak - base.heap), rssMB: mb(rss() - base.rss), footprintMB: mb(footprint() - base.foot), ...extra});
+  line(what, {heapMB: mb(heap - base.heap), peakMB: mb(peak - base.heap), rssMB: mb(rss() - base.rss), footprintMB: mb(footprint() - base.foot), jsHeapMB: mb(process.memoryUsage().heapUsed - base.js), ...extra});
 };
 await mark('before opening');
 const source = await engine.openSource(graph, {id: 'lens-memory', lenses});

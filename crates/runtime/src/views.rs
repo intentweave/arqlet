@@ -477,6 +477,16 @@ impl Source {
         kept.1.clone()
     }
 
+    /// Provisional (#554): drops what the overview derived from the current graph (a lens view that is still running keeps its own
+    /// `Arc` until it is done); the next overview derives it again.
+    pub(crate) fn release_derived(&self) {
+        let mut kept = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.1 = Arc::default();
+    }
+
     /// Whether `op` is a write the source takes.
     pub fn is_write(input: &str) -> bool {
         matches!(
