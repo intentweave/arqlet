@@ -102,6 +102,9 @@ g.node:hover .lw-pin,.lw-control:hover,.lw-control:focus-visible{opacity:1}
 .canvas-tools button{min-width:32px;background:rgba(20,33,51,.92)}
 #conflicts{margin:6px 0;font-size:12px}#conflicts p{margin:2px 0;color:var(--muted)}#conflicts .conflict-item{display:block;width:100%;text-align:left;margin:2px 0;padding:3px 6px;border:1px solid var(--invalid);border-radius:4px;background:transparent;color:inherit;font-size:12px;cursor:pointer}
 #curation-badge{position:absolute;left:12px;top:10px;padding:6px 10px;border-radius:6px;background:var(--panel);border:1px solid var(--line);font-size:13px;max-width:60%;pointer-events:none;z-index:2}
+#scope-badge{position:absolute;right:12px;top:10px;padding:6px 10px;border-radius:6px;background:var(--panel);border:1px solid var(--line);font-size:13px;max-width:40%;pointer-events:none;z-index:2}
+#scope-badge.partial{border-color:var(--invalid)}
+#scope-badge.complete{border-color:var(--accent)}
 #curation-badge.ok{border-color:var(--accent)}
 #curation-badge.warn{border-color:var(--invalid)}
 #curation-badge small{display:block;color:var(--muted);margin-top:2px}
@@ -172,6 +175,7 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
 <section id="stage">
  <section id="canvas" aria-label="Graph view"><svg id="graph" role="img" aria-label="Hierarchical code graph"></svg><div id="scene-view" hidden></div></section>
  <div id="curation-badge" role="status" hidden></div>
+ <div id="scope-badge" role="status" hidden></div>
  <div class="canvas-tools" role="toolbar" aria-label="View"><button id="toggle-tree-panel" aria-pressed="true" title="Show or hide the containment tree">Tree</button><button id="toggle-side-panel" aria-pressed="true" title="Show or hide the details panel">Details</button><span class="sep" aria-hidden="true"></span><button id="far-view" aria-pressed="false" title="Large-view mode: GPU from afar, SVG up close; editing gestures in the plain view (G)">GPU</button><span id="layer-info" class="layer-info"></span><select id="style-preset" aria-label="Style" title="Provisional: the appearance of the drawing, the same in the SVG view, the GPU far layer and React Flow (@arqlet/viewer style.js). By kind: routes and arrowheads coloured by the edge's kind, leaf outlines by the node's kind. Light: a light theme. A page may also set the theme's colours as CSS custom properties (--arqlet-leaf-fill, --arqlet-route, …)."><option value="default">Default</option><option value="byKind">By kind</option><option value="metro">Metro</option><option value="light">Light</option></select><span class="sep" aria-hidden="true"></span><button id="fit" title="Fit view (F)">Fit</button><button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button><button id="zoom" title="Zoom in (+)" aria-label="Zoom in">+</button></div>
  <footer id="statusbar"><p id="status" role="status">Loading snapshot …</p><p id="stats"></p><p id="discarded" class="hint" title="Results of optimization jobs that arrived after the view had changed (or were superseded) and were therefore not applied." hidden></p><span class="hint">Drag a node to move it · drag the background to pan · wheel or F, +, − to zoom</span></footer>
 </section>
@@ -184,7 +188,11 @@ table.stats tr.section td{color:var(--muted);font-size:11px;padding-top:8px}
  <p id="details" role="status"></p>
  <div class="row"><button id="peek" hidden title="Show what the closed container holds, without opening it (Space)">Look inside</button></div>
  <div id="peek-panel" class="peek-panel" hidden><div class="row"><p id="peek-info" role="status"></p><button id="peek-close">Close</button></div><svg id="peek-graph" class="peek-graph" role="img" aria-label="The contents of the closed container"></svg></div>
- <div class="row"><button id="pin-node" disabled>Pin</button><button id="unpin-node" disabled>Unpin</button><button id="toggle" disabled>Select a container</button></div>
+ <p class="hint">Partial graph (provisional): the playground answers the engine's demands from the graph it holds.</p>
+<div class="row"><label for="scope-hops">Hops</label><input id="scope-hops" type="number" min="0" max="16" value="1" style="width:4em"><label><input id="scope-open-ends" type="checkbox" checked> open ends</label></div>
+<div class="row"><button id="scope-open" disabled title="Open a scope of the loaded graph around the selected node: only its neighbourhood is imported; what leaves it is drawn as open ends">Open scope</button><button id="scope-expand" disabled title="Take one more hop into the scope (or click an open end)">Expand</button><button id="scope-close" disabled title="Show the whole graph again">Whole graph</button></div>
+<p id="scope-info" class="hint" role="status"></p>
+<div class="row"><button id="pin-node" disabled>Pin</button><button id="unpin-node" disabled>Unpin</button><button id="toggle" disabled>Select a container</button></div>
  <p id="pin-info" class="hint" role="status"></p>
  <label for="name">New node, connected to the selection</label>
  <div class="row"><input id="name" value="New function" maxlength="80"><button id="add" class="primary" disabled>Add</button></div>

@@ -1692,6 +1692,8 @@ fn scalar(name: &str) -> Option<Function> {
         "id" | "elementid" => Function::Id,
         "type" => Function::Type,
         "labels" => Function::Labels,
+        "startnode" => Function::StartNode,
+        "endnode" => Function::EndNode,
         "size" => Function::Size,
         "coalesce" => Function::Coalesce,
         "tostring" => Function::ToString,
@@ -2394,7 +2396,16 @@ mod tests {
             let aggregate = matches!(*name, "avg" | "collect" | "count" | "max" | "min" | "sum");
             assert_ne!(aggregate, scalar(name).is_some(), "{name}");
         }
-        for name in ["id", "elementid", "type", "labels", "size", "coalesce"] {
+        for name in [
+            "id",
+            "elementid",
+            "type",
+            "labels",
+            "size",
+            "coalesce",
+            "startnode",
+            "endnode",
+        ] {
             assert!(crate::FUNCTIONS.contains(&name), "{name}");
         }
     }

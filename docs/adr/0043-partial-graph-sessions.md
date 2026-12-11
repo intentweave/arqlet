@@ -684,3 +684,24 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   and padded blocks), export and load with budget and evictions (and damaged ones refused on both paths), the request's errors, the change log,
   refused writes, open ends. `scope_subtree::` has the #573 tests. Native = WASM = Node module: the line `scope evict` of `tools/platform-parity.mjs`.
 - **API status:** provisional.
+
+### Usability: npm methods and the playground (#448, provisional)
+
+- **Typed session methods** (`@arqlet/engine-client`, `Session`, resident sessions only; hand-written `session.d.ts`): `openScope(scope, init)`
+  (`open: true`; `init`: `blocks`, `round`, `revision` (the store revision the blocks are of), `maxDemand`, `options`, `layout`, `signal`),
+  `expandScope(options, init)` (the request of step 4; the session adds `expectedRevision` and `expectedLayoutVersion`), and the two loops
+  `openScopeWith(scope, loadBlocks, init)` and `expandScopeWith(options, loadBlocks, init)`. `loadBlocks(demand, {round, revision})` answers a
+  list of blocks or the answer of `referenceBlocks`; the loop repeats the request with all blocks so far and the demand's `round`, at most
+  `maxRounds` times (default 20; beyond it `{ok: false, error: 'demandRounds'}`), so the cap is the host's, as the core leaves it. A
+  failing `loadBlocks` answer is returned as `{ok: false, error}`; the session stays unchanged on every demand and refusal. The result
+  carries `snapshot` (the state) and `scope`, `scopeKey`, `storeRevision`, `completeness`, `stubs`, `boundary`, `boundaryCounts`,
+  `reparented`, `rounds`, and for an expansion `expanded` and `added`. The reads' `completeness` is typed on `ReadAnswer`; `Scene.openEnds`
+  was already typed by the contracts. A session with recovery refuses to recover a scope (it is opened again from the host's blocks).
+  `@arqlet/node` needs no change: its native sessions and its WASM fallback run the same methods (`packages/node/scope.test.mjs`).
+- **Playground** (the Selection panel: hops, "open ends", Open scope, Expand, Whole graph; a badge on the canvas): the page plays the host and
+  answers the demands with `referenceBlocks` from the graph it holds. The scope lives in a session of its own (the page's WASM engine in
+  split and browser-only mode, a backend session in backend-only mode); after each step its exported snapshot (with `partial`) is the page's
+  view, so the drawing, the open ends and the badge ("partial: N open ends", from `partial.boundary`) come from the engine. A press on an
+  open end (`onOpenEnd` of the SVG viewer) expands there: at its stubs, or one hop at its node. The WebGL scene view does not draw open ends
+  (see step 3). Edits of the page's other controls on a scope view are not a supported flow (a write belongs to the store, step 7).
+

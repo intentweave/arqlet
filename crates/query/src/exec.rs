@@ -21,6 +21,7 @@ use crate::{ErrorClass, QueryError};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 /// The limits of one execution (ADR 0021 item 11). The defaults are provisional: they are set by measurement in M2.
 #[derive(Clone, Copy, Debug)]
@@ -371,6 +372,8 @@ fn run_once(
         optional_reach: Cell::new(None),
         first_path: RefCell::new(None),
         exists_sets: RefCell::new(HashMap::new()),
+        param_sets: RefCell::new(HashMap::new()),
+        literal_sets: RefCell::new(HashMap::new()),
         guard: Cell::new(false),
         mixed: Cell::new(false),
         budget: Cell::new(limits.max_steps),
@@ -412,6 +415,10 @@ struct Run<'a> {
     props_reach: bool,
     /// The multi-source answers of the `EXISTS` subqueries of this run (#415), by the address of the `Exists`.
     exists_sets: RefCell<HashMap<usize, MultiSource>>,
+    /// The membership sets of the list parameters of `x IN $list` (#575), by the name of the parameter: built once per run.
+    param_sets: RefCell<HashMap<String, Rc<ListSet>>>,
+    /// The same for a long literal list, by the address of its `Expr` and the address of its items (checked on reuse).
+    literal_sets: RefCell<HashMap<usize, (usize, Rc<ListSet>)>>,
     /// While the expansion of an edge reach runs (#404): the slot its `UNWIND` binds. The step then binds one row per edge
     /// seen within the depth instead of one per path.
     edge_slot: Cell<Option<Slot>>,
@@ -3200,6 +3207,43 @@ impl Run<'_> {
         Ok(out)
     }
 
+    /// The membership set of a constant list on the right of `IN` (a parameter, or a literal list of at least
+    /// [`SET_MIN`] items), built on first use and shared by every row of the run (#575): the list is neither cloned nor
+    /// scanned per row. `None` when the expression is not such a list (a missing parameter or one that is no list takes the
+    /// ordinary path, with its errors).
+    fn constant_list_set(&self, list: &Expr) -> Option<Rc<ListSet>> {
+        match list {
+            Expr::Param(name) => {
+                if let Some(set) = self.param_sets.borrow().get(name) {
+                    return Some(set.clone());
+                }
+                let Some(Value::List(items)) = self.params.get(name) else {
+                    return None;
+                };
+                let set = Rc::new(ListSet::new(items));
+                self.param_sets
+                    .borrow_mut()
+                    .insert(name.clone(), set.clone());
+                Some(set)
+            }
+            Expr::Literal(Value::List(items)) if items.len() >= SET_MIN => {
+                let key = list as *const Expr as usize;
+                let data = items.as_ptr() as usize;
+                if let Some((at, set)) = self.literal_sets.borrow().get(&key) {
+                    if *at == data && set.len == items.len() {
+                        return Some(set.clone());
+                    }
+                }
+                let set = Rc::new(ListSet::new(items));
+                self.literal_sets
+                    .borrow_mut()
+                    .insert(key, (data, set.clone()));
+                Some(set)
+            }
+            _ => None,
+        }
+    }
+
     fn eval(&self, expr: &Expr, row: &Row) -> Result<Value, QueryError> {
         Ok(match expr {
             Expr::Literal(v) => v.clone(),
@@ -3281,22 +3325,12 @@ impl Run<'_> {
             Expr::IsNull(x, negated) => Value::Bool(self.eval(x, row)?.is_null() != *negated),
             Expr::In(x, list) => {
                 let needle = self.eval(x, row)?;
+                if let Some(set) = self.constant_list_set(list) {
+                    return Ok(bool_or_null(set.contains(&needle)));
+                }
                 match self.eval(list, row)? {
                     Value::Null => Value::Null,
-                    Value::List(items) => {
-                        let mut result = Some(false);
-                        for item in &items {
-                            match equals(&needle, item) {
-                                Some(true) => {
-                                    result = Some(true);
-                                    break;
-                                }
-                                None => result = None,
-                                Some(false) => {}
-                            }
-                        }
-                        bool_or_null(result)
-                    }
+                    Value::List(items) => bool_or_null(list_contains(&items, &needle)),
                     other => {
                         return Err(QueryError::runtime(format!(
                             "IN expects a list, not a {}",
@@ -3540,7 +3574,31 @@ impl Run<'_> {
             ))
         };
         match (function, values.as_slice()) {
-            (Function::Id | Function::Type | Function::Labels, [Value::Null]) => Ok(Value::Null),
+            (
+                Function::Id
+                | Function::Type
+                | Function::Labels
+                | Function::StartNode
+                | Function::EndNode,
+                [Value::Null],
+            ) => Ok(Value::Null),
+            (Function::StartNode | Function::EndNode, [Value::Edge(e)]) => {
+                // The ends as the store keeps them (source, target), whatever direction the pattern walked the edge in.
+                let (source, target) = self.store.edge_ends(*e).ok_or_else(|| {
+                    QueryError::unsupported(format!(
+                        "`{}`: this store cannot say where a relationship starts and ends",
+                        function.name()
+                    ))
+                })?;
+                Ok(Value::Node(if function == Function::StartNode {
+                    source
+                } else {
+                    target
+                }))
+            }
+            (Function::StartNode | Function::EndNode, [other]) => {
+                Err(wrong("a relationship", other))
+            }
             (Function::Id, [Value::Node(n)]) => Ok(self.store.node_property(*n, "id")),
             (Function::Id, [Value::Edge(e)]) => Ok(self.store.edge_property(*e, "id")),
             (Function::Id, [other]) => Err(wrong("a node or a relationship", other)),
@@ -3802,6 +3860,100 @@ fn as_f64(v: &Value) -> Option<f64> {
         Value::Int(i) => Some(*i as f64),
         Value::Float(f) => Some(*f),
         _ => None,
+    }
+}
+
+/// A literal list is turned into a set for `IN` from this many items on (#575).
+const SET_MIN: usize = 16;
+
+/// 2^53: `equals` compares an integer with a float as `f64`, so strictly below this magnitude the integers and the
+/// integral floats form one key space. At 2^53 itself they do not: the integer 2^53 + 1 rounds to the float 2^53, so a
+/// number of magnitude 2^53 or more is left to the scan (as needle) and never keyed (as item).
+const EXACT: i64 = 1 << 53;
+
+/// The key of a number in the set: its integer value when its magnitude is below 2^53 (exact in both `i64` and `f64`).
+fn number_key(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(i) if (-EXACT + 1..EXACT).contains(i) => Some(*i),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() < EXACT as f64 => Some(*f as i64),
+        _ => None,
+    }
+}
+
+/// `needle IN items` with the three-valued logic of Cypher (the scan the set stands in for).
+fn list_contains(items: &[Value], needle: &Value) -> Option<bool> {
+    let mut result = Some(false);
+    for item in items {
+        match equals(needle, item) {
+            Some(true) => return Some(true),
+            None => result = None,
+            Some(false) => {}
+        }
+    }
+    result
+}
+
+/// The membership of a constant list, O(1) per needle for strings, booleans and the numbers that `equals` compares
+/// exactly. A needle of any other kind (floats with a fraction, huge integers, NaN, lists, maps, nodes) is looked up by the
+/// scan it replaces; such items can never equal a keyed needle. The answers are those of [`list_contains`].
+struct ListSet {
+    len: usize,
+    numbers: HashSet<i64>,
+    strings: HashSet<String>,
+    has_true: bool,
+    has_false: bool,
+    has_null: bool,
+    /// The whole list, for a needle that is not keyed.
+    all: Vec<Value>,
+}
+
+impl ListSet {
+    fn new(items: &[Value]) -> ListSet {
+        let mut set = ListSet {
+            len: items.len(),
+            numbers: HashSet::new(),
+            strings: HashSet::new(),
+            has_true: false,
+            has_false: false,
+            has_null: false,
+            all: items.to_vec(),
+        };
+        for item in items {
+            match item {
+                Value::Null => set.has_null = true,
+                Value::Bool(true) => set.has_true = true,
+                Value::Bool(false) => set.has_false = true,
+                Value::String(s) => {
+                    set.strings.insert(s.clone());
+                }
+                other => {
+                    if let Some(k) = number_key(other) {
+                        set.numbers.insert(k);
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    fn contains(&self, needle: &Value) -> Option<bool> {
+        let hit = match needle {
+            Value::Null => return if self.len == 0 { Some(false) } else { None },
+            Value::Bool(true) => self.has_true,
+            Value::Bool(false) => self.has_false,
+            Value::String(s) => self.strings.contains(s),
+            other => match number_key(other) {
+                Some(k) => self.numbers.contains(&k),
+                None => return list_contains(&self.all, needle),
+            },
+        };
+        if hit {
+            Some(true)
+        } else if self.has_null {
+            None
+        } else {
+            Some(false)
+        }
     }
 }
 
