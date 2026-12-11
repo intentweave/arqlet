@@ -91,7 +91,8 @@ function typed(listed, buffers) {
 // Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`, `trace`) of one
 // session (or one view, #366) run at the same time (the engine answers them from one revision, each as if alone): a read waits for
 // the last call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of
-// libuv's pool (`UV_THREADPOOL_SIZE`, default 4); the pool also serves other sessions.
+// the engine's own read threads (#553; `ARQLET_READ_THREADS`, default max(16, 4 x cores)), not libuv's pool (default 4), which
+// four slow reads would fill and a short read then waits for. Everything else runs on libuv's pool.
 function orderedCalls() {
   let writeTail = Promise.resolve();
   let reads = new Set();
@@ -118,6 +119,14 @@ const isRead = body => {
   if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find|trace)"/.test(body)) return false;
   try { return READS.has(JSON.parse(body).op); } catch { return false; }
 };
+
+// Provisional (#553): a read on the engine's own read threads (libuv's pool of four would be filled by four slow reads, and a read of
+// a millisecond would wait for them); the answer text comes through a callback on this thread.
+const readOnReadThreads = (engine, id, body, token) => new Promise((resolve, reject) => {
+  try {
+    engine.sessionRead(id, body, token, (error, text) => (error ? reject(error) : resolve(text)));
+  } catch (error) { reject(error); }
+});
 
 // Provisional (#353): the answer text of a call that was cancelled (the engine's own for one it stopped).
 const cancelledText = '{"cancelled":true,"error":"cancelled","ok":false}';
@@ -164,7 +173,7 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
     const id = engine.openSession();
     const schedule = orderedCalls();
     const serial = step => schedule(false, step);
-    const text = (body, init) => call(schedule, CancelToken, (b, token) => engine.sessionRun(id, b, token), body, init);
+    const text = (body, init) => call(schedule, CancelToken, (b, token) => (engine.sessionRead && isRead(b) ? readOnReadThreads(engine, id, b, token) : engine.sessionRun(id, b, token)), body, init);
     return {
       id,
       run: (request, init) => text(JSON.stringify(request), init).then(JSON.parse),
