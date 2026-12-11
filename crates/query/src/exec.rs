@@ -2514,6 +2514,7 @@ impl Run<'_> {
             // bisection ends at (as far as the cost of the rest grows with its input), for one run instead of many.
             self.steps.set(steps);
             self.budget.set(allowance);
+            self.truncated.set(truncated);
             self.over_steps.set(false);
             self.exists_sets.borrow_mut().clear();
             match self.rows_from(plan, start, found.clone(), main) {
