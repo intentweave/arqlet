@@ -17,6 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod expand;
+
 /// The most hops a neighbourhood scope may have.
 pub const MAX_HOPS: u64 = 16;
 /// The most node ids one demand may name unless the request says otherwise (`maxDemand`); a larger one loads nothing.
@@ -667,6 +669,7 @@ pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
         stubs: list("stubs")?,
         boundary: list("boundary")?,
         reparented: list("reparented")?,
+        expansions: Vec::new(),
     })
 }
 

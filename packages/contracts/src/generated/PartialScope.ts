@@ -30,4 +30,10 @@ boundary: Array<unknown>,
 /**
  * The members whose true parent is a stub (`openScope`'s `reparented`).
  */
-reparented: Array<unknown>, };
+reparented: Array<unknown>,
+/**
+ * Provisional (#448, step 4): the expansions the session took since it was opened (`expandScope`), in order, each
+ * `{at, hops, direction?, edgeTypes?}` with `at` the resolved ids. Omitted when there are none, so a scope that was never
+ * expanded serializes as before.
+ */
+expansions?: Array<unknown>, };

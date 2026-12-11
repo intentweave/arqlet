@@ -1,0 +1,562 @@
+//! Provisional (#448, step 4, ADR 0043 addendum): the expansion of a scope session, `expandScope`.
+//!
+//! A scope session already holds the complete adjacency of every member (the edges among members in its graph, every edge across
+//! the cut in `boundary`), so an expansion asks the host only for the adjacency of the nodes that are **not yet** members, in the
+//! demand and resume protocol of `openScope`. When the blocks are there, the new members are the nodes the traversal reaches; the
+//! boundary entries whose far end became a member turn into ordinary edges (carried in full by the new member's block), the
+//! stubs, the boundary, `reparented` and the counts are recomputed, and the session's scope key does not move.
+//!
+//! This module is pure: it reads the session's scope and graph and the request, and answers the new scope and what to merge.
+use super::*;
+
+/// What an accepted expansion adds, for the session to merge.
+pub(crate) struct Expanded {
+    pub partial: PartialScope,
+    /// The new members (a parent that is no member is cleared; `reparented` names it).
+    pub nodes: Vec<Node>,
+    /// The edges that are internal now and were not in the graph, sorted by id.
+    pub edges: Vec<Edge>,
+    /// Members of the session whose true parent became a member: `(id, parentId)`.
+    pub reparent: Vec<(String, String)>,
+}
+
+pub(crate) enum Outcome {
+    /// The traversal reaches no node that is not a member already: nothing changes (not even the revision).
+    Nothing,
+    Expanded(Box<Expanded>),
+}
+
+struct Request {
+    at: Vec<String>,
+    hops: usize,
+    direction: Direction,
+    edge_types: Option<BTreeSet<String>>,
+}
+
+fn text(b: &Value, k: &str) -> Option<String> {
+    b.get(k).and_then(Value::as_str).map(str::to_string)
+}
+
+fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
+    let bad = |m: &str| refusal("scope", m.to_string());
+    let strings = |x: &Value, what: &str| -> Result<Vec<String>, Value> {
+        x.as_array()
+            .and_then(|l| {
+                l.iter()
+                    .map(|k| k.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| bad(&format!("{what} must be a list of strings")))
+    };
+    let direction = match v.get("direction").and_then(Value::as_str) {
+        None => None,
+        Some("both") => Some(Direction::Both),
+        Some("out") => Some(Direction::Out),
+        Some("in") => Some(Direction::In),
+        Some(_) => return Err(bad("direction must be out, in or both")),
+    };
+    let edge_types = match v.get("edgeTypes") {
+        None | Some(Value::Null) => None,
+        Some(t) => Some(
+            strings(t, "edgeTypes")?
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+        ),
+    };
+    if let Some(more) = v.get("moreHops").filter(|m| !m.is_null()) {
+        // k more hops from the declared anchors, with the declared direction and edge kinds.
+        if v.get("at").is_some_and(|a| !a.is_null()) || v.get("hops").is_some_and(|a| !a.is_null())
+        {
+            return Err(bad("moreHops cannot be combined with at or hops"));
+        }
+        let more = more
+            .as_u64()
+            .ok_or_else(|| bad("moreHops must be a whole number"))?;
+        let declared = parse_scope(&p.scope)?;
+        let hops = (declared.hops as u64).saturating_add(more);
+        if hops > MAX_HOPS {
+            return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
+        }
+        return Ok(Request {
+            at: declared.anchors,
+            hops: hops as usize,
+            direction: direction.unwrap_or(declared.direction),
+            edge_types: edge_types.or(declared.edge_types),
+        });
+    }
+    let hops = match v.get("hops") {
+        None | Some(Value::Null) => 0,
+        Some(h) => h
+            .as_u64()
+            .ok_or_else(|| bad("hops must be a whole number"))?,
+    };
+    if hops > MAX_HOPS {
+        return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
+    }
+    let at: BTreeSet<String> = match v.get("at") {
+        None | Some(Value::Null) => p
+            .stubs
+            .iter()
+            .filter(|s| {
+                s["reasons"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|x| x == "boundary"))
+            })
+            .filter_map(|s| text(s, "id"))
+            .collect(),
+        Some(a) => strings(a, "at")?.into_iter().collect(),
+    };
+    Ok(Request {
+        at: at.into_iter().collect(),
+        hops: hops as usize,
+        direction: direction.unwrap_or(Direction::Both),
+        edge_types,
+    })
+}
+
+/// One edge as the traversal needs it.
+#[derive(Clone)]
+struct Adj {
+    id: String,
+    kind: String,
+    source: String,
+    target: Option<String>,
+}
+
+/// `expandScope` over a session: `p` is its scope, `graph` its members. The demand and the refusals are the `Err` (an answer of
+/// `ok: false`); the session is not touched either way.
+pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outcome, Value> {
+    let req = parse(p, v)?;
+    let round = v["round"].as_u64().unwrap_or(0);
+    let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
+        usize::try_from(m).unwrap_or(usize::MAX)
+    });
+    // The session reads one store revision: a request or a block for another is refused, never applied (ADR 0043 section 7).
+    for key in ["revision", "storeRevision"] {
+        if let Some(r) = v.get(key).filter(|r| !r.is_null()) {
+            if *r != p.store_revision {
+                let mut e = refusal(
+                    "stale",
+                    format!(
+                        "the request is for store revision {r}, the scope session was read at {} (open the scope again at the new revision)",
+                        p.store_revision
+                    ),
+                );
+                e["storeRevision"] = p.store_revision.clone();
+                return Err(e);
+            }
+        }
+    }
+    let blocks: Vec<Block> = match v.get("blocks") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(b) => serde_json::from_value(b.clone())
+            .map_err(|e| refusal("blockMismatch", format!("blocks are malformed: {e}")))?,
+    };
+    let mut revision = Some(p.store_revision.clone());
+    let loaded = load_blocks(&blocks, &mut revision).map_err(|mut e| {
+        if e["error"] == "stale" {
+            e["storeRevision"] = p.store_revision.clone();
+        }
+        e
+    })?;
+
+    // What the session knows of its members: the edges among them and across the cut, both directions.
+    let members: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let stubs: BTreeMap<String, &Value> = p
+        .stubs
+        .iter()
+        .filter_map(|s| text(s, "id").map(|id| (id, s)))
+        .collect();
+    let mut known: BTreeMap<String, Vec<Adj>> = BTreeMap::new();
+    for e in graph.edges.iter() {
+        let adj = Adj {
+            id: e.id.clone(),
+            kind: e.kind.clone(),
+            source: e.source.clone(),
+            target: e.target.clone(),
+        };
+        known.entry(e.source.clone()).or_default().push(adj.clone());
+        if let Some(t) = e.target.as_deref().filter(|t| *t != e.source) {
+            known.entry(t.to_string()).or_default().push(adj);
+        }
+    }
+    let mut old_boundary: BTreeMap<String, &Value> = BTreeMap::new();
+    for b in &p.boundary {
+        let (Some(edge), Some(member)) = (text(b, "edge"), text(b, "member")) else {
+            continue;
+        };
+        known.entry(member).or_default().push(Adj {
+            id: edge.clone(),
+            kind: text(b, "kind").unwrap_or_default(),
+            source: text(b, "source").unwrap_or_default(),
+            target: text(b, "target"),
+        });
+        old_boundary.insert(edge, b);
+    }
+    let is_member = |id: &str| members.contains_key(id);
+    // A block that states the adjacency of a member must agree with the session (a store that changed under one revision is
+    // torn, not newer).
+    for (id, edges) in &loaded.adjacency {
+        if is_member(id) {
+            let mine: BTreeSet<&str> = known
+                .get(id.as_str())
+                .map(|l| l.iter().map(|a| a.id.as_str()).collect())
+                .unwrap_or_default();
+            let theirs: BTreeSet<&str> = edges.iter().map(String::as_str).collect();
+            if mine != theirs {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("the block's edges of member {id} differ from the session's: the store changed under one revision"),
+                ));
+            }
+        }
+    }
+    let exists =
+        |id: &str| is_member(id) || stubs.contains_key(id) || loaded.nodes.contains_key(id);
+
+    // The traversal, one depth per round.
+    let mut depth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut frontier: Vec<String> = req.at.clone();
+    for a in &frontier {
+        depth.insert(a.clone(), 0);
+    }
+    for d in 0..=req.hops {
+        let need: Vec<String> = frontier
+            .iter()
+            .filter(|id| !is_member(id) && !loaded.adjacency.contains_key(*id))
+            .cloned()
+            .collect();
+        if !need.is_empty() {
+            if need.len() > max_demand {
+                return Err(json!({"ok": false, "error": "demandTooLarge",
+                    "message": "the demand is over the limit; nothing is loaded",
+                    "demandSize": need.len(), "maxDemand": max_demand}));
+            }
+            return Err(json!({"ok": false, "error": "demand",
+                "demand": {"blocks": [{"on": "adjacency", "ids": need, "direction": "both"}], "round": round.saturating_add(1)},
+                "demandSize": need.len()}));
+        }
+        if d == 0 {
+            if let Some(a) = frontier.iter().find(|a| !exists(a)) {
+                return Err(refusal(
+                    "unknownAnchor",
+                    format!("the store has no node {a}"),
+                ));
+            }
+        }
+        if d == req.hops {
+            break;
+        }
+        let mut next: BTreeSet<String> = BTreeSet::new();
+        for id in &frontier {
+            let list: Vec<Adj> = if is_member(id) {
+                known.get(id.as_str()).cloned().unwrap_or_default()
+            } else {
+                loaded.adjacency[id]
+                    .iter()
+                    .map(|eid| {
+                        let e = &loaded.edges[eid];
+                        Adj {
+                            id: e.id.clone(),
+                            kind: e.kind.clone(),
+                            source: e.source.clone(),
+                            target: e.target.clone(),
+                        }
+                    })
+                    .collect()
+            };
+            for a in &list {
+                if req
+                    .edge_types
+                    .as_ref()
+                    .is_some_and(|t| !t.contains(&a.kind))
+                {
+                    continue;
+                }
+                let mut other = |o: Option<&str>| {
+                    if let Some(o) = o {
+                        if exists(o) && !depth.contains_key(o) {
+                            next.insert(o.to_string());
+                        }
+                    }
+                };
+                if a.source == *id && req.direction != Direction::In {
+                    other(a.target.as_deref());
+                }
+                if a.target.as_deref() == Some(id.as_str()) && req.direction != Direction::Out {
+                    other(Some(a.source.as_str()));
+                }
+            }
+        }
+        for n in &next {
+            depth.insert(n.clone(), d + 1);
+        }
+        frontier = next.into_iter().collect();
+    }
+    let added: BTreeSet<&str> = depth
+        .keys()
+        .map(String::as_str)
+        .filter(|id| !is_member(id))
+        .collect();
+    if added.is_empty() {
+        return Ok(Outcome::Nothing);
+    }
+    let member_after = |id: &str| is_member(id) || added.contains(id);
+
+    // The new members, with a parent that is no member cleared and named in `reparented`.
+    let mut new_nodes: Vec<Node> = Vec::new();
+    let mut reparented: BTreeMap<String, String> = BTreeMap::new();
+    for id in &added {
+        let mut n = loaded.nodes[*id].clone();
+        if let Some(parent) = n.parent_id.clone() {
+            if !member_after(&parent) {
+                reparented.insert(n.id.clone(), parent);
+                n.parent_id = None;
+            }
+        }
+        new_nodes.push(n);
+    }
+    // Members that were waiting for a parent that is a member now.
+    let mut reparent: Vec<(String, String)> = Vec::new();
+    for r in &p.reparented {
+        if let (Some(id), Some(parent)) = (text(r, "id"), text(r, "parentId")) {
+            if member_after(&parent) {
+                reparent.push((id, parent));
+            } else {
+                reparented.insert(id, parent);
+            }
+        }
+    }
+    reparent.sort();
+
+    // The edges. An old boundary entry whose far end became a member is an ordinary edge now, carried in full by that member's
+    // block; every other entry stays.
+    let mut inner: BTreeMap<String, Edge> = BTreeMap::new();
+    let mut boundary: BTreeMap<String, Value> = BTreeMap::new();
+    for (eid, b) in &old_boundary {
+        let other = text(b, "other");
+        if let Some(o) = other.filter(|o| added.contains(o.as_str())) {
+            let e = loaded.edges.get(eid).filter(|_| {
+                loaded
+                    .adjacency
+                    .get(&o)
+                    .is_some_and(|set| set.contains(eid))
+            });
+            let Some(e) = e else {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("the block of {o} lacks edge {eid}, which the session holds at its member (the store changed under one revision)"),
+                ));
+            };
+            let same = text(b, "kind").as_deref() == Some(e.kind.as_str())
+                && text(b, "source").as_deref() == Some(e.source.as_str())
+                && text(b, "target") == e.target
+                && b.get("weight").and_then(Value::as_u64).map(|w| w as u32) == e.weight;
+            if !same {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("edge {eid} differs between the session and the block of {o}"),
+                ));
+            }
+            inner.insert(eid.clone(), e.clone());
+        } else {
+            boundary.insert(eid.clone(), (*b).clone());
+        }
+    }
+    for n in &added {
+        for eid in &loaded.adjacency[*n] {
+            if inner.contains_key(eid) || boundary.contains_key(eid) {
+                continue;
+            }
+            let e = &loaded.edges[eid];
+            let source_in = member_after(&e.source);
+            let target_in = e.target.as_deref().is_some_and(member_after);
+            if source_in && target_in {
+                // An old member at the other end is told by an entry of the session's boundary (handled above).
+                let old_end = [Some(e.source.as_str()), e.target.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(is_member);
+                if old_end {
+                    return Err(refusal(
+                        "blockMismatch",
+                        format!("the block of {n} holds edge {eid} to a member that the session does not hold (the store changed under one revision)"),
+                    ));
+                }
+                inner.insert(eid.clone(), e.clone());
+                continue;
+            }
+            let (member_id, direction, other) = if source_in {
+                (e.source.as_str(), "out", e.target.as_deref())
+            } else {
+                (
+                    e.target.as_deref().unwrap_or_default(),
+                    "in",
+                    Some(e.source.as_str()),
+                )
+            };
+            let end = match other {
+                None => "noTarget",
+                Some(o) if exists(o) => "stub",
+                Some(_) => "unresolved",
+            };
+            let mut b = json!({"edge": e.id, "kind": e.kind, "source": e.source, "target": e.target,
+                "member": member_id, "direction": direction, "end": end});
+            if end != "noTarget" {
+                b["other"] = json!(other);
+            }
+            if let Some(w) = e.weight {
+                b["weight"] = json!(w);
+            }
+            boundary.insert(eid.clone(), b);
+        }
+    }
+
+    // The stubs: the far ends of the boundary, and the ancestors outside the scope of every member and stub.
+    let node_info = |id: &str| -> Option<Option<String>> {
+        if let Some(n) = loaded.nodes.get(id) {
+            return Some(n.parent_id.clone());
+        }
+        stubs.get(id).map(|s| text(s, "parentId"))
+    };
+    let mut new_stubs: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for b in boundary.values() {
+        if b["end"] == "stub" {
+            if let Some(o) = text(b, "other") {
+                new_stubs.entry(o).or_default().insert("boundary");
+            }
+        }
+    }
+    let true_parent = |id: &str| -> Option<String> {
+        if is_member(id) {
+            members[id].parent_id.clone().or_else(|| {
+                p.reparented
+                    .iter()
+                    .find(|r| r["id"] == id)
+                    .and_then(|r| text(r, "parentId"))
+            })
+        } else {
+            node_info(id).flatten()
+        }
+    };
+    let chain_of: Vec<String> = graph
+        .nodes
+        .iter()
+        .map(|n| n.id.clone())
+        .chain(added.iter().map(|s| s.to_string()))
+        .chain(new_stubs.keys().cloned())
+        .collect();
+    for id in chain_of {
+        let mut at = true_parent(&id);
+        let mut walked = BTreeSet::from([id.clone()]);
+        while let Some(parent) = at {
+            if !walked.insert(parent.clone()) {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("node {id} is in a cycle of parents"),
+                ));
+            }
+            if !member_after(&parent) {
+                new_stubs
+                    .entry(parent.clone())
+                    .or_default()
+                    .insert("ancestor");
+            }
+            at = if member_after(&parent) {
+                None
+            } else {
+                match node_info(&parent) {
+                    Some(next) => next,
+                    None => {
+                        return Err(refusal(
+                            "blockMismatch",
+                            format!("the parent chain of {id} names {parent}, which neither the blocks nor the session carry"),
+                        ))
+                    }
+                }
+            };
+        }
+    }
+    let mut stub_list: Vec<Value> = Vec::new();
+    for (id, reasons) in &new_stubs {
+        let described = match loaded.nodes.get(id) {
+            Some(n) => Some((n.kind.clone(), Some(n.label.clone()), n.parent_id.clone())),
+            None => stubs.get(id).map(|s| {
+                (
+                    text(s, "kind").unwrap_or_default(),
+                    text(s, "label"),
+                    text(s, "parentId"),
+                )
+            }),
+        };
+        let Some((kind, label, parent)) = described else {
+            return Err(refusal(
+                "blockMismatch",
+                format!("stub {id} is carried by neither the blocks nor the session"),
+            ));
+        };
+        stub_list.push(
+            json!({"id": id, "kind": kind, "label": label, "parentId": parent,
+            "reasons": reasons, "adjacency": {"out": "notLoaded", "in": "notLoaded"}}),
+        );
+    }
+    let mut partial = p.clone();
+    partial.stubs = stub_list;
+    partial.boundary = boundary.into_values().collect();
+    partial.reparented = reparented
+        .into_iter()
+        .map(|(id, parent)| json!({"id": id, "parentId": parent}))
+        .collect();
+    let mut record = json!({"at": req.at, "hops": req.hops});
+    match req.direction {
+        Direction::Out => record["direction"] = json!("out"),
+        Direction::In => record["direction"] = json!("in"),
+        Direction::Both => {}
+    }
+    if let Some(t) = &req.edge_types {
+        record["edgeTypes"] = json!(t);
+    }
+    partial.expansions.push(record);
+    let known_edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+    Ok(Outcome::Expanded(Box::new(Expanded {
+        partial,
+        nodes: new_nodes,
+        edges: inner
+            .into_values()
+            .filter(|e| !known_edges.contains(e.id.as_str()))
+            .collect(),
+        reparent,
+    })))
+}
+
+/// `boundaryCounts` of a scope's boundary entries: `[{node, direction, end, count}]` sorted by node, direction, end (as
+/// `openScope` gives them).
+pub(crate) fn counts_of(p: &PartialScope) -> Vec<Value> {
+    let mut counts: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    for b in &p.boundary {
+        let t = |k: &str| text(b, k).unwrap_or_default();
+        *counts
+            .entry((t("member"), t("direction"), t("end")))
+            .or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|((node, direction, end), count)| {
+            json!({"node": node, "direction": direction, "end": end, "count": count})
+        })
+        .collect()
+}
+
+/// The `completeness` of an `openScope` answer for a scope: `{complete, stubs, boundary, reason?}`.
+pub(crate) fn completeness_of(p: &PartialScope) -> Value {
+    let complete = p.boundary.is_empty() && p.stubs.is_empty();
+    let mut c = json!({"complete": complete, "stubs": p.stubs.len(), "boundary": p.boundary.len()});
+    if !complete {
+        c["reason"] = json!(if p.boundary.is_empty() {
+            "stubs"
+        } else {
+            "frontier"
+        });
+    }
+    c
+}

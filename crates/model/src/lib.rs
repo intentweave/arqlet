@@ -828,6 +828,12 @@ pub struct PartialScope {
     /// The members whose true parent is a stub (`openScope`'s `reparented`).
     #[cfg_attr(feature = "ts", ts(type = "Array<unknown>"))]
     pub reparented: Vec<serde_json::Value>,
+    /// Provisional (#448, step 4): the expansions the session took since it was opened (`expandScope`), in order, each
+    /// `{at, hops, direction?, edgeTypes?}` with `at` the resolved ids. Omitted when there are none, so a scope that was never
+    /// expanded serializes as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "Array<unknown>"))]
+    pub expansions: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
