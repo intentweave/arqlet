@@ -496,3 +496,9 @@ This is decided in its own ADR, to be written (#446). Its contract grows from `G
    container of the missing id when the id's parent is known.
 3. The order of work: the adapter ADR first, then open ends in layout and scene, then expansion. Or open ends first, because
    they need no store changes.
+
+## Addendum (2026-12-11): step plan and step 1
+
+The order of work (open question 3 above), the step plan for #448 and the first built step (`openScope`, stubs and boundary edges
+from adjacency blocks) are in the addendum of 2026-12-11 of [ADR 0043](0043-partial-graph-sessions.md). Open question 3 is answered
+there: the store-free steps first (scope from blocks, then a session on a scope), open ends in layout and scene before expansion.

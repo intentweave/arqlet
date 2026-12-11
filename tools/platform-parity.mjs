@@ -187,6 +187,26 @@ const marked = {op: 'compactBookmark', snapshot: abstract, selection: {nodeId: a
 const bookmarked = JSON.parse(execFileSync(native, {input: JSON.stringify(marked), maxBuffer: 1 << 30}).toString());
 if (!bookmarked.ok) { console.error(`compactBookmark: ${bookmarked.error}`); process.exit(1); }
 requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark', snapshot: abstract, text: bookmarked.text}]);
+// Partial graphs (#448, provisional): the demand of `openScope`, the blocks of the in-memory reference adapter, and the scope
+// resolved from them (members, stubs, boundary edges), on a hierarchical graph with cycles; natively and in WASM the same.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.edges.find(e => e.target).source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 2};
+  requests.push(['openScope demand', {op: 'openScope', scope, revision: 1}]);
+  let blocks = [];
+  for (let round = 0; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks, round});
+    if (answer.ok) break;
+    if (answer.error !== 'demand') { console.error(`openScope: ${answer.error}`); process.exit(1); }
+    const demands = answer.demand.blocks;
+    requests.push([`referenceBlocks round ${round}`, {op: 'referenceBlocks', graph: base, revision: 1, demands}]);
+    blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands}).blocks];
+  }
+  requests.push(['openScope from reference blocks', {op: 'openScope', scope, revision: 1, blocks, round: 3}],
+    ['openScope stale blocks', {op: 'openScope', scope, revision: 2, blocks, round: 3}]);
+}
 // `localToggle` (ADR 0035 addendum): toggles in a fully collapsed view of nested containers continue the drawing; native and
 // WASM must answer the same (an expand, a deep expand, a collapse, each on the snapshot before it).
 {

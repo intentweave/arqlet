@@ -312,3 +312,93 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 6. How a view behaves when the pinned part exceeds the budget: shrink the view, refuse the demand, or evict into stubs.
 7. The option name and levels for open ends, and where they are placed in the layout (ADR 0032 addendum, open questions 1 and 2).
 8. Whether expansion state is stored per user or per view descriptor (ADR 0033 addenda).
+
+## Addendum (2026-12-11): the step plan for #448, and step 1 as built
+
+Status: step 1 is built (provisional, opt-in); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
+Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
+--workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
+snapshots without a scope byte-identical (the stored fingerprints of `benchmarks/results/fingerprints-20261210-default-0.15.0.jsonl`
+through `benchmarks/fingerprint_compare.py` on a release build whenever a default path is touched), native = WASM
+(`tools/platform-parity.mjs`), `sh apps/playground/build.sh` whenever the protocol or the ABI changes, no performance claim without a
+results file.
+
+| Step | What | Gates beyond the common ones |
+|---|---|---|
+| 1 (built) | `openScope`: a neighbourhood scope (anchors, hops, direction, edge kinds) from adjacency blocks the host supplies, stubs and boundary edges, stale and malformed blocks refused; `referenceBlocks`, the in-memory reference adapter | Members and internal edges equal an independent reachability; every cut edge once with its direction; answer identical for any block order, chunking and padding; cycles, self-loops, parallel edges across the border; stale and mismatching blocks refused with nothing applied; parity |
+| 2 | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph; omitted when the scope is `all`). `completeness` on every answer of such a session (`details`, `find`, layout metadata); a query that reaches a stub demands or refuses. **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
+| 3 | **Open ends in layout and scene** (#447), behind an option (name open: `openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path) | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
+| 4 | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
+| 5 | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
+| 6 | **Eviction to stubs** within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
+| 7 | **The host adapter for a real store** (PostgreSQL jsonb first, `benchmarks/results/storage-pg-jsonb-20261210.md`), the conformance suite of ADR 0042, and the three deployment modes' transport (backend loads and the browser asks it; browser-only loads in the page) | The conformance suite on the reference adapter and on the store; the round-trip cost per demand round measured on the machine and revision recorded |
+
+### Step 1 as built
+
+- **Operation `openScope`** (stateless, through `dispatch`, so it runs natively and in WASM; `crates/runtime/src/scope.rs`).
+  Request: `{op, scope, revision?, blocks?, round?, maxDemand?}`; `scope` is `{kind: "neighbourhood", anchors, hops (at most 16),
+  direction?: "out"|"in"|"both" (default both, omitted when default), edgeTypes?}`. Traversal follows `direction` and `edgeTypes`;
+  the boundary is always complete in both directions, so a cut edge is never hidden by the traversal filter. Other scope kinds are
+  refused (`error: "scope"`) and not guessed.
+- **Demand and resume** exactly as section 4: `{ok: false, error: "demand", demand: {blocks: [{on: "adjacency", ids, direction:
+  "both"}], round}, demandSize}`, one round per depth (a scope of `hops` hops takes `hops + 1` rounds with a host that answers
+  exactly what is asked; a host that answers with more needs fewer). The host repeats the request with all blocks it has and
+  `round`. The engine keeps nothing between rounds. A demand over `maxDemand` ids (default 10000) loads nothing
+  (`error: "demandTooLarge"`, `demandSize`, `maxDemand`). An anchor the store does not have is `unknownAnchor`.
+- **Block** (the contract of `loadBlocks` for `on: "adjacency"`): `{on, ids, direction: "both", revision, complete: true, nodes,
+  edges, counts, missing}`. A block **certifies itself**: nothing the engine cannot check is taken on trust, so an omission can
+  never look like an absence ("never silently wrong").
+  - `nodes` carries the identity of the ids that exist, of every far end that exists and of all their ancestors (so a parent chain
+    is never dangling and never cyclic: a cycle or a self-parent is `blockMismatch`).
+  - `missing` (alias `dangling`) lists every id of the block and every far end of its edges that the store does **not** have.
+    Every id and every far end is in `nodes` or in `missing`, never in both; an id in neither is an omission and is refused. A far
+    end in `missing` is what makes an edge *unresolved*.
+  - `edges` carries every edge incident to an id, in both directions.
+  - `counts` is required for every id of the block (`{id: {out, in}}`, the edge counts as the store knows them; a self-loop counts
+    on both sides) and is checked against `edges`; counts for an id that is not in `ids` are refused. This is what catches a block
+    that lists an id but drops some of its edges.
+  The engine refuses with `stale` (revision other than the request's, or blocks of two revisions; names the block) and
+  `blockMismatch` (not complete, counts absent or different, an id or far end neither in `nodes` nor in `missing`, a node both in
+  `nodes` and `missing` (also across blocks), a parent missing or a parent cycle, a node or an edge that differs between blocks,
+  an edge missing from the complete adjacency of one of its ends (the block that carried the edge is named), an edge that touches
+  no id of its block). Nothing is applied on a refusal.
+  - **Rounds are the host's to cap.** The core echoes `round` unverified and keeps nothing between rounds; a host that loops must
+    bound the number of rounds itself (a scope of `hops` hops needs `hops + 1`).
+- **Answer:** `{ok: true, revision, scope (canonical), scopeKey (its canonical JSON), graph: {nodes, edges}, reparented, stubs,
+  boundary, boundaryCounts, completeness, rounds}`.
+  - `graph` holds the **members** and the edges whose two ends are members, sorted by id. Edge order of the source is not carried
+    yet (open, as ADR 0032 section 3 asks); output is deterministic and independent of block order.
+  - **Stub representation.** A stub is *not* in `graph`, not in the canonical graph, not an edge: `stubs: [{id, kind, label,
+    parentId, reasons: ["boundary" | "ancestor"], adjacency: {out: "notLoaded", in: "notLoaded"}}]`, sorted by id. Reasons are the
+    far end of a cut edge and/or an ancestor of a member or stub outside the scope (containment closure; the chain up to the root is
+    complete). A member whose parent is a stub appears in `graph` with its `parentId` left out, and `reparented: [{id, parentId}]`
+    names the true parent: the graph imports as it is and no structure is invented.
+  - **Members' edges are the induced subgraph.** `graph.edges` holds every edge of the store whose two ends are members, whatever
+    its type and direction: `edgeTypes` and `direction` filter only the traversal (which nodes become members), never the edges
+    among members.
+  - **Unresolved edges are excluded** from `graph.edges` and from the traversal (CLAUDE.md: "Unresolved edges are excluded before
+    selection"); they are listed in `boundary` only, with `end: "unresolved"`.
+  - **Boundary edges** (every edge with exactly one member end, once): `{edge, kind, source, target, member, direction, end, other?,
+    weight?}`. `direction` is the member's side: `out` if the member is the source, `in` if it is the target; `source` and
+    `target` stay as in the store (logical direction). `end` is `stub` (the other end exists, `other` is the stub), `unresolved`
+    (the store has no such id; `other` names it, no stub, no node) or `noTarget` (the edge has no target). A boundary edge is
+    never in `graph.edges`: it does not count as resolved. An edge with both ends outside is not in the session; an edge with
+    both ends inside, a self-loop of a member included, is internal. `boundaryCounts: [{node, direction, end, count}]` sums to
+    the list.
+  - `completeness: {complete, reason?: "frontier"|"stubs", stubs, boundary}` is always stated for a scope; `complete` is true only
+    when there is no stub and no boundary edge.
+- **`referenceBlocks`** is the pure in-memory reference adapter: `{graph, revision, demands: [{on: "adjacency", ids}]}` answers
+  `{ok, revision, blocks}` as above (with `counts` for every id and `missing`; a parent cycle in the graph is refused with
+  `blockMismatch`). It stands for `loadBlocks` in tests, the playground and the Node package; a store adapter must
+  give the same blocks (the conformance suite of step 7 compares them). It is not a store: it reads a whole graph from the request.
+- **Not in step 1, by design:** a session, a snapshot field, layout or scene changes, `expandScope`, scope kinds other than
+  `neighbourhood`, a SHA-256 scope digest (the `scopeKey` is the canonical text; the digest of section 1 comes with the cache in
+  step 5), block kinds `subtree` and `range`, eviction. Expansion of step 4 is the same request with a larger `hops` or more
+  anchors over the blocks already held; step 1 already gives the equal-to-opened-at-once property for any block set.
+- **Deployment modes:** the operation is stateless and pure, so backend-only (the backend loads and answers), split (the backend
+  loads, the browser can resolve with the blocks it receives) and browser-only (the page loads through its own adapter) all work
+  with the same requests.
+- **API status:** provisional. Names and shapes may change before step 2. No typed method and no `.d.ts` are added: `openScope`
+  is reached through the generic request path (`run`/`dispatch`) like other operations without a typed method; typed methods come
+  with the session in step 2.
