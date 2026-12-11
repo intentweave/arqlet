@@ -664,9 +664,10 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   `expansions` do); compaction is not built. `PartialScope` has the two new optional fields (contracts regenerated).
 - **`evictScope`** (a session operation, so also in the three deployment modes through `dispatch`; the stateless operation answers `error: "session"`):
   `{keep: [ids]}` evicts every member that is not in the declared scope, in `keep` or the container of one of those; `{drop: [ids]}` evicts exactly
-  those members, refusing (`pinned`, with the ids, nothing applied) a member of the declared scope. Exactly one of the two. Ids that are no members are left
+  those members, refusing (`pinned`, with the ids, nothing applied) a member of the declared scope; unlike `keep`, `drop` does not protect the containers of declared members: dropping one leaves its children on top, named in `reparented` (a valid state, the host asked for it). Exactly one of the two. Ids that are no members are left
   out and listed as `absent`. With `layout`, `scene`, `expectedRevision`, `expectedLayoutVersion` and `storeRevision` as `expandScope`. Nothing to evict
-  answers `{changed: false, evicted: []}` and changes nothing. The answer carries the recomputed `stubs`, `boundary`, `boundaryCounts`, `reparented`,
+  answers `{changed: false, evicted: []}` and changes nothing; it does not check `expectedRevision` or `expectedLayoutVersion` (nothing is applied, so the
+  answer confirms no revision). The answer carries the recomputed `stubs`, `boundary`, `boundaryCounts`, `reparented`,
   `completeness` and the patch's `revision`, `layoutVersion` and `scene`. `expandScope` takes `keep` too.
 - **Cost.** An eviction builds the new state in one pass over the members, their edges and the scope's stubs and boundary (`O(members + edges + stubs +
   boundary)`); a bytes budget repeats it `O(log members)` times per over-budget expansion. Measured: nothing. No claim is made about large sessions.

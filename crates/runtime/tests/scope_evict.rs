@@ -947,9 +947,9 @@ fn evict_scope_the_request_and_the_session_invariants() {
         let r = s.run_value(&op);
         assert_eq!(r["ok"], false, "{op}: {r}");
     }
-    // The open ends follow the new boundary: the sum of the counts is the boundary list.
+    // Reads still answer after the eviction (open ends are not enabled here; `the_open_ends_follow_an_eviction` covers them).
     let scene = s.run_value(&json!({"op": "scene"}));
-    let _ = scene;
+    assert_eq!(scene["ok"], true, "{scene}");
     let counts: u64 = r["boundaryCounts"]
         .as_array()
         .unwrap()
