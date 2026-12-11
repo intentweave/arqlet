@@ -216,6 +216,8 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
+#[path = "scope.rs"]
+mod scope;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]
