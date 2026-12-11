@@ -91,9 +91,9 @@ still include it.
 `sessionBytes` drops an idle session when the estimates pass it; it never refuses a request, and an allocation that fails in native
 code aborts the whole process. For a host that builds large revisions in several sessions of one process, `openSession({maxBytes})`
 (or `createSession(engine, {maxBytes})`, or the request `{op: 'sessionLimit', maxBytes}`) gives one session an opt-in cap. A growing
-request (`import`, `load`, `patch`, `change`, `diff`, `payload`, `queryWrite`, `expandScope`, a batch's `write` and `commit`) that would
+request (`import`, `load`, `patch`, `change`, `diff`, `payload` (with its property loads), `queryWrite`, `expandScope`, and a batch's `write`, `commit` and `properties`) that would
 take the session over it answers `{ok: false, error: 'tooLarge', bytes, cap, held}` (`bytes`: the size it would have had, `held`: the
-size before) and the session stays exactly as it was: revision, content, change log and open batch. The open batch counts.
+size before) and the session stays exactly as it was: revision, content, change log and open batch. A request is refused only when it takes the session over the cap and makes it larger than it was, so a session that is over (through an uncapped request) can shrink. The open batch counts. `add`, `toggle`, `reveal`, `layout`, `refine`, `keep` and `overview` are not held to the cap: they grow boxes, routes, kept snapshots and caches, and a session can pass its cap through them (a capped request that only shrinks it is still answered).
 
 - **The measure is a portable model, not the heap**: 112 bytes per node and 96 per edge, an index entry, a box and a route, the content's
   cells and the strings, in the same units on native and WASM (`tools/platform-parity.mjs` compares the refusals). It is not the RSS and

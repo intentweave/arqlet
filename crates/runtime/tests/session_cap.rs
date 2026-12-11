@@ -241,19 +241,15 @@ fn a_batch_commit_that_is_over_the_cap_is_put_back_with_the_batch_open() {
     // The writes are counted by what they record; the commit also lays the new nodes out again (routes move), which only the
     // built revision shows. Over the cap it is dropped, and the batch stays open.
     let c = s.run_value(&json!({"op": "batch", "action": "commit", "scene": false}));
-    if c["ok"] == true {
-        assert!(s.model_bytes() <= cap, "{} <= {cap}", s.model_bytes());
-    } else {
-        assert_too_large(&c, cap);
-        assert_eq!(fingerprint(&mut s), before);
-        let again = s.run_value(&json!({"op": "batch", "action": "begin"}));
-        assert_eq!(again["ok"], false, "the batch is still open: {again}");
-        assert_eq!(
-            s.run_value(&json!({"op": "batch", "action": "abort"}))["ok"],
-            true
-        );
-        assert_eq!(fingerprint(&mut s), before);
-    }
+    assert_too_large(&c, cap);
+    assert_eq!(fingerprint(&mut s), before);
+    let again = s.run_value(&json!({"op": "batch", "action": "begin"}));
+    assert_eq!(again["ok"], false, "the batch is still open: {again}");
+    assert_eq!(
+        s.run_value(&json!({"op": "batch", "action": "abort"}))["ok"],
+        true
+    );
+    assert_eq!(fingerprint(&mut s), before);
 }
 
 #[test]
@@ -388,4 +384,180 @@ fn the_model_is_within_a_small_factor_of_the_counted_heap() {
         (0.25..=4.0).contains(&ratio),
         "model {model} heap {heap} ratio {ratio}"
     );
+}
+
+/// The layout counters of a session, apart: its snapshot's `layoutVersion` and revision, and whether a layout is pending.
+fn layout_state(s: &mut EngineSession) -> (Value, Value, bool) {
+    let export = json_of(&text(s, json!({"op": "export"})));
+    (
+        export["snapshot"]["layoutVersion"].clone(),
+        export["snapshot"]["revision"].clone(),
+        s.layout_pending(),
+    )
+}
+
+#[test]
+fn a_session_over_its_cap_through_an_uncapped_request_can_shrink() {
+    // A bounded view of 40 nodes showing 4: `add` brings more of them into the drawing, which no cap holds it to.
+    let mut s = EngineSession::new();
+    let a = s.run_value(&json!({"op": "import", "graph": graph(40), "limit": 4, "scene": false}));
+    assert_eq!(a["ok"], true, "{a}");
+    let cap = s.model_bytes() + 400;
+    assert!(s.set_max_bytes(Some(cap)).is_none());
+    let mut added = 0;
+    for _ in 0..200 {
+        let a = s.run_value(&json!({"op": "add", "sourceId": "pkg", "scene": false}));
+        assert_eq!(a["ok"], true, "{a}");
+        added += 1;
+        if s.model_bytes() > cap + 3_000 {
+            break;
+        }
+    }
+    assert!(
+        s.model_bytes() > cap,
+        "add is not held to the cap (after {added} adds)"
+    );
+    let held = s.model_bytes();
+    // Another addition is refused, the session unchanged.
+    let before = fingerprint(&mut s);
+    let more = s.run_value(&json!({"op": "patch", "scene": false,
+        "patch": {"nodes": [{"id": "z", "kind": "fn", "label": "z"}]}}));
+    assert_too_large(&more, cap);
+    assert_eq!(fingerprint(&mut s), before);
+    // Removals shrink it, though it is still over the cap: a patch, a change, a batch commit.
+    let a = s.run_value(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["n39"]}}));
+    assert_eq!(a["ok"], true, "{a}");
+    assert!(s.model_bytes() < held);
+    let held = s.model_bytes();
+    let a =
+        s.run_value(&json!({"op": "change", "scene": false, "patch": {"removeNodes": ["n38"]}}));
+    assert_eq!(a["ok"], true, "{a}");
+    assert!(s.model_bytes() < held);
+    assert!(s.model_bytes() > cap, "still over");
+    s.run_value(&json!({"op": "batch", "action": "begin"}));
+    s.run_value(&json!({"op": "batch", "action": "write", "patch": {"removeNodes": ["n37"]}}));
+    let c = s.run_value(&json!({"op": "batch", "action": "commit", "scene": false}));
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
+fn a_refusal_puts_back_every_kind_of_request_and_the_counters() {
+    let big = "x".repeat(6_000);
+    let requests = vec![
+        json!({"op": "diff", "apply": true, "scene": false, "graph": graph(300)}),
+        json!({"op": "batch", "action": "properties", "merge": {"nodes": {"n1": {"blob": big}}}}),
+        json!({"op": "payload", "set": {"nodes": {"n1": {"blob": big}}}}),
+    ];
+    #[cfg(feature = "query")]
+    let requests = {
+        let mut requests = requests;
+        let value = "v".repeat(2_000);
+        requests.push(
+            json!({"op": "queryWrite", "scene": false, "idPrefix": "q", "apply": true,
+            "query": format!("MATCH (n) SET n.blob = '{value}'")}),
+        );
+        requests
+    };
+    for request in requests {
+        let (mut s, cap) = capped(10, 800);
+        let before = fingerprint(&mut s);
+        let state = layout_state(&mut s);
+        let answer = s.run_value(&request);
+        assert_too_large(&answer, cap);
+        assert_eq!(fingerprint(&mut s), before, "{request}");
+        assert_eq!(layout_state(&mut s), state, "{request}");
+    }
+    // A pending deferred layout stays pending, with the patches it coalesced, and the layout version does not move.
+    let (mut s, cap) = capped(10, 1_500);
+    assert_eq!(
+        s.run_value(&json!({"op": "layoutMode", "mode": "onDemand"}))["ok"],
+        true
+    );
+    let a = s.run_value(&json!({"op": "patch", "scene": false,
+        "patch": {"nodes": [{"id": "d1", "kind": "fn", "label": "d1"}]}}));
+    assert_eq!(a["layoutPending"], true, "{a}");
+    // The twin ran the same requests but the refused one. (An export lays a pending layout out, so only `layout_pending` and
+    // the answer of `layout` with `compute: false` are read before the twin is compared.)
+    let (mut twin, _) = capped(10, 1_500);
+    twin.run_value(&json!({"op": "layoutMode", "mode": "onDemand"}));
+    twin.run_value(&json!({"op": "patch", "scene": false,
+        "patch": {"nodes": [{"id": "d1", "kind": "fn", "label": "d1"}]}}));
+    assert!(s.layout_pending());
+    let pending = s.run_value(&json!({"op": "layout", "compute": false, "scene": false}));
+    let many: Vec<Value> = (0..300)
+        .map(|i| json!({"id": format!("m{i}"), "kind": "fn", "label": format!("m{i}")}))
+        .collect();
+    let answer = s.run_value(&json!({"op": "patch", "scene": false,
+        "patch": {"nodes": many, "removeNodes": ["n9"]}}));
+    assert_too_large(&answer, cap);
+    assert!(s.layout_pending(), "the deferred layout is still pending");
+    assert_eq!(
+        s.run_value(&json!({"op": "layout", "compute": false, "scene": false})),
+        pending
+    );
+    assert_eq!(fingerprint(&mut s), fingerprint(&mut twin));
+    assert_eq!(layout_state(&mut s), layout_state(&mut twin));
+}
+
+#[test]
+fn a_refused_load_puts_a_partial_scope_back() {
+    let mut donor = EngineSession::new();
+    import(&mut donor, 300);
+    let snapshot = json_of(&text(&mut donor, json!({"op": "export"})))["snapshot"].clone();
+    let g = graph(30);
+    let mut s = EngineSession::default();
+    let mut blocks: Vec<Value> = Vec::new();
+    let opened = loop {
+        let answer = s.run_value(
+            &json!({"op": "openScope", "open": true, "revision": 7, "blocks": blocks,
+            "scope": {"kind": "neighbourhood", "anchors": ["n0"], "hops": 1}}),
+        );
+        if answer["error"] != "demand" {
+            break answer;
+        }
+        let loaded = json_of(&arqlet_runtime::dispatch(
+            &json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": answer["demand"]["blocks"]}).to_string(),
+        ));
+        blocks.extend(loaded["blocks"].as_array().unwrap().clone());
+    };
+    assert_eq!(opened["ok"], true, "{opened}");
+    let cap = s.model_bytes() + 500;
+    assert!(s.set_max_bytes(Some(cap)).is_none());
+    let before = fingerprint(&mut s);
+    assert!(
+        before[0].contains("\"partial\""),
+        "the export names the scope"
+    );
+    let state = layout_state(&mut s);
+    assert_too_large(
+        &s.run_value(&json!({"op": "load", "snapshot": snapshot, "scene": false})),
+        cap,
+    );
+    assert_eq!(fingerprint(&mut s), before);
+    assert_eq!(layout_state(&mut s), state);
+}
+
+#[test]
+fn a_refusal_publishes_nothing_in_the_shared_store() {
+    let shared = SharedSessionStore::default();
+    let id = shared.open_with_cap(Writes::Copy, Some(60_000));
+    let a = json_of(&shared.run(
+        id,
+        &json!({"op": "import", "graph": graph(20), "limit": 1000, "scene": false}).to_string(),
+    ));
+    assert_eq!(a["ok"], true, "{a}");
+    let stats = shared.publish_stats(id).unwrap();
+    let export = shared.run(id, r#"{"op":"export"}"#);
+    let many: Vec<Value> = (0..600)
+        .map(|i| json!({"id": format!("m{i}"), "kind": "fn", "label": format!("m{i}")}))
+        .collect();
+    for request in [
+        json!({"op": "patch", "patch": {"nodes": many, "removeNodes": ["n1"]}, "scene": false}),
+        json!({"op": "import", "graph": graph(3_000), "limit": 1000, "scene": false}),
+    ] {
+        let refused = json_of(&shared.run(id, &request.to_string()));
+        assert_eq!(refused["error"], "tooLarge", "{refused}");
+        assert_eq!(shared.publish_stats(id).unwrap(), stats, "{request}");
+        assert_eq!(shared.run(id, r#"{"op":"export"}"#), export);
+    }
 }
