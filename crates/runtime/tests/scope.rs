@@ -531,7 +531,6 @@ fn stale_or_malformed_blocks_are_refused_and_nothing_is_answered() {
         .as_array_mut()
         .unwrap()
         .retain(|e| e["id"] != "par1");
-    b["counts"] = json!({});
     let other = block(1, json!(["n5"]));
     assert_eq!(run(vec![b, other], json!(1))["error"], "blockMismatch");
     // A node whose parent chain is not carried.
@@ -558,4 +557,110 @@ fn unsupported_scopes_are_refused_not_guessed() {
             "{scope}"
         );
     }
+}
+
+fn small() -> Value {
+    json!({"nodes": [node("a", None), node("b", None)],
+        "edges": [edge("ab", "k", "a", Some("b")), edge("ag", "k", "a", Some("ghost"))]})
+}
+
+fn one_block(g: &Value, ids: Value) -> Value {
+    let l = call(
+        json!({"op": "referenceBlocks", "graph": g, "revision": 1, "demands": [{"on": "adjacency", "ids": ids}]}),
+    );
+    assert_eq!(l["ok"], true, "{l}");
+    l["blocks"][0].clone()
+}
+
+fn run_a(blocks: Vec<Value>) -> Value {
+    call(json!({"op": "openScope", "revision": 1, "blocks": blocks,
+        "scope": {"kind": "neighbourhood", "anchors": ["a"], "hops": 0}}))
+}
+
+#[test]
+fn a_block_certifies_itself_or_is_refused() {
+    let g = small();
+    let good = one_block(&g, json!(["a"]));
+    assert_eq!(good["missing"], json!(["ghost"]));
+    // A real dangling edge, declared by the host, is an unresolved boundary entry (and no stub, no resolved edge).
+    let ok = run_a(vec![good.clone()]);
+    assert_eq!(ok["ok"], true, "{ok}");
+    let ends: BTreeMap<&str, &str> = ok["boundary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["edge"].as_str().unwrap(), b["end"].as_str().unwrap()))
+        .collect();
+    assert_eq!(ends, BTreeMap::from([("ab", "stub"), ("ag", "unresolved")]));
+    assert_eq!(ids(&ok["graph"]["edges"]), BTreeSet::new());
+    // The same host writes `dangling`.
+    let mut alias = good.clone();
+    let m = alias["missing"].take();
+    alias["dangling"] = m;
+    alias.as_object_mut().unwrap().remove("missing");
+    assert_eq!(run_a(vec![alias])["ok"], true);
+    // An existing far end left out of `nodes` and not declared missing: refused, no member disappears.
+    let mut b = good.clone();
+    b["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|n| n["id"] != "b");
+    let r = run_a(vec![b]);
+    assert_eq!(r["error"], "blockMismatch", "{r}");
+    // A node declared missing while the block carries it.
+    let mut b = good.clone();
+    b["missing"] = json!(["ghost", "b"]);
+    assert_eq!(run_a(vec![b])["error"], "blockMismatch");
+    // No counts.
+    let mut b = good.clone();
+    b.as_object_mut().unwrap().remove("counts");
+    assert_eq!(run_a(vec![b])["error"], "blockMismatch");
+    // Edges dropped while the counts say otherwise, and no second block covers them.
+    let mut b = good.clone();
+    b["edges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["id"] != "ab");
+    assert_eq!(run_a(vec![b])["error"], "blockMismatch");
+    // Edges dropped and the counts lowered to match; a second block that carries the edge catches it, and names itself.
+    let mut b = good.clone();
+    b["edges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["id"] != "ab");
+    b["counts"]["a"] = json!({"out": 1, "in": 0});
+    let other = one_block(&g, json!(["b"]));
+    let r = run_a(vec![b, other]);
+    assert_eq!(r["error"], "blockMismatch");
+    assert_eq!(r["block"], 1, "the block that carried the edge");
+}
+
+#[test]
+fn a_parent_cycle_is_refused_never_walked() {
+    let cyclic = json!({"nodes": [node("a", Some("b")), node("b", Some("a"))], "edges": []});
+    let selfp = json!({"nodes": [node("a", Some("a"))], "edges": []});
+    for g in [cyclic, selfp] {
+        let r = call(
+            json!({"op": "referenceBlocks", "graph": g, "revision": 1, "demands": [{"on": "adjacency", "ids": ["a"]}]}),
+        );
+        assert_eq!(
+            (r["ok"].clone(), r["error"].as_str()),
+            (json!(false), Some("blockMismatch")),
+            "{r}"
+        );
+        // A host that supplies such a block by hand.
+        let b = json!({"on": "adjacency", "ids": ["a"], "revision": 1, "complete": true, "missing": [],
+            "edges": [], "counts": {"a": {"out": 0, "in": 0}}, "nodes": g["nodes"]});
+        let r = run_a(vec![b]);
+        assert_eq!(r["error"], "blockMismatch", "{r}");
+    }
+}
+
+#[test]
+fn the_scope_key_text_is_pinned() {
+    let a = run_a(vec![one_block(&small(), json!(["a"]))]);
+    assert_eq!(
+        a["scopeKey"],
+        r#"{"anchors":["a"],"hops":0,"kind":"neighbourhood"}"#
+    );
 }

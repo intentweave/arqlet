@@ -347,13 +347,24 @@ results file.
   `round`. The engine keeps nothing between rounds. A demand over `maxDemand` ids (default 10000) loads nothing
   (`error: "demandTooLarge"`, `demandSize`, `maxDemand`). An anchor the store does not have is `unknownAnchor`.
 - **Block** (the contract of `loadBlocks` for `on: "adjacency"`): `{on, ids, direction: "both", revision, complete: true, nodes,
-  edges, counts?}`. `nodes` carries the identity of the ids, of every far end that exists and of all their ancestors (so a parent
-  chain is never dangling); a far end that is not in `nodes` does not exist in the store, which is what makes an edge
-  *unresolved*. `edges` carries every edge incident to an id, in both directions. `counts` is the host's count per id
-  (`{out, in}`; a self-loop counts on both sides), checked when present. The engine refuses with `stale` (revision other than the
-  request's, or blocks of two revisions; names the block) and `blockMismatch` (not complete, counts differ, a parent missing, a
-  node or an edge that differs between blocks, an edge missing from the complete adjacency of one of its ends, an edge that
-  touches no id of its block). Nothing is applied on a refusal.
+  edges, counts, missing}`. A block **certifies itself**: nothing the engine cannot check is taken on trust, so an omission can
+  never look like an absence ("never silently wrong").
+  - `nodes` carries the identity of the ids that exist, of every far end that exists and of all their ancestors (so a parent chain
+    is never dangling and never cyclic: a cycle or a self-parent is `blockMismatch`).
+  - `missing` (alias `dangling`) lists every id of the block and every far end of its edges that the store does **not** have.
+    Every id and every far end is in `nodes` or in `missing`, never in both; an id in neither is an omission and is refused. A far
+    end in `missing` is what makes an edge *unresolved*.
+  - `edges` carries every edge incident to an id, in both directions.
+  - `counts` is required for every id of the block (`{id: {out, in}}`, the edge counts as the store knows them; a self-loop counts
+    on both sides) and is checked against `edges`; counts for an id that is not in `ids` are refused. This is what catches a block
+    that lists an id but drops some of its edges.
+  The engine refuses with `stale` (revision other than the request's, or blocks of two revisions; names the block) and
+  `blockMismatch` (not complete, counts absent or different, an id or far end neither in `nodes` nor in `missing`, a node both in
+  `nodes` and `missing` (also across blocks), a parent missing or a parent cycle, a node or an edge that differs between blocks,
+  an edge missing from the complete adjacency of one of its ends (the block that carried the edge is named), an edge that touches
+  no id of its block). Nothing is applied on a refusal.
+  - **Rounds are the host's to cap.** The core echoes `round` unverified and keeps nothing between rounds; a host that loops must
+    bound the number of rounds itself (a scope of `hops` hops needs `hops + 1`).
 - **Answer:** `{ok: true, revision, scope (canonical), scopeKey (its canonical JSON), graph: {nodes, edges}, reparented, stubs,
   boundary, boundaryCounts, completeness, rounds}`.
   - `graph` holds the **members** and the edges whose two ends are members, sorted by id. Edge order of the source is not carried
@@ -363,6 +374,11 @@ results file.
     far end of a cut edge and/or an ancestor of a member or stub outside the scope (containment closure; the chain up to the root is
     complete). A member whose parent is a stub appears in `graph` with its `parentId` left out, and `reparented: [{id, parentId}]`
     names the true parent: the graph imports as it is and no structure is invented.
+  - **Members' edges are the induced subgraph.** `graph.edges` holds every edge of the store whose two ends are members, whatever
+    its type and direction: `edgeTypes` and `direction` filter only the traversal (which nodes become members), never the edges
+    among members.
+  - **Unresolved edges are excluded** from `graph.edges` and from the traversal (CLAUDE.md: "Unresolved edges are excluded before
+    selection"); they are listed in `boundary` only, with `end: "unresolved"`.
   - **Boundary edges** (every edge with exactly one member end, once): `{edge, kind, source, target, member, direction, end, other?,
     weight?}`. `direction` is the member's side: `out` if the member is the source, `in` if it is the target; `source` and
     `target` stay as in the store (logical direction). `end` is `stub` (the other end exists, `other` is the stub), `unresolved`
@@ -373,7 +389,8 @@ results file.
   - `completeness: {complete, reason?: "frontier"|"stubs", stubs, boundary}` is always stated for a scope; `complete` is true only
     when there is no stub and no boundary edge.
 - **`referenceBlocks`** is the pure in-memory reference adapter: `{graph, revision, demands: [{on: "adjacency", ids}]}` answers
-  `{ok, revision, blocks}` as above. It stands for `loadBlocks` in tests, the playground and the Node package; a store adapter must
+  `{ok, revision, blocks}` as above (with `counts` for every id and `missing`; a parent cycle in the graph is refused with
+  `blockMismatch`). It stands for `loadBlocks` in tests, the playground and the Node package; a store adapter must
   give the same blocks (the conformance suite of step 7 compares them). It is not a store: it reads a whole graph from the request.
 - **Not in step 1, by design:** a session, a snapshot field, layout or scene changes, `expandScope`, scope kinds other than
   `neighbourhood`, a SHA-256 scope digest (the `scopeKey` is the canonical text; the digest of section 1 comes with the cache in

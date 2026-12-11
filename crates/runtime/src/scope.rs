@@ -35,9 +35,13 @@ struct Block {
     nodes: Vec<Node>,
     #[serde(default)]
     edges: Vec<Edge>,
-    /// The host's count of the edges of each id: `{id: {out, in}}`. Checked when given.
+    /// The host's count of the edges of each id: `{id: {out, in}}`. Required for every id of the block, and checked.
     #[serde(default)]
     counts: BTreeMap<String, Counts>,
+    /// The ids (of the block's own ids and of the far ends of its edges) the store does not have. With `nodes` this tells an
+    /// omission from a real dangling edge: every id and every far end is in one of the two lists.
+    #[serde(default, alias = "dangling")]
+    missing: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +143,10 @@ struct Loaded {
     edges: BTreeMap<String, Edge>,
     /// The ids whose adjacency a block states complete, with the edges it listed for each.
     adjacency: BTreeMap<String, BTreeSet<String>>,
+    /// The ids a block declares the store does not have.
+    missing: BTreeSet<String>,
+    /// The first block that carried each edge.
+    edge_block: BTreeMap<String, usize>,
 }
 
 fn mismatch(index: usize, message: String) -> Value {
@@ -178,7 +186,35 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
         let ids: BTreeSet<&str> = b.ids.iter().map(String::as_str).collect();
         let block_nodes: BTreeMap<&str, &Node> =
             b.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let declared: BTreeSet<&str> = b.missing.iter().map(String::as_str).collect();
+        for m in &declared {
+            if block_nodes.contains_key(m) || loaded.nodes.contains_key(*m) {
+                return Err(mismatch(
+                    i,
+                    format!("node {m} is declared missing and carried as a node"),
+                ));
+            }
+        }
         for n in &b.nodes {
+            if loaded.missing.contains(&n.id) {
+                return Err(mismatch(
+                    i,
+                    format!("node {} is declared missing by another block", n.id),
+                ));
+            }
+            // A parent cycle (or a self-parent) never ends: refuse it.
+            let mut at = n.parent_id.as_deref();
+            let mut steps = 0;
+            while let Some(p) = at {
+                steps += 1;
+                if steps > block_nodes.len() {
+                    return Err(mismatch(
+                        i,
+                        format!("node {} is in a cycle of parents", n.id),
+                    ));
+                }
+                at = block_nodes.get(p).and_then(|q| q.parent_id.as_deref());
+            }
             // The parent chain of every node is in the block, so that `parentId` is never dangling.
             if let Some(p) = n.parent_id.as_deref() {
                 if !block_nodes.contains_key(p) {
@@ -199,6 +235,29 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 loaded.nodes.insert(n.id.clone(), n.clone());
             }
         }
+        // Every id and every far end exists (is a node of the block) or is declared missing: an omission is refused, a real
+        // dangling edge is told by the host.
+        let known = |id: &str| block_nodes.contains_key(id) || declared.contains(id);
+        for id in &ids {
+            if !known(id) {
+                return Err(mismatch(
+                    i,
+                    format!("id {id} is neither a node of the block nor declared missing"),
+                ));
+            }
+            if !b.counts.contains_key(*id) {
+                return Err(mismatch(
+                    i,
+                    format!("the block gives no counts for id {id}"),
+                ));
+            }
+        }
+        if let Some(extra) = b.counts.keys().find(|k| !ids.contains(k.as_str())) {
+            return Err(mismatch(
+                i,
+                format!("counts for {extra}, which is no id of the block"),
+            ));
+        }
         let mut incident: BTreeMap<&str, BTreeSet<String>> =
             ids.iter().map(|id| (*id, BTreeSet::new())).collect();
         for e in &b.edges {
@@ -207,6 +266,15 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 return Err(mismatch(
                     i,
                     format!("edge {} touches none of the ids of the block", e.id),
+                ));
+            }
+            if let Some(end) = ends.iter().flatten().find(|end| !known(end)) {
+                return Err(mismatch(
+                    i,
+                    format!(
+                        "edge {} has the end {end}, which is neither a node of the block nor declared missing",
+                        e.id
+                    ),
                 ));
             }
             for end in ends.iter().flatten() {
@@ -220,6 +288,7 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 }
             } else {
                 loaded.edges.insert(e.id.clone(), e.clone());
+                loaded.edge_block.insert(e.id.clone(), i);
             }
         }
         for (id, c) in &b.counts {
@@ -239,6 +308,9 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 ));
             }
         }
+        loaded
+            .missing
+            .extend(declared.iter().map(|m| m.to_string()));
         for (id, edges) in incident {
             if let Some(known) = loaded.adjacency.get(id) {
                 if *known != edges {
@@ -261,7 +333,7 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
             if let Some(set) = loaded.adjacency.get(end) {
                 if !set.contains(&e.id) {
                     return Err(mismatch(
-                        0,
+                        loaded.edge_block.get(&e.id).copied().unwrap_or(0),
                         format!(
                             "edge {} is missing from the complete adjacency of {end}",
                             e.id
@@ -284,9 +356,9 @@ pub fn open_scope_response(v: &Value) -> Value {
 fn open_scope(v: &Value) -> Result<Value, Value> {
     let scope = parse_scope(&v["scope"])?;
     let round = v["round"].as_u64().unwrap_or(0);
-    let max_demand = v["maxDemand"]
-        .as_u64()
-        .map_or(DEFAULT_MAX_DEMAND, |m| m as usize);
+    let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
+        usize::try_from(m).unwrap_or(usize::MAX)
+    });
     let blocks: Vec<Block> = match v.get("blocks") {
         None | Some(Value::Null) => Vec::new(),
         Some(b) => serde_json::from_value(b.clone())
@@ -315,7 +387,7 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
                     "demandSize": missing.len(), "maxDemand": max_demand}));
             }
             return Err(json!({"ok": false, "error": "demand",
-                "demand": {"blocks": [{"on": "adjacency", "ids": missing, "direction": "both"}], "round": round + 1},
+                "demand": {"blocks": [{"on": "adjacency", "ids": missing, "direction": "both"}], "round": round.saturating_add(1)},
                 "demandSize": missing.len()}));
         }
         if d == 0 {
@@ -408,7 +480,7 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
                     stubs.entry(o.to_string()).or_default().insert("boundary");
                     "stub"
                 }
-                Some(_) => "unresolved",
+                Some(_) => "unresolved", // declared missing by the host (certified in `load_blocks`)
             };
             *counts
                 .entry((member_id.to_string(), direction, end))
@@ -428,7 +500,14 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
     let chain_of: Vec<String> = depth.keys().cloned().chain(stubs.keys().cloned()).collect();
     for id in chain_of {
         let mut at = loaded.nodes[&id].parent_id.clone();
+        let mut walked = BTreeSet::from([id.clone()]);
         while let Some(p) = at {
+            if !walked.insert(p.clone()) {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("node {id} is in a cycle of parents"),
+                ));
+            }
             if !member(&p) {
                 stubs.entry(p.clone()).or_default().insert("ancestor");
             }
@@ -478,7 +557,8 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
 
 /// `referenceBlocks`: the in-memory reference adapter. `{graph, revision, demands: [{on: "adjacency", ids}]}` answers
 /// `{ok, revision, blocks}`: for each demand the nodes of the ids, of the far ends of their edges and of all their ancestors,
-/// every edge incident to an id (the adjacency, in both directions), and the counts, marked complete.
+/// every edge incident to an id (the adjacency, in both directions), the counts of every id, and the ids and far ends the
+/// graph does not have (`missing`), marked complete. A parent cycle is refused (`blockMismatch`).
 pub fn reference_blocks_response(v: &Value) -> Value {
     let graph = match serde_json::from_value::<Graph>(v["graph"].clone()) {
         Ok(g) => g,
@@ -526,7 +606,14 @@ pub fn reference_blocks_response(v: &Value) -> Value {
         let mut with_ancestors = wanted.clone();
         for id in &wanted {
             let mut at = nodes[id].parent_id.as_deref();
+            let mut walked = BTreeSet::from([*id]);
             while let Some(p) = at {
+                if !walked.insert(p) {
+                    return refusal(
+                        "blockMismatch",
+                        format!("node {id} is in a cycle of parents"),
+                    );
+                }
                 with_ancestors.insert(p);
                 at = nodes.get(p).and_then(|n| n.parent_id.as_deref());
             }
@@ -542,8 +629,24 @@ pub fn reference_blocks_response(v: &Value) -> Value {
                 (*id, json!({"out": out, "in": inn}))
             })
             .collect();
+        // Every id and far end the graph does not have: the host's statement that it does not exist (a real dangling edge).
+        let mut missing: BTreeSet<&str> = ids
+            .iter()
+            .copied()
+            .filter(|i| !nodes.contains_key(i))
+            .collect();
+        for e in &edges {
+            for end in [Some(e.source.as_str()), e.target.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                if !nodes.contains_key(end) {
+                    missing.insert(end);
+                }
+            }
+        }
         blocks.push(json!({
-            "on": "adjacency", "ids": ids, "direction": "both", "revision": revision, "complete": true,
+            "on": "adjacency", "ids": ids, "missing": missing, "direction": "both", "revision": revision, "complete": true,
             "nodes": with_ancestors.iter().filter_map(|i| nodes.get(i)).collect::<Vec<_>>(),
             "edges": edges,
             "counts": counts,
