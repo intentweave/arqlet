@@ -229,6 +229,24 @@ struct Candidate {
     side: Side,
 }
 
+/// Where the count is written: beyond the free end of the segment, on the side it points to.
+fn label_box(c: &Candidate, count: usize) -> Rect {
+    let width = count.to_string().chars().count() as f64 * 6.5 + 8.;
+    let t = &c.tip;
+    let (x, y) = match c.side {
+        Side::Right => (t.x + 3., t.y - 7.),
+        Side::Left => (t.x - 3. - width, t.y - 7.),
+        Side::Top => (t.x - width / 2., t.y - 17.),
+        Side::Bottom => (t.x - width / 2., t.y + 3.),
+    };
+    Rect {
+        x,
+        y,
+        width,
+        height: 14.,
+    }
+}
+
 /// Places the open ends of `ends` on `scene` and widens its bounds to hold them. An end of a member the scene does not draw is
 /// drawn at the collapsed container that stands for it, and left out when there is none (hidden). Call it once per scene.
 pub fn attach(scene: &mut Scene, snapshot: &Snapshot, ends: &[BoundaryEnd]) {
@@ -400,7 +418,22 @@ pub fn attach(scene: &mut Scene, snapshot: &Snapshot, ends: &[BoundaryEnd]) {
                         && !ancestors.contains(id.as_str())
                         && overlaps(&t, &r.inflate(CLEARANCE))
                 });
+            // The count's box is held to the same rules: no box hit, inside the content area.
+            let l = rect_of(&label_box(c, g.count));
+            let around_label = l.inflate(CLEARANCE + 1.);
+            bad |= near(&index.box_cells, &index.big_boxes, &around_label)
+                .into_iter()
+                .any(|k| {
+                    let (id, r) = &index.boxes[k];
+                    id != node_id
+                        && !ancestors.contains(id.as_str())
+                        && overlaps(&l, &r.inflate(CLEARANCE))
+                });
             if let Some(content) = &content {
+                bad |= l.x0 < content.x0
+                    || l.x1 > content.x1
+                    || l.y0 < content.y0
+                    || l.y1 > content.y1;
                 bad |= c.tip.x < content.x0 + 1.
                     || c.tip.x > content.x1 - 1.
                     || c.tip.y < content.y0 + 1.
@@ -452,34 +485,7 @@ pub fn attach(scene: &mut Scene, snapshot: &Snapshot, ends: &[BoundaryEnd]) {
             });
         }
         placed.push((chosen.border.clone(), chosen.tip.clone()));
-        let width = g.count.to_string().chars().count() as f64 * 6.5 + 8.;
-        let t = &chosen.tip;
-        let label = match chosen.side {
-            Side::Right => Rect {
-                x: t.x + 3.,
-                y: t.y - 7.,
-                width,
-                height: 14.,
-            },
-            Side::Left => Rect {
-                x: t.x - 3. - width,
-                y: t.y - 7.,
-                width,
-                height: 14.,
-            },
-            Side::Top => Rect {
-                x: t.x - width / 2.,
-                y: t.y - 17.,
-                width,
-                height: 14.,
-            },
-            Side::Bottom => Rect {
-                x: t.x - width / 2.,
-                y: t.y + 3.,
-                width,
-                height: 14.,
-            },
-        };
+        let label = label_box(&chosen, g.count);
         let (way, how) = (
             match direction {
                 OpenEndDirection::Out => "out",
@@ -531,4 +537,118 @@ pub fn attach(scene: &mut Scene, snapshot: &Snapshot, ends: &[BoundaryEnd]) {
     };
     scene.conflicts.extend(conflicts);
     scene.open_ends = out;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_scene;
+    use serde_json::json;
+
+    /// A member boxed in on all four sides by its neighbours (4 apart) inside a tight parent: no side has room for a segment.
+    fn boxed_in() -> Snapshot {
+        let node = |id: &str, parent: Option<&str>| json!({"id": id, "kind": "symbol", "label": id, "parentId": parent});
+        let b = |x: f64, y: f64, w: f64, h: f64| json!({"x": x, "y": y, "width": w, "height": h});
+        serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "engineVersion": arqlet_model::ENGINE_VERSION,
+            "revision": 1,
+            "layoutVersion": 1,
+            "graph": {"nodes": [
+                {"id": "p", "kind": "container", "label": "p", "parentId": null},
+                node("m", Some("p")), node("l", Some("p")), node("r", Some("p")),
+                node("t", Some("p")), node("b", Some("p")),
+            ], "edges": []},
+            "boxes": {
+                "p": b(0., 0., 200., 200.),
+                "m": b(80., 90., 40., 30.),
+                "l": b(12., 36., 64., 152.),
+                "r": b(124., 36., 64., 152.),
+                "t": b(76., 36., 48., 50.),
+                "b": b(76., 124., 48., 64.),
+            },
+            "routes": [],
+            "recomputedContainers": [],
+            "omittedUnresolvedEdges": 0
+        }))
+        .unwrap()
+    }
+
+    fn ends() -> Vec<BoundaryEnd> {
+        let end = |direction| BoundaryEnd {
+            edge: format!("e-{direction:?}"),
+            kind: "calls".into(),
+            member: "m".into(),
+            direction,
+            end: OpenEndKind::Unresolved,
+            other: Some("ghost".into()),
+        };
+        vec![end(OpenEndDirection::In), end(OpenEndDirection::Out)]
+    }
+
+    fn placed(ends: &[BoundaryEnd]) -> Scene {
+        let snapshot = boxed_in();
+        let mut scene = build_scene(&snapshot).unwrap();
+        attach(&mut scene, &snapshot, ends);
+        scene
+    }
+
+    #[test]
+    fn a_member_boxed_in_keeps_a_short_stub_in_logical_direction_and_reports_the_conflict() {
+        let scene = placed(&ends());
+        let found: Vec<&SceneConflict> = scene
+            .conflicts
+            .iter()
+            .filter(|c| c.kind == "open-end-through-node")
+            .collect();
+        assert_eq!(
+            found.len(),
+            2,
+            "one conflict per segment: {:?}",
+            scene.conflicts
+        );
+        assert!(found.iter().all(|c| c.nodes == vec!["m".to_string()]));
+        assert_eq!(scene.open_ends.len(), 2);
+        let m = &scene
+            .nodes
+            .iter()
+            .find(|n| n.node.id == "m")
+            .unwrap()
+            .bounds;
+        for o in &scene.open_ends {
+            assert_eq!(o.points.len(), 2);
+            let (border, tip) = match o.direction {
+                // Logical direction: out runs from the border to the free end, in from the free end to the border.
+                OpenEndDirection::Out => (&o.points[0], &o.points[1]),
+                OpenEndDirection::In => (&o.points[1], &o.points[0]),
+            };
+            let length = ((tip.x - border.x).powi(2) + (tip.y - border.y).powi(2)).sqrt();
+            assert_eq!(length, LAST_RESORT, "{}", o.id);
+            // The border point is on the member; left to right, out leaves on the right and in arrives from the left.
+            assert_eq!(border.y, m.y + m.height / 2.);
+            match o.direction {
+                OpenEndDirection::Out => {
+                    assert_eq!(border.x, m.x + m.width);
+                    assert_eq!(tip.x, border.x + LAST_RESORT);
+                }
+                OpenEndDirection::In => {
+                    assert_eq!(border.x, m.x);
+                    assert_eq!(tip.x, border.x - LAST_RESORT);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_fallback_is_deterministic_and_independent_of_the_input_order() {
+        let mut reversed = ends();
+        reversed.reverse();
+        let a = placed(&ends());
+        let b = placed(&ends());
+        let c = placed(&reversed);
+        let show =
+            |s: &Scene| serde_json::to_string(&(&s.open_ends, &s.conflicts, &s.bounds)).unwrap();
+        assert_eq!(show(&a), show(&b));
+        assert_eq!(show(&a), show(&c));
+    }
 }

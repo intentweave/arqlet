@@ -85,11 +85,6 @@ fn scene(s: &mut EngineSession) -> Value {
     s.run_value(&json!({"op": "scene"}))["scene"].clone()
 }
 
-fn without_open_ends(mut scene: Value) -> Value {
-    scene.as_object_mut().unwrap().remove("openEnds");
-    scene
-}
-
 fn bounds(scene: &Value, id: &str) -> [f64; 4] {
     let n = scene["nodes"]
         .as_array()
