@@ -156,10 +156,23 @@ fn release(old: Option<Arc<Revision>>) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(o) = old {
         if o.bytes >= RELEASE_ASIDE_BYTES && Arc::strong_count(&o) == 1 {
-            let slot = RELEASE_IN_FLIGHT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < RELEASE_ASIDE_MAX).then_some(n + 1)
-            });
-            if slot.is_ok() {
+            // Take a slot if one is free (a compare-exchange loop; `fetch_update` is renamed on newer toolchains).
+            let mut n = RELEASE_IN_FLIGHT.load(Ordering::Acquire);
+            let slot = loop {
+                if n >= RELEASE_ASIDE_MAX {
+                    break false;
+                }
+                match RELEASE_IN_FLIGHT.compare_exchange_weak(
+                    n,
+                    n + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break true,
+                    Err(seen) => n = seen,
+                }
+            };
+            if slot {
                 let spawned = std::thread::Builder::new()
                     .name("arqlet-release".into())
                     .spawn(move || {
