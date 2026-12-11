@@ -34,8 +34,19 @@ pub(crate) enum Outcome {
     Expanded(Box<Expanded>),
 }
 
+/// A labels scope's expansion (step 5b): the declared scope and the kinds that join (the requested ones that the scope does not
+/// declare already).
+struct LabelsRequest {
+    declared: Labels,
+    more_kinds: Vec<String>,
+}
+
 struct Request {
     at: Vec<String>,
+    /// A labels scope: its declared scope and the kinds to add.
+    labels: Option<LabelsRequest>,
+    /// Whether `at` (with `hops`) is expanded: always, unless a labels scope is asked only for `moreKinds`.
+    use_at: bool,
     /// Edge hops (neighbourhood scopes) or levels of containment below `at` (subtree scopes).
     hops: usize,
     /// Whether the request expands a subtree scope, by containment.
@@ -59,16 +70,59 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
             })
             .ok_or_else(|| bad(&format!("{what} must be a list of strings")))
     };
-    if let Scope::Subtree(declared) = parse_scope(&p.scope)? {
-        return parse_subtree(p, v, &declared);
-    }
-    for key in ["depth", "moreDepth"] {
-        if v.get(key).is_some_and(|x| !x.is_null()) {
-            return Err(bad(&format!(
-                "{key} belongs to subtree scopes; a neighbourhood scope grows by hops"
-            )));
+    let labels = match parse_scope(&p.scope)? {
+        Scope::Subtree(declared) => return parse_subtree(p, v, &declared),
+        Scope::Labels(l) => Some(l),
+        Scope::Neighbourhood(_) => None,
+    };
+    if labels.is_some() {
+        // A labels scope grows by `at` with `hops` (as a neighbourhood does) and by `moreKinds`.
+        for key in ["depth", "moreDepth", "moreHops"] {
+            if v.get(key).is_some_and(|x| !x.is_null()) {
+                return Err(bad(&format!(
+                    "{key} does not apply to a labels scope (it grows by at, hops and moreKinds)"
+                )));
+            }
+        }
+    } else {
+        for key in ["depth", "moreDepth", "moreKinds"] {
+            if v.get(key).is_some_and(|x| !x.is_null()) {
+                return Err(bad(&format!(
+                    "{key} belongs to subtree or labels scopes; a neighbourhood scope grows by hops"
+                )));
+            }
         }
     }
+    let requested: Option<BTreeSet<String>> = match v.get("moreKinds") {
+        None | Some(Value::Null) => None,
+        Some(k) => {
+            let k: BTreeSet<String> = strings(k, "moreKinds")?.into_iter().collect();
+            if k.is_empty() {
+                return Err(bad("moreKinds must name at least one kind"));
+            }
+            Some(k)
+        }
+    };
+    let at_given = v.get("at").is_some_and(|a| !a.is_null());
+    let use_at = labels.is_none() || at_given || requested.is_none();
+    if !use_at {
+        for key in ["hops", "direction", "edgeTypes"] {
+            if v.get(key).is_some_and(|x| !x.is_null()) {
+                return Err(bad(&format!(
+                    "{key} belongs to at: with moreKinds alone it has nothing to follow"
+                )));
+            }
+        }
+    }
+    let labels = labels.map(|declared| LabelsRequest {
+        more_kinds: requested
+            .iter()
+            .flatten()
+            .filter(|k| !declared.kinds.contains(k))
+            .cloned()
+            .collect(),
+        declared,
+    });
     let direction = match v.get("direction").and_then(Value::as_str) {
         None => None,
         Some("both") => Some(Direction::Both),
@@ -102,6 +156,8 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         }
         return Ok(Request {
             at: declared.anchors,
+            labels: None,
+            use_at: true,
             hops: hops as usize,
             subtree: false,
             direction: direction.unwrap_or(declared.direction),
@@ -118,6 +174,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
     }
     let at: BTreeSet<String> = match v.get("at") {
+        None | Some(Value::Null) if !use_at => BTreeSet::new(),
         None | Some(Value::Null) => p
             .stubs
             .iter()
@@ -132,6 +189,8 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
     };
     Ok(Request {
         at: at.into_iter().collect(),
+        labels,
+        use_at,
         hops: hops as usize,
         subtree: false,
         direction: direction.unwrap_or(Direction::Both),
@@ -144,7 +203,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
 /// edge types do not apply: refused, not guessed.
 fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Request, Value> {
     let bad = |m: &str| refusal("scope", m.to_string());
-    for key in ["hops", "moreHops", "direction", "edgeTypes"] {
+    for key in ["hops", "moreHops", "direction", "edgeTypes", "moreKinds"] {
         if v.get(key).is_some_and(|x| !x.is_null()) {
             return Err(bad(&format!(
                 "{key} does not apply to a subtree scope (it grows by at, depth or moreDepth)"
@@ -180,6 +239,8 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
         }
         return Ok(Request {
             at: vec![declared.root.clone()],
+            labels: None,
+            use_at: true,
             hops: depth + more,
             subtree: true,
             direction: Direction::Both,
@@ -208,6 +269,8 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
     };
     Ok(Request {
         at: at.into_iter().collect(),
+        labels: None,
+        use_at: true,
         hops: whole("depth")?.unwrap_or(0),
         subtree: true,
         direction: Direction::Both,
@@ -336,6 +399,26 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         }
     }
 
+    // The edges of a node as the traversal needs them: a member's from the session (complete), another node's from the blocks.
+    let adj_of = |id: &str| -> Vec<Adj> {
+        if is_member(id) {
+            known.get(id).cloned().unwrap_or_default()
+        } else {
+            loaded.adjacency[id]
+                .iter()
+                .map(|eid| {
+                    let e = &loaded.edges[eid];
+                    Adj {
+                        id: e.id.clone(),
+                        kind: e.kind.clone(),
+                        source: e.source.clone(),
+                        target: e.target.clone(),
+                    }
+                })
+                .collect()
+        }
+    };
+
     // The traversal, one depth per round.
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
     let mut frontier: Vec<String> = req.at.clone();
@@ -364,6 +447,9 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             .cloned()
             .collect();
         if !need.is_empty() {
+            if req.labels.is_some() {
+                return Err(chunked_adjacency_demand(need, round, max_demand));
+            }
             if need.len() > max_demand {
                 return Err(json!({"ok": false, "error": "demandTooLarge",
                     "message": "the demand is over the limit; nothing is loaded",
@@ -409,22 +495,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             continue;
         }
         for id in &frontier {
-            let list: Vec<Adj> = if is_member(id) {
-                known.get(id.as_str()).cloned().unwrap_or_default()
-            } else {
-                loaded.adjacency[id]
-                    .iter()
-                    .map(|eid| {
-                        let e = &loaded.edges[eid];
-                        Adj {
-                            id: e.id.clone(),
-                            kind: e.kind.clone(),
-                            source: e.source.clone(),
-                            target: e.target.clone(),
-                        }
-                    })
-                    .collect()
-            };
+            let list = adj_of(id);
             for a in &list {
                 if req
                     .edge_types
@@ -452,6 +523,118 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             depth.insert(n.clone(), d + 1);
         }
         frontier = next.into_iter().collect();
+    }
+    // Step 5b: the kinds that join a labels scope. Without anchors: every node of the new kinds (the certified lists); with anchors:
+    // the nodes of the declared and the new kinds within `hops` edges of the anchors, along paths of those kinds, as opening the
+    // scope with all of them would read it.
+    if let Some(l) = req.labels.as_ref().filter(|l| !l.more_kinds.is_empty()) {
+        match &l.declared.anchors {
+            None => {
+                if let Some(demand) = kind_demand(&l.more_kinds, &loaded, round, max_demand) {
+                    return Err(demand);
+                }
+                // The session holds a node (a member or a stub) of a new kind that the store's list lacks: torn blocks.
+                for kind in &l.more_kinds {
+                    let listed = &loaded.kinds[kind].ids;
+                    let held = graph
+                        .nodes
+                        .iter()
+                        .filter(|n| n.kind == *kind)
+                        .map(|n| n.id.clone())
+                        .chain(
+                            stubs
+                                .iter()
+                                .filter(|(_, s)| text(s, "kind").as_deref() == Some(kind.as_str()))
+                                .map(|(id, _)| id.clone()),
+                        );
+                    if let Some(id) = held.into_iter().find(|id| !listed.contains(id)) {
+                        return Err(refusal(
+                            "blockMismatch",
+                            format!("the session holds node {id} of kind {kind}, which the store lists without it"),
+                        ));
+                    }
+                }
+                let wanted: BTreeSet<&String> = l
+                    .more_kinds
+                    .iter()
+                    .flat_map(|k| loaded.kinds[k].ids.iter())
+                    .collect();
+                let need: Vec<String> = wanted
+                    .iter()
+                    .filter(|id| !is_member(id) && !loaded.adjacency.contains_key(**id))
+                    .map(|id| id.to_string())
+                    .collect();
+                if !need.is_empty() {
+                    return Err(chunked_adjacency_demand(need, round, max_demand));
+                }
+                for id in wanted {
+                    depth.entry(id.clone()).or_insert(0);
+                }
+            }
+            Some(anchors) => {
+                let union: BTreeSet<&str> = l
+                    .declared
+                    .kinds
+                    .iter()
+                    .chain(l.more_kinds.iter())
+                    .map(String::as_str)
+                    .collect();
+                let kind_of = |id: &str| -> Option<String> {
+                    if let Some(n) = members.get(id) {
+                        return Some(n.kind.clone());
+                    }
+                    if let Some(n) = loaded.nodes.get(id) {
+                        return Some(n.kind.clone());
+                    }
+                    stubs.get(id).and_then(|s| text(s, "kind"))
+                };
+                let in_union = |id: &str| kind_of(id).is_some_and(|k| union.contains(k.as_str()));
+                let mut reach: BTreeMap<String, usize> =
+                    anchors.iter().map(|a| (a.clone(), 0)).collect();
+                let mut frontier: Vec<String> = anchors.clone();
+                for d in 0..=l.declared.hops {
+                    let need: Vec<String> = frontier
+                        .iter()
+                        .filter(|id| !is_member(id) && !loaded.adjacency.contains_key(*id))
+                        .cloned()
+                        .collect();
+                    if !need.is_empty() {
+                        return Err(chunked_adjacency_demand(need, round, max_demand));
+                    }
+                    if d == 0 {
+                        if let Some(a) = frontier.iter().find(|a| !exists(a)) {
+                            return Err(refusal(
+                                "unknownAnchor",
+                                format!("the store has no node {a}"),
+                            ));
+                        }
+                    }
+                    if d == l.declared.hops {
+                        break;
+                    }
+                    let mut next: BTreeSet<String> = BTreeSet::new();
+                    for id in &frontier {
+                        for a in adj_of(id) {
+                            for o in [Some(a.source.as_str()), a.target.as_deref()]
+                                .into_iter()
+                                .flatten()
+                            {
+                                if exists(o) && in_union(o) && !reach.contains_key(o) {
+                                    next.insert(o.to_string());
+                                }
+                            }
+                        }
+                    }
+                    for n in &next {
+                        reach.insert(n.clone(), d + 1);
+                    }
+                    frontier = next.into_iter().collect();
+                }
+                for id in reach.keys().filter(|id| in_union(id)) {
+                    depth.entry(id.clone()).or_insert(0);
+                }
+            }
+        }
     }
     let added: BTreeSet<&str> = depth
         .keys()
@@ -687,8 +870,10 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         .collect();
     let mut record = if req.subtree {
         json!({"at": req.at, "depth": req.hops})
-    } else {
+    } else if req.use_at {
         json!({"at": req.at, "hops": req.hops})
+    } else {
+        json!({"at": req.at})
     };
     match req.direction {
         Direction::Out => record["direction"] = json!("out"),
@@ -697,6 +882,9 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     }
     if let Some(t) = &req.edge_types {
         record["edgeTypes"] = json!(t);
+    }
+    if let Some(l) = req.labels.as_ref().filter(|l| !l.more_kinds.is_empty()) {
+        record["moreKinds"] = json!(l.more_kinds);
     }
     partial.expansions.push(record);
     let known_edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();

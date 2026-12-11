@@ -904,5 +904,87 @@ let evictDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${evictDiffer ? 'DIFFERENT' : 'same     '} scope evict (${reqs.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// A labels scope (#587 step 5b, provisional): the demand on kind, the open (all nodes of some kinds, and from an anchor), the
+// expansion by kinds and around the boundary (patch path and fresh layout), a block of another store revision, the eviction back
+// to the declared scope, a restore. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions`
+// and, with --node, in the native Node module.
+let labelsDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.nodes.find(n => n.kind === 'service').id;
+  const scopes = [
+    {kind: 'labels', kinds: ['service', 'database']},
+    {kind: 'labels', kinds: ['service', 'database'], anchors: [anchor], hops: 2},
+  ];
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 40; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const all = [];
+  const answers = [];
+  for (const [index, scope] of scopes.entries()) {
+    const first = nativeCall({op: 'openScope', scope, revision: 1});
+    const wantFirst = index === 0 ? 'kind' : 'adjacency';
+    if (first.error !== 'demand' || first.demand?.blocks?.[0]?.on !== wantFirst) { labelsDiffer++; console.error(`scope labels: the first demand is not on ${wantFirst}: ${JSON.stringify(first).slice(0, 200)}`); }
+    const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+    const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+    for (const layout of ['patch', 'fresh']) {
+      const probe = wasmText.open();
+      wasmText.session(probe, JSON.stringify(open));
+      const send = r => JSON.parse(wasmText.session(probe, JSON.stringify(r)));
+      const kinds = {op: 'expandScope', moreKinds: ['cache'], layout};
+      const foundKinds = resolve(kinds, send);
+      send({...kinds, blocks: foundKinds.blocks, round: foundKinds.round});
+      const around = {op: 'expandScope', hops: 1, layout};
+      const foundAround = resolve(around, send);
+      wasmText.close(probe);
+      const script = [
+        open,
+        {op: 'expandScope', moreKinds: ['cache']},
+        {...kinds, blocks: foundKinds.blocks.map(b => ({...b, revision: 2})), round: foundKinds.round},
+        {...kinds, blocks: foundKinds.blocks, round: foundKinds.round},
+        {...around, blocks: foundAround.blocks, round: foundAround.round},
+        {op: 'scene'},
+        {op: 'evictScope', keep: [], layout},
+        {op: 'details', nodeId: anchor, scene: false},
+        {op: 'export'},
+      ];
+      const handle = wasmText.open();
+      const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+      const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+      const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'details', nodeId: anchor, scene: false}, {op: 'export'}];
+      restore.forEach(r => wasmAnswers.push(wasmText.session(handle, JSON.stringify(r))));
+      wasmText.close(handle);
+      const reqs = [...script, ...restore];
+      const lines = [{session: 'open'}, ...reqs.map(r => ({session: 1, request: r}))];
+      const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+        .toString().trim().split('\n').slice(1);
+      const viaNode = [];
+      if (node) {
+        const session = await node.openSession();
+        for (const r of reqs) viaNode.push(await session.text(JSON.stringify(r)));
+        await session.close();
+      }
+      const parsed = wasmAnswers.map(a => JSON.parse(a));
+      if (parsed[0].ok !== true || parsed[1].demand?.blocks?.[0]?.on !== wantFirst || parsed[2].error !== 'stale' || parsed[3].expanded !== true) { labelsDiffer++; console.error(`scope labels (${index} ${layout}): not expanded as expected: ${wasmAnswers[3].slice(0, 200)}`); }
+      if (parsed[6].changed !== true || parsed[8].snapshot?.partial?.evictions?.length !== 1) { labelsDiffer++; console.error(`scope labels (${index} ${layout}): not evicted as expected: ${wasmAnswers[6].slice(0, 200)}`); }
+      reqs.forEach((r, i) => {
+        const tag = `${index} ${layout} ${r.op} #${i}`;
+        if (binary[i] !== wasmAnswers[i]) { labelsDiffer++; console.error(`scope labels: native command and WASM differ: ${tag}`); }
+        if (node && viaNode[i] !== wasmAnswers[i]) { labelsDiffer++; console.error(`scope labels: native Node module and WASM differ: ${tag}`); }
+      });
+      all.push(...reqs);
+      answers.push(...wasmAnswers);
+    }
+  }
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${labelsDiffer ? 'DIFFERENT' : 'same     '} scope labels (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer || evictDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer || evictDiffer || labelsDiffer ? 1 : 0);
