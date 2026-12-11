@@ -224,6 +224,8 @@ mod scope;
 mod scope_expand;
 #[path = "scope_session.rs"]
 mod scope_session;
+#[path = "scope_subtree.rs"]
+mod scope_subtree;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]

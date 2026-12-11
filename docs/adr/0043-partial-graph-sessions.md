@@ -315,7 +315,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: steps 1, 2, 3 and 4 are built (provisional, opt-in; step 3 in part, see "Step 3 as built" and "Step 4 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1, 2, 3, 4 and 5a are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built" and "Step 5a as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -330,7 +330,7 @@ results file.
 | 2 (built) | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph). Only the neighbourhood kind exists in step 2; scope `all` does not exist yet (it arrives with the other kinds in step 5, and a session without a scope is the ordinary one). `completeness` on the reads `details`, `find`, `neighbourhood`, `trace` and `query` of such a session. Not built in step 2: `completeness` on layout metadata (step 3) and a query that reaches a stub demanding or refusing (it flags `reason: "scope"` instead; demand belongs to step 4). **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
 | 3 (built in part) | **Open ends in layout and scene** (#447), behind an option (`appearance.openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path). **Built:** the segments with counts, for all three kinds of end including stubs. **Not built:** stubs as nodes, the aggregation via `liftEdges`, and therefore the quality gates on lifted edges below (nothing is lifted yet; the segments are placed after the layout and move nothing). See "Step 3 as built" | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
 | 4 (built) | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
-| 5 | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
+| 5 (5a built: `subtree`) | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
 | 6 | **Eviction to stubs** within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
 | 7 | **The host adapter for a real store** (PostgreSQL jsonb first, `benchmarks/results/storage-pg-jsonb-20261210.md`), the conformance suite of ADR 0042, and the three deployment modes' transport (backend loads and the browser asks it; browser-only loads in the page) | The conformance suite on the reference adapter and on the store; the round-trip cost per demand round measured on the machine and revision recorded |
 
@@ -566,4 +566,55 @@ results file.
   edges, completeness, open ends and refused writes, export and load round trip, stateless and full-session refusals. Native = WASM: the
   line `scope expansion` of `tools/platform-parity.mjs` (built with `--features query`). Default fingerprints of
   `fingerprints-20261210-default-0.15.0.jsonl` identical on all 15 views (release `bench`, threads 1 and 4).
+- **API status:** provisional.
+
+### Step 5a as built (#448, provisional): the `subtree` scope
+
+Step 5 is split. 5a is the containment scope `subtree`; `labels` and `query` through `loadScope` (the store evaluates) stay open, and so do the
+SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the diff-based refresh.
+
+- **Scope.** `{kind: "subtree", root, depth?}`: the root, all its descendants, or down to `depth` levels below the root (`depth: 0` is the root
+  alone; `null` is no depth). Canonical form: sorted keys, `depth` left out when absent, e.g. `{"depth":1,"kind":"subtree","root":"app"}`.
+  There is no cap on `depth` (a deep tree takes one round per level; the host caps rounds, as in step 1). An unknown root is `unknownAnchor`.
+- **What the answer holds.** The same answer as for a neighbourhood scope: `graph` (members and the edges among them), `stubs`, `boundary`,
+  `boundaryCounts`, `reparented`, `completeness`, `scope`, `scopeKey`, `rounds`. The members' adjacency is complete: an edge with one member end
+  is a boundary entry and its far end a stub (`boundary`). The ancestor chain of the root (and of every stub) is stubs of reason `ancestor`; the
+  root's true parent is in `reparented`. **New stub reason `child`:** when `depth` cuts the tree, the children of members that are not members
+  are stubs of reason `child`, so the cut is never silent (`completeness.complete` is false) and an expansion has somewhere to start. The reasons of a
+  stub are a set (`boundary`, `ancestor`, `child`).
+- **Block contract (additive, optional).** The demand of a subtree names the ids of one level and carries `children: true`:
+  `{on: "adjacency", ids, direction: "both", children: true}`. A block answers it with two new optional fields: `childCounts: {id: n}` (the
+  host's count of the containment children of each existing id) and `children: {id: [child ids]}`, and carries the identity of every child in
+  `nodes`. Children are certified like edges and a host cannot drop one silently: the engine refuses (`blockMismatch`, nothing applied) a count
+  that differs from the list, duplicates, a child that is not a node of the block with that id as parent, a node of the block (or of any block of the
+  request) whose parent has certified children without listing it, children listed without a count, a count for an id that is not an existing
+  id of the block, and two blocks that disagree on the children of an id. **Limit, as for edges:** a host that drops a child *consistently* (list,
+  count and the child's node, the child appearing in no other block) cannot be told from a store that has no such child; the guard is the
+  cross-check and the single revision, not the host's honesty. Old blocks stay valid: a block without `childCounts` is read as before for
+  neighbourhood scopes, and for a subtree it leaves the children uncertified, so the demand repeats with `children: true` (a host that ignores
+  the flag is looped by the host's own round cap). `referenceBlocks` answers `children: true` demands with the new fields and the children in
+  `nodes`; without the flag its blocks are byte-identical to step 1's.
+- **Protocol.** One level of containment per round (`depth + 1` rounds, or height + 1 without a depth); the engine demands the blocks for the nodes
+  of a level it has learned of, and the level below is the certified children. The core keeps nothing between rounds.
+- **Expansion.** `expandScope` on a subtree session grows by containment: `at` (ids, members or not; default: the stubs of reason `child`) with `depth` levels
+  below each (default 0: the nodes themselves), or `moreDepth: k` (k more levels below the declared root, `at: [root]`, a refusal when the scope has no
+  depth). Expanding the child stubs by 0 levels is the subtree of `depth + 1`, and `moreDepth: k` that of `depth + k` (tested against opening at once, with
+  `layout: "fresh"` scene byte for byte). `hops`, `moreHops`, `direction` and `edgeTypes` are refused on a subtree scope (`error: "scope"`), `depth` and
+  `moreDepth` on a neighbourhood scope: nothing is guessed. `at` may name a far end or an ancestor stub: it joins with its children as `child` stubs
+  (so the invariant holds that every member's children are members or `child` stubs, and the session knows them without asking again; the demand names only
+  nodes that are not members yet, and carries `children: true`). The merge is the step-4 path (patch, or fresh union); the record in `partial.expansions` is
+  `{at, depth}` for a subtree. Staleness, `blockMismatch` for a block that contradicts the session, unchanged sessions on refusal, the log clearing and the
+  write refusal are as in step 4.
+- **Everything else is as for a neighbourhood scope:** completeness on the reads, open ends, `export`/`load` (the scope kind is in the snapshot's
+  `scope`; no new field of `PartialScope`, so the contracts are unchanged), staleness by `storeRevision`, write refusal.
+- **Area / named part: not built.** A part named by a kind or label filter on containers does not map onto `subtree`: it is a selection of nodes by
+  property, not a containment closure, and its members need not be connected by parentage. It belongs to the `labels` scope of step 5b, which the store
+  evaluates; making it a filter of `subtree` would make the scope key depend on a predicate language the core does not have.
+- **Tests.** `scope_subtree::` in `crates/runtime/tests/scope_subtree.rs`: members, internal edges, boundary and stubs equal an independent evaluator over the
+  whole graph for ten (root, depth) pairs (cycles, a self-loop, parallel edges, an unresolved and a target-less edge across the border); the scene equals an
+  ordinary import of the same members; depth cuts and the ancestor chain as stubs; the canonical key; the demand and old blocks; four ways a host can drop
+  or invent a child and one on an expansion, each refused with the session unchanged; stale blocks; expanding equals opening at once (eight pairs, patch and
+  fresh); expansion at an ancestor and at a far end; refused parameters; text path = value path; block order and padding; completeness, open ends, export and
+  load, write refusal; a 30-level chain. Native = WASM = Node module: the line `scope subtree` of `tools/platform-parity.mjs`. Default fingerprints
+  identical (see the run recorded in the PR).
 - **API status:** provisional.

@@ -755,5 +755,76 @@ let expandDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${expandDiffer ? 'DIFFERENT' : 'same     '} scope expansion (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// A subtree scope (#448 step 5a, provisional): the demand with `children: true`, the open, the expansion at the child stubs (patch
+// path and fresh layout), a block of another store revision, a restore of the expanded scope. Every answer text must be the same
+// bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+let subtreeDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const root = 'vpc';
+  const scope = {kind: 'subtree', root, depth: 1};
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const first = nativeCall({op: 'openScope', scope, revision: 1});
+  if (first.error !== 'demand' || first.demand?.blocks?.[0]?.children !== true) { subtreeDiffer++; console.error(`scope subtree: the first demand does not ask for children: ${JSON.stringify(first).slice(0, 200)}`); }
+  const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+  const all = [];
+  const answers = [];
+  for (const layout of ['patch', 'fresh']) {
+    const probe = wasmText.open();
+    wasmText.session(probe, JSON.stringify(open));
+    const request = {op: 'expandScope', layout};
+    const found = resolve(request, r => JSON.parse(wasmText.session(probe, JSON.stringify(r))));
+    wasmText.close(probe);
+    const staleBlocks = found.blocks.map(b => ({...b, revision: 2}));
+    const script = [
+      open,
+      {op: 'expandScope'},
+      {...request, blocks: staleBlocks, round: found.round},
+      {...request, blocks: found.blocks, round: found.round},
+      {op: 'scene'},
+      {op: 'details', nodeId: root, scene: false},
+      {op: 'patch', patch: {removeNodes: [root]}, expectedRevision: 0},
+      {op: 'export'},
+    ];
+    const handle = wasmText.open();
+    const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+    const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+    const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'details', nodeId: root, scene: false}, {op: 'export'}];
+    restore.forEach(r => wasmAnswers.push(wasmText.session(handle, JSON.stringify(r))));
+    wasmText.close(handle);
+    const reqs = [...script, ...restore];
+    const lines = [{session: 'open'}, ...reqs.map(r => ({session: 1, request: r}))];
+    const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1);
+    const viaNode = [];
+    if (node) {
+      const session = await node.openSession();
+      for (const r of reqs) viaNode.push(await session.text(JSON.stringify(r)));
+      await session.close();
+    }
+    const expanded = JSON.parse(wasmAnswers[3]);
+    if (JSON.parse(wasmAnswers[0]).ok !== true || JSON.parse(wasmAnswers[1]).error !== 'demand' || JSON.parse(wasmAnswers[2]).error !== 'stale' || expanded.expanded !== true || !(expanded.added?.nodes >= 1)) { subtreeDiffer++; console.error(`scope subtree (${layout}): not expanded as expected: ${wasmAnswers[3].slice(0, 200)}`); }
+    if (JSON.parse(wasmAnswers[7]).snapshot?.partial?.expansions?.length !== 1) { subtreeDiffer++; console.error(`scope subtree (${layout}): the export lost the expansion`); }
+    reqs.forEach((r, i) => {
+      const tag = `${layout} ${r.op} #${i}`;
+      if (binary[i] !== wasmAnswers[i]) { subtreeDiffer++; console.error(`scope subtree: native command and WASM differ: ${tag}`); }
+      if (node && viaNode[i] !== wasmAnswers[i]) { subtreeDiffer++; console.error(`scope subtree: native Node module and WASM differ: ${tag}`); }
+    });
+    all.push(...reqs);
+    answers.push(...wasmAnswers);
+  }
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${subtreeDiffer ? 'DIFFERENT' : 'same     '} scope subtree (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer ? 1 : 0);
