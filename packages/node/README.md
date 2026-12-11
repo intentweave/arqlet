@@ -86,6 +86,27 @@ One exception to "at once": on a shared session, the revision a large write repl
 on a release thread, at most two at a time (#551). Right after such a write, `heapBytes`, and a `trimMemory()` called at once, may
 still include it.
 
+### A byte cap per session: `maxBytes` (provisional, #590)
+
+`sessionBytes` drops an idle session when the estimates pass it; it never refuses a request, and an allocation that fails in native
+code aborts the whole process. For a host that builds large revisions in several sessions of one process, `openSession({maxBytes})`
+(or `createSession(engine, {maxBytes})`, or the request `{op: 'sessionLimit', maxBytes}`) gives one session an opt-in cap. A growing
+request (`import`, `load`, `patch`, `change`, `diff`, `payload`, `queryWrite`, `expandScope`, a batch's `write` and `commit`) that would
+take the session over it answers `{ok: false, error: 'tooLarge', bytes, cap, held}` (`bytes`: the size it would have had, `held`: the
+size before) and the session stays exactly as it was: revision, content, change log and open batch. The open batch counts.
+
+- **The measure is a portable model, not the heap**: 112 bytes per node and 96 per edge, an index entry, a box and a route, the content's
+  cells and the strings, in the same units on native and WASM (`tools/platform-parity.mjs` compares the refusals). It is not the RSS and
+  not `heapBytes`: it does not count the change log, kept snapshots, caches, the flat copy of a chunked graph, parse buffers or the
+  request's own text. On short strings it is within 0.25 to 4 times the counted heap (a test); a host sets the cap below its memory with a
+  factor of its own measurement (`memory`).
+- **It refuses before the bulk where the request says enough**: an `import` or `load` is measured once its graph is read into its types
+  and before the layout and the tables are built; a `patch` or `change` that only adds, and a batch `write`, from the request alone.
+  The request's text and JSON value exist before anything can be measured, so nothing refuses before that. Everything else is built,
+  measured and dropped when over (readers never see it), which needs the old revision: a capped session does not take the in-place path.
+- **What it does not do**: an allocation failure elsewhere still aborts a native process and traps in WASM; `try_reserve` is used
+  nowhere yet. The cap makes it unlikely, not impossible. Freeing after `close` stays host-side (`trimMemory()`, above).
+
 ## Accepted gaps (ADR 0030, section 8)
 
 - **Progressive publications are not delivered.** `refineProgressive` answers with its final result only, as the WASM

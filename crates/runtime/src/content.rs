@@ -294,6 +294,26 @@ impl Loaded {
         marks(&self.nodes) + marks(&self.edges)
     }
 
+    /// Provisional (#590): the marks in the portable model: 48 bytes and the text of the id per entry.
+    pub fn model_bytes(&self) -> u64 {
+        let marks = |m: &Marks| {
+            m.rows.iter().map(|r| r.len() as u64 + 48).sum::<u64>()
+                + m.columns
+                    .iter()
+                    .map(|(k, c)| {
+                        k.len() as u64
+                            + 48
+                            + [&c.kinds, &c.ids, &c.except]
+                                .iter()
+                                .flat_map(|s| s.iter())
+                                .map(|i| i.len() as u64 + 48)
+                                .sum::<u64>()
+                    })
+                    .sum::<u64>()
+        };
+        marks(&self.nodes) + marks(&self.edges)
+    }
+
     fn side(&self, nodes: bool) -> &Marks {
         if nodes {
             &self.nodes
@@ -713,6 +733,14 @@ impl Content {
         self.nodes.heap_bytes()
             + self.edges.heap_bytes()
             + self.loaded.as_ref().map_or(0, |l| l.heap_bytes())
+    }
+
+    /// Provisional (#590): the content in the portable model (`Side::model_bytes`, and the marks of on-demand loading by the length
+    /// of their ids).
+    pub fn model_bytes(&self) -> u64 {
+        self.nodes.model_bytes()
+            + self.edges.model_bytes()
+            + self.loaded.as_ref().map_or(0, |l| l.model_bytes())
     }
 
     /// Looks at a request before anything is changed. Refuses what `run` would refuse, in its order, as far as the state does

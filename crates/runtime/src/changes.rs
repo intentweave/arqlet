@@ -14,7 +14,8 @@ pub const MAX_BYTES: usize = 16 << 20;
 #[derive(Clone, Debug)]
 struct Group {
     sequence: u64,
-    change: Value,
+    /// Shared, so that a clone of the log (the rollback of a capped session, #590) copies no group.
+    change: std::sync::Arc<Value>,
     bytes: usize,
 }
 
@@ -48,7 +49,7 @@ impl ChangeLog {
         }
         self.groups.push_back(Group {
             sequence: self.sequence,
-            change,
+            change: std::sync::Arc::new(change),
             bytes,
         });
         self.bytes += bytes;
@@ -110,7 +111,7 @@ impl ChangeLog {
             .iter()
             .filter(|g| g.sequence > since)
             .map(|g| {
-                let mut entry = g.change.clone();
+                let mut entry = (*g.change).clone();
                 entry["sequence"] = json!(g.sequence);
                 entry
             })

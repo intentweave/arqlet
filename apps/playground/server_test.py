@@ -163,6 +163,20 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(run({"op":"batch","action":"begin"})[0],200)
         self.assertEqual(run({"op":"batch","action":"abort"})[1]["batch"]["aborted"],True)
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
+    def test_a_backend_session_takes_a_byte_cap_and_refuses_with_too_large(self):
+        # Provisional (#590): `maxBytes` on open (and `sessionLimit` in band); a refusal answers 400 with `tooLarge` and changes nothing.
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        self.assertEqual(self.session({"session":"open","maxBytes":0})[0],400)
+        status,opened=self.session({"session":"open","maxBytes":1500});key=opened["session"]
+        run=lambda request:self.session({"session":key,"request":request})
+        many=[{"id":f"m{i}","kind":"symbol","label":f"m{i}"} for i in range(60)]
+        big={"nodes":many+graph["nodes"],"edges":graph["edges"]}
+        status,refused=run({"op":"import","graph":big,"limit":1000,"scene":False})
+        self.assertEqual((status,refused["error"],refused["cap"]),(400,"tooLarge",1500),refused)
+        self.assertEqual(run({"op":"export"})[0],400,"nothing was imported")
+        self.assertEqual(run({"op":"sessionLimit","maxBytes":None})[1]["maxBytes"],None)
+        self.assertEqual(run({"op":"import","graph":big,"limit":1000,"scene":False})[0],200)
+        self.assertEqual(self.session({"session":key,"close":True})[0],200)
     def test_a_backend_session_refines_an_overview_picture_by_its_version(self):
         # Provisional (#490): the first picture within a node budget, a refinement by layout version, a stale one refused.
         nodes=[];edges=[]
