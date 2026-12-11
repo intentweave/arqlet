@@ -670,6 +670,35 @@ pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
     })
 }
 
+/// The edges across the cut of a scope, as the scene draws them (`openEnds`): one per `boundary` entry. An entry that does not
+/// read as one (a replica's snapshot that was edited by hand) is left out rather than guessed.
+pub(crate) fn boundary_ends(p: &PartialScope) -> Vec<arqlet_scene::open_ends::BoundaryEnd> {
+    use arqlet_scene::open_ends::{BoundaryEnd, OpenEndDirection, OpenEndKind};
+    p.boundary
+        .iter()
+        .filter_map(|b| {
+            let text = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
+            Some(BoundaryEnd {
+                edge: text("edge")?,
+                kind: text("kind").unwrap_or_default(),
+                member: text("member")?,
+                direction: match b.get("direction")?.as_str()? {
+                    "out" => OpenEndDirection::Out,
+                    "in" => OpenEndDirection::In,
+                    _ => return None,
+                },
+                end: match b.get("end")?.as_str()? {
+                    "stub" => OpenEndKind::Stub,
+                    "unresolved" => OpenEndKind::Unresolved,
+                    "noTarget" => OpenEndKind::NoTarget,
+                    _ => return None,
+                },
+                other: text("other"),
+            })
+        })
+        .collect()
+}
+
 /// The shapes of a snapshot's `partial` that deserialization alone would refuse with a message about a struct (or accept, a
 /// null `storeRevision`): checked on the snapshot's JSON before it is read into its type.
 pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {

@@ -12,6 +12,7 @@ import type { SceneLane } from "./SceneLane";
 import type { SceneMark } from "./SceneMark";
 import type { SceneMembershipReport } from "./SceneMembershipReport";
 import type { SceneNode } from "./SceneNode";
+import type { SceneOpenEnd } from "./SceneOpenEnd";
 import type { SceneRoute } from "./SceneRoute";
 
 export type Scene = { schemaVersion: number, revision: number, layoutVersion: number, nodes: Array<SceneNode>, routes: Array<SceneRoute>, ports: Array<ResolvedPort>, labels: Array<PlacedLabel>, crossings: Array<BoundaryCrossing>, showPorts: boolean,
@@ -39,6 +40,11 @@ busLines?: Array<SceneBusLine>,
  * Provisional (`hubRefs`): edges of hubs drawn as stubs at their other end, named after the hub. Omitted when none.
  */
 hubRefs?: Array<SceneHubRef>,
+/**
+ * Provisional (#447, ADR 0043 step 3): the edges across the cut of a scope session (`appearance.openEnds`), one segment per
+ * node, direction and kind of end, with a count. Placed after the layout; no box or route moves for them. Omitted when none.
+ */
+openEnds?: Array<SceneOpenEnd>,
 /**
  * Provisional (ADR 0022, the soft criteria of `groupingPriority`): a hull per membership group, to be drawn behind the
  * nodes. In the declared order of the dimensions and of their groups. Omitted when there is none, so every drawing
