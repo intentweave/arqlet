@@ -160,8 +160,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   run.sessions = () => JSON.parse(engine.sessions());
   // Provisional (#491): how many reads took the engine's exclusive way so far (a measurement).
   run.exclusiveReads = () => engine.exclusiveReads();
-  run.openSession = async () => {
-    const id = engine.openSession();
+  // Provisional (ADR 0041, decision 5, addendum): `{writes: 'inPlace'}` makes this session's writes edit in place (see `NativeOpenOptions`).
+  run.openSession = async ({writes} = {}) => {
+    const id = engine.openSession(writes ?? undefined);
     const schedule = orderedCalls();
     const serial = step => schedule(false, step);
     const text = (body, init) => call(schedule, CancelToken, (b, token) => engine.sessionRun(id, b, token), body, init);

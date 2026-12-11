@@ -933,3 +933,28 @@ C. **Decided: removals renumber in O(N) at first.** Positions stay stable for ad
 D. **Decided: unbounded sessions come in (d6)**, not (d1): they lay out the whole view per write anyway, so sharing saves less.
 E. **Decided: no whole-graph `validate` on the write path** (11.5). It stays for import and load.
 F. **Decided: the random-access cost is accepted** (the 1.7x on random probes), if the (d2) gate confirms it.
+
+## 12. Addendum (2026-12-11, #551 follow-up): in-place writes as an opt-in per session (provisional)
+
+Decision 5 stays: by default a write builds beside the published revision and readers never wait. #551 measured the price on a 180k-node
+session: `patch` and `change` with `layout: "now"` cost about 1.75 times the 0.14.1 instructions (the copy of the node list and the
+community labels). The owner chose an explicit opt-in for sessions that nobody reads while they are written.
+
+- **Per session, chosen at open, never changed.** `SharedSessionStore::open_with(Writes::InPlace)`; the native engine's
+  `openSession({writes: 'inPlace'})` (`createSession(engine, {writes: 'inPlace'})` in `@arqlet/engine-client`). It is a field of the
+  session, not of the store: one session's choice never changes another's. `set_in_place_from` stays as a store-wide default for tests and
+  measurements (`usize::MAX`: never), and the session's option takes precedence over it.
+- **Semantics.** With the option on, a write (the hint: the request's `op` is `patch`, `change` or `queryWrite`) takes the published
+  revision out when nobody else holds it (the `strong_count` check of `begin`) and edits it in place; a reader that arrives during the
+  write waits until the write publishes. When someone holds the revision (a reader, or an older revision a slow reader keeps), the revision
+  goes back at once and the write takes the copy path, so it is still correct and the reader does not wait. The answers are identical to
+  the default's, byte for byte.
+- **A write that fails after the take-out** (a refusal of the in-place patch after its edit, a validation error, a panic is another case:
+  see item 6 of section 10, the session is then given up) restores the revision unchanged: the session answers as before and the next write
+  works.
+- **The hint is best effort.** The write hint (`peek_op_early`, the first `op` wins) only decides whether to take the revision out. A
+  request it misclassifies costs at worst a needless take-out (a reader waits for a request that changes nothing) or a copy; it never
+  changes an answer.
+- **WASM and the line protocol.** Sessions there are single-threaded and have no readers beside the writer: the option is accepted and
+  has no effect there.
+- **Measured:** `benchmarks/results/inplace-optin-20261211.md`.

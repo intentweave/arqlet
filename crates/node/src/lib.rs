@@ -15,7 +15,7 @@
 //! Only this crate touches Node; the engine's crates stay free of it (CLAUDE.md).
 #![deny(clippy::all)]
 
-use arqlet_runtime::shared_sessions::{Missing, SharedSessionStore};
+use arqlet_runtime::shared_sessions::{Missing, SharedSessionStore, Writes};
 use arqlet_runtime::shared_views::SharedViewStore;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
 use napi::{Env, Task};
@@ -127,11 +127,22 @@ impl NativeEngine {
         })
     }
 
-    /// Opens an empty session and answers its handle (never 0; handles are not reused).
+    /// Opens an empty session and answers its handle (never 0; handles are not reused). Provisional (ADR 0041, decision 5,
+    /// addendum): `writes` is `"copy"` (the default: a write builds beside the published revision, readers never wait) or
+    /// `"inPlace"` (a write takes the revision out and edits it in place when nobody holds it; a reader that arrives meanwhile waits
+    /// for the write; for sessions nobody reads while they are written). It is this session's alone. Any other text is an error.
     #[napi]
-    pub fn open_session(&self) -> u32 {
+    pub fn open_session(&self, writes: Option<String>) -> napi::Result<u32> {
+        let writes = match writes.as_deref() {
+            None => Writes::Copy,
+            Some(text) => Writes::parse(text).ok_or_else(|| {
+                napi::Error::from_reason(format!(
+                    "Unknown writes option {text:?} (expected \"copy\" or \"inPlace\")"
+                ))
+            })?,
+        };
         // Handles count up from 1; more than 2^32 sessions in one engine would wrap, which a host does not reach.
-        self.store.open() as u32
+        Ok(self.store.open_with(writes) as u32)
     }
 
     /// Closes a session and frees its snapshot; answers whether it was open. A request running on it still answers.

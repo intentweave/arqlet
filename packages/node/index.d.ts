@@ -49,7 +49,15 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
   readonly kind: 'native';
   /** A request as JSON text, answered as the engine's JSON text (unparsed). */
   text(request: string): Promise<string>;
-  openSession(): Promise<NativeSession>;
+  /**
+   * Opens a session. Provisional (ADR 0041, decision 5, addendum): `writes: 'inPlace'` is an opt-in for a session that nobody reads
+   * while it is written: a write takes the published revision out and edits it in place when nobody else holds it (the cost of
+   * 0.14.1), and a read that arrives during the write waits until it publishes. A write that finds the revision held copies instead,
+   * so the answers are the same either way. `'copy'` (default): a write builds beside the revision and readers never wait. The choice
+   * is this session's alone; any other value throws. The `writes` hint (the request's first `op`) is best effort: a misclassified
+   * request costs a needless take-out or a copy, never a wrong answer.
+   */
+  openSession(options?: {writes?: 'copy' | 'inPlace'}): Promise<NativeSession>;
   sessions(): SessionList;
   /** Provisional (#491): how many reads took the engine's exclusive way so far (a measurement). */
   exclusiveReads(): number;
