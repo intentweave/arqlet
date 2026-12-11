@@ -2265,8 +2265,9 @@ fn simulate_held(
         }
         // Many-body repulsion, and gravity towards the centre.
         let tree = QuadTree::new_weighted(x, &mass);
+        let mut stack = Vec::new();
         for i in 0..k {
-            let (fx, fy) = tree.force(x, i, -options.charge * alpha);
+            let (fx, fy) = tree.force_with(x, i, -options.charge * alpha, &mut stack);
             v[i].0 += fx - x[i].0 * options.gravity * alpha;
             v[i].1 += fy - x[i].1 * options.gravity * alpha;
         }
