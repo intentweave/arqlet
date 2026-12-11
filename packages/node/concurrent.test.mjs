@@ -185,3 +185,30 @@ test('a request that is long in bytes but short in characters is not taken for a
   assert.equal(answer.ok, true);
   assert.equal(answer.total, 0);
 });
+
+// Provisional (#553): reads run on the engine's own read threads, not libuv's pool of four: more slow reads of one session
+// than the pool has threads leave a short read of that session free to answer at once.
+test('a short read answers while more slow reads than libuv has threads run on the same session (#553)', {skip}, async t => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(3000), limit: 500});
+  if (!await withQuery(session)) { t.skip('the module was built without the feature query'); return; }
+  const quick = {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'};
+  const alone = await session.text(JSON.stringify(quick));
+  const controller = new AbortController();
+  let slowSettled = 0;
+  const slows = Array.from({length: 8}, () => session.run(SLOW, {signal: controller.signal}).finally(() => { slowSettled++; }));
+  await new Promise(r => setTimeout(r, 50));
+  const started = performance.now();
+  const beside = await session.text(JSON.stringify(quick));
+  const took = performance.now() - started;
+  // The slow reads were still running when the short one answered (with libuv's pool it waited for one of them), with its answer.
+  assert.equal(slowSettled, 0);
+  assert.equal(beside, alone);
+  assert.ok(JSON.parse(beside).ok);
+  assert.ok(took < 5000, `took ${took} ms`);
+  controller.abort();
+  const answers = await Promise.all(slows);
+  assert.ok(answers.every(a => a.cancelled === true));
+  assert.equal(await session.text(JSON.stringify(quick)), alone);
+});
