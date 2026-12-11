@@ -1,0 +1,281 @@
+//! Measurement driver for #551 (provisional, measures only): the operations of an unbounded session on a synthetic graph of
+//! the shape the issue names (about 180k nodes in a containment tree of mixed fan-out, about 400k edges with kinds).
+//!
+//!   cargo run --release -p arqlet-runtime --example regress_551 -- NODES EDGES [REPS] [OPS]
+//!
+//! One JSON line per operation: p50 and min wall time, instructions retired per call in millions (macOS), the 1-minute load.
+use arqlet_runtime::shared_sessions::SharedSessionStore;
+
+/// A session of the shared store (what `createSession` on the native engine runs on, `crates/node`).
+struct EngineSession(SharedSessionStore, u64);
+impl EngineSession {
+    fn new() -> Self {
+        let store = SharedSessionStore::with_limit(None);
+        // `WRITES=inPlace` opens the session with the per-session opt-in (ADR 0041, decision 5, addendum); the default is `copy`.
+        // (Left out of the source for the 0.14.1 build of this driver, whose store has no such option.)
+        let writes = match std::env::var("WRITES").as_deref() {
+            Ok("inPlace") => arqlet_runtime::shared_sessions::Writes::InPlace,
+            _ => arqlet_runtime::shared_sessions::Writes::Copy,
+        };
+        let id = store.open_with(writes);
+        EngineSession(store, id)
+    }
+    fn run(&mut self, request: &str) -> String {
+        self.0.run(self.1, request)
+    }
+}
+use serde_json::{json, Value};
+use std::fmt::Write;
+use std::time::Instant;
+
+#[cfg(target_os = "macos")]
+fn instructions() -> Option<u64> {
+    extern "C" {
+        fn getpid() -> i32;
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    }
+    let mut buffer = [0u64; 64];
+    let ok = unsafe { proc_pid_rusage(getpid(), 4, buffer.as_mut_ptr()) } == 0;
+    ok.then(|| buffer[2 + 29])
+}
+#[cfg(not(target_os = "macos"))]
+fn instructions() -> Option<u64> {
+    None
+}
+/// The 1-minute load average, on Unix; 0 elsewhere (Windows has no `getloadavg`).
+#[cfg(unix)]
+fn load() -> f64 {
+    extern "C" {
+        fn getloadavg(averages: *mut f64, count: i32) -> i32;
+    }
+    let mut a = [0f64; 3];
+    unsafe { getloadavg(a.as_mut_ptr(), 3) };
+    a[0]
+}
+#[cfg(not(unix))]
+fn load() -> f64 {
+    0.
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % bound.max(1)
+    }
+}
+
+const KINDS: [&str; 5] = ["calls", "uses", "imports", "reads", "owns"];
+
+/// Containment tree: roots, each container with fan-out 0..12 while nodes remain; edges mostly local, a quarter far.
+fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> String {
+    let mut rng = Rng(551);
+    let mut parent: Vec<Option<usize>> = Vec::with_capacity(nodes);
+    let mut frontier: Vec<usize> = Vec::new();
+    while parent.len() < nodes {
+        let root = parent.len();
+        parent.push(None);
+        frontier.push(root);
+        let mut budget = 300 + rng.next(1200);
+        while let Some(p) = frontier.pop() {
+            let fan = if frontier.len() < 64 { rng.next(13) } else { 0 };
+            for _ in 0..fan {
+                if parent.len() >= nodes || budget == 0 {
+                    break;
+                }
+                budget -= 1;
+                let id = parent.len();
+                parent.push(Some(p));
+                if rng.next(3) == 0 {
+                    frontier.push(id);
+                }
+            }
+        }
+    }
+    let mut t = String::with_capacity(nodes * 90 + edges * 70);
+    t.push_str("{\"nodes\":[");
+    for (i, p) in parent.iter().enumerate() {
+        if i > 0 {
+            t.push(',');
+        }
+        match p {
+            None => write!(t, "{{\"id\":\"n{i}\",\"kind\":\"package\",\"label\":\"package {i}\"}}"),
+            Some(p) => write!(
+                t,
+                "{{\"id\":\"n{i}\",\"kind\":\"fn{}\",\"label\":\"node {i}\",\"parentId\":\"n{p}\"}}",
+                i % 7
+            ),
+        }
+        .unwrap();
+    }
+    t.push_str("],\"edges\":[");
+    let mut first = true;
+    for e in 0..edges {
+        let a = rng.next(nodes);
+        let b = if rng.next(100_000) == 0 {
+            rng.next(nodes)
+        } else {
+            (a + 1 + rng.next(8)) % nodes
+        };
+        if drop_edges.contains(&e) {
+            continue;
+        }
+        if !first {
+            t.push(',');
+        }
+        first = false;
+        write!(
+            t,
+            "{{\"id\":\"e{e}\",\"kind\":\"{}\",\"source\":\"n{a}\",\"target\":\"n{b}\"}}",
+            KINDS[e % 5]
+        )
+        .unwrap();
+    }
+    t.push_str("]}");
+    t
+}
+
+fn run(s: &mut EngineSession, request: &str) -> Value {
+    let a: Value = serde_json::from_str(&s.run(request)).unwrap();
+    assert_eq!(
+        a["ok"],
+        true,
+        "{}",
+        a.to_string().chars().take(300).collect::<String>()
+    );
+    a
+}
+
+fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
+    let mut times = Vec::new();
+    let mut ins = Vec::new();
+    for r in 0..reps {
+        let a = instructions();
+        let t = Instant::now();
+        f(r);
+        times.push(t.elapsed().as_secs_f64() * 1e3);
+        if let (Some(a), Some(b)) = (a, instructions()) {
+            ins.push((b - a) / 1_000_000);
+        }
+    }
+    let mut sorted = times.clone();
+    sorted.sort_by(|x, y| x.partial_cmp(y).unwrap());
+    ins.sort();
+    println!(
+        "{}",
+        json!({"op": name, "reps": reps, "p50Ms": (sorted[sorted.len() / 2] * 10.).round() / 10., "minMs": (sorted[0] * 10.).round() / 10.,
+            "p50MInstr": ins.get(ins.len() / 2), "load": load()})
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let nodes: usize = args[1].parse().unwrap();
+    let edges: usize = args[2].parse().unwrap();
+    let reps: usize = args.get(3).and_then(|r| r.parse().ok()).unwrap_or(5);
+    let only: Option<&str> = args.get(4).map(String::as_str);
+    let scene = if std::env::var("SCENE").is_ok() {
+        "true"
+    } else {
+        "false"
+    };
+    let want = |n: &str| only.is_none_or(|o| o.split(',').any(|x| x == n));
+    let text = graph(nodes, edges, &[]);
+    let dropped: Vec<usize> = (0..1000).map(|i| i * (edges / 1000) + 1).collect();
+    let text_less = graph(nodes, edges, &dropped[..10]);
+    let text_less_k = graph(nodes, edges, &dropped);
+    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}}}},\"layout\":\"defer\",\"scene\":false}}");
+    println!(
+        "{}",
+        json!({"measure": "environment", "writes": std::env::var("WRITES").unwrap_or_default(), "nodes": nodes, "edges": edges, "reps": reps, "load": load(), "counters": instructions().is_some()})
+    );
+    let mut s = EngineSession::new();
+    if want("import") {
+        let mut keep: Option<EngineSession> = None;
+        measure("import", reps, |_| {
+            let mut s2 = EngineSession::new();
+            run(&mut s2, &import);
+            keep = Some(s2);
+        });
+    }
+    run(&mut s, &import);
+    if want("layout") {
+        measure("layout", 1, |_| {
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+        });
+    } else {
+        run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+    }
+    let mut p = 0usize;
+    let mut patch = |s: &mut EngineSession, k: usize, layout: &str| {
+        p += 1;
+        let mut nodes_t = String::new();
+        for i in 0..k {
+            if i > 0 {
+                nodes_t.push(',');
+            }
+            write!(
+                nodes_t,
+                "{{\"id\":\"p{p}_{i}\",\"kind\":\"fn\",\"label\":\"p{p}_{i}\",\"parentId\":\"n{}\"}}",
+                (i * 37) % 50
+            )
+            .unwrap();
+        }
+        run(
+            s,
+            &format!("{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{nodes_t}]}},\"layout\":\"{layout}\",\"scene\":{scene}}}"),
+        );
+    };
+    for (k, layout) in [(10, "now"), (1000, "now"), (10, "defer"), (1000, "defer")] {
+        let name = format!("patch_add_{k}_{layout}");
+        if want(&name) || want("patch") {
+            measure(&name, reps, |_| patch(&mut s, k, layout));
+            if layout == "defer" {
+                run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            }
+        }
+    }
+    for layout in ["now", "defer"] {
+        if want("change") {
+            let name = format!("change_10_labels_{layout}");
+            measure(&name, reps, |r| {
+                let c: Vec<String> = (0..10)
+                    .map(|i| format!("{{\"id\":\"n{}\",\"label\":\"x{r}_{i}\"}}", 100 + i * 13))
+                    .collect();
+                run(
+                    &mut s,
+                    &format!("{{\"op\":\"patch\",\"patch\":{{\"changeNodes\":[{}]}},\"layout\":\"{layout}\",\"scene\":{scene}}}", c.join(",")),
+                );
+            });
+            if layout == "defer" {
+                run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            }
+        }
+    }
+    if want("diff") {
+        let mut d = EngineSession::new();
+        run(&mut d, &import);
+        run(&mut d, "{\"op\":\"layout\",\"scene\":false}");
+        let same = format!("{{\"op\":\"diff\",\"graph\":{text},\"apply\":false,\"scene\":false}}");
+        measure("diff_same_noapply", reps, |_| {
+            run(&mut d, &same);
+        });
+        let same_apply = format!("{{\"op\":\"diff\",\"graph\":{text},\"apply\":true,\"layout\":\"defer\",\"scene\":false}}");
+        measure("diff_same_apply", reps, |_| {
+            run(&mut d, &same_apply);
+        });
+        for (name, less) in [
+            ("diff_10_edges_removed_and_back", &text_less),
+            ("diff_1000_edges_removed_and_back", &text_less_k),
+        ] {
+            let down = format!("{{\"op\":\"diff\",\"graph\":{less},\"apply\":true,\"layout\":\"defer\",\"scene\":false}}");
+            measure(name, reps, |_| {
+                run(&mut d, &down);
+                run(&mut d, &same_apply);
+            });
+        }
+    }
+}
