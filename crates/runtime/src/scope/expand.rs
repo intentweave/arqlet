@@ -28,7 +28,10 @@ pub(crate) enum Outcome {
 
 struct Request {
     at: Vec<String>,
+    /// Edge hops (neighbourhood scopes) or levels of containment below `at` (subtree scopes).
     hops: usize,
+    /// Whether the request expands a subtree scope, by containment.
+    subtree: bool,
     direction: Direction,
     edge_types: Option<BTreeSet<String>>,
 }
@@ -48,6 +51,16 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
             })
             .ok_or_else(|| bad(&format!("{what} must be a list of strings")))
     };
+    if let Scope::Subtree(declared) = parse_scope(&p.scope)? {
+        return parse_subtree(p, v, &declared);
+    }
+    for key in ["depth", "moreDepth"] {
+        if v.get(key).is_some_and(|x| !x.is_null()) {
+            return Err(bad(&format!(
+                "{key} belongs to subtree scopes; a neighbourhood scope grows by hops"
+            )));
+        }
+    }
     let direction = match v.get("direction").and_then(Value::as_str) {
         None => None,
         Some("both") => Some(Direction::Both),
@@ -72,7 +85,9 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         let more = more
             .as_u64()
             .ok_or_else(|| bad("moreHops must be a whole number"))?;
-        let declared = parse_scope(&p.scope)?;
+        let Scope::Neighbourhood(declared) = parse_scope(&p.scope)? else {
+            return Err(bad("moreHops belongs to neighbourhood scopes"));
+        };
         let hops = (declared.hops as u64).saturating_add(more);
         if hops > MAX_HOPS {
             return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
@@ -80,6 +95,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         return Ok(Request {
             at: declared.anchors,
             hops: hops as usize,
+            subtree: false,
             direction: direction.unwrap_or(declared.direction),
             edge_types: edge_types.or(declared.edge_types),
         });
@@ -109,8 +125,78 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
     Ok(Request {
         at: at.into_iter().collect(),
         hops: hops as usize,
+        subtree: false,
         direction: direction.unwrap_or(Direction::Both),
         edge_types,
+    })
+}
+
+/// A subtree scope grows by containment: `at` (default: the stubs the depth cut off, reason `child`) with `depth` levels below
+/// each (default 0: the nodes themselves), or `moreDepth: k`, `k` more levels below the declared root. Edge hops, direction and
+/// edge types do not apply: refused, not guessed.
+fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Request, Value> {
+    let bad = |m: &str| refusal("scope", m.to_string());
+    for key in ["hops", "moreHops", "direction", "edgeTypes"] {
+        if v.get(key).is_some_and(|x| !x.is_null()) {
+            return Err(bad(&format!(
+                "{key} does not apply to a subtree scope (it grows by at, depth or moreDepth)"
+            )));
+        }
+    }
+    let whole = |key: &str| -> Result<Option<usize>, Value> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(x) => x
+                .as_u64()
+                .and_then(|x| usize::try_from(x).ok())
+                .map(Some)
+                .ok_or_else(|| bad(&format!("{key} must be a whole number"))),
+        }
+    };
+    if let Some(more) = whole("moreDepth")? {
+        if v.get("at").is_some_and(|a| !a.is_null()) || v.get("depth").is_some_and(|a| !a.is_null())
+        {
+            return Err(bad("moreDepth cannot be combined with at or depth"));
+        }
+        let Some(depth) = declared.depth else {
+            return Err(bad(
+                "the subtree scope has no depth limit: nothing to extend",
+            ));
+        };
+        return Ok(Request {
+            at: vec![declared.root.clone()],
+            hops: depth.saturating_add(more),
+            subtree: true,
+            direction: Direction::Both,
+            edge_types: None,
+        });
+    }
+    let at: BTreeSet<String> = match v.get("at") {
+        None | Some(Value::Null) => p
+            .stubs
+            .iter()
+            .filter(|s| {
+                s["reasons"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|x| x == "child"))
+            })
+            .filter_map(|s| text(s, "id"))
+            .collect(),
+        Some(a) => a
+            .as_array()
+            .and_then(|l| {
+                l.iter()
+                    .map(|k| k.as_str().map(str::to_string))
+                    .collect::<Option<BTreeSet<_>>>()
+            })
+            .ok_or_else(|| bad("at must be a list of strings"))?,
+    };
+    Ok(Request {
+        at: at.into_iter().collect(),
+        hops: whole("depth")?.unwrap_or(0),
+        subtree: true,
+        direction: Direction::Both,
+        edge_types: None,
     })
 }
 
@@ -214,6 +300,27 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     let exists =
         |id: &str| is_member(id) || stubs.contains_key(id) || loaded.nodes.contains_key(id);
 
+    // The children of the members, as the session knows them: a member's children are members or stubs of reason `child`
+    // (a subtree session certifies the children of every node that joins).
+    let mut kids_of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    if req.subtree {
+        for n in &graph.nodes {
+            if let Some(parent) = n.parent_id.as_deref() {
+                kids_of.entry(parent).or_default().push(n.id.as_str());
+            }
+        }
+        for (id, s) in &stubs {
+            if s["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x == "child"))
+            {
+                if let Some(parent) = s["parentId"].as_str() {
+                    kids_of.entry(parent).or_default().push(id.as_str());
+                }
+            }
+        }
+    }
+
     // The traversal, one depth per round.
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
     let mut frontier: Vec<String> = req.at.clone();
@@ -221,9 +328,24 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         depth.insert(a.clone(), 0);
     }
     for d in 0..=req.hops {
+        if req.subtree && frontier.is_empty() {
+            break;
+        }
+        if req.subtree {
+            if let Some(a) = frontier.iter().find(|a| loaded.missing.contains(*a)) {
+                return Err(refusal(
+                    "unknownAnchor",
+                    format!("the store has no node {a}"),
+                ));
+            }
+        }
         let need: Vec<String> = frontier
             .iter()
-            .filter(|id| !is_member(id) && !loaded.adjacency.contains_key(*id))
+            .filter(|id| {
+                !is_member(id)
+                    && (!loaded.adjacency.contains_key(*id)
+                        || (req.subtree && !loaded.children.contains_key(*id)))
+            })
             .cloned()
             .collect();
         if !need.is_empty() {
@@ -232,8 +354,12 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     "message": "the demand is over the limit; nothing is loaded",
                     "demandSize": need.len(), "maxDemand": max_demand}));
             }
+            let mut demand = json!({"on": "adjacency", "ids": need, "direction": "both"});
+            if req.subtree {
+                demand["children"] = json!(true);
+            }
             return Err(json!({"ok": false, "error": "demand",
-                "demand": {"blocks": [{"on": "adjacency", "ids": need, "direction": "both"}], "round": round.saturating_add(1)},
+                "demand": {"blocks": [demand], "round": round.saturating_add(1)},
                 "demandSize": need.len()}));
         }
         if d == 0 {
@@ -248,6 +374,25 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             break;
         }
         let mut next: BTreeSet<String> = BTreeSet::new();
+        if req.subtree {
+            for id in &frontier {
+                let kids: Vec<&str> = if is_member(id) {
+                    kids_of.get(id.as_str()).cloned().unwrap_or_default()
+                } else {
+                    loaded.children[id].iter().map(String::as_str).collect()
+                };
+                for c in kids {
+                    if !depth.contains_key(c) {
+                        next.insert(c.to_string());
+                    }
+                }
+            }
+            for n in &next {
+                depth.insert(n.clone(), d + 1);
+            }
+            frontier = next.into_iter().collect();
+            continue;
+        }
         for id in &frontier {
             let list: Vec<Adj> = if is_member(id) {
                 known.get(id.as_str()).cloned().unwrap_or_default()
@@ -427,6 +572,24 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             }
         }
     }
+    if req.subtree {
+        // The cut of the containment: the children of members that are not members are stubs of reason `child`.
+        for (id, s) in &stubs {
+            let child = s["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x == "child"));
+            if child && !member_after(id) {
+                new_stubs.entry(id.clone()).or_default().insert("child");
+            }
+        }
+        for id in &added {
+            for c in &loaded.children[*id] {
+                if !member_after(c) {
+                    new_stubs.entry(c.clone()).or_default().insert("child");
+                }
+            }
+        }
+    }
     let true_parent = |id: &str| -> Option<String> {
         if is_member(id) {
             members[id].parent_id.clone().or_else(|| {
@@ -507,7 +670,11 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         .into_iter()
         .map(|(id, parent)| json!({"id": id, "parentId": parent}))
         .collect();
-    let mut record = json!({"at": req.at, "hops": req.hops});
+    let mut record = if req.subtree {
+        json!({"at": req.at, "depth": req.hops})
+    } else {
+        json!({"at": req.at, "hops": req.hops})
+    };
     match req.direction {
         Direction::Out => record["direction"] = json!("out"),
         Direction::In => record["direction"] = json!("in"),
