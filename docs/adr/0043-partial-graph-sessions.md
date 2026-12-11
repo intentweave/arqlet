@@ -315,7 +315,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: steps 1 and 2 are built (provisional, opt-in); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1, 2 and 3 are built (provisional, opt-in; step 3 in part, see "Step 3 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -328,7 +328,7 @@ results file.
 |---|---|---|
 | 1 (built) | `openScope`: a neighbourhood scope (anchors, hops, direction, edge kinds) from adjacency blocks the host supplies, stubs and boundary edges, stale and malformed blocks refused; `referenceBlocks`, the in-memory reference adapter | Members and internal edges equal an independent reachability; every cut edge once with its direction; answer identical for any block order, chunking and padding; cycles, self-loops, parallel edges across the border; stale and mismatching blocks refused with nothing applied; parity |
 | 2 (built) | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph; omitted when the scope is `all`). `completeness` on every answer of such a session (`details`, `find`, layout metadata); a query that reaches a stub demands or refuses. **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
-| 3 | **Open ends in layout and scene** (#447), behind an option (name open: `openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path) | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
+| 3 (built in part) | **Open ends in layout and scene** (#447), behind an option (`appearance.openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path) | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
 | 4 | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
 | 5 | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
 | 6 | **Eviction to stubs** within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
@@ -434,3 +434,54 @@ results file.
   `.d.ts` yet: reached through the generic request path), `completeness` on stateless `dispatch` reads of a snapshot that carries
   `partial` (a replica loads it into a session, which flags).
 - **API status:** provisional.
+
+### Step 3 as built (#447, provisional)
+
+- **Option.** `appearance.openEnds` (boolean, default false, omitted when false), passed as the import's `options` of `openScope` with
+  `open: true`. It is a drawing option: it is read when the scene is built, never by the layout. Without it, or in a session that is not
+  on a scope, the scene has no `openEnds` field and is byte-identical to today's. The levels the addendum of ADR 0032 leaves open stay
+  open: this is the first level ("ends"); the greyed stub nodes at their place in the hierarchy (second level) are **not built**.
+- **What is drawn.** Every boundary entry of the session (`stub`, `unresolved` and `noTarget` ends alike) becomes part of one scene
+  item `openEnds[]` per **(node, direction, kind of end)**: `{id, node, direction: "out"|"in", end: "stub"|"unresolved"|"noTarget",
+  count, kinds, farEnds, farEndCount, members?, points, label}`. `count` is the number of boundary edges it stands for (parallel edges
+  to one far end, edges to several, and both kinds of an edge are summed; the counts of all items sum to the boundary list);
+  `kinds` the sorted edge kinds; `farEnds` the sorted far-end ids (the stub's id, or the id the store does not have; at most 16, with
+  `farEndCount` the number of different ones; none for `noTarget`). `points` are two points in the **edge's logical direction**: from
+  the member's border to the free end for `out`, from the free end to the border for `in`, so incoming and outgoing segments are
+  distinguishable by data and a renderer draws the arrowhead at the end of the points and a thick end point at the free end. `label`
+  is the box for the count. A self-loop of a member is internal and never an open end; an edge between two outside nodes is not in
+  the session. For a member hidden by a collapse the item is drawn at the collapsed container that stands for it (`node` = the
+  container, `members` = the member ids); for a member hidden by `filter` (and for a hidden edge kind) it is left out.
+- **Stub nodes are not drawn as nodes.** The stubs of step 1 (`stubs`) stay in the answer and in the session's `partial`, and a far end that
+  is a stub appears only as an id in `farEnds`. The scene has no node for them (placing one needs the ancestor chain and a layout region:
+  the second level).
+- **Placement and what is guaranteed.** The ends are placed on the finished scene (`arqlet_scene::open_ends::attach`), after the
+  layout, so **no box, route, port, label or crossing of the members moves for them**: the members of a scope drawing are exactly where
+  the layout of the same members (the induced subgraph) puts them, and the scene differs only in `openEnds`, `bounds` (grown to hold
+  them) and the conflicts (below). This is stronger than "positions may change where the stubs need room": the room is found, not made.
+  An outgoing end leaves on the side the flow runs to, an incoming one arrives from the side it comes from (the orientation of the
+  member's area; for an area without one, such as an automatic or organic one, left to right). The segment is tried on that side, then
+  across the flow, then on the other side, at lengths 24, 16 and 10, in seven slots along the side; it takes the first that meets no box
+  (a clearance of 2) other than the member and its ancestors, stays inside the content area of its parent container (below the header),
+  keeps 6 from other open ends and hub references, and meets the fewest route segments (a route crossing is allowed, a box hit is
+  not). Where nothing is free the segment keeps 6 units on the middle of its first side and the scene reports a conflict
+  `open-end-through-node` naming the node; no scene of the tests has one. Not a rectangle (circle): only the middle slot of a side.
+- **Deterministic and portable.** Pure geometry on the scene (no host math beyond `min`, `max`, `+`, `-`, `*`, `/`; no `usize`
+  arithmetic that can overflow; grid cells are `i64`), independent of the order of the input, blocks and threads (no parallel path). The
+  scene of a replica restored from `export`/`load`, and the stateless `scene` of an exported snapshot, equal the session's.
+- **Scope of the change.** `crates/scene` (`open_ends.rs`, the field `Scene::open_ends`), the option in `AppearanceConfig`
+  (`crates/model`), `filter::scene_with` and the scene of the scope session (`crates/runtime`), the scene columns carry `openEnds` as they
+  carry `hubRefs` (the `columns` description gets the key only when there are ends), the contracts (`packages/contracts`) are
+  regenerated, the SVG viewer draws a dashed stub with an end point, the count and a tooltip (`packages/viewer/svg.js`). **Not built:**
+  the WebGL scene renderer and the React Flow adapter do not draw open ends yet; the playground has no scope UI, so no control; layout
+  that reserves room for the ends (the layered placement does not know them, so a tightly packed member can force a shorter stub or
+  another side); stub nodes (above); the lifted aggregation of boundary edges to stubs inside one outside container (`liftEdges`).
+- **Tests.** `open_ends::` in `crates/runtime/tests/open_ends.rs`: ends appear exactly for the boundary entries (counts sum to the
+  boundary list, per node, direction and kind of end equal `boundaryCounts`); direction, kinds and far ends across a cycle, a
+  self-loop, parallel edges of two kinds, an unresolved and a no-target edge; the members' scene equals the scene without the option
+  (all of `nodes`, `routes`, `ports`, `labels`, `crossings`); no segment meets a box or another segment, inside a container it stays
+  in the content area, and `validate_geometry` of the members is clean; the four flows; a node with ends of all kinds; the same bytes for
+  any block order, on a replica and for the stateless `scene`; a collapsed container; a hidden edge kind; no field without the option.
+  `packages/viewer/open-ends.test.mjs`. Native = WASM = Node module: the line `scope open ends` of `tools/platform-parity.mjs`.
+- **API status:** provisional; the field names, the grouping and the option may change.
+

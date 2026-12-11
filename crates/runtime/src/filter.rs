@@ -2,7 +2,7 @@
 //! hides (`LayoutOptions::hidden`), and the scene leaves it out. The layout keeps the room of what is hidden, so what
 //! stays keeps its place: no new import, no lost mental map. An edge that stands for collapsed content counts only the
 //! edges still shown, and goes when none is left.
-use arqlet_model::{Hidden, Snapshot};
+use arqlet_model::{Hidden, PartialScope, Snapshot};
 use arqlet_scene::Scene;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,10 +59,24 @@ pub fn filter_view(
 
 /// The scene of a snapshot, without what its view hides.
 pub fn scene_of(snapshot: &Snapshot) -> Result<Scene, String> {
+    scene_with(snapshot, snapshot.partial.as_deref())
+}
+
+/// The scene of a snapshot, with the open ends of the scope it was read from (`partial`: a session's own, or the snapshot's
+/// when it carries one), when the appearance asks for them (`openEnds`, #447). Without a scope or without the option the scene is
+/// the one of any snapshot.
+pub fn scene_with(snapshot: &Snapshot, partial: Option<&PartialScope>) -> Result<Scene, String> {
     let mut scene = arqlet_scene::build_scene(snapshot)?;
     count_children(snapshot, &mut scene)?;
     if !snapshot.options.hidden.is_empty() {
         hide(snapshot, &mut scene)?;
+    }
+    if let (Some(partial), true) = (partial, snapshot.options.appearance.open_ends) {
+        arqlet_scene::open_ends::attach(
+            &mut scene,
+            snapshot,
+            &crate::scope::boundary_ends(partial),
+        );
     }
     Ok(scene)
 }

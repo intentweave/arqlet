@@ -138,6 +138,8 @@ mod neighbourhood;
 mod nested_edges_by_detour;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "open_ends.rs"]
+mod open_ends;
 #[path = "option_defaults.rs"]
 mod option_defaults;
 #[path = "organic_forces.rs"]

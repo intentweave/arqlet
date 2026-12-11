@@ -197,6 +197,9 @@ pub struct SceneColumns {
     pub bus_lines: Vec<arqlet_scene::SceneBusLine>,
     /// Provisional: the hub references, as the scene has them.
     pub hub_refs: Vec<arqlet_scene::SceneHubRef>,
+    /// Provisional (#447): the open ends of a scope session, as the scene has them (few, so kept as they are); not described
+    /// when there is none.
+    pub open_ends: Vec<arqlet_scene::open_ends::SceneOpenEnd>,
 }
 
 impl SceneColumns {
@@ -351,6 +354,7 @@ impl SceneColumns {
         c.buses = scene.buses.clone();
         c.bus_lines = scene.bus_lines.clone();
         c.hub_refs = scene.hub_refs.clone();
+        c.open_ends = scene.open_ends.clone();
         c
     }
 
@@ -418,7 +422,7 @@ impl SceneColumns {
                 |(name, c)| serde_json::json!({"name": name, "type": c.raw().1, "length": c.len()}),
             )
             .collect();
-        serde_json::json!({
+        let mut answer = serde_json::json!({
             "schemaVersion": self.schema_version,
             "revision": self.revision,
             "layoutVersion": self.layout_version,
@@ -442,7 +446,11 @@ impl SceneColumns {
             "bounds": self.bounds,
             "showPorts": self.show_ports,
             "columns": columns,
-        })
+        });
+        if !self.open_ends.is_empty() {
+            answer["openEnds"] = serde_json::json!(self.open_ends);
+        }
+        answer
     }
 }
 
@@ -770,6 +778,7 @@ mod tests {
             junctions: vec![Point { x: 5., y: 6.5 }],
             bus_lines: Vec::new(),
             hub_refs: Vec::new(),
+            open_ends: Vec::new(),
             membership_hulls: Vec::new(),
             membership_lanes: Vec::new(),
             membership_report: Vec::new(),

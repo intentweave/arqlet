@@ -4496,12 +4496,18 @@ pub struct AppearanceConfig {
     /// half circle; drawn by every renderer from the scene's points. Off by default (omitted).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bridges: bool,
+    /// Provisional (#447, ADR 0043 step 3): in a session over a scope of a larger graph, the edges across the cut are drawn as open
+    /// ends (`Scene::open_ends`): a short segment at the member, with a count. A drawing option only: no box or route moves for
+    /// them. Off by default (omitted), so every scene without a scope is unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_ends: bool,
 }
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             show_ports: true,
             bridges: false,
+            open_ends: false,
         }
     }
 }

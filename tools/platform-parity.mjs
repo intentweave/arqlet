@@ -624,5 +624,60 @@ let scopeDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${scopeDiffer ? 'DIFFERENT' : 'same     '} scope session (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Open ends in the scene of a scope session (#447 step 3, provisional): the scene with `appearance.openEnds` (their points, labels
+// and the grown bounds, from the layout of the members) after the opening, after a collapse, after a restore, and the stateless
+// `scene` of the exported snapshot. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions`
+// and, with --node, in the native Node module.
+let openEndsDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.edges.find(e => e.target).source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 2};
+  let blocks = [];
+  for (let round = 0; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks, round});
+    if (answer.ok) break;
+    blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+  }
+  const options = {appearance: {openEnds: true}};
+  const script = [
+    {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3, options},
+    {op: 'scene'},
+    {op: 'direction', direction: 'tb'},
+    {op: 'scene'},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+  const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'scene'}, {op: 'scene', snapshot: exported.snapshot}];
+  restore.forEach(request => wasmAnswers.push(wasmText.session(handle, JSON.stringify(request))));
+  wasmText.close(handle);
+  const all = [...script, ...restore];
+  const lines = [{session: 'open'}, ...all.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of all) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const ends = answer => JSON.parse(answer).scene?.openEnds ?? [];
+  const opened = JSON.parse(wasmAnswers[0]);
+  const cut = opened.boundary?.length ?? 0;
+  if (opened.ok !== true || !cut || ends(wasmAnswers[0]).reduce((n, e) => n + e.count, 0) !== cut) { openEndsDiffer++; console.error(`open ends: the opening does not draw its ${cut} cut edges: ${wasmAnswers[0].slice(0, 200)}`); }
+  if (JSON.stringify(ends(wasmAnswers[1])) !== JSON.stringify(ends(wasmAnswers[0]))) { openEndsDiffer++; console.error('open ends: the scene differs from the opening'); }
+  if (JSON.stringify(ends(wasmAnswers[3])) === JSON.stringify(ends(wasmAnswers[1]))) { openEndsDiffer++; console.error('open ends: turning the flow did not move the ends'); }
+  if (JSON.stringify(ends(wasmAnswers[7])) !== JSON.stringify(ends(wasmAnswers[3])) || JSON.stringify(ends(wasmAnswers[6])) !== JSON.stringify(ends(wasmAnswers[3]))) { openEndsDiffer++; console.error('open ends: the replica draws other ends'); }
+  all.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { openEndsDiffer++; console.error(`open ends: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { openEndsDiffer++; console.error(`open ends: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${openEndsDiffer ? 'DIFFERENT' : 'same     '} scope open ends (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer ? 1 : 0);

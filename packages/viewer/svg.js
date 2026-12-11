@@ -271,6 +271,18 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
    svg.append(element('rect',{...r,rx:3,fill:T.hubFill,stroke:T.hubStroke,'stroke-width':0.8,'pointer-events':'none'}));
    svg.append(element('text',{x:r.x+4,y:r.y+r.height/2,'dominant-baseline':'middle',fill:T.busText,'font-size':10.5,'pointer-events':'none'},(ref.outgoing?'→ ':'← ')+ref.text.slice(0,32)));
   }
+  // Provisional (#447, `appearance.openEnds`): the edges across the cut of a scope session, one dashed stub per node, direction and
+  // kind of end, in the edge's direction (the arrow at the end of the points, a thick end point at the free end), with the count beside it.
+  for(const end of scene.openEnds??[]){
+   const g=element('g',{class:'lw-open-end','data-open-end':end.id,'pointer-events':'none'});
+   const free=end.direction==='out'?end.points[end.points.length-1]:end.points[0];
+   g.append(element('polyline',{points:end.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:T.route,'stroke-width':1.6,'stroke-dasharray':'4 3','stroke-opacity':active?.2:.85,'marker-end':`url(#${markerId})`}));
+   g.append(element('circle',{cx:free.x,cy:free.y,r:3,fill:T.route,'fill-opacity':active?.2:.85}));
+   if(end.count>1)g.append(element('text',{x:end.label.x+end.label.width/2,y:end.label.y+end.label.height/2,'text-anchor':'middle','dominant-baseline':'middle',fill:T.busText,'font-size':10.5},String(end.count)));
+   const ends=end.farEnds.length?` ${end.direction==='out'?'→':'←'} ${end.farEnds.join(', ')}${end.farEndCount>end.farEnds.length?', …':''}`:'';
+   g.append(element('title',{},`${end.count} edge${end.count===1?'':'s'} ${end.direction==='out'?'out of':'into'} ${end.node} across the scope's cut (${end.end==='stub'?'not loaded':end.end==='unresolved'?'unresolved':'no target'}; ${end.kinds.join(', ')})${ends}`));
+   svg.append(g);
+  }
   // Junctions of explicit buses: where the bus's lines branch (ADR 0005).
   for(const j of scene.junctions??[])svg.append(element('circle',{cx:j.x,cy:j.y,r:3.5,fill:T.junctionFill,stroke:T.junctionStroke,'stroke-width':1,'pointer-events':'none',class:'lw-junction'}));
   // The rings and the controls of the containers are drawn above the routes, so a route crossing a container's border does

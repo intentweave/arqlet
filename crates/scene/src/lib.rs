@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod geom;
 pub mod hull;
 pub mod metrics;
+pub mod open_ends;
 pub mod quality;
 pub mod realize;
 mod scene;

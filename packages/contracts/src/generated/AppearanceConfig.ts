@@ -8,4 +8,10 @@ export type AppearanceConfig = { showPorts: boolean,
  * Provisional: bridges (line hops) where two routes cross: the route drawn later passes over the other in a small
  * half circle; drawn by every renderer from the scene's points. Off by default (omitted).
  */
-bridges?: boolean, };
+bridges?: boolean,
+/**
+ * Provisional (#447, ADR 0043 step 3): in a session over a scope of a larger graph, the edges across the cut are drawn as open
+ * ends (`Scene::open_ends`): a short segment at the member, with a count. A drawing option only: no box or route moves for
+ * them. Off by default (omitted), so every scene without a scope is unchanged.
+ */
+openEnds?: boolean, };

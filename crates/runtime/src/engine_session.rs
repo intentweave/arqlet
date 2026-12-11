@@ -1302,7 +1302,16 @@ impl EngineSession {
                 import[key] = value.clone();
             }
         }
-        let mut answer = self.answer(&import)?;
+        // The import's own answer carries the scene, and the scene draws the open ends of the scope: the scope is set before the
+        // import (which clears it again once it has answered) and put back where it was when the import is refused.
+        let before = self.partial.replace(std::sync::Arc::new(partial.clone()));
+        let mut answer = match self.answer(&import) {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.partial = before;
+                return Err(error);
+            }
+        };
         self.partial = Some(std::sync::Arc::new(partial));
         for (to, from) in [
             ("scope", "scope"),
@@ -1832,7 +1841,7 @@ impl EngineSession {
             // Provisional (ADR 0019, step 4): the scene as columns. The answer describes them (versions, id tables,
             // name, type and length of each column); the numbers stay in the session, see `columns()`.
             Some("columns") => {
-                let scene = crate::filter::scene_of(self.current()?)?;
+                let scene = crate::filter::scene_with(self.current()?, self.partial.as_deref())?;
                 let columns = crate::columns::SceneColumns::from_scene(&scene);
                 let mut answer = columns.describe();
                 answer["ok"] = json!(true);
@@ -1842,7 +1851,7 @@ impl EngineSession {
             Some("export") => self.export(v),
             Some("keep") => self.keep(v),
             Some("recall") => self.recall(v, with_scene),
-            Some("scene") => Ok(json!({"ok": true, "scene": scene_of(self.current()?)?})),
+            Some("scene") => Ok(json!({"ok": true, "scene": self.scene_value()?})),
             // Paths and neighbourhoods on the overview's graph: the session's, unless the request brings one.
             Some("overviewTrace" | "overviewNeighbourhood") if v.get("graph").is_none() => {
                 let graph = self.overview.graph().cloned().ok_or(
@@ -3443,6 +3452,12 @@ impl EngineSession {
         }
     }
 
+    /// The scene of the current view, with the open ends of the scope when this is a scope session (`appearance.openEnds`).
+    fn scene_value(&self) -> Result<Value, String> {
+        crate::filter::scene_with(self.current()?, self.partial.as_deref())
+            .and_then(|scene| serde_json::to_value(scene).map_err(|e| e.to_string()))
+    }
+
     fn summary(&self, with_scene: bool) -> Result<Value, String> {
         let s = self.current()?;
         let mut answer = json!({
@@ -3457,7 +3472,7 @@ impl EngineSession {
             return Ok(self.with_pending(answer));
         }
         if with_scene {
-            answer["scene"] = scene_of(s)?;
+            answer["scene"] = self.scene_value()?;
         }
         Ok(answer)
     }
@@ -3516,11 +3531,6 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "readBookmark"
         )
     )
-}
-
-fn scene_of(snapshot: &Snapshot) -> Result<Value, String> {
-    crate::filter::scene_of(snapshot)
-        .and_then(|scene| serde_json::to_value(scene).map_err(|e| e.to_string()))
 }
 
 #[cfg(test)]
