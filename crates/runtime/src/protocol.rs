@@ -555,7 +555,8 @@ pub(crate) fn is_object_text(input: &str) -> bool {
 /// The first top-level `op` of a request object when it is a string, found without reading the rest of the text (#551): a request
 /// that carries a graph (an `import`, a `diff`) has `op` in front, and `peek_field` would still skip the whole graph to see
 /// whether the key comes again. For a hint (what kind of request this is) that need not be exact: with a repeated `op` the first
-/// one counts here, the last one in `peek_field`. `None` when the text is not an object or `op` is not a string.
+/// one counts here, the last one in `peek_field`. `None` when the text is not an object or `op` is not a string. A hint only, never a
+/// gate: the request is validated in full when it runs.
 pub(crate) fn peek_op_early(input: &str) -> Option<String> {
     use serde::de::Error;
     struct Visitor<'a>(&'a std::cell::RefCell<Option<String>>);
