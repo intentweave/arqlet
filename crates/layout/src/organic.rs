@@ -819,8 +819,9 @@ fn force_refine_with(
         }
         // Many-body repulsion.
         let tree = QuadTree::new(x);
+        let mut stack = Vec::new();
         for (i, vi) in v.iter_mut().enumerate() {
-            let (fx, fy) = tree.force(x, i, charge * alpha);
+            let (fx, fy) = tree.force_with(x, i, charge * alpha, &mut stack);
             vi.0 += fx;
             vi.1 += fy;
         }
@@ -1146,8 +1147,22 @@ impl QuadTree {
 
     /// The repulsion on point `i`: `strength · count / l²` along the direction to the cell (a negative strength repels). A
     /// cell counts as one body while its side is less than 0.9 of its distance (d3's θ) and it does not hold the point.
+    #[cfg(test)]
     pub(crate) fn force(&self, points: &[(f64, f64)], i: usize, strength: f64) -> (f64, f64) {
-        let mut stack = vec![0usize];
+        self.force_with(points, i, strength, &mut Vec::new())
+    }
+
+    /// `force` with the walk's stack kept by the caller (#565): the same result, without an allocation per point and tick
+    /// (the many-body force of a force arrangement spent most of its time in the allocator, which also made threads slower).
+    pub(crate) fn force_with(
+        &self,
+        points: &[(f64, f64)],
+        i: usize,
+        strength: f64,
+        stack: &mut Vec<usize>,
+    ) -> (f64, f64) {
+        stack.clear();
+        stack.push(0usize);
         let (mut fx, mut fy) = (0., 0.);
         let p = points[i];
         while let Some(cell) = stack.pop() {
@@ -2848,6 +2863,21 @@ mod scalable_tests {
         // Coincident points do not push each other (no direction).
         let same = vec![(5., 5.), (5., 5.), (5., 5.)];
         assert_eq!(QuadTree::new(&same).force(&same, 1, -1.), (0., 0.));
+    }
+
+    #[test]
+    fn a_kept_stack_gives_the_same_force() {
+        let points: Vec<(f64, f64)> = (0..50)
+            .map(|i| ((i * 37 % 101) as f64, (i * 53 % 97) as f64))
+            .collect();
+        let tree = QuadTree::new(&points);
+        let mut stack = vec![7, 8, 9];
+        for i in 0..points.len() {
+            assert_eq!(
+                tree.force_with(&points, i, -0.7, &mut stack),
+                tree.force(&points, i, -0.7)
+            );
+        }
     }
 }
 
