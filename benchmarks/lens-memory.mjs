@@ -17,6 +17,9 @@ const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name
 const nodes = Number(option('--nodes', 40000));
 const names = option('--lenses', 'tree').split(',');
 const layout = !args.includes('--no-layout');
+import {readFileSync} from 'node:fs';
+// Linux: the kernel's own count (`VmRSS` of /proc/self/status) and the process's `rss`; elsewhere 0.
+const vmrss = () => { try { return Number(/VmRSS:\s*(\d+) kB/.exec(readFileSync('/proc/self/status', 'utf8'))[1]) * 1024; } catch { return 0; } };
 const mb = b => Math.round(b / 104857.6) / 10;
 const rss = () => Number(execFileSync('ps', ['-o', 'rss=', '-p', String(process.pid)]).toString()) * 1024;
 // macOS keeps pages the allocator freed (and marked reusable) in `rss` until the system needs them; `footprint` (the physical
@@ -66,12 +69,12 @@ const live = async () => {
   return m.heapBytes;
 };
 globalThis.gc?.();
-const base = {heap: await live(), rss: rss(), foot: footprint(), js: process.memoryUsage().heapUsed};
+const base = {vmrss: vmrss(), pm: process.memoryUsage().rss, heap: await live(), rss: rss(), foot: footprint(), js: process.memoryUsage().heapUsed};
 const line = (what, extra = {}) => console.log(JSON.stringify({nodes, what, ...extra}));
 const mark = async (what, extra = {}) => {
   globalThis.gc?.();
   const heap = await live();
-  line(what, {heapMB: mb(heap - base.heap), peakMB: mb(peak - base.heap), rssMB: mb(rss() - base.rss), footprintMB: mb(footprint() - base.foot), jsHeapMB: mb(process.memoryUsage().heapUsed - base.js), ...extra});
+  line(what, {heapMB: mb(heap - base.heap), peakMB: mb(peak - base.heap), rssMB: mb(rss() - base.rss), vmrssMB: mb(vmrss() - base.vmrss), procRssMB: mb(process.memoryUsage().rss - base.pm), footprintMB: mb(footprint() - base.foot), jsHeapMB: mb(process.memoryUsage().heapUsed - base.js), ...extra});
 };
 await mark('before opening');
 const source = await engine.openSource(graph, {id: 'lens-memory', lenses});
