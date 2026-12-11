@@ -991,7 +991,10 @@ impl EngineSession {
                         map.remove("timings");
                     }
                 }
-                if v["op"].as_str() == Some("payload") && v.get("timings").is_none() {
+                if v["op"].as_str() == Some("payload")
+                    && v.get("timings").is_none()
+                    && self.partial.is_none()
+                {
                     return self.payload_owned(v).to_string();
                 }
                 self.run_value(&v).to_string()
@@ -1068,6 +1071,17 @@ impl EngineSession {
                 std::sync::Arc::try_unwrap(source).unwrap_or_else(|shared| (*shared).clone());
             source.shrink_to_fit();
             load.snapshot.source_graph = Some(std::sync::Arc::new(source));
+        }
+        if let Some(p) = &load.snapshot.partial {
+            let graph = load
+                .snapshot
+                .source_graph
+                .as_deref()
+                .unwrap_or(&load.snapshot.graph);
+            // Refused the general way, which answers the reason.
+            if crate::scope::validate_partial(p, graph).is_err() {
+                return None;
+            }
         }
         self.unvalidated = load
             .snapshot
@@ -1585,6 +1599,23 @@ impl EngineSession {
         Ok((answer, log))
     }
 
+    /// Provisional (#448, step 2): the refusal of an operation that writes the graph of a scope session, `None` otherwise. Every way
+    /// into the session (the value path in `answer`, the text paths of `run_text` that read a graph into its type) asks it.
+    fn scope_write_refusal(&self, op: Option<&str>) -> Option<String> {
+        if self.partial.is_some()
+            && matches!(
+                op,
+                Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "batch" | "add")
+            )
+        {
+            return Some(format!(
+                "{} is refused on a scope session: it holds a cut of the store's graph (open a scope again, or import a whole graph)",
+                op.unwrap_or("")
+            ));
+        }
+        None
+    }
+
     /// `payload` for a request the session owns (read from text): its parts go into the change log by being moved, not copied.
     fn payload_owned(&mut self, mut v: Value) -> Value {
         if self.pending.is_some() && needs_layout(&v) {
@@ -1620,16 +1651,19 @@ impl EngineSession {
         }
         // Provisional (#448, step 2): a scoped session reads one store revision and holds a cut of the graph; an edit of its graph
         // would leave the boundary describing what is no longer there (reconciling it is the expansion of step 4), so none is applied.
+        if let Some(error) = self.scope_write_refusal(v["op"].as_str()) {
+            return Err(error);
+        }
+        // `release` of `content` drops properties of the cut as a `payload` does (the other parts are caches).
         if self.partial.is_some()
-            && matches!(
-                v["op"].as_str(),
-                Some("patch" | "change" | "diff" | "payload" | "queryWrite")
-            )
+            && v["op"].as_str() == Some("release")
+            && v["parts"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|x| x.as_str() == Some("content")))
         {
-            return Err(format!(
-                "{} is refused on a scope session: it holds a cut of the store's graph (open a scope again, or import a whole graph)",
-                v["op"].as_str().unwrap_or("")
-            ));
+            return Err(
+                "release of content is refused on a scope session: it holds the content of a cut of the store's graph".into(),
+            );
         }
         // Provisional (#294): a request that needs the drawing makes the deferred layout first. What it names as expected
         // is what the host was told while the layout was pending (the revision of the graph, the layout version of the
@@ -1799,6 +1833,7 @@ impl EngineSession {
                             .into(),
                     );
                 }
+                crate::scope::check_partial_shape(&v["snapshot"])?;
                 let mut snapshot: Snapshot =
                     serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
                 let source = match v.get("source").filter(|g| !g.is_null()) {
@@ -1815,6 +1850,10 @@ impl EngineSession {
                     Some(c) => Some(crate::content::Content::from_answer(c)?),
                     None => None,
                 };
+                if let Some(p) = &snapshot.partial {
+                    let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+                    crate::scope::validate_partial(p, graph)?;
+                }
                 self.partial = snapshot.partial.take();
                 self.snapshot.set(snapshot);
                 self.columns = None;
@@ -2900,6 +2939,9 @@ impl EngineSession {
             return None;
         }
         let graph = graph?;
+        if let Some(error) = self.scope_write_refusal(Some("diff")) {
+            return Some(json!({"ok": false, "error": error}));
+        }
         if strip_timings {
             rest.remove("timings");
         }
