@@ -63,14 +63,16 @@ pub(super) fn read_rows(
         }
         rows.insert(node, (i, list));
     }
+    // A row port on a leaf that has rows must name one of them, on the left or right side. A row port on a leaf without rows in
+    // `nodeRows` (hidden, cut away, or not filled by the host yet) is not checked, and a shown one is drawn as a plain side port.
     for port in &source.ports {
         let Some(row) = &port.row else {
             continue;
         };
-        if !rows
-            .get(&port.node_id)
-            .is_some_and(|(_, list)| list.iter().any(|r| &r.id == row))
-        {
+        let Some((_, list)) = rows.get(&port.node_id).filter(|(_, l)| !l.is_empty()) else {
+            continue;
+        };
+        if !list.iter().any(|r| &r.id == row) {
             return Err(format!(
                 "Overview port {} binds to row {row}, which {} does not have in nodeRows",
                 port.id, port.node_id
@@ -90,7 +92,7 @@ pub(super) fn read_rows(
 pub(super) fn box_of(rows: &[Row]) -> (f64, f64) {
     let width = rows.iter().map(|r| r.width).fold(0., f64::max) + 2. * ROW_PADDING;
     let height = rows.iter().map(|r| r.height).sum::<f64>()
-        + ROW_GAP * (rows.len() - 1) as f64
+        + ROW_GAP * rows.len().saturating_sub(1) as f64
         + 2. * ROW_PADDING;
     (width, height)
 }
@@ -119,7 +121,13 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
         let Some(&node) = leaf.get(port.node_id.as_str()) else {
             continue;
         };
+        // The rounded size of the answer is used, where the layered engine uses the unrounded one: a difference below 0.01.
         let (w, h) = (widths[node], heights[node]);
+        let offset = if port.offset.is_finite() {
+            port.offset.clamp(0., 1.)
+        } else {
+            0.5
+        };
         let (left, top) = (o.x[node] - w / 2., o.y[node] - h / 2.);
         let row = port.row.as_deref().and_then(|id| {
             let list = rows.get(&port.node_id).map(|(_, l)| l.as_slice())?;
@@ -137,10 +145,10 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
         let (x, y) = match (port.side, row) {
             (PortSide::Left, Some(r)) => (left, r.y + r.height / 2.),
             (PortSide::Right, Some(r)) => (left + w, r.y + r.height / 2.),
-            (PortSide::Left, None) => (left, top + h * port.offset),
-            (PortSide::Right, None) => (left + w, top + h * port.offset),
-            (PortSide::Top, _) => (left + w * port.offset, top),
-            (PortSide::Bottom, _) => (left + w * port.offset, top + h),
+            (PortSide::Left, None) => (left, top + h * offset),
+            (PortSide::Right, None) => (left + w, top + h * offset),
+            (PortSide::Top, _) => (left + w * offset, top),
+            (PortSide::Bottom, _) => (left + w * offset, top + h),
         };
         index.insert(port.id.as_str(), ports.ids.len() as i32);
         ports.ids.push(port.id.clone());
@@ -162,7 +170,8 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
             (ends != (None, None)).then_some((b.edge_id.as_str(), ends))
         })
         .collect();
-    let mut groups: HashMap<(&str, &str), BTreeMap<(i32, i32), (u32, &str)>> = HashMap::new();
+    // Per pair of ends, the groups of edges with the same ports, in the order of the first edge of each group.
+    let mut groups: HashMap<(&str, &str), Vec<((i32, i32), (u32, &str))>> = HashMap::new();
     if !bound.is_empty() {
         let mut pairs: HashSet<(&str, &str)> = HashSet::new();
         for e in source.edges.iter() {
@@ -180,12 +189,17 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
                 continue;
             }
             let (sp, tp) = bound.get(e.id.as_str()).copied().unwrap_or((None, None));
-            let entry = groups
-                .entry((e.source.as_str(), t))
-                .or_default()
-                .entry((sp.unwrap_or(-1), tp.unwrap_or(-1)))
-                .or_insert((0, e.kind.as_str()));
-            entry.0 = entry.0.saturating_add(e.count() as u32);
+            // A port of another node than the edge's end is no port of this edge.
+            let on = |p: Option<i32>, end: &str| {
+                p.filter(|&p| leaf.get(end) == Some(&(ports.node[p as usize] as usize)))
+                    .unwrap_or(-1)
+            };
+            let key = (on(sp, e.source.as_str()), on(tp, t));
+            let list = groups.entry((e.source.as_str(), t)).or_default();
+            match list.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, entry)) => entry.0 = entry.0.saturating_add(e.count() as u32),
+                None => list.push((key, (e.count() as u32, e.kind.as_str()))),
+            }
         }
     }
     let data = o.edge_kind.is_some();
@@ -209,7 +223,7 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
         };
         match split {
             Some(split) => {
-                for (&(sp, tp), &(count, kind)) in split {
+                for &((sp, tp), (count, kind)) in split {
                     edges.extend([a, b]);
                     ports.edge_source.push(sp);
                     ports.edge_target.push(tp);

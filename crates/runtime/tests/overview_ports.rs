@@ -253,22 +253,26 @@ fn rows_of_the_default_size_give_the_boxes_arrangement() {
         json!({"graph": g, "leafShape": "box", "nodeRows": null}),
     ));
     let level3 = answer(&request(json!({"graph": g, "nodeRows": default_rows})));
-    for key in [
-        "ids",
-        "x",
-        "y",
-        "r",
-        "boxWidth",
-        "boxHeight",
-        "edges",
-        "edgeWeight",
-    ] {
-        assert_eq!(level3.get(key), level2.get(key), "{key}");
-    }
-    assert!(level3.get("ports").is_none());
+    // The whole answer, and no `ports` without a declared port.
+    assert_eq!(level3, level2);
+    // A graph with plain ports and no bindings: the whole answer minus `ports`.
+    let mut with_ports = plain_graph();
+    with_ports["ports"] = json!([
+        {"id": "pb1", "nodeId": "b", "side": "left", "offset": 0.25},
+        {"id": "pd1", "nodeId": "d", "side": "top", "offset": 0.5},
+    ]);
+    let level2 = answer(&request(
+        json!({"graph": with_ports, "leafShape": "box", "nodeRows": null}),
+    ));
+    let mut level3 = answer(&request(
+        json!({"graph": with_ports, "nodeRows": default_rows}),
+    ));
+    assert!(level3["ports"]["ids"].as_array().unwrap().len() == 2);
+    level3.as_object_mut().unwrap().remove("ports");
+    assert_eq!(level3, level2);
 }
 
-// Criterion 4 (b).
+// Criterion 4 (b). A relation between two runs (carried against fresh), not a value written by hand.
 #[test]
 fn boxes_carry_into_ports_and_rows() {
     let mut session = EngineSession::new();
@@ -438,4 +442,181 @@ fn a_shut_container_lifts_its_edges_without_ports() {
         "{:?}",
         edges(&o)
     );
+}
+
+fn raw_edges(o: &Value) -> Vec<(String, String, i64, i64, u64)> {
+    let names = ids(o);
+    o["edges"]
+        .as_array()
+        .unwrap()
+        .chunks(2)
+        .enumerate()
+        .map(|(k, p)| {
+            (
+                names[p[0].as_u64().unwrap() as usize].clone(),
+                names[p[1].as_u64().unwrap() as usize].clone(),
+                o["ports"]["edgeSource"][k].as_i64().unwrap(),
+                o["ports"]["edgeTarget"][k].as_i64().unwrap(),
+                o.get("edgeWeight").map_or(1, |w| w[k].as_u64().unwrap()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_row_port_on_a_leaf_without_rows_is_a_plain_side_port_and_never_refuses() {
+    let mut g = graph();
+    g["ports"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "pd2", "nodeId": "d", "side": "left", "offset": 0.25, "row": "x"}));
+    // `d` has no rows in `nodeRows` (not filled yet): the port sits at its offset on the left side of the default box.
+    let o = answer(&request(json!({"graph": g})));
+    let k = strings(&o["ports"]["ids"])
+        .iter()
+        .position(|p| p == "pd2")
+        .unwrap();
+    let i = at(&o, "d");
+    assert!((num(&o["ports"]["x"][k]) - (num(&o["x"][i]) - 20.)).abs() <= 0.011);
+    assert!((num(&o["ports"]["y"][k]) - (num(&o["y"][i]) - 12. + 6.)).abs() <= 0.011);
+    // Hidden by a cut, it does not refuse either.
+    answer(&request(json!({"graph": g, "nodeBudget": 2})));
+    // A leaf with an empty list of rows is a default box too.
+    let o = answer(&request(
+        json!({"graph": g, "nodeRows": {"d": [], "a": rows()["a"]}}),
+    ));
+    assert_eq!(num(&o["boxWidth"][at(&o, "d")]), 40.);
+    // A row port on a leaf that has rows and not that row is refused, naming the port.
+    let r = run(&request(
+        json!({"graph": g, "nodeRows": {"d": [{"id": "y", "width": 5, "height": 5}], "a": rows()["a"]}}),
+    ));
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("pd2"), "{r}");
+}
+
+#[test]
+fn a_port_of_another_node_is_refused_and_the_overview_would_not_attach_it() {
+    let mut g = graph();
+    // `e1` runs a -> b; `pd1` is on `d`. The graph validation refuses it (the overview's own check, giving -1, is a second line).
+    g["edgePorts"][0] = json!({"edgeId": "e1", "sourcePort": "pd1", "targetPort": "pb1"});
+    let r = run(&request(json!({"graph": g})));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("another node"), "{r}");
+}
+
+#[test]
+fn edges_with_one_pair_of_ports_keep_the_order_of_their_first_edge() {
+    let mut g = graph();
+    g["edgePorts"][0] = json!({"edgeId": "e1", "sourcePort": "pa2", "targetPort": "pb1"});
+    g["edgePorts"][1] = json!({"edgeId": "e2", "sourcePort": "pa1", "targetPort": "pb1"});
+    let o = answer(&request(json!({"graph": g})));
+    let ports = strings(&o["ports"]["ids"]);
+    let ab: Vec<(String, String)> = raw_edges(&o)
+        .into_iter()
+        .filter(|e| e.0 == "a" && e.1 == "b")
+        .map(|e| (ports[e.2 as usize].clone(), ports[e.3 as usize].clone()))
+        .collect();
+    // pa2 comes first although pa1 is listed first among the ports.
+    assert_eq!(
+        ab,
+        [
+            ("pa2".to_string(), "pb1".to_string()),
+            ("pa1".to_string(), "pb1".to_string())
+        ]
+    );
+}
+
+#[test]
+fn parallel_edges_on_one_pair_of_ports_are_one_edge_with_a_count() {
+    let mut g = graph();
+    g["edgePorts"][1] = json!({"edgeId": "e2", "sourcePort": "pa1", "targetPort": "pb1"});
+    let o = answer(&request(json!({"graph": g})));
+    assert!(
+        edges(&o).contains(&edge("a", "b", "pa1", "pb1", 2)),
+        "{:?}",
+        edges(&o)
+    );
+    assert_eq!(edges(&o).iter().map(|e| e.4).sum::<u64>(), 7);
+}
+
+#[test]
+fn a_self_loop_attaches_to_its_port() {
+    let mut g = graph();
+    g["ports"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "pe", "nodeId": "e", "side": "bottom", "offset": 0.5}));
+    g["edgePorts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"edgeId": "e6", "sourcePort": "pe", "targetPort": "pe"}));
+    let o = answer(&request(json!({"graph": g})));
+    assert!(
+        edges(&o).contains(&edge("e", "e", "pe", "pe", 1)),
+        "{:?}",
+        edges(&o)
+    );
+}
+
+#[test]
+fn a_port_offset_outside_the_side_never_gives_a_non_finite_place() {
+    let mut g = graph();
+    g["ports"][2]["offset"] = json!(1e300);
+    let r = run(&request(json!({"graph": g})));
+    if r["ok"] == true {
+        let p = &r["overview"]["ports"];
+        for k in ["x", "y"] {
+            assert!(p[k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.as_f64().is_some_and(f64::is_finite)));
+        }
+    } else {
+        assert!(r["error"].as_str().unwrap().contains("pb1"), "{r}");
+    }
+}
+
+#[test]
+fn positions_only_is_answered_whole_at_level_3() {
+    let ask = request(json!({"positionsOnly": true}));
+    let o = answer(&ask);
+    assert!(o.get("positionsOnly").is_none());
+    assert_eq!(strings(&o["ports"]["ids"]).len(), 4);
+    let mut session = EngineSession::new();
+    assert_eq!(session.run_value(&request(json!({})))["ok"], true);
+    let again = session.run_value(
+        &json!({"op": "overview", "options": {"communities": 0}, "leafShape": "ports",
+        "nodeRows": rows(), "positionsOnly": true, "start": {"carry": true}}),
+    );
+    assert_eq!(again["ok"], true, "{again}");
+    assert!(again["overview"].get("positionsOnly").is_none());
+    assert_eq!(strings(&again["overview"]["ports"]["ids"]).len(), 4);
+}
+
+#[test]
+fn boxes_then_ports_then_boxes_in_one_session() {
+    let mut session = EngineSession::new();
+    assert_eq!(
+        session.run_value(&request(json!({"leafShape": "box", "nodeRows": null})))["ok"],
+        true
+    );
+    let carry = |extra: Value| {
+        let mut r =
+            json!({"op": "overview", "options": {"communities": 0}, "start": {"carry": true}});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        r
+    };
+    let ports = session.run_value(&carry(json!({"leafShape": "ports", "nodeRows": rows()})));
+    assert_eq!(ports["ok"], true, "{ports}");
+    assert_eq!(edges(&ports["overview"]).len(), 7);
+    let boxes = session.run_value(&carry(json!({"leafShape": "box"})));
+    assert_eq!(boxes["ok"], true, "{boxes}");
+    let o = &boxes["overview"];
+    assert!(o.get("ports").is_none());
+    assert_eq!(num(&o["boxWidth"][at(o, "a")]), 40.);
+    assert_eq!(edges(o).len(), 6);
+    assert!(edges(o).contains(&edge("a", "b", "-", "-", 2)));
 }
