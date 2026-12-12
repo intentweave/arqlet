@@ -90,6 +90,15 @@ export class GraphStore {
     this.prepare('DELETE FROM entities WHERE id = ?').run(id);
   }
 
+  setLabel(id, label) {
+    this.prepare('UPDATE entities SET label = ? WHERE id = ?').run(label, id);
+  }
+
+  /** Moves the target end of a relationship (an unresolved or target-less one is `target` set or `null`). */
+  setTarget(id, target) {
+    this.prepare('UPDATE relationships SET target = ? WHERE id = ?').run(target, id);
+  }
+
   setParent(id, parent) {
     this.prepare('UPDATE entities SET parent = ? WHERE id = ?').run(parent, id);
   }

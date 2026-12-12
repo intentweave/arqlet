@@ -67,21 +67,24 @@ opened on the whole graph (with `layout: 'fresh'`, the scene byte for byte).
   from a tampered answer (an edge, a count, a child, a kind-list id, a node dropped), each with nothing applied; a tampered
   expansion and blocks of another revision (`stale`) leave the session as it was.
 
+- Refresh by diff (`refreshScope`, ADR 0043): store writes (a row added, one removed, a label changed, an edge moved) and a refresh give the
+  oracle's members, edges and cut, with the counts of `diff` and `released` from the oracle's two states; a scope is `stale` for a host that knows
+  the store moved, until it is refreshed; a torn block is `blockMismatch` and nothing is applied; `layout: 'defer'` on a session nothing has read leaves
+  the drawing pending (`snapshot.layoutPending`, same `layoutVersion`) until the first read, which gives the oracle's members; a change outside the scope moves only the revision the session reads at (`changed: false`).
+
 `adapter.test.mjs` checks the parts: the generator (determinism, coverage), the revision, that every statement is answered from an
 index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks` demand by demand.
 
 ## Not in 0.16, the next slices
 
-- **Refresh by diff** (#585, not merged): `refreshScope` after a store write. The scenario is a `test.todo` in `scenarios.test.mjs`;
-  `World.insertEdge` and `removeEdge` already write to the store and the graph beside it, which is what the scenario needs.
-- **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`).
+- **Refresh by diff** (#585) is covered by scenarios (see below): after store writes `Pair.refresh` brings both sessions to the new revision, and the oracle and a scope opened afresh are the expected state.
+- **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`): it needs an engine built with the cargo feature `query`, which the harness and its CI do not build.
 - Writes through the engine, ingest (ADR 0045) and binary file sets (ADR 0046).
 
 ## Findings the harness works around
 
-- The typed `openScope` of `@arqlet/engine-client` carries `options`, `layout` and `scene`, not `budget`, and there is no typed
-  `evictScope`; the host sends them through `apply` (after an `import` that gives the session a snapshot to send from).
-- The typed result of a scope operation (`SCOPE_FIELDS` in `session.js`) leaves out `budget`, `scopeSize` and `evicted`
-  of a successful answer; the harness reads the eviction record from the exported snapshot (`partial.evictions`).
+- Fixed by #618: the typed `openScope` carries `budget`, there is a typed `evictScope`, and the typed answers keep `budget`, `scopeSize`,
+  `evicted` and `absent`; the harness uses them (`Pair.open(scope, {budget})`, `Pair.evict`).
+- The pending layout of a deferred scope answer is `snapshot.layoutPending` (typed in `session.d.ts`), not a field of the answer.
 - `layout: 'fresh'` on an expansion does not keep the import's `options` (`appearance.openEnds`): the scene then differs from the
   larger scope opened at once with the option, so the comparisons of that kind open without it. ADR 0043 lists this as not built.
