@@ -763,6 +763,8 @@ stubs, boundary, `evictions`, `reparented` and sizes of ten evictions and budget
   same derivation once, with the scope record cloned about four times.
 - **Budget in nodes.** The members that stay are the members less the prefix, so the shortest prefix that fits is `members - budget` and no
   derivation is needed to find it (the whole-list derivation is made only to word a refusal). This is the same prefix the bisection found.
+  Consequence: a node-only budget no longer runs the full derivation before success, so a derive error that only that derivation would raise
+  (an inconsistency in the session's lists) surfaces only on a refusal or when the result is merged, not before the success is decided.
 - **Budget in bytes.** Still a bisection, because the bytes are not monotone in the prefix (step 6), but over one index of the session (the lookups
   by id, the true parents, the children of a subtree scope) built once and shared by all the prefixes.
 - **One copy of the scope's lists.** The scope record is built once and moved into the session (it was cloned for the change, for the derivation, for
@@ -783,22 +785,31 @@ one step takes 1.6 s). `expandScope` takes three more fields, all optional; a re
   by **edge id** (the order of the ids as bytes). It needs `hops: 1` (a page of a deeper traversal has no meaning) and `at`; it does not apply to
   `moreHops`, to the `moreKinds` of a labels scope alone, or to a subtree scope (refused, `scope`).
 - **`after: cursor`** continues a page: only edges whose id is greater than the cursor are taken. The cursor is the `page.next` of the page before
-  (the id of the last edge it consumed); it needs `limit`. `direction` and `edgeTypes` are the request's own, so each direction and each type has its
+  (the id of the last edge it consumed); it needs `limit`. **The cursor is good for one store revision.** Edges inserted below the cursor between
+  two pages would be skipped silently and removed ones go unnoticed, and `scopeKey` cannot guard (it changes with every page). So every page
+  carries `page.storeRevision` (the store revision the session reads) and a request with `after` must send it back as `storeRevision` (or
+  `revision`): another revision is refused as `stale` (with the session's `storeRevision`), a request with `after` and no revision is refused
+  as `scope`; either way nothing changes (tested by changing the revision between pages). The host that sees the store move opens the scope
+  again at the new revision and starts the pages over. `direction` and `edgeTypes` are the request's own, so each direction and each type has its
   own sequence of pages: a host that pages `out`/`calls` and then `in`/`owns` gets two sequences, each with its own cursor, and together the whole
   neighbourhood. A neighbour reached by several edges is brought by the first of them (by id); the edges after it find it a member.
 - **`maxNew: n`** caps the step. When the first hop would bring more than `n` new members (after the page, when there is one) the request is refused
-  and nothing is applied: `{ok: false, error: "tooLarge", message, size: {nodes, total}, maxNew, boundaryCounts: [{node, direction, type, count}]}`.
-  `size.nodes` is what the step would bring, `total` what is there to bring beyond the cursor, and `boundaryCounts` counts the **edges** of `at`
+  and nothing is applied: `{ok: false, error: "expansionTooLarge", message, wanted, limit, boundaryCounts: [{node, direction, type, count}]}`
+  (not `tooLarge`, which is the session byte cap of `crate::cap`: `{bytes, cap, held}`). `wanted` is the number of new members the step would
+  bring, `limit` the request's `maxNew`; `maxNew` caps only the first hop (the message says so). `boundaryCounts` counts the **edges** of `at`
   that lead to a node that is no member, by node, direction (`out`, `in`) and edge type, sorted. The refusal is made as soon as the adjacency of
   `at` is known, which costs the one demand round for a hub that is still a stub and none for a member (a member's adjacency is held).
 - **The page.** The answer carries `page: {limit, after?, next, remaining, unloaded}`: `next` is the cursor of the next page (`null` when there is
   none), `remaining` the number of new members beyond this page, and `unloaded` the edges of `at` that still lead to a node that is no member, by
-  node, direction and type (the shape of the refusal's `boundaryCounts`). What is not loaded is not lost: the hub is a member and holds its whole
+  node, direction and type (the shape of the refusal's `boundaryCounts`). `unloaded` counts edges and `remaining` counts nodes on purpose: a
+  neighbour reached by several edges is one node to bring but several edges that stay open ends until it is brought, and the host sizes its
+  next page by nodes (`limit`) while it reads the boundary by edges. What is not loaded is not lost: the hub is a member and holds its whole
   adjacency, so the edges to the neighbours not yet brought are boundary entries (open ends, `boundaryCounts`, `completeness`, stubs) exactly as
   after any expansion; **completeness stays exact on every page**. A page that brings nothing answers `expanded: false` as any expansion does.
 - **Pages join.** After the last page the session holds what `{at, hops: 1}` without a page holds: the same members and edges, the same stubs,
   boundary, counts and completeness (tested over 2,400 neighbours with parallel edges, a self-loop and an edge between two neighbours, with the hub
-  a member and a stub, in pages of 500 and 700). The order of the pages does not depend on the order of the blocks or of the lists in them
+  a member and a stub, in pages of 500 and 700, with `direction: both`, and with unresolved and target-less edges at the hub, which are no
+  neighbours). The order of the pages does not depend on the order of the blocks or of the lists in them
   (tested with every list reversed). A page is a function of the state and the request. `partial.expansions` records `limit` and `after` of a page
   (omitted otherwise, so an unpaged session exports as before).
 - **Demand.** The demand after the first round names only the page's members, not the neighbourhood: the cost of a page follows its size.

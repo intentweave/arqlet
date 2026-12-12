@@ -68,7 +68,7 @@ struct Page {
     limit: Option<usize>,
     /// The cursor of the page before: the id of the last edge it consumed.
     after: Option<String>,
-    /// The step is refused (`tooLarge`, with the size) when its first hop would bring more new members than this.
+    /// The step is refused (`expansionTooLarge`, with the size) when its first hop would bring more new members than this.
     max_new: Option<usize>,
 }
 
@@ -406,6 +406,18 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             }
         }
     }
+    // Step 6b: a cursor is only good for the store revision its page was built against (`page.storeRevision`): edges inserted
+    // below it, or removed, between two pages would go unnoticed otherwise. The host sends it back; without it, no `after`.
+    if req.page.after.is_some()
+        && ["revision", "storeRevision"]
+            .iter()
+            .all(|k| v.get(*k).is_none_or(Value::is_null))
+    {
+        return Err(refusal(
+            "scope",
+            "after is the cursor of a page of one store revision: send back the page's storeRevision with it".to_string(),
+        ));
+    }
     let blocks = parse_blocks(v)?;
     let mut revision = Some(p.store_revision.clone());
     let loaded = load_blocks(&blocks, &mut revision).map_err(|mut e| {
@@ -655,20 +667,20 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             let distinct: BTreeSet<&str> = cands.iter().map(|c| c.4.as_str()).collect();
             if let Some(cap) = req.page.max_new.filter(|cap| taken.len() > *cap) {
                 let mut e = refusal(
-                    "tooLarge",
+                    "expansionTooLarge",
                     format!(
-                        "the expansion would bring {} new members, over maxNew {cap}; nothing is applied (expand by limit and after, or by direction and edgeTypes)",
+                        "the expansion would bring {} new members, over maxNew {cap}; nothing is applied (maxNew caps only the first hop: expand by limit and after, or by direction and edgeTypes)",
                         taken.len()
                     ),
                 );
-                e["size"] = json!({"nodes": taken.len(), "total": distinct.len()});
-                e["maxNew"] = json!(cap);
+                e["wanted"] = json!(taken.len());
+                e["limit"] = json!(cap);
                 e["boundaryCounts"] = json!(counts_of_edges(&|_| true));
                 return Err(e);
             }
             if req.page.limit.is_some() {
                 let remaining = distinct.len() - taken.len();
-                let mut page = json!({"limit": req.page.limit, "next": null, "remaining": remaining,
+                let mut page = json!({"limit": req.page.limit, "next": null, "storeRevision": p.store_revision, "remaining": remaining,
                     "unloaded": counts_of_edges(&|o| !taken_set.contains(o))});
                 if let Some(after) = &req.page.after {
                     page["after"] = json!(after);

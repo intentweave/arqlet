@@ -130,6 +130,7 @@ fn pages(
         let mut request = json!({"at": ["h"], "hops": 1, "limit": limit});
         if !after.is_null() {
             request["after"] = after.clone();
+            request["storeRevision"] = json!(7);
         }
         for (k, v) in extra.as_object().unwrap() {
             request[k] = v.clone();
@@ -272,9 +273,9 @@ fn a_step_over_the_cap_is_refused_with_its_size_and_changes_nothing() {
         false,
     );
     assert_eq!(refused["ok"], false, "{refused}");
-    assert_eq!(refused["error"], "tooLarge");
-    assert_eq!(refused["size"]["nodes"], HUB);
-    assert_eq!(refused["maxNew"], 1000);
+    assert_eq!(refused["error"], "expansionTooLarge");
+    assert_eq!(refused["wanted"], HUB);
+    assert_eq!(refused["limit"], 1000);
     assert_eq!(
         refused["boundaryCounts"],
         json!([
@@ -296,10 +297,10 @@ fn a_step_over_the_cap_is_refused_with_its_size_and_changes_nothing() {
     let big = expand(
         &mut s,
         &g,
-        json!({"at": ["h"], "hops": 1, "limit": 1500, "maxNew": 1000, "after": small["page"]["next"]}),
+        json!({"at": ["h"], "hops": 1, "limit": 1500, "maxNew": 1000, "after": small["page"]["next"], "storeRevision": 7}),
         false,
     );
-    assert_eq!(big["error"], "tooLarge", "{big}");
+    assert_eq!(big["error"], "expansionTooLarge", "{big}");
     let filtered = expand(
         &mut s,
         &g,
@@ -344,6 +345,7 @@ fn the_page_parameters_are_read_strictly() {
         json!({"at": ["h"], "hops": 1, "limit": 0}),
         json!({"at": ["h"], "hops": 1, "limit": "ten"}),
         json!({"at": ["h"], "hops": 1, "after": "e00001"}),
+        json!({"at": ["h"], "hops": 1, "limit": 5, "after": "e00001"}),
         json!({"at": ["h"], "hops": 1, "limit": 5, "after": 7}),
         json!({"at": ["h"], "hops": 2, "limit": 5}),
         json!({"at": ["h"], "limit": 5}),
@@ -364,4 +366,92 @@ fn a_subtree_scope_takes_no_page() {
     let mut s = open(&g, &json!({"kind": "subtree", "root": "p", "depth": 0}));
     let answer = expand(&mut s, &g, json!({"limit": 5}), false);
     assert_eq!(answer["error"], "scope", "{answer}");
+}
+
+#[test]
+fn a_cursor_is_good_for_the_store_revision_of_its_page_only() {
+    let g = graph();
+    let mut s = open(&g, &scope(&["r"], 1));
+    let _ = s.run_value(&json!({"op": "export"}));
+    let first = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 500}),
+        false,
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["page"]["storeRevision"], 7, "{}", first["page"]);
+    let next = first["page"]["next"].clone();
+    let before = s.run_value(&json!({"op": "export"}));
+    // The store moved between the pages (revision 8), or the host sent no revision back: refused, nothing changes.
+    let moved = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 500, "after": next, "storeRevision": 8}),
+        false,
+    );
+    assert_eq!(moved["ok"], false, "{moved}");
+    assert_eq!(moved["error"], "stale", "{moved}");
+    let none = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 500, "after": next}),
+        false,
+    );
+    assert_eq!(none["error"], "scope", "{none}");
+    assert_eq!(s.run_value(&json!({"op": "export"})), before);
+    let ok = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 500, "after": next, "storeRevision": first["page"]["storeRevision"]}),
+        false,
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+}
+
+#[test]
+fn pages_in_both_directions_join_to_the_unpaged_expansion() {
+    let g = graph();
+    let mut whole = open(&g, &scope(&["r"], 1));
+    let unpaged = expand(
+        &mut whole,
+        &g,
+        json!({"at": ["h"], "hops": 1, "direction": "both"}),
+        false,
+    );
+    let mut paged = open(&g, &scope(&["r"], 1));
+    let answers = pages(&mut paged, &g, 700, json!({"direction": "both"}), false);
+    assert_eq!(answers.len(), 4);
+    assert_eq!(state(answers.last().unwrap()), state(&unpaged));
+    assert_eq!(snapshot_graph(&mut paged), snapshot_graph(&mut whole));
+}
+
+#[test]
+fn unresolved_and_target_less_edges_at_a_hub_are_no_neighbours() {
+    let mut nodes = vec![node("r"), node("h")];
+    let mut edges = vec![edge("a-root", "calls", "r", "h")];
+    for i in 0..30 {
+        let n = format!("n{i:02}");
+        nodes.push(node(&n));
+        edges.push(edge(&format!("e{i:02}"), "calls", "h", &n));
+    }
+    // An edge to a node that does not exist, one from such a node, and one without a target.
+    edges.push(edge("e10x", "calls", "h", "ghost"));
+    edges.push(edge("e11x", "calls", "ghost", "h"));
+    edges.push(json!({"id": "e12x", "kind": "calls", "source": "h"}));
+    let g = json!({"nodes": nodes, "edges": edges});
+    let mut whole = open(&g, &scope(&["r"], 1));
+    let unpaged = expand(&mut whole, &g, json!({"at": ["h"], "hops": 1}), false);
+    assert_eq!(unpaged["ok"], true, "{unpaged}");
+    let mut paged = open(&g, &scope(&["r"], 1));
+    let answers = pages(&mut paged, &g, 10, json!({}), false);
+    assert_eq!(answers.len(), 3);
+    assert_eq!(
+        answers
+            .iter()
+            .map(|a| a["page"]["remaining"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![20, 10, 0]
+    );
+    assert_eq!(snapshot_graph(&mut paged), snapshot_graph(&mut whole));
 }
