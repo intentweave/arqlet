@@ -809,6 +809,83 @@ let expandDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${expandDiffer ? 'DIFFERENT' : 'same     '} scope expansion (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Refresh of a scope session by diff (#585, provisional): the demand at the new store revision, blocks of the old revision (stale),
+// the refresh through the patch path and through a fresh layout, the same revision (nothing to do), a restore of the refreshed
+// scope. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
+// native Node module.
+let refreshDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.edges.find(e => e.target).source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 1};
+  // The store at revision 2: the anchor is relabelled and gets an edge to a node that is not next to it.
+  const far = base.nodes.find(n => n.id !== anchor && !base.edges.some(e => (e.source === anchor && e.target === n.id) || (e.target === anchor && e.source === n.id)));
+  const next = {...base, nodes: base.nodes.map(n => n.id === anchor ? {...n, label: `${n.label ?? n.id} (refreshed)`} : n),
+    edges: [...base.edges, {id: 'refresh-added', kind: 'refreshed', source: anchor, target: far.id}]};
+  const resolve = (request, send, source, revision) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: source, revision, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall, base, 1);
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+  const all = [];
+  const answers = [];
+  for (const layout of ['patch', 'fresh']) {
+    const request = {op: 'refreshScope', storeRevision: 2, layout, options: {appearance: {openEnds: true}}};
+    // A probe session finds the blocks the host would load at revision 2.
+    const probe = wasmText.open();
+    wasmText.session(probe, JSON.stringify(open));
+    const found = resolve(request, r => JSON.parse(wasmText.session(probe, JSON.stringify(r))), next, 2);
+    wasmText.close(probe);
+    const staleBlocks = found.blocks.map(b => ({...b, revision: 1}));
+    const script = [
+      open,
+      {op: 'refreshScope', storeRevision: 2},
+      {...request, blocks: staleBlocks, round: found.round},
+      {...request, blocks: found.blocks, round: found.round},
+      {op: 'scene'},
+      {op: 'details', nodeId: anchor, scene: false},
+      {op: 'refreshScope', storeRevision: 2},
+      {op: 'refreshScope'},
+      {op: 'export'},
+    ];
+    const handle = wasmText.open();
+    const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+    const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+    const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'details', nodeId: anchor, scene: false}, {op: 'export'}];
+    restore.forEach(r => wasmAnswers.push(wasmText.session(handle, JSON.stringify(r))));
+    wasmText.close(handle);
+    const reqs = [...script, ...restore];
+    const lines = [{session: 'open'}, ...reqs.map(r => ({session: 1, request: r}))];
+    const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1);
+    const viaNode = [];
+    if (node) {
+      const session = await node.openSession();
+      for (const r of reqs) viaNode.push(await session.text(JSON.stringify(r)));
+      await session.close();
+    }
+    const refreshed = JSON.parse(wasmAnswers[3]);
+    if (JSON.parse(wasmAnswers[1]).error !== 'demand' || JSON.parse(wasmAnswers[2]).error !== 'stale' || refreshed.refreshed !== true || refreshed.changed !== true || refreshed.storeRevision !== 2) { refreshDiffer++; console.error(`scope refresh (${layout}): not refreshed as expected: ${wasmAnswers[3].slice(0, 200)}`); }
+    if (JSON.parse(wasmAnswers[6]).changed !== false || JSON.parse(wasmAnswers[7]).error !== 'storeRevision') { refreshDiffer++; console.error(`scope refresh (${layout}): the same revision or a missing one is not answered as expected`); }
+    if (JSON.parse(wasmAnswers[8]).snapshot?.partial?.storeRevision !== 2) { refreshDiffer++; console.error(`scope refresh (${layout}): the export did not take the new store revision`); }
+    reqs.forEach((r, i) => {
+      const tag = `${layout} ${r.op} #${i}`;
+      if (binary[i] !== wasmAnswers[i]) { refreshDiffer++; console.error(`scope refresh: native command and WASM differ: ${tag}`); }
+      if (node && viaNode[i] !== wasmAnswers[i]) { refreshDiffer++; console.error(`scope refresh: native Node module and WASM differ: ${tag}`); }
+    });
+    all.push(...reqs);
+    answers.push(...wasmAnswers);
+  }
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${refreshDiffer ? 'DIFFERENT' : 'same     '} scope refresh (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // A subtree scope (#448 step 5a, provisional): the demand with `children: true`, the open, the expansion at the child stubs (patch
 // path and fresh layout), a block of another store revision, a restore of the expanded scope. Every answer text must be the same
 // bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
@@ -1041,4 +1118,4 @@ let labelsDiffer = 0;
   console.log(`${labelsDiffer ? 'DIFFERENT' : 'same     '} scope labels (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer || evictDiffer || labelsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || expandDiffer || refreshDiffer || subtreeDiffer || evictDiffer || labelsDiffer ? 1 : 0);
