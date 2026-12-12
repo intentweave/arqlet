@@ -43,10 +43,10 @@ may be skipped; after the tour the page offers free use of the same controls. Ev
 |---|---|---|
 | 1. Import and lay out | Pick a dataset; it is imported into a bounded nested view and laid out in the browser. | `import` through the WASM engine; view selection and layered layout (specification section 8); cycles and parallel edges visible in a state-machine dataset. |
 | 2. Edit with a stable layout | Add a node or edge, toggle a direction; the changed part moves, the rest stays. | `patch` and local edits with ancestor invalidation and reuse of unchanged subtrees; revision check on results. |
-| 3. Drill down, lenses | Open a container; switch between two lenses (viewpoints) of the same graph. | Containment drill-down and overview lenses (ADR 0034, #356, #530), `reveal` paging for large containers. Provisional, opt-in. |
-| 4. Cluster overview | Zoom out to the whole graph as discs in the containment hierarchy, then into a cluster. | Operation `overview` and its renderer (ADR 0018); community detection with named communities (#296). Provisional. |
-| 5. Ask a question | Run a prepared Cypher query; its result highlights nodes in the view. | The read-only query layer (`@arqlet/query`, ADR 0021): a few prepared queries plus an editable box, within the executor's limits. Writes are not offered (Cypher writes are parked, ADR 0039). |
-| 6. Partial graph | Open a scope around an anchor, see the open ends, expand by hops. | `openScope` and `expandScope`, open ends in the scene (#447, #448, ADR 0043), the memory budget and eviction. Provisional, opt-in. |
+| 3. Drill down, lenses | Open a container in the view (`reveal`, with paging for large containers); switch between two lenses of the same graph. | The `lenses` of the overview request (named viewpoints on one graph, ADR 0034, #356) and `options.containment` (the hierarchy as canonical containment, #530). The drill-down here is the view's `reveal`, not the overview's expand. Provisional, opt-in. |
+| 4. Cluster overview | Zoom out to the whole graph as discs in the containment hierarchy, then expand a cluster. | Operation `overview` and its renderer (ADR 0018), within its `nodeBudget` (the page states the budget it uses); communities with their names (#296). The drill-down here is the overview's expand. Provisional. |
+| 5. Ask a question | Run a prepared Cypher query; its result highlights nodes in the view. | The read-only query layer (ADR 0021): a few prepared queries plus an editable box, within the executor's limits. Highlighting nodes of a laid-out view needs the engine built with the `query` feature (`loadEngine({query: true})`, `arqlet-engine-query.wasm`, larger than the default engine); `@arqlet/query` alone is query-only and has no view. Writes are not offered (Cypher writes are parked, ADR 0039). |
+| 6. Partial graph | Open a scope around an anchor, see the open ends, expand by hops. | `openScope` and `expandScope`, open ends in the scene (#447, #448, ADR 0043), the memory budget and eviction. In browser-only mode the blocks come from `referenceBlocks` over the whole dataset that the page holds (as in the playground: `scopeStore`, `apps/playground/app.js`), so "partial" applies to the engine's session state and scene, not to what the page loads. Building blocks is a host cost, and this is not storage-backed loading. Provisional, opt-in. |
 
 If a step's capability is not in a release when the page is built, the step is left out; the page does not mock it. The tour is data (a
 list of steps, each with a dataset, a request and a caption), not code, so a step can change without touching the page's logic.
@@ -59,11 +59,11 @@ published never enter the repository folder or the page** (CLAUDE.md rule). A da
 
 Candidates (each needs the record above before it is accepted; this ADR accepts none):
 
-- **Synthetic, seeded** (`benchmarks/generate.py`, hashes and seeds in `benchmarks/manifest.json`): state machine with back edges, workflow
+- **Synthetic or hand-authored, seeded where generated** (`benchmarks/generate.py`, hashes and seeds in `benchmarks/manifest.json`): state machine with back edges, workflow
   DAG, nested cloud architecture, VLAN network, UML class and ER diagrams, BPMN pools, org chart, and `synthetic-2k` for a larger view.
   Licence: the repository's (`MIT OR Apache-2.0`).
 - **Arqlet's own structure** (the code graph generated from this repository, the pipeline example): the repository's licence. It drifts
-  with the repository state, so the page ships a frozen copy and names the revision.
+  with the repository state (the local copy changes), so the page ships a frozen copy and names the revision.
 - **A dependency graph of a large open-source project** (for example a package manager's lockfile graph or a build system's target graph
   of a permissively licensed project). Steps 4 and 6 need a graph of a size that a small synthetic one only fakes. Candidate only: the
   project, revision, licence and an extraction script (kept in the repository, run offline) are decided with the dataset record. Where the
@@ -72,7 +72,7 @@ Candidates (each needs the record above before it is accepted; this ADR accepts 
   labelled "generated" on the page.
 
 Next to every dataset the page shows name, source, licence, node and edge counts (those of the file, not of the bounded view) and whether
-it is synthetic.
+it is synthetic or hand-authored (`benchmarks/manifest.json` marks some datasets `hand-authored`). A dataset has a size limit and a load time that are left to measurement; neither is set here. Dataset attributions that a licence requires go on a notices page of the site (section 4).
 
 ## 4. Form
 
@@ -84,11 +84,34 @@ single-thread engine and say so where it matters.
 **Where the source lives.** `apps/demo/`, beside `apps/playground/`. The playground stays a development tool with its backend, its
 diagnostic pages and its own tests; the demo has its own build script and tests, and cannot break the playground, or the other way round.
 
-**Sharing code without making the playground a product.** The demo does not import from `apps/playground/`. Shared parts live in packages
-that already are products or are meant to be: `packages/engine-client` (worker, ABI), `packages/viewer` (zoom viewer, overview renderer,
-scene view) and `packages/query` (`@arqlet/query`). Where the playground has code the demo needs and no package has it yet, the code moves
-into a package (with a hand-written `.d.ts`, as the rules require) and the playground then imports it from there. Copying is the fallback;
-a copy carries a comment naming its origin. The tour, the captions and the dataset records belong to the demo.
+**Sharing code without making the playground a product.** The demo does not import from `apps/playground/`. It builds on the scoped
+packages, which already offer most of what it needs: `@arqlet/engine-client` (worker, ABI, `createViewController`, `createSourceCache`,
+`openScopeWith`), `@arqlet/viewer` (zoom viewer, overview renderer, scene view; keyboard navigation), `@arqlet/query` and
+`@arqlet/contracts` (types). The React Flow mapping of the viewer is optional; the demo needs no React. What is playground-only and must
+move into a package or be rewritten for the demo: the `scopeStore`/`referenceBlocks` host (blocks over the page's whole graph), the dataset
+picker, and the query box. Each moves into a package (with a hand-written `.d.ts`, as the rules require) and the playground then imports it
+from there, or the demo writes its own. Copying is the fallback; a copy carries a comment naming its origin. The tour, the captions and the
+dataset records belong to the demo. This partly decides open question 4.
+
+**Modules and profile.** The page ships the default engine, and the query-enabled engine (`arqlet-engine-query.wasm`) if step 5 is kept;
+both are built with the `wasm-size` profile. The query-enabled engine is larger. Reference size: `benchmarks/results/wasm-size-20261111.md`
+(4.8 MB raw, 1.2 MB gzip at 0.2.1; not the current engine).
+
+**Third-party notices.** With every WASM module it serves, the page ships `THIRD_PARTY_NOTICES.md` (generated by
+`tools/third-party-notices.mjs`, as `tools/npm-prepack.mjs` does for the npm packages), because MIT and Apache-2.0 require the notices for
+a distribution. A check fails the build when a served module has none.
+
+**Fonts and assets.** System fonts only, no font CDN (no third-party request). Any bundled font, icon or image has its licence recorded
+next to the dataset records.
+
+**Serving.** The static site is served with `.wasm` as `application/wasm` and a Content Security Policy that allows only its own origin
+(plus `wasm-unsafe-eval` if the engine needs it); the build tests both.
+
+**Accessibility (first version).** The tour is usable by keyboard (the viewer's keyboard navigation is the base); each step's result is
+also given as a text list, since the viewers draw to canvas, WebGL or SVG (the playground's containment tree, with its `tree` and
+`treeitem` roles, is a model); text contrast is checked; `prefers-reduced-motion` turns off the overview animations.
+
+**Labels.** The bounded view is labelled on the page, for example "showing N of M nodes". The page shows the version of the engine it ships.
 
 **Provisional.** The page marks every provisional capability as such (a label in the step, linked to its document); its own URL scheme and
 layout are provisional too. Dispatch stays the only way to run an operation (CLAUDE.md), so the demo adds no graph semantics.
@@ -101,11 +124,13 @@ layout are provisional too. Dispatch stays the only way to run an operation (CLA
    duration the visitor sees in their own browser (a stopwatch beside a step) is labelled as what it is: measured here, one run, not a result.
 3. Comparisons with other engines repeat the method of `docs/comparison.md` (same input, the bounded view, one scorer, pinned versions,
    evaluation only) and link its tables; they are not condensed into a ranking. Failures stay visible, as the document reports them.
+   That document measured 15 or 31 bounded views with a 150-node limit: a comparison is shown only for the views it measured, never for
+   the large datasets. Other engines are links only, with no code or output on the page (elkjs is EPL-2.0 OR GPL-3.0-or-later).
 4. Quality figures (crossings, bends, area) are cited from a results file with the engine version of that file. When the engine has moved
-   on, the page says the figure is from an earlier version.
+   on, the page says the figure is from an earlier version, and it shows the version of the engine it ships.
 5. Provisional, opt-in and experimental features carry that word. Planned features are not shown as built.
 6. Limits are stated next to the step: the bounded view of the layered layout, serial WASM, the executor's query limits.
-7. A script checks the page text (section 7): every figure with a unit and every link to `benchmarks/results/` must resolve.
+7. A script checks the page text (section 7): every number followed by a unit (a regex over ms, s, MB, KB, nodes, edges and similar) must be on an allowlist entry that names its results file or its dataset record, and every link to `benchmarks/results/` must resolve.
 
 ## 6. Out of scope
 
@@ -127,8 +152,7 @@ layout are provisional too. Dispatch stays the only way to run an operation (CLA
   links are checked in a separate, non-blocking job so an outside outage does not fail a build.
 - **No isolation:** a test fails if the built page needs cross-origin isolation headers or `SharedArrayBuffer`.
 - **Size budget of the WASM bundle: to be measured, not set here.** `benchmarks/results/wasm-size-20261111.md` records the engine's size
-  at an earlier version (profiles, raw and gzip). The demo repeats that measurement with the module it ships (and the query module if it is
-  separate), records it in `benchmarks/results/`, and the budget is set from that result and checked in CI.
+  at an earlier version (profiles, raw and gzip). The demo repeats that measurement with the modules it ships (the query-enabled engine is larger), records it in `benchmarks/results/`, and the budget is set from that result and checked in CI.
 - CI builds the demo on a pull request that touches `apps/demo/`, the WASM crates or the packages it uses, in the manner of the
   playground's build in `ci.yml`.
 
@@ -136,15 +160,15 @@ layout are provisional too. Dispatch stays the only way to run an operation (CLA
 
 1. **Which large public graph** (the dependency graph of which project, at which revision, under which licence) carries steps 4 and 6, and
    whether a generated graph is enough for a first version.
-2. **One WASM module or two** (layout engine plus the query-only module): size against load time.
-3. **Languages.** Parts of the playground are German; the demo is English first. Whether a second language is wanted is open.
+2. **One WASM module or two:** the default engine plus `@arqlet/query`, or the single query-enabled engine (`arqlet-engine-query.wasm`): size against load time.
+3. **Languages.** Parts of the playground are German, and the shared UI parts that carry German labels need an English pass; the demo is English first. Whether a second language is wanted is open.
 4. **How much of the playground's UI moves into packages** before the demo can start, against copying a small part first.
 5. **Visitor-supplied graphs** that stay in the browser: wanted or not, under which size limit and with which wording about privacy.
 6. **A stopwatch in the page** (section 5, rule 2): useful to a developer, risky if a reader takes it for a benchmark.
-7. **Mobile and accessibility** for a first version (keyboard use of the tour, reduced motion for the overview animations).
+7. **Mobile** layout for a first version (the accessibility minimum is set in section 4).
 8. **Versioning:** whether the page is pinned to a release of the engine or follows `main`; pinning makes every cited figure checkable
    against one version.
-9. **Comparison view:** whether the demo shows any other engine's output or only links to `docs/comparison.md`.
+9. **Comparison view:** settled as links only (section 5, rule 3); open only if a measured view is wanted on the page.
 
 ## Consequences
 
