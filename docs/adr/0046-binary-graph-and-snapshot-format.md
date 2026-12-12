@@ -476,6 +476,8 @@ members the parse is 533 to 850 ms of 1,898 to 2,668 ms, which is about 28 to 32
 threshold but not by much, so a binary snapshot that keeps the layout state as a JSON blob (`LAYR`) saves **at most that share** of the laid-out
 `load` and no more. That is why stage 1 is the structure-only snapshot (below).
 
+*Stage 0 result (2026-12-12, [warm-start-20261212.md](../../benchmarks/results/warm-start-20261212.md), a loaded Apple M3, p50 of 5 interleaved rounds, synthetic 450,000 nodes and 1,000,000 edges):* structure-only `load` 0.36 s native, 0.61 s Node, 2.64 s WASM (budget 1 s), parse about 98 % of `load` natively: **triggered on WASM only**; laid-out scope session of 9,500 members 1.65 s, parse 26 %: **triggered, narrowly**; warm start at 450,000 nodes 0.36 s structure-only (all three platforms, budget 5 s: not triggered), with 800 B of properties per node 2.4 s native (parse 54 %), 111 s on WASM (**triggered**), and **impossible on the Node module** (snapshot plus content is 715 MiB, over V8's 512 MiB string limit). Stage 1 proceeds for the WASM and laid-out scenarios; the faster-JSON fallback stays first for native structure-only.
+
 **Stage 1: the structure-only snapshot, `export` and `load`, scope sessions included; layout columns later.** The container, the
 string table, the column readers, the CRC and the validation of section 5; sections `META`, `NODE`, `EDGE`, `MEMB`, `PORT`, `OPTS`,
 `PAYL`, `SCOP`. A snapshot of a session with the **layout deferred**, or the structure-only snapshot of a scope session, is where the
