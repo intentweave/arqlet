@@ -61,6 +61,17 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
             }
         }
     }
+    // A cursor or a left-out set of the first page (ADR 0044 addendum) is of the revision it was made at.
+    for key in ["leftOut", "after"] {
+        if let Some(r) = v["demand"][key]
+            .get("storeRevision")
+            .filter(|r| !r.is_null())
+        {
+            if *r != p.store_revision {
+                return Err(stale(p, r));
+            }
+        }
+    }
     let blocks = parse_blocks(v)?;
     let mut revision = Some(p.store_revision.clone());
     let loaded = load_blocks(&blocks, &mut revision).map_err(|mut e| {

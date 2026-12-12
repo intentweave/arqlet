@@ -2187,6 +2187,10 @@ fn scoped_answer(
     )?;
     let mut answer = outcome.answer;
     if answer["ok"] == json!(false) {
+        // The left-out set of a page is of this store revision (the host sends it back, and a changed store makes it `stale`).
+        if answer["demand"]["leftOut"].is_object() {
+            answer["demand"]["leftOut"]["storeRevision"] = partial.store_revision.clone();
+        }
         return Ok(answer);
     }
     if answer["explain"] == json!(true) {
@@ -2205,6 +2209,9 @@ fn scoped_answer(
         c["reason"] = json!("properties");
     }
     c["storeRevision"] = partial.store_revision.clone();
+    if c["page"]["next"].is_object() {
+        c["page"]["next"]["storeRevision"] = partial.store_revision.clone();
+    }
     c["rounds"] = json!(v["round"].as_u64().unwrap_or(0));
     c["loaded"] = json!({"nodes": overlay.loaded_nodes, "edges": overlay.loaded_edges});
     Ok(answer)
